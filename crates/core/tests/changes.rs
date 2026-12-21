@@ -1,5 +1,10 @@
 //! Changed files against a session's base, over a real core and real git in temp folders.
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the tests' own short program runs"
+)]
+
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 

@@ -25,6 +25,8 @@ use tokio::sync::Notify;
 use self::console::Pty;
 use self::job::Job;
 
+pub use self::spawn::start_alone;
+
 /// What a record weighs against the limits on top of its bytes, so empty ones count too.
 const RECORD_OVERHEAD: usize = 64;
 

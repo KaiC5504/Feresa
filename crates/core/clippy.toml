@@ -1,0 +1,10 @@
+# With no helper the engine runs in the core's process, and a program started any other way can
+# take the pipe ends of an agent starting at that moment and hold back its exit (#18).
+disallowed-methods = [
+    { path = "std::process::Command::spawn", reason = "start programs with feresa_agents::spawn_alone_std" },
+    { path = "std::process::Command::output", reason = "start programs with feresa_agents::spawn_alone_std" },
+    { path = "std::process::Command::status", reason = "start programs with feresa_agents::spawn_alone_std" },
+    { path = "tokio::process::Command::spawn", reason = "start programs with feresa_agents::spawn_alone" },
+    { path = "tokio::process::Command::output", reason = "start programs with feresa_agents::spawn_alone" },
+    { path = "tokio::process::Command::status", reason = "start programs with feresa_agents::spawn_alone" },
+]

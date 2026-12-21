@@ -1,5 +1,10 @@
 //! What more than one of the core's test binaries needs.
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the tests' own short program runs"
+)]
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;

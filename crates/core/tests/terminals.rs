@@ -1,5 +1,10 @@
 //! Terminals over a real core and socket, running the real shell.
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the tests' own short program runs"
+)]
+
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

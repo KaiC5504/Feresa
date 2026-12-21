@@ -1,13 +1,17 @@
 //! Starting a child with `CreateProcessW`: suspended, put in its own job, then resumed, so it
 //! runs no instruction outside the job. A piped child inherits exactly its three pipe ends
 //! through `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`; a console child inherits nothing.
+//!
+//! The pipe ends are inheritable while the child starts, and a program started the usual way
+//! takes every inheritable handle in the process, so anything else this process starts goes
+//! through `start_alone`.
 
 use std::ffi::c_void;
 use std::fs::File;
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use feresa_helper_protocol::{Mode, Spawn};
 use windows_sys::Win32::Foundation::{
@@ -29,6 +33,17 @@ use super::console::Pty;
 use super::job::Job;
 
 const PIPE_BUFFER: u32 = 64 << 10;
+
+/// Held while a child starts, which covers every moment a handle of the engine's is inheritable.
+static STARTING: Mutex<()> = Mutex::new(());
+
+/// Runs `start`, which starts a program the usual way (as `std::process::Command` does,
+/// inheriting every inheritable handle in this process), while no child of an engine in this
+/// process is starting, so the program cannot take a child's pipe ends and hold its output open.
+pub fn start_alone<T>(start: impl FnOnce() -> T) -> T {
+    let _alone = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
+    start()
+}
 
 /// A child running inside its job.
 pub(super) struct Started {
@@ -55,6 +70,8 @@ pub(super) enum Io {
 }
 
 pub(super) fn start(spawn: &Spawn) -> Result<Started, SpawnError> {
+    // A console's start makes handles inheritable inside `CreatePseudoConsole` too.
+    let _alone = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
     let failed = |what: &str, err: io::Error| SpawnError {
         not_found: matches!(
             err.raw_os_error().map(|code| code as u32),

@@ -1,16 +1,18 @@
 //! The engine against real children: `helper-test-child` in its various modes.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::os::windows::process::CommandExt;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
 
-use feresa_helper::engine::{Engine, EngineError, Limits, Outlet};
+use feresa_helper::engine::{Engine, EngineError, Limits, Outlet, start_alone};
 use feresa_helper_protocol::{Mode, Record, RecordBody, Spawn};
 use tokio::time::timeout;
 use windows_sys::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
 use windows_sys::Win32::System::Threading::{
-    OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    CREATE_NO_WINDOW, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
 };
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -589,6 +591,58 @@ async fn ten_children_at_once_leak_no_handles() {
     .await;
     // Whichever started first, no later sibling holds its pipe either.
     for &(child, _) in &children[1..] {
+        engine.close_stdin(child).unwrap();
+        until_exit(&mut outlet, &engine, &mut seen, child).await;
+    }
+}
+
+/// Programs started the usual way, killed when dropped.
+struct Others(Vec<std::process::Child>);
+
+impl Drop for Others {
+    fn drop(&mut self) {
+        for other in &mut self.0 {
+            let _ = other.kill();
+            let _ = other.wait();
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_program_started_alone_meanwhile_holds_no_childs_pipe() {
+    // As above: an Exit within the wait means the pipe reached end of file by itself.
+    let engine = Engine::new(Limits {
+        settle: Duration::from_secs(120),
+        ..Limits::default()
+    });
+    let mut outlet = engine.open_outlet();
+    let done = AtomicBool::new(false);
+    let mut others = Others(Vec::new());
+    let children: Vec<u64> = std::thread::scope(|scope| {
+        let started = scope.spawn(|| {
+            let mut started = Vec::new();
+            while !done.load(Ordering::Relaxed) {
+                let mut sleeper =
+                    std::process::Command::new(env!("CARGO_BIN_EXE_helper-test-child"));
+                sleeper
+                    .arg("sleep")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .creation_flags(CREATE_NO_WINDOW);
+                started.push(start_alone(|| sleeper.spawn()).unwrap());
+            }
+            started
+        });
+        let children = (0..30).map(|_| spawn(&engine, &["echo"])).collect();
+        done.store(true, Ordering::Relaxed);
+        others.0 = started.join().unwrap();
+        children
+    });
+    assert!(others.0.len() > 1, "programs were started meanwhile");
+
+    let mut seen = Seen::new();
+    for &child in &children {
         engine.close_stdin(child).unwrap();
         until_exit(&mut outlet, &engine, &mut seen, child).await;
     }

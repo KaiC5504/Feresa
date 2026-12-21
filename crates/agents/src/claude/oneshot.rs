@@ -1,6 +1,6 @@
 //! One short question to Claude Code outside any chat, with no settings files, MCP servers or slash
-//! commands, and nothing saved to its history. `ask` gets plain text back; `ask_json` gets JSON of
-//! a given shape back, and only from a run on the subscription.
+//! commands, and nothing saved to its history, answered only by a run on the subscription. `ask`
+//! gets plain text back; `ask_json` gets JSON of a given shape back.
 
 use std::ffi::OsString;
 use std::future::Future;
@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::env::scrubbed_env;
+use crate::env::claude_env;
 use crate::locate::Install;
 use crate::process::{AgentProcess, Exit, Output, Spawn};
 
@@ -38,40 +38,24 @@ pub enum System {
     Append(String),
 }
 
-enum Format<'a> {
-    Text,
-    Json { schema: &'a str },
-}
-
 enum End {
     Done(io::Result<(String, Exit)>),
     TimedOut,
     Stopped,
 }
 
-/// Runs `claude -p` with `prompt` on stdin. A run that outlasts `opts.timeout` has its whole
-/// process tree ended and answers `TimedOut`; a non-zero exit answers with its stderr.
+/// Runs `claude -p` with `prompt` on stdin and answers its result text. A run that would not be
+/// on the subscription is ended before it asks the model anything and answers
+/// `PermissionDenied`. A run that outlasts `opts.timeout` has its whole process tree ended and
+/// answers `TimedOut`; a failed run answers with what Claude Code said, or else its stderr.
 pub async fn ask(install: &Install, prompt: &str, opts: &OneShot) -> io::Result<String> {
-    let args = args(opts, Format::Text);
-    let (stdout, exit) = run(
-        install,
-        prompt,
-        opts,
-        args,
-        |_| Ok(()),
-        std::future::pending(),
-    )
-    .await?;
-    if exit.code != Some(0) {
-        return Err(exited(&exit, ""));
-    }
-    Ok(stdout)
+    let (stdout, exit) = run_checked(install, prompt, opts, None, std::future::pending()).await?;
+    let result = finished(&stdout, &exit)?;
+    Ok(result["result"].as_str().unwrap_or_default().to_owned())
 }
 
 /// As `ask`, for an answer that fits the JSON `schema`, which comes back as that JSON. Once
-/// `stop` is ready the whole process tree is ended and the answer is `Interrupted`. A run that
-/// would not be on the subscription is ended before it asks the model anything and answers
-/// `PermissionDenied`.
+/// `stop` is ready the whole process tree is ended and the answer is `Interrupted`.
 pub async fn ask_json(
     install: &Install,
     prompt: &str,
@@ -79,7 +63,19 @@ pub async fn ask_json(
     schema: &str,
     stop: impl Future<Output = ()>,
 ) -> io::Result<Value> {
-    let args = args(opts, Format::Json { schema });
+    let (stdout, exit) = run_checked(install, prompt, opts, Some(schema), stop).await?;
+    answer_of(&stdout, &exit)
+}
+
+/// `run`, ended as soon as stdout shows the run is not on the subscription.
+async fn run_checked(
+    install: &Install,
+    prompt: &str,
+    opts: &OneShot,
+    schema: Option<&str>,
+    stop: impl Future<Output = ()>,
+) -> io::Result<(String, Exit)> {
+    let args = args(opts, schema);
     let mut said_account = false;
     let check = |line: &str| {
         let Ok(message) = serde_json::from_str::<Value>(line) else {
@@ -98,8 +94,7 @@ pub async fn ask_json(
         }
         Ok(())
     };
-    let (stdout, exit) = run(install, prompt, opts, args, check, stop).await?;
-    answer_of(&stdout, &exit)
+    run(install, prompt, opts, args, check, stop).await
 }
 
 /// `claude -p` on the owner's own sign-in starts with an `init` message whose `apiKeySource` is
@@ -133,7 +128,7 @@ async fn run(
         exe: install.exe.clone(),
         args,
         cwd: opts.cwd.clone(),
-        env: scrubbed_env(std::env::vars_os()),
+        env: claude_env(std::env::vars_os()),
     })?;
     let end = {
         let run = async {
@@ -191,8 +186,19 @@ fn exited(exit: &Exit, stdout: &str) -> io::Error {
 }
 
 /// What `claude -p --output-format stream-json` answered: its structured output, or else its
-/// result text read as JSON. A run Claude Code reports as failed answers with what it said.
+/// result text read as JSON.
 fn answer_of(stdout: &str, exit: &Exit) -> io::Result<Value> {
+    let result = finished(stdout, exit)?;
+    if result["structured_output"].is_object() {
+        return Ok(result["structured_output"].clone());
+    }
+    let text = result["result"].as_str().unwrap_or_default().trim();
+    json_in(text).ok_or_else(|| io::Error::other("Claude's answer was not the JSON asked for"))
+}
+
+/// The `result` message of a run that succeeded. A run Claude Code reports as failed answers
+/// with what it said.
+fn finished(stdout: &str, exit: &Exit) -> io::Result<Value> {
     let Some(result) = result_of(stdout) else {
         if exit.code != Some(0) {
             return Err(exited(exit, stdout));
@@ -207,10 +213,7 @@ fn answer_of(stdout: &str, exit: &Exit) -> io::Result<Value> {
         };
         return Err(io::Error::other(format!("Claude Code said: {said}")));
     }
-    if result["structured_output"].is_object() {
-        return Ok(result["structured_output"].clone());
-    }
-    json_in(text).ok_or_else(|| io::Error::other("Claude's answer was not the JSON asked for"))
+    Ok(result)
 }
 
 /// The last `result` message in stdout, one message to a line.
@@ -230,7 +233,8 @@ fn json_in(text: &str) -> Option<Value> {
     value.is_object().then_some(value)
 }
 
-fn args(opts: &OneShot, format: Format) -> Vec<OsString> {
+/// `schema` asks for JSON of that shape.
+fn args(opts: &OneShot, schema: Option<&str>) -> Vec<OsString> {
     let mut args: Vec<&str> = vec!["-p"];
     if let Some(model) = &opts.model {
         args.extend(["--model", model]);
@@ -238,16 +242,10 @@ fn args(opts: &OneShot, format: Format) -> Vec<OsString> {
     if let Some(effort) = &opts.effort {
         args.extend(["--effort", effort]);
     }
-    match format {
-        Format::Text => args.extend(["--output-format", "text"]),
-        // `--verbose` puts every message on stdout, the `init` one with its account among them.
-        Format::Json { schema } => args.extend([
-            "--output-format",
-            "stream-json",
-            "--verbose",
-            "--json-schema",
-            schema,
-        ]),
+    // `--verbose` puts every message on stdout, the `init` one with its account among them.
+    args.extend(["--output-format", "stream-json", "--verbose"]);
+    if let Some(schema) = schema {
+        args.extend(["--json-schema", schema]);
     }
     args.push("--no-session-persistence");
     let tools = opts.tools.join(",");
@@ -277,8 +275,8 @@ mod tests {
 
     use super::*;
 
-    fn strings(opts: &OneShot, format: Format) -> Vec<String> {
-        args(opts, format)
+    fn strings(opts: &OneShot, schema: Option<&str>) -> Vec<String> {
+        args(opts, schema)
             .into_iter()
             .map(|arg| arg.into_string().unwrap())
             .collect()
@@ -311,7 +309,7 @@ mod tests {
             ..opts(System::Append("Write an issue.".into()))
         };
         assert_eq!(
-            strings(&reading, Format::Json { schema: "{}" }),
+            strings(&reading, Some("{}")),
             [
                 "-p",
                 "--model",

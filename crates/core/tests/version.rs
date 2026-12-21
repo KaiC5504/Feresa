@@ -1,3 +1,8 @@
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the tests' own short program runs"
+)]
+
 use std::process::Command;
 
 use feresa_core::store::migrations::MIGRATIONS;

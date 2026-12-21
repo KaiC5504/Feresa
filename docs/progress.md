@@ -9,7 +9,7 @@ Everything is on `main`: stage 1 (Claude chat), stage 2 (sessions, worktrees, te
 - Every GitHub call goes through the installed `gh`; `FERESA_GH_EXE` names another program. Tests use a fake `gh` and never post to GitHub.
 - Each Claude chat starts `feresa-core mcp --data-dir <dir> --thread <id>` as its MCP server, which calls the core over its socket per call.
 - The fake claude answers `draft an issue` by drafting "Fake issue" through that server, and `propose a batch` by proposing issues 1 and 2 as a card.
-- The New issue page's Write runs `claude -p` in the project's folder with tools that only read (decisions §12); the fake claude answers it with "Fake issue from a description", and a description with `bill an api key` shows the refusal of a run that is not on the subscription.
+- The New issue page's Write runs `claude -p` in the project's folder with tools that only read (decisions §12); the fake claude answers it with "Fake issue from a description", and a description with `bill an api key` shows the refusal of a run that is not on the subscription. A first message with `bill an api key` gets no title from the fake, the same refusal, and keeps its cut first message.
 
 Not built yet: Codex, settings, app tabs, the iPhone app.
 

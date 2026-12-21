@@ -2,6 +2,7 @@
 //! environment, starting it without a window, exchanging lines and ending its whole tree; and
 //! the drivers that turn what an agent says into a thread's events.
 
+mod alone;
 pub mod claude;
 pub mod driver;
 pub mod env;
@@ -11,6 +12,7 @@ pub mod lines;
 pub mod locate;
 pub mod process;
 
+pub use alone::{spawn_alone, spawn_alone_std};
 pub use driver::{
     AgentDriver, ChildLink, ClaudeDriver, Input, McpLaunch, Reattach, Reattached, Running,
     ThreadStart,

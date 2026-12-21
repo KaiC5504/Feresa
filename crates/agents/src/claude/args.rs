@@ -8,7 +8,7 @@ use feresa_protocol::{BATCH_TOOL, DRAFT_TOOL, MCP_SERVER, UPDATE_TOOL};
 use serde_json::json;
 
 use crate::driver::{McpLaunch, ThreadStart};
-use crate::env::scrubbed_env;
+use crate::env::claude_env;
 
 pub const DEFAULT_MODE: &str = "auto";
 
@@ -71,7 +71,7 @@ pub fn env(
     parent: impl IntoIterator<Item = (OsString, OsString)>,
     spec: &ThreadStart,
 ) -> Vec<(OsString, OsString)> {
-    let mut env = scrubbed_env(parent);
+    let mut env = claude_env(parent);
     // These models get the to-do tools only when asked for them.
     env.push(("CLAUDE_CODE_ENABLE_TODO_TOOLS".into(), "1".into()));
     env.push(("BUN_ENABLE_CRASH_REPORTING".into(), "0".into()));

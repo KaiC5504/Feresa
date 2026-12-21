@@ -304,7 +304,8 @@ async fn a_one_shot_question_goes_on_stdin_with_no_tools_settings_or_history() {
             "arg --model",
             "arg haiku",
             "arg --output-format",
-            "arg text",
+            "arg stream-json",
+            "arg --verbose",
             "arg --no-session-persistence",
             "arg --tools",
             "arg ",
@@ -327,6 +328,45 @@ async fn a_one_shot_question_that_fails_answers_with_its_stderr() {
         let (install, opts) = one_shot(Duration::from_secs(20));
         let err = oneshot::ask(&install, "fail", &opts).await.unwrap_err();
         assert!(err.to_string().contains("not logged in"), "{err}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_one_shot_question_on_an_api_key_is_ended_before_it_is_asked() {
+    within(async {
+        let (install, opts) = one_shot(Duration::from_secs(20));
+        let started = Instant::now();
+        let err = oneshot::ask(&install, "bill an api key", &opts)
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        assert_eq!(
+            err.to_string(),
+            "Claude Code would use an API key (ANTHROPIC_API_KEY), not the subscription"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "took {:?}",
+            started.elapsed()
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_fake_claude_names_a_chat_only_on_the_subscription() {
+    within(async {
+        let (mut install, opts) = one_shot(Duration::from_secs(20));
+        install.exe = PathBuf::from(env!("CARGO_BIN_EXE_feresa-fake-claude"));
+        let answer = oneshot::ask(&install, "Count to three", &opts)
+            .await
+            .unwrap();
+        assert_eq!(answer, "Counting test");
+        let err = oneshot::ask(&install, "Please bill an api key", &opts)
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
     })
     .await;
 }

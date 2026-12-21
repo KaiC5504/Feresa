@@ -1,6 +1,11 @@
 //! The child program the process tests run in place of a real agent; its first argument picks
 //! what it does.
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "a program of its own, with no engine in it"
+)]
+
 use std::io::{self, BufRead, Write};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
@@ -70,10 +75,17 @@ fn main() -> ExitCode {
             io::copy(&mut io::stdin(), &mut io::sink()).expect("read stdin");
             std::thread::sleep(AN_HOUR);
         }
-        // Started by the one-shot tests in place of `claude -p`: says what it was given.
+        // Started by the one-shot tests in place of `claude -p`: says what it was given, as the
+        // result of a run on the subscription.
         "-p" => {
             let mut prompt = String::new();
             io::Read::read_to_string(&mut io::stdin(), &mut prompt).expect("read stdin");
+            let init = |source: &str| {
+                println!(
+                    "{}",
+                    json!({"type": "system", "subtype": "init", "apiKeySource": source})
+                );
+            };
             match prompt.trim() {
                 "never answer" => std::thread::sleep(AN_HOUR),
                 "fail" => {
@@ -84,12 +96,19 @@ fn main() -> ExitCode {
                     println!(r#"{{"type":"result","subtype":"success","structured_output":{{}}}}"#);
                     return ExitCode::SUCCESS;
                 }
+                "bill an api key" => {
+                    init("ANTHROPIC_API_KEY");
+                    std::thread::sleep(AN_HOUR);
+                }
                 _ => {}
             }
-            for arg in &args[1..] {
-                println!("arg {arg}");
-            }
-            print!("stdin {prompt}");
+            init("none");
+            let mut said: String = args[1..].iter().map(|arg| format!("arg {arg}\n")).collect();
+            said.push_str(&format!("stdin {prompt}"));
+            println!(
+                "{}",
+                json!({"type": "result", "subtype": "success", "is_error": false, "result": said})
+            );
         }
         // find_claude asks any program for `--version`, this one included.
         "version" | "--version" => println!("9.9.9 (Claude Code)"),

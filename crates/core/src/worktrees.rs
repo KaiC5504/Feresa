@@ -773,6 +773,7 @@ fn slug(title: &str) -> String {
 }
 
 #[cfg(test)]
+#[expect(clippy::disallowed_methods, reason = "no engine runs in these tests")]
 mod tests {
     use super::*;
 
