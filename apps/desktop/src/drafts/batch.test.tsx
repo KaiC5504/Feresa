@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, within } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { ConnectionContext } from "../client/connection";
+import { ConnectionContext, RpcFailure } from "../client/connection";
 import { createFakeConnection } from "../client/fake";
 import { makeItem, renderChat, settle, stubLayout } from "../chat/testing";
 import { CHAT_SESSION_ID } from "../dev/chatFixtures";
@@ -223,6 +223,47 @@ describe("BatchCard", () => {
     await settle();
     expect(ticks(card)).toEqual(["true", "true"]);
     expect(card.queryByRole("button", { name: "In a session" })).toBeNull();
+  });
+
+  it("keeps an archived session's issue locked, as the GitHub page does", async () => {
+    // The core marks an issue with its session, archived or not.
+    const { card } = show({
+      issues: [14],
+      sessions: [{ ...session("shelf", [14]), archived: true } as Session],
+      hold: (conn) => {
+        const request = conn.request.bind(conn);
+        conn.request = async (name, params) => {
+          const answer = await request(name, params);
+          return name === "github.summary" ? { ...(answer as GithubSummary), session_id: "shelf" } : answer;
+        };
+      },
+    });
+    await settle();
+    expect(ticks(card)).toEqual(["false"]);
+    card.getByRole("button", { name: "In a session" });
+  });
+
+  it("offers Retry when GitHub could not be asked, and Not found only for a missing issue", async () => {
+    let down = true;
+    const { card } = show({
+      issues: [14, 404],
+      hold: (conn) => {
+        const request = conn.request.bind(conn);
+        conn.request = async (name, params) => {
+          if (name === "github.summary" && down && (params as { number: number }).number === 14)
+            throw new RpcFailure("github_unavailable", "gh did not answer.");
+          return request(name, params);
+        };
+      },
+    });
+    await settle();
+    expect(ticks(card)).toEqual(["false", "false"]);
+    expect(card.getAllByText("Not found")).toHaveLength(1);
+    down = false;
+    fireEvent.click(card.getByRole("button", { name: "Retry" }));
+    await settle();
+    expect(ticks(card)).toEqual(["true", "false"]);
+    expect(card.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
   it("opens each issue's session when they went to several", async () => {

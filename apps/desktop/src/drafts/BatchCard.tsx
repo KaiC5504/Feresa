@@ -1,8 +1,7 @@
-import { type Accessor, createMemo, createSignal, For, onCleanup, type Setter, Show } from "solid-js";
-import { useConnection } from "../client/connection";
-import { issuesOf } from "../github/links";
-import { STALE_MS, summariesFor } from "../panel/summaries";
-import type { GithubLink } from "../protocol/GithubLink";
+import { type Accessor, createMemo, createSignal, For, onCleanup, type Setter, Show, untrack } from "solid-js";
+import { RpcFailure, useConnection } from "../client/connection";
+import { issuesOf, linkOf } from "../github/links";
+import { summariesFor } from "../panel/summaries";
 import type { GithubSummary } from "../protocol/GithubSummary";
 import type { StepStatus } from "../protocol/StepStatus";
 import { messageOf } from "../state/app";
@@ -66,16 +65,15 @@ function Ready(props: {
   const [pressed, setPressed] = createSignal(false);
   const busy = () => env.startingIn(props.projectId);
 
-  const live = (id: string) => env.sessions().some((s) => s.id === id && !s.archived);
   const holder = (number: number) => {
     // A kept summary can name a session deleted since.
     const marked = summaries.of(number)?.session_id;
-    if (marked !== undefined && live(marked)) return marked;
+    if (marked !== undefined && env.sessions().some((s) => s.id === marked)) return marked;
     return env
       .sessions()
       .find((s) => s.project_id === props.projectId && !s.archived && issuesOf(s).some((issue) => issue.number === number))?.id;
   };
-  // Only an issue GitHub has confirmed open, so a wrong number or a closed issue never starts.
+  // Only an issue GitHub answered is open, so a wrong number or a pull request's never starts.
   const free = (number: number) => {
     const summary = summaries.of(number);
     if (summary?.kind !== "issue" || summary.state !== "open") return false;
@@ -86,16 +84,8 @@ function Ready(props: {
   const toggle = (number: number) =>
     setUnticked((now) => (now.includes(number) ? now.filter((n) => n !== number) : [...now, number]));
   const onlyHolder = createMemo(() => {
-    const ids = new Set(props.issues.map((n) => (free(n) ? undefined : holder(n))).filter((id) => id !== undefined));
+    const ids = new Set(props.issues.map((n) => (free(n) ? undefined : holder(n))));
     return ids.size === 1 ? [...ids][0] : undefined;
-  });
-
-  const linkOf = (summary: GithubSummary): GithubLink => ({
-    kind: "issue",
-    number: summary.number,
-    title: summary.title,
-    url: summary.url,
-    state: summary.state,
   });
   const openRow = (number: number) => {
     const known = summaries.of(number);
@@ -171,8 +161,8 @@ function Ready(props: {
             const state = () => summary()?.state;
             const held = () => (free(number) ? undefined : holder(number));
             const why = () => {
-              if (summaries.problem(number) !== undefined) return "Not found";
-              if (summary()?.kind === "pull") return "Pull request";
+              const problem = summaries.problem(number);
+              if (problem !== undefined) return problem.missing ? "Not found" : undefined;
               const now = state();
               return now !== undefined && now !== "open" ? stateWord(now) : undefined;
             };
@@ -194,7 +184,7 @@ function Ready(props: {
                 <button
                   type="button"
                   class="batch-row"
-                  title={summaries.problem(number) ?? summary()?.title}
+                  title={summaries.problem(number)?.message ?? summary()?.title}
                   onClick={() => openRow(number)}
                 >
                   <IssueMark state={state() ?? "open"} muted={state() === undefined} label={state() && stateWord(state()!)} />
@@ -202,6 +192,11 @@ function Ready(props: {
                   <Show when={why()}>{(text) => <span class="batch-why">{text()}</span>}</Show>
                   <span class="batch-number">{`#${number}`}</span>
                 </button>
+                <Show when={summaries.problem(number)?.missing === false}>
+                  <button type="button" class="batch-held" onClick={() => summaries.ask(number)}>
+                    Retry
+                  </button>
+                </Show>
                 <Show when={held()}>
                   {(id) => (
                     <button type="button" class="batch-held" onClick={() => env.showSession(id())}>
@@ -218,33 +213,49 @@ function Ready(props: {
   );
 }
 
-/** Each issue's summary as last seen, asked again when there is none or it is stale. */
+type Problem = { message: string; missing: boolean };
+
+/**
+ * Each issue's summary: the one last seen at once, and GitHub's answer each time the card shows,
+ * as a kept copy can be minutes old and the card decides what can start.
+ */
 function useSummaries(projectId: string, numbers: number[]) {
   const conn = useConnection();
   const kept = summariesFor(conn);
   const [seen, setSeen] = createSignal<ReadonlyMap<number, GithubSummary>>(new Map());
-  const [problems, setProblems] = createSignal<ReadonlyMap<number, string>>(new Map());
+  const [problems, setProblems] = createSignal<ReadonlyMap<number, Problem>>(new Map());
   let live = true;
   onCleanup(() => (live = false));
-  const put = <T,>(set: Setter<ReadonlyMap<number, T>>, number: number, value: T) =>
-    set((now) => new Map(now).set(number, value));
-  for (const number of numbers) {
-    const known = kept.get(projectId, "issue", number);
-    if (known !== undefined) put(setSeen, number, known.summary);
-    if (known !== undefined && Date.now() - known.at <= STALE_MS) continue;
+  const put = <T,>(set: Setter<ReadonlyMap<number, T>>, number: number, value: T | undefined) =>
+    set((now) => {
+      const next = new Map(now);
+      if (value === undefined) next.delete(number);
+      else next.set(number, value);
+      return next;
+    });
+  const ask = (number: number) => {
+    put(setProblems, number, undefined);
     conn.request("github.summary", { project_id: projectId, kind: "issue", number }).then(
       (found) => {
         kept.put(projectId, found);
         if (live) put(setSeen, number, found);
       },
       (error: unknown) => {
-        if (live && known === undefined) put(setProblems, number, messageOf(error));
+        if (!live || untrack(seen).has(number)) return;
+        const missing = error instanceof RpcFailure && error.code === "not_found";
+        put(setProblems, number, { message: messageOf(error), missing });
       },
     );
+  };
+  for (const number of numbers) {
+    const known = kept.get(projectId, "issue", number);
+    if (known !== undefined) put(setSeen, number, known.summary);
+    ask(number);
   }
   return {
     of: (number: number) => seen().get(number),
     problem: (number: number) => problems().get(number),
+    ask,
   };
 }
 
