@@ -89,8 +89,6 @@ export interface AppState {
   standIn(id: string): boolean;
   /** The store of a stand-in chat. */
   standInStore(threadId: string): ThreadStore | undefined;
-  /** The session that took a stand-in's place. */
-  madeFor(standInId: string): string | undefined;
   /**
    * Starts each issue in a session of its own, or all of them in one, each with its first message,
    * without showing any of them. An issue that fails does not stop the rest; resolves to those.
@@ -322,7 +320,6 @@ export function createAppState(conn: Connection, covered: Accessor<boolean> = ()
   type StandIn = { sessionId: string; threadId: string; open(): ThreadStore };
   const standInSessions = new Map<string, StandIn>();
   const standInChats = new Map<string, StandIn>();
-  const madeFor = new Map<string, string>();
   // Another start in the same project may finish first; what it made is no longer anyone's to hold.
   // Only changed together with `held`, which the lists follow.
   const handedOver = new Set<string>();
@@ -992,7 +989,6 @@ export function createAppState(conn: Connection, covered: Accessor<boolean> = ()
         await sent.catch(() => {});
         batch(() => {
           const shown = selectedSessionId() === sessionId;
-          madeFor.set(sessionId, madeSession.id);
           handedOver.add(madeSession.id);
           drop();
           // Its project may have been removed while it was being made.
@@ -1013,7 +1009,6 @@ export function createAppState(conn: Connection, covered: Accessor<boolean> = ()
 
     standIn: (id) => standInSessions.has(id) || standInChats.has(id),
     standInStore: (threadId) => standInChats.get(threadId)?.open(),
-    madeFor: (standInId) => madeFor.get(standInId),
 
     leftover,
 

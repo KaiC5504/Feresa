@@ -633,7 +633,6 @@ describe("app state", () => {
     const made = await started.made;
     expect(state.sessions().map((s) => s.id)).toEqual([made.sessionId]);
     expect(state.selectedSession()?.id).toBe(made.sessionId);
-    expect(state.madeFor(started.sessionId)).toBe(made.sessionId);
     expect(state.standIn(started.sessionId)).toBe(false);
     expect(state.tabs()).toEqual([chat(made.threadId)]);
     expect(returnedTo(chatDraftKey(made.threadId))?.text).toBe("And the tests");

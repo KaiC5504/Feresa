@@ -233,7 +233,10 @@ export function App(props: {
     startIssues: (projectId, issues, together) =>
       githubStore.startPicked(projectId, issues, together, (picked, both) => startIssues(projectId, picked, both)),
     startingIn: (projectId) => githubStore.starting(projectId),
-    showSession: (sessionId) => state.selectSession(sessionId),
+    showSession: (sessionId) => {
+      setStartIn();
+      state.selectSession(sessionId);
+    },
   };
   createEffect(
     on(startIn, (projectId) => {
@@ -244,29 +247,22 @@ export function App(props: {
     setStartIn();
     state.showGithub();
   };
-  // A stand-in giving way to the session it stood for is not the owner moving on.
-  createEffect(
-    on(
-      () => state.selectedSession()?.id,
-      (id, before) => {
-        if (before === undefined || state.madeFor(before) !== id) setStartIn();
-      },
-      { defer: true },
-    ),
-  );
+  // The start page closes only when the owner leaves it. The selection behind it can change on its
+  // own (the session behind is archived, deleted or its start fails), and that stays behind the page.
+  const addProject = async (path: string) => {
+    await state.addProject(path);
+    setStartIn();
+  };
   createEffect(() => {
     if (startIn() !== undefined && state.lists().state === "ready" && startProject() === undefined) setStartIn();
   });
-  // After the effect above, which closes the start page when the first session gets selected.
   let reopenStart = handover?.startIn;
-  createEffect(
-    on([() => state.lists().state, () => state.selectedSession()?.id], ([lists]) => {
-      if (reopenStart === undefined || lists !== "ready") return;
-      const projectId = reopenStart;
-      reopenStart = undefined;
-      openStart(projectId);
-    }),
-  );
+  createEffect(() => {
+    if (reopenStart === undefined || state.lists().state !== "ready") return;
+    const projectId = reopenStart;
+    reopenStart = undefined;
+    openStart(projectId);
+  });
 
   function start(projectId: string, picked: Start) {
     const from = state.startFrom();
@@ -551,15 +547,16 @@ export function App(props: {
   }
 
   const panelWanted = () => (!panelHidden() && wide() ? panelSession() : undefined);
-  // At start the panel is simply there when the first session's tabs come up, rather than easing in.
-  // Marked a microtask later, so the change that first shows a session still reads as unseen.
-  let sessionSeen = false;
-  createEffect(() => {
-    if (panelSession() !== undefined && !sessionSeen) queueMicrotask(() => (sessionSeen = true));
+  // The panel belongs to a session's tabs, so going to or from a page without it (the start page, the
+  // GitHub page, or the first tabs coming up at start) is another page: the panel is simply there or not.
+  // It eases only when the owner shows or hides it, or the window's width does, on a page that has it.
+  const panelTarget = createMemo<{ page: boolean; shown: boolean; snap: boolean }>((before) => {
+    const page = panelSession() !== undefined;
+    return { page, shown: panelWanted() !== undefined, snap: before !== undefined && before.page !== page };
   });
   const panelMotion = createPanelMotion(
-    () => panelWanted() !== undefined,
-    () => !sessionSeen || prefersReducedMotion(),
+    () => panelTarget().shown,
+    () => panelTarget().snap || prefersReducedMotion(),
   );
   // While it closes, the panel keeps the session it showed, so its cards fade out with it.
   const panelShown = createMemo<string | undefined>((last) =>
@@ -622,7 +619,7 @@ export function App(props: {
                 state.collapseProject(projectId, collapsed),
               )
             }
-            action={<AddProject icon label="Add project folder" pickFolder={pickFolder} addProject={state.addProject} />}
+            action={<AddProject icon label="Add project folder" pickFolder={pickFolder} addProject={addProject} />}
           />
         }
       >
@@ -729,7 +726,7 @@ export function App(props: {
                     title="Add a project to start"
                     text="A project is a folder on this PC. Sessions and their chats with agents work inside it."
                   >
-                    <AddProject pickFolder={pickFolder} addProject={state.addProject} />
+                    <AddProject pickFolder={pickFolder} addProject={addProject} />
                   </EmptyState>
                 </Match>
                 <Match when={state.selectedSession()}>

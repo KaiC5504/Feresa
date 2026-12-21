@@ -685,18 +685,91 @@ describe("new session", () => {
     page.getByRole("button", { name: "Mode: Edit without asking" });
   });
 
-  it("the_right_panel_and_its_toggle_hide_while_the_start_page_is_in_front", async () => {
+  it("the_right_panel_and_its_toggle_go_and_come_back_at_once_with_the_start_page", async () => {
     window.innerWidth = 1440;
     const { view } = show();
     await settle();
     view.getByRole("complementary", { name: "Session details" });
     view.getByRole("button", { name: "Hide right panel" });
-    await open(view, "Feresa");
-    await waitForElementToBeRemoved(() => view.queryByRole("complementary", { name: "Session details" }));
+    fireEvent.click(view.getByRole("button", { name: "New session in Feresa" }));
+    expect(view.queryByRole("complementary", { name: "Session details" })).toBeNull();
     expect(view.queryByRole("button", { name: /right panel/ })).toBeNull();
     fireEvent.keyDown(startPage(view)!, { key: "Escape" });
+    const panel = view.getByRole("complementary", { name: "Session details" });
+    expect(panel.closest(".motion-edge")?.getAttribute("data-motion")).toBe("open");
+  });
+
+  it("the_right_panel_goes_and_comes_back_at_once_with_the_github_page", async () => {
+    window.innerWidth = 1440;
+    const { view } = show();
     await settle();
-    view.getByRole("complementary", { name: "Session details" });
+    fireEvent.click(view.getByRole("button", { name: "GitHub" }));
+    expect(view.queryByRole("complementary", { name: "Session details" })).toBeNull();
+    fireEvent.click(view.getByRole("option", { name: /Typing lag under load/ }));
+    await settle();
+    const panel = view.getByRole("complementary", { name: "Session details" });
+    expect(panel.closest(".motion-edge")?.getAttribute("data-motion")).toBe("open");
+  });
+
+  it("the_right_panel_still_eases_when_the_owner_hides_and_shows_it_on_a_chat", async () => {
+    window.innerWidth = 1440;
+    const { view } = show();
+    await settle();
+    fireEvent.click(view.getByRole("button", { name: "Hide right panel" }));
+    const edge = () => view.getByRole("complementary", { name: "Session details" }).closest(".motion-edge");
+    expect(edge()?.getAttribute("data-motion")).toBe("closing");
+    await waitForElementToBeRemoved(() => view.queryByRole("complementary", { name: "Session details" }));
+
+    // Hidden by the owner, it stays hidden through the start page, and shows by easing in.
+    await open(view, "Feresa");
+    fireEvent.keyDown(startPage(view)!, { key: "Escape" });
+    await settle();
+    expect(view.queryByRole("complementary", { name: "Session details" })).toBeNull();
+    fireEvent.click(view.getByRole("button", { name: "Show right panel" }));
+    expect(edge()?.getAttribute("data-motion")).toBe("opening");
+  });
+
+  it("nothing_in_the_background_closes_the_start_page_or_what_is_typed_on_it", async () => {
+    const { conn, view } = show();
+    await settle();
+    const page = await open(view, "Feresa");
+    fireEvent.input(page.getByRole("textbox", { name: "Message" }), { target: { value: "Half a thought" } });
+    const stillThere = (what: string) => {
+      const box = startPage(view) && within(startPage(view)!).queryByRole("textbox", { name: "Message" });
+      expect((box as HTMLTextAreaElement | null)?.value, what).toBe("Half a thought");
+    };
+    const session = (id: string) => fixtures.sessions.find((s) => s.id === id)!;
+
+    conn.emit("session.changed", { ...session("snooze"), status: "idle" });
+    conn.emit("thread.alert", { thread_id: "snooze-claude", session_id: "snooze", kind: "finished", text: "Done" });
+    await settle();
+    stillThere("another session finished");
+
+    // The session behind the page goes, so the selection falls back to the first of its project.
+    conn.emit("session.changed", { ...session("issue-view"), archived: true });
+    await settle();
+    stillThere("the session behind was archived");
+
+    // The fallback moves to a session that lands at the top.
+    conn.emit("session.changed", {
+      ...session("toast"),
+      id: "made-elsewhere",
+      title: "Made elsewhere",
+      pinned: true,
+      pinned_position: -1,
+    });
+    await settle();
+    stillThere("a new session landed at the top");
+
+    conn.emit("session.removed", { session_id: "made-elsewhere" });
+    await settle();
+    stillThere("the session behind was deleted");
+
+    // Leaving stays the owner's: the page goes, with a session still in the list behind it.
+    fireEvent.keyDown(within(startPage(view)!).getByRole("textbox", { name: "Message" }), { key: "Escape" });
+    await settle();
+    expect(startPage(view)).toBeNull();
+    expect(view.getByTestId("chat").textContent).toBe("typing-lag-claude");
   });
 
   it("the_start_page_keeps_shortcuts_and_toasts_off_the_hidden_tabs", async () => {
