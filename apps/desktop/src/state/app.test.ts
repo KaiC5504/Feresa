@@ -140,6 +140,34 @@ describe("app state", () => {
     expect(called(conn, "session.list")).toHaveLength(2);
   });
 
+  it("a_session_picked_in_place_of_one_that_went_stays_when_another_lands_at_the_top", async () => {
+    localStorage.setItem("feresa.session", "snooze");
+    const { conn, state } = start();
+    await settle();
+    expect(state.selectedSession()?.id).toBe("snooze");
+
+    conn.emit("session.changed", { ...fixtures.sessions.find((s) => s.id === "snooze")!, archived: true });
+    await settle();
+    expect(state.selectedSession()?.id).toBe("widget-date");
+    conn.emit("session.changed", session("made-elsewhere", "canvasalert", { position: -1 }));
+    await settle();
+    expect(state.selectedSession()?.id).toBe("widget-date");
+
+    conn.emit("session.removed", { session_id: "widget-date" });
+    await settle();
+    expect(state.selectedSession()?.id).toBe("made-elsewhere");
+  });
+
+  it("a_first_session_picked_at_start_stays_when_another_lands_at_the_top", async () => {
+    localStorage.setItem("feresa.session", "long-gone");
+    const { conn, state } = start();
+    await settle();
+    expect(state.selectedSession()?.id).toBe("issue-view");
+    conn.emit("session.changed", session("made-elsewhere", "feresa", { pinned: true, pinned_position: -1 }));
+    await settle();
+    expect(state.selectedSession()?.id).toBe("issue-view");
+  });
+
   it("a_list_reply_never_undoes_an_event_that_arrived_while_it_was_on_its_way", async () => {
     const lists = heldReplies(["project.list", "session.list"]);
     const { conn, state } = start(fixtures, lists.conn);

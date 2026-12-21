@@ -106,6 +106,25 @@ describe("panel motion", () => {
     expect(panel.phase()).toBe("closing");
   });
 
+  it("a_snap_asked_for_mid_move_ends_the_move_where_it_was_going", () => {
+    const [snap, setSnap] = createSignal(false);
+    const [shown, setShown] = createSignal(true);
+    const panel = createRoot(() => createPanelMotion(shown, snap));
+    setShown(false);
+    expect(panel.phase()).toBe("closing");
+    setSnap(true);
+    expect(panel.phase()).toBe("closed");
+    expect(vi.getTimerCount()).toBe(0);
+
+    setSnap(false);
+    setShown(true);
+    expect(panel.phase()).toBe("opening");
+    setSnap(true);
+    expect(panel.phase()).toBe("open");
+    expect(panel.expanded()).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("snaps_both_ways_under_reduced_motion", () => {
     const { panel, setShown } = motion(true, true);
     setShown(false);

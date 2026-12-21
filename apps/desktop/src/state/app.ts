@@ -366,6 +366,17 @@ export function createAppState(conn: Connection, covered: Accessor<boolean> = ()
   const selectedProjectId = createMemo(() => selection().projectId);
   const selectedSession = () => shownSessions().find((s) => s.id === selectedSessionId());
   const selectedProject = () => projects.list().find((p) => p.id === selectedProjectId());
+  // A session picked in place of one that is gone is kept, so one landing at the top later does not
+  // take its place. A wanted session only held back while a start is made is still waited for.
+  createEffect(() => {
+    const now = selection();
+    const want = wanted();
+    if (now.sessionId === undefined || now.sessionId === want.sessionId) return;
+    const there = sessions
+      .list()
+      .some((s) => s.id === want.sessionId && !s.archived && projects.list().some((p) => p.id === s.project_id));
+    if (!there) setWanted(now);
+  });
 
   // Only the newest reload's replies are applied, so a reconnect flap or a retry cannot step back.
   let reloads = 0;
