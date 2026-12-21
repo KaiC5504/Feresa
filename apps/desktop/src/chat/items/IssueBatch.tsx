@@ -17,6 +17,7 @@ export function IssueBatch(props: ItemProps) {
       status={body().status}
       projectId={projectId()}
       unticked={props.store.local<number[]>(props.item().id, "unticked", [])}
+      problem={props.store.local<string | undefined>(props.item().id, "problem", undefined)}
     />
   );
 }

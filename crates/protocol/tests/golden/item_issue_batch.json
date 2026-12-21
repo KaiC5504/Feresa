@@ -1,0 +1,11 @@
+{
+  "id": "i10",
+  "turn_id": "u3",
+  "at_ms": 1766200000000,
+  "body": {
+    "type": "issue_batch",
+    "issues": [14, 15, 16],
+    "reason": "All in how a chat starts its agent.",
+    "status": "done"
+  }
+}

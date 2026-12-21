@@ -1,7 +1,8 @@
 //! Feresa's MCP server, which each Claude chat starts as `feresa-core mcp --data-dir <dir>
 //! --thread <id>`: MCP's stdio transport (one JSON-RPC 2.0 message per line) spoken by hand, with
-//! three tools for draft issues and one that proposes issues to work on together. Each tool call reads `core.json` and opens a connection of its
-//! own, so the server outlives a core restart. Stdout carries nothing but JSON-RPC.
+//! three tools for draft issues and one that proposes issues to work on together. Each draft
+//! tool call reads `core.json` and opens a connection of its own, so the server outlives a core
+//! restart. Stdout carries nothing but JSON-RPC.
 
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -289,7 +290,7 @@ fn tools() -> Value {
         },
         {
             "name": "propose_issue_batch",
-            "description": "Propose open issues of this chat's project that one session can work on together, in one worktree. It shows in the chat as a card the owner starts the session from; nothing starts until they press it. Call it once per batch. Leave out issues already in a session.",
+            "description": "Propose open issues of this chat's project that one session can work on together, in one worktree. It shows in the chat as a card the owner starts the session from; nothing starts until they press it. Call it once per batch.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

@@ -141,8 +141,8 @@ fn console() {
     }
 }
 
-/// Answers `initialize`, and a `draft_issue` call with a title as Feresa would; any other
-/// request gets a tool error.
+/// Answers `initialize`, a `draft_issue` call with a title and a `propose_issue_batch` call with
+/// issues as Feresa would; any other request gets a tool error.
 fn mcp() {
     let mut out = io::stdout().lock();
     for line in io::stdin().lock().lines() {
@@ -165,6 +165,12 @@ fn mcp() {
             {
                 let text = feresa_protocol::draft_result_text(DRAFT_ID);
                 json!({"content": [{"type": "text", "text": text}], "isError": false})
+            }
+            Some("tools/call")
+                if params["name"] == "propose_issue_batch"
+                    && params["arguments"]["issues"].is_array() =>
+            {
+                json!({"content": [{"type": "text", "text": "Shown."}], "isError": false})
             }
             _ => json!({"content": [{"type": "text", "text": "unexpected"}], "isError": true}),
         };

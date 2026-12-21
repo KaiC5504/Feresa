@@ -11,6 +11,8 @@ import { useDraftsEnv } from "./context";
 import { IssueMark, stateWord } from "./icons";
 import "./drafts.css";
 
+type Kept<T> = [Accessor<T>, Setter<T>];
+
 /**
  * Issues Claude proposed for one session, as the GitHub page's ticks would pick them: the owner
  * unticks any, then starts one session and worktree for the rest, or a session each.
@@ -22,7 +24,9 @@ export function BatchCard(props: {
   /** The chat's project; unknown while its session loads. */
   projectId?: string;
   /** The issues the owner unticked, kept by the chat as its rows come and go. */
-  unticked: [Accessor<number[]>, Setter<number[]>];
+  unticked: Kept<number[]>;
+  /** Why the last start failed, kept the same way. */
+  problem: Kept<string | undefined>;
 }) {
   const working = () => props.status === "pending" || props.status === "running";
   return (
@@ -51,64 +55,72 @@ function Ready(props: {
   issues: number[];
   reason: string;
   projectId: string;
-  unticked: [Accessor<number[]>, Setter<number[]>];
+  unticked: Kept<number[]>;
+  problem: Kept<string | undefined>;
 }) {
   const env = useDraftsEnv();
-  const summaries = useSummaries(() => props.projectId, () => props.issues);
+  const summaries = useSummaries(props.projectId, props.issues);
   const [unticked, setUnticked] = props.unticked;
-  const [starting, setStarting] = createSignal(false);
-  const [problem, setProblem] = createSignal<string>();
+  const [problem, setProblem] = props.problem;
+  // Only the card that was pressed says so; any other start in the project just holds it.
+  const [pressed, setPressed] = createSignal(false);
+  const busy = () => env.startingIn(props.projectId);
 
+  const live = (id: string) => env.sessions().some((s) => s.id === id && !s.archived);
   const holder = (number: number) => {
+    // A kept summary can name a session deleted since.
     const marked = summaries.of(number)?.session_id;
-    if (marked !== undefined) return marked;
+    if (marked !== undefined && live(marked)) return marked;
     return env
       .sessions()
       .find((s) => s.project_id === props.projectId && !s.archived && issuesOf(s).some((issue) => issue.number === number))?.id;
   };
+  // Only an issue GitHub has confirmed open, so a wrong number or a closed issue never starts.
   const free = (number: number) => {
+    const summary = summaries.of(number);
+    if (summary?.kind !== "issue" || summary.state !== "open") return false;
     const id = holder(number);
-    const state = summaries.of(number)?.state;
-    return (id === undefined || env.leftover(id)) && (state === undefined || state === "open");
+    return id === undefined || env.leftover(id);
   };
   const ticked = createMemo(() => props.issues.filter((n) => free(n) && !unticked().includes(n)));
   const toggle = (number: number) =>
     setUnticked((now) => (now.includes(number) ? now.filter((n) => n !== number) : [...now, number]));
-  // Once none is left to start, the card points at the session they went to.
-  const started = createMemo(() => {
-    if (props.issues.some(free)) return undefined;
-    const ids = new Set(props.issues.map(holder).filter((id) => id !== undefined));
+  const onlyHolder = createMemo(() => {
+    const ids = new Set(props.issues.map((n) => (free(n) ? undefined : holder(n))).filter((id) => id !== undefined));
     return ids.size === 1 ? [...ids][0] : undefined;
   });
-  const settled = () => !props.issues.some(free);
 
-  const linkOf = (number: number): GithubLink => {
+  const linkOf = (summary: GithubSummary): GithubLink => ({
+    kind: "issue",
+    number: summary.number,
+    title: summary.title,
+    url: summary.url,
+    state: summary.state,
+  });
+  const openRow = (number: number) => {
     const known = summaries.of(number);
     const repo = env.repoOf(props.projectId);
-    return {
-      kind: "issue",
-      number,
-      title: known?.title ?? `#${number}`,
-      url: known?.url ?? (repo === undefined ? "" : `https://github.com/${repo}/issues/${number}`),
-      ...(known === undefined ? {} : { state: known.state }),
-    };
+    if (known !== undefined) env.openIssue(linkOf(known), props.projectId);
+    else if (repo !== undefined)
+      env.openIssue({ kind: "issue", number, title: `#${number}`, url: `https://github.com/${repo}/issues/${number}` }, props.projectId);
   };
 
   function start(together: boolean) {
     const startIssues = env.startIssues;
-    if (startIssues === undefined || ticked().length === 0) return;
-    setStarting(true);
+    const picked = ticked().flatMap((n) => summaries.of(n) ?? []);
+    if (startIssues === undefined || picked.length === 0 || busy()) return;
+    setPressed(true);
     setProblem();
-    startIssues(props.projectId, ticked().map(linkOf), together).then(
+    startIssues(props.projectId, picked.map(linkOf), together).then(
       (failed) => {
-        setStarting(false);
+        setPressed(false);
         if (failed.length > 0) {
           const numbers = failed.map((f) => `#${f.link.number}`).join(", ");
           setProblem(`${numbers} did not start: ${failed[0]!.message}`);
         }
       },
       (error: unknown) => {
-        setStarting(false);
+        setPressed(false);
         setProblem(messageOf(error));
       },
     );
@@ -120,29 +132,33 @@ function Ready(props: {
         <BatchMark />
         <span class="draft-title">{titleOf(props.issues)}</span>
         <span class="draft-acts">
-          <Show when={!settled() && env.startIssues !== undefined}>
+          <Show
+            when={ticked().length > 0 && env.startIssues !== undefined}
+            fallback={
+              <Show when={onlyHolder()}>
+                {(id) => (
+                  <Button size="sm" onClick={() => env.showSession(id())}>
+                    Open session
+                  </Button>
+                )}
+              </Show>
+            }
+          >
             <Show
               when={ticked().length > 1}
               fallback={
-                <Button kind="primary" size="sm" disabled={starting() || ticked().length === 0} onClick={() => start(true)}>
-                  {starting() ? "Starting…" : "Start session"}
+                <Button kind="primary" size="sm" disabled={busy()} onClick={() => start(true)}>
+                  {pressed() ? "Starting…" : "Start session"}
                 </Button>
               }
             >
-              <Button size="sm" disabled={starting()} onClick={() => start(false)}>
+              <Button kind="primary" size="sm" disabled={busy()} onClick={() => start(true)}>
+                {pressed() ? "Starting…" : "One session"}
+              </Button>
+              <Button size="sm" disabled={busy()} onClick={() => start(false)}>
                 {`${ticked().length} sessions`}
               </Button>
-              <Button kind="primary" size="sm" disabled={starting()} onClick={() => start(true)}>
-                {starting() ? "Starting…" : "One session"}
-              </Button>
             </Show>
-          </Show>
-          <Show when={started()}>
-            {(id) => (
-              <Button size="sm" onClick={() => env.showSession(id())}>
-                Open session
-              </Button>
-            )}
           </Show>
         </span>
         <span class="draft-meta">{props.reason}</span>
@@ -153,22 +169,24 @@ function Ready(props: {
           {(number) => {
             const summary = () => summaries.of(number);
             const state = () => summary()?.state;
-            const locked = () => !free(number);
+            const held = () => (free(number) ? undefined : holder(number));
             const why = () => {
-              if (holder(number) !== undefined && !free(number)) return "In a session";
+              if (summaries.problem(number) !== undefined) return "Not found";
+              if (summary()?.kind === "pull") return "Pull request";
               const now = state();
               return now !== undefined && now !== "open" ? stateWord(now) : undefined;
             };
+            const on = () => free(number) && !unticked().includes(number);
             return (
-              <li classList={{ "batch-off": locked() || unticked().includes(number) }}>
+              <li classList={{ "batch-off": !on() }}>
                 <button
                   type="button"
                   role="checkbox"
                   class="batch-tick"
-                  aria-checked={!locked() && !unticked().includes(number)}
+                  aria-checked={on()}
                   aria-label={`Include #${number}`}
-                  title={why()}
-                  disabled={locked() || starting()}
+                  title={held() !== undefined ? "Already in a session" : why()}
+                  disabled={!free(number) || busy()}
                   onClick={() => toggle(number)}
                 >
                   <TickMark />
@@ -177,13 +195,20 @@ function Ready(props: {
                   type="button"
                   class="batch-row"
                   title={summaries.problem(number) ?? summary()?.title}
-                  onClick={() => env.openIssue(linkOf(number))}
+                  onClick={() => openRow(number)}
                 >
                   <IssueMark state={state() ?? "open"} muted={state() === undefined} label={state() && stateWord(state()!)} />
                   <span class="batch-title">{summary()?.title ?? `Issue #${number}`}</span>
                   <Show when={why()}>{(text) => <span class="batch-why">{text()}</span>}</Show>
                   <span class="batch-number">{`#${number}`}</span>
                 </button>
+                <Show when={held()}>
+                  {(id) => (
+                    <button type="button" class="batch-held" onClick={() => env.showSession(id())}>
+                      In a session
+                    </button>
+                  )}
+                </Show>
               </li>
             );
           }}
@@ -194,27 +219,26 @@ function Ready(props: {
 }
 
 /** Each issue's summary as last seen, asked again when there is none or it is stale. */
-function useSummaries(projectId: () => string, numbers: () => number[]) {
+function useSummaries(projectId: string, numbers: number[]) {
   const conn = useConnection();
   const kept = summariesFor(conn);
   const [seen, setSeen] = createSignal<ReadonlyMap<number, GithubSummary>>(new Map());
   const [problems, setProblems] = createSignal<ReadonlyMap<number, string>>(new Map());
   let live = true;
   onCleanup(() => (live = false));
-  const project = projectId();
   const put = <T,>(set: Setter<ReadonlyMap<number, T>>, number: number, value: T) =>
     set((now) => new Map(now).set(number, value));
-  for (const number of numbers()) {
-    const known = kept.get(project, "issue", number);
+  for (const number of numbers) {
+    const known = kept.get(projectId, "issue", number);
     if (known !== undefined) put(setSeen, number, known.summary);
     if (known !== undefined && Date.now() - known.at <= STALE_MS) continue;
-    conn.request("github.summary", { project_id: project, kind: "issue", number }).then(
+    conn.request("github.summary", { project_id: projectId, kind: "issue", number }).then(
       (found) => {
-        kept.put(project, found);
+        kept.put(projectId, found);
         if (live) put(setSeen, number, found);
       },
       (error: unknown) => {
-        if (live) put(setProblems, number, messageOf(error));
+        if (live && known === undefined) put(setProblems, number, messageOf(error));
       },
     );
   }

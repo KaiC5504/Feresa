@@ -699,6 +699,15 @@ fn item_issue_draft() {
 }
 
 #[test]
+fn item_issue_batch() {
+    let item: Item = golden("item_issue_batch.json");
+    let ItemBody::IssueBatch { issues, status, .. } = item.body else {
+        panic!("not an issue batch");
+    };
+    assert_eq!((issues, status), (vec![14, 15, 16], StepStatus::Done));
+}
+
+#[test]
 fn session_with_links() {
     let session: Session = golden("session_with_links.json");
     assert_eq!(session.issue.map(|link| link.number), Some(57));

@@ -78,6 +78,7 @@ function show(ui: () => JSX.Element, drafts: IssueDraft[] = [draft("d1")], befor
           openIssue: () => {},
           sessions: () => [],
           leftover: () => false,
+          startingIn: () => false,
           showSession: () => {},
         }}
       >

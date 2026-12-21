@@ -7,14 +7,16 @@ import type { StartFailure } from "../state/app";
 export type DraftsEnv = {
   /** The project's repository as `owner/repo`, when it has a GitHub remote. */
   repoOf(projectId: string): string | undefined;
-  /** Shows an issue or pull request; the app opens it on its GitHub page. */
-  openIssue(link: GithubLink): void;
+  /** Shows an issue or pull request; the app opens it on its project's GitHub page, found by its URL when not given. */
+  openIssue(link: GithubLink, projectId?: string): void;
   /** Every session, for which issues are already in one. */
   sessions(): Session[];
   /** A session a start made but not its first chat, whose issues can be started again. */
   leftover(sessionId: string): boolean;
   /** Starts issues as the GitHub page's start bar does; resolves to the ones that did not start. */
   startIssues?(projectId: string, issues: GithubLink[], together: boolean): Promise<StartFailure[]>;
+  /** Whether a start of the project's issues is under way, from anywhere. */
+  startingIn(projectId: string): boolean;
   showSession(sessionId: string): void;
 };
 
@@ -23,6 +25,7 @@ export const DraftsContext: Context<DraftsEnv> = createContext<DraftsEnv>({
   openIssue: (link) => openLink(link.url),
   sessions: () => [],
   leftover: () => false,
+  startingIn: () => false,
   showSession: () => {},
 });
 

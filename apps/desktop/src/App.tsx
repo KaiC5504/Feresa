@@ -227,10 +227,12 @@ export function App(props: {
   };
   const draftsEnv: DraftsEnv = {
     repoOf,
-    openIssue: (link) => openGithubLink(link),
+    openIssue: (link, projectId) => openGithubLink(link, projectId),
     sessions: () => state.sessions(),
     leftover: (sessionId) => state.leftover(sessionId),
-    startIssues,
+    startIssues: (projectId, issues, together) =>
+      githubStore.startPicked(projectId, issues, together, (picked, both) => startIssues(projectId, picked, both)),
+    startingIn: (projectId) => githubStore.starting(projectId),
     showSession: (sessionId) => state.selectSession(sessionId),
   };
   createEffect(
@@ -329,7 +331,7 @@ export function App(props: {
     );
   }
 
-  /** Starts ticked issues on the picks the start page would open with, staying on the GitHub page. */
+  /** Starts issues on the picks the start page would open with, staying on the page they were picked on. */
   async function startIssues(projectId: string, issues: GithubLink[], together: boolean) {
     const { model, effort, mode } = latestMeta();
     return state.startIssues(

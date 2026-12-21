@@ -9,6 +9,7 @@ import type { ThreadEvent } from "../protocol/ThreadEvent";
 import type { ThreadMeta } from "../protocol/ThreadMeta";
 import { ChatView } from "./ChatView";
 import type { ThreadStore } from "./threadStore";
+import { DraftsContext, type DraftsEnv, useDraftsEnv } from "../drafts/context";
 
 /** jsdom has no layout: every element reports this viewport height, and items measure as nothing. */
 export const VIEWPORT_H = 800;
@@ -57,6 +58,7 @@ export function renderChat(
     count?: number;
     workdir?: string;
     meta?: Partial<ThreadMeta>;
+    drafts?: DraftsEnv;
   } = {},
 ) {
   const seed = chatFixtures({ count: options.count ?? 40 });
@@ -77,7 +79,9 @@ export function renderChat(
   };
   const view = render(() => (
     <ConnectionContext.Provider value={conn}>
-      <ChatView threadId={CHAT_THREAD_ID} workdir={options.workdir} onStore={hold} />
+      <DraftsContext.Provider value={options.drafts ?? useDraftsEnv()}>
+        <ChatView threadId={CHAT_THREAD_ID} workdir={options.workdir} onStore={hold} />
+      </DraftsContext.Provider>
     </ConnectionContext.Provider>
   ));
   const emit = (event: ThreadEvent, at = ++seq) => {

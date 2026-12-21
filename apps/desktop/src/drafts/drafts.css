@@ -288,3 +288,17 @@
   font-family: var(--font-code);
   font-size: var(--fs-code);
 }
+
+.batch-held {
+  flex: none;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--r-pill);
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.batch-held:hover {
+  background: var(--tone);
+  color: var(--text);
+}

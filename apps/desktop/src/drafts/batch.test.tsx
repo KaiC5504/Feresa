@@ -3,7 +3,8 @@ import { createSignal } from "solid-js";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { ConnectionContext } from "../client/connection";
 import { createFakeConnection } from "../client/fake";
-import { settle, stubLayout } from "../chat/testing";
+import { makeItem, renderChat, settle, stubLayout } from "../chat/testing";
+import { CHAT_SESSION_ID } from "../dev/chatFixtures";
 import type { GithubLink } from "../protocol/GithubLink";
 import type { GithubSummary } from "../protocol/GithubSummary";
 import type { Project } from "../protocol/Project";
@@ -11,7 +12,7 @@ import type { Session } from "../protocol/Session";
 import type { StepStatus } from "../protocol/StepStatus";
 import type { StartFailure } from "../state/app";
 import { BatchCard } from "./BatchCard";
-import { DraftsContext } from "./context";
+import { DraftsContext, type DraftsEnv } from "./context";
 
 beforeAll(stubLayout);
 afterEach(() => {
@@ -22,7 +23,7 @@ afterEach(() => {
 const project: Project = {
   id: "feresa",
   name: "Feresa",
-  path: "D:\Repos\Apps\Feresa",
+  path: "D:\\Repos\\Apps\\Feresa",
   is_git: true,
   github: { owner: "KaiC5504", repo: "Feresa" },
   created_ms: 0,
@@ -58,7 +59,9 @@ function show(options: {
   issues?: number[];
   status?: StepStatus;
   sessions?: Session[];
+  leftover?: string[];
   start?: (issues: GithubLink[], together: boolean) => Promise<StartFailure[]>;
+  hold?: (conn: ReturnType<typeof createFakeConnection>) => void;
 }) {
   const conn = createFakeConnection({
     projects: [project],
@@ -69,7 +72,9 @@ function show(options: {
       pages: { issue: [issue(14, "Idle chat starts late"), issue(15, "Core not answering"), issue(16, "Retry does not send"), issue(9, "Old", "completed")] },
     },
   });
+  options.hold?.(conn);
   const [sessions, setSessions] = createSignal(options.sessions ?? []);
+  const [busy, setBusy] = createSignal(false);
   const started: { issues: GithubLink[]; together: boolean }[] = [];
   const shown: string[] = [];
   const view = render(() => (
@@ -79,7 +84,8 @@ function show(options: {
           repoOf: () => "KaiC5504/Feresa",
           openIssue: () => {},
           sessions,
-          leftover: () => false,
+          leftover: (id) => options.leftover?.includes(id) === true,
+          startingIn: busy,
           showSession: (id) => shown.push(id),
           startIssues: async (_project, issues, together) => {
             started.push({ issues, together });
@@ -93,11 +99,12 @@ function show(options: {
           status={options.status ?? "done"}
           projectId="feresa"
           unticked={createSignal<number[]>([])}
+          problem={createSignal<string>()}
         />
       </DraftsContext.Provider>
     </ConnectionContext.Provider>
   ));
-  return { view, started, shown, setSessions, card: within(view.container) };
+  return { view, started, shown, setSessions, setBusy, card: within(view.container) };
 }
 
 const ticks = (card: ReturnType<typeof show>["card"]) =>
@@ -151,7 +158,7 @@ describe("BatchCard", () => {
     await settle();
     expect(ticks(card)).toEqual(["true", "false", "false"]);
     expect((card.getByRole("checkbox", { name: "Include #15" }) as HTMLButtonElement).disabled).toBe(true);
-    card.getByText("In a session");
+    card.getByRole("button", { name: "In a session" });
     card.getByText("Closed");
     fireEvent.click(card.getByRole("button", { name: "Start session" }));
     await settle();
@@ -168,6 +175,72 @@ describe("BatchCard", () => {
     expect(shown).toEqual(["s9"]);
   });
 
+  it("ticks an issue only once GitHub says it is open", async () => {
+    let release = () => {};
+    const { card, started } = show({
+      issues: [14, 404],
+      hold: (conn) => {
+        const request = conn.request.bind(conn);
+        conn.request = async (name, params) => {
+          if (name === "github.summary" && (params as { number: number }).number === 14)
+            await new Promise<void>((resolve) => (release = resolve));
+          return request(name, params);
+        };
+      },
+    });
+    await settle();
+    expect(ticks(card)).toEqual(["false", "false"]);
+    card.getByText("Not found");
+    expect(card.queryByRole("button", { name: "Start session" })).toBeNull();
+    release();
+    await settle();
+    expect(ticks(card)).toEqual(["true", "false"]);
+    fireEvent.click(card.getByRole("button", { name: "Start session" }));
+    await settle();
+    expect(started[0]!.issues.map((link) => link.number)).toEqual([14]);
+  });
+
+  it("holds while any start in the project runs", async () => {
+    const { card, started, setBusy } = show({});
+    await settle();
+    setBusy(true);
+    await settle();
+    const one = card.getByRole("button", { name: "One session" }) as HTMLButtonElement;
+    expect(one.disabled).toBe(true);
+    fireEvent.click(one);
+    expect(started).toHaveLength(0);
+    setBusy(false);
+    await settle();
+    expect(one.disabled).toBe(false);
+  });
+
+  it("trusts a session only while it still exists, and offers a leftover's issues again", async () => {
+    localStorage.setItem(
+      "feresa.github.summaries",
+      JSON.stringify([["feresa/issue/14", { summary: { ...issue(14, "Idle chat starts late"), session_id: "gone" }, at: Date.now() }]]),
+    );
+    const { card } = show({ issues: [14, 15], sessions: [session("half-made", [15])], leftover: ["half-made"] });
+    await settle();
+    expect(ticks(card)).toEqual(["true", "true"]);
+    expect(card.queryByRole("button", { name: "In a session" })).toBeNull();
+  });
+
+  it("opens each issue's session when they went to several", async () => {
+    const { card, shown } = show({ sessions: [session("s1", [14]), session("s2", [15, 16])] });
+    await settle();
+    expect(card.queryByRole("button", { name: "Open session" })).toBeNull();
+    const held = card.getAllByRole("button", { name: "In a session" });
+    expect(held).toHaveLength(3);
+    fireEvent.click(held[1]!);
+    expect(shown).toEqual(["s2"]);
+  });
+
+  it("says why a call ended without a card", async () => {
+    const { card } = show({ status: "failed" });
+    await settle();
+    card.getByText("Couldn't propose these issues");
+  });
+
   it("says which issues did not start", async () => {
     const { card } = show({
       start: async (issues) => issues.map((link) => ({ link, message: "git said no." })),
@@ -176,5 +249,41 @@ describe("BatchCard", () => {
     fireEvent.click(card.getByRole("button", { name: "One session" }));
     await settle();
     card.getByText("#14, #15, #16 did not start: git said no.");
+  });
+});
+
+describe("the chat's issue_batch item", () => {
+  it("finds the project from the chat's session and keeps the unticks with the chat", async () => {
+    localStorage.setItem(
+      "feresa.github.summaries",
+      JSON.stringify(
+        [issue(14, "Idle chat starts late"), issue(15, "Core not answering")].map((s) => [`feresa/issue/${s.number}`, { summary: s, at: Date.now() }]),
+      ),
+    );
+    const started: GithubLink[][] = [];
+    const drafts: DraftsEnv = {
+      repoOf: () => "KaiC5504/Feresa",
+      openIssue: () => {},
+      sessions: () => [{ ...session(CHAT_SESSION_ID, [1]), issue: undefined, more_issues: [] } as unknown as Session],
+      leftover: () => false,
+      startingIn: () => false,
+      showSession: () => {},
+      startIssues: async (_project, issues) => {
+        started.push(issues);
+        return [];
+      },
+    };
+    const view = renderChat({
+      items: [makeItem("b", { type: "issue_batch", issues: [14, 15], reason: "Same files.", status: "done" })],
+      drafts,
+    });
+    await settle();
+    const row = within(view.container.querySelector<HTMLElement>('[data-item-id="b"]')!);
+    row.getByText("Idle chat starts late");
+    fireEvent.click(row.getByRole("checkbox", { name: "Include #15" }));
+    expect(view.store().local<number[]>("b", "unticked", [])[0]()).toEqual([15]);
+    fireEvent.click(row.getByRole("button", { name: "Start session" }));
+    await settle();
+    expect(started.map((issues) => issues.map((link) => link.number))).toEqual([[14]]);
   });
 });
