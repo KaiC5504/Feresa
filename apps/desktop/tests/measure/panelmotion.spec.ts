@@ -262,3 +262,67 @@ describe.each(SCALES)("panel motion on a long chat at display scale %s", (scale)
     expect(after.at(-1)).toBeCloseTo(360, 0);
   });
 });
+
+type Box = { left: number; top: number; width: number } | null;
+
+/** Clicks `press`, then reads where `parts` are on the first frame after it and again 600 ms later, once a close would be over. */
+function pressAndRead(page: Page, press: string, parts: string[]) {
+  return page.evaluate(
+    ([press, parts]) =>
+      new Promise<{ first: Box[]; later: Box[] }>((resolve) => {
+        const read = () =>
+          parts.map((part) => {
+            const box = document.querySelector(part)?.getBoundingClientRect();
+            return box === undefined ? null : { left: Math.round(box.left), top: Math.round(box.top), width: Math.round(box.width) };
+          });
+        document.querySelector<HTMLElement>(press)!.click();
+        requestAnimationFrame(() => {
+          const first = read();
+          setTimeout(() => resolve({ first, later: read() }), 600);
+        });
+      }),
+    [press, parts] as const,
+  );
+}
+
+describe.each(SCALES)("pages without the right panel at display scale %s", (scale) => {
+  let page: Page;
+
+  beforeAll(async () => {
+    const context = await browser.newContext({ viewport: { width: WIDTH, height: HEIGHT }, deviceScaleFactor: scale });
+    page = await context.newPage();
+    await page.goto(url);
+    await page.locator(".right-panel").waitFor();
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    await page.waitForTimeout(300);
+  });
+
+  afterAll(async () => {
+    await page.context().close();
+  });
+
+  // The first session row is the one in front, so coming back shows the same chat.
+  const backToChat = async () => {
+    const back = await pressAndRead(page, ".sidebar-row", [".right-panel-edge", ".chat-view .composer-dock"]);
+    expect(back.first[0]?.width, "the panel is open on the first frame back").toBe(360);
+    expect(back.later, "nothing moves on the way back").toEqual(back.first);
+  };
+
+  it("shows the start page at its own width from the first frame after +, and the chat with its panel open after", async () => {
+    const start = await pressAndRead(page, 'button[aria-label^="New session in "]', [
+      ".start-title",
+      ".start-page .composer-dock",
+      ".right-panel-edge",
+    ]);
+    expect(start.first[2], "no panel on the first frame").toBeNull();
+    expect(start.later, "the title and the message box stay where they are").toEqual(start.first);
+    await backToChat();
+  });
+
+  it("shows the GitHub page at its own width from the first frame, and the chat with its panel open after", async () => {
+    const github = await pressAndRead(page, 'button[aria-label="GitHub"]', [".gh-page", ".gh-head", ".right-panel-edge"]);
+    expect(github.first[2], "no panel on the first frame").toBeNull();
+    expect(github.later, "the page keeps its width").toEqual(github.first);
+    await backToChat();
+  });
+});

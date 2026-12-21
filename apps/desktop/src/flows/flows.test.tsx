@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, waitForElementToBeRemoved, within } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor, waitForElementToBeRemoved, within } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
@@ -588,6 +588,67 @@ describe("new session", () => {
     expect((again.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement).value).toBe("Fix the login form");
   });
 
+  it("a_start_that_fails_while_another_page_is_in_front_leaves_that_page_alone", async () => {
+    const { conn, view } = show();
+    await settle();
+    const refuse = refuseLater(conn);
+    const page = await open(view, "Feresa");
+    fireEvent.input(page.getByRole("textbox", { name: "Message" }), { target: { value: "Fix the login form" } });
+    fireEvent.click(page.getByRole("button", { name: "Send" }));
+    const other = await open(view, "CanvasAlert");
+    fireEvent.input(other.getByRole("textbox", { name: "Message" }), { target: { value: "Snooze for an hour" } });
+
+    refuse();
+    await settle();
+    await settle();
+    const still = within(startPage(view)!);
+    still.getByText("CanvasAlert", { selector: ".start-project" });
+    expect((still.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement).value).toBe("Snooze for an hour");
+    expect(view.getByRole("alert").textContent).toBe(
+      "The new session in Feresa could not be made: No room on the disk. Its message is back on the start page.",
+    );
+    const back = await open(view, "Feresa");
+    expect((back.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement).value).toBe("Fix the login form");
+  });
+
+  it("a_start_that_fails_while_the_github_page_is_in_front_leaves_it_there", async () => {
+    const { conn, view } = show();
+    await settle();
+    const refuse = refuseLater(conn);
+    const page = await open(view, "Feresa");
+    fireEvent.input(page.getByRole("textbox", { name: "Message" }), { target: { value: "Fix the login form" } });
+    fireEvent.click(page.getByRole("button", { name: "Send" }));
+    fireEvent.click(view.getByRole("button", { name: "GitHub" }));
+
+    refuse();
+    await settle();
+    await settle();
+    expect(startPage(view)).toBeNull();
+    view.getByRole("region", { name: "GitHub" });
+    expect(view.getByRole("alert").textContent).toMatch(/could not be made: No room on the disk/);
+  });
+
+  it("a_start_that_fails_with_its_own_start_page_in_front_over_github_needs_no_notice", async () => {
+    const { conn, view } = show();
+    await settle();
+    const refuse = refuseLater(conn);
+    const page = await open(view, "Feresa");
+    fireEvent.input(page.getByRole("textbox", { name: "Message" }), { target: { value: "Fix the login form" } });
+    fireEvent.click(page.getByRole("button", { name: "Send" }));
+    fireEvent.click(view.getByRole("button", { name: "GitHub" }));
+    const again = await open(view, "Feresa");
+    fireEvent.input(again.getByRole("textbox", { name: "Message" }), { target: { value: "And the signup form" } });
+
+    refuse();
+    await settle();
+    await settle();
+    const back = within(startPage(view)!);
+    expect((back.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement).value).toBe(
+      "Fix the login form\n\nAnd the signup form",
+    );
+    expect(view.getAllByRole("alert").map((a) => a.textContent)).toEqual(["No room on the disk."]);
+  });
+
   it("a_failed_start_puts_its_message_before_what_is_typed_on_the_start_page_since", async () => {
     const { conn, view } = show();
     await settle();
@@ -685,18 +746,139 @@ describe("new session", () => {
     page.getByRole("button", { name: "Mode: Edit without asking" });
   });
 
-  it("the_right_panel_and_its_toggle_hide_while_the_start_page_is_in_front", async () => {
+  it("the_right_panel_and_its_toggle_go_and_come_back_at_once_with_the_start_page", async () => {
     window.innerWidth = 1440;
     const { view } = show();
     await settle();
     view.getByRole("complementary", { name: "Session details" });
     view.getByRole("button", { name: "Hide right panel" });
-    await open(view, "Feresa");
-    await waitForElementToBeRemoved(() => view.queryByRole("complementary", { name: "Session details" }));
+    fireEvent.click(view.getByRole("button", { name: "New session in Feresa" }));
+    expect(view.queryByRole("complementary", { name: "Session details" })).toBeNull();
     expect(view.queryByRole("button", { name: /right panel/ })).toBeNull();
     fireEvent.keyDown(startPage(view)!, { key: "Escape" });
+    const panel = view.getByRole("complementary", { name: "Session details" });
+    expect(panel.closest(".motion-edge")?.getAttribute("data-motion")).toBe("open");
+  });
+
+  it("the_right_panel_goes_and_comes_back_at_once_with_the_github_page", async () => {
+    window.innerWidth = 1440;
+    const { view } = show();
+    await settle();
+    fireEvent.click(view.getByRole("button", { name: "GitHub" }));
+    expect(view.queryByRole("complementary", { name: "Session details" })).toBeNull();
+    fireEvent.click(view.getByRole("option", { name: /Typing lag under load/ }));
+    await settle();
+    const panel = view.getByRole("complementary", { name: "Session details" });
+    expect(panel.closest(".motion-edge")?.getAttribute("data-motion")).toBe("open");
+  });
+
+  it("the_right_panel_still_eases_when_the_owner_hides_and_shows_it_on_a_chat", async () => {
+    window.innerWidth = 1440;
+    const { view } = show();
+    await settle();
+    fireEvent.click(view.getByRole("button", { name: "Hide right panel" }));
+    const edge = () => view.getByRole("complementary", { name: "Session details" }).closest(".motion-edge");
+    expect(edge()?.getAttribute("data-motion")).toBe("closing");
+    await waitForElementToBeRemoved(() => view.queryByRole("complementary", { name: "Session details" }));
+
+    // Hidden by the owner, it stays hidden through the start page, and shows by easing in.
+    await open(view, "Feresa");
+    fireEvent.keyDown(startPage(view)!, { key: "Escape" });
+    await settle();
+    expect(view.queryByRole("complementary", { name: "Session details" })).toBeNull();
+    fireEvent.click(view.getByRole("button", { name: "Show right panel" }));
+    expect(edge()?.getAttribute("data-motion")).toBe("opening");
+    await waitFor(() => expect(edge()?.getAttribute("data-motion")).toBe("open"));
+
+    // A window narrowed past 1,180 px closes it the same way.
+    window.innerWidth = 1000;
+    window.dispatchEvent(new Event("resize"));
+    expect(edge()?.getAttribute("data-motion")).toBe("closing");
+    window.innerWidth = 1440;
+    window.dispatchEvent(new Event("resize"));
+    expect(edge()?.getAttribute("data-motion")).toBe("opening");
+  });
+
+  it("a_page_without_the_panel_opened_while_it_closes_ends_the_close_at_once", async () => {
+    window.innerWidth = 1440;
+    const { view } = show();
+    await settle();
+    fireEvent.click(view.getByRole("button", { name: "Hide right panel" }));
+    expect(view.getByRole("complementary", { name: "Session details" }).closest(".motion-edge")?.getAttribute("data-motion")).toBe(
+      "closing",
+    );
+    fireEvent.click(view.getByRole("button", { name: "New session in Feresa" }));
+    expect(view.queryByRole("complementary", { name: "Session details" })).toBeNull();
+  });
+
+  it("closing_the_last_tab_takes_the_panel_away_at_once", async () => {
+    window.innerWidth = 1440;
+    const { view } = show();
+    await settle();
+    fireEvent.click(view.getByRole("option", { name: /Typing lag under load/ }));
     await settle();
     view.getByRole("complementary", { name: "Session details" });
+    press("KeyW");
+    expect(view.queryByRole("complementary", { name: "Session details" })).toBeNull();
+    view.getByRole("heading", { name: "No chat open" });
+  });
+
+  it("nothing_in_the_background_closes_the_start_page_or_what_is_typed_on_it", async () => {
+    const { conn, view } = show();
+    await settle();
+    const page = await open(view, "Feresa");
+    fireEvent.input(page.getByRole("textbox", { name: "Message" }), { target: { value: "Half a thought" } });
+    const stillThere = (what: string) => {
+      const box = startPage(view) && within(startPage(view)!).queryByRole("textbox", { name: "Message" });
+      expect((box as HTMLTextAreaElement | null)?.value, what).toBe("Half a thought");
+    };
+    const behind = () => view.getAllByRole("option").find((o) => o.getAttribute("aria-selected") === "true")?.textContent;
+    const session = (id: string) => fixtures.sessions.find((s) => s.id === id)!;
+    expect(behind()).toMatch(/Issue view for GitHub/);
+
+    conn.emit("session.changed", { ...session("snooze"), status: "idle" });
+    conn.emit("thread.alert", { thread_id: "snooze-claude", session_id: "snooze", kind: "finished", text: "Done" });
+    await settle();
+    stillThere("another session finished");
+    expect(behind()).toMatch(/Issue view for GitHub/);
+
+    conn.emit("session.changed", { ...session("issue-view"), archived: true });
+    await settle();
+    stillThere("the session behind was archived");
+    expect(behind()).toMatch(/Typing lag under load/);
+
+    conn.emit("session.changed", {
+      ...session("toast"),
+      id: "made-elsewhere",
+      title: "Made elsewhere",
+      pinned: true,
+      pinned_position: -1,
+    });
+    await settle();
+    stillThere("a new session landed at the top");
+    expect(behind()).toMatch(/Typing lag under load/);
+
+    conn.emit("session.removed", { session_id: "typing-lag" });
+    await settle();
+    stillThere("the session behind was deleted");
+    expect(behind()).toMatch(/Made elsewhere/);
+
+    // Leaving stays the owner's, onto the session picked behind the page.
+    fireEvent.keyDown(within(startPage(view)!).getByRole("textbox", { name: "Message" }), { key: "Escape" });
+    await settle();
+    expect(startPage(view)).toBeNull();
+    expect(behind()).toMatch(/Made elsewhere/);
+  });
+
+  it("adding_a_project_leaves_the_start_page_for_the_project_added", async () => {
+    const { view } = show(fixtures, async () => "D:\\Repos\\Apps\\Sona");
+    await settle();
+    await open(view, "Feresa");
+    fireEvent.click(view.getByRole("button", { name: "Add project folder" }));
+    await settle();
+    await settle();
+    expect(startPage(view)).toBeNull();
+    view.getByRole("heading", { name: "No sessions in Sona yet" });
   });
 
   it("the_start_page_keeps_shortcuts_and_toasts_off_the_hidden_tabs", async () => {

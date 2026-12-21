@@ -20,7 +20,7 @@ export const prefersReducedMotion = () => window.matchMedia?.("(prefers-reduced-
 /**
  * A side panel that eases open and shut: it stays mounted until its close has finished, and a toggle
  * mid-way turns it round from where it is. It starts where `shown` is, without moving, and goes
- * straight to where it is asked while `snap` holds.
+ * straight to where it is asked while `snap` holds; a snap that comes mid-move ends the move there.
  */
 export function createPanelMotion(shown: () => boolean, snap: () => boolean = prefersReducedMotion) {
   const wanted = createMemo(shown);
@@ -41,6 +41,19 @@ export function createPanelMotion(shown: () => boolean, snap: () => boolean = pr
         // Each turn starts a new transition from where the width is, so the wait starts over too.
         if (next === "opening") timer = setTimeout(() => setPhase("open"), WIDTH_MS);
         else if (next === "closing") timer = setTimeout(() => setPhase("closed"), FADE_OUT_MS + WIDTH_MS);
+      },
+      { defer: true },
+    ),
+  );
+  // Such as a page without the panel opened while the panel closes.
+  createEffect(
+    on(
+      createMemo(snap),
+      (snapping) => {
+        if (!snapping || (phase() !== "opening" && phase() !== "closing")) return;
+        clearTimeout(timer);
+        setEntering(false);
+        setPhase(wanted() ? "open" : "closed");
       },
       { defer: true },
     ),

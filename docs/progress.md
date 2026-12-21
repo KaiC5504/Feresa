@@ -51,9 +51,9 @@ Every pull request and push to `main` runs fmt, typecheck, `npm test`, clippy an
 |---|---|---|
 | Rust tests | `cargo test --workspace` | all pass (at `f184d66`) |
 | Lints and format | `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check` | clean (at `f184d66`) |
-| Interface tests | `npm test` in `apps\desktop` | 572 pass |
+| Interface tests | `npm test` in `apps\desktop` | 633 pass |
 | Types | `npm run typecheck` | clean |
-| Measured checks (headless browser) | `npm run measure` | 218; one file at a time, about 2.5 minutes (below) |
+| Measured checks (headless browser) | `npm run measure` | 222; one file at a time, about 2.5 minutes (below) |
 | Real app with the real core | `npm run smoke` | not run: the owner's Feresa was open |
 
 Measured numbers from the last runs, at 100 to 175 % display scale:
@@ -68,8 +68,9 @@ Measured numbers from the last runs, at 100 to 175 % display scale:
 | Switching sessions | message box still, same size, on 15 frames | passes |
 | Typing beside a terminal taking 2 MB of output | median ≤ 16 ms, worst ≤ 50 ms | median 4 to 5 ms, worst 42 to 48 ms: one of the first keys on a fresh page waits on a 70 to 80 ms frame; thin room |
 | Switching between long and short chats (sessions and tabs) | the chat left, then the next one at its end, no frame between; snapshot to painted < 60 ms | passes; 3 to 12 ms, and 33 to 37 ms for the first long-to-short switch in a fresh browser |
+| The start page and the GitHub page opened from a chat with the right panel, and the chat after | nothing moves from the first frame to 600 ms later; the panel open on the first frame back | passes |
 
-The files run one at a time, and a second `npm run measure` on the PC waits for the first to end (`tests/measure/lock.ts`; decisions §5). Two runs on a quiet PC passed all 218. A run beside a debug build, with every core at 100 % for its first 12 seconds, missed one: the paste's key median at 100 % scale, 17 ms against 16.
+The files run one at a time, and a second `npm run measure` on the PC waits for the first to end (`tests/measure/lock.ts`; decisions §5). The last run, on a busy PC, passed 220 of 222: the 200 KB paste (218 ms against 200) and the first long-to-short switch (107 ms against 60) missed, and the build before the change missed both too, plus the 2,000-item chat. A run beside a debug build, with every core at 100 % for its first 12 seconds, missed one: the paste's key median at 100 % scale, 17 ms against 16.
 
 ## Updating
 

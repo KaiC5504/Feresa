@@ -140,6 +140,34 @@ describe("app state", () => {
     expect(called(conn, "session.list")).toHaveLength(2);
   });
 
+  it("a_session_picked_in_place_of_one_that_went_stays_when_another_lands_at_the_top", async () => {
+    localStorage.setItem("feresa.session", "snooze");
+    const { conn, state } = start();
+    await settle();
+    expect(state.selectedSession()?.id).toBe("snooze");
+
+    conn.emit("session.changed", { ...fixtures.sessions.find((s) => s.id === "snooze")!, archived: true });
+    await settle();
+    expect(state.selectedSession()?.id).toBe("widget-date");
+    conn.emit("session.changed", session("made-elsewhere", "canvasalert", { position: -1 }));
+    await settle();
+    expect(state.selectedSession()?.id).toBe("widget-date");
+
+    conn.emit("session.removed", { session_id: "widget-date" });
+    await settle();
+    expect(state.selectedSession()?.id).toBe("made-elsewhere");
+  });
+
+  it("a_first_session_picked_at_start_stays_when_another_lands_at_the_top", async () => {
+    localStorage.setItem("feresa.session", "long-gone");
+    const { conn, state } = start();
+    await settle();
+    expect(state.selectedSession()?.id).toBe("issue-view");
+    conn.emit("session.changed", session("made-elsewhere", "feresa", { pinned: true, pinned_position: -1 }));
+    await settle();
+    expect(state.selectedSession()?.id).toBe("issue-view");
+  });
+
   it("a_list_reply_never_undoes_an_event_that_arrived_while_it_was_on_its_way", async () => {
     const lists = heldReplies(["project.list", "session.list"]);
     const { conn, state } = start(fixtures, lists.conn);
@@ -633,12 +661,47 @@ describe("app state", () => {
     const made = await started.made;
     expect(state.sessions().map((s) => s.id)).toEqual([made.sessionId]);
     expect(state.selectedSession()?.id).toBe(made.sessionId);
-    expect(state.madeFor(started.sessionId)).toBe(made.sessionId);
     expect(state.standIn(started.sessionId)).toBe(false);
     expect(state.tabs()).toEqual([chat(made.threadId)]);
     expect(returnedTo(chatDraftKey(made.threadId))?.text).toBe("And the tests");
     expect(localStorage.getItem(chatDraftKey(started.threadId))).toBeNull();
   });
+
+  for (const outcome of ["made", "refused"] as const)
+    it(`a_session_asked_for_while_a_start_holds_it_back_shows_once_the_start_is_${outcome}`, async () => {
+      const conn = createFakeConnection({
+        projects: [project("p1", "Feresa")],
+        sessions: [session("s1", "p1")],
+        threads: [chatRecord("t1", "s1")],
+        snapshots: {},
+      });
+      const request = conn.request.bind(conn);
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      conn.request = async (method, params) => {
+        if (method === "session.create") {
+          await held;
+          if (outcome === "refused") throw new RpcFailure("internal", "No room on the disk.");
+        }
+        return request(method, params);
+      };
+      const { state } = start(undefined, conn);
+      await settle();
+      const started = state.startSession("p1", { worktree: false, agent: "claude", text: "Hi", images: [], mentions: [] });
+      started.made.catch(() => {});
+      conn.emit("session.changed", session("x", "p1", { position: -1 }));
+      conn.emit("thread.changed", chatRecord("tx", "x"));
+      await settle();
+      expect(state.showChat("x", "tx")).toBe(true);
+      await settle();
+      expect(state.selectedSession()?.id).toBe(started.sessionId);
+
+      release();
+      await settle();
+      await settle();
+      await settle();
+      expect(state.selectedSession()?.id).toBe("x");
+    });
 
   it("a_start_the_core_could_not_make_goes_and_puts_back_what_was_shown", async () => {
     const conn = createFakeConnection({

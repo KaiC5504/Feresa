@@ -89,8 +89,6 @@ export interface AppState {
   standIn(id: string): boolean;
   /** The store of a stand-in chat. */
   standInStore(threadId: string): ThreadStore | undefined;
-  /** The session that took a stand-in's place. */
-  madeFor(standInId: string): string | undefined;
   /**
    * Starts each issue in a session of its own, or all of them in one, each with its first message,
    * without showing any of them. An issue that fails does not stop the rest; resolves to those.
@@ -322,7 +320,6 @@ export function createAppState(conn: Connection, covered: Accessor<boolean> = ()
   type StandIn = { sessionId: string; threadId: string; open(): ThreadStore };
   const standInSessions = new Map<string, StandIn>();
   const standInChats = new Map<string, StandIn>();
-  const madeFor = new Map<string, string>();
   // Another start in the same project may finish first; what it made is no longer anyone's to hold.
   // Only changed together with `held`, which the lists follow.
   const handedOver = new Set<string>();
@@ -369,6 +366,17 @@ export function createAppState(conn: Connection, covered: Accessor<boolean> = ()
   const selectedProjectId = createMemo(() => selection().projectId);
   const selectedSession = () => shownSessions().find((s) => s.id === selectedSessionId());
   const selectedProject = () => projects.list().find((p) => p.id === selectedProjectId());
+  // A session picked in place of one that is gone is kept, so one landing at the top later does not
+  // take its place. A wanted session only held back while a start is made is still waited for.
+  createEffect(() => {
+    const now = selection();
+    const want = wanted();
+    if (now.sessionId === undefined || now.sessionId === want.sessionId) return;
+    const there = sessions
+      .list()
+      .some((s) => s.id === want.sessionId && !s.archived && projects.list().some((p) => p.id === s.project_id));
+    if (!there) setWanted(now);
+  });
 
   // Only the newest reload's replies are applied, so a reconnect flap or a retry cannot step back.
   let reloads = 0;
@@ -974,7 +982,7 @@ export function createAppState(conn: Connection, covered: Accessor<boolean> = ()
         try {
           made = await makeWithChat(projectId, start.from === undefined ? [] : [start.from], start.worktree, start.agent);
         } catch (error) {
-          const shown = selectedSessionId() === sessionId;
+          const shown = wanted().sessionId === sessionId;
           batch(() => {
             drop();
             if (shown) setWanted(before);
@@ -991,8 +999,7 @@ export function createAppState(conn: Connection, covered: Accessor<boolean> = ()
         // The made chat takes over once it holds the message, so it never shows without it.
         await sent.catch(() => {});
         batch(() => {
-          const shown = selectedSessionId() === sessionId;
-          madeFor.set(sessionId, madeSession.id);
+          const shown = wanted().sessionId === sessionId;
           handedOver.add(madeSession.id);
           drop();
           // Its project may have been removed while it was being made.
@@ -1013,7 +1020,6 @@ export function createAppState(conn: Connection, covered: Accessor<boolean> = ()
 
     standIn: (id) => standInSessions.has(id) || standInChats.has(id),
     standInStore: (threadId) => standInChats.get(threadId)?.open(),
-    madeFor: (standInId) => madeFor.get(standInId),
 
     leftover,
 
