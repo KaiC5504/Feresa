@@ -306,7 +306,8 @@ export function App(props: {
         );
       },
       // Nothing was made: the message, and whatever followed it in the chat, goes back to the start
-      // page it was sent from. The page opens only if the chat was still in front, or is that page now.
+      // page it was sent from. The page opens only if the chat was still in front; that page already in
+      // front simply takes it.
       (error: unknown) => {
         if (!state.projects().some((p) => p.id === projectId)) return;
         const first = { text: typedText(picked.text, attachments), images, files: picked.shown?.files ?? attachments };
@@ -314,10 +315,10 @@ export function App(props: {
         const back = (failed?.after ?? []).reduce(joinDrafts, first);
         const onItsPage =
           startIn() === projectId && state.startFrom()?.kind === from?.kind && state.startFrom()?.number === from?.number;
-        const covered = state.github() !== undefined || (startIn() !== undefined && !onItsPage);
+        const covered = startIn() !== undefined || state.github() !== undefined;
         batch(() => {
           returnDraft(startDraftKey(projectId, from), { ...back, problem: messageOf(error) });
-          if (failed?.shown === false || covered) {
+          if (!onItsPage && (failed?.shown === false || covered)) {
             const name = state.projects().find((p) => p.id === projectId)?.name ?? "the project";
             notice.tell(`The new session in ${name} could not be made: ${messageOf(error)} Its message is back on the start page.`);
             return;

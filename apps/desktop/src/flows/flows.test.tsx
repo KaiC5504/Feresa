@@ -628,6 +628,27 @@ describe("new session", () => {
     expect(view.getByRole("alert").textContent).toMatch(/could not be made: No room on the disk/);
   });
 
+  it("a_start_that_fails_with_its_own_start_page_in_front_over_github_needs_no_notice", async () => {
+    const { conn, view } = show();
+    await settle();
+    const refuse = refuseLater(conn);
+    const page = await open(view, "Feresa");
+    fireEvent.input(page.getByRole("textbox", { name: "Message" }), { target: { value: "Fix the login form" } });
+    fireEvent.click(page.getByRole("button", { name: "Send" }));
+    fireEvent.click(view.getByRole("button", { name: "GitHub" }));
+    const again = await open(view, "Feresa");
+    fireEvent.input(again.getByRole("textbox", { name: "Message" }), { target: { value: "And the signup form" } });
+
+    refuse();
+    await settle();
+    await settle();
+    const back = within(startPage(view)!);
+    expect((back.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement).value).toBe(
+      "Fix the login form\n\nAnd the signup form",
+    );
+    expect(view.getAllByRole("alert").map((a) => a.textContent)).toEqual(["No room on the disk."]);
+  });
+
   it("a_failed_start_puts_its_message_before_what_is_typed_on_the_start_page_since", async () => {
     const { conn, view } = show();
     await settle();
@@ -842,10 +863,11 @@ describe("new session", () => {
     stillThere("the session behind was deleted");
     expect(behind()).toMatch(/Made elsewhere/);
 
-    // Leaving stays the owner's.
+    // Leaving stays the owner's, onto the session picked behind the page.
     fireEvent.keyDown(within(startPage(view)!).getByRole("textbox", { name: "Message" }), { key: "Escape" });
     await settle();
     expect(startPage(view)).toBeNull();
+    expect(behind()).toMatch(/Made elsewhere/);
   });
 
   it("adding_a_project_leaves_the_start_page_for_the_project_added", async () => {

@@ -667,6 +667,42 @@ describe("app state", () => {
     expect(localStorage.getItem(chatDraftKey(started.threadId))).toBeNull();
   });
 
+  for (const outcome of ["made", "refused"] as const)
+    it(`a_session_asked_for_while_a_start_holds_it_back_shows_once_the_start_is_${outcome}`, async () => {
+      const conn = createFakeConnection({
+        projects: [project("p1", "Feresa")],
+        sessions: [session("s1", "p1")],
+        threads: [chatRecord("t1", "s1")],
+        snapshots: {},
+      });
+      const request = conn.request.bind(conn);
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      conn.request = async (method, params) => {
+        if (method === "session.create") {
+          await held;
+          if (outcome === "refused") throw new RpcFailure("internal", "No room on the disk.");
+        }
+        return request(method, params);
+      };
+      const { state } = start(undefined, conn);
+      await settle();
+      const started = state.startSession("p1", { worktree: false, agent: "claude", text: "Hi", images: [], mentions: [] });
+      started.made.catch(() => {});
+      conn.emit("session.changed", session("x", "p1", { position: -1 }));
+      conn.emit("thread.changed", chatRecord("tx", "x"));
+      await settle();
+      expect(state.showChat("x", "tx")).toBe(true);
+      await settle();
+      expect(state.selectedSession()?.id).toBe(started.sessionId);
+
+      release();
+      await settle();
+      await settle();
+      await settle();
+      expect(state.selectedSession()?.id).toBe("x");
+    });
+
   it("a_start_the_core_could_not_make_goes_and_puts_back_what_was_shown", async () => {
     const conn = createFakeConnection({
       projects: [project("p1", "Feresa")],

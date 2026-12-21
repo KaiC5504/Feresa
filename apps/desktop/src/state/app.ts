@@ -982,7 +982,7 @@ export function createAppState(conn: Connection, covered: Accessor<boolean> = ()
         try {
           made = await makeWithChat(projectId, start.from === undefined ? [] : [start.from], start.worktree, start.agent);
         } catch (error) {
-          const shown = selectedSessionId() === sessionId;
+          const shown = wanted().sessionId === sessionId;
           batch(() => {
             drop();
             if (shown) setWanted(before);
@@ -999,7 +999,7 @@ export function createAppState(conn: Connection, covered: Accessor<boolean> = ()
         // The made chat takes over once it holds the message, so it never shows without it.
         await sent.catch(() => {});
         batch(() => {
-          const shown = selectedSessionId() === sessionId;
+          const shown = wanted().sessionId === sessionId;
           handedOver.add(madeSession.id);
           drop();
           // Its project may have been removed while it was being made.

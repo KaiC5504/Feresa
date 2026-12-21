@@ -51,7 +51,7 @@ Every pull request and push to `main` runs fmt, typecheck, `npm test`, clippy an
 |---|---|---|
 | Rust tests | `cargo test --workspace` | all pass (at `f184d66`) |
 | Lints and format | `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check` | clean (at `f184d66`) |
-| Interface tests | `npm test` in `apps\desktop` | 630 pass |
+| Interface tests | `npm test` in `apps\desktop` | 633 pass |
 | Types | `npm run typecheck` | clean |
 | Measured checks (headless browser) | `npm run measure` | 222; one file at a time, about 2.5 minutes (below) |
 | Real app with the real core | `npm run smoke` | not run: the owner's Feresa was open |
