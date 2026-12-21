@@ -1,0 +1,303 @@
+//! Changes on GitHub, each one only on the owner's word: through `gh api` REST with the body
+//! as JSON on stdin. A session's branch is pushed with git, never gh.
+
+use std::path::Path;
+use std::time::Duration;
+
+use feresa_protocol::{
+    GithubComment, GithubCommentParams, GithubCommit, GithubCreatePrParams, GithubKind, GithubLink,
+    GithubRepo, GithubSetStateParams, GithubState, GithubSummary, OnSessionChanged, PrPreview,
+    Project, RpcError, Session, SessionId,
+};
+use serde_json::json;
+
+use super::{NO_REMOTE, gql, item_vars, missing_item, parse, queries, repo_of, rest, unreadable};
+use crate::router::{bad_request, conflict, github_unavailable, internal, not_found, unavailable};
+use crate::store::sessions;
+use crate::worktrees::PullHead;
+use crate::{Core, git};
+
+const PUSH_TIMEOUT: Duration = Duration::from_secs(60);
+/// More than the form shows; the count of the rest is in `ahead`.
+const MAX_LISTED: &str = "--max-count=100";
+
+/// Creates an issue in the project's repository.
+pub async fn create_issue(
+    core: &Core,
+    project: &Project,
+    title: &str,
+    body: &str,
+    labels: &[String],
+    assignees: &[String],
+) -> Result<GithubLink, RpcError> {
+    let title = title.trim();
+    if title.is_empty() {
+        return Err(bad_request("A title cannot be empty."));
+    }
+    let repo = project
+        .github
+        .as_ref()
+        .ok_or_else(|| github_unavailable(NO_REMOTE))?;
+    let created = rest(
+        core,
+        "POST",
+        &format!("repos/{}/{}/issues", repo.owner, repo.repo),
+        Some(json!({
+            "title": title,
+            "body": body,
+            "labels": labels,
+            "assignees": assignees,
+        })),
+    )
+    .await?;
+    parse::rest_link(GithubKind::Issue, created).map_err(unreadable)
+}
+
+/// Issues and pull requests share their comments on GitHub.
+pub async fn comment(core: &Core, params: &GithubCommentParams) -> Result<GithubComment, RpcError> {
+    if params.body.trim().is_empty() {
+        return Err(bad_request("A comment cannot be empty."));
+    }
+    let (_, repo) = repo_of(core, &params.project_id).await?;
+    let created = rest(
+        core,
+        "POST",
+        &format!(
+            "repos/{}/{}/issues/{}/comments",
+            repo.owner, repo.repo, params.number
+        ),
+        Some(json!({ "body": params.body })),
+    )
+    .await?;
+    parse::rest_comment(created).map_err(unreadable)
+}
+
+/// Closes or reopens, then reads the item again for its full row.
+pub async fn set_state(
+    core: &Core,
+    params: &GithubSetStateParams,
+) -> Result<GithubSummary, RpcError> {
+    let (_, repo) = repo_of(core, &params.project_id).await?;
+    let collection = match params.kind {
+        GithubKind::Issue => "issues",
+        GithubKind::Pull => "pulls",
+    };
+    let state = if params.open { "open" } else { "closed" };
+    rest(
+        core,
+        "PATCH",
+        &format!(
+            "repos/{}/{}/{collection}/{}",
+            repo.owner, repo.repo, params.number
+        ),
+        Some(json!({ "state": state })),
+    )
+    .await?;
+    super::summary(core, &params.project_id, params.kind, params.number).await
+}
+
+/// Where a pull request's head lives, for a session started from it.
+pub(crate) async fn pull_head(
+    core: &Core,
+    repo: &GithubRepo,
+    number: u32,
+) -> Result<PullHead, RpcError> {
+    let data = gql(core, queries::HEAD, item_vars(repo, number)).await?;
+    parse::head(data)
+        .map_err(unreadable)?
+        .ok_or_else(|| missing_item(GithubKind::Pull, number))
+}
+
+async fn session_and_repo(
+    core: &Core,
+    session_id: &SessionId,
+) -> Result<(Session, GithubRepo), RpcError> {
+    let id = session_id.clone();
+    let session = core
+        .store
+        .call(move |db| sessions::get(db, &id))
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| not_found("That session does not exist."))?;
+    let (_, repo) = repo_of(core, &session.project_id).await?;
+    Ok((session, repo))
+}
+
+/// The branch checked out in the session's folder, read now: the agent may have switched it.
+async fn branch_of(folder: &Path) -> Result<String, RpcError> {
+    let output = git::output(folder, &["symbolic-ref", "--short", "-q", "HEAD"])
+        .await
+        .map_err(internal)?;
+    let branch = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    if !output.status.success() || branch.is_empty() {
+        return Err(conflict("This session's folder is not on a branch."));
+    }
+    Ok(branch)
+}
+
+/// Commits on the branch that `origin` has on none of its branches.
+async fn unpushed(folder: &Path) -> Result<Vec<GithubCommit>, RpcError> {
+    let out = git::run(
+        folder,
+        &[
+            "log",
+            MAX_LISTED,
+            "--format=%H%x1f%s%x1f%an%x1f%ct",
+            "HEAD",
+            "--not",
+            "--remotes=origin",
+        ],
+    )
+    .await
+    .map_err(internal)?;
+    Ok(String::from_utf8_lossy(&out)
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split('\u{1f}');
+            let sha = fields.next()?.to_owned();
+            let headline = fields.next()?.to_owned();
+            let author = fields.next()?.to_owned();
+            let seconds: i64 = fields.next()?.parse().ok()?;
+            Some(GithubCommit {
+                sha,
+                headline,
+                author,
+                committed_ms: seconds * 1000,
+            })
+        })
+        .collect())
+}
+
+/// Commits on the branch that `base` lacks, against `origin`'s copy of it when there is one;
+/// `None` when neither is known here.
+async fn ahead(folder: &Path, base: &str) -> Result<Option<u32>, RpcError> {
+    for candidate in [format!("origin/{base}"), base.to_owned()] {
+        let commit = format!("{candidate}^{{commit}}");
+        let known = git::output(folder, &["rev-parse", "--verify", "--quiet", &commit])
+            .await
+            .map_err(internal)?
+            .status
+            .success();
+        if !known {
+            continue;
+        }
+        let range = format!("{candidate}..HEAD");
+        let count = git::run(folder, &["rev-list", "--count", &range])
+            .await
+            .map_err(internal)?;
+        return Ok(String::from_utf8_lossy(&count).trim().parse().ok());
+    }
+    Ok(None)
+}
+
+async fn uncommitted(folder: &Path) -> Result<u32, RpcError> {
+    let status = git::run(folder, &["status", "--porcelain"])
+        .await
+        .map_err(internal)?;
+    let lines = String::from_utf8_lossy(&status)
+        .lines()
+        .filter(|line| !line.is_empty())
+        .count();
+    Ok(u32::try_from(lines).unwrap_or(u32::MAX))
+}
+
+pub async fn pr_preview(core: &Core, session_id: &SessionId) -> Result<PrPreview, RpcError> {
+    let (session, repo) = session_and_repo(core, session_id).await?;
+    let folder = Path::new(&session.workdir);
+    let branch = branch_of(folder).await?;
+    let vars = json!({ "owner": repo.owner, "name": repo.repo, "branch": branch });
+    let found = parse::preview(gql(core, queries::PREVIEW, vars).await?).map_err(unreadable)?;
+    let to_push = unpushed(folder).await?;
+    let ahead = match ahead(folder, &found.base).await? {
+        Some(ahead) => ahead,
+        None => u32::try_from(to_push.len()).unwrap_or(u32::MAX),
+    };
+    let (title, body) = match &session.issue {
+        Some(issue) if session.more_issues.is_empty() => (
+            format!("Fix #{}: {}", issue.number, issue.title),
+            format!("Fixes #{}.", issue.number),
+        ),
+        // GitHub closes only the issue right after a keyword, so each one gets its own.
+        Some(issue) => (
+            session.title.clone(),
+            std::iter::once(issue)
+                .chain(&session.more_issues)
+                .map(|issue| format!("Fixes #{}.", issue.number))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
+        None => (session.title.clone(), String::new()),
+    };
+    Ok(PrPreview {
+        branch,
+        base: found.base,
+        to_push,
+        ahead,
+        uncommitted: uncommitted(folder).await?,
+        existing: found.existing,
+        title,
+        body,
+    })
+}
+
+/// Pushes the session's branch with its upstream, opens the pull request and links it to the
+/// session.
+pub async fn create_pr(core: &Core, params: &GithubCreatePrParams) -> Result<GithubLink, RpcError> {
+    let title = params.title.trim();
+    if title.is_empty() {
+        return Err(bad_request("A title cannot be empty."));
+    }
+    let (session, repo) = session_and_repo(core, &params.session_id).await?;
+    let folder = Path::new(&session.workdir);
+    let branch = branch_of(folder).await?;
+    if ahead(folder, &params.base).await? == Some(0) {
+        return Err(conflict(format!(
+            "This branch has nothing that {} does not.",
+            params.base
+        )));
+    }
+    let push = git::output_within(folder, &["push", "-u", "origin", &branch], PUSH_TIMEOUT)
+        .await
+        .map_err(|err| unavailable(format!("git push failed: {err:#}")))?;
+    if !push.status.success() {
+        let stderr = String::from_utf8_lossy(&push.stderr);
+        let said = stderr
+            .lines()
+            .rev()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or("git gave no reason.");
+        return Err(unavailable(format!("git push failed: {}", said.trim())));
+    }
+    let created = rest(
+        core,
+        "POST",
+        &format!("repos/{}/{}/pulls", repo.owner, repo.repo),
+        Some(json!({
+            "title": title,
+            "body": params.body,
+            "head": branch,
+            "base": params.base,
+            "draft": params.draft,
+        })),
+    )
+    .await?;
+    let link = GithubLink {
+        state: Some(GithubState::Open),
+        head: Some(branch),
+        ..parse::rest_link(GithubKind::Pull, created).map_err(unreadable)?
+    };
+    let id = params.session_id.clone();
+    let pull = link.clone();
+    core.commit(move |db, out| {
+        let Some(current) = sessions::get(db, &id)? else {
+            return Ok(());
+        };
+        if let Some(session) = sessions::set_links(db, &id, current.issue.as_ref(), Some(&pull))? {
+            out.broadcast::<OnSessionChanged>(&session);
+        }
+        Ok(())
+    })
+    .await
+    .map_err(internal)?;
+    Ok(link)
+}

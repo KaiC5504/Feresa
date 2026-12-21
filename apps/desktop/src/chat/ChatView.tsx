@@ -1,0 +1,186 @@
+import { createEffect, createMemo, createSignal, For, type JSX, on, onCleanup, onMount, Show, untrack } from "solid-js";
+import { useConnection } from "../client/connection";
+import { Button } from "../ui/Button";
+import "./ChatView.css";
+import { Composer, chatDraftKey } from "./Composer";
+import { ChatIcon } from "./icons";
+import { MessageList } from "./MessageList";
+import type { ThreadStatus } from "../protocol/ThreadStatus";
+import { createThreadStore, type ThreadStore } from "./threadStore";
+
+/** Longest the chat in view is kept while the next one opens; a slower open shows its loading state. */
+const HOLD_MS = 250;
+
+type Place = "shown" | "coming" | "going";
+
+/**
+ * `onStore` hands the store of the chat in view out (for the right panel) and returns what to do when it goes.
+ * `workdir` is the session's folder: the chat's steps show their paths from it.
+ *
+ * On a switch the chat in view stays until the next one has its items, laid out at its end, and the
+ * two swap on one frame: a skeleton or a half-placed list between them read as a flicker. The next
+ * chat's message box is in front from the start.
+ */
+export function ChatView(props: {
+  threadId: string;
+  workdir?: string;
+  /** The project's name and the session's branch, for the line under the message box. */
+  project?: string;
+  branch?: string;
+  /** The chat's status as the session list last saw it, so Send or Stop is right from the first frame. */
+  status?: ThreadStatus;
+  onStore?(store: ThreadStore): () => void;
+  /** The store of a chat the window holds itself, such as one the core is still making. */
+  storeOf?(threadId: string): ThreadStore | undefined;
+}): JSX.Element {
+  let root!: HTMLDivElement;
+  const [shown, setShown] = createSignal(untrack(() => props.threadId));
+  const [coming, setComing] = createSignal<string>();
+  createEffect(
+    on(
+      () => props.threadId,
+      (id) => setComing(id === shown() ? undefined : id),
+      { defer: true },
+    ),
+  );
+  // Typing in the message box when the chat is swapped goes on in the next chat's box.
+  let typing = false;
+  function arrived(threadId: string) {
+    if (coming() !== threadId) return;
+    setShown(threadId);
+    setComing(undefined);
+    // Once the swap is on the page: the box cannot take focus while its chat is still hidden.
+    if (typing) queueMicrotask(() => root.querySelector<HTMLTextAreaElement>(".composer-input")?.focus());
+    typing = false;
+  }
+  createEffect(() => {
+    const next = coming();
+    if (next === undefined) return;
+    const timer = setTimeout(() => arrived(next), HOLD_MS);
+    onCleanup(() => clearTimeout(timer));
+  });
+  // The one coming goes first, so the document's first chat is always the one asked for.
+  const views = createMemo(() => [coming(), shown()].filter((id) => id !== undefined));
+  const placeOf = (threadId: string): Place =>
+    threadId === coming() ? "coming" : coming() === undefined ? "shown" : "going";
+  return (
+    <div class="chat-views" ref={root}>
+      <For each={views()}>
+        {(threadId) => (
+          <OneChat
+            threadId={threadId}
+            workdir={() => props.workdir}
+            project={() => props.project}
+            branch={() => props.branch}
+            asked={() => props.threadId === threadId}
+            status={props.status}
+            place={() => placeOf(threadId)}
+            onReady={() => arrived(threadId)}
+            onStore={props.onStore}
+            storeOf={props.storeOf}
+            onLeftTyping={() => (typing = true)}
+          />
+        )}
+      </For>
+    </div>
+  );
+}
+
+function OneChat(props: {
+  threadId: string;
+  workdir: () => string | undefined;
+  project: () => string | undefined;
+  branch: () => string | undefined;
+  /** Whether this is the chat asked for; once another is, it keeps the folder it had. */
+  asked: () => boolean;
+  status?: ThreadStatus;
+  place: () => Place;
+  onReady(): void;
+  onStore?(store: ThreadStore): () => void;
+  storeOf?(threadId: string): ThreadStore | undefined;
+  /** Called when this chat starts going while its message box has focus. */
+  onLeftTyping(): void;
+}): JSX.Element {
+  const conn = useConnection();
+  let kept = untrack(props.workdir);
+  const workdir = createMemo(() => (props.asked() ? (kept = props.workdir()) : kept));
+  const store = props.storeOf?.(props.threadId) ?? createThreadStore(conn, props.threadId, workdir, props.status);
+  onCleanup(store.dispose);
+  // The panel keeps the chat on screen's cards, so they change on the frame the chat does.
+  const onScreen = createMemo(() => props.place() !== "coming");
+  createEffect(() => {
+    if (!onScreen()) return;
+    const release = props.onStore?.(store);
+    onCleanup(() => release?.());
+  });
+  createEffect(() => {
+    if (store.phase() !== "loading") props.onReady();
+  });
+  let view!: HTMLElement;
+  let dock!: HTMLDivElement;
+  // The list leaves room under its last item for the composer floating over it.
+  const observer = new ResizeObserver(() => view.style.setProperty("--dock-h", `${dock.offsetHeight}px`));
+  // Set before the first paint: the observer reports only after it, which left one frame at the default.
+  onMount(() => {
+    view.style.setProperty("--dock-h", `${dock.offsetHeight}px`);
+    observer.observe(dock);
+  });
+  onCleanup(() => observer.disconnect());
+  // The chat being left takes no focus or clicks and leaves the accessibility tree for its last frames.
+  createEffect(() => {
+    const going = props.place() === "going";
+    if (going && document.activeElement?.matches(".composer-input") && view.contains(document.activeElement))
+      props.onLeftTyping();
+    view.toggleAttribute("inert", going);
+  });
+  return (
+    <section
+      class="chat-view"
+      classList={{ "chat-coming": props.place() === "coming", "chat-going": props.place() === "going" }}
+      ref={view}
+      aria-label="Chat"
+      data-drop-zone
+    >
+      <Show
+        when={store.phase() !== "failed"}
+        fallback={
+          <div class="chat-failed">
+            <p>This chat could not be opened.</p>
+            <Button onClick={() => void store.reopen()}>Try again</Button>
+          </div>
+        }
+      >
+        <MessageList store={store} />
+      </Show>
+      <div class="chat-dock" ref={dock}>
+        <Composer
+          store={store}
+          draftKey={chatDraftKey(props.threadId)}
+          where={
+            <>
+              <Show when={props.project()}>
+                {(name) => (
+                  <span class="composer-quiet" title={workdir()}>
+                    <ChatIcon name="folder" />
+                    <span>{name()}</span>
+                  </span>
+                )}
+              </Show>
+              <Show when={props.project() && props.branch()}>
+                <span class="composer-where-sep" />
+              </Show>
+              <Show when={props.branch()}>
+                {(branch) => (
+                  <span class="composer-quiet" title="Branch">
+                    <ChatIcon name="branch" />
+                    <span>{branch()}</span>
+                  </span>
+                )}
+              </Show>
+            </>
+          }
+        />
+      </div>
+    </section>
+  );
+}

@@ -1,0 +1,12 @@
+fragment IssueRow on Issue {
+  number
+  title
+  url
+  state
+  stateReason
+  createdAt
+  updatedAt
+  author { login avatarUrl(size: 64) }
+  comments { totalCount }
+  labels(first: 20) { nodes { name color } }
+}

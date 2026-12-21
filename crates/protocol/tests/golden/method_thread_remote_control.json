@@ -1,0 +1,8 @@
+{
+  "method": "thread.remote_control",
+  "params": {
+    "thread_id": "t1",
+    "enabled": true
+  },
+  "result": {}
+}

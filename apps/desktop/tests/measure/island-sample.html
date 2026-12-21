@@ -1,0 +1,560 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ADE look, round 2</title>
+<link rel="icon" href="data:,">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Doto:wght@700;900&family=Fraunces:opsz,wght@9..144,600&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box;margin:0}
+html,body{height:100%}
+body{display:grid;grid-template-rows:auto minmax(0,1fr);overflow:hidden;background:#0e0e10;
+  --frame:#191919;--page:#191919;--side:#131313;--surface:#1f1f1f;--hover:rgb(255 255 255/.06);--sel:rgb(255 255 255/.09);
+  --text:#eee;--text-2:#b4b4b4;--text-3:#8e8e8e;--line:#303030;--line-2:#484848;
+  --accent:#0a3b2c;--accent-line:#246854;--on-accent:#adf0d4;--accent-text:#1fd8a4;--ok:#27b08b;--add:#3dd68c;--del:#ff9592;--warn:#ffca16;--claude:#d97a54;
+  --bubble:#262626;--compbg:var(--surface);--sh-card:none;--sh-focal:none;
+  --ui:Inter,"Segoe UI Variable","Segoe UI",system-ui,sans-serif;--mono:"JetBrains Mono","Cascadia Code",Consolas,monospace;--title:var(--ui);
+  --fs:14px;--row:32px;--r-row:8px;--r-ctl:8px;--r-card:10px;--r-comp:14px;--icon-w:1.6;--col:672px;--pad:20px;--side-w:272px}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;letter-spacing:inherit}
+:focus-visible{outline:2px solid var(--accent-text);outline-offset:2px}
+.ic{display:inline-flex;flex:none;font-size:16px;font-style:normal}
+.ic svg{width:1em;height:1em;fill:none;stroke:currentColor;stroke-width:var(--icon-w);stroke-linecap:round;stroke-linejoin:round}
+
+/* picker: the demo's own bar, not part of any sample */
+.pk{display:flex;align-items:center;gap:16px;flex-wrap:wrap;padding:10px 16px;color:#f3f3f6;font:500 13.5px/1.4 Inter,"Segoe UI",sans-serif;border-bottom:1px solid #26262b}
+.seg{position:relative;display:flex;padding:3px;border-radius:12px;background:#1c1c20}
+.seg button{position:relative;z-index:1;display:flex;align-items:center;gap:7px;height:34px;padding:0 13px;border-radius:9px;font-weight:600;color:#b4b4bd;transition:color .22s}
+.seg button[aria-selected=true]{color:#fff}
+.seg kbd{font:500 11px "JetBrains Mono",Consolas,monospace;color:#9a9aa3}
+.thumb{position:absolute;top:3px;bottom:3px;left:0;width:0;border-radius:9px;background:#3a3a40;transition:transform .26s cubic-bezier(.22,1,.36,1),width .26s cubic-bezier(.22,1,.36,1)}
+.pk p{flex:1 1 320px;min-width:0;color:#b4b4bd;font-weight:400}
+.pk p b{color:#fff;font-weight:600}
+
+.win{position:relative;min-height:0;display:grid;grid-template-columns:var(--side-w) minmax(0,1fr);background:var(--frame);color:var(--text);font:400 var(--fs)/1.45 var(--ui)}
+.win.swap{animation:swap .3s cubic-bezier(.2,0,0,1)}
+@keyframes swap{from{opacity:0;transform:translateX(var(--from,36px))}}
+@media (prefers-reduced-motion:reduce){.win.swap{animation:none}.thumb{transition:none}}
+
+.side{display:flex;flex-direction:column;gap:2px;padding:12px 10px;background:var(--side);border-right:1px solid var(--line);min-height:0;overflow:hidden}
+.brand{display:flex;align-items:center;gap:9px;height:32px;padding:0 6px;margin-bottom:8px;font-weight:650}
+.mark{width:20px;height:20px;border-radius:6px;background:var(--text)}
+.brand .ib{margin-left:auto}
+.ib{width:28px;height:28px;display:grid;place-items:center;border-radius:var(--r-ctl);color:var(--text-2)}
+.ib:hover{background:var(--hover);color:var(--text)}
+.new{display:flex;align-items:center;gap:8px;height:var(--row);padding:0 10px;border-radius:var(--r-row);color:var(--text-2);font-weight:500;text-align:left}
+.new:hover{background:var(--hover)}
+kbd{font:500 11px var(--mono);color:var(--text-3)}
+.vtabs,.hud,.keys{display:none}
+.sec{display:flex;align-items:center;gap:6px;padding:16px 10px 6px;font-size:12px;font-weight:600;color:var(--text-3)}
+.sec em{font-style:normal;font-size:11px}
+.proj{display:flex;gap:8px;align-items:center;height:var(--row);padding:0 10px;font-weight:550}
+.row{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;column-gap:9px;min-height:var(--row);padding:0 10px;border-radius:var(--r-row);cursor:pointer}
+.row.in{padding-left:34px}
+.row .t{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .m{display:inline-flex;gap:4px;font-size:12px;color:var(--text-3);font-variant-numeric:tabular-nums;white-space:nowrap}
+.row .sub{display:none;grid-column:2/4;font-size:12px;color:var(--text-3)}
+.row:hover{background:var(--hover)}
+.row.on{background:var(--sel)}
+.st{width:8px;height:8px;border-radius:50%;background:var(--text-3)}
+.st.run{background:var(--accent-text)}.st.wait{background:var(--warn)}.st.done{background:var(--ok)}
+.a{color:var(--add);font-weight:500}.d{color:var(--del);font-weight:500}
+.foot{margin-top:auto;display:flex;align-items:center;gap:4px;padding-top:8px}
+
+.main{display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--page)}
+.tabs{display:flex;align-items:center;gap:2px;height:42px;padding:0 8px;border-bottom:1px solid var(--line);flex:none}
+.tabset{display:contents}
+.tab{display:flex;align-items:center;gap:7px;height:30px;padding:0 10px;border-radius:var(--r-ctl);color:var(--text-2);font-size:13px;font-weight:500;white-space:nowrap;min-width:0}
+.tab .x{font-size:12px;opacity:.6}
+.tab:hover{background:var(--hover)}
+.tab.on{background:var(--sel);color:var(--text)}
+.tab.add{padding:0;width:30px;justify-content:center;flex:none}
+.live{font:600 10.5px var(--ui);padding:1px 6px;border-radius:99px;background:color-mix(in srgb,var(--add) 16%,transparent);color:var(--add)}
+.wc{margin-left:auto;display:flex;color:var(--text-2)}
+.wc .ic{width:38px;height:28px;display:grid;place-items:center;font-size:13px}
+.ag-c{color:var(--claude)}
+.body{flex:1;display:flex;min-height:0}
+.pane{flex:1;display:flex;flex-direction:column;min-width:0;min-height:0;position:relative}
+.head{display:flex;align-items:center;gap:12px;padding:14px var(--pad) 10px;flex:none}
+.crumb{display:none;color:var(--text-2)}
+.head h1{font:600 16px/1.2 var(--title);letter-spacing:-.01em;white-space:nowrap}
+.meta{display:flex;gap:10px;align-items:center;color:var(--text-2);font-size:12.5px;white-space:nowrap}
+.tag{display:inline-flex;gap:5px;align-items:center}
+.tag .ic{font-size:14px}
+.acts{margin-left:auto;display:flex;align-items:center;gap:6px}
+.btn{height:30px;padding:0 12px;border-radius:var(--r-ctl);border:1px solid var(--line-2);font-size:13px;font-weight:500;white-space:nowrap}
+.btn:hover{background:var(--hover)}
+.btn.pri{background:var(--accent);border-color:var(--accent-line);color:var(--on-accent)}
+.chat{flex:1;overflow:auto;min-height:0;padding:8px var(--pad) 24px}
+.col,.comp{max-width:var(--col);margin-inline:auto}
+.col{display:flex;flex-direction:column;gap:14px}
+.msg{display:flex;flex-direction:column;gap:10px}
+.who{display:none}
+.msg.user{align-items:flex-end}
+.bub{max-width:80%;padding:9px 14px;border-radius:var(--r-comp);background:var(--bubble)}
+.worked{display:inline-flex;align-items:center;gap:4px;padding:0;color:var(--text-2);font-size:13px;align-self:flex-start}
+.worked .ic{font-size:13px}
+.tools{display:flex;flex-direction:column;gap:2px}
+.tool{display:flex;align-items:center;gap:8px;min-height:28px;color:var(--text-2);font-size:13px}
+.tool .v{color:var(--text);font-weight:500}
+code{font:400 12.5px var(--mono)}
+.tool code{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.n{margin-left:auto;font-size:12px;color:var(--text-3);white-space:nowrap;font-variant-numeric:tabular-nums}
+.prose{display:flex;flex-direction:column;gap:10px;line-height:1.6;text-wrap:pretty}
+.diff{border:1px solid var(--line);border-radius:var(--r-card);overflow:hidden;background:var(--surface)}
+.diff-h{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line);font-size:13px;color:var(--text-2)}
+.lnk{color:var(--accent-text);font-weight:500;font-size:13px}
+.diff pre{font:400 12.5px/1.7 var(--mono);padding:6px 0;overflow:hidden}
+.ln{display:block;padding:0 12px;white-space:pre}
+.ln.a{background:color-mix(in srgb,var(--add) 13%,transparent)}
+.ln.d{background:color-mix(in srgb,var(--del) 12%,transparent)}
+.ask{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 14px;border:1px solid var(--line-2);border-radius:var(--r-card);background:var(--surface)}
+.ask>.ic{color:var(--warn);font-size:18px}
+.ask b{display:block;font-weight:600;font-size:13.5px}
+.ask code{color:var(--text-2)}
+.ask-b{margin-left:auto;display:flex;gap:6px}
+.dock{flex:none;padding:0 var(--pad) 16px}
+.comp{border:1px solid var(--line-2);border-radius:var(--r-comp);background:var(--compbg);padding:12px 12px 8px}
+.ph{color:var(--text-3);padding:2px 4px 14px}
+.bar{display:flex;align-items:center;gap:6px}
+.chip{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 9px;border-radius:var(--r-ctl);font-size:12.5px;font-weight:500;color:var(--text-2);white-space:nowrap}
+.chip:hover{background:var(--hover)}
+.chip .ic{font-size:14px}
+.sp{flex:1}
+.send{width:30px;height:30px;border-radius:50%;display:grid;place-items:center;background:var(--text);color:#151515;flex:none}
+.right{width:280px;flex:none;border-left:1px solid var(--line);padding:6px 14px 14px;overflow:auto;display:flex;flex-direction:column;gap:6px}
+.right .sec{padding:12px 0 6px}
+.todo,.files{list-style:none;padding:0;display:flex;flex-direction:column;gap:2px}
+.todo li{display:flex;gap:9px;align-items:center;min-height:28px;font-size:13px;color:var(--text-2)}
+.todo li::before{content:"";width:15px;height:15px;border-radius:50%;border:1.5px solid var(--text-3);flex:none;display:grid;place-items:center;font:700 9px/1 var(--ui)}
+.todo .ok::before{content:"\2713";background:var(--ok);border-color:var(--ok);color:#151515}
+.todo .now{color:var(--text);font-weight:500}
+.todo .now::before{border-color:var(--accent-text);background:radial-gradient(circle,var(--accent-text) 38%,transparent 44%)}
+.files li{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:28px}
+.files span{font-size:12px;font-variant-numeric:tabular-nums}
+.btn.wide{width:100%;margin-top:8px}
+.use{display:flex;justify-content:space-between;font-size:12.5px;color:var(--text-2);font-variant-numeric:tabular-nums}
+small{font-size:inherit}
+.meter{height:6px;border-radius:99px;background:var(--sel);overflow:hidden;margin:6px 0 10px}
+.meter i{display:block;height:100%;background:var(--text-2);border-radius:99px}
+@media (max-width:1100px){.right{display:none}}
+@media (max-width:720px){.win{grid-template-columns:minmax(0,1fr)}.side{display:none}.main{margin:0!important}.meta{display:none}}
+
+/* 1 Quiet: round 1's pick, the baseline */
+.quiet .sec{font:500 11px var(--mono);text-transform:uppercase;letter-spacing:.1em}
+.quiet .sec em{display:none}
+.quiet .tabs{height:41px;padding:0;gap:0;background:var(--side)}
+.quiet .tab{height:100%;border-radius:0;padding:0 14px;border-right:1px solid var(--line)}
+.quiet .tab.on{background:var(--page);box-shadow:0 1px 0 var(--page)}
+.quiet .tab.add{border:0;width:40px}
+.quiet .crumb{display:block}
+.quiet .head{gap:8px}
+.quiet .head h1{font:500 14px/1.2 var(--ui);letter-spacing:0}
+.quiet .meta{margin-left:8px}
+.quiet .bub{border-radius:12px}
+
+/* 2 Island: House shapes in Quiet's greys */
+.island{--frame:#131313;--side:transparent;--sel:#1f1f1f;--s3:#2a2a2a;--line:rgb(255 255 255/.07);--line-2:rgb(255 255 255/.12);--bubble:#1f1f1f;
+  --sh-card:inset 0 1px 0 rgb(255 255 255/.04),0 8px 18px -8px rgb(0 0 0/.6);--sh-focal:inset 0 1px 0 rgb(255 255 255/.05),0 20px 40px -16px rgb(0 0 0/.85);
+  --row:38px;--r-row:10px;--r-ctl:99px;--r-card:16px;--r-comp:20px;--icon-w:2.2;--title:Fraunces,"Iowan Old Style",Georgia,serif;--col:760px;--pad:28px;--side-w:280px}
+.island .side{border:0;padding:14px 10px}
+.island .mark{width:26px;height:26px;border-radius:8px}
+.island .brand{font-size:15.5px;font-weight:700;margin-bottom:10px}
+.island .new{justify-content:center;font-weight:600;background:rgb(255 255 255/.07);color:var(--text);border-radius:99px;height:36px}
+.island .sec{font-size:11.5px;font-weight:650;text-transform:uppercase;letter-spacing:.08em;padding-top:22px}
+.island .sec em{height:19px;padding:0 7px;border-radius:99px;background:var(--s3);font:650 11px/19px var(--ui);letter-spacing:0;color:var(--text-2)}
+.island .row{padding-block:7px;font-weight:600}
+.island .row.in{padding-left:22px}
+.island .row .t{color:var(--text-2)}
+.island .row.on .t{color:var(--text)}
+.island .row .sub{display:block;font-weight:400}
+.island .row.on{box-shadow:0 0 0 1px var(--line),var(--sh-card)}
+.island .proj{font-weight:700}
+.island .main{margin:8px 8px 8px 0;border-radius:14px;border:1px solid var(--line);overflow:hidden}
+.island .tabs{border:0;height:58px;padding:0 8px 0 20px;gap:8px}
+.island .tab{height:34px;padding:0 14px;font-size:13.5px;font-weight:600;border:1px solid var(--line-2)}
+.island .tab.on{background:var(--text);color:#151515;border-color:transparent}
+.island .tab.add{border:0}
+.island .head{display:grid;grid-template-columns:minmax(0,1fr) auto;row-gap:5px;padding-top:8px;padding-bottom:16px}
+.island .head h1{font-size:29px;letter-spacing:-.02em}
+.island .acts{grid-column:2;grid-row:1/3;align-self:center}
+.island .btn{height:34px;padding:0 14px;border:0;background:rgb(255 255 255/.07);font-size:13.5px;font-weight:600}
+.island .btn:hover{background:rgb(255 255 255/.11)}
+.island .btn.pri{background:var(--accent);color:var(--on-accent)}
+.island .chat{padding-bottom:150px}
+.island .bub{border:1px solid var(--line);box-shadow:var(--sh-card);padding:11px 16px}
+.island .tools{background:var(--surface);border:1px solid var(--line);border-radius:16px;box-shadow:var(--sh-card);padding:8px 16px}
+.island .diff,.island .ask{border-color:var(--line);box-shadow:var(--sh-card)}
+.island .dock{position:absolute;left:0;right:0;bottom:0}
+.island .comp{border-color:rgb(255 255 255/.1);box-shadow:var(--sh-focal);padding:16px 16px 12px;-webkit-backdrop-filter:blur(18px) saturate(140%);backdrop-filter:blur(18px) saturate(140%);background:color-mix(in srgb,#262626 58%,transparent)}
+.island .ph{color:var(--text-2);font-size:15px}
+.island .chip{height:30px;background:rgb(255 255 255/.07);font-weight:600}
+.island .send{width:34px;height:34px}
+.island .right{border:0;padding:0 16px 16px 0;gap:12px}
+.island .card{background:var(--surface);border:1px solid var(--line);border-radius:16px;box-shadow:var(--sh-card);padding:4px 16px 14px}
+.island .right .sec{padding-top:14px}
+
+/* 3 Float: every region is its own panel */
+.float{--frame:#0c0c0c;--side:#181818;--page:#181818;--surface:#212121;--line:rgb(255 255 255/.07);--line-2:rgb(255 255 255/.11);
+  --row:34px;--r-row:10px;--r-ctl:99px;--r-card:14px;--r-comp:26px;--col:760px;--side-w:268px;--edge:inset 0 1px 0 rgb(255 255 255/.045)}
+.float .win{padding:8px;column-gap:8px}
+.float .side,.float .pane,.float .right{border:1px solid var(--line);border-radius:16px;box-shadow:var(--edge)}
+.float .main{background:none;gap:8px}
+.float .tabs{position:relative;justify-content:center;height:40px;padding:0;border:0}
+.float .tabset{display:flex;gap:2px;padding:4px;border-radius:99px;background:var(--page);border:1px solid var(--line);box-shadow:var(--edge)}
+.float .tab{padding:0 12px}
+.float .tab.on{background:rgb(255 255 255/.1)}
+.float .wc{position:absolute;right:0;top:6px}
+.float .body{gap:8px}
+.float .pane{background:var(--page);overflow:hidden}
+.float .right{background:var(--page)}
+.float .head h1{font-size:15px}
+.float .btn{border:0;background:rgb(255 255 255/.07)}
+.float .btn:hover{background:rgb(255 255 255/.11)}
+.float .btn.pri{background:var(--accent);color:var(--on-accent)}
+.float .bub{border-radius:20px}
+.float .tools{background:var(--surface);border-radius:14px;padding:6px 14px}
+.float .diff,.float .ask{border-color:var(--line)}
+.float .chat{padding-bottom:110px}
+.float .dock{position:absolute;left:0;right:0;bottom:0;padding-bottom:18px}
+.float .comp{display:flex;align-items:center;gap:6px;padding:8px 8px 8px 20px;border-color:rgb(255 255 255/.1);background:color-mix(in srgb,#2a2a2a 80%,transparent);-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px);box-shadow:0 18px 40px -14px rgb(0 0 0/.85),inset 0 1px 0 rgb(255 255 255/.06)}
+.float .ph{flex:1;min-width:0;padding:0;color:var(--text-2)}
+.float .bar{flex:none}
+.float .sp{display:none}
+.float .send{width:34px;height:34px}
+
+/* 4 Page: type does the work, no boxes */
+.page{--side:#191919;--surface:transparent;--bubble:transparent;--line:#2a2a2a;--ui:Geist,Inter,"Segoe UI",sans-serif;--mono:"Geist Mono","JetBrains Mono",Consolas,monospace;
+  --fs:15px;--row:30px;--r-row:0px;--r-ctl:0px;--r-card:0px;--r-comp:0px;--icon-w:1.5;--col:900px;--pad:40px;--side-w:292px}
+.page .side{border:0;padding:16px 12px 12px 24px}
+.page .brand{padding:0;margin-bottom:14px}
+.page .new,.page .row,.page .proj,.page .sec{padding-left:0}
+.page .row.in{padding-left:24px}
+.page .row .t{color:var(--text-2)}
+.page .row.on,.page .row:hover,.page .new:hover{background:none}
+.page .row.on .t,.page .row:hover .t{color:var(--text)}
+.page .row.on .t{font-weight:600}
+.page .sec{font-weight:400;padding-top:22px}
+.page .sec em{display:none}
+.page .st{width:6px;height:6px}
+.page .tabs{height:48px;padding:0 0 0 var(--pad);gap:26px}
+.page .tab{height:100%;padding:0;border-radius:0;font-size:14px;font-weight:400}
+.page .tab:hover{background:none;color:var(--text)}
+.page .tab.on{background:none;box-shadow:inset 0 -1.5px 0 var(--text)}
+.page .tab.add{width:auto}
+.page .head{display:grid;grid-template-columns:minmax(0,1fr) auto;row-gap:10px;padding:40px var(--pad) 28px}
+.page .head h1{font:500 40px/1.05 var(--ui);letter-spacing:-.035em}
+.page .meta{font-size:13.5px;gap:16px}
+.page .acts{grid-column:2;grid-row:1/3;align-self:end;gap:22px}
+.page .btn{height:auto;padding:0 0 3px;border:0;font-size:14px;font-weight:400;color:var(--text-2);box-shadow:inset 0 -1px 0 var(--line-2)}
+.page .btn:hover{background:none;color:var(--text)}
+.page .btn.pri{background:none;color:var(--accent-text);box-shadow:inset 0 -1px 0 var(--accent-text)}
+.page .chat{padding:0 var(--pad) 32px}
+.page .col{gap:28px;margin:0}
+.page .msg{display:grid;grid-template-columns:168px minmax(0,1fr);grid-template-rows:auto auto 1fr;column-gap:32px;row-gap:14px;align-items:start;padding-top:22px;border-top:1px solid var(--line)}
+.page .msg.user{grid-template-rows:auto}
+.page .ask-b{gap:20px}
+.page .who{display:flex;flex-direction:column;gap:2px;grid-column:1;grid-row:1;font-size:13px;color:var(--text-3)}
+.page .who b{color:var(--text);font-weight:500}
+.page .who time{font:400 12px var(--mono)}
+.page .bub{grid-column:2;max-width:none;padding:0;font-size:23px;line-height:1.3;letter-spacing:-.02em;text-wrap:balance}
+.page .worked{grid-column:1;grid-row:2}
+.page .tools{grid-column:1;grid-row:3/6;gap:12px}
+.page .tool{display:block;min-height:0;font-size:12.5px}
+.page .tool .ic{display:none}
+.page .tool .v,.page .tool .n{display:block;margin:0}
+.page .tool code{display:block;direction:rtl;text-align:left;color:var(--text-3)}
+.page .prose{grid-column:2;grid-row:1/4;font-size:16px;line-height:1.65;max-width:64ch}
+.page .diff{grid-column:2;grid-row:4;border:0;border-block:1px solid var(--line)}
+.page .diff-h{padding-inline:0}
+.page .ln{padding-inline:8px}
+.page .ask{grid-column:2;grid-row:5;border:0;padding:0}
+.page .dock{padding:0 var(--pad) 24px}
+.page .comp{margin:0;padding:16px 0 0 200px;border:0;border-top:1px solid var(--line-2)}
+.page .ph{font-size:21px;letter-spacing:-.015em;padding:0 0 12px}
+.page .chip{padding:0;margin-right:16px}
+.page .chip:hover{background:none;color:var(--text)}
+.page .bar .ib{width:auto;margin-right:12px}
+.page .send{background:none;color:var(--text);border:1px solid var(--text-2)}
+.page .right{padding:40px 24px}
+.page .right .sec{padding-top:18px}
+.page .meter{height:2px;border-radius:0}
+.page .btn.wide{width:auto;align-self:flex-start;margin-top:12px}
+
+/* 5 Console: instrument panel */
+.console{--accent:#eee;--accent-line:#eee;--on-accent:#151515;--accent-text:#eee;--line-2:#474747;--mono:"Geist Mono","JetBrains Mono",Consolas,monospace;--title:Doto,"Geist Mono",monospace;
+  --row:30px;--r-row:2px;--r-ctl:99px;--r-card:2px;--r-comp:2px;--icon-w:1.5;--col:776px;--side-w:268px}
+.console .side{border-right:1px dotted var(--line-2)}
+.console .sec{font:500 10.5px var(--mono);text-transform:uppercase;letter-spacing:.12em}
+.console .sec em{font:900 14px/1 var(--title);color:var(--text)}
+.console .st{width:6px;height:6px;border-radius:0}
+.console .row .m{font-family:var(--mono);font-size:11px}
+.console .tabs{counter-reset:tab;height:44px;padding:0 0 0 20px;gap:24px;border-bottom:1px dotted var(--line-2)}
+.console .tab{counter-increment:tab;height:100%;padding:0;border-radius:0;font:500 11.5px var(--mono);text-transform:uppercase;letter-spacing:.06em}
+.console .tab:not(.add)::before{content:"0" counter(tab);color:var(--text-3)}
+.console .tab:hover{background:none;color:var(--text)}
+.console .tab.on{background:none;box-shadow:inset 0 -2px 0 var(--text)}
+.console .tab.add{width:auto}
+.console .live{font-family:var(--mono);border-radius:2px}
+.console .head{display:grid;grid-template-columns:minmax(0,1fr) auto;row-gap:8px;padding-top:22px;padding-bottom:16px}
+.console .head h1{font:900 32px/1 var(--title);letter-spacing:.02em;text-transform:uppercase}
+.console .meta{font:400 11.5px var(--mono);text-transform:uppercase;letter-spacing:.06em}
+.console .acts{grid-column:2;grid-row:1/3;align-self:center}
+.console .btn{height:28px;padding:0 14px;font:500 11px var(--mono);text-transform:uppercase;letter-spacing:.08em}
+.console .chat{background:radial-gradient(circle,rgb(255 255 255/.1) 1px,transparent 1.4px) 0 0/18px 18px;padding-top:0}
+.console .col{min-height:100%;background:var(--page);padding:8px 28px 0}
+.console .bub{border:1px solid var(--line-2);background:none}
+.console .bub::before{content:"You";display:block;margin-bottom:4px;font:500 10px var(--mono);text-transform:uppercase;letter-spacing:.12em;color:var(--text-3)}
+.console .worked{font:400 11.5px var(--mono);text-transform:uppercase;letter-spacing:.06em}
+.console .tools{margin-left:5px;padding-left:14px;border-left:1px dotted var(--line-2)}
+.console .tool{font-family:var(--mono);font-size:12px}
+.console .diff{border-color:var(--line-2)}
+.console .lnk{font:500 11px var(--mono);text-transform:uppercase;letter-spacing:.08em}
+.console .dock{background:radial-gradient(circle,rgb(255 255 255/.1) 1px,transparent 1.4px) 0 0/18px 18px}
+.console .comp{background:var(--page)}
+.console .ph{font:400 13px var(--mono)}
+.console .ph::before{content:"> ";color:var(--text)}
+.console .chip{font:500 11px var(--mono);text-transform:uppercase;letter-spacing:.06em}
+.console .right{border-left:1px dotted var(--line-2)}
+.console .todo li::before{border-radius:0}
+.console .use{align-items:flex-end}
+.console .use span:last-child{font:900 22px/1 var(--title);color:var(--text)}
+.console .use small{margin-left:2px;font:500 11px var(--mono);color:var(--text-2)}
+.console .meter{height:10px;border-radius:0;background:#3d3d3d;-webkit-mask:repeating-linear-gradient(90deg,#000 0 5px,transparent 5px 8px);mask:repeating-linear-gradient(90deg,#000 0 5px,transparent 5px 8px)}
+.console .meter i{border-radius:0;background:var(--text)}
+
+/* 6 Focus: fewer panes */
+.focus{--frame:#131313;--side:transparent;--line:rgb(255 255 255/.07);--line-2:rgb(255 255 255/.12);--row:34px;--r-row:10px;--r-card:12px;--r-comp:16px;--col:700px;--side-w:268px}
+.focus .side{border:0}
+.focus .vtabs{display:flex;flex-direction:column;gap:2px}
+.focus .vtabs .row.on{background:rgb(255 255 255/.1);box-shadow:inset 0 1px 0 rgb(255 255 255/.05)}
+.focus .pin.on{background:none}
+.focus .vtabs .ic{font-size:15px}
+.focus .vtabs .x{font-size:12px;opacity:.6}
+.focus .main{position:relative;margin:8px 8px 8px 0;border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.focus .tabs{height:0;padding:0;border:0}
+.focus .tabset{display:none}
+.focus .wc{position:absolute;right:6px;top:10px;z-index:2}
+.focus .right{display:none}
+.focus .head{padding:10px 132px 10px var(--pad)}
+.focus .head h1{font-size:15px}
+.focus .hud{display:flex;gap:6px;margin-right:6px}
+.focus .hud span{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:99px;background:rgb(255 255 255/.06);font-size:12.5px;color:var(--text-2);white-space:nowrap;font-variant-numeric:tabular-nums}
+.focus .btn{height:28px}
+.focus .bub{border-radius:16px}
+.focus .chat{padding-bottom:170px}
+.focus .dock{position:absolute;left:0;right:0;bottom:0;padding-bottom:22px}
+.focus .comp{padding:14px 14px 0;background:#242424;box-shadow:0 24px 48px -16px rgb(0 0 0/.9),inset 0 1px 0 rgb(255 255 255/.06)}
+.focus .ph{font-size:16px;color:var(--text-2);padding-bottom:12px}
+.focus .keys{display:flex;gap:18px;margin:10px -14px 0;padding:9px 16px;border-top:1px solid var(--line);font-size:12px;color:var(--text-3);white-space:nowrap;overflow:hidden}
+.focus .keys kbd{display:inline-grid;place-items:center;min-width:20px;height:20px;padding:0 5px;margin-right:6px;border-radius:5px;background:rgb(255 255 255/.08);color:var(--text-2)}
+</style>
+</head>
+<body class="quiet">
+
+<header class="pk">
+  <div class="seg" role="tablist" aria-label="Look">
+    <span class="thumb"></span>
+    <button role="tab" data-s="quiet"><kbd>1</kbd>Quiet</button>
+    <button role="tab" data-s="island"><kbd>2</kbd>Island</button>
+    <button role="tab" data-s="float"><kbd>3</kbd>Float</button>
+    <button role="tab" data-s="page"><kbd>4</kbd>Page</button>
+    <button role="tab" data-s="console"><kbd>5</kbd>Console</button>
+    <button role="tab" data-s="focus"><kbd>6</kbd>Focus</button>
+  </div>
+  <p id="desc"></p>
+</header>
+
+<div class="win" id="win">
+  <aside class="side">
+    <div class="brand"><span class="mark"></span><span>ADE</span><button class="ib" aria-label="Search"><i class="ic" data-i="search"></i></button></div>
+    <button class="new"><i class="ic" data-i="plus"></i><span>New session</span></button>
+    <div class="vtabs">
+      <div class="sec"><span>Open</span><em>4</em></div>
+      <a class="row on"><i class="ic ag-c" data-i="claude"></i><span class="t">ADE design language</span><span class="m"><i class="ic x" data-i="x"></i></span></a>
+      <a class="row"><i class="ic" data-i="codex"></i><span class="t">Relay pairing</span><span class="m"><i class="ic x" data-i="x"></i></span></a>
+      <a class="row"><i class="ic" data-i="gamepad"></i><span class="t">Honkai: Star Rail</span><span class="m"><i class="live">Live</i></span></a>
+      <a class="row"><i class="ic" data-i="terminal"></i><span class="t">pnpm dev</span><span class="m"><i class="ic x" data-i="x"></i></span></a>
+    </div>
+    <div class="sec"><span>Pinned</span><em>2</em></div>
+    <a class="row on pin"><i class="st run"></i><span class="t">ADE design language</span><span class="m">Working</span><span class="sub">main</span></a>
+    <a class="row"><i class="st wait"></i><span class="t">iPhone relay pairing</span><span class="m">Needs you</span><span class="sub">feat/relay-pairing</span></a>
+    <div class="sec"><span>Projects</span><em>3</em></div>
+    <div class="proj"><i class="ic" data-i="folder"></i><span>ADE</span></div>
+    <a class="row in"><i class="st done"></i><span class="t">Clone reference apps</span><span class="m">2h</span><span class="sub">main</span></a>
+    <a class="row in"><i class="st"></i><span class="t">Game tab spike</span><span class="m"><b class="a">+212</b><b class="d">−18</b></span><span class="sub">spike/game-tab</span></a>
+    <div class="proj"><i class="ic" data-i="folder"></i><span>LosslessGallery</span></div>
+    <a class="row in"><i class="st done"></i><span class="t">Thumbnail cache</span><span class="m">3d</span><span class="sub">feat/thumb-cache</span></a>
+    <div class="proj"><i class="ic" data-i="folder"></i><span>Kazumi</span></div>
+    <a class="row in"><i class="st"></i><span class="t">Danmaku overlap</span><span class="m"><b class="a">+47</b><b class="d">−9</b></span><span class="sub">fix/danmaku-overlap</span></a>
+    <div class="foot"><button class="ib" aria-label="Settings"><i class="ic" data-i="settings"></i></button><button class="ib" aria-label="Usage"><i class="ic" data-i="chart"></i></button></div>
+  </aside>
+
+  <section class="main">
+    <div class="tabs">
+      <div class="tabset" role="tablist" aria-label="Open tabs">
+        <button class="tab on"><i class="ic ag-c" data-i="claude"></i><span>ADE design language</span><i class="ic x" data-i="x"></i></button>
+        <button class="tab"><i class="ic" data-i="codex"></i><span>Relay pairing</span><i class="ic x" data-i="x"></i></button>
+        <button class="tab"><i class="ic" data-i="gamepad"></i><span>Honkai: Star Rail</span><i class="live">Live</i></button>
+        <button class="tab"><i class="ic" data-i="terminal"></i><span>pnpm dev</span><i class="ic x" data-i="x"></i></button>
+        <button class="tab add" aria-label="New tab"><i class="ic" data-i="plus"></i></button>
+      </div>
+      <div class="wc" aria-hidden="true"><i class="ic" data-i="min"></i><i class="ic" data-i="max"></i><i class="ic" data-i="x"></i></div>
+    </div>
+    <div class="body">
+      <div class="pane">
+        <header class="head">
+          <span class="crumb">ADE /</span>
+          <h1>ADE design language</h1>
+          <div class="meta"><span class="tag"><i class="ic" data-i="branch"></i>main</span><span>Claude Code</span><span>Working, 42 s</span></div>
+          <div class="acts">
+            <span class="hud"><span>Plan 2 of 4</span><span>3 changes <b class="a">+153</b><b class="d">−6</b></span><span>Claude 42%</span></span>
+            <button class="btn">Open in editor</button><button class="btn pri">Commit</button>
+          </div>
+        </header>
+        <div class="chat"><div class="col">
+          <div class="msg user">
+            <div class="who"><b>KaiC</b><time>14:02</time></div>
+            <div class="bub">Compare Orca, T3 Code and emdash, then draft the sidebar with plain rows.</div>
+          </div>
+          <div class="msg">
+            <div class="who"><b>Claude</b><time>14:02</time></div>
+            <button class="worked"><span>Worked for 42 s</span><i class="ic" data-i="chev-r"></i></button>
+            <div class="tools">
+              <div class="tool"><i class="ic" data-i="file"></i><span class="v">Read</span><code>orca/src/renderer/src/assets/main.css</code></div>
+              <div class="tool"><i class="ic" data-i="search"></i><span class="v">Searched</span><code>sidebar</code><span class="n">14 files in emdash</span></div>
+              <div class="tool"><i class="ic" data-i="edit"></i><span class="v">Edited</span><code>src/shell/Sidebar.tsx</code><span class="n"><b class="a">+48</b> <b class="d">−6</b></span></div>
+            </div>
+            <div class="prose">
+              <p>All three apps are Electron and React with Tailwind, so the look is the part worth owning. emdash keeps its sidebar to plain 32 px rows. Orca nests cards inside host groups, which is where the busy feeling comes from.</p>
+              <p>I drafted the sidebar with plain rows, one accent and no status bar.</p>
+            </div>
+            <div class="diff">
+              <div class="diff-h"><i class="ic" data-i="file"></i><code>src/shell/Sidebar.tsx</code><span class="n"><b class="a">+48</b> <b class="d">−6</b></span><button class="lnk">Open diff</button></div>
+              <pre><span class="ln d">- &lt;WorktreeCard host={host} agents={agents} /&gt;</span><span class="ln a">+ &lt;SessionRow</span><span class="ln a">+   title={session.title}</span><span class="ln a">+   status={session.status}</span><span class="ln a">+ /&gt;</span></pre>
+            </div>
+            <div class="ask">
+              <i class="ic" data-i="shield"></i>
+              <div><b>Claude wants to run a command</b><code>pnpm add @tanstack/react-virtual</code></div>
+              <div class="ask-b"><button class="btn">Deny</button><button class="btn">Always allow</button><button class="btn pri">Allow once</button></div>
+            </div>
+          </div>
+        </div></div>
+        <div class="dock"><div class="comp">
+          <div class="ph">Ask Claude anything. @ for files, / for commands</div>
+          <div class="bar">
+            <button class="ib" aria-label="Attach"><i class="ic" data-i="clip"></i></button>
+            <button class="chip"><i class="ic" data-i="shield"></i>Ask before edits<i class="ic" data-i="chev-d"></i></button>
+            <span class="sp"></span>
+            <button class="chip"><i class="ic ag-c" data-i="claude"></i>Fable 5.2 High<i class="ic" data-i="chev-d"></i></button>
+            <button class="send" aria-label="Send"><i class="ic" data-i="up"></i></button>
+          </div>
+          <div class="keys"><span><kbd>Enter</kbd>Send</span><span><kbd>Shift Enter</kbd>New line</span><span><kbd>@</kbd>Files</span><span><kbd>/</kbd>Commands</span><span><kbd>Ctrl K</kbd>Switch session</span></div>
+        </div></div>
+      </div>
+
+      <aside class="right">
+        <div class="card">
+          <div class="sec"><span>Plan</span><em>4</em></div>
+          <ul class="todo"><li class="ok">Clone the three apps</li><li class="ok">Compare tokens and layout</li><li class="now">Draft the sidebar</li><li>Mock the game tab</li></ul>
+        </div>
+        <div class="card">
+          <div class="sec"><span>Changes</span><em>3</em></div>
+          <ul class="files">
+            <li><code>Sidebar.tsx</code><span><b class="a">+48</b> <b class="d">−6</b></span></li>
+            <li><code>SessionRow.tsx</code><span><b class="a">+74</b> <b class="d">−0</b></span></li>
+            <li><code>tokens.css</code><span><b class="a">+31</b> <b class="d">−0</b></span></li>
+          </ul>
+          <button class="btn wide">Review changes</button>
+        </div>
+        <div class="card">
+          <div class="sec"><span>Usage</span></div>
+          <div class="use"><span>Claude, 5-hour limit</span><span>42<small>%</small></span></div><div class="meter"><i style="width:42%"></i></div>
+          <div class="use"><span>Codex, weekly limit</span><span>18<small>%</small></span></div><div class="meter"><i style="width:18%"></i></div>
+        </div>
+      </aside>
+    </div>
+  </section>
+</div>
+
+<script>
+const ICONS = {
+  search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  branch: '<circle cx="6" cy="5" r="2.2"/><circle cx="6" cy="19" r="2.2"/><circle cx="18" cy="8" r="2.2"/><path d="M6 7.2v9.6M18 10.2c0 4-6 3-12 6"/>',
+  settings: '<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>',
+  chart: '<path d="M5 20V10M12 20V4M19 20v-7"/>',
+  x: '<path d="M6 6l12 12M18 6 6 18"/>',
+  terminal: '<path d="m5 8 4 4-4 4M12 16h7"/>',
+  gamepad: '<path d="M7 8h10a4 4 0 0 1 4 4v1a3.5 3.5 0 0 1-6.3 2.1L14 14h-4l-.7 1.1A3.5 3.5 0 0 1 3 13v-1a4 4 0 0 1 4-4z"/><path d="M7.5 10.2v2.6M6.2 11.5h2.6M16 10.6h.01M17.6 12.4h.01"/>',
+  file: '<path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4"/>',
+  edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/>',
+  'chev-r': '<path d="m9 6 6 6-6 6"/>',
+  'chev-d': '<path d="m6 9 6 6 6-6"/>',
+  clip: '<path d="M20 11.5 12.5 19a5 5 0 0 1-7-7L13 4.5a3.3 3.3 0 0 1 4.7 4.7l-7.5 7.5a1.7 1.7 0 0 1-2.4-2.4l7-7"/>',
+  up: '<path d="M12 19V5M6 11l6-6 6 6"/>',
+  shield: '<path d="M12 3 5 6v6c0 4.5 3 7.5 7 9 4-1.5 7-4.5 7-9V6z"/>',
+  claude: '<path d="M12 3v18M4.2 7.5l15.6 9M19.8 7.5l-15.6 9"/>',
+  codex: '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="m10 10-2 2 2 2M14 10l2 2-2 2"/>',
+  min: '<path d="M5 12h14"/>',
+  max: '<rect x="5" y="5" width="14" height="14" rx="1"/>'
+};
+for (const el of document.querySelectorAll('[data-i]')) el.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true">' + ICONS[el.dataset.i] + '</svg>';
+
+const LOOKS = {
+  quiet: ['Quiet', 'Round 1, unchanged, as the baseline. Every look below keeps its greys.'],
+  island: ['Island', 'House shapes in Quiet’s greys: content island, serif title, pills, soft cards, glass composer.'],
+  float: ['Float', 'Every region is its own floating panel, tabs sit in a pill dock, the composer is a capsule. From Arc and visionOS.'],
+  page: ['Page', 'Type does the work: no boxes, a big title, your prompt as a headline, tool steps in the margin. From editorial sites and iA Writer.'],
+  console: ['Console', 'An instrument panel: dot-matrix numerals, dot grid, segmented meters, numbered tabs. From Nothing OS and Teenage Engineering.'],
+  focus: ['Focus', 'Fewer panes: tabs move into the sidebar, the right panel folds into chips, the composer becomes a command bar. From Arc and Raycast.']
+};
+const order = Object.keys(LOOKS);
+const win = document.getElementById('win');
+const desc = document.getElementById('desc');
+const seg = document.querySelector('.seg');
+let look = LOOKS[location.hash.slice(1)] ? location.hash.slice(1) : 'quiet';
+
+function moveThumb() {
+  const on = seg.querySelector('[aria-selected=true]');
+  const thumb = seg.querySelector('.thumb');
+  thumb.style.width = on.offsetWidth + 'px';
+  thumb.style.transform = 'translateX(' + on.offsetLeft + 'px)';
+}
+
+function render(replayFrom) {
+  document.body.className = look;
+  for (const b of seg.querySelectorAll('[data-s]')) b.setAttribute('aria-selected', b.dataset.s === look);
+  moveThumb();
+  desc.innerHTML = '<b>' + LOOKS[look][0] + '.</b> ' + LOOKS[look][1];
+  history.replaceState(null, '', '#' + look);
+  if (replayFrom) {
+    win.style.setProperty('--from', replayFrom + 'px');
+    win.classList.remove('swap');
+    void win.offsetWidth;
+    win.classList.add('swap');
+  }
+}
+
+function setLook(next) {
+  if (next === look) return;
+  const dir = order.indexOf(next) > order.indexOf(look) ? 36 : -36;
+  look = next;
+  render(dir);
+}
+
+seg.querySelectorAll('[data-s]').forEach(b => b.addEventListener('click', () => setLook(b.dataset.s)));
+addEventListener('keydown', e => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (order[e.key - 1]) setLook(order[e.key - 1]);
+});
+addEventListener('resize', moveThumb);
+win.addEventListener('animationend', () => win.classList.remove('swap'));
+render();
+document.fonts.ready.then(moveThumb);
+</script>
+</body>
+</html>

@@ -1,0 +1,10 @@
+{"ts":1797800000037,"proc":1,"dir":"meta","line":"{\"event\":\"spawn\",\"args\":[\"--output-format\",\"stream-json\",\"--verbose\",\"--input-format\",\"stream-json\",\"--include-partial-messages\",\"--permission-prompt-tool\",\"stdio\",\"--setting-sources\",\"user,project,local\",\"--permission-mode\",\"default\",\"--model\",\"haiku\"]}"}
+{"ts":1797800000074,"proc":1,"dir":"in","line":"{\"type\":\"control_request\",\"request_id\":\"h1\",\"request\":{\"subtype\":\"initialize\",\"forwardSubagentText\":true}}"}
+{"ts":1797800000111,"proc":1,"dir":"out","line":"{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"h1\",\"response\":{\"commands\":[],\"models\":[]}}}"}
+{"ts":1797800000148,"proc":1,"dir":"in","line":"{\"type\":\"control_request\",\"request_id\":\"r1\",\"request\":{\"subtype\":\"remote_control\",\"enabled\":true}}"}
+{"ts":1797800000185,"proc":1,"dir":"out","line":"{\"type\":\"system\",\"subtype\":\"bridge_state\",\"state\":\"ready\",\"uuid\":\"00000000-0000-4000-8000-000000000001\",\"session_id\":\"00000000-0000-4000-8000-000000000000\"}"}
+{"ts":1797800000222,"proc":1,"dir":"out","line":"{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"r1\",\"response\":{\"session_url\":\"https://claude.ai/code/session_REMOVED\",\"connect_url\":\"https://claude.ai/code?environment=\",\"environment_id\":\"\",\"bridge_epoch\":1,\"bridge_session_id\":\"cse_REMOVED\"}}}"}
+{"ts":1797800000259,"proc":1,"dir":"out","line":"{\"type\":\"system\",\"subtype\":\"bridge_state\",\"state\":\"connected\",\"bridge_epoch\":1,\"uuid\":\"00000000-0000-4000-8000-000000000002\",\"session_id\":\"00000000-0000-4000-8000-000000000000\"}"}
+{"ts":1797800000296,"proc":1,"dir":"in","line":"{\"type\":\"control_request\",\"request_id\":\"r2\",\"request\":{\"subtype\":\"remote_control\",\"enabled\":false}}"}
+{"ts":1797800000333,"proc":1,"dir":"out","line":"{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"r2\"}}"}
+{"ts":1797800000370,"proc":1,"dir":"meta","line":"{\"event\":\"exit\",\"code\":0}"}

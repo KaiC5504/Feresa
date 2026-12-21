@@ -1,0 +1,1 @@
+{"data":{"repository":{"defaultBranchRef":{"name":"trunk"},"pullRequests":{"nodes":[{"number":15386,"title":"chore(deps): Bump the codeql-actions group with 3 updates","url":"https://github.com/cli/cli/pull/15386","isCrossRepository":false}]}}}}

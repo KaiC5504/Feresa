@@ -1,0 +1,11 @@
+{
+  "method": "github.image",
+  "params": {
+    "url": "https://private-user-images.githubusercontent.com/1/2-shot.png?jwt=eyJ0",
+    "full": true
+  },
+  "result": {
+    "media_type": "image/png",
+    "data_base64": "iVBORw0KGgo="
+  }
+}

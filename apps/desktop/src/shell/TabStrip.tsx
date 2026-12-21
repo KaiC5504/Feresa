@@ -1,0 +1,106 @@
+import { createMemo, For, Show } from "solid-js";
+import { ClaudeMark } from "../chat/ClaudeMark";
+import { Icon } from "../ui/Icon";
+import "./TabStrip.css";
+
+export type TabStatus = "running" | "needs_you" | "failed";
+
+const dots: Record<TabStatus, { class: string; label: string }> = {
+  running: { class: "tab-dot-accent-text", label: "Running" },
+  needs_you: { class: "tab-dot-warn", label: "Needs you" },
+  failed: { class: "tab-dot-del", label: "Failed" },
+};
+
+export function TabStrip(props: {
+  tabs: { id: string; label: string; badge?: number; status?: TabStatus; unread?: boolean; claude?: boolean }[];
+  selected?: string;
+  onSelect(id: string): void;
+  onClose(id: string): void;
+  onRename?(id: string): void;
+  onMenu?(id: string, at: { x: number; y: number }): void;
+  /** Given the add button, for anything that opens beside it. */
+  onAdd(button: HTMLElement): void;
+}) {
+  let list!: HTMLDivElement;
+  let add!: HTMLButtonElement;
+  // Keyed by id, so a tab keeps its element, and the focus, while others come, go or change.
+  const ids = createMemo(() => props.tabs.map((tab) => tab.id));
+  const tabOf = (id: string) => props.tabs.find((tab) => tab.id === id);
+
+  function close(id: string) {
+    const at = ids().indexOf(id);
+    props.onClose(id);
+    // The close button that had the focus is gone with its tab; the tab now in its place takes it.
+    const tabs = list.querySelectorAll<HTMLElement>('[role="tab"]');
+    (tabs[Math.min(at, tabs.length - 1)] ?? add).focus();
+  }
+
+  return (
+    <nav class="tabstrip" aria-label="Tabs" data-drag-region>
+      <div class="tabstrip-tabs" role="tablist" data-drag-region ref={list} onWheel={scrollSideways}>
+        <For each={ids()}>
+          {(id) => {
+            const selected = () => id === props.selected;
+            const label = () => tabOf(id)?.label ?? "";
+            const badge = () => tabOf(id)?.badge;
+            const status = () => tabOf(id)?.status;
+            return (
+              <div class="tab" classList={{ "tab-selected": selected() }}>
+                <button
+                  type="button"
+                  role="tab"
+                  class="tab-label"
+                  aria-selected={selected()}
+                  onClick={() => props.onSelect(id)}
+                  onDblClick={() => props.onRename?.(id)}
+                  onContextMenu={(event) => {
+                    if (props.onMenu === undefined) return;
+                    event.preventDefault();
+                    // The context-menu key gives no pointer position, so the menu opens under the tab.
+                    const box = event.currentTarget.getBoundingClientRect();
+                    const fromKey = event.clientX === 0 && event.clientY === 0;
+                    props.onMenu(id, fromKey ? { x: box.left, y: box.bottom + 4 } : { x: event.clientX, y: event.clientY });
+                  }}
+                >
+                  <Show when={tabOf(id)?.claude}>
+                    <ClaudeMark />
+                  </Show>
+                  <Show when={status()}>
+                    {(status) => (
+                      <span class={`tab-dot ${dots[status()].class}`} role="img" aria-label={dots[status()].label} />
+                    )}
+                  </Show>
+                  {label()}
+                  <Show when={tabOf(id)?.unread}>
+                    <span class="tab-unread" role="img" aria-label="Unread" />
+                  </Show>
+                  <Show when={badge() !== undefined}>
+                    {" "}
+                    <span class="tab-badge">{badge()}</span>
+                  </Show>
+                </button>
+                <button type="button" class="tab-close" aria-label={`Close ${label()}`} onClick={() => close(id)}>
+                  <Icon name="close" small />
+                </button>
+              </div>
+            );
+          }}
+        </For>
+      </div>
+      <button
+        type="button"
+        class="tabstrip-add"
+        aria-label="New tab"
+        ref={add}
+        onClick={(event) => props.onAdd(event.currentTarget)}
+      >
+        <Icon name="plus" />
+      </button>
+    </nav>
+  );
+}
+
+/** A mouse wheel only turns up and down; the strip has no scrollbar, so that turn scrolls it sideways. */
+function scrollSideways(event: WheelEvent & { currentTarget: HTMLDivElement }) {
+  if (event.deltaX === 0) event.currentTarget.scrollLeft += event.deltaY;
+}

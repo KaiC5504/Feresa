@@ -1,0 +1,10 @@
+{
+  "id": 7,
+  "method": "thread.send",
+  "params": {
+    "thread_id": "t1",
+    "text": "hi",
+    "images": [],
+    "mentions": []
+  }
+}

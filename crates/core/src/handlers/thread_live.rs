@@ -1,0 +1,262 @@
+//! The thread methods a thread's own task answers. Each handler queues its command before it
+//! returns, while requests are still being dispatched in arrival order, so one connection's
+//! commands reach a thread in the order they were sent.
+
+use std::future::{Future, ready};
+
+use feresa_protocol::{
+    ApprovalAnswerParams, ContextReport, Decision, Empty, Item, PlanAnswerParams,
+    QuestionAnswerParams, RpcError, ThreadCloseParams, ThreadContextParams, ThreadItemsParams,
+    ThreadOpenParams, ThreadPrewarmParams, ThreadRemoteControlParams, ThreadRetryParams,
+    ThreadSendNowParams, ThreadSendParams, ThreadSendResult, ThreadSetModeParams,
+    ThreadSetModelParams, ThreadSnapshot, ThreadStopParams, ThreadStopTaskParams,
+};
+use futures_util::future::Either;
+
+use crate::router::{Ctx, bad_request};
+use crate::threads::{Answer, Command};
+
+pub(super) fn open(
+    ctx: Ctx,
+    params: ThreadOpenParams,
+) -> impl Future<Output = Result<ThreadSnapshot, RpcError>> + Send {
+    let conn = ctx.conn;
+    let tail = params.tail;
+    ctx.core
+        .threads
+        .ask(&ctx.core, &params.thread_id, move |reply| Command::Open {
+            conn: conn.clone(),
+            tail,
+            reply,
+        })
+}
+
+pub(super) fn close(
+    ctx: Ctx,
+    params: ThreadCloseParams,
+) -> impl Future<Output = Result<Empty, RpcError>> + Send {
+    ctx.core.threads.tell(
+        &params.thread_id,
+        Command::Unsubscribe {
+            conn: ctx.conn.id(),
+        },
+    );
+    ready(Ok(Empty {}))
+}
+
+pub(super) fn items(
+    ctx: Ctx,
+    params: ThreadItemsParams,
+) -> impl Future<Output = Result<Vec<Item>, RpcError>> + Send {
+    let ThreadItemsParams {
+        thread_id,
+        start,
+        limit,
+    } = params;
+    ctx.core
+        .threads
+        .ask(&ctx.core, &thread_id, move |reply| Command::Items {
+            start,
+            limit,
+            reply,
+        })
+}
+
+pub(super) fn send(
+    ctx: Ctx,
+    params: ThreadSendParams,
+) -> impl Future<Output = Result<ThreadSendResult, RpcError>> + Send {
+    let ThreadSendParams {
+        thread_id,
+        text,
+        images,
+        mentions,
+        attachments,
+    } = params;
+    ctx.core
+        .threads
+        .ask(&ctx.core, &thread_id, move |reply| Command::Send {
+            text: text.clone(),
+            images: images.clone(),
+            mentions: mentions.clone(),
+            attachments: attachments.clone(),
+            reply,
+        })
+}
+
+pub(super) fn send_now(
+    ctx: Ctx,
+    params: ThreadSendNowParams,
+) -> impl Future<Output = Result<Empty, RpcError>> + Send {
+    let ThreadSendNowParams { thread_id, item_id } = params;
+    ctx.core
+        .threads
+        .ask(&ctx.core, &thread_id, move |reply| Command::SendNow {
+            item_id: item_id.clone(),
+            reply,
+        })
+}
+
+pub(super) fn stop(
+    ctx: Ctx,
+    params: ThreadStopParams,
+) -> impl Future<Output = Result<Empty, RpcError>> + Send {
+    ctx.core
+        .threads
+        .ask(&ctx.core, &params.thread_id, |reply| Command::Stop {
+            reply,
+        })
+}
+
+pub(super) fn stop_task(
+    ctx: Ctx,
+    params: ThreadStopTaskParams,
+) -> impl Future<Output = Result<Empty, RpcError>> + Send {
+    let ThreadStopTaskParams { thread_id, task_id } = params;
+    ctx.core
+        .threads
+        .ask(&ctx.core, &thread_id, move |reply| Command::StopTask {
+            task_id: task_id.clone(),
+            reply,
+        })
+}
+
+pub(super) fn prewarm(
+    ctx: Ctx,
+    params: ThreadPrewarmParams,
+) -> impl Future<Output = Result<Empty, RpcError>> + Send {
+    ctx.core
+        .threads
+        .ask(&ctx.core, &params.thread_id, |reply| Command::Prewarm {
+            reply,
+        })
+}
+
+pub(super) fn retry(
+    ctx: Ctx,
+    params: ThreadRetryParams,
+) -> impl Future<Output = Result<Empty, RpcError>> + Send {
+    ctx.core
+        .threads
+        .ask(&ctx.core, &params.thread_id, |reply| Command::Retry {
+            reply,
+        })
+}
+
+pub(super) fn set_model(
+    ctx: Ctx,
+    params: ThreadSetModelParams,
+) -> impl Future<Output = Result<Empty, RpcError>> + Send {
+    let ThreadSetModelParams {
+        thread_id,
+        model,
+        effort,
+    } = params;
+    ctx.core
+        .threads
+        .ask(&ctx.core, &thread_id, move |reply| Command::SetModel {
+            model: model.clone(),
+            effort: effort.clone(),
+            reply,
+        })
+}
+
+pub(super) fn set_mode(
+    ctx: Ctx,
+    params: ThreadSetModeParams,
+) -> impl Future<Output = Result<Empty, RpcError>> + Send {
+    let ThreadSetModeParams { thread_id, mode } = params;
+    ctx.core
+        .threads
+        .ask(&ctx.core, &thread_id, move |reply| Command::SetMode {
+            mode: mode.clone(),
+            reply,
+        })
+}
+
+pub(super) fn remote_control(
+    ctx: Ctx,
+    params: ThreadRemoteControlParams,
+) -> impl Future<Output = Result<Empty, RpcError>> + Send {
+    let ThreadRemoteControlParams { thread_id, enabled } = params;
+    ctx.core
+        .threads
+        .ask(&ctx.core, &thread_id, move |reply| Command::RemoteControl {
+            enabled,
+            reply,
+        })
+}
+
+pub(super) fn context(
+    ctx: Ctx,
+    params: ThreadContextParams,
+) -> impl Future<Output = Result<ContextReport, RpcError>> + Send {
+    ctx.core
+        .threads
+        .ask(&ctx.core, &params.thread_id, |reply| Command::Context {
+            reply,
+        })
+}
+
+pub(super) fn answer_approval(
+    ctx: Ctx,
+    params: ApprovalAnswerParams,
+) -> impl Future<Output = Result<Empty, RpcError>> + Send {
+    let ApprovalAnswerParams {
+        thread_id,
+        item_id,
+        decision,
+    } = params;
+    if matches!(decision, Decision::Pending | Decision::Expired) {
+        return Either::Left(ready(Err(bad_request("An answer allows or denies."))));
+    }
+    Either::Right(
+        ctx.core
+            .threads
+            .ask(&ctx.core, &thread_id, move |reply| Command::Answer {
+                item_id: item_id.clone(),
+                answer: Answer::Approval(decision),
+                reply,
+            }),
+    )
+}
+
+pub(super) fn answer_question(
+    ctx: Ctx,
+    params: QuestionAnswerParams,
+) -> impl Future<Output = Result<Empty, RpcError>> + Send {
+    let QuestionAnswerParams {
+        thread_id,
+        item_id,
+        answers,
+    } = params;
+    ctx.core
+        .threads
+        .ask(&ctx.core, &thread_id, move |reply| Command::Answer {
+            item_id: item_id.clone(),
+            answer: Answer::Question(answers.clone()),
+            reply,
+        })
+}
+
+pub(super) fn answer_plan(
+    ctx: Ctx,
+    params: PlanAnswerParams,
+) -> impl Future<Output = Result<Empty, RpcError>> + Send {
+    let PlanAnswerParams {
+        thread_id,
+        item_id,
+        approve,
+        feedback,
+    } = params;
+    ctx.core
+        .threads
+        .ask(&ctx.core, &thread_id, move |reply| Command::Answer {
+            item_id: item_id.clone(),
+            answer: Answer::Plan {
+                approve,
+                feedback: feedback.clone(),
+            },
+            reply,
+        })
+}

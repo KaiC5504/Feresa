@@ -1,0 +1,10 @@
+{
+  "id": "i10",
+  "turn_id": "u2",
+  "at_ms": 1766200000000,
+  "body": {
+    "type": "plan_proposal",
+    "markdown": "1. Add the type\n2. Test it",
+    "state": "pending"
+  }
+}

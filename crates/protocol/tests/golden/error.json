@@ -1,0 +1,7 @@
+{
+  "id": 7,
+  "error": {
+    "code": "not_found",
+    "message": "no such thread"
+  }
+}

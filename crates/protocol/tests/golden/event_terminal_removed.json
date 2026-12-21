@@ -1,0 +1,6 @@
+{
+  "event": "terminal.removed",
+  "data": {
+    "terminal_id": "m1"
+  }
+}

@@ -1,0 +1,44 @@
+.app-top {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: 58px;
+  padding: 0 8px;
+}
+
+/* A container, so the right panel's cards can hold the panel's resting width as its edge moves. */
+.app-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  container-type: inline-size;
+}
+
+/* In the flow above the chat, so a notice never covers what it is about. */
+.app-notices {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 28px 0;
+}
+
+.app-notices:empty {
+  display: none;
+}
+
+/* Pulled in on the right, like a failure notice's close button, so the button sits in the pill. */
+.app-update {
+  padding-right: 4px;
+}
+
+/* The chat brings its own scroll area; this column only stacks the notices over it. */
+.app-chat {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}

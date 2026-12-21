@@ -1,0 +1,846 @@
+//! A stand-in for Claude Code that dev builds run through `FERESA_CLAUDE_EXE` for end-to-end
+//! checks: stream-json both ways, in the lines of `docs/notes/claude-wire.md`, answered from a
+//! script with no model and no account.
+//!
+//! `count to N slowly` streams `1` to `N`, one line every `FAKE_CLAUDE_INTERVAL_MS` (100). After
+//! 10 it asks to run `echo hi` and counts on while the answer is out; once answered it runs the
+//! command and starts a background agent that ends `FAKE_CLAUDE_TASK_MS` (20,000) after it
+//! started. The turn ends at `N` once the answer has come. `compact slowly` compacts the
+//! conversation, which takes 40 intervals. `draft an issue` calls `draft_issue` on the `feresa`
+//! server of `--mcp-config`, as Claude Code would, and shows the call and its answer. Any other
+//! message is answered `ok`, as is the turn a resumed process carries on by itself. Messages sent
+//! during a turn wait for it.
+//!
+//! `-p` answers the title call with a title, and the issue writer's call (`--json-schema`) with an
+//! `init` line on the subscription, then a fixed issue labelled `bug`, `auth` and one label no
+//! project has. A description with `take your time` waits a minute first; one with `fail to write`
+//! fails as a signed-out Claude Code does; one with `bill an api key` says it runs on an API key
+//! and then waits a minute.
+
+use std::collections::VecDeque;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::process::{Child, ChildStdin, ChildStdout, Command, ExitCode, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::{Duration, Instant};
+
+use feresa_protocol::{DRAFT_TOOL, MCP_SERVER};
+use serde_json::{Value, json};
+
+const VERSION: &str = "2.1.999";
+const MODEL: &str = "claude-fake-1";
+const TITLE: &str = "Counting test";
+const ASK_AFTER: u64 = 10;
+const TASK: &str = "Nap then report";
+const CONTEXT_WINDOW: u64 = 200_000;
+const IN_CONTEXT: u64 = 12_000;
+const COMPACTED: u64 = 3_000;
+/// How many intervals a compaction takes.
+const COMPACT_TICKS: u32 = 40;
+const DRAFT_PROMPT: &str = "draft an issue";
+const DRAFT_TITLE: &str = "Fake issue";
+const DRAFT_BODY: &str = "Drafted by the fake claude.";
+const ISSUE_TITLE: &str = "Fake issue from a description";
+/// Labels a project may have, and one no project has, so the core's check shows.
+const ISSUE_LABELS: [&str; 3] = ["bug", "auth", "made-up-label"];
+const SLOW_ISSUE: &str = "take your time";
+const FAILED_ISSUE: &str = "fail to write";
+const API_KEY_ISSUE: &str = "bill an api key";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--version") {
+        println!("{VERSION} (Claude Code)");
+        return ExitCode::SUCCESS;
+    }
+    if args.iter().any(|a| a == "-p") {
+        // `-p` takes the whole prompt before it answers.
+        let mut prompt = String::new();
+        let _ = io::stdin().read_to_string(&mut prompt);
+        if args.iter().any(|a| a == "--json-schema") {
+            return write_issue(prompt.trim());
+        }
+        println!("{TITLE}");
+        return ExitCode::SUCCESS;
+    }
+    let lines = read_lines();
+    let mut fake = Fake::new(&args);
+    loop {
+        let got = match fake.next_due() {
+            Some(due) => lines.recv_timeout(due.saturating_duration_since(Instant::now())),
+            None => lines.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        match got {
+            Ok(line) => fake.line(&line),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return ExitCode::SUCCESS,
+        }
+        fake.run_due(Instant::now());
+    }
+}
+
+/// The issue writer's run as `--output-format stream-json --verbose` prints it: the `init` line,
+/// then the result with the issue as its structured output, made from the description and the
+/// folder it runs in.
+fn write_issue(description: &str) -> ExitCode {
+    let key = if description.contains(API_KEY_ISSUE) {
+        "ANTHROPIC_API_KEY"
+    } else {
+        "none"
+    };
+    emit(
+        &json!({"type": "system", "subtype": "init", "model": MODEL, "apiKeySource": key,
+        "claude_code_version": VERSION}),
+    );
+    if description.contains(SLOW_ISSUE) || key != "none" {
+        std::thread::sleep(Duration::from_secs(60));
+    }
+    if description.contains(FAILED_ISSUE) {
+        emit(
+            &json!({"type": "result", "subtype": "success", "is_error": true,
+            "result": "The fake was asked to fail."}),
+        );
+        return ExitCode::from(1);
+    }
+    let folder = std::env::current_dir().unwrap_or_default();
+    let issue = json!({
+        "title": ISSUE_TITLE,
+        "body": format!("Written by the fake claude in {} from: {description}", folder.display()),
+        "labels": ISSUE_LABELS,
+    });
+    // As Claude Code 2.1.332 answers: the issue as text in `result` and as JSON beside it.
+    emit(
+        &json!({"type": "result", "subtype": "success", "is_error": false,
+        "result": issue.to_string(), "structured_output": issue}),
+    );
+    ExitCode::SUCCESS
+}
+
+/// Stdin's lines from a thread of their own, so timed output goes on while nothing arrives. The
+/// channel closes with stdin.
+fn read_lines() -> mpsc::Receiver<String> {
+    let (send, lines) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in io::stdin().lock().lines() {
+            let Ok(line) = line else { return };
+            if send.send(line).is_err() {
+                return;
+            }
+        }
+    });
+    lines
+}
+
+fn emit(line: &Value) {
+    let mut out = io::stdout().lock();
+    if writeln!(out, "{line}").and_then(|()| out.flush()).is_err() {
+        // Nobody reads any more: the host has gone.
+        std::process::exit(1);
+    }
+}
+
+fn env_ms(name: &str, default: u64) -> Duration {
+    let ms = std::env::var(name)
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(default);
+    Duration::from_millis(ms)
+}
+
+fn arg<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
+    let at = args.iter().position(|a| a == name)?;
+    args.get(at + 1).map(String::as_str)
+}
+
+/// The command line of the `feresa` server in `--mcp-config`.
+fn feresa_server(args: &[String]) -> Option<(String, Vec<String>)> {
+    let config: Value = serde_json::from_str(arg(args, "--mcp-config")?).ok()?;
+    let server = &config["mcpServers"][MCP_SERVER];
+    let command = server["command"].as_str()?.to_string();
+    let args = server["args"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(String::from)
+        .collect();
+    Some((command, args))
+}
+
+/// Starts the server, says `initialize`, makes one tool call and lets the server go. The answer's
+/// text, and whether it is an error.
+fn call_tool(server: &(String, Vec<String>), tool: &str, arguments: &Value) -> (String, bool) {
+    let (command, args) = server;
+    let mut child = match Command::new(command)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(err) => return (format!("The MCP server did not start: {err}"), true),
+    };
+    let reply = talk(&mut child, tool, arguments);
+    drop(child.stdin.take());
+    let _ = child.wait();
+    match reply {
+        Ok(reply) => {
+            let result = &reply["result"];
+            let text = result["content"][0]["text"]
+                .as_str()
+                .or(reply["error"]["message"].as_str())
+                .unwrap_or_default();
+            let is_error = result["isError"] == true || reply.get("error").is_some();
+            (text.to_string(), is_error)
+        }
+        Err(err) => (format!("The MCP server did not answer: {err}"), true),
+    }
+}
+
+fn talk(child: &mut Child, tool: &str, arguments: &Value) -> io::Result<Value> {
+    let stdin = child.stdin.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
+    let mut stdout = BufReader::new(child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?);
+    let initialize = json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18",
+        "capabilities": {},
+        "clientInfo": {"name": "feresa-fake-claude", "version": VERSION},
+    }});
+    exchange(stdin, &mut stdout, &initialize, true)?;
+    let initialized = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
+    exchange(stdin, &mut stdout, &initialized, false)?;
+    let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+        "name": tool,
+        "arguments": arguments,
+    }});
+    exchange(stdin, &mut stdout, &call, true)
+}
+
+fn exchange(
+    stdin: &mut ChildStdin,
+    stdout: &mut BufReader<ChildStdout>,
+    message: &Value,
+    answered: bool,
+) -> io::Result<Value> {
+    writeln!(stdin, "{message}")?;
+    stdin.flush()?;
+    if !answered {
+        return Ok(Value::Null);
+    }
+    let mut line = String::new();
+    stdout.read_line(&mut line)?;
+    serde_json::from_str(&line).map_err(io::Error::other)
+}
+
+/// `count to 30 slowly` gives 30.
+fn count_to(text: &str) -> Option<u64> {
+    let text = text.trim().to_lowercase();
+    let n = text.strip_prefix("count to ")?.strip_suffix(" slowly")?;
+    n.trim().parse().ok().filter(|&n| n > 0)
+}
+
+fn text_of(content: &Value) -> String {
+    match content {
+        Value::String(text) => text.clone(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter(|b| b["type"] == "text")
+            .filter_map(|b| b["text"].as_str())
+            .collect(),
+        _ => String::new(),
+    }
+}
+
+fn usage(output_tokens: u64) -> Value {
+    json!({
+        "input_tokens": 3,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": IN_CONTEXT,
+        "output_tokens": output_tokens,
+    })
+}
+
+struct Fake {
+    session: String,
+    model: String,
+    mode: String,
+    /// Makes this process's ids its own, so a resumed chat's new answers replace none of the old.
+    run: String,
+    serial: u64,
+    interval: Duration,
+    task_after: Duration,
+    resume_turn: bool,
+    count: Option<Count>,
+    /// A compaction under way, and when it ends.
+    compact: Option<(Turn, Instant)>,
+    queued: VecDeque<Message>,
+    /// Background tasks still running, with when each ends.
+    tasks: Vec<(String, Instant)>,
+    mcp: Option<(String, Vec<String>)>,
+}
+
+struct Message {
+    uuid: String,
+    text: String,
+}
+
+struct Turn {
+    uuid: String,
+    message_id: String,
+    started: Instant,
+}
+
+struct Count {
+    turn: Turn,
+    text: String,
+    to: u64,
+    next: u64,
+    next_at: Instant,
+    ask: Ask,
+}
+
+enum Ask {
+    NotYet,
+    Open {
+        request_id: String,
+        tool_use_id: String,
+    },
+    Answered,
+}
+
+impl Fake {
+    fn new(args: &[String]) -> Fake {
+        let resume = arg(args, "--resume");
+        let fresh = uuid::Uuid::now_v7();
+        Fake {
+            session: resume.map_or_else(|| fresh.to_string(), String::from),
+            model: arg(args, "--model").unwrap_or(MODEL).to_string(),
+            mode: arg(args, "--permission-mode")
+                .unwrap_or("default")
+                .to_string(),
+            // The random end of the uuid; its start is the clock.
+            run: fresh.simple().to_string()[20..].to_string(),
+            serial: 0,
+            interval: env_ms("FAKE_CLAUDE_INTERVAL_MS", 100),
+            task_after: env_ms("FAKE_CLAUDE_TASK_MS", 20_000),
+            resume_turn: resume.is_some()
+                && std::env::var("CLAUDE_CODE_RESUME_INTERRUPTED_TURN").is_ok_and(|v| v == "1"),
+            count: None,
+            compact: None,
+            queued: VecDeque::new(),
+            tasks: Vec::new(),
+            mcp: feresa_server(args),
+        }
+    }
+
+    fn id(&mut self, kind: &str) -> String {
+        self.serial += 1;
+        format!("{kind}_fake_{}{}", self.run, self.serial)
+    }
+
+    fn stream(&self, event: Value) -> Value {
+        json!({
+            "type": "stream_event",
+            "event": event,
+            "session_id": self.session,
+            "parent_tool_use_id": null,
+        })
+    }
+
+    fn lifecycle(&self, uuid: &str, state: &str) -> Value {
+        json!({
+            "type": "command_lifecycle",
+            "command_uuid": uuid,
+            "state": state,
+            "session_id": self.session,
+        })
+    }
+
+    fn next_due(&self) -> Option<Instant> {
+        let tick = self
+            .count
+            .as_ref()
+            .filter(|c| c.next <= c.to)
+            .map(|c| c.next_at);
+        let task = self.tasks.iter().map(|(_, ends)| *ends).min();
+        let compact = self.compact.as_ref().map(|(_, ends)| *ends);
+        tick.into_iter().chain(task).chain(compact).min()
+    }
+
+    fn line(&mut self, line: &str) {
+        let Ok(line) = serde_json::from_str::<Value>(line) else {
+            return;
+        };
+        match line["type"].as_str() {
+            Some("user") => {
+                let message = Message {
+                    uuid: line["uuid"].as_str().unwrap_or_default().to_string(),
+                    text: text_of(&line["message"]["content"]),
+                };
+                emit(&self.lifecycle(&message.uuid, "queued"));
+                if self.count.is_some() || self.compact.is_some() {
+                    self.queued.push_back(message);
+                } else {
+                    self.begin(message);
+                }
+            }
+            Some("control_request") => self.request(&line),
+            Some("control_response") => self.answered(&line["response"]),
+            _ => {}
+        }
+    }
+
+    /// Every request gets a success.
+    fn request(&mut self, line: &Value) {
+        let request = &line["request"];
+        let subtype = request["subtype"].as_str().unwrap_or_default();
+        let field = |name: &str| request[name].as_str().unwrap_or_default().to_string();
+        let response = match subtype {
+            "initialize" => json!({
+                "commands": [],
+                "agents": [],
+                "models": [{
+                    "value": "default",
+                    "displayName": "Default",
+                    "description": "The fake model",
+                    "resolvedModel": MODEL,
+                    "supportedEffortLevels": ["low", "medium", "high"],
+                }],
+                "account": {"subscriptionType": "Fake", "apiProvider": "firstParty"},
+                "current_permission_mode": self.mode,
+                "pid": std::process::id(),
+                "claude_code_version": VERSION,
+            }),
+            "interrupt" => json!({"still_queued": []}),
+            "set_model" => {
+                self.model = field("model");
+                json!({"model": self.model})
+            }
+            "set_permission_mode" => {
+                self.mode = field("mode");
+                json!({"mode": self.mode})
+            }
+            "remote_control" if request["enabled"] == true => {
+                json!({"session_url": "https://claude.ai/code/session_fake"})
+            }
+            "get_context_usage" => json!({
+                "totalTokens": IN_CONTEXT,
+                "maxTokens": CONTEXT_WINDOW,
+                "categories": [{"name": "Messages", "tokens": IN_CONTEXT, "kind": "used"}],
+            }),
+            _ => json!({}),
+        };
+        emit(&json!({
+            "type": "control_response",
+            "response": {
+                "subtype": "success",
+                "request_id": line["request_id"],
+                "response": response,
+            },
+        }));
+        match subtype {
+            "initialize" if std::mem::take(&mut self.resume_turn) => {
+                let uuid = uuid::Uuid::now_v7().to_string();
+                self.begin(Message {
+                    uuid,
+                    text: String::new(),
+                });
+            }
+            "set_permission_mode" => emit(&json!({
+                "type": "system",
+                "subtype": "status",
+                "status": null,
+                "permissionMode": self.mode,
+                "session_id": self.session,
+            })),
+            "interrupt" => self.interrupt(),
+            _ => {}
+        }
+    }
+
+    fn begin(&mut self, message: Message) {
+        emit(&self.lifecycle(&message.uuid, "started"));
+        let cwd = std::env::current_dir().unwrap_or_default();
+        let servers: Vec<Value> = self
+            .mcp
+            .iter()
+            .map(|_| json!({"name": MCP_SERVER, "status": "connected"}))
+            .collect();
+        emit(&json!({
+            "type": "system",
+            "subtype": "init",
+            "cwd": cwd,
+            "session_id": self.session,
+            "tools": ["Agent", "Bash"],
+            "mcp_servers": servers,
+            "model": self.model,
+            "permissionMode": self.mode,
+            "apiKeySource": "none",
+            "claude_code_version": VERSION,
+        }));
+        emit(&json!({
+            "type": "system",
+            "subtype": "status",
+            "status": "requesting",
+            "user_message_uuids": [message.uuid],
+            "session_id": self.session,
+        }));
+        let turn = Turn {
+            uuid: message.uuid,
+            message_id: self.id("msg"),
+            started: Instant::now(),
+        };
+        emit(&self.stream(json!({
+            "type": "message_start",
+            "message": {
+                "id": turn.message_id,
+                "type": "message",
+                "role": "assistant",
+                "model": self.model,
+                "content": [],
+                "usage": usage(1),
+            },
+        })));
+        emit(&self.stream(json!({
+            "type": "content_block_start",
+            "index": 0,
+            "content_block": {"type": "text", "text": ""},
+        })));
+        if message.text.trim().eq_ignore_ascii_case("compact slowly") {
+            emit(&json!({
+                "type": "system",
+                "subtype": "status",
+                "status": "compacting",
+                "session_id": self.session,
+            }));
+            self.compact = Some((turn, Instant::now() + self.interval * COMPACT_TICKS));
+            return;
+        }
+        match count_to(&message.text) {
+            Some(to) => {
+                self.count = Some(Count {
+                    turn,
+                    text: String::new(),
+                    to,
+                    next: 1,
+                    next_at: Instant::now() + self.interval,
+                    ask: Ask::NotYet,
+                });
+            }
+            None if message.text.trim().eq_ignore_ascii_case(DRAFT_PROMPT) => {
+                self.draft_issue();
+                self.delta("Drafted.");
+                self.end_turn(&turn, "Drafted.", false);
+            }
+            None => {
+                self.delta("ok");
+                self.end_turn(&turn, "ok", false);
+            }
+        }
+    }
+
+    fn draft_issue(&mut self) {
+        let tool_use_id = self.id("toolu");
+        let input = json!({"title": DRAFT_TITLE, "body": DRAFT_BODY});
+        let message_id = self.id("msg");
+        emit(&json!({
+            "type": "assistant",
+            "message": {
+                "id": message_id,
+                "type": "message",
+                "role": "assistant",
+                "model": self.model,
+                "content": [{"type": "tool_use", "id": tool_use_id, "name": DRAFT_TOOL, "input": input}],
+            },
+            "parent_tool_use_id": null,
+            "session_id": self.session,
+        }));
+        let (text, is_error) = match &self.mcp {
+            Some(server) => call_tool(server, "draft_issue", &input),
+            None => (format!("No MCP server named {MCP_SERVER}."), true),
+        };
+        emit(&json!({
+            "type": "user",
+            "message": {
+                "role": "user",
+                "content": [{
+                    "type": "tool_result",
+                    "tool_use_id": tool_use_id,
+                    "content": [{"type": "text", "text": text}],
+                    "is_error": is_error,
+                }],
+            },
+            "parent_tool_use_id": null,
+            "session_id": self.session,
+        }));
+    }
+
+    fn delta(&self, text: &str) {
+        emit(&self.stream(json!({
+            "type": "content_block_delta",
+            "index": 0,
+            "delta": {"type": "text_delta", "text": text},
+        })));
+    }
+
+    fn run_due(&mut self, now: Instant) {
+        if self.compact.as_ref().is_some_and(|(_, ends)| *ends <= now)
+            && let Some((turn, _)) = self.compact.take()
+        {
+            emit(&json!({
+                "type": "system",
+                "subtype": "compact_boundary",
+                "compact_metadata": {
+                    "trigger": "manual",
+                    "pre_tokens": IN_CONTEXT,
+                    "post_tokens": COMPACTED,
+                    "duration_ms": turn.started.elapsed().as_millis() as u64,
+                },
+                "session_id": self.session,
+            }));
+            emit(&json!({
+                "type": "system",
+                "subtype": "status",
+                "status": null,
+                "compact_result": "success",
+                "session_id": self.session,
+            }));
+            self.end_turn(&turn, "", false);
+        }
+        while let Some(at) = self.tasks.iter().position(|(_, ends)| *ends <= now) {
+            let (task_id, _) = self.tasks.remove(at);
+            emit(&json!({
+                "type": "system",
+                "subtype": "task_notification",
+                "task_id": task_id,
+                "status": "completed",
+                "summary": "done",
+                "output_file": "",
+                "session_id": self.session,
+            }));
+            self.tasks_changed();
+        }
+        loop {
+            let Some(count) = self.count.as_mut() else {
+                return;
+            };
+            if count.next > count.to || count.next_at > now {
+                break;
+            }
+            let n = count.next;
+            count.next += 1;
+            count.next_at += self.interval;
+            let piece = format!("{n}\n");
+            count.text.push_str(&piece);
+            self.delta(&piece);
+            if n == ASK_AFTER {
+                self.ask();
+            }
+        }
+        self.finish_if_done();
+    }
+
+    fn ask(&mut self) {
+        let request_id = self.id("req");
+        let tool_use_id = self.id("toolu");
+        emit(&json!({
+            "type": "control_request",
+            "request_id": request_id,
+            "request": {
+                "subtype": "can_use_tool",
+                "tool_name": "Bash",
+                "display_name": "Bash",
+                "input": {"command": "echo hi"},
+                "description": "Print hi",
+                "permission_suggestions": [{
+                    "type": "addRules",
+                    "rules": [{"toolName": "Bash", "ruleContent": "echo hi"}],
+                    "behavior": "allow",
+                    "destination": "localSettings",
+                }],
+                "tool_use_id": tool_use_id,
+            },
+        }));
+        if let Some(count) = self.count.as_mut() {
+            count.ask = Ask::Open {
+                request_id,
+                tool_use_id,
+            };
+        }
+    }
+
+    /// The host's answer to the open permission request: the command runs, or is refused, and
+    /// the background agent starts either way.
+    fn answered(&mut self, response: &Value) {
+        let Some(count) = self.count.as_mut() else {
+            return;
+        };
+        let Ask::Open {
+            request_id,
+            tool_use_id,
+        } = &count.ask
+        else {
+            return;
+        };
+        if response["request_id"].as_str() != Some(request_id) {
+            return;
+        }
+        let tool_use_id = tool_use_id.clone();
+        count.ask = Ask::Answered;
+        let answer = &response["response"];
+        let input = match answer.get("updatedInput") {
+            Some(input) if input.is_object() => input.clone(),
+            _ => json!({"command": "echo hi"}),
+        };
+        let message_id = self.id("msg");
+        emit(&json!({
+            "type": "assistant",
+            "message": {
+                "id": message_id,
+                "type": "message",
+                "role": "assistant",
+                "model": self.model,
+                "content": [{"type": "tool_use", "id": tool_use_id, "name": "Bash", "input": input}],
+            },
+            "parent_tool_use_id": null,
+            "session_id": self.session,
+        }));
+        let (content, is_error, structured) = if answer["behavior"] == "allow" {
+            let ran = json!({
+                "stdout": "hi",
+                "stderr": "",
+                "interrupted": false,
+                "isImage": false,
+                "noOutputExpected": false,
+            });
+            ("hi".to_string(), false, ran)
+        } else {
+            let message = answer["message"].as_str().unwrap_or("Denied.");
+            let error = format!("Error: {message}");
+            (message.to_string(), true, Value::String(error))
+        };
+        emit(&json!({
+            "type": "user",
+            "message": {
+                "role": "user",
+                "content": [{
+                    "type": "tool_result",
+                    "tool_use_id": tool_use_id,
+                    "content": content,
+                    "is_error": is_error,
+                }],
+            },
+            "parent_tool_use_id": null,
+            "session_id": self.session,
+            "tool_use_result": structured,
+        }));
+        let task_id = self.id("task");
+        emit(&json!({
+            "type": "system",
+            "subtype": "task_started",
+            "task_id": task_id,
+            "description": TASK,
+            "task_type": "local_agent",
+            "subagent_type": "general-purpose",
+            "is_backgrounded": true,
+            "session_id": self.session,
+        }));
+        self.tasks.push((task_id, Instant::now() + self.task_after));
+        self.tasks_changed();
+        self.finish_if_done();
+    }
+
+    fn tasks_changed(&self) {
+        let tasks: Vec<Value> = self
+            .tasks
+            .iter()
+            .map(|(task_id, _)| {
+                json!({
+                    "task_id": task_id,
+                    "task_type": "local_agent",
+                    "subagent_type": "general-purpose",
+                    "description": TASK,
+                })
+            })
+            .collect();
+        emit(&json!({
+            "type": "system",
+            "subtype": "background_tasks_changed",
+            "tasks": tasks,
+            "session_id": self.session,
+        }));
+    }
+
+    fn finish_if_done(&mut self) {
+        let done = self
+            .count
+            .as_ref()
+            .is_some_and(|c| c.next > c.to && !matches!(c.ask, Ask::Open { .. }));
+        if done && let Some(count) = self.count.take() {
+            self.end_turn(&count.turn, &count.text, false);
+        }
+    }
+
+    fn interrupt(&mut self) {
+        let Some(count) = self.count.take() else {
+            return;
+        };
+        if let Ask::Open { request_id, .. } = &count.ask {
+            emit(&json!({"type": "control_cancel_request", "request_id": request_id}));
+        }
+        self.end_turn(&count.turn, &count.text, true);
+    }
+
+    fn end_turn(&mut self, turn: &Turn, text: &str, stopped: bool) {
+        let output_tokens = text.lines().count() as u64 + 1;
+        if !text.is_empty() {
+            emit(&json!({
+                "type": "assistant",
+                "message": {
+                    "id": turn.message_id,
+                    "type": "message",
+                    "role": "assistant",
+                    "model": self.model,
+                    "content": [{"type": "text", "text": text}],
+                    "usage": usage(output_tokens),
+                },
+                "parent_tool_use_id": null,
+                "session_id": self.session,
+            }));
+        }
+        emit(&self.stream(json!({"type": "content_block_stop", "index": 0})));
+        emit(&self.stream(json!({
+            "type": "message_delta",
+            "delta": {"stop_reason": "end_turn"},
+            "usage": usage(output_tokens),
+        })));
+        emit(&self.stream(json!({"type": "message_stop"})));
+        let ms = turn.started.elapsed().as_millis() as u64;
+        let (subtype, terminal_reason) = if stopped {
+            ("error_during_execution", "aborted_streaming")
+        } else {
+            ("success", "completed")
+        };
+        emit(&json!({
+            "type": "result",
+            "subtype": subtype,
+            "is_error": stopped,
+            "num_turns": 1,
+            "result": text,
+            "stop_reason": "end_turn",
+            "terminal_reason": terminal_reason,
+            "duration_ms": ms,
+            "duration_api_ms": ms,
+            "total_cost_usd": 0.0,
+            "usage": usage(output_tokens),
+            "modelUsage": {MODEL: {"contextWindow": CONTEXT_WINDOW, "costUSD": 0.0}},
+            "permission_denials": [],
+            "user_message_uuid": turn.uuid,
+            "session_id": self.session,
+        }));
+        let state = if stopped { "cancelled" } else { "completed" };
+        emit(&self.lifecycle(&turn.uuid, state));
+        if let Some(next) = self.queued.pop_front() {
+            self.begin(next);
+        }
+    }
+}

@@ -1,0 +1,103 @@
+/*
+ * Only the edge's width moves, and only while it opens or closes, so dragging the edge stays
+ * instant. Closing waits for the contents to fade first; neither way overshoots. The two durations
+ * come from panelMotion.tsx, whose timers unmount the panel as they end.
+ */
+.motion-edge,
+.toggle-slot {
+  --ease-panel: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.motion-edge[data-motion="opening"],
+.motion-edge[data-motion="closing"] {
+  overflow: clip;
+}
+
+.motion-edge[data-motion="opening"] {
+  transition: width var(--width-ms) var(--ease-panel);
+}
+
+.motion-edge[data-motion="closing"] {
+  transition: width var(--width-ms) var(--ease-panel) var(--fade-ms);
+}
+
+.motion-edge[data-motion="opening"] .resize-handle,
+.motion-edge[data-motion="closing"] .resize-handle {
+  display: none;
+}
+
+/*
+ * The pieces that fade, each marked or a child of a marked list: in after the width, one after
+ * another from the top (--k, set by each panel); out all together and quickly, sliding a little
+ * toward the edge that closes (--slide).
+ */
+.motion-edge :is(.motion-piece, .motion-pieces > *) {
+  transition:
+    opacity 200ms ease calc(110ms + var(--k, 0) * 35ms),
+    translate 320ms var(--ease-panel) calc(110ms + var(--k, 0) * 35ms);
+}
+
+.motion-edge:not([data-expanded]) :is(.motion-piece, .motion-pieces > *) {
+  opacity: 0;
+  translate: var(--slide, 0) 0;
+  transition:
+    opacity var(--fade-ms) ease,
+    translate var(--fade-ms) var(--ease-panel);
+}
+
+/*
+ * Shut, the slot takes no room: no width, and its margin takes back the row's gap beside it. The
+ * clip margin keeps the focus ring whole once it is open.
+ */
+.toggle-slot {
+  display: flex;
+  flex: none;
+  align-items: center;
+  width: 0;
+  overflow: clip;
+  overflow-clip-margin: 4px;
+  opacity: 0;
+}
+
+.toggle-slot-start {
+  --slot-w: var(--btn-h);
+  margin-right: -8px;
+}
+
+/* In the window buttons' row, with the line that sets it apart from them. */
+.toggle-slot-end {
+  --slot-w: calc(var(--btn-h) + 15px);
+  margin-left: -2px;
+}
+
+.toggle-slot[data-open] {
+  width: var(--slot-w);
+  margin: 0;
+  opacity: 1;
+}
+
+/* Shutting, it narrows with the panel's opening edge, its button gone first. */
+.toggle-slot[data-moving] {
+  transition:
+    width var(--width-ms) var(--ease-panel),
+    margin var(--width-ms) var(--ease-panel),
+    opacity 120ms ease;
+}
+
+/* Opening, it waits out the panel's fade and widens with its closing edge; the button shows as it lands. */
+.toggle-slot[data-moving][data-open] {
+  transition:
+    width var(--width-ms) var(--ease-panel) var(--fade-ms),
+    margin var(--width-ms) var(--ease-panel) var(--fade-ms),
+    opacity 200ms ease 380ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .motion-edge,
+  .motion-edge :is(.motion-piece, .motion-pieces > *),
+  .toggle-slot,
+  .toggle-slot[data-moving],
+  .toggle-slot[data-moving][data-open] {
+    transition: none;
+  }
+}

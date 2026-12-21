@@ -1,0 +1,20 @@
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background: var(--frame);
+}
+
+.measure-split {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  height: 100%;
+}
+
+.measure-pane {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  background: var(--page);
+}

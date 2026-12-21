@@ -1,0 +1,67 @@
+[workspace]
+members = ["crates/*", "apps/desktop/src-tauri"]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# ts-rs cannot read `#[serde(transparent)]` and would warn on every build; the ids come out
+# right without it, since ts-rs writes a newtype as its inner type.
+ts-rs = { version = "12", features = ["serde-json-impl", "no-serde-warnings"] }
+feresa-protocol = { path = "crates/protocol" }
+feresa-agents = { path = "crates/agents" }
+feresa-helper-protocol = { path = "crates/helper-protocol" }
+feresa-helper = { path = "crates/helper" }
+anyhow = "1"
+base64 = "0.23"
+dunce = "1"
+futures-util = "0.3"
+getrandom = "0.4"
+ignore = "0.4"
+# Only the formats GitHub issues carry; the defaults add a dozen more decoders.
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+rusqlite = { version = "0.44", features = ["backup", "bundled"] }
+# ring needs no build tools beyond the C compiler the bundled SQLite already uses.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+sha2 = "0.11"
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-tungstenite = "0.30"
+tracing = "0.1"
+tracing-subscriber = "0.3"
+trash = "5"
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+uuid = { version = "1", features = ["v7"] }
+
+# Shrinking a phone screenshot for an issue page takes seconds unoptimised, longer than fetching
+# it, so debug builds optimise the crates that decode, resize and encode it.
+[profile.dev.package.image]
+opt-level = 3
+
+[profile.dev.package.png]
+opt-level = 3
+
+[profile.dev.package.fdeflate]
+opt-level = 3
+
+[profile.dev.package.flate2]
+opt-level = 3
+
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+
+[profile.dev.package.simd-adler32]
+opt-level = 3
+
+[profile.dev.package.crc32fast]
+opt-level = 3
+
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+
+[profile.dev.package.image-webp]
+opt-level = 3

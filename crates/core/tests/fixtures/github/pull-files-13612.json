@@ -1,0 +1,13 @@
+[
+  {
+    "sha": "aed6bfd70defa322824e5cba11b3ad5d6061ee28",
+    "filename": ".github/extensions/terminal-mockup/assets/html2canvas.min.js",
+    "status": "added",
+    "additions": 20,
+    "deletions": 0,
+    "changes": 20,
+    "blob_url": "https://github.com/cli/cli/blob/1e826bd07306a7aee3253433c4faebe5a94d3508/.github%2Fextensions%2Fterminal-mockup%2Fassets%2Fhtml2canvas.min.js",
+    "raw_url": "https://github.com/cli/cli/raw/1e826bd07306a7aee3253433c4faebe5a94d3508/.github%2Fextensions%2Fterminal-mockup%2Fassets%2Fhtml2canvas.min.js",
+    "contents_url": "https://api.github.com/repos/cli/cli/contents/.github%2Fextensions%2Fterminal-mockup%2Fassets%2Fhtml2canvas.min.js?ref=1e826bd07306a7aee3253433c4faebe5a94d3508"
+  }
+]

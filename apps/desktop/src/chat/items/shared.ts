@@ -1,0 +1,35 @@
+import type { Accessor } from "solid-js";
+import type { Item } from "../../protocol/Item";
+import type { ItemBody } from "../../protocol/ItemBody";
+import type { StepStatus } from "../../protocol/StepStatus";
+import type { ThreadStore } from "../threadStore";
+
+export type ItemProps = { item: Accessor<Item>; store: ThreadStore };
+
+export type BodyOf<T extends ItemBody["type"]> = Extract<ItemBody, { type: T }>;
+
+/** The item's body as the kind its view was chosen for. */
+export function bodyOf<T extends ItemBody["type"]>(item: Accessor<Item>, _type: T): Accessor<BodyOf<T>> {
+  return () => item().body as BodyOf<T>;
+}
+
+/** Whether the item has a row. `other` items hold lines the agent sent that are not for the chat. */
+export function hasRow(item: Item): boolean {
+  return item.body.type !== "other";
+}
+
+export const NOT_SENT = "That did not send. Try again.";
+
+/** Whether the item's fold is open, kept in the store. */
+export function foldState(props: ItemProps) {
+  return props.store.local(props.item().id, "open", false);
+}
+
+export const stepStatusText: Record<StepStatus, string> = {
+  pending: "Waiting",
+  running: "Running",
+  done: "Done",
+  failed: "Failed",
+  denied: "Denied",
+  stopped: "Stopped",
+};

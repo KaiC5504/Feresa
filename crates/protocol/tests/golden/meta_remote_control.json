@@ -1,0 +1,14 @@
+{
+  "model": "opus",
+  "mode": "auto",
+  "models": [],
+  "efforts": [],
+  "modes": [],
+  "slash_commands": [],
+  "rate_limits": [],
+  "mcp_servers": [],
+  "remote_control": {
+    "url": "https://claude.ai/code/session_01AbCdEf",
+    "name": "Feresa: Fix the login"
+  }
+}

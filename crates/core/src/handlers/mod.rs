@@ -1,0 +1,128 @@
+mod changes;
+mod core;
+mod drafts;
+mod files;
+mod github;
+mod hello;
+pub(crate) mod images;
+mod projects;
+pub(crate) mod sessions;
+mod terminals;
+mod thread_live;
+mod threads;
+
+use feresa_protocol::{
+    ApprovalAnswer, AttachTerminal, ChangesDiff, ChangesDiscard, ChangesList, CoreHandover,
+    CoreShutdown, DraftCreate, DraftDiscard, DraftGet, DraftList, DraftPost, DraftUpdate,
+    FileSearch, FilesExist, GithubCommentAdd, GithubCountsGet, GithubCreateIssue, GithubCreatePr,
+    GithubImage, GithubIssueGet, GithubList, GithubMetaGet, GithubPrPreview, GithubPullFiles,
+    GithubPullGet, GithubSetState, GithubStatusGet, GithubSummaryGet, GithubWriteIssue,
+    GithubWriteIssueStop, Hello, ImageGet, PlanAnswer, ProjectAdd, ProjectList, ProjectRemove,
+    ProjectReorder, ProjectUpdate, QuestionAnswer, RpcError, SessionCreate, SessionDelete,
+    SessionDeleteCheck, SessionList, SessionReorder, SessionUpdate, TerminalClose, TerminalCreate,
+    TerminalDetach, TerminalInput, TerminalList, TerminalResize, ThreadClose, ThreadContext,
+    ThreadCreate, ThreadItems, ThreadList, ThreadMarkRead, ThreadOpen, ThreadPrewarm,
+    ThreadRemoteControl, ThreadRename, ThreadRetry, ThreadSend, ThreadSendNow, ThreadSetMode,
+    ThreadSetModel, ThreadStop, ThreadStopTask,
+};
+
+use crate::router::{Router, bad_request, internal};
+
+pub(crate) fn register(router: &mut Router) {
+    router.on::<Hello, _, _>(hello::hello);
+    router.on::<CoreShutdown, _, _>(core::shutdown);
+    router.on::<CoreHandover, _, _>(core::handover);
+    router.on::<ProjectList, _, _>(projects::list);
+    router.on::<ProjectAdd, _, _>(projects::add);
+    router.on::<ProjectRemove, _, _>(projects::remove);
+    router.on::<ProjectUpdate, _, _>(projects::update);
+    router.on::<ProjectReorder, _, _>(projects::reorder);
+    router.on::<SessionList, _, _>(sessions::list);
+    router.on::<SessionCreate, _, _>(sessions::create);
+    router.on::<SessionUpdate, _, _>(sessions::update);
+    router.on::<SessionReorder, _, _>(sessions::reorder);
+    router.on::<SessionDelete, _, _>(sessions::delete);
+    router.on::<SessionDeleteCheck, _, _>(sessions::delete_check);
+    router.on::<ThreadList, _, _>(threads::list);
+    router.on::<ThreadCreate, _, _>(threads::create);
+    router.on::<ThreadRename, _, _>(threads::rename);
+    router.on::<ThreadMarkRead, _, _>(threads::mark_read);
+    router.on::<ThreadOpen, _, _>(thread_live::open);
+    router.on::<ThreadClose, _, _>(thread_live::close);
+    router.on::<ThreadItems, _, _>(thread_live::items);
+    router.on::<ThreadSend, _, _>(thread_live::send);
+    router.on::<ThreadStop, _, _>(thread_live::stop);
+    router.on::<ThreadSendNow, _, _>(thread_live::send_now);
+    router.on::<ThreadStopTask, _, _>(thread_live::stop_task);
+    router.on::<ThreadPrewarm, _, _>(thread_live::prewarm);
+    router.on::<ThreadRetry, _, _>(thread_live::retry);
+    router.on::<ThreadSetModel, _, _>(thread_live::set_model);
+    router.on::<ThreadSetMode, _, _>(thread_live::set_mode);
+    router.on::<ThreadRemoteControl, _, _>(thread_live::remote_control);
+    router.on::<ThreadContext, _, _>(thread_live::context);
+    router.on::<ApprovalAnswer, _, _>(thread_live::answer_approval);
+    router.on::<QuestionAnswer, _, _>(thread_live::answer_question);
+    router.on::<PlanAnswer, _, _>(thread_live::answer_plan);
+    router.on::<FileSearch, _, _>(files::search);
+    router.on::<FilesExist, _, _>(files::exist);
+    router.on::<ImageGet, _, _>(images::get);
+    router.on::<TerminalList, _, _>(terminals::list);
+    router.on::<TerminalCreate, _, _>(terminals::create);
+    router.on::<AttachTerminal, _, _>(terminals::attach);
+    router.on::<TerminalDetach, _, _>(terminals::detach);
+    router.on::<TerminalInput, _, _>(terminals::input);
+    router.on::<TerminalResize, _, _>(terminals::resize);
+    router.on::<TerminalClose, _, _>(terminals::close);
+    router.on::<ChangesList, _, _>(changes::list);
+    router.on::<ChangesDiff, _, _>(changes::diff);
+    router.on::<ChangesDiscard, _, _>(changes::discard);
+    router.on::<GithubStatusGet, _, _>(github::status);
+    router.on::<GithubCountsGet, _, _>(github::counts);
+    router.on::<GithubMetaGet, _, _>(github::meta);
+    router.on::<GithubList, _, _>(github::list);
+    router.on::<GithubIssueGet, _, _>(github::issue);
+    router.on::<GithubPullGet, _, _>(github::pull);
+    router.on::<GithubPullFiles, _, _>(github::pull_files);
+    router.on::<GithubSummaryGet, _, _>(github::summary);
+    router.on::<GithubCreateIssue, _, _>(github::create_issue);
+    router.on::<GithubWriteIssue, _, _>(github::write_issue);
+    router.on::<GithubWriteIssueStop, _, _>(github::write_issue_stop);
+    router.on::<GithubCommentAdd, _, _>(github::comment);
+    router.on::<GithubSetState, _, _>(github::set_state);
+    router.on::<GithubPrPreview, _, _>(github::pr_preview);
+    router.on::<GithubCreatePr, _, _>(github::create_pr);
+    router.on::<GithubImage, _, _>(github::image);
+    router.on::<DraftList, _, _>(drafts::list);
+    router.on::<DraftGet, _, _>(drafts::get);
+    router.on::<DraftCreate, _, _>(drafts::create);
+    router.on::<DraftUpdate, _, _>(drafts::update);
+    router.on::<DraftDiscard, _, _>(drafts::discard);
+    router.on::<DraftPost, _, _>(drafts::post);
+}
+
+/// Runs blocking work (file system checks) off the async threads.
+pub(crate) async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, RpcError> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|err| internal(err.into()))
+}
+
+/// A reorder names each id once.
+fn each_once<T: Eq + std::hash::Hash>(ids: &[T]) -> Result<(), RpcError> {
+    let mut seen = std::collections::HashSet::new();
+    if ids.iter().all(|id| seen.insert(id)) {
+        Ok(())
+    } else {
+        Err(bad_request("An id is given twice."))
+    }
+}
+
+fn title(raw: &str) -> Result<String, RpcError> {
+    let title = raw.trim();
+    if title.is_empty() {
+        return Err(bad_request("A title cannot be empty."));
+    }
+    Ok(title.to_owned())
+}

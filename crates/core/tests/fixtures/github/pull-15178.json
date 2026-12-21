@@ -1,0 +1,464 @@
+{
+  "data": {
+    "repository": {
+      "nameWithOwner": "cli/cli",
+      "pullRequest": {
+        "number": 15178,
+        "title": "Report credential storage failures during token refresh",
+        "url": "https://github.com/cli/cli/pull/15178",
+        "state": "MERGED",
+        "isDraft": false,
+        "createdAt": "2026-11-27T11:44:06Z",
+        "updatedAt": "2026-12-01T14:45:44Z",
+        "author": {
+          "login": "babakks"
+        },
+        "comments": {
+          "totalCount": 0
+        },
+        "labels": {
+          "nodes": []
+        },
+        "reviewDecision": "APPROVED",
+        "commits": {
+          "nodes": [
+            {
+              "commit": {
+                "statusCheckRollup": {
+                  "contexts": {
+                    "checkRunCountsByState": [
+                      {
+                        "state": "ACTION_REQUIRED",
+                        "count": 0
+                      },
+                      {
+                        "state": "CANCELLED",
+                        "count": 0
+                      },
+                      {
+                        "state": "COMPLETED",
+                        "count": 0
+                      },
+                      {
+                        "state": "FAILURE",
+                        "count": 0
+                      },
+                      {
+                        "state": "IN_PROGRESS",
+                        "count": 0
+                      },
+                      {
+                        "state": "NEUTRAL",
+                        "count": 0
+                      },
+                      {
+                        "state": "PENDING",
+                        "count": 0
+                      },
+                      {
+                        "state": "QUEUED",
+                        "count": 0
+                      },
+                      {
+                        "state": "SKIPPED",
+                        "count": 14
+                      },
+                      {
+                        "state": "STALE",
+                        "count": 0
+                      },
+                      {
+                        "state": "STARTUP_FAILURE",
+                        "count": 0
+                      },
+                      {
+                        "state": "SUCCESS",
+                        "count": 11
+                      },
+                      {
+                        "state": "TIMED_OUT",
+                        "count": 0
+                      },
+                      {
+                        "state": "WAITING",
+                        "count": 0
+                      }
+                    ],
+                    "statusContextCountsByState": [
+                      {
+                        "state": "EXPECTED",
+                        "count": 0
+                      },
+                      {
+                        "state": "ERROR",
+                        "count": 0
+                      },
+                      {
+                        "state": "FAILURE",
+                        "count": 0
+                      },
+                      {
+                        "state": "PENDING",
+                        "count": 0
+                      },
+                      {
+                        "state": "SUCCESS",
+                        "count": 0
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "bodyHTML": "\n\n<h3 dir=\"auto\">Description</h3>\n\n<p dir=\"auto\"><strong>TL;DR:</strong> This makes credential storage failures during a token refresh visible, without otherwise changing behaviour. When <code class=\"notranslate\">gh</code> cannot store a renewed credential or remove a rejected one, it now prints a warning on stderr and records a new <code class=\"notranslate\">storage_error</code> telemetry dimension, and failed removals are reported as <code class=\"notranslate\">rejected_remove_failed</code> instead of <code class=\"notranslate\">rejected_removed</code>. The same records are written and deleted, and the refresh returns the same credential, status and error, so exit codes and stdout are unchanged. The only runtime change is one extra keyring read, which runs only after a rejected refresh when the delete of a keyring credential reports success, to confirm the credential is really gone.</p>\n<p dir=\"auto\">With expiring tokens, <code class=\"notranslate\">gh</code> renews the access token when it is about to expire and writes the renewed credential back to where it was stored: the system keyring, or <code class=\"notranslate\">hosts.yml</code> when insecure storage is used. The server rotates the refresh token on every renewal, so the old one stops working as soon as the exchange succeeds. When the server rejects a refresh token, <code class=\"notranslate\">gh</code> removes the stored credential so later runs stop presenting it, and the user is asked to sign in again.</p>\n<p dir=\"auto\">Two failures on this path were invisible to the user:</p>\n<ul dir=\"auto\">\n<li><strong>Storing the renewed credential fails.</strong> The refresh token has already been rotated, so the stored credential can no longer be refreshed. <code class=\"notranslate\">gh</code> returned an error, but every caller of the refreshing token methods drops it, so nothing reached stderr.</li>\n<li><strong>Removing a rejected credential fails.</strong> The removal ignored keyring delete errors, so a keyring that refused the delete left the rejected credential in place, and every later run presented it again. The <code class=\"notranslate\">rejected_removed</code> telemetry outcome was reported even then. A Secret Service delete whose prompt is dismissed also reports success without deleting anything (<a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6174107297\" data-permission-text=\"Title is private\" data-url=\"https://github.com/zalando/go-keyring/issues/161\" data-hovercard-type=\"issue\" data-hovercard-url=\"/zalando/go-keyring/issues/161/hovercard\" href=\"https://github.com/zalando/go-keyring/issues/161\">zalando/go-keyring#161</a>).</li>\n</ul>\n<p dir=\"auto\">This PR:</p>\n<ul dir=\"auto\">\n<li>adds a warning for each failure, naming the storage error and pointing to <code class=\"notranslate\">gh auth login</code>, with a hint that a sandbox may be blocking writes to the system keyring or <code class=\"notranslate\">gh</code>'s configuration directory. Warnings go through <code class=\"notranslate\">AuthConfig.Warnings()</code>, the same path as the existing \"skipped refresh\" warning;</li>\n<li>makes the removal report failures accurately. For a credential read from the keyring, the delete error is trusted unless the secret was not found, and a successful delete is verified by re-reading. Only a read that finds no secret confirms the removal; any other read error, including a timeout, counts as a failed removal. Keyring errors stay ignored for plaintext credentials and for the non-expiring slot, as before;</li>\n<li>adds a <code class=\"notranslate\">storage_error</code> dimension (<code class=\"notranslate\">none</code>, <code class=\"notranslate\">error</code> or <code class=\"notranslate\">timeout</code>) to the <code class=\"notranslate\">auth_token_refresh</code> telemetry event, and reports <code class=\"notranslate\">rejected_remove_failed</code> whenever the removal fails;</li>\n<li>makes <code class=\"notranslate\">internal/keyring.Delete</code> return the package's own <code class=\"notranslate\">ErrNotFound</code> for a missing secret, matching <code class=\"notranslate\">Get</code>, so the removal can tell \"already gone\" apart from a failed delete.</li>\n</ul>\n<h3 dir=\"auto\">How did you test this change?</h3>\n\n<p dir=\"auto\">Given a Linux desktop with gnome-keyring serving the Secret Service API<br>\nWhen I called <code class=\"notranslate\">internal/keyring.Delete</code> for a service name with no stored secret<br>\nThen go-keyring returned its <code class=\"notranslate\">ErrNotFound</code>, and the wrapper returned the package's <code class=\"notranslate\">ErrNotFound</code> (<code class=\"notranslate\">errors.Is</code> was true)</p>\n<p dir=\"auto\">The warnings and the removal checks were not exercised by hand.</p>\n<h3 dir=\"auto\">Key points</h3>\n\n<ul dir=\"auto\">\n<li><strong>Behaviour is otherwise unchanged.</strong> The same records are written and deleted, and the refresh returns the same credential, status and error, so exit codes and stdout stay the same. What's new:\n<ul dir=\"auto\">\n<li>a warning on stderr, only when storing the renewed credential or removing a rejected one fails;</li>\n<li>the <code class=\"notranslate\">storage_error</code> telemetry dimension, and <code class=\"notranslate\">rejected_remove_failed</code> reported in cases that used to show up as <code class=\"notranslate\">rejected_removed</code>;</li>\n<li>one extra keyring read. After a rejected refresh, when the credential was in the keyring and the delete reported success, <code class=\"notranslate\">gh</code> reads the secret once more to check it is really gone. This only runs on the rejection path, but on a misbehaving keyring that read could prompt or wait for the keyring wrapper's 60 second timeout.</li>\n</ul>\n</li>\n<li><strong>The removal still returns no error to the refresh.</strong> It is cleanup on a path that has already failed: the refresh reports the rejection either way, and the user has to sign in again whether or not the removal succeeds. A removal failure only changes telemetry and adds a warning.</li>\n<li><strong>Keyring errors are only trusted where they mean something.</strong> Keyring delete errors were ignored because they are mostly noise: the removal deletes four records when at most one exists, and on machines without a keyring every call fails. Errors are now checked only for the keyring record the credential was just read from, where neither applies. A timeout there is reported without re-reading, since the read would most likely hang too.</li>\n<li><strong><code class=\"notranslate\">storage_error</code> carries no error text.</strong> Exit codes or D-Bus error names could reveal which credential store is in use, so the dimension only records <code class=\"notranslate\">none</code>, <code class=\"notranslate\">error</code> or <code class=\"notranslate\">timeout</code>.</li>\n<li><strong><code class=\"notranslate\">internal/keyring.Delete</code> is not a breaking change.</strong> The package is internal, every existing caller ignores the <code class=\"notranslate\">Delete</code> error, and nothing compared against go-keyring's own sentinel. Success, timeouts and other errors are returned unchanged.</li>\n</ul>\n<h3 dir=\"auto\">Notes for reviewers</h3>\n\n<p dir=\"auto\">Start with <code class=\"notranslate\">removeCredentialForUser</code> and <code class=\"notranslate\">removeRejectedCredential</code> in <code class=\"notranslate\">internal/config/refreshable.go</code>, then the persist failure branch in <code class=\"notranslate\">refreshCredentialForUser</code>. The table cases in <code class=\"notranslate\">refreshable_telemetry_test.go</code> cover each outcome, its <code class=\"notranslate\">storage_error</code> value and the warning.</p>\n<ul dir=\"auto\">\n<li><a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6174107297\" data-permission-text=\"Title is private\" data-url=\"https://github.com/zalando/go-keyring/issues/161\" data-hovercard-type=\"issue\" data-hovercard-url=\"/zalando/go-keyring/issues/161/hovercard\" href=\"https://github.com/zalando/go-keyring/issues/161\">zalando/go-keyring#161</a> and <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6174116154\" data-permission-text=\"Title is private\" data-url=\"https://github.com/zalando/go-keyring/issues/162\" data-hovercard-type=\"pull_request\" data-hovercard-url=\"/zalando/go-keyring/pull/162/hovercard\" href=\"https://github.com/zalando/go-keyring/pull/162\">zalando/go-keyring#162</a>: the dismissed prompt bug and its upstream fix. Once a release includes it, the re-read after a successful delete becomes a second line of defence.</li>\n<li>The persist failure warning always tells the user to sign in again. For a keyring credential this is accurate: the config is not modified in that branch, and <code class=\"notranslate\">config.Write</code> skips files that have not changed, so the <code class=\"notranslate\">hosts.yml</code> write that follows the keyring write cannot fail and a persist failure always means the keyring write failed.</li>\n</ul>\n<h3 dir=\"auto\">Authorship and follow-up</h3>\n\n<p dir=\"auto\">Who wrote this:</p>\n<ul class=\"contains-task-list\">\n<li class=\"task-list-item\"><input type=\"checkbox\" id=\"\" disabled=\"\" class=\"task-list-item-checkbox\" aria-label=\"Incomplete task\"> A human wrote it.</li>\n<li class=\"task-list-item\"><input type=\"checkbox\" id=\"\" disabled=\"\" class=\"task-list-item-checkbox\" aria-label=\"Completed task\" checked=\"\"> An agent wrote it under close human direction.</li>\n<li class=\"task-list-item\"><input type=\"checkbox\" id=\"\" disabled=\"\" class=\"task-list-item-checkbox\" aria-label=\"Incomplete task\"> An agent wrote it independently, and no human has guided the implementation beyond the initial prompt.</li>\n</ul>\n<p dir=\"auto\">Who answers review comments:</p>\n<ul class=\"contains-task-list\">\n<li class=\"task-list-item\"><input type=\"checkbox\" id=\"\" disabled=\"\" class=\"task-list-item-checkbox\" aria-label=\"Completed task\" checked=\"\"> <a class=\"user-mention notranslate\" data-hovercard-type=\"user\" data-hovercard-url=\"/users/babakks/hovercard\" data-octo-click=\"hovercard-link-click\" data-octo-dimensions=\"link_type:self\" href=\"https://github.com/babakks\">@babakks</a> will read and reply directly.</li>\n<li class=\"task-list-item\"><input type=\"checkbox\" id=\"\" disabled=\"\" class=\"task-list-item-checkbox\" aria-label=\"Incomplete task\"> An agent will draft replies and @username will read them before they are posted.</li>\n<li class=\"task-list-item\"><input type=\"checkbox\" id=\"\" disabled=\"\" class=\"task-list-item-checkbox\" aria-label=\"Incomplete task\"> Nobody has explicitly committed to replying.</li>\n</ul>",
+        "assignees": {
+          "nodes": []
+        },
+        "baseRefName": "trunk",
+        "headRefName": "babakks/refresh-storage-errors",
+        "isCrossRepository": false,
+        "headRepositoryOwner": {
+          "login": "cli"
+        },
+        "additions": 257,
+        "deletions": 34,
+        "changedFiles": 4,
+        "allCommits": {
+          "pageInfo": {
+            "hasNextPage": false
+          },
+          "nodes": [
+            {
+              "commit": {
+                "oid": "a058a31c0d0fa03abe868c09072bf2dedc49a28a",
+                "messageHeadline": "fix(keyring): return ErrNotFound when deleting a missing secret",
+                "committedDate": "2026-11-27T11:31:00Z",
+                "author": {
+                  "name": "Babak K. Shandiz",
+                  "user": {
+                    "login": "babakks"
+                  }
+                }
+              }
+            },
+            {
+              "commit": {
+                "oid": "877ea6805c27cbe61d60f9e0ba548b5c0a6dc4f7",
+                "messageHeadline": "fix(config): report credential storage failures during token refresh",
+                "committedDate": "2026-11-27T11:31:08Z",
+                "author": {
+                  "name": "Babak K. Shandiz",
+                  "user": {
+                    "login": "babakks"
+                  }
+                }
+              }
+            },
+            {
+              "commit": {
+                "oid": "a25c62c7829eea8e59ef4216741e1edf707298be",
+                "messageHeadline": "fix(config): treat an unconfirmed keyring removal as a failure",
+                "committedDate": "2026-11-27T12:14:50Z",
+                "author": {
+                  "name": "Babak K. Shandiz",
+                  "user": {
+                    "login": "babakks"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "lastCommit": {
+          "nodes": [
+            {
+              "commit": {
+                "statusCheckRollup": {
+                  "contexts": {
+                    "pageInfo": {
+                      "hasNextPage": false
+                    },
+                    "nodes": [
+                      {
+                        "__typename": "CheckRun",
+                        "name": "CodeQL",
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "startedAt": "2026-11-27T12:22:18Z",
+                        "completedAt": "2026-11-27T12:22:21Z",
+                        "detailsUrl": "https://github.com/cli/cli/runs/140502409938",
+                        "checkSuite": {
+                          "workflowRun": null
+                        }
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "build (windows-latest)",
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "startedAt": "2026-11-27T12:21:41Z",
+                        "completedAt": "2026-11-27T12:28:07Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/45997977892/job/140502090842",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Unit and Integration Tests"
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "govulncheck",
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "startedAt": "2026-11-27T12:21:41Z",
+                        "completedAt": "2026-11-27T12:21:55Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/45997977762/job/140502091056",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Lint"
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "label-external",
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-11-27T12:24:10Z",
+                        "completedAt": "2026-11-27T12:24:01Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/45998309860/job/140503297021",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "PR Triaging"
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "lint",
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "startedAt": "2026-11-27T12:21:41Z",
+                        "completedAt": "2026-11-27T12:24:13Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/45997977762/job/140502090596",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Lint"
+                            }
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "reviewThreads": {
+          "pageInfo": {
+            "hasNextPage": false
+          },
+          "nodes": [
+            {
+              "comments": {
+                "pageInfo": {
+                  "hasNextPage": false
+                },
+                "nodes": [
+                  {
+                    "id": "PRRC_kwDODKw3uc8AAAABGUYtKw",
+                    "author": {
+                      "login": "copilot-pull-request-reviewer"
+                    },
+                    "path": "internal/config/refreshable.go",
+                    "line": 558,
+                    "diffHunk": "@@ -547,17 +544,21 @@ func (c *AuthConfig) refreshCredentialForUser(hostname, username string, credent\n \t\t}\n \t\tif err := c.persistRefreshedCredential(hostname, username, newCredential, secure); err != nil {\n \t\t\tattempt.outcome = refreshOutcomePersistFailed\n+\t\t\tattempt.storageError = refreshStorageErrorKind(err)\n \t\t\t// This is a dead-end because the old credential is no longer usable (due to refresh) and the new one is\n \t\t\t// failed to store.\n \t\t\t//\n \t\t\t// If we return the new credential, the flow that caused this refresh attempt will proceed with the new token\n \t\t\t// but, subsequent flows in this process (most probably API calls) would fail because the new credential was\n \t\t\t// not successfully persisted. So, returning the new token would be misleading and may cause unexpected\n \t\t\t// failures in subsequent operations.\n-\t\t\t//\n-\t\t\t// We deliberately do not expose the underlying storage error for now; the caller only needs to know the\n-\t\t\t// refresh could not be completed.\n \t\t\tresult = current\n+\t\t\tc.addWarning(fmt.Sprintf(\n+\t\t\t\t\"Refreshed the token of account %s on %s but could not store it: %v. \"+\n+\t\t\t\t\t\"The stored token can no longer be refreshed, so run `gh auth login -h %s` to sign in again. \"+",
+                    "bodyHTML": "<p dir=\"auto\">💭 Commentary: Keep the warning accurate when only the configuration write fails.</p>\n<p dir=\"auto\">For secure storage, the renewed credential is written to the keyring before hosts.yml, so a failure of the latter write can leave a valid rotated refresh token saved. The warning incorrectly declares that token unrefreshable and directs the user to unnecessary reauthentication. Qualify the warning to allow partial persistence and make signing in again conditional on authentication failing.</p>",
+                    "createdAt": "2026-11-27T11:48:11Z",
+                    "pullRequestReview": {
+                      "id": "PRR_kwDODKw3uc8AAAABatpiCw"
+                    }
+                  },
+                  {
+                    "id": "PRRC_kwDODKw3uc8AAAABGUseow",
+                    "author": {
+                      "login": "babakks"
+                    },
+                    "path": "internal/config/refreshable.go",
+                    "line": 558,
+                    "diffHunk": "@@ -547,17 +544,21 @@ func (c *AuthConfig) refreshCredentialForUser(hostname, username string, credent\n \t\t}\n \t\tif err := c.persistRefreshedCredential(hostname, username, newCredential, secure); err != nil {\n \t\t\tattempt.outcome = refreshOutcomePersistFailed\n+\t\t\tattempt.storageError = refreshStorageErrorKind(err)\n \t\t\t// This is a dead-end because the old credential is no longer usable (due to refresh) and the new one is\n \t\t\t// failed to store.\n \t\t\t//\n \t\t\t// If we return the new credential, the flow that caused this refresh attempt will proceed with the new token\n \t\t\t// but, subsequent flows in this process (most probably API calls) would fail because the new credential was\n \t\t\t// not successfully persisted. So, returning the new token would be misleading and may cause unexpected\n \t\t\t// failures in subsequent operations.\n-\t\t\t//\n-\t\t\t// We deliberately do not expose the underlying storage error for now; the caller only needs to know the\n-\t\t\t// refresh could not be completed.\n \t\t\tresult = current\n+\t\t\tc.addWarning(fmt.Sprintf(\n+\t\t\t\t\"Refreshed the token of account %s on %s but could not store it: %v. \"+\n+\t\t\t\t\t\"The stored token can no longer be refreshed, so run `gh auth login -h %s` to sign in again. \"+",
+                    "bodyHTML": "<p dir=\"auto\">The keyring branch never modifies the config, and <code class=\"notranslate\">config.Write</code> only writes files that changed since they were read, so this write is a no-op for keyring credentials and cannot fail after a successful keyring write. A persist failure for a keyring credential therefore always means the new credential was not stored, and the warning holds. Leaving it as is.</p>",
+                    "createdAt": "2026-11-27T12:21:39Z",
+                    "pullRequestReview": {
+                      "id": "PRR_kwDODKw3uc8AAAABauBfqQ"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "comments": {
+                "pageInfo": {
+                  "hasNextPage": false
+                },
+                "nodes": [
+                  {
+                    "id": "PRRC_kwDODKw3uc8AAAABGUYtUw",
+                    "author": {
+                      "login": "copilot-pull-request-reviewer"
+                    },
+                    "path": "internal/config/refreshable.go",
+                    "line": null,
+                    "diffHunk": "@@ -599,18 +600,59 @@ func (c *AuthConfig) credentialRotatedByPeer(hostname, username, rejectedRefresh\n \treturn gh.Credential{}, false\n }\n \n+// removeRejectedCredential removes the user's stored credential after the server rejected its refresh token, and\n+// records the outcome on attempt. secure tells whether the credential was read from the keyring.\n+//\n+// It deliberately returns no error. The removal is cleanup on a path that has already failed: the refresh reports the\n+// rejection either way, and the user has to sign in again whether or not the removal succeeds, so a removal error must\n+// not replace the rejection the caller acts on. Callers of the refreshing token methods also drop returned errors, so\n+// the error would never reach the user anyway. Instead, a failed removal is recorded in telemetry and surfaced as a\n+// warning, because the rejected credential would otherwise keep being presented without the user knowing why.\n+func (c *AuthConfig) removeRejectedCredential(hostname, username string, secure bool, attempt *refreshAttempt) {\n+\terr := c.removeCredentialForUser(hostname, username, secure)\n+\tif err == nil {\n+\t\tattempt.outcome = refreshOutcomeRejectedRemoved\n+\t\treturn\n+\t}\n+\tattempt.outcome = refreshOutcomeRejectedRemoveFailed\n+\tattempt.storageError = refreshStorageErrorKind(err)\n+\tc.addWarning(fmt.Sprintf(\n+\t\t\"The refresh token of account %s on %s was rejected, and gh could not remove the stored credential: %v. \"+\n+\t\t\t\"Run `gh auth login -h %s` to sign in again. If gh is running in a sandbox, it may not be allowed to \"+\n+\t\t\t\"modify the system keyring or gh's configuration directory; run the command outside of it.\",\n+\t\tusername, hostname, err, hostname))\n+}\n+\n // removeCredentialForUser deletes every stored credential record for the user on the host, covering both the\n // refreshable and the non-expiring forms in both the keyring and the insecure config, then writes the config. It\n // intentionally leaves the active-user pointer and the rest of the host configuration untouched, so it neither\n // switches accounts nor removes the host; the caller is responsible for whatever locking the write requires (it is\n // called under the refresh lock). Each delete is best effort so a missing record or unavailable keyring does not stop\n // the others.\n-func (c *AuthConfig) removeCredentialForUser(hostname, username string) error {\n-\t_ = keyring.Delete(refreshableServiceName(hostname), username)\n-\t_ = keyring.Delete(keyringServiceName(hostname), username)\n+//\n+// Only the store that held the credential, as told by secure, is checked. The keyring delete errors are otherwise\n+// meaningless: a missing record or an unavailable keyring fails the delete although nothing is stored, and a hung\n+// keyring times out for a plaintext user whose credential was never there. For a keyring credential the delete error\n+// is trusted, since the credential was just read from that keyring, so any error other than a missing record means the\n+// credential survived. A successful delete is verified by re-reading, because a dismissed Secret Service prompt reports\n+// success although nothing was deleted.\n+func (c *AuthConfig) removeCredentialForUser(hostname, username string, secure bool) error {\n+\trefreshableErr := keyringDelete(refreshableServiceName(hostname), username)\n+\t_ = keyringDelete(keyringServiceName(hostname), username)\n \t_ = c.cfg.Remove(refreshablePath(hostname, username))\n \t_ = c.cfg.Remove([]string{hostsKey, hostname, usersKey, username, oauthTokenKey})\n-\treturn ghConfig.Write(c.cfg)\n+\tif err := ghConfig.Write(c.cfg); err != nil {\n+\t\treturn err\n+\t}\n+\tif !secure || errors.Is(refreshableErr, keyring.ErrNotFound) {\n+\t\treturn nil\n+\t}\n+\tif refreshableErr == nil {\n+\t\tif _, err := keyring.Get(refreshableServiceName(hostname), username); err == nil {\n+\t\t\treturn errors.New(\"the credential remained in the keyring\")\n+\t\t}",
+                    "bodyHTML": "<p dir=\"auto\">🛑 Requirement: Propagate failures from the post-delete verification read.</p>\n<p dir=\"auto\">If the verification read times out or returns an error other than ErrNotFound, this code returns nil, reports rejected_removed with storage_error=none, and emits no warning despite not confirming removal. Treat only ErrNotFound as confirmed absence and return other read errors so the warning and telemetry paths handle them. Add regression cases for verification errors and timeouts.</p>",
+                    "createdAt": "2026-11-27T11:48:11Z",
+                    "pullRequestReview": {
+                      "id": "PRR_kwDODKw3uc8AAAABatpiCw"
+                    }
+                  },
+                  {
+                    "id": "PRRC_kwDODKw3uc8AAAABGUsdHw",
+                    "author": {
+                      "login": "babakks"
+                    },
+                    "path": "internal/config/refreshable.go",
+                    "line": null,
+                    "diffHunk": "@@ -599,18 +600,59 @@ func (c *AuthConfig) credentialRotatedByPeer(hostname, username, rejectedRefresh\n \treturn gh.Credential{}, false\n }\n \n+// removeRejectedCredential removes the user's stored credential after the server rejected its refresh token, and\n+// records the outcome on attempt. secure tells whether the credential was read from the keyring.\n+//\n+// It deliberately returns no error. The removal is cleanup on a path that has already failed: the refresh reports the\n+// rejection either way, and the user has to sign in again whether or not the removal succeeds, so a removal error must\n+// not replace the rejection the caller acts on. Callers of the refreshing token methods also drop returned errors, so\n+// the error would never reach the user anyway. Instead, a failed removal is recorded in telemetry and surfaced as a\n+// warning, because the rejected credential would otherwise keep being presented without the user knowing why.\n+func (c *AuthConfig) removeRejectedCredential(hostname, username string, secure bool, attempt *refreshAttempt) {\n+\terr := c.removeCredentialForUser(hostname, username, secure)\n+\tif err == nil {\n+\t\tattempt.outcome = refreshOutcomeRejectedRemoved\n+\t\treturn\n+\t}\n+\tattempt.outcome = refreshOutcomeRejectedRemoveFailed\n+\tattempt.storageError = refreshStorageErrorKind(err)\n+\tc.addWarning(fmt.Sprintf(\n+\t\t\"The refresh token of account %s on %s was rejected, and gh could not remove the stored credential: %v. \"+\n+\t\t\t\"Run `gh auth login -h %s` to sign in again. If gh is running in a sandbox, it may not be allowed to \"+\n+\t\t\t\"modify the system keyring or gh's configuration directory; run the command outside of it.\",\n+\t\tusername, hostname, err, hostname))\n+}\n+\n // removeCredentialForUser deletes every stored credential record for the user on the host, covering both the\n // refreshable and the non-expiring forms in both the keyring and the insecure config, then writes the config. It\n // intentionally leaves the active-user pointer and the rest of the host configuration untouched, so it neither\n // switches accounts nor removes the host; the caller is responsible for whatever locking the write requires (it is\n // called under the refresh lock). Each delete is best effort so a missing record or unavailable keyring does not stop\n // the others.\n-func (c *AuthConfig) removeCredentialForUser(hostname, username string) error {\n-\t_ = keyring.Delete(refreshableServiceName(hostname), username)\n-\t_ = keyring.Delete(keyringServiceName(hostname), username)\n+//\n+// Only the store that held the credential, as told by secure, is checked. The keyring delete errors are otherwise\n+// meaningless: a missing record or an unavailable keyring fails the delete although nothing is stored, and a hung\n+// keyring times out for a plaintext user whose credential was never there. For a keyring credential the delete error\n+// is trusted, since the credential was just read from that keyring, so any error other than a missing record means the\n+// credential survived. A successful delete is verified by re-reading, because a dismissed Secret Service prompt reports\n+// success although nothing was deleted.\n+func (c *AuthConfig) removeCredentialForUser(hostname, username string, secure bool) error {\n+\trefreshableErr := keyringDelete(refreshableServiceName(hostname), username)\n+\t_ = keyringDelete(keyringServiceName(hostname), username)\n \t_ = c.cfg.Remove(refreshablePath(hostname, username))\n \t_ = c.cfg.Remove([]string{hostsKey, hostname, usersKey, username, oauthTokenKey})\n-\treturn ghConfig.Write(c.cfg)\n+\tif err := ghConfig.Write(c.cfg); err != nil {\n+\t\treturn err\n+\t}\n+\tif !secure || errors.Is(refreshableErr, keyring.ErrNotFound) {\n+\t\treturn nil\n+\t}\n+\tif refreshableErr == nil {\n+\t\tif _, err := keyring.Get(refreshableServiceName(hostname), username); err == nil {\n+\t\t\treturn errors.New(\"the credential remained in the keyring\")\n+\t\t}",
+                    "bodyHTML": "<p dir=\"auto\">Good catch, fixed in <a class=\"commit-link\" data-hovercard-type=\"commit\" data-hovercard-url=\"https://github.com/cli/cli/commit/a25c62c7829eea8e59ef4216741e1edf707298be/hovercard\" href=\"https://github.com/cli/cli/commit/a25c62c7829eea8e59ef4216741e1edf707298be\"><tt>a25c62c</tt></a>. Only a not found read now confirms the removal; any other read error, including a timeout, is reported as a failed removal with a warning and the matching <code class=\"notranslate\">storage_error</code>. Added regression cases for both.</p>",
+                    "createdAt": "2026-11-27T12:21:37Z",
+                    "pullRequestReview": {
+                      "id": "PRR_kwDODKw3uc8AAAABauBd0g"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "timelineItems": {
+          "pageInfo": {
+            "hasNextPage": false
+          },
+          "nodes": [
+            {
+              "__typename": "ReviewRequestedEvent",
+              "actor": {
+                "login": "babakks"
+              },
+              "createdAt": "2026-11-27T11:44:07Z",
+              "requestedReviewer": null
+            },
+            {
+              "__typename": "ReviewRequestedEvent",
+              "actor": {
+                "login": "babakks"
+              },
+              "createdAt": "2026-11-27T11:44:08Z",
+              "requestedReviewer": {
+                "login": "tidy-dev"
+              }
+            },
+            {
+              "__typename": "ReviewRequestedEvent",
+              "actor": {
+                "login": "babakks"
+              },
+              "createdAt": "2026-11-27T11:44:08Z",
+              "requestedReviewer": {
+                "login": "copilot-pull-request-reviewer"
+              }
+            },
+            {
+              "__typename": "ReviewRequestedEvent",
+              "actor": {
+                "login": "babakks"
+              },
+              "createdAt": "2026-11-27T11:44:27Z",
+              "requestedReviewer": {
+                "login": "BagToad"
+              }
+            },
+            {
+              "__typename": "PullRequestReview",
+              "id": "PRR_kwDODKw3uc8AAAABatpiCw",
+              "author": {
+                "login": "copilot-pull-request-reviewer"
+              },
+              "state": "COMMENTED",
+              "submittedAt": "2026-11-27T11:48:11Z",
+              "createdAt": "2026-11-27T11:48:10Z",
+              "bodyHTML": "\n<h3 dir=\"auto\">🟡 Changes recommended</h3>\n<p dir=\"auto\">Post-delete verification errors and timeouts are silently reported as successful removal, while configuration-write failures can prompt unnecessary reauthentication despite a saved rotated token.</p>\n<details open=\"\">\n<summary><strong>2 open issues</strong></summary>\n<ul dir=\"auto\">\n<li><themed-picture data-catalyst-inline=\"true\"><picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"https://camo.githubusercontent.com/3868f518af8a13817c492e417e4bcdd49346975a4f3786c3e8dda094400fe94a/68747470733a2f2f6769746875622e6769746875626173736574732e636f6d2f7374617469632f696d616765732f69636f6e732f636f70696c6f742d636f64652d7265766965772f6d656469756d2d76322d6461726b2e737667\" data-canonical-src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/medium-v2-dark.svg\"><source media=\"(prefers-color-scheme: light)\" srcset=\"https://camo.githubusercontent.com/4e401c45fe265191ce60dd43159ae6873ccb06626b2c0546f0b466d3511d457d/68747470733a2f2f6769746875622e6769746875626173736574732e636f6d2f7374617469632f696d616765732f69636f6e732f636f70696c6f742d636f64652d7265766965772f6d656469756d2d76322d6c696768742e737667\" data-canonical-src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/medium-v2-light.svg\"><img src=\"https://camo.githubusercontent.com/7dc8929f1372d7be218d83fe61e6c3fb67ed8bc61cd50c1e8e4696827da90595/68747470733a2f2f6769746875622e6769746875626173736574732e636f6d2f7374617469632f696d616765732f69636f6e732f636f70696c6f742d636f64652d7265766965772f6d656469756d2d76322d6c696768742e706e67\" alt=\"Medium severity\" width=\"62\" height=\"18\" align=\"texttop\" data-canonical-src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/medium-v2-light.png\"></picture></themed-picture> <a href=\"https://github.com/cli/cli/pull/15178#discussion_r4718996779\" data-hovercard-type=\"pull_request\" data-hovercard-url=\"/cli/cli/pull/15178/hovercard\">Avoid claiming a saved credential is unrefreshable</a> · New</li>\n<li><themed-picture data-catalyst-inline=\"true\"><picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"https://camo.githubusercontent.com/3868f518af8a13817c492e417e4bcdd49346975a4f3786c3e8dda094400fe94a/68747470733a2f2f6769746875622e6769746875626173736574732e636f6d2f7374617469632f696d616765732f69636f6e732f636f70696c6f742d636f64652d7265766965772f6d656469756d2d76322d6461726b2e737667\" data-canonical-src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/medium-v2-dark.svg\"><source media=\"(prefers-color-scheme: light)\" srcset=\"https://camo.githubusercontent.com/4e401c45fe265191ce60dd43159ae6873ccb06626b2c0546f0b466d3511d457d/68747470733a2f2f6769746875622e6769746875626173736574732e636f6d2f7374617469632f696d616765732f69636f6e732f636f70696c6f742d636f64652d7265766965772f6d656469756d2d76322d6c696768742e737667\" data-canonical-src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/medium-v2-light.svg\"><img src=\"https://camo.githubusercontent.com/7dc8929f1372d7be218d83fe61e6c3fb67ed8bc61cd50c1e8e4696827da90595/68747470733a2f2f6769746875622e6769746875626173736574732e636f6d2f7374617469632f696d616765732f69636f6e732f636f70696c6f742d636f64652d7265766965772f6d656469756d2d76322d6c696768742e706e67\" alt=\"Medium severity\" width=\"62\" height=\"18\" align=\"texttop\" data-canonical-src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/medium-v2-light.png\"></picture></themed-picture> <a href=\"https://github.com/cli/cli/pull/15178#discussion_r4718996819\" data-hovercard-type=\"pull_request\" data-hovercard-url=\"/cli/cli/pull/15178/hovercard\">Propagate errors from the post-delete verification read</a> · New</li>\n</ul>\n</details>\n<details>\n<summary><strong>What changed in this PR</strong></summary>\n<p dir=\"auto\">This PR makes credential-storage failures visible during GitHub CLI token refresh, helping users recover when renewed credentials cannot be saved or rejected credentials cannot be removed.</p>\n<p dir=\"auto\"><strong>Changes:</strong></p>\n<ul dir=\"auto\">\n<li>Adds warnings for failed credential persistence and removal.</li>\n<li>Checks keyring deletion results and normalizes missing-secret errors.</li>\n<li>Adds storage-error telemetry and tests for failure outcomes and warnings.</li>\n</ul>\n<markdown-accessiblity-table><table role=\"table\">\n<thead>\n<tr>\n<th>File</th>\n<th>Description</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>internal/​keyring/​keyring.go</td>\n<td>Normalizes missing-secret delete errors to the internal ErrNotFound sentinel.</td>\n</tr>\n<tr>\n<td>internal/​config/​refreshable.go</td>\n<td>Adds storage warnings and checks removal of rejected credentials.</td>\n</tr>\n<tr>\n<td>internal/​config/​refreshable_telemetry.go</td>\n<td>Classifies storage errors and records them in refresh telemetry.</td>\n</tr>\n<tr>\n<td>internal/​config/​refreshable_telemetry_test.go</td>\n<td>Covers storage failures, removal outcomes, and warning emission.</td>\n</tr>\n</tbody>\n</table></markdown-accessiblity-table>\n</details>\n<p dir=\"auto\"><sub>Review effort: Balanced</sub></p>"
+            },
+            {
+              "__typename": "PullRequestReview",
+              "id": "PRR_kwDODKw3uc8AAAABbGDFng",
+              "author": {
+                "login": "tidy-dev"
+              },
+              "state": "APPROVED",
+              "submittedAt": "2026-11-30T13:46:00Z",
+              "createdAt": "2026-11-30T13:46:00Z",
+              "bodyHTML": "<p dir=\"auto\">Yay for errors!</p>"
+            },
+            {
+              "__typename": "MergedEvent",
+              "actor": {
+                "login": "babakks"
+              },
+              "createdAt": "2026-12-01T14:45:41Z",
+              "mergeRefName": "trunk",
+              "commit": {
+                "abbreviatedOid": "b477146"
+              }
+            },
+            {
+              "__typename": "ClosedEvent",
+              "actor": {
+                "login": "babakks"
+              },
+              "createdAt": "2026-12-01T14:45:41Z"
+            },
+            {
+              "__typename": "CrossReferencedEvent",
+              "actor": {
+                "login": "babakks"
+              },
+              "createdAt": "2026-12-02T11:06:04Z",
+              "source": {
+                "number": 15213,
+                "title": "Warn when an expiring token cannot be refreshed",
+                "repository": {
+                  "nameWithOwner": "cli/cli"
+                }
+              }
+            },
+            {
+              "__typename": "CrossReferencedEvent",
+              "actor": {
+                "login": "AxiaCoder"
+              },
+              "createdAt": "2026-12-02T19:44:20Z",
+              "source": {
+                "number": 158,
+                "title": "fix: a comment from an outside account could enter the context of a first run",
+                "repository": {
+                  "nameWithOwner": "AxiaCoder/dev-worker"
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

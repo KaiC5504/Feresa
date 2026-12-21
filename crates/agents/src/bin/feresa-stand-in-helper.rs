@@ -1,0 +1,120 @@
+//! A stand-in for `feresa-helper` in the host tests: it serves a data folder's helper pipe well
+//! enough to be found, greeted, replaced and shut down. `--build <b>` makes it claim another
+//! build; `--squat` makes it a stranger that holds the pipe's name, reports how many bytes its
+//! one client sent it, and exits.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use feresa_agents::host::helper_build;
+use feresa_helper_protocol::{
+    FromHelper, HelperFile, PROTOCOL, ToHelper, Welcome, codes, pipe_name, read_frame_async,
+    write_frame_async,
+};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
+use tokio::time::timeout;
+
+const TOKEN: &str = "stand-in-token";
+/// So a test that fails part way leaves no stand-in running for long.
+const IDLE_EXIT: Duration = Duration::from_secs(60);
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let value = |flag: &str| {
+        let at = args.iter().position(|arg| arg == flag)?;
+        args.get(at + 1).cloned()
+    };
+    let dir = PathBuf::from(value("--data-dir").expect("--data-dir <dir>"));
+    if args.iter().any(|arg| arg == "--squat") {
+        return squat(&dir).await;
+    }
+    let build = value("--build").unwrap_or_else(|| {
+        helper_build(&std::env::current_exe().expect("own path")).expect("own build")
+    });
+    serve(&dir, &build).await;
+}
+
+async fn serve(dir: &Path, build: &str) {
+    let name = pipe_name(dir);
+    let mut server = ServerOptions::new()
+        .first_pipe_instance(true)
+        .create(&name)
+        .expect("the pipe name is free");
+    HelperFile {
+        pid: std::process::id(),
+        pipe: name.clone(),
+        token: TOKEN.into(),
+        build: build.into(),
+        protocol: PROTOCOL,
+    }
+    .write(dir)
+    .expect("write helper.json");
+    while let Ok(Ok(())) = timeout(IDLE_EXIT, server.connect()).await {
+        let next = ServerOptions::new()
+            .create(&name)
+            .expect("another instance");
+        let connection = std::mem::replace(&mut server, next);
+        if talk(connection, build).await {
+            break;
+        }
+    }
+    HelperFile::remove(dir).expect("remove helper.json");
+}
+
+/// True once the core asked for Shutdown.
+async fn talk(mut pipe: NamedPipeServer, build: &str) -> bool {
+    let Ok(frame) = read_frame_async(&mut pipe).await else {
+        return false;
+    };
+    let reply = match ToHelper::from_frame(frame) {
+        Ok(ToHelper::Hello(hello)) if hello.token == TOKEN => FromHelper::Welcome(Welcome {
+            version: PROTOCOL[1],
+            helper_build: build.into(),
+            pid: std::process::id(),
+            children: Vec::new(),
+        }),
+        _ => FromHelper::Error {
+            child: None,
+            code: codes::REFUSED.into(),
+            message: "not a core".into(),
+        },
+    };
+    let refused = matches!(reply, FromHelper::Error { .. });
+    if write_frame_async(&mut pipe, &reply.to_frame())
+        .await
+        .is_err()
+        || pipe.flush().await.is_err()
+        || refused
+    {
+        return false;
+    }
+    loop {
+        match read_frame_async(&mut pipe).await.map(ToHelper::from_frame) {
+            Ok(Ok(ToHelper::Shutdown)) => return true,
+            Ok(Ok(ToHelper::Detach)) | Err(_) => return false,
+            Ok(_) => {}
+        }
+    }
+}
+
+async fn squat(dir: &Path) {
+    let name = pipe_name(dir);
+    let mut server = ServerOptions::new()
+        .first_pipe_instance(true)
+        .create(&name)
+        .expect("the pipe name is free");
+    fs::write(dir.join("squat.ready"), "").expect("write squat.ready");
+    let mut heard = 0;
+    if let Ok(Ok(())) = timeout(IDLE_EXIT, server.connect()).await {
+        let mut buf = [0; 4096];
+        while let Ok(Ok(read @ 1..)) = timeout(IDLE_EXIT, server.read(&mut buf)).await {
+            heard += read;
+        }
+    }
+    let report = dir.join("squat.txt.tmp");
+    fs::write(&report, heard.to_string()).expect("write the report");
+    fs::rename(&report, dir.join("squat.txt")).expect("put the report in place");
+}

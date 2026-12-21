@@ -1,0 +1,8 @@
+query Meta($owner: String!, $name: String!) {
+  viewer { login avatarUrl(size: 64) }
+  repository(owner: $owner, name: $name) {
+    defaultBranchRef { name }
+    labels(first: 100, orderBy: { field: NAME, direction: ASC }) { nodes { name color } }
+    assignableUsers(first: 100) { nodes { login } }
+  }
+}

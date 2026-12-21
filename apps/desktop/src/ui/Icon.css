@@ -1,0 +1,14 @@
+/*
+ * A fixed 16 px, never em: at 150 % display scale the 24-unit grid then lands 1:1 on device
+ * pixels, where any other size spreads each stroke across two pixels and blurs it.
+ */
+.icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}

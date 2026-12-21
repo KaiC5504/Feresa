@@ -1,0 +1,91 @@
+import { render } from "solid-js/web";
+import { ConnectionContext } from "../../client/connection";
+import { createFakeConnection } from "../../client/fake";
+import { CHAT_THREAD_ID, chatFixtures } from "../../dev/chatFixtures";
+import type { ThreadEvent } from "../../protocol/ThreadEvent";
+import type { ThreadMeta } from "../../protocol/ThreadMeta";
+import "../../styles/fonts.css";
+import "../../styles/tokens.css";
+import "../../styles/base.css";
+import { loadFonts } from "../../styles/loadFonts";
+import baseCss from "../../styles/base.css?inline";
+import { ChatView } from "../ChatView";
+import "./measure.css";
+
+// The app's build puts every stylesheet on every page, so a class name another part uses shows here too.
+import.meta.glob(["../../**/*.css", "!./**"], { eager: true });
+// In the app's bundle base.css comes after the chat's styles, so its rules win ties; the same here.
+document.head.append(Object.assign(document.createElement("style"), { textContent: baseCss }));
+
+// The chat alone in the island's place, for tests/measure/chat.spec.ts: the long fixture thread, or
+// with ?thread=tall a short one of very tall replies. With ?mount=manual it waits for chat.mount().
+// The Latin Geist faces load first, as the app's src/main.tsx does before its first render.
+const query = new URLSearchParams(location.search);
+const seed = chatFixtures({ tall: query.get("thread") === "tall" });
+const lastId = seed.snapshots[CHAT_THREAD_ID]!.items.at(-1)!.id;
+const conn = createFakeConnection(seed);
+let seq = 0;
+
+declare global {
+  interface Window {
+    chat: {
+      emit(event: ThreadEvent): void;
+      /** The chat's meta as its snapshot has it, for a check to change one field of. */
+      meta: ThreadMeta;
+      /** Settles once the fonts the app loads before its first render are in. */
+      fontsLoaded: Promise<unknown>;
+      /** Shows the chat and resolves with the milliseconds until its last item has been painted. */
+      mount(): Promise<number>;
+    };
+  }
+}
+
+function show() {
+  render(
+    () => (
+      <ConnectionContext.Provider value={conn}>
+        <div class="measure-frame">
+          <div class="measure-island">
+            <ChatView threadId={CHAT_THREAD_ID} />
+          </div>
+        </div>
+      </ConnectionContext.Provider>
+    ),
+    document.getElementById("root")!,
+  );
+}
+
+/** Resolves when the first frame in which `ready()` holds has been handed on for painting. */
+function paintedWhen(ready: () => boolean): Promise<number> {
+  return new Promise((resolve) => {
+    const frame = () => {
+      if (!ready()) return requestAnimationFrame(frame);
+      const channel = new MessageChannel();
+      channel.port1.onmessage = () => resolve(performance.now());
+      channel.port2.postMessage(0);
+    };
+    requestAnimationFrame(frame);
+  });
+}
+
+function lastItemInView() {
+  const row = document.querySelector(`[data-item-id="${lastId}"]`);
+  const scroller = document.querySelector(".chat-scroll");
+  if (row === null || scroller === null) return false;
+  const a = row.getBoundingClientRect();
+  const b = scroller.getBoundingClientRect();
+  return a.bottom > b.top && a.top < b.bottom;
+}
+
+window.chat = {
+  emit: (event) => conn.emit("thread.event", { thread_id: CHAT_THREAD_ID, seq: ++seq, event }),
+  meta: seed.snapshots[CHAT_THREAD_ID]!.meta,
+  fontsLoaded: loadFonts(),
+  mount: () => {
+    const start = performance.now();
+    show();
+    return paintedWhen(lastItemInView).then((end) => end - start);
+  },
+};
+
+if (query.get("mount") !== "manual") void window.chat.fontsLoaded.then(show);

@@ -1,0 +1,41 @@
+{
+  "method": "github.issue",
+  "params": { "project_id": "p1", "number": 24, "cached": true },
+  "result": {
+    "summary": {
+      "kind": "issue",
+      "number": 24,
+      "title": "Pictures in issues",
+      "state": "open",
+      "draft": false,
+      "author": "KaiC5504",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1?s=64&v=4",
+      "created_ms": 1766200000000,
+      "updated_ms": 1766203600000,
+      "comments": 1,
+      "labels": [],
+      "url": "https://github.com/KaiC5504/BiliFast/issues/24"
+    },
+    "body_html": "<p>Show them.</p>",
+    "assignees": [],
+    "timeline": [
+      {
+        "type": "comment",
+        "id": "IC_1",
+        "author": "octocat",
+        "avatar_url": "https://avatars.githubusercontent.com/u/583231?s=64&v=4",
+        "created_ms": 1766200000000,
+        "body_html": "<p>Yes.</p>"
+      },
+      {
+        "type": "event",
+        "kind": "closed",
+        "actor": "octocat",
+        "avatar_url": "https://avatars.githubusercontent.com/u/583231?s=64&v=4",
+        "at_ms": 1766200000000
+      }
+    ],
+    "more_on_github": false,
+    "linked": []
+  }
+}

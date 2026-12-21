@@ -1,0 +1,14 @@
+{
+  "id": "i13",
+  "at_ms": 1766200000000,
+  "body": {
+    "type": "notice",
+    "kind": "compaction",
+    "text": "The conversation was compacted from 522564 to 35670 tokens.",
+    "compacted": {
+      "before": 522564,
+      "after": 35670,
+      "duration_ms": 14200
+    }
+  }
+}

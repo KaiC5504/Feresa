@@ -1,0 +1,9 @@
+{
+  "method": "session.delete",
+  "params": {
+    "session_id": "s1",
+    "delete_branch": true,
+    "force": true
+  },
+  "result": {}
+}

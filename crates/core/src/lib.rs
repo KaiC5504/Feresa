@@ -1,0 +1,459 @@
+//! The background program every Feresa client talks to.
+
+pub mod backup;
+mod changes;
+pub mod drafts;
+pub mod events;
+mod git;
+pub mod github;
+mod handlers;
+pub mod instance;
+pub mod issue_writer;
+pub mod live;
+pub mod mcp;
+pub mod paths;
+mod prefs;
+pub mod router;
+mod server;
+pub mod store;
+pub mod terminals;
+pub mod threads;
+pub mod titles;
+mod worktrees;
+
+pub use threads::{Drivers, Policy};
+
+use std::fmt;
+use std::net::Ipv4Addr;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::Context;
+use feresa_agents::host::{HelperOptions, HostKind, LocalHost, ProcessHost, connect_or_start};
+use feresa_protocol::PROTOCOL_VERSION;
+use tokio::net::TcpListener;
+use tokio::sync::{Notify, watch};
+use tokio::task::JoinHandle;
+use tokio::time::{Instant, MissedTickBehavior};
+
+use crate::backup::Restored;
+use crate::events::{EventBus, Outbox};
+use crate::github::{GhRunner, SystemGh};
+use crate::instance::InstanceFile;
+pub use crate::instance::InstanceLock;
+use crate::issue_writer::{IssueWriter, NoIssueWriter};
+use crate::live::LiveChildren;
+use crate::router::Router;
+use crate::store::Store;
+use crate::terminals::Terminals;
+use crate::threads::Threads;
+use crate::titles::{NoTitler, Titler};
+
+pub const DB_FILE: &str = "feresa.db";
+const TERMINALS_DIR: &str = "terminals";
+pub const TAPES_DIR: &str = "tapes";
+const BACKUP_EVERY: Duration = Duration::from_secs(30 * 60);
+
+pub struct CoreConfig {
+    pub data_dir: PathBuf,
+    /// Where `feresa.db` is snapshotted, outside the data folder so the backups outlive it.
+    /// `None` makes no backups and restores none.
+    pub backup_dir: Option<PathBuf>,
+    pub dev: bool,
+    /// `Origin` values a connection may carry. A connection without one (a native client) is
+    /// always let in.
+    pub allowed_origins: Vec<String>,
+    /// A thread whose agent has no driver here answers `agent_missing`.
+    pub drivers: Drivers,
+    pub policy: Policy,
+    /// Names each chat after its first message.
+    pub titler: Arc<dyn Titler>,
+    /// Writes an issue from the owner's words on the New issue page.
+    pub issue_writer: Arc<dyn IssueWriter>,
+    /// Where chats and terminals run; `None` runs them in this process, with no tapes.
+    pub host: Option<Arc<dyn ProcessHost>>,
+    /// The data folder's lock, when it was taken before the host was reached; `start` takes it
+    /// otherwise.
+    pub lock: Option<InstanceLock>,
+    /// Runs `gh` for everything GitHub.
+    pub gh: Arc<dyn GhRunner>,
+}
+
+impl CoreConfig {
+    pub fn new(data_dir: PathBuf, dev: bool) -> Self {
+        let mut allowed_origins = vec![
+            "http://tauri.localhost",
+            "https://tauri.localhost",
+            "tauri://localhost",
+        ];
+        if dev {
+            allowed_origins.extend(["http://localhost:1420", "http://127.0.0.1:1420"]);
+        }
+        let allowed_origins = allowed_origins.into_iter().map(str::to_owned).collect();
+        CoreConfig {
+            data_dir,
+            backup_dir: None,
+            dev,
+            allowed_origins,
+            drivers: Drivers::default(),
+            policy: Policy::default(),
+            titler: Arc::new(NoTitler),
+            issue_writer: Arc::new(NoIssueWriter),
+            host: None,
+            lock: None,
+            gh: Arc::new(SystemGh::new()),
+        }
+    }
+
+    /// Where the tapes of agents running in the helper are kept.
+    pub fn tapes_dir(&self) -> PathBuf {
+        self.data_dir.join(TAPES_DIR)
+    }
+}
+
+pub struct Core {
+    pub config: CoreConfig,
+    pub store: Store,
+    pub events: EventBus,
+    pub threads: Threads,
+    title_calls: Arc<tokio::sync::Semaphore>,
+    pub(crate) issue_runs: issue_writer::Runs,
+    pub terminals: Terminals,
+    pub host: Arc<dyn ProcessHost>,
+    /// The children the host still ran at start whose chat or terminal is still here, until
+    /// those take them back.
+    pub live: Mutex<Option<LiveChildren>>,
+    pub github_images: github::Images,
+    pub(crate) pull_lookups: github::PullLookups,
+    /// Woken by `core.shutdown`; whoever runs the core stops it with `Stop::Quit`.
+    pub shutdown: Notify,
+    /// Woken by `core.handover`; whoever runs the core stops it with `Stop::Handover`.
+    pub handover: Notify,
+    handing_over: AtomicBool,
+    /// When this core started from a backup because the database was missing: the time that
+    /// backup was made.
+    pub restored_from_ms: Option<i64>,
+}
+
+impl Core {
+    pub(crate) fn begin_handover(&self) {
+        self.handing_over.store(true, Ordering::SeqCst);
+        // A stored permit, so the stop happens even if nothing is waiting for it yet.
+        self.handover.notify_one();
+    }
+
+    /// From then on every request answers `unavailable`.
+    pub(crate) fn handing_over(&self) -> bool {
+        self.handing_over.load(Ordering::SeqCst)
+    }
+
+    /// Runs `f` on the database and sends what it put in the outbox while the database is
+    /// still held, so broadcasts go out in the order their changes were committed. Nothing is
+    /// sent when `f` fails.
+    pub async fn commit<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut rusqlite::Connection, &mut Outbox) -> anyhow::Result<T> + Send + 'static,
+    ) -> anyhow::Result<T> {
+        let events = self.events.clone();
+        self.store
+            .call(move |db| {
+                let mut outbox = Outbox::default();
+                let value = f(db, &mut outbox)?;
+                events.publish(outbox);
+                Ok(value)
+            })
+            .await
+    }
+}
+
+pub struct RunningCore {
+    pub port: u16,
+    pub token: String,
+    pub core: Arc<Core>,
+    stop: watch::Sender<bool>,
+    server: JoinHandle<()>,
+    backups: Option<JoinHandle<()>>,
+    lock: InstanceLock,
+}
+
+impl RunningCore {
+    /// Returns once a client has asked the core to stop.
+    pub async fn shutdown_requested(&self) {
+        self.core.shutdown.notified().await;
+    }
+
+    /// Returns once a client has asked the core to hand over to the next one.
+    pub async fn handover_requested(&self) {
+        self.core.handover.notified().await;
+    }
+
+    /// Closes every connection, saves every loaded thread and writes every terminal's
+    /// scrollback, then ends or leaves the children as `how` says, backs up the database,
+    /// removes `core.json` and releases the instance lock.
+    pub async fn stop(self, how: Stop) {
+        let RunningCore {
+            core,
+            stop,
+            server,
+            backups,
+            lock,
+            ..
+        } = self;
+        if how == Stop::Handover {
+            core.handing_over.store(true, Ordering::SeqCst);
+        }
+        let _ = stop.send(true);
+        core.issue_runs.close();
+        if let Err(err) = server.await {
+            tracing::error!("the server task failed: {err}");
+        }
+        match how {
+            Stop::Quit => {
+                core.terminals.shutdown().await;
+                core.threads.shutdown().await;
+                core.host.shutdown().await;
+            }
+            Stop::Handover | Stop::Interrupted => {
+                // Before the host is left, so every Saved goes out ahead of the Detach.
+                core.threads.handover().await;
+                core.terminals.handover().await;
+                if how == Stop::Handover {
+                    core.host.detach().await;
+                } else {
+                    // The helper then keeps the children and starts a core again.
+                    core.host.leave().await;
+                }
+            }
+        }
+        if let Some(backups) = backups {
+            backups.abort();
+            let _ = backups.await;
+        }
+        // Before core.json goes, so an update waiting for that finds the snapshot made.
+        core.store.back_up().await;
+        let data_dir = core.config.data_dir.clone();
+        match tokio::task::spawn_blocking(move || instance::remove_instance_file(&data_dir)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => tracing::error!("cannot remove {}: {err}", instance::INSTANCE_FILE),
+            Err(err) => tracing::error!("removing {} failed: {err}", instance::INSTANCE_FILE),
+        }
+        // Released only after core.json is gone, so this stop cannot remove the file of a core
+        // that starts right after it.
+        drop(lock);
+        tracing::info!("core stopped");
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stop {
+    /// Quit: every chat's agent and every shell ends.
+    Quit,
+    /// An update: the next core takes over the children.
+    Handover,
+    /// Ctrl+C: saved as for a handover, but the host is left without a word.
+    Interrupted,
+}
+
+#[derive(Debug)]
+pub enum StartError {
+    AlreadyRunning,
+    Other(anyhow::Error),
+}
+
+impl fmt::Display for StartError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            StartError::AlreadyRunning => {
+                f.write_str("another Feresa core is already running on this data folder")
+            }
+            StartError::Other(err) => write!(f, "{err:#}"),
+        }
+    }
+}
+
+impl std::error::Error for StartError {}
+
+impl From<anyhow::Error> for StartError {
+    fn from(err: anyhow::Error) -> Self {
+        StartError::Other(err)
+    }
+}
+
+/// The data folder's helper, started when none runs. A helper that cannot be reached or started
+/// leaves this core to run the children in its own process, where they end with it.
+pub async fn open_host(opts: HelperOptions) -> Arc<dyn ProcessHost> {
+    match connect_or_start(opts).await {
+        Ok(helper) => helper,
+        Err(err) => {
+            tracing::error!(
+                "cannot reach the helper, so agents and terminals run in the core: {err}"
+            );
+            LocalHost::new(None)
+        }
+    }
+}
+
+/// Takes the data folder's lock. A core takes it before it reaches the helper: connecting takes
+/// the helper from whichever core holds it, so a second core must not get that far.
+pub fn lock_data_dir(data_dir: &Path) -> Result<InstanceLock, StartError> {
+    std::fs::create_dir_all(data_dir)
+        .with_context(|| format!("creating {}", data_dir.display()))?;
+    instance::lock(data_dir)
+}
+
+/// Binds 127.0.0.1 on a free port, takes the instance lock unless the config holds it, writes
+/// core.json, serves.
+pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore, StartError> {
+    let data_dir = config.data_dir.clone();
+    let backup_dir = config.backup_dir.clone();
+    let taken = config.lock.take();
+    let (lock, store, restored) =
+        tokio::task::spawn_blocking(move || open_data_dir(&data_dir, backup_dir, taken))
+            .await
+            .context("opening the data folder failed")??;
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .context("binding 127.0.0.1")?;
+    let port = listener
+        .local_addr()
+        .context("reading the bound port")?
+        .port();
+    let token = instance::new_token()?;
+    let host = config
+        .host
+        .clone()
+        .unwrap_or_else(|| LocalHost::new(None) as Arc<dyn ProcessHost>);
+    let reported = live::sort(host.children());
+    let (live, strays) = store.call(move |db| live::known(db, reported)).await?;
+    if !strays.is_empty() {
+        tokio::spawn(live::end(host.clone(), strays));
+    }
+    let terminals = Terminals::new(config.data_dir.join(TERMINALS_DIR));
+    let github_images = github::Images::new(config.data_dir.join("cache").join("github-images"));
+    let core = Arc::new(Core {
+        config,
+        store,
+        events: EventBus::default(),
+        threads: Threads::new(),
+        title_calls: Arc::new(tokio::sync::Semaphore::new(titles::MAX_CALLS)),
+        issue_runs: issue_writer::Runs::default(),
+        terminals,
+        host,
+        live: Mutex::new(Some(live)),
+        github_images,
+        pull_lookups: github::PullLookups::default(),
+        shutdown: Notify::new(),
+        handover: Notify::new(),
+        handing_over: AtomicBool::new(false),
+        restored_from_ms: restored.map(|restored| restored.made_ms),
+    });
+    core.terminals.start(&core).await?;
+    core.threads.start(&core);
+
+    let instance = InstanceFile {
+        port,
+        token: token.clone(),
+        pid: std::process::id(),
+        protocol_version: PROTOCOL_VERSION,
+        helper: core.host.kind() == HostKind::Helper,
+    };
+    let data_dir = core.config.data_dir.clone();
+    tokio::task::spawn_blocking(move || instance.write(&data_dir))
+        .await
+        .context("writing the instance file failed")??;
+
+    let (stop, stopped) = watch::channel(false);
+    let shared = Arc::new(server::Shared {
+        core: core.clone(),
+        router,
+        token: token.clone(),
+    });
+    let server = tokio::spawn(server::serve(listener, shared, stopped));
+    let backups = core
+        .config
+        .backup_dir
+        .is_some()
+        .then(|| tokio::spawn(keep_backing_up(core.clone())));
+    // Last, so a start that fails leaves no agent running; and in the background, so the
+    // socket answers while the cut-off turns are resumed.
+    core.threads.recover(&core);
+    tracing::info!(port, dev = core.config.dev, data_dir = %core.config.data_dir.display(), "core started");
+    Ok(RunningCore {
+        port,
+        token,
+        core,
+        stop,
+        server,
+        backups,
+        lock,
+    })
+}
+
+async fn keep_backing_up(core: Arc<Core>) {
+    let mut every = tokio::time::interval_at(Instant::now() + BACKUP_EVERY, BACKUP_EVERY);
+    every.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        every.tick().await;
+        core.store.back_up().await;
+    }
+}
+
+/// Takes the lock before touching anything else, so a second core changes nothing. A database
+/// that is missing while backups exist is put back from the newest good one.
+fn open_data_dir(
+    data_dir: &Path,
+    backup_dir: Option<PathBuf>,
+    taken: Option<InstanceLock>,
+) -> Result<(InstanceLock, Store, Option<Restored>), StartError> {
+    let lock = match taken {
+        Some(lock) => lock,
+        None => lock_data_dir(data_dir)?,
+    };
+    let db_path = data_dir.join(DB_FILE);
+    let restored = match &backup_dir {
+        Some(dir) => restore_if_missing(&db_path, dir),
+        None => None,
+    };
+    let store = Store::open(&db_path, backup_dir)?;
+    Ok((lock, store, restored))
+}
+
+/// A backup that cannot be put back is logged, and the core starts as on a first run; the
+/// backups themselves are left as they are.
+fn restore_if_missing(db_path: &Path, backup_dir: &Path) -> Option<Restored> {
+    match db_path.try_exists() {
+        Ok(false) => {}
+        Ok(true) => return None,
+        Err(err) => {
+            tracing::error!("cannot tell whether {} exists: {err}", db_path.display());
+            return None;
+        }
+    }
+    match backup::restore(db_path, backup_dir) {
+        Ok(Some(restored)) => {
+            tracing::error!(
+                from = %restored.from.display(),
+                "{} was missing, so the newest good backup was put in its place",
+                db_path.display()
+            );
+            Some(restored)
+        }
+        Ok(None) => None,
+        Err(err) => {
+            tracing::error!(
+                "{} is missing and no backup could be put back: {err:#}",
+                db_path.display()
+            );
+            None
+        }
+    }
+}
+
+pub fn base_router() -> Router {
+    let mut router = Router::new();
+    handlers::register(&mut router);
+    router
+}

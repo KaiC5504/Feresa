@@ -1,0 +1,521 @@
+.fold-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  padding: 7px 0;
+  border-radius: var(--r-row);
+  color: var(--text-2);
+  text-align: left;
+}
+
+.fold-line:disabled {
+  cursor: default;
+}
+
+.fold-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fold-label code {
+  color: var(--text-2);
+}
+
+.fold-end {
+  flex: none;
+  margin-left: auto;
+  color: var(--text-3);
+  font-size: 0.9em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.fold-chevron {
+  color: var(--text-3);
+  transition: transform 120ms ease-out;
+}
+
+.fold-label + .fold-chevron {
+  margin-left: auto;
+}
+
+.fold-open > .fold-line .fold-chevron {
+  transform: rotate(90deg);
+}
+
+.fold-body {
+  padding: 2px 0 10px;
+}
+
+.thinking > .fold-line,
+.other > .fold-line,
+.thinking .fold-chevron {
+  color: var(--text-3);
+}
+
+.thinking-text {
+  padding-left: 26px;
+  color: var(--text-3);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* A run of tool steps reads as one card: each row draws its slice of the card's edge. */
+.chat-row > .step {
+  padding: 0 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  background: var(--surface);
+  box-shadow: var(--sh-card);
+}
+
+.chat-row:not([data-group]) > .step,
+.chat-row[data-group="first"] > .step {
+  padding-top: 8px;
+}
+
+.chat-row:not([data-group]) > .step,
+.chat-row[data-group="last"] > .step {
+  padding-bottom: 8px;
+}
+
+.chat-row[data-group="first"] > .step {
+  border-bottom: 0;
+  border-bottom-right-radius: 0;
+  border-bottom-left-radius: 0;
+}
+
+.chat-row[data-group="middle"] > .step {
+  border-top: 0;
+  border-bottom: 0;
+  border-radius: 0;
+}
+
+.chat-row[data-group="last"] > .step {
+  border-top: 0;
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+
+.chat-row:is([data-group="middle"], [data-group="last"]) > .step > .fold-line {
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+}
+
+.step-status {
+  color: var(--text-3);
+}
+
+.step-running {
+  color: var(--accent-text);
+}
+
+.step-pending {
+  color: var(--warn);
+}
+
+.step-failed,
+.step-denied {
+  color: var(--del);
+}
+
+.step-output {
+  max-height: 320px;
+  padding: 10px 14px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--r-row);
+  background: var(--page);
+  color: var(--text-2);
+  font: var(--fs-code) / 1.65 var(--font-code);
+  font-variant-ligatures: none;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 4;
+}
+
+.step-note,
+.step-error {
+  margin-top: 8px;
+  color: var(--text-3);
+  font-size: 0.9em;
+}
+
+.step-error {
+  margin-top: 0;
+  color: var(--del);
+}
+
+.user {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+.user-bubble {
+  max-width: 80%;
+  padding: 11px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-composer);
+  background: var(--surface);
+  box-shadow: var(--sh-card);
+}
+
+.user-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.user-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.user-images:not(:last-child) {
+  margin-bottom: 8px;
+}
+
+.user-files {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.user-text + .user-files {
+  margin-top: 10px;
+}
+
+/* The width comes from the aspect ratio set on the element. */
+.user-image {
+  height: 96px;
+  max-width: 192px;
+  overflow: hidden;
+  border-radius: var(--r-row);
+  background: var(--raised);
+  cursor: zoom-in;
+}
+
+.user-image img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.user-queued {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  color: var(--text-3);
+  font-size: 0.86em;
+}
+
+.user-send-now {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.user-send-now:hover {
+  text-decoration: underline;
+}
+
+.user-send-now:disabled {
+  color: var(--text-3);
+  cursor: default;
+  text-decoration: none;
+}
+
+.assistant {
+  min-width: 0;
+}
+
+.notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-3);
+  font-size: 0.93em;
+}
+
+.notice-error {
+  color: var(--del);
+}
+
+/* Lined up with the notice's text, past its icon. */
+.notice-retry {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding-left: calc(1.15em + 8px);
+  font-size: 0.93em;
+}
+
+.todo {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 0;
+  list-style: none;
+}
+
+.todo-entry {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--text-2);
+}
+
+.todo-entry[data-status="in_progress"] {
+  color: var(--text);
+}
+
+.todo-entry[data-status="done"] {
+  color: var(--text-3);
+}
+
+.subagent-body {
+  margin-left: 8px;
+  padding-left: 18px;
+  border-left: 1px solid var(--line-2);
+}
+
+/* An opened run or agent stops at a set height and scrolls inside itself, so its header stays in reach. */
+.run-list,
+.subagent-body {
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.subagent-body .run-list {
+  max-height: none;
+  overflow-y: visible;
+}
+
+.subagent-prompt,
+.subagent-summary {
+  color: var(--text-2);
+}
+
+.subagent-child {
+  margin-top: 10px;
+}
+
+.subagent-summary {
+  margin-top: 10px;
+}
+
+.ask {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ask-header {
+  color: var(--text-3);
+  font-size: 0.82em;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.ask-prompt {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+}
+
+.ask-prompt + .ask-prompt {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.ask-detail {
+  padding: 8px 12px;
+  overflow-x: auto;
+  border-radius: var(--r-row);
+  background: var(--page);
+  color: var(--text-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ask-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ask-option {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  max-width: 100%;
+  padding: 7px 12px;
+  border-radius: var(--r-row);
+  background: var(--tone);
+  color: var(--text);
+  text-align: left;
+}
+
+.ask-option:hover:enabled {
+  background: var(--line-2);
+}
+
+.ask-option[aria-pressed="true"] {
+  background: var(--tab-on);
+  color: var(--tab-on-text);
+}
+
+.ask-option-label {
+  font-weight: 600;
+}
+
+.ask-option-desc {
+  color: var(--text-2);
+  font-size: 0.9em;
+}
+
+.ask-option[aria-pressed="true"] .ask-option-desc {
+  color: var(--tab-on-text);
+}
+
+.ask-input {
+  width: 100%;
+  height: var(--btn-h);
+  padding: 0 12px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-row);
+  background: var(--page);
+  color: var(--text);
+  font: inherit;
+}
+
+.ask-input::placeholder {
+  color: var(--text-3);
+}
+
+/* One line tall at first, as tall as its text up to eight lines, then it scrolls. */
+.ask-free {
+  height: auto;
+  min-height: var(--btn-h);
+  max-height: calc(8lh + 14px);
+  padding: 6px 12px;
+  overflow-y: auto;
+  line-height: 20px;
+  field-sizing: content;
+  resize: none;
+}
+
+.ask-typed {
+  height: auto;
+  padding: 6px 12px;
+  color: var(--text-2);
+  line-height: 20px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Answered: what was picked stays lit, the rest steps back. */
+.ask-prompt:disabled .ask-option:not([aria-pressed="true"]) {
+  opacity: 0.45;
+}
+
+.ask-feedback {
+  height: auto;
+  min-height: calc(2lh + 16px);
+  padding: 8px 12px;
+  resize: vertical;
+}
+
+.ask-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.ask-outcome {
+  color: var(--text-3);
+}
+
+.ask-failed {
+  color: var(--warn);
+}
+
+.run-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  color: var(--text-2);
+  text-align: left;
+}
+
+.run-icons {
+  display: flex;
+  flex: none;
+}
+
+.run-icon {
+  display: grid;
+  width: 24px;
+  height: 24px;
+  margin-left: -6px;
+  border: 2px solid var(--page);
+  border-radius: var(--r-pill);
+  background: var(--raised);
+  place-items: center;
+}
+
+.run-icon:first-child {
+  margin-left: 0;
+}
+
+.run-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.run-now {
+  color: var(--text-3);
+  font-family: var(--font-code);
+  font-size: var(--fs-code);
+}
+
+.run-line .fold-chevron {
+  flex: none;
+  margin-left: auto;
+}
+
+.run-open > .run-line .fold-chevron {
+  transform: rotate(90deg);
+}
+
+.run-list > .chat-row:first-child {
+  padding-top: 4px;
+}
+
+.run-list > .chat-row:not(:first-child):not([data-group="middle"], [data-group="last"]) {
+  padding-top: 8px;
+}

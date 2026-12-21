@@ -1,0 +1,82 @@
+//! The fake `claude` drafting an issue through the MCP server its command line names, as the
+//! end-to-end checks of draft cards use it.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use feresa_agents::driver::Output;
+use feresa_agents::host::LocalHost;
+use feresa_agents::{
+    AgentDriver, ClaudeDriver, Input, McpLaunch, Running, ThreadStart, find_claude,
+};
+use feresa_protocol::{ItemBody, ItemId, StepStatus, ThreadEvent, ThreadState, TurnOutcome};
+
+const FAKE: &str = env!("CARGO_BIN_EXE_feresa-fake-claude");
+const CHILD: &str = env!("CARGO_BIN_EXE_feresa-test-child");
+
+#[tokio::test]
+async fn the_fake_drafts_an_issue_through_its_mcp_server() {
+    let install = find_claude(Some(Path::new(FAKE))).await.unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let Running {
+        input, mut output, ..
+    } = ClaudeDriver {
+        install,
+        host: LocalHost::new(None),
+    }
+    .start(
+        ThreadStart {
+            cwd: folder.path().to_path_buf(),
+            mcp: Some(McpLaunch {
+                command: PathBuf::from(CHILD),
+                args: vec!["mcp".into()],
+            }),
+            ..ThreadStart::default()
+        },
+        "thread-1",
+    )
+    .await
+    .unwrap();
+    input
+        .send(Input::Send {
+            item_id: ItemId("user-1".into()),
+            uuid: "00000000-0000-7000-8000-000000000001".into(),
+            text: "Draft an issue".into(),
+            images: Vec::new(),
+        })
+        .await
+        .unwrap();
+
+    let mut state = ThreadState::new();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let outcome = loop {
+        let next = tokio::time::timeout_at(deadline.into(), output.recv())
+            .await
+            .expect("the turn ends within 10 s")
+            .expect("output stays open while claude runs");
+        let event = match next {
+            Output::Event(event) => event,
+            Output::Exited(exit) => panic!("the fake exited early: {exit:?}"),
+            _ => continue,
+        };
+        state.apply(state.seq + 1, &event).unwrap();
+        if let ThreadEvent::TurnEnded { outcome, .. } = event {
+            break outcome;
+        }
+    };
+    assert_eq!(outcome, TurnOutcome::Completed);
+    let drafts: Vec<&ItemBody> = state
+        .items
+        .iter()
+        .map(|item| &item.body)
+        .filter(|body| matches!(body, ItemBody::IssueDraft { .. }))
+        .collect();
+    assert_eq!(
+        drafts,
+        [&ItemBody::IssueDraft {
+            draft_id: Some("d-fake01".into()),
+            title: "Fake issue".into(),
+            status: StepStatus::Done,
+        }]
+    );
+}

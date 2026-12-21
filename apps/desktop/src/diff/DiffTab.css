@@ -1,0 +1,59 @@
+.diff-tab {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.diff-tab-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 28px 12px;
+}
+
+.diff-tab-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.diff-tab-switch {
+  display: flex;
+  gap: 2px;
+  margin-left: auto;
+  padding: 3px;
+  border-radius: var(--r-pill);
+  background: var(--tone);
+}
+
+.diff-tab-switch button {
+  height: 26px;
+  padding: 0 12px;
+  border-radius: var(--r-pill);
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.diff-tab-switch button[aria-pressed="true"] {
+  background: var(--tab-on);
+  color: var(--tab-on-text);
+}
+
+.diff-tab-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 28px 24px;
+}
+
+.diff-tab-note {
+  color: var(--text-2);
+}

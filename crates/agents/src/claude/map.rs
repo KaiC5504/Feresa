@@ -1,0 +1,2377 @@
+//! Claude Code's lines turned into a thread's events, pure and synchronous, so a recording can be
+//! replayed through it without a process. Answers the CLI needs (permission replies, refusals of
+//! requests this driver does not serve) come out as lines to write.
+//!
+//! The same lines must give the same effects every time, so that replaying what an agent said
+//! rebuilds its chat exactly: no clock, no random number, and no map whose order reaches the
+//! output.
+#![deny(clippy::iter_over_hash_type)]
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::sync::Mutex;
+
+use feresa_protocol::{
+    AccountKind, Approval, Choice, Compacted, Compacting, ContextReport, ContextUse, DRAFT_TOOL,
+    Decision, DeltaField, DiffLine, FileChange, FileDiff, Hunk, Item, ItemBody, ItemId, LineKind,
+    McpServer, ModelEfforts, NoticeKind, POST_TOOL, Question, QuestionOption, QuestionPrompt,
+    RateLimit, RemoteControl, SlashCommand, StepStatus, TaskKind, ThreadEvent, ThreadMeta,
+    ThreadStatus, TodoEntry, TodoStatus, ToolKind, ToolResult, ToolStep, TurnId, TurnOutcome,
+    UPDATE_TOOL, Usage, draft_id_in,
+};
+use serde_json::{Map, Value};
+
+use super::args::DEFAULT_MODE;
+use super::control;
+use super::tasks::Tasks;
+use super::wire::{self, Block, Content, Delta, Line, StreamEvent, System};
+use crate::driver::ThreadStart;
+
+const ASK_MODE: &str = "default";
+const PLAN_MODE: &str = "plan";
+
+/// Longest text or command output kept in a tool step's result.
+const MAX_RESULT: usize = 64 << 10;
+/// Longest string kept whole in a tool's input or an unknown message, which are sent again with
+/// every change of the item.
+const MAX_FIELD: usize = 4 << 10;
+/// Most diff lines kept for one file, the longest line, and the most bytes of lines.
+const MAX_DIFF_LINES: usize = 2000;
+const MAX_DIFF_LINE: usize = 2 << 10;
+const MAX_DIFF_BYTES: usize = 256 << 10;
+
+const COMPACT_FAILED: &str = "Compacting failed. The conversation was not shortened.";
+
+#[derive(Debug, Clone, PartialEq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "nearly every effect is an event; boxing it would allocate once per event"
+)]
+pub enum Effect {
+    Event(ThreadEvent),
+    /// The agent's own session id, whenever it is first known or changes.
+    Session(String),
+    /// A line to write to the CLI's stdin.
+    Write(String),
+    /// The CLI has started on a message the user sent: it is no longer waiting in its queue.
+    Taken(ItemId),
+    /// The CLI's context report, or `None` when it refused to give one.
+    Context(Option<ContextReport>),
+}
+
+/// What a request this side sent asked for, so its reply can be put to use.
+#[derive(Debug, Clone)]
+pub(super) enum HostRequest {
+    Initialize,
+    Interrupt,
+    SetModel { model: String },
+    SetEffort { effort: String },
+    SetMode { mode: String },
+    RemoteControl { enabled: bool },
+    ContextUsage,
+    StopTask { task_id: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PendingKind {
+    Tool,
+    Question,
+    Plan,
+}
+
+/// A permission request of the CLI's that waits for the user.
+#[derive(Debug, Clone)]
+pub(super) struct Pending {
+    pub request_id: String,
+    pub kind: PendingKind,
+    pub input: Value,
+    pub suggestions: Vec<Value>,
+    pub can_allow_for_session: bool,
+    pub tool_use_id: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct Turn {
+    pub id: TurnId,
+    pub stop_requested: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Role {
+    Step,
+    Subagent,
+    Question,
+    Plan,
+    Todo,
+    Draft,
+}
+
+#[derive(Debug, Clone)]
+struct ToolUse {
+    name: String,
+    input: Value,
+    role: Role,
+}
+
+pub struct Mapper {
+    prefix: String,
+    /// Counted per kind, so that a kind added later leaves the others' ids as they were.
+    serials: BTreeMap<&'static str, u64>,
+    /// Requests this side sent that the CLI has not answered, oldest first.
+    asked: VecDeque<(String, HostRequest)>,
+    /// Messages written to the CLI that it has not started on, by the uuid sent with each. One
+    /// written during a turn waits for the turn's next tool call to end, or for the turn to end.
+    pub(super) waiting: Vec<(String, ItemId)>,
+    pub(super) turn: Option<Turn>,
+    turns: u64,
+    status: ThreadStatus,
+    session: Option<String>,
+    meta: ThreadMeta,
+    sent_meta: Option<ThreadMeta>,
+    /// The `initialize` reply's account, cut down to the fields that say how it pays.
+    account: Option<Value>,
+    key_source: Option<String>,
+    efforts_by_model: HashMap<String, Vec<String>>,
+    /// The full model name each choice stands for, by the choice's id.
+    resolved_models: Vec<(String, String)>,
+    /// The mode to go back to when a plan is approved.
+    mode_before_plan: String,
+    /// Tokens in the context after the main agent's latest request.
+    in_context: Option<u64>,
+    /// Items of the running turn, in the order made, which later lines may still change.
+    items: Vec<Item>,
+    index: HashMap<String, usize>,
+    tools: HashMap<String, ToolUse>,
+    pending: Vec<(ItemId, Pending)>,
+    /// Sub-agents started in the background that have not stopped, kept past the turn that
+    /// started them: Claude Code says when they stop, turns later.
+    background: BTreeMap<String, Item>,
+    tasks: Tasks,
+    /// Per stream (main agent or a subagent): the API message being streamed and its open block.
+    stream_message: HashMap<Option<String>, String>,
+    open_block: HashMap<Option<String>, (String, usize)>,
+    blocks_seen: BTreeMap<String, usize>,
+    todo: Todo,
+}
+
+/// The permission modes Claude Code offers.
+pub fn modes() -> Vec<Choice> {
+    let choice = |id: &str, label: &str| Choice {
+        id: id.into(),
+        label: label.into(),
+    };
+    vec![
+        choice("auto", "Auto"),
+        choice(ASK_MODE, "Ask before acting"),
+        choice("acceptEdits", "Accept edits"),
+        choice(PLAN_MODE, "Plan"),
+    ]
+}
+
+struct Todo {
+    id: ItemId,
+    entries: Vec<(String, TodoEntry)>,
+    shown: Option<(Option<TurnId>, i64)>,
+}
+
+impl Mapper {
+    /// `prefix` makes the ids this mapper invents unique in the thread; a new one per process.
+    pub fn new(spec: &ThreadStart, prefix: &str) -> Mapper {
+        let mode = spec.mode.clone().unwrap_or_else(|| DEFAULT_MODE.into());
+        let mode_before_plan = if mode == PLAN_MODE {
+            ASK_MODE.to_string()
+        } else {
+            mode.clone()
+        };
+        let meta = ThreadMeta {
+            model: spec.model.clone(),
+            effort: spec.effort.clone(),
+            mode: Some(mode),
+            modes: modes(),
+            ..ThreadMeta::default()
+        };
+        Mapper {
+            prefix: prefix.to_string(),
+            serials: BTreeMap::new(),
+            asked: VecDeque::new(),
+            waiting: Vec::new(),
+            turn: None,
+            turns: 0,
+            status: ThreadStatus::Idle,
+            session: None,
+            meta,
+            sent_meta: None,
+            account: None,
+            key_source: None,
+            efforts_by_model: HashMap::new(),
+            resolved_models: Vec::new(),
+            mode_before_plan,
+            in_context: None,
+            items: Vec::new(),
+            index: HashMap::new(),
+            tools: HashMap::new(),
+            pending: Vec::new(),
+            background: BTreeMap::new(),
+            tasks: Tasks::default(),
+            stream_message: HashMap::new(),
+            open_block: HashMap::new(),
+            blocks_seen: BTreeMap::new(),
+            todo: Todo {
+                id: ItemId(format!("{prefix}-todo")),
+                entries: Vec::new(),
+                shown: None,
+            },
+        }
+    }
+
+    /// One line from the CLI's stdout. A line that cannot be read is logged and gives nothing.
+    pub fn line(&mut self, line: &str, at_ms: i64) -> Vec<Effect> {
+        let mut out = Vec::new();
+        match wire::parse(line) {
+            Ok(line) => self.handle(line, at_ms, &mut out),
+            // The line itself is not logged: it may carry the account's identity.
+            Err(error) => tracing::warn!(%error, bytes = line.len(), "skipped a line from claude"),
+        }
+        self.flush_meta(&mut out);
+        out
+    }
+
+    /// The process has ended: a turn still open is closed, without a status, since what comes
+    /// next is the caller's call.
+    pub fn exited(&mut self, at_ms: i64) -> Vec<Effect> {
+        let mut out = Vec::new();
+        let outcome = match &self.turn {
+            Some(turn) if turn.stop_requested => TurnOutcome::Stopped,
+            _ => TurnOutcome::Failed,
+        };
+        self.close_turn(outcome, None, &mut out);
+        // Background agents end with the process.
+        let carried: Vec<ItemId> = self
+            .background
+            .keys()
+            .map(|id| ItemId(id.clone()))
+            .collect();
+        for id in &carried {
+            self.update(id, &mut out, close_open);
+        }
+        self.background.clear();
+        self.meta.stop_background(at_ms);
+        self.flush_meta(&mut out);
+        out
+    }
+
+    /// The items waiting for the user's answer, oldest first.
+    pub fn awaiting_answer(&self) -> Vec<ItemId> {
+        self.pending.iter().map(|(id, _)| id.clone()).collect()
+    }
+
+    pub(super) fn host_request(&mut self, request: HostRequest) -> String {
+        let id = self.next_id("r");
+        self.asked.push_back((id.clone(), request));
+        id
+    }
+
+    pub(super) fn forget_requests(&mut self, which: impl Fn(&HostRequest) -> bool) {
+        self.asked.retain(|(_, asked)| !which(asked));
+    }
+
+    pub(super) fn pending_kind(&self, item_id: &ItemId) -> Option<PendingKind> {
+        self.pending
+            .iter()
+            .find(|(id, _)| id == item_id)
+            .map(|(_, p)| p.kind)
+    }
+
+    pub(super) fn take_pending(&mut self, item_id: &ItemId) -> Option<Pending> {
+        let at = self.pending.iter().position(|(id, _)| id == item_id)?;
+        Some(self.pending.remove(at).1)
+    }
+
+    /// Changes an item of the running turn and sends it again if it changed.
+    pub(super) fn update(
+        &mut self,
+        item_id: &ItemId,
+        out: &mut Vec<Effect>,
+        change: impl FnOnce(&mut ItemBody),
+    ) {
+        let item = match self.index.get(&item_id.0) {
+            Some(&at) => &mut self.items[at],
+            None => match self.background.get_mut(&item_id.0) {
+                Some(item) => item,
+                None => return,
+            },
+        };
+        let before = item.body.clone();
+        change(&mut item.body);
+        if item.body != before {
+            out.push(Effect::Event(ThreadEvent::Upsert { item: item.clone() }));
+        }
+    }
+
+    pub(super) fn set_step_status(
+        &mut self,
+        tool_use_id: &str,
+        status: StepStatus,
+        out: &mut Vec<Effect>,
+    ) {
+        self.update(&ItemId(tool_use_id.into()), out, |body| {
+            if let ItemBody::ToolStep(step) = body {
+                step.status = status;
+            }
+        });
+    }
+
+    pub(super) fn sync_status(&mut self, out: &mut Vec<Effect>) {
+        let status = if self
+            .pending
+            .iter()
+            .any(|(_, p)| p.kind != PendingKind::Question)
+        {
+            ThreadStatus::NeedsApproval
+        } else if !self.pending.is_empty() {
+            ThreadStatus::NeedsAnswer
+        } else if self.turn.is_some() {
+            ThreadStatus::Running
+        } else {
+            ThreadStatus::Idle
+        };
+        if status != self.status {
+            self.status = status;
+            out.push(Effect::Event(ThreadEvent::Status { status }));
+        }
+    }
+
+    pub(super) fn start_turn(&mut self, out: &mut Vec<Effect>) {
+        self.turns += 1;
+        let id = TurnId(format!("{}-t{}", self.prefix, self.turns));
+        out.push(Effect::Event(ThreadEvent::TurnStarted {
+            turn_id: id.clone(),
+        }));
+        self.turn = Some(Turn {
+            id,
+            stop_requested: false,
+        });
+        self.sync_status(out);
+    }
+
+    fn next_id(&mut self, kind: &'static str) -> String {
+        let serial = self.serials.entry(kind).or_insert(0);
+        *serial += 1;
+        format!("{}-{kind}{serial}", self.prefix)
+    }
+
+    fn handle(&mut self, line: Line, at_ms: i64, out: &mut Vec<Effect>) {
+        match line {
+            Line::StreamEvent(line) => self.stream(line, at_ms, out),
+            Line::Assistant(line) => self.assistant(line, at_ms, out),
+            Line::User(line) => self.user(line, at_ms, out),
+            Line::Result(line) => self.result(line, at_ms, out),
+            Line::System(system) => self.system(system, at_ms, out),
+            Line::ControlRequest(request) => self.cli_request(request, at_ms, out),
+            Line::ControlResponse(reply) => self.reply(reply.response, at_ms, out),
+            Line::ControlCancel(cancel) => self.cancel(&cancel.request_id, out),
+            Line::CommandLifecycle(lifecycle) => {
+                let at = self
+                    .waiting
+                    .iter()
+                    .position(|(uuid, _)| *uuid == lifecycle.command_uuid);
+                if let Some(at) = at
+                    && lifecycle.state != "queued"
+                {
+                    let (_, item_id) = self.waiting.remove(at);
+                    if lifecycle.state == "started" {
+                        out.push(Effect::Taken(item_id));
+                    }
+                }
+                // A message folded into the running turn starts too; that is no new turn.
+                if lifecycle.state == "started" && self.turn.is_none() {
+                    self.start_turn(out);
+                }
+            }
+            Line::RateLimit(line) => {
+                let limits = rate_limits(&line.rate_limit_info);
+                if !limits.is_empty() {
+                    self.meta.rate_limits = limits;
+                }
+            }
+            Line::ConversationReset(_) => {}
+            Line::ToolProgress(line) => {
+                let (Some(id), Some(elapsed)) =
+                    (line.parent_tool_use_id, line.elapsed_time_seconds)
+                else {
+                    return;
+                };
+                self.update(&ItemId(id), out, |body| {
+                    if let ItemBody::ToolStep(step) = body {
+                        step.elapsed_s = Some(elapsed.max(0.0).round() as u64);
+                    }
+                });
+            }
+            Line::Unknown { kind, .. } => unrecognised(&kind),
+        }
+    }
+
+    fn stream(&mut self, line: wire::StreamEventLine, at_ms: i64, out: &mut Vec<Effect>) {
+        let parent = line.parent_tool_use_id;
+        match line.event {
+            StreamEvent::MessageStart { message } => {
+                if parent.is_none()
+                    && let Some(usage) = message.usage
+                {
+                    self.note_context(&usage);
+                }
+                self.stream_message.insert(parent, message.id);
+            }
+            StreamEvent::MessageDelta { usage } => {
+                if parent.is_none()
+                    && let Some(usage) = usage
+                {
+                    self.note_context(&usage);
+                }
+            }
+            StreamEvent::ContentBlockStart {
+                index,
+                content_block,
+            } => {
+                let Some(message) = self.stream_message.get(&parent).cloned() else {
+                    return;
+                };
+                self.open_block
+                    .insert(parent.clone(), (message.clone(), index));
+                let id = block_id(&message, index);
+                match content_block {
+                    Block::Text { text } => self.grow(id, text, false, &parent, at_ms, out),
+                    Block::Thinking { thinking } => {
+                        self.grow(id, thinking, true, &parent, at_ms, out)
+                    }
+                    _ => {}
+                }
+            }
+            StreamEvent::ContentBlockDelta { index, delta } => {
+                let Some(message) = self.stream_message.get(&parent) else {
+                    return;
+                };
+                let id = block_id(message, index);
+                match delta {
+                    Delta::TextDelta { text } => self.grow(id, text, false, &parent, at_ms, out),
+                    Delta::ThinkingDelta { thinking } => {
+                        self.grow(id, thinking, true, &parent, at_ms, out)
+                    }
+                    Delta::Other => {}
+                }
+            }
+            StreamEvent::ContentBlockStop { index } => {
+                let Some(message) = self.stream_message.get(&parent).cloned() else {
+                    return;
+                };
+                if self.open_block.get(&parent) == Some(&(message.clone(), index)) {
+                    self.open_block.remove(&parent);
+                }
+                self.update(&ItemId(block_id(&message, index)), out, close_text);
+            }
+            StreamEvent::Other => {}
+        }
+    }
+
+    /// Appends streamed text to a text or thinking item, making the item with its first text.
+    /// Thinking shown as token counts only streams empty text, which makes no item.
+    fn grow(
+        &mut self,
+        id: String,
+        text: String,
+        thinking: bool,
+        parent: &Option<String>,
+        at_ms: i64,
+        out: &mut Vec<Effect>,
+    ) {
+        if text.is_empty() {
+            return;
+        }
+        match self.index.get(&id) {
+            Some(&at) => {
+                if let ItemBody::AssistantText { text: so_far, .. }
+                | ItemBody::Thinking { text: so_far, .. } = &mut self.items[at].body
+                {
+                    so_far.push_str(&text);
+                    out.push(Effect::Event(ThreadEvent::TextDelta {
+                        item_id: ItemId(id),
+                        field: DeltaField::Text,
+                        text,
+                    }));
+                }
+            }
+            None => {
+                let body = text_body(thinking, text, true);
+                let item = self.item(id, parent.as_deref(), at_ms, body);
+                self.upsert(item, out);
+            }
+        }
+    }
+
+    fn assistant(&mut self, line: wire::MessageLine, at_ms: i64, out: &mut Vec<Effect>) {
+        // A failed request's stand-in message; the result reports the same error.
+        if line.is_api_error_message {
+            return;
+        }
+        let Content::Blocks(blocks) = line.message.content else {
+            return;
+        };
+        let parent = line.parent_tool_use_id;
+        let message = match line.message.id {
+            Some(id) => id,
+            None => self.next_id("m"),
+        };
+        for block in blocks {
+            let id = block_id(&message, self.block_index(&parent, &message));
+            match block {
+                Block::Text { text } => self.settle_text(id, text, false, &parent, at_ms, out),
+                // The finished thinking block keeps only its signature; the text came streamed.
+                Block::Thinking { thinking } if !thinking.is_empty() => {
+                    self.settle_text(id, thinking, true, &parent, at_ms, out)
+                }
+                Block::ToolUse { id, name, input } => {
+                    self.tool_use(id, name, input, &parent, at_ms, out)
+                }
+                // Encrypted thinking: nothing to show.
+                Block::Other { kind, .. } if kind == "redacted_thinking" => {}
+                Block::Other { kind, .. } => unrecognised(&format!("block/{kind}")),
+                _ => {}
+            }
+        }
+    }
+
+    /// The position of an `assistant` message's block in its API message. The CLI sends one
+    /// message per block when the block is complete, before its `content_block_stop`.
+    fn block_index(&mut self, parent: &Option<String>, message: &str) -> usize {
+        let seen = self.blocks_seen.entry(message.to_string()).or_insert(0);
+        let index = match self.open_block.get(parent) {
+            Some((open, index)) if open == message => *index,
+            _ => *seen,
+        };
+        *seen = (*seen).max(index + 1);
+        index
+    }
+
+    /// A text or thinking block as finished, which is what counts over what was streamed.
+    fn settle_text(
+        &mut self,
+        id: String,
+        text: String,
+        thinking: bool,
+        parent: &Option<String>,
+        at_ms: i64,
+        out: &mut Vec<Effect>,
+    ) {
+        if self.index.contains_key(&id) {
+            self.update(&ItemId(id), out, |body| {
+                if let ItemBody::AssistantText {
+                    text: so_far,
+                    streaming,
+                }
+                | ItemBody::Thinking {
+                    text: so_far,
+                    streaming,
+                } = body
+                {
+                    *so_far = text;
+                    *streaming = false;
+                }
+            });
+        } else if !text.is_empty() {
+            let item = self.item(
+                id,
+                parent.as_deref(),
+                at_ms,
+                text_body(thinking, text, false),
+            );
+            self.upsert(item, out);
+        }
+    }
+
+    fn tool_use(
+        &mut self,
+        id: String,
+        name: String,
+        input: Value,
+        parent: &Option<String>,
+        at_ms: i64,
+        out: &mut Vec<Effect>,
+    ) {
+        if self.tools.contains_key(&id) {
+            return;
+        }
+        let role = match name.as_str() {
+            "AskUserQuestion" => Role::Question,
+            "ExitPlanMode" => Role::Plan,
+            "TaskCreate" | "TaskUpdate" | "TaskGet" | "TaskList" | "TodoWrite" | "TodoRead" => {
+                Role::Todo
+            }
+            "Agent" | "Task" => Role::Subagent,
+            DRAFT_TOOL => Role::Draft,
+            _ => Role::Step,
+        };
+        match role {
+            Role::Step => {
+                let (kind, title, detail) = describe(&name, &input);
+                let step = ToolStep {
+                    kind,
+                    title,
+                    detail: detail.map(|d| shortened(&d, MAX_RESULT)),
+                    status: StepStatus::Running,
+                    input: bounded(&input),
+                    result: None,
+                    duration_ms: None,
+                    elapsed_s: None,
+                };
+                let item = self.item(
+                    id.clone(),
+                    parent.as_deref(),
+                    at_ms,
+                    ItemBody::ToolStep(step),
+                );
+                self.upsert(item, out);
+            }
+            Role::Subagent => {
+                let label = text_field(&input, "description")
+                    .or_else(|| text_field(&input, "subagent_type"))
+                    .unwrap_or_else(|| "Subagent".into());
+                let body = ItemBody::Subagent {
+                    label,
+                    prompt: text_field(&input, "prompt").unwrap_or_default(),
+                    status: StepStatus::Running,
+                    background: false,
+                    latest_step: None,
+                    summary: None,
+                };
+                let item = self.item(id.clone(), parent.as_deref(), at_ms, body);
+                self.upsert(item, out);
+            }
+            Role::Draft => {
+                let body = ItemBody::IssueDraft {
+                    draft_id: None,
+                    title: text_field(&input, "title").unwrap_or_default(),
+                    status: StepStatus::Running,
+                };
+                let item = self.item(id.clone(), parent.as_deref(), at_ms, body);
+                self.upsert(item, out);
+            }
+            Role::Todo if name == "TodoWrite" => {
+                self.todo.entries = input
+                    .get("todos")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .enumerate()
+                    .filter_map(|(n, todo)| {
+                        let text = text_field(todo, "content")?;
+                        let status = todo_status(todo.get("status")?.as_str()?)?;
+                        Some((n.to_string(), TodoEntry { text, status }))
+                    })
+                    .collect();
+                self.show_todo(at_ms, out);
+            }
+            _ => {}
+        }
+        self.tools.insert(id, ToolUse { name, input, role });
+    }
+
+    fn user(&mut self, line: wire::MessageLine, at_ms: i64, out: &mut Vec<Effect>) {
+        // The user's own text, a subagent's prompt, the interrupt marker and command echoes
+        // all come as user messages; only tool results and Claude Code's own word that a
+        // background agent stopped matter here.
+        let main = line.parent_tool_use_id.is_none();
+        let blocks = match line.message.content {
+            Content::Blocks(blocks) => blocks,
+            Content::Text(text) => {
+                if main {
+                    self.task_notice(&text, out);
+                }
+                return;
+            }
+        };
+        let single = blocks.len() == 1;
+        for block in blocks {
+            match block {
+                Block::ToolResult {
+                    tool_use_id,
+                    content,
+                    is_error,
+                } => {
+                    let structured = if single {
+                        line.tool_use_result.as_ref()
+                    } else {
+                        None
+                    };
+                    self.tool_result(&tool_use_id, &content, is_error, structured, at_ms, out);
+                }
+                Block::Text { text } if main => self.task_notice(&text, out),
+                _ => {}
+            }
+        }
+    }
+
+    /// Claude Code's `<task-notification>` message to the main agent, sent when a background
+    /// agent stops.
+    fn task_notice(&mut self, text: &str, out: &mut Vec<Effect>) {
+        let Some(notice) = tag(text, "task-notification") else {
+            return;
+        };
+        let Some(tool_use_id) = tag(notice, "tool-use-id") else {
+            return;
+        };
+        let ended = tag(notice, "status").and_then(subagent_status);
+        let summary = tag(notice, "summary").map(String::from);
+        self.end_subagent(tool_use_id, ended, summary, out);
+    }
+
+    /// Records how a sub-agent stopped, when that is known, and what it said it did.
+    fn end_subagent(
+        &mut self,
+        tool_use_id: &str,
+        ended: Option<StepStatus>,
+        said: Option<String>,
+        out: &mut Vec<Effect>,
+    ) {
+        // Shell tasks end with the same notice; a sub-agent's foreground command can get it
+        // before its result, which must still find the step.
+        let agent = self
+            .tools
+            .get(tool_use_id)
+            .is_some_and(|tool| tool.role == Role::Subagent);
+        if !agent {
+            return;
+        }
+        self.update(&ItemId(tool_use_id.into()), out, |body| {
+            if let ItemBody::Subagent {
+                status, summary, ..
+            } = body
+            {
+                if let Some(ended) = ended {
+                    *status = ended;
+                }
+                if said.is_some() {
+                    *summary = said;
+                }
+            }
+        });
+        if ended.is_some() {
+            let steps: Vec<ItemId> = self
+                .background
+                .values()
+                .filter(|item| item.parent_id.as_ref().is_some_and(|p| p.0 == tool_use_id))
+                .map(|item| item.id.clone())
+                .collect();
+            for id in &steps {
+                self.update(id, out, close_open);
+            }
+            self.background.retain(|id, item| {
+                id != tool_use_id && item.parent_id.as_ref().is_none_or(|p| p.0 != tool_use_id)
+            });
+        }
+    }
+
+    fn tool_result(
+        &mut self,
+        tool_use_id: &str,
+        content: &Value,
+        is_error: bool,
+        structured: Option<&Value>,
+        at_ms: i64,
+        out: &mut Vec<Effect>,
+    ) {
+        let Some(tool) = self.tools.get(tool_use_id).cloned() else {
+            return;
+        };
+        let item_id = ItemId(tool_use_id.into());
+        match tool.role {
+            Role::Step => {
+                let text = content_text(content);
+                let posted = (tool.name == POST_TOOL && !is_error)
+                    .then(|| issue_number(&text))
+                    .flatten();
+                let result = if is_error {
+                    ToolResult::Error {
+                        message: shortened(&text, MAX_RESULT),
+                    }
+                } else {
+                    step_result(&tool.name, &tool.input, text, structured)
+                };
+                self.update(&item_id, out, |body| {
+                    if let ItemBody::ToolStep(step) = body {
+                        if step.status != StepStatus::Denied {
+                            step.status = if is_error {
+                                StepStatus::Failed
+                            } else {
+                                StepStatus::Done
+                            };
+                        }
+                        step.result = Some(result);
+                        if posted.is_some() {
+                            step.detail = posted;
+                        }
+                    }
+                });
+            }
+            Role::Draft => {
+                // A draft the answer does not name cannot be shown, so it counts as not made.
+                let made = if is_error {
+                    None
+                } else {
+                    draft_id_in(&content_text(content)).map(String::from)
+                };
+                self.update(&item_id, out, |body| {
+                    if let ItemBody::IssueDraft {
+                        draft_id, status, ..
+                    } = body
+                    {
+                        *status = if made.is_some() {
+                            StepStatus::Done
+                        } else {
+                            StepStatus::Failed
+                        };
+                        *draft_id = made;
+                    }
+                });
+            }
+            Role::Subagent => {
+                let launched =
+                    !is_error && content_text(content).starts_with("Async agent launched");
+                let ended = structured
+                    .and_then(|s| s.get("status"))
+                    .and_then(Value::as_str)
+                    .and_then(subagent_status);
+                self.update(&item_id, out, |body| {
+                    if let ItemBody::Subagent {
+                        status, background, ..
+                    } = body
+                    {
+                        if launched {
+                            *background = true;
+                        } else {
+                            *status = if is_error {
+                                StepStatus::Failed
+                            } else {
+                                ended.unwrap_or(StepStatus::Done)
+                            };
+                        }
+                    }
+                });
+            }
+            Role::Todo if !is_error => self.todo_result(&tool, structured, at_ms, out),
+            Role::Todo | Role::Question | Role::Plan => {}
+        }
+    }
+
+    fn todo_result(
+        &mut self,
+        tool: &ToolUse,
+        structured: Option<&Value>,
+        at_ms: i64,
+        out: &mut Vec<Effect>,
+    ) {
+        let field = |name: &str| {
+            structured
+                .and_then(|s| s.get(name))
+                .or_else(|| tool.input.get(name))
+                .and_then(id_text)
+        };
+        match tool.name.as_str() {
+            "TaskCreate" => {
+                let task = structured.and_then(|s| s.get("task"));
+                let Some(id) = task.and_then(|t| t.get("id")).and_then(id_text) else {
+                    return;
+                };
+                let text = task
+                    .and_then(|t| text_field(t, "subject"))
+                    .or_else(|| text_field(&tool.input, "subject"))
+                    .unwrap_or_default();
+                let entry = TodoEntry {
+                    text,
+                    status: TodoStatus::Pending,
+                };
+                self.todo.entries.push((id, entry));
+            }
+            "TaskUpdate" => {
+                let Some(id) = field("taskId") else {
+                    return;
+                };
+                let status = structured
+                    .and_then(|s| s.pointer("/statusChange/to"))
+                    .or_else(|| tool.input.get("status"))
+                    .and_then(Value::as_str);
+                if status == Some("deleted") {
+                    self.todo.entries.retain(|(entry_id, _)| *entry_id != id);
+                } else if let Some((_, entry)) = self
+                    .todo
+                    .entries
+                    .iter_mut()
+                    .find(|(entry_id, _)| *entry_id == id)
+                {
+                    if let Some(status) = status.and_then(todo_status) {
+                        entry.status = status;
+                    }
+                    if let Some(text) = text_field(&tool.input, "subject") {
+                        entry.text = text;
+                    }
+                }
+            }
+            _ => return,
+        }
+        self.show_todo(at_ms, out);
+    }
+
+    fn show_todo(&mut self, at_ms: i64, out: &mut Vec<Effect>) {
+        let turn_id = self.turn.as_ref().map(|t| t.id.clone());
+        let (turn_id, at_ms) = self.todo.shown.get_or_insert((turn_id, at_ms)).clone();
+        let item = Item {
+            id: self.todo.id.clone(),
+            turn_id,
+            parent_id: None,
+            at_ms,
+            body: ItemBody::Todo {
+                entries: self.todo.entries.iter().map(|(_, e)| e.clone()).collect(),
+            },
+        };
+        out.push(Effect::Event(ThreadEvent::Upsert { item }));
+    }
+
+    fn result(&mut self, line: wire::ResultLine, at_ms: i64, out: &mut Vec<Effect>) {
+        // Claude Code refuses to resume a conversation it no longer has with this one line, even
+        // when it was given no message. The core says so in its own words, and an agent started
+        // ahead of a message makes no turn of it.
+        let failure = line.failed().then(|| failure_text(&line));
+        let gone = failure.as_deref().is_some_and(super::is_conversation_gone);
+        if self.turn.is_none() {
+            if gone {
+                return;
+            }
+            self.start_turn(out);
+        }
+        if let Some(session) = line.session_id.clone() {
+            self.set_session(session, out);
+        }
+        let stopped = self.turn.as_ref().is_some_and(|t| t.stop_requested)
+            || line
+                .terminal_reason
+                .as_deref()
+                .is_some_and(|r| r.starts_with("aborted"));
+        let outcome = match failure {
+            None => TurnOutcome::Completed,
+            Some(_) if stopped => TurnOutcome::Stopped,
+            Some(text) => {
+                if !gone {
+                    self.notice(NoticeKind::Error, text, at_ms, out);
+                }
+                TurnOutcome::Failed
+            }
+        };
+        // A stopped turn, or one that made no request, says nothing true about the context:
+        // its result's usage is all zero. The last figure known stands.
+        let counted = line.usage.as_ref().is_some_and(|u| u.in_context() > 0);
+        if outcome != TurnOutcome::Stopped
+            && counted
+            && let Some(used) = self.in_context
+        {
+            let window = |usage: &Value| usage.get("contextWindow").and_then(Value::as_u64);
+            let max = self
+                .meta
+                .model
+                .as_ref()
+                .and_then(|model| line.model_usage.get(model))
+                .and_then(window)
+                .or_else(|| line.model_usage.values().filter_map(window).max());
+            if let Some(max_tokens) = max {
+                self.meta.context = Some(ContextUse {
+                    used_tokens: used,
+                    max_tokens,
+                });
+            }
+        }
+        let usage = line.usage.unwrap_or_default();
+        let usage = Usage {
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+            cache_read_tokens: usage.cache_read_input_tokens,
+            cache_write_tokens: usage.cache_creation_input_tokens,
+            cost_usd: line.total_cost_usd,
+            duration_ms: line.duration_ms,
+        };
+        // The turn's last word on context and limits goes out before the turn ends.
+        self.flush_meta(out);
+        self.close_turn(outcome, Some(usage), out);
+        self.sync_status(out);
+        self.ask_context_usage(out);
+    }
+
+    /// Closes what the turn left open and ends it. Nothing the turn made changes after this,
+    /// except background agents and their steps still running, which carry on past it.
+    fn close_turn(&mut self, outcome: TurnOutcome, usage: Option<Usage>, out: &mut Vec<Effect>) {
+        // Compacting runs inside a turn; one that ended without its figures was cut short.
+        self.meta.compacting = None;
+        let mut agents: BTreeSet<&str> = self.background.keys().map(String::as_str).collect();
+        agents.extend(
+            self.items
+                .iter()
+                .filter(|item| {
+                    matches!(
+                        item.body,
+                        ItemBody::Subagent {
+                            status: StepStatus::Running,
+                            background: true,
+                            ..
+                        }
+                    )
+                })
+                .map(|item| item.id.0.as_str()),
+        );
+        let ids: Vec<(ItemId, bool)> = self
+            .items
+            .iter()
+            .map(|item| {
+                let agent = agents.contains(item.id.0.as_str());
+                let agents_step = item
+                    .parent_id
+                    .as_ref()
+                    .is_some_and(|parent| agents.contains(parent.0.as_str()))
+                    && matches!(&item.body, ItemBody::ToolStep(step) if is_open(step.status));
+                (item.id.clone(), agent || agents_step)
+            })
+            .collect();
+        for (id, carried) in ids {
+            if carried {
+                let item = self.items[self.index[&id.0]].clone();
+                self.background.insert(id.0, item);
+            } else {
+                self.update(&id, out, close_open);
+            }
+        }
+        self.pending.clear();
+        // The host unqueues every message once the turn ends, so none waits on past it.
+        self.waiting.clear();
+        if let Some(turn) = self.turn.take() {
+            out.push(Effect::Event(ThreadEvent::TurnEnded {
+                turn_id: turn.id,
+                outcome,
+                usage,
+            }));
+        }
+        self.items.clear();
+        self.index.clear();
+        self.tools.retain(|id, _| self.background.contains_key(id));
+        self.stream_message.clear();
+        self.open_block.clear();
+        self.blocks_seen.clear();
+    }
+
+    fn system(&mut self, system: System, at_ms: i64, out: &mut Vec<Effect>) {
+        match system {
+            System::Init(init) => {
+                if let Some(session) = init.session_id {
+                    self.set_session(session, out);
+                }
+                if let Some(model) = init.model {
+                    self.meta.model = Some(self.model_choice(model));
+                    self.refresh_efforts();
+                }
+                if let Some(mode) = init.permission_mode {
+                    self.set_mode(mode);
+                }
+                if init.api_key_source.is_some() {
+                    self.key_source = init.api_key_source;
+                }
+                self.meta.account = account_kind(self.account.as_ref(), self.key_source.as_deref());
+                self.meta.mcp_servers = init
+                    .mcp_servers
+                    .into_iter()
+                    .map(|s| McpServer {
+                        name: s.name,
+                        status: s.status,
+                    })
+                    .collect();
+            }
+            System::Status(status) => {
+                if let Some(mode) = status.permission_mode {
+                    self.set_mode(mode);
+                }
+                if status.status.as_deref() == Some("compacting") && self.meta.compacting.is_none()
+                {
+                    let used = self.meta.context.as_ref().map(|c| c.used_tokens);
+                    self.meta.compacting = Some(Compacting {
+                        started_ms: at_ms,
+                        from_tokens: self.in_context.or(used),
+                        last: None,
+                    });
+                }
+                // A success stays live until `compact_boundary` brings the figures, so the
+                // finished notice replaces the live one in the same frame.
+                let failed = status.compact_result.is_some_and(|r| r != "success");
+                if failed {
+                    self.meta.compacting = None;
+                    self.notice(NoticeKind::Error, COMPACT_FAILED.into(), at_ms, out);
+                }
+            }
+            System::TaskNotification(task) => {
+                if let (Some(id), Some(status)) = (task.task_id.clone(), task.status.as_deref()) {
+                    self.tasks
+                        .status(&mut self.meta.background_tasks, id, status);
+                }
+                let Some(tool_use_id) = task.tool_use_id else {
+                    return;
+                };
+                let ended = task.status.as_deref().and_then(subagent_status);
+                self.end_subagent(&tool_use_id, ended, task.summary, out);
+            }
+            System::TaskProgress(task) => {
+                let (Some(tool_use_id), Some(step)) = (task.tool_use_id, task.description) else {
+                    return;
+                };
+                self.update(&ItemId(tool_use_id), out, |body| {
+                    if let ItemBody::Subagent { latest_step, .. } = body {
+                        *latest_step = Some(step);
+                    }
+                });
+            }
+            System::TaskStarted(task) => {
+                let tool = task
+                    .tool_use_id
+                    .as_ref()
+                    .and_then(|id| self.tools.get(id))
+                    .map(|tool| (tool.name.as_str(), &tool.input));
+                self.tasks
+                    .started(&mut self.meta.background_tasks, task, tool, at_ms);
+            }
+            System::TaskUpdated(task) => {
+                if let Some(status) = task.patch.status {
+                    self.tasks
+                        .status(&mut self.meta.background_tasks, task.task_id, &status);
+                }
+            }
+            System::BackgroundTasks(line) => {
+                self.tasks
+                    .live(&mut self.meta.background_tasks, line.tasks, at_ms);
+            }
+            System::CompactBoundary(raw) => {
+                let number = |name: &str| {
+                    raw.pointer(&format!("/compact_metadata/{name}"))
+                        .and_then(Value::as_u64)
+                };
+                let compacted = match (number("pre_tokens"), number("post_tokens")) {
+                    (Some(before), Some(after)) => Some(Compacted {
+                        before,
+                        after,
+                        duration_ms: number("duration_ms"),
+                    }),
+                    _ => None,
+                };
+                let text = match compacted {
+                    Some(Compacted { before, after, .. }) => {
+                        format!("The conversation was compacted from {before} to {after} tokens.")
+                    }
+                    None => "The conversation was compacted.".into(),
+                };
+                self.meta.compacting = None;
+                if let Some(Compacted { after, .. }) = compacted {
+                    self.in_context = Some(after);
+                    if let Some(context) = self.meta.context.as_mut() {
+                        context.used_tokens = after;
+                    }
+                }
+                let id = self.next_id("n");
+                let body = ItemBody::Notice {
+                    kind: NoticeKind::Compaction,
+                    text,
+                    compacted,
+                };
+                let item = self.item(id, None, at_ms, body);
+                self.upsert(item, out);
+            }
+            System::ApiRetry(raw) => {
+                let number = |name: &str| raw.get(name).and_then(Value::as_u64);
+                let text = match (number("attempt"), number("max_retries")) {
+                    (Some(attempt), Some(max)) => {
+                        format!("The request failed; retrying ({attempt} of {max}).")
+                    }
+                    _ => "The request failed; retrying.".into(),
+                };
+                self.notice(NoticeKind::Retry, text, at_ms, out);
+            }
+            System::Noise => {}
+            System::Unknown { subtype, .. } => unrecognised(&format!("system/{subtype}")),
+        }
+    }
+
+    fn cli_request(&mut self, line: wire::ControlRequestLine, at_ms: i64, out: &mut Vec<Effect>) {
+        let subtype = line
+            .request
+            .get("subtype")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        if subtype != "can_use_tool" {
+            // Every request needs an answer or the CLI waits for one.
+            tracing::warn!(%subtype, "claude asked for something this driver does not serve");
+            let error = format!("{subtype} is not supported");
+            out.push(Effect::Write(control::reply_error(
+                &line.request_id,
+                &error,
+            )));
+            return;
+        }
+        let ask: wire::CanUseTool = match serde_json::from_value(line.request) {
+            Ok(ask) => ask,
+            Err(error) => {
+                tracing::warn!(%error, "a permission request without the expected fields");
+                let deny = control::deny("The permission request could not be read.");
+                out.push(Effect::Write(control::reply(&line.request_id, deny)));
+                return;
+            }
+        };
+        let step = ask
+            .tool_use_id
+            .as_ref()
+            .and_then(|id| self.index.get(id))
+            .map(|&at| self.items[at].clone());
+        let (kind, id, body) = match ask.tool_name.as_str() {
+            "AskUserQuestion" => {
+                let prompts = ask
+                    .input
+                    .get("questions")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .map(question_prompt)
+                    .collect();
+                let body = ItemBody::Question(Question {
+                    prompts,
+                    answers: None,
+                    state: Decision::Pending,
+                });
+                let id = ask
+                    .tool_use_id
+                    .clone()
+                    .unwrap_or_else(|| self.next_id("question"));
+                (PendingKind::Question, id, body)
+            }
+            "ExitPlanMode" => {
+                let body = ItemBody::PlanProposal {
+                    markdown: text_field(&ask.input, "plan").unwrap_or_default(),
+                    state: Decision::Pending,
+                };
+                let id = ask
+                    .tool_use_id
+                    .clone()
+                    .unwrap_or_else(|| self.next_id("plan"));
+                (PendingKind::Plan, id, body)
+            }
+            _ => {
+                let (kind, title, detail) = describe(&ask.tool_name, &ask.input);
+                // The step's title says what was done; the question is whether to do it.
+                let title = if ask.tool_name == POST_TOOL {
+                    "Post issue".to_string()
+                } else {
+                    title
+                };
+                let title = [ask.title.clone(), ask.description.clone()]
+                    .into_iter()
+                    .flatten()
+                    .find(|t| !t.trim().is_empty())
+                    .unwrap_or(title);
+                let body = ItemBody::Approval(Approval {
+                    tool_item_id: step.as_ref().map(|s| s.id.clone()),
+                    kind,
+                    title,
+                    detail,
+                    can_allow_for_session: !ask.permission_suggestions.is_empty()
+                        && !ask.suppress_always_allow_rule,
+                    state: Decision::Pending,
+                });
+                (
+                    PendingKind::Tool,
+                    format!("approval-{}", line.request_id),
+                    body,
+                )
+            }
+        };
+        let can_allow_for_session = matches!(
+            &body,
+            ItemBody::Approval(Approval {
+                can_allow_for_session: true,
+                ..
+            })
+        );
+        // Never under a subagent, even for its tool: a subagent's fold starts closed and the
+        // user must see what waits for them. `tool_item_id` keeps the link to the step.
+        let item = self.item(id.clone(), None, at_ms, body);
+        self.upsert(item, out);
+        if kind == PendingKind::Tool
+            && let Some(tool_use_id) = &ask.tool_use_id
+        {
+            self.set_step_status(tool_use_id, StepStatus::Pending, out);
+        }
+        self.pending.push((
+            ItemId(id),
+            Pending {
+                request_id: line.request_id,
+                kind,
+                input: ask.input,
+                suggestions: ask.permission_suggestions,
+                can_allow_for_session,
+                tool_use_id: ask.tool_use_id,
+            },
+        ));
+        self.sync_status(out);
+    }
+
+    /// The CLI withdrew a permission request it had sent.
+    fn cancel(&mut self, request_id: &str, out: &mut Vec<Effect>) {
+        let Some(at) = self
+            .pending
+            .iter()
+            .position(|(_, p)| p.request_id == request_id)
+        else {
+            return;
+        };
+        let (item_id, pending) = self.pending.remove(at);
+        self.update(&item_id, out, |body| match body {
+            ItemBody::Approval(Approval { state, .. })
+            | ItemBody::Question(Question { state, .. })
+            | ItemBody::PlanProposal { state, .. } => *state = Decision::Expired,
+            _ => {}
+        });
+        if let Some(tool_use_id) = pending.tool_use_id {
+            self.set_step_status(&tool_use_id, StepStatus::Running, out);
+        }
+        self.sync_status(out);
+    }
+
+    fn reply(&mut self, reply: wire::ControlResponse, at_ms: i64, out: &mut Vec<Effect>) {
+        let at = self
+            .asked
+            .iter()
+            .position(|(id, _)| *id == reply.request_id);
+        let Some((_, asked)) = at.and_then(|at| self.asked.remove(at)) else {
+            tracing::warn!(request = %reply.request_id, "a reply to no request this side sent");
+            return;
+        };
+        if reply.subtype != "success" {
+            let error = reply.error.unwrap_or_default();
+            tracing::warn!(?asked, %error, "claude refused a request");
+            let text = match asked {
+                HostRequest::SetModel { model } => format!("Could not switch to {model}: {error}"),
+                HostRequest::SetEffort { effort } => {
+                    format!("Could not set the effort to {effort}: {error}")
+                }
+                HostRequest::SetMode { mode } => format!("Could not switch to {mode}: {error}"),
+                HostRequest::Initialize => format!("Claude Code did not start properly: {error}"),
+                HostRequest::RemoteControl { .. } => error,
+                HostRequest::ContextUsage => {
+                    out.push(Effect::Context(None));
+                    return;
+                }
+                HostRequest::Interrupt => return,
+                HostRequest::StopTask { task_id } => {
+                    let task = self.meta.background_tasks.iter().find(|t| t.id == task_id);
+                    let name = task.map_or("the task", |t| t.name.as_str());
+                    format!("Could not stop {name}: {error}")
+                }
+            };
+            self.notice(NoticeKind::Error, text, at_ms, out);
+            return;
+        }
+        let payload = reply.response.unwrap_or(Value::Null);
+        let said = |name: &str| payload.get(name).and_then(Value::as_str).map(String::from);
+        match asked {
+            HostRequest::Initialize => self.initialized(&payload),
+            // A stopped task leaves the live set before this reply, which says nothing more.
+            HostRequest::Interrupt | HostRequest::StopTask { .. } => {}
+            HostRequest::SetModel { model } => {
+                let chosen = if self.meta.models.iter().any(|m| m.id == model) {
+                    model
+                } else {
+                    self.model_choice(said("model").unwrap_or(model))
+                };
+                self.meta.model = Some(chosen);
+                self.refresh_efforts();
+            }
+            HostRequest::SetEffort { effort } => self.meta.effort = Some(effort),
+            HostRequest::SetMode { mode } => self.set_mode(said("mode").unwrap_or(mode)),
+            HostRequest::RemoteControl { enabled } => {
+                self.meta.remote_control = enabled.then(|| RemoteControl {
+                    url: said("session_url"),
+                    name: None,
+                });
+            }
+            HostRequest::ContextUsage => {
+                let report = control::context_report(&payload);
+                self.meta.compact_at = report.compact_at;
+                out.push(Effect::Context(Some(report)));
+            }
+        }
+    }
+
+    fn initialized(&mut self, payload: &Value) {
+        self.account = payload.get("account").map(|account| {
+            let keep = [
+                "subscriptionType",
+                "apiProvider",
+                "apiKeySource",
+                "tokenSource",
+            ];
+            let kept: Map<String, Value> = keep
+                .iter()
+                .filter_map(|k| Some((k.to_string(), account.get(*k)?.clone())))
+                .collect();
+            Value::Object(kept)
+        });
+        self.meta.account = account_kind(self.account.as_ref(), self.key_source.as_deref());
+        let list = |name: &str| {
+            payload
+                .get(name)
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+        };
+        let models = list("models");
+        self.meta.models = models
+            .iter()
+            .filter_map(|m| {
+                let id = text_field(m, "value")?;
+                let label = text_field(m, "displayName").unwrap_or_else(|| id.clone());
+                Some(Choice { id, label })
+            })
+            .collect();
+        self.resolved_models = models
+            .iter()
+            .filter_map(|m| Some((text_field(m, "value")?, text_field(m, "resolvedModel")?)))
+            .collect();
+        if let Some(model) = self.meta.model.take() {
+            self.meta.model = Some(self.model_choice(model));
+        }
+        self.efforts_by_model.clear();
+        for model in &models {
+            let efforts: Vec<String> = model
+                .get("supportedEffortLevels")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|e| e.as_str().map(String::from))
+                .collect();
+            for key in ["value", "resolvedModel"] {
+                if let Some(name) = text_field(model, key) {
+                    self.efforts_by_model
+                        .entry(name)
+                        .or_insert_with(|| efforts.clone());
+                }
+            }
+        }
+        self.meta.slash_commands = list("commands")
+            .iter()
+            .filter_map(|c| {
+                Some(SlashCommand {
+                    name: text_field(c, "name")?,
+                    description: text_field(c, "description").unwrap_or_default(),
+                })
+            })
+            .collect();
+        if let Some(mode) = text_field(payload, "current_permission_mode") {
+            self.set_mode(mode);
+        }
+        self.refresh_efforts();
+    }
+
+    fn set_mode(&mut self, mode: String) {
+        if mode != PLAN_MODE {
+            self.mode_before_plan = mode.clone();
+        }
+        self.meta.mode = Some(mode);
+    }
+
+    pub(super) fn mode_before_plan(&self) -> &str {
+        &self.mode_before_plan
+    }
+
+    /// The CLI reports the running model by its full name; the picker's choices are short names
+    /// that stand for one. Keeps the choice already shown when it stands for `name`, else the
+    /// first named choice that does, so the picker shows the choice's label.
+    fn model_choice(&self, name: String) -> String {
+        if self.meta.models.iter().any(|m| m.id == name) {
+            return name;
+        }
+        let stands_for: Vec<&str> = self
+            .resolved_models
+            .iter()
+            .filter(|(_, resolved)| *resolved == name)
+            .map(|(id, _)| id.as_str())
+            .collect();
+        let current = self.meta.model.as_deref();
+        stands_for
+            .iter()
+            .find(|id| Some(**id) == current)
+            .or_else(|| stands_for.iter().find(|id| **id != "default"))
+            .or(stands_for.first())
+            .map(|id| id.to_string())
+            .unwrap_or(name)
+    }
+
+    fn refresh_efforts(&mut self) {
+        let choices = |efforts: &[String]| -> Vec<Choice> {
+            efforts
+                .iter()
+                .map(|e| Choice {
+                    id: e.clone(),
+                    label: capitalised(e),
+                })
+                .collect()
+        };
+        self.meta.model_efforts = self
+            .meta
+            .models
+            .iter()
+            .filter_map(|model| {
+                let efforts = self.efforts_by_model.get(&model.id)?;
+                (!efforts.is_empty()).then(|| ModelEfforts {
+                    model: model.id.clone(),
+                    efforts: choices(efforts),
+                })
+            })
+            .collect();
+        if let Some(efforts) = self
+            .meta
+            .model
+            .as_ref()
+            .and_then(|model| self.efforts_by_model.get(model))
+        {
+            self.meta.efforts = choices(efforts);
+        }
+    }
+
+    fn set_session(&mut self, session: String, out: &mut Vec<Effect>) {
+        if self.session.as_ref() != Some(&session) {
+            self.session = Some(session.clone());
+            out.push(Effect::Session(session));
+        }
+    }
+
+    fn flush_meta(&mut self, out: &mut Vec<Effect>) {
+        self.meta.background_agents = self.in_background();
+        if self.sent_meta.as_ref() != Some(&self.meta) {
+            self.sent_meta = Some(self.meta.clone());
+            out.push(Effect::Event(ThreadEvent::Meta {
+                meta: self.meta.clone(),
+            }));
+        }
+    }
+
+    /// Sub-agents started in the background that are still working, in this turn or carried
+    /// past an earlier one. Claude Code's own live set counts once it has sent one: it also has
+    /// the agents resumed by a message, and drops one that ended without a word.
+    fn in_background(&self) -> u32 {
+        if self.tasks.seen() {
+            let agents = self
+                .meta
+                .background_tasks
+                .iter()
+                .filter(|t| {
+                    t.ended.is_none() && matches!(t.kind, TaskKind::Agent | TaskKind::Workflow)
+                })
+                .count();
+            return u32::try_from(agents).unwrap_or(u32::MAX);
+        }
+        let working = |item: &&Item| {
+            matches!(
+                item.body,
+                ItemBody::Subagent {
+                    status: StepStatus::Running,
+                    background: true,
+                    ..
+                }
+            )
+        };
+        let here = self.items.iter().filter(working).count();
+        let carried = self.background.values().filter(working).count();
+        u32::try_from(here + carried).unwrap_or(u32::MAX)
+    }
+
+    fn notice(&mut self, kind: NoticeKind, text: String, at_ms: i64, out: &mut Vec<Effect>) {
+        let id = self.next_id("n");
+        let body = ItemBody::Notice {
+            kind,
+            text,
+            compacted: None,
+        };
+        let item = self.item(id, None, at_ms, body);
+        self.upsert(item, out);
+    }
+
+    /// The main agent's tokens in context after its latest request. An aborted request can
+    /// report all zero, which no real request does: it always has input.
+    fn note_context(&mut self, usage: &wire::ApiUsage) {
+        let input =
+            usage.input_tokens + usage.cache_read_input_tokens + usage.cache_creation_input_tokens;
+        if input > 0 {
+            self.in_context = Some(usage.in_context());
+        }
+    }
+
+    fn item(&self, id: String, parent: Option<&str>, at_ms: i64, body: ItemBody) -> Item {
+        Item {
+            id: ItemId(id),
+            turn_id: self.turn.as_ref().map(|t| t.id.clone()),
+            parent_id: parent.map(|p| ItemId(p.into())),
+            at_ms,
+            body,
+        }
+    }
+
+    fn upsert(&mut self, item: Item, out: &mut Vec<Effect>) {
+        out.push(Effect::Event(ThreadEvent::Upsert { item: item.clone() }));
+        match self.index.get(&item.id.0) {
+            Some(&at) => self.items[at] = item,
+            None => {
+                self.index.insert(item.id.0.clone(), self.items.len());
+                self.items.push(item);
+            }
+        }
+    }
+}
+
+/// Which kind of account pays for the session: `account` is the `initialize` reply's, and
+/// `api_key_source` the latest `system/init`'s. A subscription needs a plan on a first-party
+/// login with no API key in play.
+pub fn account_kind(account: Option<&Value>, api_key_source: Option<&str>) -> Option<AccountKind> {
+    let field = |name: &str| account.and_then(|a| a.get(name)).and_then(Value::as_str);
+    let key_source = api_key_source.or(field("apiKeySource"));
+    if key_source.is_some_and(|source| source != "none") {
+        return Some(AccountKind::ApiKey);
+    }
+    account?;
+    if field("subscriptionType").is_some() && field("apiProvider") == Some("firstParty") {
+        Some(AccountKind::Subscription)
+    } else {
+        Some(AccountKind::Other)
+    }
+}
+
+fn block_id(message: &str, index: usize) -> String {
+    format!("{message}-{index}")
+}
+
+fn text_body(thinking: bool, text: String, streaming: bool) -> ItemBody {
+    if thinking {
+        ItemBody::Thinking { text, streaming }
+    } else {
+        ItemBody::AssistantText { text, streaming }
+    }
+}
+
+fn is_open(status: StepStatus) -> bool {
+    matches!(status, StepStatus::Pending | StepStatus::Running)
+}
+
+/// Closes what is still open in an item whose turn, or process, has ended.
+fn close_open(body: &mut ItemBody) {
+    match body {
+        ItemBody::AssistantText { streaming, .. } | ItemBody::Thinking { streaming, .. } => {
+            *streaming = false
+        }
+        ItemBody::ToolStep(ToolStep { status, .. })
+        | ItemBody::Subagent { status, .. }
+        | ItemBody::IssueDraft { status, .. }
+            if is_open(*status) =>
+        {
+            *status = StepStatus::Stopped
+        }
+        ItemBody::Approval(Approval { state, .. })
+        | ItemBody::Question(Question { state, .. })
+        | ItemBody::PlanProposal { state, .. }
+            if *state == Decision::Pending =>
+        {
+            *state = Decision::Expired
+        }
+        _ => {}
+    }
+}
+
+fn close_text(body: &mut ItemBody) {
+    if let ItemBody::AssistantText { streaming, .. } | ItemBody::Thinking { streaming, .. } = body {
+        *streaming = false;
+    }
+}
+
+fn text_field(value: &Value, name: &str) -> Option<String> {
+    value
+        .get(name)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+}
+
+/// An id the CLI may send as a string or a number.
+fn id_text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+fn file_name(path: &str) -> String {
+    path.rsplit(['\\', '/'])
+        .find(|part| !part.is_empty())
+        .unwrap_or(path)
+        .to_string()
+}
+
+fn capitalised(word: &str) -> String {
+    let mut chars = word.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+/// The kind of a tool call, the title it is shown with and the detail under it.
+fn describe(name: &str, input: &Value) -> (ToolKind, String, Option<String>) {
+    let field = |key: &str| text_field(input, key);
+    let file = |kind: ToolKind, key: &str| match field(key) {
+        Some(path) => (kind, file_name(&path), Some(path)),
+        None => (kind, name.to_string(), None),
+    };
+    match name {
+        "Bash" | "PowerShell" => {
+            let command = field("command");
+            let title = field("description")
+                .or_else(|| {
+                    command
+                        .as_deref()
+                        .and_then(|c| c.lines().next())
+                        .map(String::from)
+                })
+                .unwrap_or_else(|| name.to_string());
+            (ToolKind::Command, title, command)
+        }
+        "Read" => file(ToolKind::Read, "file_path"),
+        "NotebookRead" => file(ToolKind::Read, "notebook_path"),
+        "Edit" | "MultiEdit" => file(ToolKind::Edit, "file_path"),
+        "NotebookEdit" => file(ToolKind::Edit, "notebook_path"),
+        "Write" => file(ToolKind::Write, "file_path"),
+        "Glob" | "Grep" => (
+            ToolKind::Search,
+            field("pattern").unwrap_or_else(|| name.to_string()),
+            field("path"),
+        ),
+        "LS" => (ToolKind::Search, name.to_string(), field("path")),
+        "WebFetch" => (
+            ToolKind::WebFetch,
+            field("url").unwrap_or_else(|| name.to_string()),
+            field("prompt"),
+        ),
+        "WebSearch" => (
+            ToolKind::WebSearch,
+            field("query").unwrap_or_else(|| name.to_string()),
+            None,
+        ),
+        "ToolSearch" => (ToolKind::Other, "Load tools".into(), field("query")),
+        UPDATE_TOOL => (ToolKind::Mcp, "Changed a draft".into(), None),
+        POST_TOOL => (ToolKind::Mcp, "Posted issue".into(), None),
+        _ => match name
+            .strip_prefix("mcp__")
+            .and_then(|rest| rest.split_once("__"))
+        {
+            Some((server, tool)) => (ToolKind::Mcp, format!("{server}: {tool}"), None),
+            None => (ToolKind::Other, name.to_string(), field("description")),
+        },
+    }
+}
+
+/// `#61` out of `post_issue`'s answer, `Posted d-k3x9qa as #61: <url>`.
+fn issue_number(text: &str) -> Option<String> {
+    let digits: String = text
+        .split_once(" as #")?
+        .1
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    (!digits.is_empty()).then(|| format!("#{digits}"))
+}
+
+/// A tool result's text: a plain string, or the text blocks of a list joined.
+fn content_text(content: &Value) -> String {
+    match content {
+        Value::String(text) => text.clone(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter_map(|b| b.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+fn step_result(name: &str, input: &Value, text: String, structured: Option<&Value>) -> ToolResult {
+    let field = |key: &str| structured.and_then(|s| s.get(key));
+    match name {
+        "Bash" | "PowerShell" => {
+            let output = match field("stdout").and_then(Value::as_str) {
+                Some(stdout) => {
+                    let stderr = field("stderr").and_then(Value::as_str).unwrap_or_default();
+                    match (stdout.is_empty(), stderr.is_empty()) {
+                        (_, true) => stdout.to_string(),
+                        (true, false) => stderr.to_string(),
+                        (false, false) => format!("{stdout}\n{stderr}"),
+                    }
+                }
+                None => text,
+            };
+            let (output, truncated) = capped(output);
+            ToolResult::Command {
+                output,
+                exit_code: None,
+                truncated,
+            }
+        }
+        "Edit" | "MultiEdit" | "Write" => match structured.and_then(|s| file_diff(s, input)) {
+            Some(file) => ToolResult::Diff { files: vec![file] },
+            None => text_result(text),
+        },
+        "Read" => match structured
+            .and_then(|s| s.pointer("/file/content"))
+            .and_then(Value::as_str)
+        {
+            Some(content) => text_result(content.to_string()),
+            None => text_result(text),
+        },
+        "ToolSearch" => {
+            let matches: Vec<&str> = field("matches")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            text_result(matches.join(", "))
+        }
+        _ => text_result(text),
+    }
+}
+
+fn text_result(text: String) -> ToolResult {
+    let (text, truncated) = capped(text);
+    ToolResult::Text { text, truncated }
+}
+
+fn capped(mut text: String) -> (String, bool) {
+    let end = prefix(&text, MAX_RESULT).len();
+    let cut = end < text.len();
+    text.truncate(end);
+    (text, cut)
+}
+
+/// The longest start of `text` that fits in `max` bytes without splitting a character.
+fn prefix(text: &str, max: usize) -> &str {
+    if text.len() <= max {
+        return text;
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+/// `text` cut to about `max` bytes, saying how much was left out.
+fn shortened(text: &str, max: usize) -> String {
+    let kept = prefix(text, max);
+    if kept.len() == text.len() {
+        return text.to_string();
+    }
+    format!("{kept}… [{} more bytes]", text.len() - kept.len())
+}
+
+/// A copy of `value` fit to keep in an item: long strings are cut, and a value still too big
+/// as a whole becomes a note of its size.
+fn bounded(value: &Value) -> Value {
+    fn shorten(value: &mut Value) {
+        match value {
+            Value::String(text) if text.len() > MAX_FIELD => *text = shortened(text, MAX_FIELD),
+            Value::Array(items) => items.iter_mut().for_each(shorten),
+            Value::Object(map) => map.values_mut().for_each(shorten),
+            _ => {}
+        }
+    }
+    let mut value = value.clone();
+    shorten(&mut value);
+    let size = value.to_string().len();
+    if size > MAX_RESULT {
+        Value::String(format!("[{size} bytes not kept]"))
+    } else {
+        value
+    }
+}
+
+/// A line or block this driver does not know makes no item: the chat is no place for it. Its
+/// kind is logged once, and nothing it holds, which may name the account.
+fn unrecognised(kind: &str) {
+    static LOGGED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    let mut logged = LOGGED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if logged.insert(kind.to_string()) {
+        tracing::info!(%kind, "claude sent a kind of line Feresa does not show");
+    }
+}
+
+/// The text between `<name>` and `</name>`, trimmed.
+fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let open = format!("<{name}>");
+    let start = text.find(&open)? + open.len();
+    let end = text[start..].find(&format!("</{name}>"))?;
+    Some(text[start..start + end].trim())
+}
+
+/// The diff of an edit or write, from the CLI's structured patch; a new file has no patch and
+/// is all added lines.
+fn file_diff(result: &Value, input: &Value) -> Option<FileDiff> {
+    let path = text_field(result, "filePath").or_else(|| text_field(input, "file_path"))?;
+    let created = result.get("type").and_then(Value::as_str) == Some("create");
+    let patch = result
+        .get("structuredPatch")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut file = FileDiff {
+        path,
+        old_path: None,
+        change: if created {
+            FileChange::Added
+        } else {
+            FileChange::Modified
+        },
+        added: 0,
+        removed: 0,
+        hunks: Vec::new(),
+        truncated: false,
+    };
+    let mut kept = 0;
+    let mut kept_bytes = 0;
+    let mut keep = |file: &mut FileDiff, hunk: &mut Hunk, kind: LineKind, text: &str| {
+        match kind {
+            LineKind::Add => file.added += 1,
+            LineKind::Del => file.removed += 1,
+            LineKind::Context => {}
+        }
+        if kept < MAX_DIFF_LINES && kept_bytes < MAX_DIFF_BYTES {
+            if text.len() > MAX_DIFF_LINE {
+                file.truncated = true;
+            }
+            let text = shortened(text, MAX_DIFF_LINE);
+            kept += 1;
+            kept_bytes += text.len();
+            hunk.lines.push(DiffLine { kind, text });
+        } else {
+            file.truncated = true;
+        }
+    };
+    if patch.is_empty() {
+        let content = text_field(result, "content").or_else(|| text_field(input, "content"))?;
+        let lines: Vec<&str> = content.lines().collect();
+        let mut hunk = Hunk {
+            old_start: 0,
+            old_lines: 0,
+            new_start: 1,
+            new_lines: lines.len() as u32,
+            lines: Vec::new(),
+        };
+        for line in lines {
+            keep(&mut file, &mut hunk, LineKind::Add, line);
+        }
+        file.hunks.push(hunk);
+        return Some(file);
+    }
+    let number = |h: &Value, key: &str| h.get(key).and_then(Value::as_u64).unwrap_or(0) as u32;
+    for h in &patch {
+        let mut hunk = Hunk {
+            old_start: number(h, "oldStart"),
+            old_lines: number(h, "oldLines"),
+            new_start: number(h, "newStart"),
+            new_lines: number(h, "newLines"),
+            lines: Vec::new(),
+        };
+        for line in h
+            .get("lines")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let Some(line) = line.as_str() else { continue };
+            let kind = match line.chars().next() {
+                Some('+') => LineKind::Add,
+                Some('-') => LineKind::Del,
+                Some(' ') => LineKind::Context,
+                // "\ No newline at end of file" and anything else that is not a line.
+                _ => continue,
+            };
+            keep(&mut file, &mut hunk, kind, &line[1..]);
+        }
+        file.hunks.push(hunk);
+    }
+    Some(file)
+}
+
+fn question_prompt(question: &Value) -> QuestionPrompt {
+    QuestionPrompt {
+        header: text_field(question, "header").unwrap_or_default(),
+        question: text_field(question, "question").unwrap_or_default(),
+        multi_select: question
+            .get("multiSelect")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        options: question
+            .get("options")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(|o| QuestionOption {
+                label: text_field(o, "label").unwrap_or_default(),
+                description: text_field(o, "description").unwrap_or_default(),
+            })
+            .collect(),
+    }
+}
+
+fn todo_status(status: &str) -> Option<TodoStatus> {
+    match status {
+        "pending" => Some(TodoStatus::Pending),
+        "in_progress" => Some(TodoStatus::InProgress),
+        "completed" => Some(TodoStatus::Done),
+        _ => None,
+    }
+}
+
+fn subagent_status(status: &str) -> Option<StepStatus> {
+    match status {
+        "completed" => Some(StepStatus::Done),
+        "failed" => Some(StepStatus::Failed),
+        "killed" | "stopped" | "cancelled" => Some(StepStatus::Stopped),
+        _ => None,
+    }
+}
+
+fn failure_text(line: &wire::ResultLine) -> String {
+    if let Some(text) = line.result.as_ref().and_then(Value::as_str)
+        && !text.trim().is_empty()
+    {
+        return text.to_string();
+    }
+    let errors: Vec<&str> = line
+        .errors
+        .as_ref()
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    if errors.is_empty() {
+        format!("The turn failed ({}).", line.subtype)
+    } else {
+        errors.join("\n")
+    }
+}
+
+/// The usage windows a `rate_limit_event` reports, as shares used.
+fn rate_limits(info: &Value) -> Vec<RateLimit> {
+    let limit = |name: &str, window: &Value| RateLimit {
+        label: window_label(name),
+        used_percent: window
+            .get("utilization")
+            .and_then(Value::as_f64)
+            .map_or(0.0, |u| (u * 100.0) as f32),
+        resets_ms: window
+            .get("resetsAt")
+            .and_then(Value::as_i64)
+            .map(|s| s * 1000),
+    };
+    match info.get("unifiedWindows").and_then(Value::as_object) {
+        Some(windows) => windows.iter().map(|(name, w)| limit(name, w)).collect(),
+        None => info
+            .get("rateLimitType")
+            .and_then(Value::as_str)
+            .map(|name| vec![limit(name, info)])
+            .unwrap_or_default(),
+    }
+}
+
+fn window_label(name: &str) -> String {
+    match name {
+        "five_hour" => "5-hour limit".into(),
+        "seven_day" => "Weekly limit".into(),
+        "seven_day_opus" => "Weekly limit, Opus".into(),
+        "seven_day_sonnet" => "Weekly limit, Sonnet".into(),
+        other => other.replace('_', " "),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use feresa_protocol::draft_result_text;
+
+    use super::*;
+    use crate::driver::Input;
+
+    #[test]
+    fn a_long_result_is_cut_on_a_character_boundary() {
+        let text = "é".repeat(MAX_RESULT);
+        let (cut, truncated) = capped(text);
+        assert!(truncated);
+        assert!(cut.len() <= MAX_RESULT);
+        assert!(cut.chars().all(|c| c == 'é'));
+    }
+
+    #[test]
+    fn tools_are_described_by_what_they_touch() {
+        let input = serde_json::json!({"file_path": "D:\\work\\notes.md"});
+        assert_eq!(
+            describe("Read", &input),
+            (
+                ToolKind::Read,
+                "notes.md".into(),
+                Some("D:\\work\\notes.md".into())
+            )
+        );
+        let mcp = describe("mcp__github__create_issue", &Value::Null);
+        assert_eq!(mcp.0, ToolKind::Mcp);
+        assert_eq!(mcp.1, "github: create_issue");
+    }
+
+    fn with_models(spec: &ThreadStart) -> Mapper {
+        let mut mapper = Mapper::new(spec, "t");
+        mapper.initialized(&serde_json::json!({"models": [
+            {"value": "default", "resolvedModel": "claude-opus-5-5", "displayName": "Default (recommended)"},
+            {"value": "opus", "resolvedModel": "claude-opus-5-5", "displayName": "Opus 5.5"},
+            {"value": "fable", "resolvedModel": "claude-fable-5-2", "displayName": "Fable 5.2"},
+        ]}));
+        mapper
+    }
+
+    #[test]
+    fn a_full_model_name_becomes_the_choice_that_stands_for_it() {
+        let fresh = with_models(&ThreadStart::default());
+        assert_eq!(fresh.model_choice("claude-opus-5-5".into()), "opus");
+        assert_eq!(fresh.model_choice("claude-fable-5-2".into()), "fable");
+        assert_eq!(
+            fresh.model_choice("claude-other-9".into()),
+            "claude-other-9"
+        );
+
+        let picked_default = with_models(&ThreadStart {
+            model: Some("default".into()),
+            ..ThreadStart::default()
+        });
+        assert_eq!(
+            picked_default.model_choice("claude-opus-5-5".into()),
+            "default"
+        );
+
+        let saved_by_full_name = with_models(&ThreadStart {
+            model: Some("claude-fable-5-2".into()),
+            ..ThreadStart::default()
+        });
+        assert_eq!(saved_by_full_name.meta.model.as_deref(), Some("fable"));
+    }
+
+    #[test]
+    fn a_new_chat_is_in_auto_and_a_plan_goes_back_to_the_mode_before_it() {
+        let mut mapper = Mapper::new(&ThreadStart::default(), "t");
+        assert_eq!(mapper.meta.mode.as_deref(), Some("auto"));
+        assert_eq!(mapper.meta.modes[0].id, "auto");
+        mapper.set_mode("plan".into());
+        assert_eq!(mapper.mode_before_plan(), "auto");
+        mapper.set_mode("acceptEdits".into());
+        mapper.set_mode("plan".into());
+        assert_eq!(mapper.mode_before_plan(), "acceptEdits");
+
+        let started_in_plan = Mapper::new(
+            &ThreadStart {
+                mode: Some("plan".into()),
+                ..ThreadStart::default()
+            },
+            "t",
+        );
+        assert_eq!(started_in_plan.mode_before_plan(), "default");
+    }
+
+    #[test]
+    fn messages_written_during_a_turn_stop_waiting_when_it_ends() {
+        let mut mapper = Mapper::new(&ThreadStart::default(), "t");
+        let send = |id: &str| Input::Send {
+            item_id: ItemId(id.into()),
+            text: id.into(),
+            images: vec![],
+            uuid: format!("uuid-{id}"),
+        };
+        mapper.input(send("first"));
+        mapper.input(send("queued"));
+        assert_eq!(mapper.waiting.len(), 2);
+        mapper.close_turn(TurnOutcome::Completed, None, &mut Vec::new());
+        assert!(mapper.waiting.is_empty());
+    }
+
+    fn tool_use_line(id: &str, name: &str, input: Value) -> String {
+        serde_json::json!({
+            "type": "assistant",
+            "message": {
+                "id": format!("msg-{id}"),
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "tool_use", "id": id, "name": name, "input": input}],
+            },
+            "parent_tool_use_id": null,
+            "session_id": "s",
+        })
+        .to_string()
+    }
+
+    fn tool_result_line(id: &str, text: &str, is_error: bool) -> String {
+        serde_json::json!({
+            "type": "user",
+            "message": {"role": "user", "content": [{
+                "type": "tool_result",
+                "tool_use_id": id,
+                "content": [{"type": "text", "text": text}],
+                "is_error": is_error,
+            }]},
+            "parent_tool_use_id": null,
+            "session_id": "s",
+        })
+        .to_string()
+    }
+
+    /// The body the item `id` was last sent with.
+    fn last_body(effects: &[Effect], id: &str) -> ItemBody {
+        effects
+            .iter()
+            .rev()
+            .find_map(|effect| match effect {
+                Effect::Event(ThreadEvent::Upsert { item }) if item.id.0 == id => {
+                    Some(item.body.clone())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no item {id} in {effects:?}"))
+    }
+
+    #[test]
+    fn draft_tool_becomes_issue_draft_item() {
+        let mut mapper = Mapper::new(&ThreadStart::default(), "t");
+        let input = serde_json::json!({"title": "Crash on save", "body": "Steps."});
+        let effects = mapper.line(&tool_use_line("toolu_1", DRAFT_TOOL, input.clone()), 1);
+        assert_eq!(
+            last_body(&effects, "toolu_1"),
+            ItemBody::IssueDraft {
+                draft_id: None,
+                title: "Crash on save".into(),
+                status: StepStatus::Running,
+            }
+        );
+        let answer = draft_result_text("d-k3x9qa");
+        let effects = mapper.line(&tool_result_line("toolu_1", &answer, false), 2);
+        assert_eq!(
+            last_body(&effects, "toolu_1"),
+            ItemBody::IssueDraft {
+                draft_id: Some("d-k3x9qa".into()),
+                title: "Crash on save".into(),
+                status: StepStatus::Done,
+            }
+        );
+
+        mapper.line(&tool_use_line("toolu_2", DRAFT_TOOL, input), 3);
+        let effects = mapper.line(
+            &tool_result_line("toolu_2", "That chat does not exist.", true),
+            4,
+        );
+        assert_eq!(
+            last_body(&effects, "toolu_2"),
+            ItemBody::IssueDraft {
+                draft_id: None,
+                title: "Crash on save".into(),
+                status: StepStatus::Failed,
+            }
+        );
+
+        let input = serde_json::json!({"title": "Left open"});
+        mapper.line(&tool_use_line("toolu_3", DRAFT_TOOL, input), 5);
+        let effects = mapper.exited(6);
+        assert!(matches!(
+            last_body(&effects, "toolu_3"),
+            ItemBody::IssueDraft {
+                status: StepStatus::Stopped,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn post_tool_is_a_step_titled_posted_issue() {
+        let mut mapper = Mapper::new(&ThreadStart::default(), "t");
+        let draft = serde_json::json!({"draft": "d-k3x9qa"});
+        let effects = mapper.line(&tool_use_line("toolu_1", POST_TOOL, draft.clone()), 1);
+        let ItemBody::ToolStep(step) = last_body(&effects, "toolu_1") else {
+            panic!("not a step");
+        };
+        assert_eq!(
+            (step.kind, step.title.as_str(), step.detail, step.status),
+            (ToolKind::Mcp, "Posted issue", None, StepStatus::Running)
+        );
+        let posted = "Posted d-k3x9qa as #61: https://github.com/o/r/issues/61";
+        let effects = mapper.line(&tool_result_line("toolu_1", posted, false), 2);
+        let ItemBody::ToolStep(step) = last_body(&effects, "toolu_1") else {
+            panic!("not a step");
+        };
+        assert_eq!(step.title, "Posted issue");
+        assert_eq!(step.detail.as_deref(), Some("#61"));
+        assert_eq!(step.status, StepStatus::Done);
+
+        mapper.line(&tool_use_line("toolu_2", POST_TOOL, draft.clone()), 3);
+        let effects = mapper.line(
+            &tool_result_line("toolu_2", "GitHub is not available.", true),
+            4,
+        );
+        let ItemBody::ToolStep(step) = last_body(&effects, "toolu_2") else {
+            panic!("not a step");
+        };
+        assert_eq!((step.detail, step.status), (None, StepStatus::Failed));
+
+        let effects = mapper.line(&tool_use_line("toolu_3", UPDATE_TOOL, draft), 5);
+        let ItemBody::ToolStep(step) = last_body(&effects, "toolu_3") else {
+            panic!("not a step");
+        };
+        assert_eq!(step.title, "Changed a draft");
+    }
+
+    #[test]
+    fn adding_an_id_kind_does_not_rename_the_others() {
+        let mut plain = Mapper::new(&ThreadStart::default(), "t");
+        let mut more = Mapper::new(&ThreadStart::default(), "t");
+        for _ in 0..3 {
+            more.next_id("new");
+            assert_eq!(more.next_id("n"), plain.next_id("n"));
+            assert_eq!(more.next_id("r"), plain.next_id("r"));
+        }
+        assert_eq!(plain.next_id("n"), "t-n4");
+    }
+
+    #[test]
+    fn an_unanswered_context_request_is_replaced_by_the_next() {
+        let mut mapper = Mapper::new(&ThreadStart::default(), "t");
+        mapper.input(Input::ContextUsage);
+        mapper.input(Input::SetMode {
+            mode: "plan".into(),
+        });
+        mapper.input(Input::ContextUsage);
+        let context_asks = mapper
+            .asked
+            .iter()
+            .filter(|(_, asked)| matches!(asked, HostRequest::ContextUsage))
+            .count();
+        assert_eq!(context_asks, 1);
+        assert_eq!(mapper.asked.len(), 2);
+    }
+}

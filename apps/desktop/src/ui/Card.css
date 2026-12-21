@@ -1,0 +1,12 @@
+.card {
+  padding: 14px 16px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  background: var(--surface);
+  box-shadow: var(--sh-card);
+}
+
+.card-flush {
+  overflow: hidden;
+  padding: 0;
+}

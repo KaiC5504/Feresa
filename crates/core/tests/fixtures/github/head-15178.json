@@ -1,0 +1,1 @@
+{"data":{"repository":{"pullRequest":{"number":15178,"title":"Report credential storage failures during token refresh","url":"https://github.com/cli/cli/pull/15178","baseRefName":"trunk","headRefName":"babakks/refresh-storage-errors","isCrossRepository":false}}}}

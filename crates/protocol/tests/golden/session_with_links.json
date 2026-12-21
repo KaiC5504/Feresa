@@ -1,0 +1,27 @@
+{
+  "id": "s1",
+  "project_id": "p1",
+  "title": "Fix #57: Menu tick",
+  "workdir": "D:\\Repos\\Apps\\Feresa-wt\\issue-57",
+  "worktree": { "branch": "issue-57", "base": "main", "made_by_feresa": true },
+  "branch": "issue-57",
+  "pinned": false,
+  "archived": false,
+  "status": "idle",
+  "unread": false,
+  "position": 0,
+  "issue": {
+    "kind": "issue",
+    "number": 57,
+    "title": "Menu tick",
+    "url": "https://github.com/KaiC5504/Feresa/issues/57"
+  },
+  "pull": {
+    "kind": "pull",
+    "number": 62,
+    "title": "Fix #57: Menu tick",
+    "url": "https://github.com/KaiC5504/Feresa/pull/62"
+  },
+  "created_ms": 1766200000000,
+  "updated_ms": 1766200000000
+}

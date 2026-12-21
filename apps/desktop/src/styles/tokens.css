@@ -1,0 +1,61 @@
+:root {
+  --frame: #131313;
+  --page: #191919;
+  --surface: #1f1f1f;
+  --raised: #2a2a2a;
+  --composer: #262626;
+  --text: #eeeeee;
+  --text-2: #b4b4b4;
+  --text-3: #8e8e8e;
+  --line: rgb(255 255 255 / 0.07);
+  --line-2: rgb(255 255 255 / 0.12);
+  --tone: rgb(255 255 255 / 0.07);
+  /* Frost. */
+  --accent-text: #c2e4ff;
+  /* Under the stars of Send and the primary buttons. */
+  --btn-dark: #333333;
+  --btn-dark-hover: #3b3b3b;
+  /* The same blue, deep enough for 3:1 on the light selected tab. */
+  --accent-on-light: #2e7ab8;
+  /* Finished marks are grey, so blue only ever means working. */
+  --done: var(--text-3);
+  /* Only "done on GitHub": an issue closed as completed, a merged pull request. */
+  --done-gh: #b9a7ff;
+  --claude: #d97757;
+  --add: #3dd68c;
+  --del: #ff9592;
+  --warn: #ffca16;
+  --tab-on: #eeeeee;
+  --tab-on-text: #151515;
+  --scrim: rgb(0 0 0 / 0.55);
+  /* Star tiles, made by styles/stars.ts as the window starts. */
+  --stars-page: none;
+  --stars-frame: none;
+  --stars-primary: none;
+  --stars-quiet: none;
+  --r-island: 14px;
+  --r-card: 16px;
+  --r-row: 10px;
+  --r-composer: 20px;
+  --r-pill: 999px;
+  --inset: 8px;
+  --sidebar-w: 280px;
+  --column-w: 1000px;
+  --row-h: 38px;
+  --tab-h: 34px;
+  --btn-h: 34px;
+  --chip-h: 30px;
+  --sh-card: inset 0 1px 0 rgb(255 255 255 / 0.04), 0 8px 18px -8px rgb(0 0 0 / 0.6);
+  --sh-focal: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 20px 40px -16px rgb(0 0 0 / 0.85);
+  --font-ui: "Geist", system-ui, sans-serif;
+  --font-code: "Geist Mono", ui-monospace, monospace;
+  --font-title: "Fraunces Variable", Georgia, serif;
+  --fs: 14px;
+  --fs-code: 12.5px;
+  --fs-title: 29px;
+  --lh: 1.5;
+  --scroll-w: 10px;
+  --scroll-thumb: rgba(255, 255, 255, 0.14);
+  --scroll-thumb-hover: rgba(255, 255, 255, 0.26);
+  --scroll-thumb-active: rgba(255, 255, 255, 0.36);
+}

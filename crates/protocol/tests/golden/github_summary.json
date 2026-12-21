@@ -1,0 +1,17 @@
+{
+  "kind": "pull",
+  "number": 58,
+  "title": "Show the branch in the sidebar",
+  "state": "open",
+  "draft": false,
+  "author": "KaiC5504",
+  "avatar_url": "https://avatars.githubusercontent.com/u/1?s=64&v=4",
+  "created_ms": 1766200000000,
+  "updated_ms": 1766203600000,
+  "comments": 3,
+  "labels": [{ "name": "ui", "color": "1d76db" }],
+  "url": "https://github.com/KaiC5504/Feresa/pull/58",
+  "checks": { "state": "pending", "passed": 4, "failed": 0, "pending": 1 },
+  "review": "approved",
+  "session_id": "s1"
+}

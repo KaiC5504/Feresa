@@ -1,0 +1,290 @@
+import { type Accessor, createComputed, createSignal, For, type JSX, Match, type Setter, Show, Switch } from "solid-js";
+import { useConnection } from "../client/connection";
+import { ChatIcon } from "../chat/icons";
+import { openLink } from "../chat/links";
+import { Markdown } from "../chat/Markdown";
+import type { GithubLink } from "../protocol/GithubLink";
+import type { IssueDraft } from "../protocol/IssueDraft";
+import type { StepStatus } from "../protocol/StepStatus";
+import { messageOf } from "../state/app";
+import { Button } from "../ui/Button";
+import { useDraftsEnv } from "./context";
+import { draftsOf } from "./draftsStore";
+import { DraftMark, ExternalMark, IssueMark } from "./icons";
+import "./drafts.css";
+
+type Open = [Accessor<boolean>, Setter<boolean>];
+
+/**
+ * One draft issue. With no draft id yet it stands for Claude's `draft_issue` call; with one it always
+ * shows the draft as the core has it now, whoever changed it last.
+ */
+export function DraftCard(props: {
+  draftId?: string;
+  draft?: IssueDraft;
+  title: string;
+  status: StepStatus;
+  onOpenIssue(link: GithubLink): void;
+  /** Whether the card is open, kept by a caller whose rows come and go, such as the chat's. */
+  open?: Open;
+}) {
+  const drafts = draftsOf(useConnection());
+  createComputed(() => {
+    if (props.draft !== undefined) drafts.keep(props.draft);
+  });
+  const id = () => props.draftId ?? props.draft?.id;
+  const entry = () => {
+    const known = id();
+    return known === undefined ? undefined : drafts.entry(known);
+  };
+  const ready = () => {
+    const now = entry();
+    return now?.state === "ready" ? now.draft : undefined;
+  };
+  const failed = () => {
+    const now = entry();
+    return now?.state === "failed" ? now.message : undefined;
+  };
+  const working = () => props.status === "pending" || props.status === "running";
+
+  return (
+    <Switch>
+      <Match when={ready()}>
+        {(draft) => <Ready draft={draft()} open={props.open} onOpenIssue={props.onOpenIssue} />}
+      </Match>
+      <Match when={id() === undefined}>
+        <Quiet title={props.title}>{working() ? "Drafting…" : "Couldn't draft this issue"}</Quiet>
+      </Match>
+      <Match when={entry()?.state === "gone"}>
+        <Quiet title={props.title}>This draft is gone</Quiet>
+      </Match>
+      <Match when={failed()}>
+        {(message) => (
+          <Quiet
+            title={props.title}
+            end={
+              <Button size="sm" onClick={() => drafts.reload(id()!)}>
+                Retry
+              </Button>
+            }
+          >
+            {message()}
+          </Quiet>
+        )}
+      </Match>
+      <Match when={true}>
+        <Quiet title={props.title}>
+          <span class="draft-kind">Draft issue</span>
+        </Quiet>
+      </Match>
+    </Switch>
+  );
+}
+
+/** A card with nothing to open or press. */
+function Quiet(props: { title: string; end?: JSX.Element; children: JSX.Element }) {
+  return (
+    <div class="draft-card draft-quiet">
+      <div class="draft-head">
+        <DraftMark />
+        <span class="draft-title">{props.title}</span>
+        <Show when={props.end}>
+          <span class="draft-acts">{props.end}</span>
+        </Show>
+        <span class="draft-meta">{props.children}</span>
+      </div>
+    </div>
+  );
+}
+
+function Ready(props: { draft: IssueDraft; open?: Open; onOpenIssue(link: GithubLink): void }) {
+  const drafts = draftsOf(useConnection());
+  const env = useDraftsEnv();
+  const [open, setOpen] = props.open ?? createSignal(false);
+  const [editing, setEditing] = createSignal(false);
+  const [title, setTitle] = createSignal("");
+  const [body, setBody] = createSignal("");
+  // What the owner did shows at once; the core's reply then takes its place.
+  const [saving, setSaving] = createSignal<{ title: string; body: string }>();
+  const [busy, setBusy] = createSignal<"post" | "discard">();
+  const [problem, setProblem] = createSignal<string>();
+
+  const shown = () => ({ ...props.draft, ...saving() });
+  const state = () => (busy() === "discard" ? "discarded" : props.draft.state);
+  const repo = () => env.repoOf(props.draft.project_id);
+  const posted = () => (state() === "posted" ? props.draft.posted : undefined);
+  // Posting sends the core's copy, so it waits for an edit to be saved and the save to land.
+  const postHeld = () => busy() !== undefined || editing() || saving() !== undefined;
+
+  function act(kind: "post" | "discard") {
+    setBusy(kind);
+    setProblem();
+    const id = props.draft.id;
+    (kind === "post" ? drafts.post(id) : drafts.discard(id)).then(
+      () => setBusy(),
+      (error: unknown) => {
+        setBusy();
+        setProblem(messageOf(error));
+      },
+    );
+  }
+
+  function edit() {
+    setTitle(shown().title);
+    setBody(shown().body);
+    setProblem();
+    setEditing(true);
+  }
+
+  function save() {
+    const next = { title: title().trim(), body: body() };
+    setSaving(next);
+    setEditing(false);
+    drafts.update({ draft_id: props.draft.id, ...next }).then(
+      () => setSaving(),
+      (error: unknown) => {
+        setSaving();
+        setProblem(messageOf(error));
+        if (state() === "draft") setEditing(true);
+      },
+    );
+  }
+
+  const toggle = (event: MouseEvent) => {
+    if ((event.target as Element).closest("button, a")) return;
+    setOpen((now) => !now);
+  };
+
+  return (
+    <Show
+      when={state() !== "discarded"}
+      fallback={
+        <div class="draft-card draft-quiet draft-discarded">
+          <div class="draft-head">
+            <DraftMark />
+            <span class="draft-title">{shown().title}</span>
+            <span class="draft-meta">Discarded</span>
+          </div>
+        </div>
+      }
+    >
+      <div class="draft-card" classList={{ "draft-open": open() }}>
+        <div class="draft-head draft-toggle" onClick={toggle}>
+          <Show when={posted()} fallback={<DraftMark />}>
+            <IssueMark state="open" />
+          </Show>
+          <span class="draft-title">{shown().title}</span>
+          <span class="draft-acts">
+            <Show when={state() === "draft"}>
+              <Button kind="primary" size="sm" disabled={postHeld()} onClick={() => act("post")}>
+                {busy() === "post" ? "Posting…" : "Post"}
+              </Button>
+            </Show>
+            <button
+              type="button"
+              class="draft-chevron"
+              aria-expanded={open()}
+              aria-label={open() ? "Hide draft" : "Show draft"}
+              onClick={() => setOpen((now) => !now)}
+            >
+              <ChatIcon name="chev-d" />
+            </button>
+          </span>
+          <span class="draft-meta">
+            <Show when={posted()} fallback={<span class="draft-kind">Draft issue</span>}>
+              {(link) => (
+                <>
+                  <span class="draft-number">{`#${link().number}`}</span>
+                  <span>Posted</span>
+                </>
+              )}
+            </Show>
+            <For each={shown().labels}>
+              {(name) => (
+                <span class="draft-label">
+                  <i />
+                  {name}
+                </span>
+              )}
+            </For>
+          </span>
+        </div>
+        <Show when={problem()}>{(text) => <p class="draft-problem">{text()}</p>}</Show>
+        <Show when={open()}>
+          <div class="draft-body">
+            <Show
+              when={editing() && state() === "draft"}
+              fallback={
+                <>
+                  <div class="draft-text">
+                    <Show when={shown().body.trim() !== ""} fallback={<p class="draft-empty">No description</p>}>
+                      <Markdown text={shown().body} />
+                    </Show>
+                  </div>
+                  <div class="draft-foot">
+                    <Show
+                      when={posted()}
+                      fallback={
+                        <>
+                          <span class="draft-hint">{repo() === undefined ? "Draft" : `Draft · goes to ${repo()}`}</span>
+                          <Button kind="ghost" size="sm" disabled={busy() !== undefined} onClick={() => act("discard")}>
+                            Discard
+                          </Button>
+                          <Button kind="ghost" size="sm" disabled={busy() !== undefined} onClick={edit}>
+                            <ChatIcon name="edit" />
+                            Edit
+                          </Button>
+                          <Button kind="primary" size="sm" disabled={postHeld()} onClick={() => act("post")}>
+                            {busy() === "post" ? "Posting…" : "Post"}
+                          </Button>
+                        </>
+                      }
+                    >
+                      {(link) => (
+                        <>
+                          <span class="draft-hint">
+                            {repo() === undefined ? `Posted as #${link().number}` : `Posted to ${repo()} as #${link().number}`}
+                          </span>
+                          <Button kind="ghost" size="sm" onClick={() => openLink(link().url)}>
+                            <ExternalMark />
+                            GitHub
+                          </Button>
+                          <Button size="sm" onClick={() => props.onOpenIssue(link())}>
+                            Open
+                          </Button>
+                        </>
+                      )}
+                    </Show>
+                  </div>
+                </>
+              }
+            >
+              <div class="draft-edit">
+                <input
+                  class="draft-field"
+                  aria-label="Title"
+                  value={title()}
+                  onInput={(event) => setTitle(event.currentTarget.value)}
+                />
+                <textarea
+                  class="draft-field draft-area"
+                  aria-label="Description"
+                  value={body()}
+                  onInput={(event) => setBody(event.currentTarget.value)}
+                />
+              </div>
+              <div class="draft-foot">
+                <Button kind="ghost" size="sm" onClick={() => setEditing(false)}>
+                  Cancel
+                </Button>
+                <Button size="sm" disabled={title().trim() === ""} onClick={save}>
+                  Save
+                </Button>
+              </div>
+            </Show>
+          </div>
+        </Show>
+      </div>
+    </Show>
+  );
+}

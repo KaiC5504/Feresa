@@ -1,0 +1,486 @@
+//! GitHub through the installed `gh`: GraphQL to read, REST to write, so Feresa never holds a
+//! token of its own.
+
+mod gh;
+mod images;
+mod links;
+mod parse;
+mod queries;
+mod remembered;
+mod writes;
+
+use std::time::Duration;
+
+use feresa_protocol::{
+    FileDiff, GhState, GithubCounts, GithubIssue, GithubItemParams, GithubKind, GithubLink,
+    GithubListParams, GithubMeta, GithubPage, GithubPull, GithubRepo, GithubStatus, GithubSummary,
+    Project, ProjectId, RpcError, Session,
+};
+use serde_json::{Value, json};
+
+pub use self::gh::{FakeGh, GhCall, GhError, GhOutput, GhRunner, SystemGh};
+pub use self::images::Images;
+pub use self::links::link_session_pull;
+pub(crate) use self::links::{PullLookups, link_listed_pulls, link_session_pull_or_log};
+use self::remembered::Key;
+pub(crate) use self::writes::pull_head;
+pub use self::writes::{comment, create_issue, create_pr, pr_preview, set_state};
+use crate::Core;
+use crate::router::{conflict, github_unavailable, internal, not_found, unavailable};
+use crate::store::{projects, sessions};
+
+const GH_LIMIT: Duration = Duration::from_secs(30);
+const MISSING: &str = "gh is not installed. Install it with winget install GitHub.cli.";
+const SIGNED_OUT: &str = "gh is signed out. Run gh auth login.";
+const NO_REMOTE: &str = "This project has no GitHub remote.";
+const NOTHING_KEPT: &str = "Feresa has kept no copy of this yet.";
+/// What `gh` exits with when it needs a login.
+const AUTH_NEEDED: i32 = 4;
+/// Asks REST for GitHub's rendered HTML beside the Markdown.
+const FULL_JSON: &str = "Accept: application/vnd.github.full+json";
+
+/// Runs `gh` through the core's runner within the time limit, whatever the runner.
+async fn timed(
+    core: &Core,
+    args: Vec<String>,
+    stdin: Option<Vec<u8>>,
+) -> Result<GhOutput, GhError> {
+    match tokio::time::timeout(GH_LIMIT, core.config.gh.run(args, stdin)).await {
+        Ok(result) => result,
+        Err(_) => Err(GhError::TimedOut),
+    }
+}
+
+/// What `gh` printed, when it succeeded.
+async fn run(core: &Core, args: Vec<String>, stdin: Option<Vec<u8>>) -> Result<Vec<u8>, RpcError> {
+    let output = timed(core, args, stdin)
+        .await
+        .map_err(|err| github_unavailable(err.to_string()))?;
+    if output.status == 0 {
+        Ok(output.stdout)
+    } else {
+        Err(failed(&output))
+    }
+}
+
+fn failed(output: &GhOutput) -> RpcError {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if output.status == AUTH_NEEDED || stderr.contains("gh auth login") {
+        return github_unavailable(SIGNED_OUT);
+    }
+    let body: Option<Value> = serde_json::from_slice(&output.stdout).ok();
+    let errors = body
+        .as_ref()
+        .and_then(|body| body["errors"].as_array())
+        .cloned()
+        .unwrap_or_default();
+    // gh may print hints before or after its error, indented under a `hint:` line.
+    let line = stderr
+        .lines()
+        .map(str::trim_end)
+        .find(|line| {
+            !line.is_empty() && !line.starts_with("hint:") && !line.starts_with(char::is_whitespace)
+        })
+        .unwrap_or("gh failed.");
+    let line = line.strip_prefix("gh: ").unwrap_or(line);
+    let line = line.strip_prefix("GraphQL: ").unwrap_or(line);
+    let mut message = format!("GitHub said: {line}");
+    // REST keeps its reasons in the body gh prints, such as an existing pull request.
+    for reason in errors.iter().filter_map(|error| error["message"].as_str()) {
+        if !message.contains(reason) {
+            message.push(' ');
+            message.push_str(reason);
+        }
+    }
+    let not_there =
+        stderr.contains("(HTTP 404)") || errors.iter().any(|error| error["type"] == "NOT_FOUND");
+    if not_there {
+        not_found(message)
+    } else if stderr.contains("(HTTP 422)") {
+        conflict(message)
+    } else {
+        unavailable(message)
+    }
+}
+
+fn unreadable(err: anyhow::Error) -> RpcError {
+    internal(err.context("reading GitHub's answer"))
+}
+
+/// The project and the GitHub repository its `origin` points at.
+pub(crate) async fn repo_of(
+    core: &Core,
+    project_id: &ProjectId,
+) -> Result<(Project, GithubRepo), RpcError> {
+    let id = project_id.clone();
+    let project = core
+        .store
+        .call(move |db| projects::get(db, &id))
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| not_found("That project is not in Feresa."))?;
+    let repo = project
+        .github
+        .clone()
+        .ok_or_else(|| github_unavailable(NO_REMOTE))?;
+    Ok((project, repo))
+}
+
+/// Runs a GraphQL query and returns its `data`. Text variables go as raw fields (`-f`), so a
+/// value starting with `@` is never read as a file name; the others are typed (`-F`).
+pub(crate) async fn gql(core: &Core, query: &str, vars: Value) -> Result<Value, RpcError> {
+    let mut args = vec![
+        "api".to_owned(),
+        "graphql".to_owned(),
+        "-f".to_owned(),
+        format!("query={query}"),
+    ];
+    if let Value::Object(vars) = vars {
+        for (name, value) in vars {
+            match value {
+                Value::Null => {}
+                Value::String(text) => args.extend(["-f".to_owned(), format!("{name}={text}")]),
+                other => args.extend(["-F".to_owned(), format!("{name}={other}")]),
+            }
+        }
+    }
+    let stdout = run(core, args, None).await?;
+    let mut answer: Value =
+        serde_json::from_slice(&stdout).map_err(|err| unreadable(anyhow::Error::new(err)))?;
+    Ok(answer["data"].take())
+}
+
+/// Calls GitHub's REST API with `body` as JSON on stdin; `Null` when GitHub answers nothing.
+pub(crate) async fn rest(
+    core: &Core,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+) -> Result<Value, RpcError> {
+    let mut args: Vec<String> = ["api", "--method", method, "-H", FULL_JSON, path]
+        .map(str::to_owned)
+        .into();
+    let stdin = body.map(|body| {
+        args.extend(["--input".to_owned(), "-".to_owned()]);
+        body.to_string().into_bytes()
+    });
+    let stdout = run(core, args, stdin).await?;
+    if stdout.iter().all(u8::is_ascii_whitespace) {
+        return Ok(Value::Null);
+    }
+    serde_json::from_slice(&stdout).map_err(|err| unreadable(anyhow::Error::new(err)))
+}
+
+fn repo_vars(repo: &GithubRepo) -> Value {
+    json!({ "owner": repo.owner, "name": repo.repo })
+}
+
+fn item_vars(repo: &GithubRepo, number: u32) -> Value {
+    json!({ "owner": repo.owner, "name": repo.repo, "number": number })
+}
+
+fn missing_item(kind: GithubKind, number: u32) -> RpcError {
+    not_found(match kind {
+        GithubKind::Issue => format!("There is no issue #{number}."),
+        GithubKind::Pull => format!("There is no pull request #{number}."),
+    })
+}
+
+pub async fn status(core: &Core) -> Result<GithubStatus, RpcError> {
+    let args = ["auth", "status", "--hostname", "github.com"]
+        .map(str::to_owned)
+        .into();
+    match timed(core, args, None).await {
+        Err(GhError::Missing) => Ok(GithubStatus {
+            state: GhState::Missing,
+            login: None,
+            message: Some(MISSING.to_owned()),
+        }),
+        Err(err) => Err(github_unavailable(err.to_string())),
+        Ok(output) if output.status == 0 => {
+            // Which stream gh writes this to has changed between versions.
+            let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+            text.push_str(&String::from_utf8_lossy(&output.stderr));
+            Ok(GithubStatus {
+                state: GhState::Ready,
+                login: parse::signed_in_login(&text),
+                message: None,
+            })
+        }
+        Ok(_) => Ok(GithubStatus {
+            state: GhState::SignedOut,
+            login: None,
+            message: Some(SIGNED_OUT.to_owned()),
+        }),
+    }
+}
+
+pub async fn counts(core: &Core, project_id: &ProjectId) -> Result<GithubCounts, RpcError> {
+    let (_, repo) = repo_of(core, project_id).await?;
+    let data = gql(core, queries::COUNTS, repo_vars(&repo)).await?;
+    parse::counts(data).map_err(unreadable)
+}
+
+pub async fn meta(core: &Core, project_id: &ProjectId) -> Result<GithubMeta, RpcError> {
+    let (_, repo) = repo_of(core, project_id).await?;
+    let data = gql(core, queries::META, repo_vars(&repo)).await?;
+    parse::meta(data).map_err(unreadable)
+}
+
+/// The search GitHub runs for a list: the repository, the kind and state, the owner's own
+/// words and qualifiers, newest first unless they name a sort of their own.
+fn search(repo: &GithubRepo, kind: GithubKind, closed: bool, query: &str) -> String {
+    let kind = match kind {
+        GithubKind::Issue => "issue",
+        GithubKind::Pull => "pr",
+    };
+    let state = if closed { "closed" } else { "open" };
+    let mut search = format!("repo:{}/{} is:{kind} is:{state}", repo.owner, repo.repo);
+    let query = query.split_whitespace().collect::<Vec<_>>().join(" ");
+    if !query.is_empty() {
+        search.push(' ');
+        search.push_str(&query);
+    }
+    if !query.split(' ').any(|word| word.starts_with("sort:")) {
+        search.push_str(" sort:created-desc");
+    }
+    search
+}
+
+/// The kept copy when `cached` asks for it, or `None` to ask GitHub.
+async fn kept<T: serde::de::DeserializeOwned + Send + 'static>(
+    core: &Core,
+    cached: Option<bool>,
+    key: Option<Key<'_>>,
+) -> Result<Option<T>, RpcError> {
+    if cached != Some(true) {
+        return Ok(None);
+    }
+    let Some(key) = key else {
+        return Err(not_found(NOTHING_KEPT));
+    };
+    match remembered::read(core, key).await {
+        Some(value) => Ok(Some(value)),
+        None => Err(not_found(NOTHING_KEPT)),
+    }
+}
+
+pub async fn list(core: &Core, params: &GithubListParams) -> Result<GithubPage, RpcError> {
+    let (project, repo) = repo_of(core, &params.project_id).await?;
+    let first_page = params.cursor.is_none() && params.query.trim().is_empty();
+    let key = || {
+        first_page.then_some(Key::List {
+            project: &project.id,
+            kind: params.kind,
+            closed: params.closed,
+        })
+    };
+    let mut page = match kept(core, params.cached, key()).await? {
+        Some(page) => page,
+        None => {
+            let vars = json!({
+                "q": search(&repo, params.kind, params.closed, &params.query),
+                "after": params.cursor,
+            });
+            let data = gql(core, queries::LIST, vars).await?;
+            let page = parse::page(data).map_err(unreadable)?;
+            if let Some(key) = key() {
+                remembered::write(core, key, &page).await;
+            }
+            page
+        }
+    };
+    // Sessions are the core's own, so a kept copy is marked as freshly as a new one.
+    mark_sessions(core, &project.id, &mut page.items).await?;
+    Ok(page)
+}
+
+pub async fn issue(core: &Core, params: &GithubItemParams) -> Result<GithubIssue, RpcError> {
+    let (project_id, number) = (&params.project_id, params.number);
+    let (_, repo) = repo_of(core, project_id).await?;
+    let key = || Key::Item {
+        project: project_id,
+        kind: GithubKind::Issue,
+        number,
+    };
+    let mut issue: GithubIssue = match kept(core, params.cached, Some(key())).await? {
+        Some(issue) => issue,
+        None => {
+            let data = gql(core, queries::ISSUE, item_vars(&repo, number)).await?;
+            let issue = parse::issue(data)
+                .map_err(unreadable)?
+                .ok_or_else(|| missing_item(GithubKind::Issue, number))?;
+            remembered::write(core, key(), &issue).await;
+            issue
+        }
+    };
+    mark_sessions(core, project_id, std::slice::from_mut(&mut issue.summary)).await?;
+    Ok(issue)
+}
+
+pub async fn pull(core: &Core, params: &GithubItemParams) -> Result<GithubPull, RpcError> {
+    let (project_id, number) = (&params.project_id, params.number);
+    let (_, repo) = repo_of(core, project_id).await?;
+    let key = || Key::Item {
+        project: project_id,
+        kind: GithubKind::Pull,
+        number,
+    };
+    let mut pull: GithubPull = match kept(core, params.cached, Some(key())).await? {
+        Some(pull) => pull,
+        None => {
+            let vars = item_vars(&repo, number);
+            let (data, commits) = tokio::try_join!(
+                gql(core, queries::PULL, vars.clone()),
+                gql(core, queries::PULL_COMMITS, vars),
+            )?;
+            let pull = parse::pull(with_commits(data, commits))
+                .map_err(unreadable)?
+                .ok_or_else(|| missing_item(GithubKind::Pull, number))?;
+            remembered::write(core, key(), &pull).await;
+            pull
+        }
+    };
+    mark_sessions(core, project_id, std::slice::from_mut(&mut pull.summary)).await?;
+    Ok(pull)
+}
+
+/// Puts the commits and checks `PULL_COMMITS` answered into the pull request `PULL` answered.
+fn with_commits(mut data: Value, mut commits: Value) -> Value {
+    let from = commits.pointer_mut("/repository/pullRequest");
+    let into = data
+        .pointer_mut("/repository/pullRequest")
+        .and_then(Value::as_object_mut);
+    if let (Some(into), Some(from)) = (into, from) {
+        for part in ["allCommits", "lastCommit"] {
+            into.insert(part.to_owned(), from[part].take());
+        }
+    }
+    data
+}
+
+const FILES_PER_PAGE: usize = 100;
+/// GitHub lists at most 3000 files of a pull request.
+const MAX_FILE_PAGES: usize = 30;
+
+pub async fn pull_files(core: &Core, params: &GithubItemParams) -> Result<Vec<FileDiff>, RpcError> {
+    let (project_id, number) = (&params.project_id, params.number);
+    let key = || Key::Files {
+        project: project_id,
+        number,
+    };
+    let (_, repo) = repo_of(core, project_id).await?;
+    if let Some(files) = kept(core, params.cached, Some(key())).await? {
+        return Ok(files);
+    }
+    let page = |n: usize| file_page(core, &repo, number, n);
+    // Pages after the first are asked as soon as their count is known, all at once.
+    let rest = async {
+        let count = changed_files(core, project_id, &repo, number).await;
+        let pages = count
+            .map_or(1, |count| (count as usize).div_ceil(FILES_PER_PAGE))
+            .clamp(1, MAX_FILE_PAGES);
+        let rest = futures_util::future::try_join_all((2..=pages).map(page)).await?;
+        Ok::<_, RpcError>((pages, rest))
+    };
+    let (first, (mut pages, rest)) = tokio::try_join!(page(1), rest)?;
+    let mut full = first.len() == FILES_PER_PAGE;
+    let mut files = first;
+    for more in rest {
+        full = more.len() == FILES_PER_PAGE;
+        files.extend(more);
+    }
+    // The count was unknown or old: go on while pages come back full.
+    while full && pages < MAX_FILE_PAGES {
+        pages += 1;
+        let more = page(pages).await?;
+        full = more.len() == FILES_PER_PAGE;
+        files.extend(more);
+    }
+    remembered::write(core, key(), &files).await;
+    Ok(files)
+}
+
+async fn file_page(
+    core: &Core,
+    repo: &GithubRepo,
+    number: u32,
+    page: usize,
+) -> Result<Vec<FileDiff>, RpcError> {
+    let path = format!(
+        "repos/{}/{}/pulls/{number}/files?per_page={FILES_PER_PAGE}&page={page}",
+        repo.owner, repo.repo
+    );
+    let stdout = run(core, vec!["api".to_owned(), path], None).await?;
+    parse::files(&stdout).map_err(unreadable)
+}
+
+/// How many files the pull request changes: from its kept copy when there is one, else asked.
+/// `None` when GitHub cannot say.
+async fn changed_files(
+    core: &Core,
+    project_id: &ProjectId,
+    repo: &GithubRepo,
+    number: u32,
+) -> Option<u32> {
+    let key = Key::Item {
+        project: project_id,
+        kind: GithubKind::Pull,
+        number,
+    };
+    if let Some(pull) = remembered::read::<GithubPull>(core, key).await {
+        return Some(pull.changed_files);
+    }
+    let data = gql(core, queries::PULL_SIZE, item_vars(repo, number))
+        .await
+        .ok()?;
+    data.pointer("/repository/pullRequest/changedFiles")?
+        .as_u64()
+        .map(|count| count as u32)
+}
+
+pub async fn summary(
+    core: &Core,
+    project_id: &ProjectId,
+    kind: GithubKind,
+    number: u32,
+) -> Result<GithubSummary, RpcError> {
+    let (_, repo) = repo_of(core, project_id).await?;
+    let data = gql(core, queries::SUMMARY, item_vars(&repo, number)).await?;
+    let mut summary = parse::summary(data)
+        .map_err(unreadable)?
+        .filter(|summary| summary.kind == kind)
+        .ok_or_else(|| missing_item(kind, number))?;
+    links::refresh_pull_links(core, project_id, &summary).await?;
+    mark_sessions(core, project_id, std::slice::from_mut(&mut summary)).await?;
+    Ok(summary)
+}
+
+/// Marks each item with the project's most recently updated session linked to it.
+async fn mark_sessions(
+    core: &Core,
+    project_id: &ProjectId,
+    items: &mut [GithubSummary],
+) -> Result<(), RpcError> {
+    let id = project_id.clone();
+    let sessions = core
+        .store
+        .call(move |db| sessions::list(db, Some(&id)))
+        .await
+        .map_err(internal)?;
+    for item in items {
+        item.session_id = sessions
+            .iter()
+            .find(|session| linked(session, item.kind, item.number))
+            .map(|session| session.id.clone());
+    }
+    Ok(())
+}
+
+fn linked(session: &Session, kind: GithubKind, number: u32) -> bool {
+    let is_it = |link: &GithubLink| link.kind == kind && link.number == number;
+    match kind {
+        GithubKind::Issue => session.issue.iter().chain(&session.more_issues).any(is_it),
+        GithubKind::Pull => session.pull.iter().any(is_it),
+    }
+}

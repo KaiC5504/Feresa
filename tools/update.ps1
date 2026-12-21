@@ -1,0 +1,82 @@
+#Requires -Version 7
+<#
+.SYNOPSIS
+Builds Feresa and stages it for the running app to swap in.
+
+.DESCRIPTION
+Builds the release app into target\next, so a build in target\release is never
+touched, then copies feresa.exe, feresa-core.exe, feresa-helper.exe (when the workspace
+has the helper) and manifest.json into <data dir>\update. The running app sees the staged build
+within a minute and offers "Update". Nothing is stopped here.
+
+.PARAMETER DataDir
+The app's data folder; %LOCALAPPDATA%\Feresa by default, %LOCALAPPDATA%\Feresa Dev with -Dev.
+
+.PARAMETER Dev
+Builds and stages the debug app, Feresa Dev, instead.
+#>
+param([string]$DataDir, [switch]$Dev)
+
+$ErrorActionPreference = 'Stop'
+$repo = Split-Path -Parent $PSScriptRoot
+$target = Join-Path $repo 'target\next'
+$profileName = if ($Dev) { 'debug' } else { 'release' }
+$built = Join-Path $target $profileName
+if (-not $DataDir) { $DataDir = Join-Path $env:LOCALAPPDATA ($Dev ? 'Feresa Dev' : 'Feresa') }
+
+$withHelper = Test-Path (Join-Path $repo 'crates\helper\Cargo.toml')
+$cargoArgs = @('build', '-p', 'feresa-core', '--target-dir', $target, '--manifest-path', (Join-Path $repo 'Cargo.toml'))
+if ($withHelper) { $cargoArgs += @('-p', 'feresa-helper') }
+if (-not $Dev) { $cargoArgs += '--release' }
+cargo @cargoArgs
+if ($LASTEXITCODE -ne 0) { throw 'Building feresa-core failed.' }
+
+$before = $env:CARGO_TARGET_DIR
+$env:CARGO_TARGET_DIR = $target
+Push-Location (Join-Path $repo 'apps\desktop')
+try {
+    if ($Dev) { npm run tauri build -- --debug --no-bundle } else { npm run tauri build -- --no-bundle }
+    if ($LASTEXITCODE -ne 0) { throw 'Building the window, feresa.exe, failed.' }
+} finally {
+    Pop-Location
+    $env:CARGO_TARGET_DIR = $before
+}
+
+$core = Join-Path $built 'feresa-core.exe'
+$desktop = Join-Path $built 'feresa.exe'
+$helper = Join-Path $built 'feresa-helper.exe'
+# "feresa-core 0.1.0 (protocol 4, schema 8, helper-protocol 1-2)"; older cores leave out the helper range.
+$version = & $core --version
+if ($version -notmatch '^feresa-core (\S+) \(protocol (\d+), schema (\d+)(?:, helper-protocol (\d+)-(\d+))?\)') { throw "Unexpected version line from feresa-core: $version" }
+$line = $Matches.Clone()
+# The app checks the staged programs against these, so it never swaps in one still being copied.
+function Get-Stamp([string]$Path) {
+    [ordered]@{
+        size   = (Get-Item $Path).Length
+        sha256 = (Get-FileHash -Algorithm SHA256 $Path).Hash.ToLowerInvariant()
+    }
+}
+$manifest = [ordered]@{
+    app_version      = $line[1]
+    protocol_version = [int]$line[2]
+    schema_version   = [int]$line[3]
+    built_ms         = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    desktop          = Get-Stamp $desktop
+    core             = Get-Stamp $core
+}
+if ($withHelper) { $manifest.helper = Get-Stamp $helper }
+if ($line[4]) { $manifest.helper_protocol = @([int]$line[4], [int]$line[5]) }
+
+$update = Join-Path $DataDir 'update'
+New-Item -ItemType Directory -Force $update | Out-Null
+# The manifest goes last, so the app never sees one whose programs are still being copied.
+$manifestPath = Join-Path $update 'manifest.json'
+if (Test-Path $manifestPath) { Remove-Item $manifestPath }
+$programs = @($desktop, $core)
+if ($withHelper) { $programs += $helper } else { Remove-Item (Join-Path $update 'feresa-helper.exe') -ErrorAction Ignore }
+Copy-Item $programs -Destination $update
+$manifest | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8NoBOM $manifestPath
+
+Write-Host "Staged Feresa $($manifest.app_version) (protocol $($manifest.protocol_version)) in $update"
+Get-ChildItem $update | ForEach-Object { Write-Host ("  {0,-22} {1,12:N0} bytes" -f $_.Name, $_.Length) }
+Write-Host 'The running app offers "Update" within a minute.'

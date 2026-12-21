@@ -1,0 +1,139 @@
+.diff {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.diff-file {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--r-row);
+  background: var(--surface);
+}
+
+.diff-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-2);
+}
+
+.diff-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.diff-counts {
+  display: inline-flex;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.diff-counts b {
+  font-weight: 600;
+}
+
+.diff-added {
+  color: var(--add);
+}
+
+.diff-removed {
+  color: var(--del);
+}
+
+.diff-body {
+  overflow-x: auto;
+}
+
+.diff-lines {
+  width: max-content;
+  min-width: 100%;
+  padding: 8px 0;
+  font: var(--fs-code) / 1.65 var(--font-code);
+  font-variant-ligatures: none;
+  tab-size: 4;
+}
+
+.diff-line {
+  display: flex;
+  white-space: pre;
+}
+
+.diff-num {
+  flex: none;
+  width: 5ch;
+  padding-right: 1ch;
+  color: var(--text-3);
+  text-align: right;
+  user-select: none;
+}
+
+.diff-sign {
+  flex: none;
+  width: 2.5ch;
+  color: var(--text-3);
+  text-align: center;
+  user-select: none;
+}
+
+.diff-text {
+  padding-right: 16px;
+  color: var(--text-2);
+}
+
+.diff-line-add {
+  background: color-mix(in srgb, var(--add) 10%, transparent);
+}
+
+.diff-line-del {
+  background: color-mix(in srgb, var(--del) 10%, transparent);
+}
+
+/* The grey numbers drop under 4.5:1 on the tinted rows. */
+:is(.diff-line-add, .diff-line-del) .diff-num {
+  color: var(--text-2);
+}
+
+.diff-line-add .diff-sign {
+  color: var(--add);
+}
+
+.diff-line-del .diff-sign {
+  color: var(--del);
+}
+
+.diff-gap {
+  padding-left: 6ch;
+  color: var(--text-3);
+}
+
+.diff-more {
+  padding: 8px 12px;
+  border-top: 1px solid var(--line);
+  color: var(--text-3);
+  font-size: 0.9em;
+}
+
+/* Each side scrolls sideways on its own; rows stay level because neither side wraps. */
+.diff-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+.diff-split-side {
+  overflow-x: auto;
+}
+
+.diff-split-side + .diff-split-side {
+  border-left: 1px solid var(--line);
+}
+
+.diff-line-none {
+  background: var(--page);
+}

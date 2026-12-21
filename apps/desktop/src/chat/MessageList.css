@@ -1,0 +1,84 @@
+/*
+ * The list passes behind the composer but ends above its rounded bottom corners, so nothing of it
+ * shows under the composer; scrolled to the end, its last item stops 24 px above the composer.
+ * The right padding gives up the scrollbar strip so the column stays centred.
+ */
+.chat-scroll {
+  position: absolute;
+  inset: 0 0 calc(var(--dock-gap) + var(--meta-h) + var(--r-composer));
+  overflow-x: hidden;
+  overflow-y: auto;
+  /* The list keeps the reader's place itself; the browser's own anchoring would correct twice. */
+  overflow-anchor: none;
+  padding: 8px calc(28px - var(--scroll-w))
+    calc(var(--dock-h) - var(--dock-gap) - var(--meta-h) - var(--r-composer) + 24px) 28px;
+  scrollbar-gutter: stable;
+}
+
+.chat-space {
+  position: relative;
+  max-width: var(--column-w);
+  margin: 0 auto;
+}
+
+.chat-window {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+}
+
+.chat-row {
+  min-width: 0;
+  padding-top: 16px;
+}
+
+.chat-row[data-group="middle"],
+.chat-row[data-group="last"] {
+  padding-top: 0;
+}
+
+.chat-loading,
+.chat-empty {
+  position: absolute;
+  top: 24px;
+  right: calc(28px - var(--scroll-w));
+  left: 28px;
+  max-width: var(--column-w);
+  margin: 0 auto;
+}
+
+.chat-loading {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.chat-empty {
+  color: var(--text-3);
+}
+
+.chat-jump {
+  position: absolute;
+  bottom: calc(var(--dock-h) + 12px);
+  left: 50%;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--chip-h);
+  padding: 0 14px 0 10px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-pill);
+  background: var(--surface);
+  box-shadow: var(--sh-card);
+  color: var(--text-2);
+  font-size: 0.9em;
+  font-weight: 600;
+  white-space: nowrap;
+  transform: translateX(-50%);
+}
+
+.chat-jump:hover {
+  color: var(--text);
+}

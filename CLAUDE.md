@@ -1,0 +1,27 @@
+# Feresa
+
+Read `docs/brief.md` (what stands and the owner's standing rules) before changing anything, and `docs/progress.md` when you build, run, update or check.
+
+`docs/decisions.md` holds what the owner decided, by topic. List its sections with `grep -n '^## ' docs/decisions.md` and read only the ones for your topic; pass subagents the section numbers they need. When a decision changes something, rewrite that topic's section to say what stands now (the owner's words and what was built, no history); add a section at the end only for a new topic.
+
+Open work lives in GitHub issues, not in the docs. Sample pages (`docs/ui/`), specs and plans are working files: delete them in the change that builds them, once the decision is in `docs/decisions.md`.
+
+## Testing without spending tokens
+
+- Debug builds of the core run the fake `claude` (`target\debug\feresa-fake-claude.exe`), never Claude Code. Build it with `cargo build -p feresa-agents --bin feresa-fake-claude`. It answers `ok` to any message, and `count to N slowly` streams a turn with a question, a command and a background agent.
+- **Important:** use the real Claude Code (`FERESA_CLAUDE_EXE=real`, or the ignored tests in `crates/agents/tests/claude_real.rs`) only for your own check, and only when it is truly needed: when the check is about how Claude Code itself behaves and the fake cannot answer it. Otherwise use the fake. Say in your report that you made a real run and why. Every real run costs the owner's tokens and leaves a session in their Claude Code history.
+- The window's own tests (`npm test`, `npm run measure`) use the fake connection in `apps/desktop/src/client/fake.ts`; they need no core.
+
+## Never touch the owner's running Feresa
+
+- It runs from `D:\Apps\Dev\Feresa` (put there by `tools\install.ps1`) with its data in `%LOCALAPPDATA%\Feresa` and backups in `%LOCALAPPDATA%\Feresa Backups`. Never read, write or point anything there (`tools\update.ps1`, below, is the one way in), and never kill `feresa`, `feresa-desktop` (the window's old name), `feresa-core` or `feresa-helper` by name: only pids you started.
+- Debug builds only in the main checkout, apart from `tools\update.ps1` as below. Never `tools\measure-start.ps1` or `npm run smoke`.
+- Run the dev app only with `FERESA_DATA_DIR` and `FERESA_BACKUP_DIR` set to fresh folders under `%TEMP%`, plus `FERESA_NO_FOCUS=1`.
+
+## Getting a change into main
+
+Judge each change yourself. A big or risky one (a feature, core or protocol changes, many files) goes through a pull request: push its branch, open the PR (`Fixes #n` for an issue), have fresh agents review it (subagents that did not write it, given the diff rather than your conclusions), fix what they find, then merge. A small, simple one (a few lines, a doc, a style tweak) goes straight to `main` with no PR. The `ship` skill (`.claude/skills/ship`) walks through every step from here to the staged build.
+
+## Build every finished change for the owner
+
+Once a change is merged into `main`, fast-forward the main checkout (`D:\Repos\Apps\Feresa`) to `origin/main` and run `tools\update.ps1` there. It only stages the release in `%LOCALAPPDATA%\Feresa\update` and must not touch the owner's current work: never press Update for them, quit Feresa or stop its programs. The owner clicks Update. Say in the report that it is staged and whether it will go in by itself or wait for that click (`docs/progress.md`, "Updating": window-only and handed-over updates stop nothing and go in by themselves; a restart waits for Update).

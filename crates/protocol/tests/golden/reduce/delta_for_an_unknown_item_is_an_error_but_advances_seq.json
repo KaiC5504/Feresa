@@ -1,0 +1,114 @@
+[
+  {
+    "before": {
+      "seq": 0,
+      "items": [],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "seq": 1,
+    "event": {
+      "type": "upsert",
+      "item": {
+        "id": "a",
+        "turn_id": "u1",
+        "at_ms": 1766200000000,
+        "body": {
+          "type": "assistant_text",
+          "text": "kept",
+          "streaming": true
+        }
+      }
+    },
+    "after": {
+      "seq": 1,
+      "items": [
+        {
+          "id": "a",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "assistant_text",
+            "text": "kept",
+            "streaming": true
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "verdict": "ok"
+  },
+  {
+    "before": {
+      "seq": 1,
+      "items": [
+        {
+          "id": "a",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "assistant_text",
+            "text": "kept",
+            "streaming": true
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "seq": 2,
+    "event": {
+      "type": "text_delta",
+      "item_id": "missing",
+      "field": "text",
+      "text": "lost"
+    },
+    "after": {
+      "seq": 2,
+      "items": [
+        {
+          "id": "a",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "assistant_text",
+            "text": "kept",
+            "streaming": true
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "verdict": "unknown_item"
+  }
+]

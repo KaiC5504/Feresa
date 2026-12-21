@@ -1,0 +1,16 @@
+{
+  "method": "project.update",
+  "params": {
+    "project_id": "p1",
+    "collapsed": true
+  },
+  "result": {
+    "id": "p1",
+    "name": "Feresa",
+    "path": "D:\\Repos\\Apps\\Feresa",
+    "is_git": true,
+    "position": 1,
+    "collapsed": true,
+    "created_ms": 1766200000000
+  }
+}

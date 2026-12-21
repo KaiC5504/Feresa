@@ -1,0 +1,17 @@
+{
+  "method": "terminal.attach",
+  "params": {
+    "terminal_id": "m1"
+  },
+  "result": {
+    "terminal": {
+      "id": "m1",
+      "session_id": "s1",
+      "title": "Terminal",
+      "shell": "pwsh.exe",
+      "status": "running",
+      "created_ms": 1766200000000
+    },
+    "scrollback": "PS D:\\Repos\\Apps\\Feresa> "
+  }
+}

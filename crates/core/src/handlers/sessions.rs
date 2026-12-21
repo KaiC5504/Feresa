@@ -1,0 +1,366 @@
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+
+use feresa_protocol::{
+    DeleteCheck, Empty, GithubKind, GithubLink, OnSessionChanged, OnSessionRemoved, ProjectId,
+    RpcError, Session, SessionCreateParams, SessionDeleteCheckParams, SessionDeleteParams,
+    SessionId, SessionListParams, SessionRemoved, SessionReorderParams, SessionUpdateParams,
+    WorktreeCheck,
+};
+use futures_util::future::join_all;
+
+use super::{each_once, images, title};
+use crate::router::{Ctx, bad_request, github_unavailable, internal, not_found, unavailable};
+use crate::store::now_ms;
+use crate::store::sessions::{self as store, Place};
+use crate::store::{projects, threads};
+use crate::threads::Scope;
+use crate::worktrees::FetchFailed;
+use crate::{Core, git, github, worktrees};
+
+pub(super) async fn list(ctx: Ctx, params: SessionListParams) -> Result<Vec<Session>, RpcError> {
+    let mut sessions = ctx
+        .core
+        .store
+        .call(move |db| store::list(db, params.project_id.as_ref()))
+        .await
+        .map_err(internal)?;
+    // Folder sessions of one project share its folder, so git is asked once per folder.
+    let folders: HashSet<String> = sessions
+        .iter()
+        .filter(|session| session.worktree.is_none())
+        .map(|session| session.workdir.clone())
+        .collect();
+    let branches: HashMap<String, Option<String>> =
+        join_all(folders.into_iter().map(|folder| async move {
+            let branch = folder_branch(Path::new(&folder)).await;
+            (folder, branch)
+        }))
+        .await
+        .into_iter()
+        .collect();
+    let (sessions, on_github) = ctx
+        .core
+        .store
+        .call(move |db| {
+            for session in &mut sessions {
+                if let Some(branch) = branches.get(&session.workdir) {
+                    store::set_branch(db, &session.id, branch.as_deref())?;
+                    session.branch.clone_from(branch);
+                }
+            }
+            let on_github: HashSet<ProjectId> = projects::list(db)?
+                .into_iter()
+                .filter(|project| project.github.is_some())
+                .map(|project| project.id)
+                .collect();
+            Ok((sessions, on_github))
+        })
+        .await
+        .map_err(internal)?;
+    let listed = sessions
+        .iter()
+        .filter(|session| !session.archived && on_github.contains(&session.project_id));
+    github::link_listed_pulls(&ctx.core, listed);
+    Ok(sessions)
+}
+
+pub(super) async fn create(ctx: Ctx, params: SessionCreateParams) -> Result<Session, RpcError> {
+    let title = params.title.as_deref().map(title).transpose()?;
+    check_more_issues(params.from.as_ref(), &params.more_issues)?;
+    let project_id = params.project_id.clone();
+    let project = ctx
+        .core
+        .store
+        .call(move |db| projects::get(db, &project_id))
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| not_found("That project is not in Feresa."))?;
+    let place = if let Some(from) = &params.from {
+        if !project.is_git {
+            return Err(bad_request("This project folder is not a git repository."));
+        }
+        let head = match from.kind {
+            GithubKind::Issue => None,
+            GithubKind::Pull => {
+                let repo = project
+                    .github
+                    .as_ref()
+                    .ok_or_else(|| github_unavailable("This project has no GitHub remote."))?;
+                Some(github::pull_head(&ctx.core, repo, from.number).await?)
+            }
+        };
+        let made = if params.more_issues.is_empty() {
+            worktrees::create_for(&project, from, head.as_ref()).await
+        } else {
+            let numbers: Vec<u32> = std::iter::once(from)
+                .chain(&params.more_issues)
+                .map(|issue| issue.number)
+                .collect();
+            worktrees::create_for_issues(&project, &numbers).await
+        }
+        .map_err(|err| match err.downcast_ref::<FetchFailed>() {
+            Some(FetchFailed(said)) => unavailable(format!(
+                "Fetching pull request #{} failed: {said}",
+                from.number
+            )),
+            None => internal(err),
+        })?;
+        Place::Worktree {
+            workdir: made.path.to_string_lossy().into_owned(),
+            branch: made.branch,
+            base: made.base,
+            made_branch: made.made_branch,
+        }
+    } else if params.worktree {
+        if !project.is_git {
+            return Err(bad_request("This project folder is not a git repository."));
+        }
+        let made = worktrees::create(&project, now_ms())
+            .await
+            .map_err(internal)?;
+        Place::Worktree {
+            workdir: made.path.to_string_lossy().into_owned(),
+            branch: made.branch,
+            base: made.base,
+            made_branch: made.made_branch,
+        }
+    } else {
+        Place::Folder {
+            branch: folder_branch(Path::new(&project.path)).await,
+        }
+    };
+    let (issue, pull) = links(params.from.clone());
+    ctx.core
+        .commit(move |db, out| {
+            let mut session = store::create(db, &params.project_id, title, place)?;
+            if let Some(made) = &session
+                && (issue.is_some() || pull.is_some())
+            {
+                session = store::set_links(db, &made.id, issue.as_ref(), pull.as_ref())?;
+            }
+            if let Some(made) = &session
+                && !params.more_issues.is_empty()
+            {
+                session = store::set_more_issues(db, &made.id, &params.more_issues)?;
+            }
+            if let Some(session) = &session {
+                out.broadcast::<OnSessionChanged>(session);
+            }
+            Ok(session)
+        })
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| not_found("That project is not in Feresa."))
+}
+
+/// More issues join only a session started from an issue, and each issue is given once.
+fn check_more_issues(from: Option<&GithubLink>, more: &[GithubLink]) -> Result<(), RpcError> {
+    if more.is_empty() {
+        return Ok(());
+    }
+    let Some(from) = from.filter(|from| from.kind == GithubKind::Issue) else {
+        return Err(bad_request(
+            "Only a session started from an issue can take more issues.",
+        ));
+    };
+    let mut seen = HashSet::from([from.number]);
+    for link in more {
+        if link.kind != GithubKind::Issue {
+            return Err(bad_request(format!(
+                "Pull request #{} cannot be one of a session's issues.",
+                link.number
+            )));
+        }
+        if !seen.insert(link.number) {
+            return Err(bad_request(format!(
+                "Issue #{} is given twice.",
+                link.number
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn links(from: Option<GithubLink>) -> (Option<GithubLink>, Option<GithubLink>) {
+    match from {
+        Some(link) if link.kind == GithubKind::Issue => (Some(link), None),
+        Some(link) => (None, Some(link)),
+        None => (None, None),
+    }
+}
+
+pub(super) async fn update(ctx: Ctx, params: SessionUpdateParams) -> Result<Session, RpcError> {
+    let title = params.title.as_deref().map(title).transpose()?;
+    let nothing_to_change = title.is_none() && params.pinned.is_none() && params.archived.is_none();
+    ctx.core
+        .commit(move |db, out| {
+            if nothing_to_change {
+                return store::get(db, &params.session_id);
+            }
+            let session = store::update(
+                db,
+                &params.session_id,
+                title.as_deref(),
+                params.pinned,
+                params.archived,
+            )?;
+            if let Some(session) = &session {
+                out.broadcast::<OnSessionChanged>(session);
+            }
+            Ok(session)
+        })
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| not_found("That session does not exist."))
+}
+
+pub(super) async fn reorder(ctx: Ctx, params: SessionReorderParams) -> Result<Empty, RpcError> {
+    each_once(&params.session_ids)?;
+    ctx.core
+        .commit(move |db, out| {
+            let Some(moved) = store::reorder(db, &params.session_ids)? else {
+                return Ok(Err(bad_request(
+                    "Pinned sessions are ordered apart from their projects' lists.",
+                )));
+            };
+            for session in moved {
+                out.broadcast::<OnSessionChanged>(&session);
+            }
+            Ok(Ok(Empty {}))
+        })
+        .await
+        .map_err(internal)?
+}
+
+pub(super) async fn delete_check(
+    ctx: Ctx,
+    params: SessionDeleteCheckParams,
+) -> Result<DeleteCheck, RpcError> {
+    let session = existing(&ctx.core, params.session_id.clone()).await?;
+    let id = params.session_id;
+    let kept = ctx
+        .core
+        .store
+        .call(move |db| store::reuses_branch(db, &id))
+        .await
+        .map_err(internal)?;
+    let worktree = worktrees::check(&session)
+        .await
+        .map_err(internal)?
+        .map(|check| WorktreeCheck {
+            branch_kept: kept,
+            ..check
+        });
+    Ok(DeleteCheck { worktree })
+}
+
+pub(super) async fn delete(ctx: Ctx, params: SessionDeleteParams) -> Result<Empty, RpcError> {
+    let session = existing(&ctx.core, params.session_id.clone()).await?;
+    let id = params.session_id.clone();
+    let reused = ctx
+        .core
+        .store
+        .call(move |db| store::reuses_branch(db, &id))
+        .await
+        .map_err(internal)?;
+    let delete_branch = params.delete_branch && !reused;
+    // Refused before anything stops, so a refusal leaves running chats running.
+    worktrees::ensure_nothing_lost(&session, delete_branch, params.force).await?;
+    // The agents and terminals working in the folder end before the folder goes.
+    ctx.core
+        .threads
+        .forget(Scope::Session(params.session_id.clone()))
+        .await;
+    ctx.core
+        .terminals
+        .close_session(&ctx.core, &session.id)
+        .await?;
+    worktrees::remove(&session, delete_branch, params.force).await?;
+    let id = params.session_id.clone();
+    let deleted = ctx
+        .core
+        .commit(move |db, out| {
+            let threads = threads::list(db, &id)?;
+            let deleted = store::delete(db, &id)?;
+            if deleted {
+                out.broadcast::<OnSessionRemoved>(&SessionRemoved { session_id: id });
+            }
+            Ok(deleted.then(|| threads.into_iter().map(|thread| thread.id).collect()))
+        })
+        .await
+        .map_err(internal)?;
+    let Some(threads) = deleted else {
+        return Err(not_found("That session does not exist."));
+    };
+    ctx.core
+        .threads
+        .forget(Scope::Session(params.session_id))
+        .await;
+    images::delete(&ctx.core.config.data_dir, threads).await;
+    Ok(Empty {})
+}
+
+/// Reads a folder session's branch again, which the agent or a terminal may have switched, and
+/// tells clients when it moved.
+pub(crate) async fn refresh_branch(core: &Core, id: SessionId) -> anyhow::Result<()> {
+    let session = core.store.call(move |db| store::get(db, &id)).await?;
+    let Some(session) = session.filter(|session| session.worktree.is_none()) else {
+        return Ok(());
+    };
+    let branch = folder_branch(Path::new(&session.workdir)).await;
+    core.commit(move |db, out| {
+        if store::set_branch(db, &session.id, branch.as_deref())?
+            && let Some(session) = store::get(db, &session.id)?
+        {
+            out.broadcast::<OnSessionChanged>(&session);
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// `None` for a folder that is not a repository of its own, which git would otherwise answer
+/// for with the branch of a repository the folder sits in.
+async fn folder_branch(folder: &Path) -> Option<String> {
+    if git::is_repo(folder) {
+        git::current_branch(folder).await
+    } else {
+        None
+    }
+}
+
+async fn existing(core: &Core, id: SessionId) -> Result<Session, RpcError> {
+    core.store
+        .call(move |db| store::get(db, &id))
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| not_found("That session does not exist."))
+}
+
+/// Names a fresh worktree's branch after the session's new title and tells clients.
+pub(crate) async fn follow_title(core: &Core, session: &Session) {
+    let renamed = match worktrees::follow_title(session, &session.title).await {
+        Ok(Some(branch)) => branch,
+        Ok(None) => return,
+        Err(err) => {
+            tracing::warn!("naming the worktree's branch failed: {err:#}");
+            return;
+        }
+    };
+    let Some(from) = session.worktree.as_ref().map(|w| w.branch.clone()) else {
+        return;
+    };
+    let id = session.id.clone();
+    let saved = core
+        .commit(move |db, out| {
+            if let Some(session) = store::rename_worktree_branch(db, &id, &from, &renamed)? {
+                out.broadcast::<OnSessionChanged>(&session);
+            }
+            Ok(())
+        })
+        .await;
+    if let Err(err) = saved {
+        tracing::error!("saving the worktree's new branch failed: {err:#}");
+    }
+}

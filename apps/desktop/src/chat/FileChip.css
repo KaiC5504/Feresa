@@ -1,0 +1,75 @@
+.file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 280px;
+  height: 46px;
+  padding: 6px 10px 6px 6px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-row);
+  background: var(--tone);
+}
+
+.file-chip:has(.file-chip-remove) {
+  padding-right: 6px;
+}
+
+.file-chip-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  overflow: hidden;
+  border-radius: 7px;
+  background: var(--tone);
+  color: var(--text-2);
+}
+
+.file-chip-icon img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.file-chip-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.3;
+}
+
+/* Cut in the middle by the script; the ellipsis here only catches a name of wide letters. */
+.file-chip-name {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-chip-kind {
+  color: var(--text-3);
+  font-size: 11.5px;
+}
+
+.file-chip-pdf {
+  fill: currentColor;
+  stroke: none;
+}
+
+.file-chip-remove {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--r-pill);
+  color: var(--text-3);
+}
+
+.file-chip-remove:hover {
+  background: var(--tone);
+  color: var(--text);
+}

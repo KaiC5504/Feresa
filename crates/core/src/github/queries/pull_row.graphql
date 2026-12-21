@@ -1,0 +1,25 @@
+fragment PullRow on PullRequest {
+  number
+  title
+  url
+  state
+  isDraft
+  createdAt
+  updatedAt
+  author { login avatarUrl(size: 64) }
+  comments { totalCount }
+  labels(first: 20) { nodes { name color } }
+  reviewDecision
+  commits(last: 1) {
+    nodes {
+      commit {
+        statusCheckRollup {
+          contexts(first: 1) {
+            checkRunCountsByState { state count }
+            statusContextCountsByState { state count }
+          }
+        }
+      }
+    }
+  }
+}

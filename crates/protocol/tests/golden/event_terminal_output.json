@@ -1,0 +1,7 @@
+{
+  "event": "terminal.output",
+  "data": {
+    "terminal_id": "m1",
+    "data": "On branch main\r\n"
+  }
+}

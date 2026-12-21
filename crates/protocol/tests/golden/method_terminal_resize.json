@@ -1,0 +1,9 @@
+{
+  "method": "terminal.resize",
+  "params": {
+    "terminal_id": "m1",
+    "cols": 120,
+    "rows": 30
+  },
+  "result": {}
+}

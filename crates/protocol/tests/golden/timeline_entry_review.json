@@ -1,0 +1,20 @@
+{
+  "type": "review",
+  "id": "PRR_1",
+  "author": "octocat",
+  "avatar_url": "https://avatars.githubusercontent.com/u/583231?s=64&v=4",
+  "state": "changes_requested",
+  "submitted_ms": 1766200000000,
+  "body_html": "<p>Two things.</p>",
+  "comments": [
+    {
+      "id": "PRRC_1",
+      "author": "octocat",
+      "path": "src/sidebar.tsx",
+      "line": 42,
+      "diff_hunk": "@@ -40,3 +40,4 @@\n const a = 1;\n+const b = 2;",
+      "body_html": "<p>Name this.</p>",
+      "created_ms": 1766200000000
+    }
+  ]
+}

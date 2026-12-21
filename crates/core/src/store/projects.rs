@@ -1,0 +1,116 @@
+use anyhow::Context;
+use feresa_protocol::{GithubRepo, Project, ProjectId};
+use rusqlite::{Connection, OptionalExtension, Row, params};
+
+use super::{Ordered, first_position, new_id, now_ms};
+
+pub struct NewProject {
+    pub name: String,
+    pub path: String,
+    pub path_key: String,
+    pub is_git: bool,
+    pub github: Option<GithubRepo>,
+}
+
+const SELECT: &str =
+    "SELECT id, name, path, is_git, github_owner, github_repo, created_ms, position,
+    collapsed FROM projects";
+
+/// In the sidebar's order.
+pub fn list(db: &Connection) -> anyhow::Result<Vec<Project>> {
+    let mut statement = db.prepare_cached(&format!("{SELECT} ORDER BY position, id"))?;
+    let projects = statement
+        .query_map([], from_row)?
+        .collect::<Result<_, _>>()?;
+    Ok(projects)
+}
+
+pub fn get(db: &Connection, id: &ProjectId) -> anyhow::Result<Option<Project>> {
+    Ok(db
+        .query_row(&format!("{SELECT} WHERE id = ?1"), [&id.0], from_row)
+        .optional()?)
+}
+
+pub fn path(db: &Connection, id: &ProjectId) -> anyhow::Result<Option<String>> {
+    Ok(db
+        .query_row("SELECT path FROM projects WHERE id = ?1", [&id.0], |row| {
+            row.get(0)
+        })
+        .optional()?)
+}
+
+/// Puts the new project first. `None` when a project with the same `path_key` is already stored.
+pub fn insert(db: &Connection, new: NewProject) -> anyhow::Result<Option<Project>> {
+    let project = Project {
+        id: ProjectId(new_id()),
+        name: new.name,
+        path: new.path,
+        is_git: new.is_git,
+        github: new.github,
+        position: first_position(db, Ordered::Projects)?,
+        collapsed: false,
+        created_ms: now_ms(),
+    };
+    let (owner, repo) = match &project.github {
+        Some(github) => (Some(&github.owner), Some(&github.repo)),
+        None => (None, None),
+    };
+    let inserted = db.execute(
+        "INSERT INTO projects (id, name, path, path_key, is_git, github_owner, github_repo, created_ms,
+             position)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+         ON CONFLICT (path_key) DO NOTHING",
+        params![project.id.0, project.name, project.path, new.path_key, project.is_git, owner, repo, project.created_ms, project.position],
+    )?;
+    Ok((inserted == 1).then_some(project))
+}
+
+/// `None` when there is no such project.
+pub fn set_collapsed(
+    db: &Connection,
+    id: &ProjectId,
+    collapsed: bool,
+) -> anyhow::Result<Option<Project>> {
+    let changed = db.execute(
+        "UPDATE projects SET collapsed = ?2 WHERE id = ?1",
+        params![id.0, collapsed],
+    )?;
+    if changed == 0 {
+        return Ok(None);
+    }
+    get(db, id)
+}
+
+/// Puts the projects in this order in the places they held; returns the ones that moved.
+pub fn reorder(db: &mut Connection, ids: &[ProjectId]) -> anyhow::Result<Vec<Project>> {
+    let tx = db.transaction()?;
+    let ids: Vec<String> = ids.iter().map(|id| id.0.clone()).collect();
+    let moved = super::reorder(&tx, Ordered::Projects, &ids)?
+        .into_iter()
+        .map(|id| get(&tx, &ProjectId(id))?.context("a reordered project vanished"))
+        .collect::<anyhow::Result<_>>()?;
+    tx.commit()?;
+    Ok(moved)
+}
+
+/// `false` when there is no such project. Its sessions and threads go with it.
+pub fn remove(db: &Connection, id: &ProjectId) -> anyhow::Result<bool> {
+    Ok(db.execute("DELETE FROM projects WHERE id = ?1", [&id.0])? == 1)
+}
+
+fn from_row(row: &Row) -> rusqlite::Result<Project> {
+    let owner: Option<String> = row.get(4)?;
+    let repo: Option<String> = row.get(5)?;
+    Ok(Project {
+        id: ProjectId(row.get(0)?),
+        name: row.get(1)?,
+        path: row.get(2)?,
+        is_git: row.get(3)?,
+        github: owner
+            .zip(repo)
+            .map(|(owner, repo)| GithubRepo { owner, repo }),
+        created_ms: row.get(6)?,
+        position: row.get(7)?,
+        collapsed: row.get(8)?,
+    })
+}

@@ -1,0 +1,43 @@
+.frame {
+  position: relative;
+  display: flex;
+  height: 100%;
+}
+
+/*
+ * Shut, it is the inset strip the island keeps on its left once the sidebar is gone, so the island
+ * lands where it stays. The sidebar holds its width inside and the closing edge passes over it.
+ */
+.frame-sidebar {
+  --slide: -8px;
+  display: flex;
+  flex: none;
+  min-height: 0;
+}
+
+.frame-sidebar > :first-child {
+  flex: none;
+  width: var(--sidebar-w);
+}
+
+/*
+ * Centred on the island's left edge, along the island's height. Placed from the frame, not the
+ * sidebar, so the half over the island does not count as the sidebar overflowing.
+ */
+.sidebar-resize {
+  top: var(--inset);
+  bottom: var(--inset);
+  left: calc(var(--sidebar-w) - 3px);
+}
+
+.frame-content {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  padding: var(--inset) var(--inset) var(--inset) 0;
+}
+
+.frame[data-sidebar="hidden"] .frame-content {
+  padding-left: var(--inset);
+}

@@ -1,0 +1,219 @@
+pub mod drafts;
+pub mod items;
+pub mod migrations;
+pub mod prefs;
+pub mod projects;
+pub mod sessions;
+pub mod terminals;
+pub mod threads;
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use anyhow::Context;
+use rusqlite::types::Type;
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+use crate::backup;
+
+/// The SQLite database, `feresa.db` in the data folder.
+pub struct Store {
+    db: Arc<Mutex<Connection>>,
+    backups: Option<Backups>,
+}
+
+struct Backups {
+    dir: PathBuf,
+    /// The connection's change count at the last snapshot, or `UNSAVED`.
+    saved_at: Arc<AtomicU64>,
+}
+
+const UNSAVED: u64 = u64::MAX;
+
+impl Store {
+    /// With a backup folder, a database that already existed is snapshotted before any
+    /// migration touches it, so a migration can always be undone.
+    pub fn open(db_path: &Path, backup_dir: Option<PathBuf>) -> anyhow::Result<Store> {
+        let existed = db_path.exists();
+        let mut db =
+            Connection::open(db_path).with_context(|| format!("opening {}", db_path.display()))?;
+        db.busy_timeout(Duration::from_secs(5))?;
+        let mode: String = db.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
+        anyhow::ensure!(
+            mode.eq_ignore_ascii_case("wal"),
+            "the database stayed in {mode} mode instead of WAL"
+        );
+        db.pragma_update(None, "foreign_keys", true)?;
+        let backed_up = match &backup_dir {
+            Some(dir) if existed => match backup::snapshot(&db, dir) {
+                Ok(path) => {
+                    tracing::info!(path = %path.display(), "backed up the database");
+                    true
+                }
+                Err(err) => {
+                    tracing::error!("cannot back up the database before migrating it: {err:#}");
+                    false
+                }
+            },
+            _ => false,
+        };
+        let migrated = migrations::migrate(&mut db)?;
+        sessions::create_branch_table(&db)?;
+        threads::create_background_table(&db)?;
+        // A new database holds nothing worth a copy yet.
+        let saved = !existed || (backed_up && migrated == 0);
+        let backups = backup_dir.map(|dir| Backups {
+            dir,
+            saved_at: Arc::new(AtomicU64::new(if saved {
+                db.total_changes()
+            } else {
+                UNSAVED
+            })),
+        });
+        Ok(Store {
+            db: Arc::new(Mutex::new(db)),
+            backups,
+        })
+    }
+
+    /// Snapshots the database into the backup folder unless nothing changed since the last
+    /// snapshot. Returns the snapshot made; a backup that fails is logged, never passed on, so
+    /// the core carries on without it.
+    pub async fn back_up(&self) -> Option<PathBuf> {
+        let backups = self.backups.as_ref()?;
+        let dir = backups.dir.clone();
+        let saved_at = backups.saved_at.clone();
+        let made = self
+            .call(move |db| {
+                let changes = db.total_changes();
+                if saved_at.load(Ordering::Relaxed) == changes {
+                    return Ok(None);
+                }
+                let path = backup::snapshot(db, &dir)?;
+                saved_at.store(changes, Ordering::Relaxed);
+                Ok(Some(path))
+            })
+            .await;
+        match made {
+            Ok(Some(path)) => {
+                tracing::info!(path = %path.display(), "backed up the database");
+                Some(path)
+            }
+            Ok(None) => None,
+            Err(err) => {
+                tracing::error!("backing up the database failed: {err:#}");
+                None
+            }
+        }
+    }
+
+    /// Runs `f` on the database off the async threads.
+    pub async fn call<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut Connection) -> anyhow::Result<T> + Send + 'static,
+    ) -> anyhow::Result<T> {
+        let db = self.db.clone();
+        tokio::task::spawn_blocking(move || {
+            // A closure that panicked mid-transaction rolled it back as it unwound, so the
+            // connection behind a poisoned lock is still sound.
+            let mut db = db.lock().unwrap_or_else(PoisonError::into_inner);
+            f(&mut db)
+        })
+        .await
+        .context("the database task failed")?
+    }
+}
+
+pub(crate) fn new_id() -> String {
+    uuid::Uuid::now_v7().to_string()
+}
+
+/// The lists the sidebar orders, each by a position column of its own.
+#[derive(Clone, Copy)]
+pub(crate) enum Ordered {
+    Projects,
+    /// Every project's list of sessions.
+    Sessions,
+    /// The pinned sessions, which keep an order apart from their projects' lists.
+    Pinned,
+}
+
+impl Ordered {
+    fn table(self) -> &'static str {
+        match self {
+            Ordered::Projects => "projects",
+            Ordered::Sessions | Ordered::Pinned => "sessions",
+        }
+    }
+
+    fn column(self) -> &'static str {
+        match self {
+            Ordered::Projects | Ordered::Sessions => "position",
+            Ordered::Pinned => "pinned_position",
+        }
+    }
+}
+
+/// The position that puts a new row before every other.
+pub(crate) fn first_position(db: &Connection, ordered: Ordered) -> anyhow::Result<i64> {
+    let (table, column) = (ordered.table(), ordered.column());
+    Ok(db.query_row(
+        &format!("SELECT coalesce(min({column}) - 1, 0) FROM {table}"),
+        [],
+        |row| row.get(0),
+    )?)
+}
+
+/// Gives `ids` that order in the places they hold among all the rows: the positions they hold,
+/// lowest first, go to them in the order given, and every other row keeps its own. Returns the
+/// ids whose position changed. Ids not in the table are left out; each id is given once.
+pub(crate) fn reorder(
+    db: &Connection,
+    ordered: Ordered,
+    ids: &[String],
+) -> anyhow::Result<Vec<String>> {
+    let (table, column) = (ordered.table(), ordered.column());
+    let mut held: Vec<(String, i64)> = Vec::with_capacity(ids.len());
+    let mut select = db.prepare(&format!(
+        "SELECT {column} FROM {table} WHERE id = ?1 AND {column} IS NOT NULL"
+    ))?;
+    for id in ids {
+        if let Some(position) = select.query_row([id], |row| row.get(0)).optional()? {
+            held.push((id.clone(), position));
+        }
+    }
+    let mut positions: Vec<i64> = held.iter().map(|(_, at)| *at).collect();
+    positions.sort_unstable();
+    let mut update = db.prepare(&format!("UPDATE {table} SET {column} = ?2 WHERE id = ?1"))?;
+    let mut changed = Vec::new();
+    for ((id, was), position) in held.into_iter().zip(positions) {
+        if was != position {
+            update.execute(params![id, position])?;
+            changed.push(id);
+        }
+    }
+    Ok(changed)
+}
+
+pub(crate) fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as i64)
+}
+
+/// The name an enum has on the wire, which is also how it is stored.
+pub(crate) fn sql_name<T: Serialize>(value: &T) -> anyhow::Result<String> {
+    match serde_json::to_value(value)? {
+        serde_json::Value::String(name) => Ok(name),
+        other => anyhow::bail!("{other} is not a plain name"),
+    }
+}
+
+pub(crate) fn from_sql_name<T: DeserializeOwned>(column: usize, name: &str) -> rusqlite::Result<T> {
+    serde_json::from_value(serde_json::Value::String(name.to_owned()))
+        .map_err(|err| rusqlite::Error::FromSqlConversionFailure(column, Type::Text, Box::new(err)))
+}

@@ -1,0 +1,267 @@
+[
+  {
+    "before": {
+      "seq": 0,
+      "items": [],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "seq": 1,
+    "event": {
+      "type": "upsert",
+      "item": {
+        "id": "a",
+        "turn_id": "u1",
+        "at_ms": 1766200000000,
+        "body": {
+          "type": "assistant_text",
+          "text": "He",
+          "streaming": true
+        }
+      }
+    },
+    "after": {
+      "seq": 1,
+      "items": [
+        {
+          "id": "a",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "assistant_text",
+            "text": "He",
+            "streaming": true
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "verdict": "ok"
+  },
+  {
+    "before": {
+      "seq": 1,
+      "items": [
+        {
+          "id": "a",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "assistant_text",
+            "text": "He",
+            "streaming": true
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "seq": 2,
+    "event": {
+      "type": "text_delta",
+      "item_id": "a",
+      "field": "text",
+      "text": "llo"
+    },
+    "after": {
+      "seq": 2,
+      "items": [
+        {
+          "id": "a",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "assistant_text",
+            "text": "Hello",
+            "streaming": true
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "verdict": "ok"
+  },
+  {
+    "before": {
+      "seq": 2,
+      "items": [
+        {
+          "id": "a",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "assistant_text",
+            "text": "Hello",
+            "streaming": true
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "seq": 3,
+    "event": {
+      "type": "upsert",
+      "item": {
+        "id": "t",
+        "turn_id": "u1",
+        "at_ms": 1766200000000,
+        "body": {
+          "type": "thinking",
+          "text": "Hm",
+          "streaming": true
+        }
+      }
+    },
+    "after": {
+      "seq": 3,
+      "items": [
+        {
+          "id": "a",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "assistant_text",
+            "text": "Hello",
+            "streaming": true
+          }
+        },
+        {
+          "id": "t",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "thinking",
+            "text": "Hm",
+            "streaming": true
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "verdict": "ok"
+  },
+  {
+    "before": {
+      "seq": 3,
+      "items": [
+        {
+          "id": "a",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "assistant_text",
+            "text": "Hello",
+            "streaming": true
+          }
+        },
+        {
+          "id": "t",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "thinking",
+            "text": "Hm",
+            "streaming": true
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "seq": 4,
+    "event": {
+      "type": "text_delta",
+      "item_id": "t",
+      "field": "text",
+      "text": "m"
+    },
+    "after": {
+      "seq": 4,
+      "items": [
+        {
+          "id": "a",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "assistant_text",
+            "text": "Hello",
+            "streaming": true
+          }
+        },
+        {
+          "id": "t",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "thinking",
+            "text": "Hmm",
+            "streaming": true
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "verdict": "ok"
+  }
+]

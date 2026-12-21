@@ -1,0 +1,70 @@
+/*
+ * One line of the answer's text tall, so the first line that takes its place lands where it was and the
+ * list, pinned to its end, moves nothing. The word and the smaller figure share a baseline.
+ */
+.waiting {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  height: calc(var(--fs) * var(--lh));
+  color: var(--text-2);
+  animation: waiting-in 150ms ease-out both;
+}
+
+@keyframes waiting-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/*
+ * A window onto a strip of the star's twelve frames. Stepping the strip is a transform the compositor
+ * runs on its own; swapping the glyph would lay out and paint the row every 120 ms. A 24 px step lands
+ * on whole device pixels at 125, 150 and 175 % too.
+ */
+.waiting-star {
+  flex: none;
+  align-self: center;
+  width: 24px;
+  height: 100%;
+  overflow: hidden;
+  contain: strict;
+}
+
+/* Claude Code's pace: a frame every 120 ms. */
+.waiting-frames {
+  display: flex;
+  width: calc(24px * 12);
+  height: 100%;
+  animation: waiting-star 1440ms steps(12, end) infinite;
+}
+
+.waiting-frames i {
+  display: grid;
+  flex: none;
+  width: 24px;
+  place-items: center;
+  color: var(--accent-text);
+  font: normal 16px / 1 "Segoe UI Symbol", var(--font-ui);
+}
+
+@keyframes waiting-star {
+  to {
+    transform: translateX(-288px);
+  }
+}
+
+.waiting-time {
+  color: var(--text-3);
+  font-family: var(--font-code);
+  font-size: var(--fs-code);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The star stops on ✻, the fifth frame; the seconds still count. */
+@media (prefers-reduced-motion: reduce) {
+  .waiting-frames {
+    animation: none;
+    transform: translateX(-96px);
+  }
+}

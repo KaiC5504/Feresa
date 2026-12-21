@@ -1,0 +1,79 @@
+.compact {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+/*
+ * The card and the finished line that takes its place in this view are one height, so nothing moves
+ * when it ends. A line that was never live here is notice height.
+ */
+.compact-live,
+.compact-landed {
+  height: 62px;
+}
+
+.compact-live {
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  background: var(--surface);
+  box-shadow: var(--sh-card);
+}
+
+/* An estimate until the end, so in the second text colour; tabular, so the side text never shifts. */
+.compact-count {
+  min-width: 5ch;
+  color: var(--text-2);
+  font-family: var(--font-code);
+  font-size: 22px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+.compact-side {
+  display: flex;
+  flex-direction: column;
+  color: var(--text-3);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.compact-time {
+  font-family: var(--font-code);
+  font-variant-numeric: tabular-nums;
+}
+
+.compact-bar {
+  position: relative;
+  overflow: hidden;
+  flex: none;
+  width: 180px;
+  height: 8px;
+  margin-left: auto;
+  border-radius: var(--r-pill);
+  background: var(--tone);
+  contain: strict;
+}
+
+.compact-bar i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: var(--r-pill);
+  background: linear-gradient(90deg, var(--accent-text), color-mix(in srgb, var(--accent-text) 55%, transparent));
+}
+
+.compact-done {
+  gap: 8px;
+  min-height: 28px;
+  color: var(--text-3);
+  font-size: 0.93em;
+}
+
+.compact-done b {
+  color: var(--text-2);
+  font-family: var(--font-code);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}

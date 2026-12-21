@@ -1,0 +1,25 @@
+{
+  "method": "terminal.list",
+  "params": {
+    "session_id": "s1"
+  },
+  "result": [
+    {
+      "id": "m1",
+      "session_id": "s1",
+      "title": "Terminal",
+      "shell": "pwsh.exe",
+      "status": "running",
+      "created_ms": 1766200000000
+    },
+    {
+      "id": "m2",
+      "session_id": "s1",
+      "title": "Terminal 2",
+      "shell": "pwsh.exe",
+      "status": "exited",
+      "exit_code": 1,
+      "created_ms": 1766200005000
+    }
+  ]
+}

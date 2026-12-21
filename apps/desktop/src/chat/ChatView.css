@@ -1,0 +1,98 @@
+/* A chat being switched to lies over the one it replaces, in the same place, until it can be shown. */
+.chat-views {
+  display: grid;
+  flex: 1;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+}
+
+.chat-views > .chat-view {
+  z-index: 1;
+  grid-area: 1 / 1;
+}
+
+/* Its message box is in front from the start; the rest waits, laid out but unseen. */
+.chat-coming > :not(.chat-dock) {
+  visibility: hidden;
+}
+
+.chat-views > .chat-going {
+  z-index: 0;
+  pointer-events: none;
+}
+
+.chat-going > .chat-dock {
+  visibility: hidden;
+}
+
+.chat-view {
+  --dock-h: 140px;
+  --dock-gap: 16px;
+  /* The quiet line under the composer, and the account warning under that when there is one. */
+  --meta-h: 32px;
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  container-type: size;
+}
+
+/* Without the account warning, no height is kept for it. */
+.chat-view:has(.composer-meta) {
+  --meta-h: 62px;
+}
+
+.chat-dock {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  isolation: isolate;
+  padding: 0 28px var(--dock-gap);
+  pointer-events: none;
+}
+
+/* The chat fades out above the composer, where a blur behind it would have softened it. */
+.chat-dock::before {
+  position: absolute;
+  inset: -24px var(--scroll-w) 0 0;
+  z-index: -1;
+  background: linear-gradient(transparent, var(--page) 24px);
+  content: "";
+}
+
+/* The island's stars again over the solid part of the fade, so they carry on through it unchanged. */
+.chat-dock::after {
+  position: absolute;
+  inset: 0 var(--scroll-w) 0 0;
+  z-index: -1;
+  background-image: var(--stars-page);
+  background-attachment: fixed;
+  content: "";
+}
+
+.chat-dock > * {
+  pointer-events: auto;
+}
+
+.chat-failed {
+  position: absolute;
+  inset: 0 0 var(--dock-h);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  color: var(--text-2);
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

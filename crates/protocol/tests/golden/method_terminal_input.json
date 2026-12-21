@@ -1,0 +1,8 @@
+{
+  "method": "terminal.input",
+  "params": {
+    "terminal_id": "m1",
+    "data": "git status\r"
+  },
+  "result": {}
+}

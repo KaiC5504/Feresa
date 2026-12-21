@@ -1,0 +1,618 @@
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use ts_rs::TS;
+
+use crate::{
+    AgentKind, Changes, ContextReport, Decision, DeleteCheck, DraftCreateParams, DraftIdParams,
+    DraftUpdateParams, FileAttachment, FileDiff, GithubComment, GithubCommentParams, GithubCounts,
+    GithubCreateIssueParams, GithubCreatePrParams, GithubImageParams, GithubIssue,
+    GithubItemParams, GithubLink, GithubListParams, GithubMeta, GithubPage, GithubPrPreviewParams,
+    GithubProjectParams, GithubPull, GithubSetStateParams, GithubStatus, GithubSummary,
+    GithubSummaryParams, GithubWriteIssueParams, GithubWriteIssueStopParams, IssueDraft, Item,
+    ItemId, PrPreview, Project, ProjectId, Session, SessionId, Terminal, TerminalAttach,
+    TerminalId, TerminalOutput, TerminalRemoved, Thread, ThreadAlert, ThreadEvent, ThreadId,
+    ThreadMeta, WrittenIssue,
+};
+
+pub trait Method {
+    const NAME: &'static str;
+    type Params: Serialize + DeserializeOwned + TS + 'static;
+    type Result: Serialize + DeserializeOwned + TS + 'static;
+}
+
+pub trait EventKind {
+    const NAME: &'static str;
+    type Data: Serialize + DeserializeOwned + TS + 'static;
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct RpcError {
+    pub code: ErrorCode,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    BadRequest,
+    NotFound,
+    Conflict,
+    AgentMissing,
+    AgentSignedOut,
+    AgentBusy,
+    Unavailable,
+    /// `gh` is missing or signed out, or the project has no GitHub remote; the message says which.
+    GithubUnavailable,
+    Internal,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(untagged)]
+pub enum ClientFrame {
+    Request {
+        id: u64,
+        method: String,
+        params: serde_json::Value,
+    },
+}
+
+/// Untagged: a frame is told apart by whether it has `result`, `error` or `event`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(untagged)]
+pub enum ServerFrame {
+    Result {
+        id: u64,
+        result: serde_json::Value,
+    },
+    Error {
+        id: u64,
+        error: RpcError,
+    },
+    Event {
+        event: String,
+        data: serde_json::Value,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ThreadEventData {
+    pub thread_id: ThreadId,
+    pub seq: u64,
+    pub event: ThreadEvent,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct SessionRemoved {
+    pub session_id: SessionId,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ProjectRemoved {
+    pub project_id: ProjectId,
+}
+
+/// `items` are the thread's items from index `first_index` on, out of `total_items`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ThreadSnapshot {
+    pub thread: Thread,
+    pub seq: u64,
+    pub total_items: u32,
+    pub first_index: u32,
+    pub items: Vec<Item>,
+    pub meta: ThreadMeta,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ImageInput {
+    pub media_type: String,
+    pub data_base64: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Empty {}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct HelloParams {
+    pub protocol_version: u32,
+    pub client: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct HelloResult {
+    pub protocol_version: u32,
+    pub core_version: String,
+    pub dev: bool,
+    /// When the database was missing as this core started and a backup was put in its place:
+    /// the time that backup was made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub restored_from_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ProjectListParams {}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ProjectAddParams {
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ProjectRemoveParams {
+    pub project_id: ProjectId,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ProjectUpdateParams {
+    pub project_id: ProjectId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub collapsed: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ProjectReorderParams {
+    pub project_ids: Vec<ProjectId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct SessionListParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub project_id: Option<ProjectId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct SessionCreateParams {
+    pub project_id: ProjectId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub title: Option<String>,
+    /// Gives the session a new worktree of its own, on a new branch.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub worktree: bool,
+    /// Starts it from an issue (a worktree on a new `issue-<n>` branch) or a pull request (a
+    /// worktree on its head); `worktree` is then implied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub from: Option<GithubLink>,
+    /// With an issue `from`: the other issues the one session works on, in a worktree on a new
+    /// `issues-<a>-<b>-…` branch.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub more_issues: Vec<GithubLink>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct SessionUpdateParams {
+    pub session_id: SessionId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pinned: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub archived: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct SessionReorderParams {
+    pub session_ids: Vec<SessionId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct SessionDeleteParams {
+    pub session_id: SessionId,
+    /// Also deletes the worktree's branch, unless it was the owner's before the session (the
+    /// delete check's `branch_kept`); that branch always stays.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub delete_branch: bool,
+    /// Deletes even uncommitted work and an unmerged branch.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub force: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct SessionDeleteCheckParams {
+    pub session_id: SessionId,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ThreadListParams {
+    pub session_id: SessionId,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ThreadCreateParams {
+    pub session_id: SessionId,
+    pub agent: AgentKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ThreadOpenParams {
+    pub thread_id: ThreadId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub tail: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ThreadCloseParams {
+    pub thread_id: ThreadId,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ThreadItemsParams {
+    pub thread_id: ThreadId,
+    pub start: u32,
+    pub limit: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ThreadSendParams {
+    pub thread_id: ThreadId,
+    pub text: String,
+    pub images: Vec<ImageInput>,
+    pub mentions: Vec<String>,
+    /// Already written into `text` as `@` references; kept so the message can show them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<FileAttachment>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ThreadSendResult {
+    pub item_id: ItemId,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ThreadStopParams {
+    pub thread_id: ThreadId,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ThreadSendNowParams {
+    pub thread_id: ThreadId,
+    pub item_id: ItemId,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ThreadStopTaskParams {
+    pub thread_id: ThreadId,
+    /// A task's `id` in the thread's `background_tasks`.
+    pub task_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ThreadPrewarmParams {
+    pub thread_id: ThreadId,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ThreadRetryParams {
+    pub thread_id: ThreadId,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ThreadRenameParams {
+    pub thread_id: ThreadId,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ThreadMarkReadParams {
+    pub thread_id: ThreadId,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ThreadContextParams {
+    pub thread_id: ThreadId,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ThreadRemoteControlParams {
+    pub thread_id: ThreadId,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ThreadSetModelParams {
+    pub thread_id: ThreadId,
+    pub model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub effort: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ThreadSetModeParams {
+    pub thread_id: ThreadId,
+    pub mode: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ApprovalAnswerParams {
+    pub thread_id: ThreadId,
+    pub item_id: ItemId,
+    pub decision: Decision,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct QuestionAnswerParams {
+    pub thread_id: ThreadId,
+    pub item_id: ItemId,
+    pub answers: Vec<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct PlanAnswerParams {
+    pub thread_id: ThreadId,
+    pub item_id: ItemId,
+    pub approve: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub feedback: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct FileSearchParams {
+    pub session_id: SessionId,
+    pub query: String,
+    pub limit: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct FilesExistParams {
+    pub session_id: SessionId,
+    /// Relative to the session's folder, with `/` or `\` between folders.
+    pub paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ImageGetParams {
+    pub thread_id: ThreadId,
+    pub image_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct TerminalListParams {
+    pub session_id: SessionId,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct TerminalCreateParams {
+    pub session_id: SessionId,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct TerminalAttachParams {
+    pub terminal_id: TerminalId,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct TerminalDetachParams {
+    pub terminal_id: TerminalId,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct TerminalCloseParams {
+    pub terminal_id: TerminalId,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct TerminalInputParams {
+    pub terminal_id: TerminalId,
+    pub data: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct TerminalResizeParams {
+    pub terminal_id: TerminalId,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ChangesListParams {
+    pub session_id: SessionId,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ChangesDiffParams {
+    pub session_id: SessionId,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ChangesDiscardParams {
+    pub session_id: SessionId,
+    pub path: String,
+}
+
+pub(crate) fn is_false(value: &bool) -> bool {
+    !value
+}
+
+pub(crate) trait MethodVisitor {
+    fn visit<M: Method>(&mut self);
+}
+
+macro_rules! methods {
+    ($($(#[$attr:meta])* $method:ident = $name:literal: $params:ty => $result:ty;)*) => {
+        $(
+            $(#[$attr])*
+            #[derive(Debug, Clone, Copy)]
+            pub struct $method;
+
+            impl Method for $method {
+                const NAME: &'static str = $name;
+                type Params = $params;
+                type Result = $result;
+            }
+        )*
+
+        /// Every method's `NAME`, in table order.
+        pub const METHOD_NAMES: &[&str] = &[$(<$method as Method>::NAME),*];
+
+        /// Visits every method in table order, so whatever is built from it cannot miss one.
+        pub(crate) fn visit_methods(visitor: &mut impl MethodVisitor) {
+            $(visitor.visit::<$method>();)*
+        }
+    };
+}
+
+methods! {
+    Hello = "hello": HelloParams => HelloResult;
+    ProjectList = "project.list": ProjectListParams => Vec<Project>;
+    ProjectAdd = "project.add": ProjectAddParams => Project;
+    ProjectRemove = "project.remove": ProjectRemoveParams => Empty;
+    /// Changes the fields that are given.
+    ProjectUpdate = "project.update": ProjectUpdateParams => Project;
+    /// Puts the projects in this order, in the places they held; every project whose `position`
+    /// changed comes back as `project.changed`. Ids no longer in Feresa are left out; an id
+    /// given twice answers `bad_request`.
+    ProjectReorder = "project.reorder": ProjectReorderParams => Empty;
+    SessionList = "session.list": SessionListParams => Vec<Session>;
+    SessionCreate = "session.create": SessionCreateParams => Session;
+    SessionUpdate = "session.update": SessionUpdateParams => Session;
+    /// As `project.reorder`, for sessions: one project's take this order in the `position`s they
+    /// held, the pinned in the `pinned_position`s they held; those that changed come back as
+    /// `session.changed`. A list that mixes pinned and unpinned sessions answers `bad_request`.
+    SessionReorder = "session.reorder": SessionReorderParams => Empty;
+    SessionDelete = "session.delete": SessionDeleteParams => Empty;
+    SessionDeleteCheck = "session.delete_check": SessionDeleteCheckParams => DeleteCheck;
+    ThreadList = "thread.list": ThreadListParams => Vec<Thread>;
+    ThreadCreate = "thread.create": ThreadCreateParams => Thread;
+    /// Also subscribes the connection to the thread's events. Those events can arrive before
+    /// this reply: a client holds every `thread.event` for the thread until the snapshot is
+    /// in, then applies only those whose `seq` is greater than the snapshot's `seq` and drops
+    /// the rest. `tail` defaults to 200 items and is capped at 1000.
+    ThreadOpen = "thread.open": ThreadOpenParams => ThreadSnapshot;
+    ThreadClose = "thread.close": ThreadCloseParams => Empty;
+    /// At most 1000 items, however large `limit` is.
+    ThreadItems = "thread.items": ThreadItemsParams => Vec<Item>;
+    ThreadSend = "thread.send": ThreadSendParams => ThreadSendResult;
+    /// Ends the running turn and the tool call it is in; background tasks carry on.
+    ThreadStop = "thread.stop": ThreadStopParams => Empty;
+    /// For a message still marked `queued`: gets it to the agent at once. Claude Code takes a
+    /// message sent during a turn only when a tool call ends, so the running turn stops, keeping
+    /// what it wrote, and the message is answered next. A message the agent has already taken
+    /// in needs nothing. Any message not marked `queued` answers `conflict`.
+    ThreadSendNow = "thread.send_now": ThreadSendNowParams => Empty;
+    /// Stops one task in the thread's `background_tasks`, and whatever that task started; the
+    /// turn and the other tasks carry on. A task that is not running answers `conflict`.
+    ThreadStopTask = "thread.stop_task": ThreadStopTaskParams => Empty;
+    /// Starts the agent ahead of the next message without changing the thread's status. Does
+    /// nothing for a thread whose status is `failed`.
+    ThreadPrewarm = "thread.prewarm": ThreadPrewarmParams => Empty;
+    /// Only for a thread whose status is `failed`: carries on the turn that was cut off, if
+    /// there is one, or else starts the agent again so the next message can be sent. Any
+    /// other status answers `conflict`.
+    ThreadRetry = "thread.retry": ThreadRetryParams => Empty;
+    ThreadRename = "thread.rename": ThreadRenameParams => Thread;
+    ThreadMarkRead = "thread.mark_read": ThreadMarkReadParams => Empty;
+    ThreadRemoteControl = "thread.remote_control": ThreadRemoteControlParams => Empty;
+    /// Asks a running agent for its context report; without one, the last report kept.
+    ThreadContext = "thread.context": ThreadContextParams => ContextReport;
+    ThreadSetModel = "thread.set_model": ThreadSetModelParams => Empty;
+    ThreadSetMode = "thread.set_mode": ThreadSetModeParams => Empty;
+    ApprovalAnswer = "thread.answer_approval": ApprovalAnswerParams => Empty;
+    QuestionAnswer = "thread.answer_question": QuestionAnswerParams => Empty;
+    PlanAnswer = "thread.answer_plan": PlanAnswerParams => Empty;
+    FileSearch = "files.search": FileSearchParams => Vec<String>;
+    /// One answer per path, in order: whether it is a file or folder inside the session's folder.
+    /// A path that is absolute or climbs out with `..` is never there.
+    FilesExist = "files.exist": FilesExistParams => Vec<bool>;
+    ImageGet = "image.get": ImageGetParams => ImageInput;
+    TerminalList = "terminal.list": TerminalListParams => Vec<Terminal>;
+    TerminalCreate = "terminal.create": TerminalCreateParams => Terminal;
+    /// Also subscribes the connection to the terminal's `terminal.output`.
+    AttachTerminal = "terminal.attach": TerminalAttachParams => TerminalAttach;
+    TerminalDetach = "terminal.detach": TerminalDetachParams => Empty;
+    TerminalClose = "terminal.close": TerminalCloseParams => Empty;
+    TerminalInput = "terminal.input": TerminalInputParams => Empty;
+    TerminalResize = "terminal.resize": TerminalResizeParams => Empty;
+    ChangesList = "changes.list": ChangesListParams => Changes;
+    ChangesDiff = "changes.diff": ChangesDiffParams => FileDiff;
+    ChangesDiscard = "changes.discard": ChangesDiscardParams => Empty;
+    CoreShutdown = "core.shutdown": Empty => Empty;
+    /// Answers, then saves every chat and terminal and exits, leaving the agents and shells
+    /// running in the helper for the next core. Requests after it answer `unavailable`.
+    CoreHandover = "core.handover": Empty => Empty;
+    GithubStatusGet = "github.status": Empty => GithubStatus;
+    /// Open issues and pull requests.
+    GithubCountsGet = "github.counts": GithubProjectParams => GithubCounts;
+    GithubMetaGet = "github.meta": GithubProjectParams => GithubMeta;
+    /// 30 at a time, newest first.
+    GithubList = "github.list": GithubListParams => GithubPage;
+    GithubIssueGet = "github.issue": GithubItemParams => GithubIssue;
+    GithubPullGet = "github.pull": GithubItemParams => GithubPull;
+    GithubPullFiles = "github.pull_files": GithubItemParams => Vec<FileDiff>;
+    GithubSummaryGet = "github.summary": GithubSummaryParams => GithubSummary;
+    GithubCreateIssue = "github.create_issue": GithubCreateIssueParams => GithubLink;
+    /// Claude writes an issue from the owner's words, in the project's folder with tools that
+    /// only read; it posts nothing. A run started while the project has one stops that one,
+    /// which answers `conflict`, as does a run `github.write_issue_stop` ends.
+    GithubWriteIssue = "github.write_issue": GithubWriteIssueParams => WrittenIssue;
+    /// Ends the `github.write_issue` sent with `run`, and its `claude`. A run not yet begun is
+    /// stopped as it begins.
+    GithubWriteIssueStop = "github.write_issue_stop": GithubWriteIssueStopParams => Empty;
+    GithubCommentAdd = "github.comment": GithubCommentParams => GithubComment;
+    GithubSetState = "github.set_state": GithubSetStateParams => GithubSummary;
+    GithubPrPreview = "github.pr_preview": GithubPrPreviewParams => PrPreview;
+    /// Pushes the session's branch first, then links the new pull request to the session.
+    GithubCreatePr = "github.create_pr": GithubCreatePrParams => GithubLink;
+    /// Only from GitHub's own hosts, at most 10 MB, so the window loads nothing from the web.
+    GithubImage = "github.image": GithubImageParams => ImageInput;
+    /// The project's drafts not yet posted or discarded, oldest first.
+    DraftList = "draft.list": GithubProjectParams => Vec<IssueDraft>;
+    DraftGet = "draft.get": DraftIdParams => IssueDraft;
+    DraftCreate = "draft.create": DraftCreateParams => IssueDraft;
+    DraftUpdate = "draft.update": DraftUpdateParams => IssueDraft;
+    DraftDiscard = "draft.discard": DraftIdParams => IssueDraft;
+    /// Posts the draft as it is now, edits included.
+    DraftPost = "draft.post": DraftIdParams => IssueDraft;
+}
+
+pub(crate) trait EventVisitor {
+    fn visit<E: EventKind>(&mut self);
+}
+
+macro_rules! events {
+    ($($(#[$attr:meta])* $event:ident = $name:literal: $data:ty;)*) => {
+        $(
+            $(#[$attr])*
+            #[derive(Debug, Clone, Copy)]
+            pub struct $event;
+
+            impl EventKind for $event {
+                const NAME: &'static str = $name;
+                type Data = $data;
+            }
+        )*
+
+        /// Every event's `NAME`, in table order.
+        pub const EVENT_NAMES: &[&str] = &[$(<$event as EventKind>::NAME),*];
+
+        /// Visits every event in table order, so whatever is built from it cannot miss one.
+        pub(crate) fn visit_events(visitor: &mut impl EventVisitor) {
+            $(visitor.visit::<$event>();)*
+        }
+    };
+}
+
+events! {
+    OnThreadEvent = "thread.event": ThreadEventData;
+    OnThreadChanged = "thread.changed": Thread;
+    OnSessionChanged = "session.changed": Session;
+    OnProjectChanged = "project.changed": Project;
+    /// The session's threads are gone with it; no event is sent for each of them.
+    OnSessionRemoved = "session.removed": SessionRemoved;
+    /// The project's sessions and their threads are gone with it; no event is sent for each of them.
+    OnProjectRemoved = "project.removed": ProjectRemoved;
+    /// Only to the connections attached to the terminal.
+    OnTerminalOutput = "terminal.output": TerminalOutput;
+    OnTerminalChanged = "terminal.changed": Terminal;
+    OnTerminalRemoved = "terminal.removed": TerminalRemoved;
+    OnThreadAlert = "thread.alert": ThreadAlert;
+    OnDraftChanged = "draft.changed": IssueDraft;
+}

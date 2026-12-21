@@ -1,0 +1,12 @@
+{
+  "id": "i6",
+  "turn_id": "u2",
+  "at_ms": 1766200000000,
+  "body": {
+    "type": "subagent",
+    "label": "Explore",
+    "prompt": "Find where issues are listed",
+    "status": "done",
+    "summary": "src/github/issues.rs builds the list"
+  }
+}

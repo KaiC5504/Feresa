@@ -1,0 +1,52 @@
+{
+  "id": "i5",
+  "turn_id": "u2",
+  "at_ms": 1766200000000,
+  "body": {
+    "type": "tool_step",
+    "kind": "edit",
+    "title": "Edited src/github/issues.rs",
+    "status": "done",
+    "input": {
+      "file_path": "src/github/issues.rs"
+    },
+    "result": {
+      "type": "diff",
+      "files": [
+        {
+          "path": "src/github/issues.rs",
+          "change": "modified",
+          "added": 2,
+          "removed": 1,
+          "hunks": [
+            {
+              "old_start": 10,
+              "old_lines": 2,
+              "new_start": 10,
+              "new_lines": 3,
+              "lines": [
+                {
+                  "kind": "context",
+                  "text": "fn a() {"
+                },
+                {
+                  "kind": "del",
+                  "text": "  old();"
+                },
+                {
+                  "kind": "add",
+                  "text": "  new();"
+                },
+                {
+                  "kind": "add",
+                  "text": "  more();"
+                }
+              ]
+            }
+          ],
+          "truncated": false
+        }
+      ]
+    }
+  }
+}

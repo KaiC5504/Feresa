@@ -1,0 +1,17 @@
+{
+  "id": "i8",
+  "at_ms": 1766200000000,
+  "body": {
+    "type": "other",
+    "label": "hook_started",
+    "raw": {
+      "anything": [
+        1,
+        2,
+        {
+          "x": null
+        }
+      ]
+    }
+  }
+}

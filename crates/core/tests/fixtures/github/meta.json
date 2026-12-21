@@ -1,0 +1,67 @@
+{
+  "data": {
+    "viewer": {
+      "login": "octocat"
+    },
+    "repository": {
+      "defaultBranchRef": {
+        "name": "trunk"
+      },
+      "labels": {
+        "nodes": [
+          {
+            "name": "accessibility",
+            "color": "9ce9f4"
+          },
+          {
+            "name": "actions",
+            "color": "f9e98b"
+          },
+          {
+            "name": "agentic-workflows",
+            "color": "ededed"
+          },
+          {
+            "name": "attachments",
+            "color": "b2fa88"
+          },
+          {
+            "name": "auth",
+            "color": "00517a"
+          },
+          {
+            "name": "auto-bugfix-assessing",
+            "color": "D4C5F9"
+          },
+          {
+            "name": "auto-bugfix-closed-externally",
+            "color": "6E7781"
+          },
+          {
+            "name": "auto-bugfix-closed-unmerged",
+            "color": "B60205"
+          }
+        ]
+      },
+      "assignableUsers": {
+        "nodes": [
+          {
+            "login": "ajbeattie"
+          },
+          {
+            "login": "babakks"
+          },
+          {
+            "login": "BagToad"
+          },
+          {
+            "login": "bdehamer"
+          },
+          {
+            "login": "cmbrose"
+          }
+        ]
+      }
+    }
+  }
+}

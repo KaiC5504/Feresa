@@ -1,0 +1,7 @@
+{
+  "method": "terminal.close",
+  "params": {
+    "terminal_id": "m1"
+  },
+  "result": {}
+}

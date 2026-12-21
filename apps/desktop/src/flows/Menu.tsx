@@ -1,0 +1,104 @@
+import { For, Match, onCleanup, onMount, Show, Switch } from "solid-js";
+import "./flows.css";
+
+export type Point = { x: number; y: number };
+/** `checked` makes the entry one of a set of choices, ticked when true; `detail` is said quietly after the label. */
+export type MenuEntry = { label: string; detail?: string; checked?: boolean; onSelect(): void } | { heading: string };
+
+const EDGE = 8;
+
+/**
+ * A list of actions at a point on screen, closed by a pick, Escape, Tab or a press outside it.
+ * `many` makes the ticked entries a set any number of which can be on, rather than one choice.
+ */
+export function Menu(props: { at: Point; label: string; entries: MenuEntry[]; many?: boolean; onClose(): void }) {
+  let list!: HTMLDivElement;
+  const opener = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
+  const items = () => [...list.querySelectorAll<HTMLButtonElement>('[role^="menuitem"]')];
+
+  function close(refocus: boolean) {
+    props.onClose();
+    if (refocus) opener?.focus();
+  }
+
+  const outside = (event: PointerEvent) => {
+    if (!list.contains(event.target as Node)) close(false);
+  };
+
+  onMount(() => {
+    // Kept inside the window: a menu opened near the right or bottom edge moves back in.
+    const box = list.getBoundingClientRect();
+    list.style.left = `${Math.max(EDGE, Math.min(props.at.x, innerWidth - box.width - EDGE))}px`;
+    list.style.top = `${Math.max(EDGE, Math.min(props.at.y, innerHeight - box.height - EDGE))}px`;
+    items()[0]?.focus();
+    document.addEventListener("pointerdown", outside, true);
+  });
+  onCleanup(() => document.removeEventListener("pointerdown", outside, true));
+
+  function onKeyDown(event: KeyboardEvent) {
+    const all = items();
+    const at = all.indexOf(document.activeElement as HTMLButtonElement);
+    if (event.key === "Escape") close(true);
+    else if (event.key === "Tab") close(false);
+    else if (event.key === "ArrowDown") all[(at + 1) % all.length]?.focus();
+    else if (event.key === "ArrowUp") all[(at - 1 + all.length) % all.length]?.focus();
+    else if (event.key === "Home") all[0]?.focus();
+    else if (event.key === "End") all[all.length - 1]?.focus();
+    else return;
+    event.preventDefault();
+    event.stopPropagation();
+  }
+
+  return (
+    <div
+      ref={list}
+      class="menu"
+      role="menu"
+      aria-label={props.label}
+      style={{ left: `${props.at.x}px`, top: `${props.at.y}px` }}
+      onKeyDown={onKeyDown}
+      onContextMenu={(event) => event.preventDefault()}
+    >
+      <For each={props.entries}>
+        {(entry) => (
+          <Switch>
+            <Match when={"heading" in entry && entry}>
+              {(heading) => (
+                <p class="menu-heading" role="presentation">
+                  {heading().heading}
+                </p>
+              )}
+            </Match>
+            <Match when={"label" in entry && entry}>
+              {(item) => (
+                <button
+                  type="button"
+                  class="menu-item"
+                  role={item().checked === undefined ? "menuitem" : props.many ? "menuitemcheckbox" : "menuitemradio"}
+                  aria-checked={item().checked}
+                  tabIndex={-1}
+                  onClick={() => {
+                    close(true);
+                    item().onSelect();
+                  }}
+                >
+                  <Show when={item().checked !== undefined}>
+                    <span class="menu-check" aria-hidden="true">
+                      <Show when={item().checked}>
+                        <svg class="icon" viewBox="0 0 24 24">
+                          <path d="M5 12l4 4 10-10" />
+                        </svg>
+                      </Show>
+                    </span>
+                  </Show>
+                  <span data-truncate>{item().label}</span>
+                  <Show when={item().detail}>{(detail) => <span class="menu-detail">{detail()}</span>}</Show>
+                </button>
+              )}
+            </Match>
+          </Switch>
+        )}
+      </For>
+    </div>
+  );
+}

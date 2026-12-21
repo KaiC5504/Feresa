@@ -1,0 +1,1633 @@
+.gh-page {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.gh-mark {
+  fill: currentColor;
+}
+
+.gh-mono {
+  font-family: var(--font-code);
+  font-size: var(--fs-code);
+}
+
+.gh-tone-open {
+  color: var(--add);
+}
+
+.gh-tone-done {
+  color: var(--done-gh);
+}
+
+.gh-tone-closed {
+  color: var(--text-3);
+}
+
+/* The page head: mark and name, project, kinds, then the one primary action. */
+.gh-head {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 4px 20px 12px;
+}
+
+.gh-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.gh-title .gh-mark {
+  width: 16px;
+  height: 16px;
+  color: var(--text-2);
+}
+
+.gh-space {
+  flex: 1;
+}
+
+.gh-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: var(--chip-h);
+  padding: 0 12px;
+  border-radius: var(--r-pill);
+  background: var(--stars-quiet), var(--tone);
+  color: var(--text);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.gh-pill:disabled {
+  opacity: 0.5;
+}
+
+.gh-pill:hover:enabled {
+  background-color: var(--line-2);
+}
+
+.gh-primary {
+  background: var(--stars-primary), var(--btn-dark);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+}
+
+.gh-primary:hover:enabled {
+  background-color: var(--btn-dark-hover);
+}
+
+.gh-ghost {
+  background: none;
+  color: var(--text-2);
+}
+
+.gh-ghost:hover:enabled {
+  background: var(--stars-quiet), var(--tone);
+  color: var(--text);
+}
+
+.gh-kinds,
+.gh-subtabs {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.gh-kinds button,
+.gh-subtabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: var(--chip-h);
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: var(--r-pill);
+  color: var(--text-2);
+}
+
+.gh-kinds button:hover,
+.gh-subtabs button:hover {
+  color: var(--text);
+}
+
+.gh-kinds button[aria-pressed="true"],
+.gh-subtabs button[aria-selected="true"] {
+  border-color: var(--line-2);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.gh-count {
+  display: inline-grid;
+  place-items: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--r-pill);
+  background: var(--raised);
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+/* The list: search and state, then the rows. */
+.gh-list {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.gh-tools {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding: 0 20px 10px;
+}
+
+.gh-search {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-pill);
+  background: var(--surface);
+  color: var(--text-3);
+}
+
+.gh-search:focus-within {
+  outline: 1px solid var(--line-2);
+}
+
+.gh-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--text);
+}
+
+.gh-search input::placeholder {
+  color: var(--text-3);
+}
+
+.gh-states {
+  display: inline-flex;
+  gap: 2px;
+  font-size: 13px;
+}
+
+.gh-states button {
+  height: var(--chip-h);
+  padding: 0 10px;
+  border-radius: var(--r-pill);
+  color: var(--text-3);
+}
+
+.gh-states button[aria-pressed="true"] {
+  color: var(--text);
+}
+
+.gh-icon-button {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--chip-h);
+  height: var(--chip-h);
+  border-radius: var(--r-pill);
+  color: var(--text-3);
+}
+
+.gh-icon-button:hover {
+  background: var(--tone);
+  color: var(--text);
+}
+
+.gh-items {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 12px 12px;
+}
+
+.gh-rows {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.gh-row {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  gap: 2px 12px;
+  width: 100%;
+  padding: 10px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  text-align: left;
+}
+
+.gh-row:hover {
+  background: color-mix(in srgb, var(--text) 3%, transparent);
+}
+
+.gh-row:focus-visible {
+  outline-offset: -2px;
+}
+
+.gh-row > .icon {
+  margin-top: 2px;
+  transition: opacity 150ms;
+}
+
+/* Ticking: the state mark gives way to a box on hover, and on every row once one is ticked. */
+.gh-rows > li {
+  position: relative;
+}
+
+.gh-tick {
+  position: absolute;
+  top: 13px;
+  left: 11px;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border: 1.5px solid var(--text-3);
+  border-radius: 5px;
+  opacity: 0;
+  transition: opacity 150ms;
+}
+
+.gh-tick .icon {
+  width: 11px;
+  height: 11px;
+  opacity: 0;
+  stroke-width: 3.2;
+}
+
+.gh-tick[aria-checked="true"] {
+  border-color: #e6e6e6;
+  background: #e6e6e6;
+  color: #151515;
+}
+
+.gh-tick[aria-checked="true"] .icon {
+  opacity: 1;
+}
+
+.gh-rows > li:hover > .gh-tick,
+.gh-tick:focus-visible,
+.gh-ticking .gh-tick {
+  opacity: 1;
+}
+
+.gh-rows > li:hover > .gh-tick:disabled,
+.gh-ticking .gh-tick:disabled {
+  opacity: 0.35;
+}
+
+.gh-rows > li:hover:has(> .gh-tick) > .gh-row > .icon:first-child,
+.gh-rows > li:has(> .gh-tick:focus-visible) > .gh-row > .icon:first-child,
+.gh-ticking .gh-row > .icon:first-child {
+  opacity: 0;
+}
+
+.gh-ticked > .gh-row {
+  border-color: var(--line);
+  background: var(--surface);
+  box-shadow: var(--sh-card);
+}
+
+.gh-list:has(> .gh-dock) .gh-items {
+  padding-bottom: calc(var(--gh-dock-h, 46px) + 30px);
+}
+
+.gh-dock {
+  position: absolute;
+  bottom: 18px;
+  left: 50%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.gh-dock > * {
+  pointer-events: auto;
+  animation: gh-rise 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes gh-rise {
+  from {
+    opacity: 0;
+    translate: 0 10px;
+  }
+}
+
+/* Faded out by the time SAID_MS in store.ts (2400 ms) takes the line away. */
+.gh-dock > .gh-said:not(.gh-said-problem) {
+  animation:
+    gh-rise 420ms cubic-bezier(0.22, 1, 0.36, 1) both,
+    gh-fade 360ms ease-in 2040ms forwards;
+}
+
+@keyframes gh-fade {
+  to {
+    opacity: 0;
+  }
+}
+
+.gh-startbar,
+.gh-said {
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-pill);
+  background: var(--composer);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 20px 40px -16px rgb(0 0 0 / 0.85);
+  white-space: nowrap;
+}
+
+.gh-startbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 6px 6px 16px;
+}
+
+.gh-startbar-count {
+  margin-right: 4px;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.gh-startbar-line {
+  width: 1px;
+  height: 20px;
+  margin: 0 2px;
+  background: var(--line-2);
+}
+
+.gh-said {
+  margin: 0;
+  padding: 8px 16px;
+  color: var(--text-2);
+}
+
+.gh-said-problem {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  max-width: min(640px, 90vw);
+  padding-right: 8px;
+  border-radius: var(--r-card);
+  color: var(--text);
+  white-space: pre-line;
+}
+
+.gh-said-problem > span {
+  padding: 4px 0;
+}
+
+.gh-said-problem > .gh-icon-button {
+  flex: none;
+  width: 28px;
+  height: 28px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gh-dock > * {
+    animation: none;
+  }
+
+  .gh-dock > .gh-said:not(.gh-said-problem) {
+    animation: gh-fade 360ms ease-in 2040ms forwards;
+  }
+}
+
+.gh-row-title {
+  min-width: 0;
+  color: var(--text);
+  font-weight: 550;
+}
+
+.gh-row-comments {
+  display: inline-flex;
+  align-items: center;
+  align-self: start;
+  gap: 5px;
+  margin-top: 2px;
+  color: var(--text-3);
+  font-size: 12.5px;
+}
+
+.gh-row-comments .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.gh-row-meta {
+  display: flex;
+  flex-wrap: wrap;
+  grid-column: 2 / 4;
+  align-items: center;
+  gap: 4px 10px;
+  color: var(--text-3);
+  font-size: 12.5px;
+}
+
+.gh-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-pill);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.gh-label i {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--r-pill);
+  background: var(--text-3);
+}
+
+.gh-in-session {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--accent-text);
+}
+
+.gh-in-session .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.gh-run {
+  color: var(--accent-text);
+}
+
+.gh-fail {
+  color: var(--del);
+}
+
+.gh-pass {
+  color: var(--add);
+}
+
+.gh-skeleton-row {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 8px 12px;
+  padding: 12px 10px;
+}
+
+.gh-skeleton-row .skeleton:nth-child(2) {
+  grid-column: 2;
+}
+
+.gh-note {
+  padding: 16px 10px;
+  color: var(--text-3);
+  font-size: 13px;
+}
+
+.gh-problem {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin: 8px 10px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.gh-problem span {
+  flex: 1;
+  min-width: 12ch;
+}
+
+.gh-command {
+  display: block;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-row);
+  background: var(--surface);
+  color: var(--text);
+  font: var(--fs-code) / 1.6 var(--font-code);
+  user-select: all;
+}
+
+/* An item or form in place of the list. */
+.gh-scroll {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
+
+.gh-in {
+  max-width: 880px;
+  margin: 0 auto;
+  padding: 10px 28px 40px;
+}
+
+.gh-crumb {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  color: var(--text-3);
+}
+
+.gh-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-3);
+}
+
+.gh-back:hover {
+  color: var(--text);
+}
+
+.gh-item-title {
+  font-size: 22px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.gh-item-title .gh-number {
+  color: var(--text-3);
+  font-weight: 400;
+}
+
+.gh-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 10px 0 6px;
+  color: var(--text-3);
+  font-size: 13px;
+}
+
+.gh-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--r-pill);
+  background: var(--tone);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.gh-state.gh-tone-open {
+  background: color-mix(in srgb, var(--add) 14%, transparent);
+}
+
+.gh-state.gh-tone-done {
+  background: color-mix(in srgb, var(--done-gh) 14%, transparent);
+}
+
+.gh-branch {
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: var(--raised);
+  color: var(--text-2);
+}
+
+.gh-actions {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.gh-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 18px;
+  padding: 10px 0 16px;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-3);
+  font-size: 12.5px;
+}
+
+.gh-facts > span {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.gh-facts b {
+  color: var(--text-2);
+  font-weight: 500;
+}
+
+.gh-link {
+  color: var(--accent-text);
+}
+
+.gh-link:hover {
+  text-decoration: underline;
+}
+
+/* The timeline: one thread line down the avatars, cards and quiet event rows on it. */
+.gh-timeline {
+  position: relative;
+  padding-top: 18px;
+}
+
+.gh-timeline::before {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 15px;
+  width: 1px;
+  background: var(--line);
+  content: "";
+}
+
+.gh-entry {
+  position: relative;
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.gh-avatar {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 2px solid var(--page);
+  border-radius: var(--r-pill);
+  background: var(--raised);
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.gh-card {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  background: var(--surface);
+  box-shadow: var(--sh-card);
+}
+
+.gh-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 16px;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-3);
+  font-size: 13px;
+}
+
+.gh-card-head b {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.gh-tag {
+  margin-left: auto;
+  padding: 0 8px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-pill);
+  color: var(--text-3);
+  font-size: 11.5px;
+}
+
+.gh-card > .gh-md,
+.gh-card > .gh-empty-body {
+  padding: 12px 16px 14px;
+}
+
+.gh-empty-body {
+  color: var(--text-3);
+}
+
+.gh-event {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 16px 6px;
+  color: var(--text-3);
+  font-size: 13px;
+}
+
+.gh-event-icon {
+  z-index: 1;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--r-pill);
+  background: var(--raised);
+  color: var(--text-2);
+}
+
+.gh-event-icon .icon {
+  width: 12px;
+  height: 12px;
+}
+
+.gh-event b {
+  color: var(--text-2);
+  font-weight: 600;
+}
+
+.gh-event .gh-label {
+  margin: 0 2px;
+  vertical-align: 1px;
+}
+
+.gh-more-on-github {
+  margin: 0 0 16px 44px;
+  color: var(--text-3);
+  font-size: 13px;
+}
+
+.gh-review-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  margin-left: auto;
+  padding: 0 9px;
+  border-radius: var(--r-pill);
+  background: var(--tone);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.gh-review-approved {
+  background: color-mix(in srgb, var(--add) 12%, transparent);
+  color: var(--add);
+}
+
+.gh-review-changes_requested {
+  background: color-mix(in srgb, var(--del) 12%, transparent);
+  color: var(--del);
+}
+
+.gh-review-comment {
+  border-top: 1px solid var(--line);
+}
+
+.gh-review-comment:first-child {
+  border-top: 0;
+}
+
+.gh-review-comment > .gh-md {
+  padding: 12px 16px 14px;
+}
+
+/* The lines a review comment is about, in the diff tab's style. */
+.gh-hunk {
+  margin: 12px 16px 0;
+}
+
+.gh-hunk .diff-head {
+  font-size: 13px;
+}
+
+.gh-hunk-line {
+  margin-left: auto;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+/* The comment box. */
+.gh-reply {
+  position: relative;
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  gap: 12px;
+  margin-top: 8px;
+}
+
+.gh-box {
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-card);
+  background: var(--surface);
+}
+
+.gh-box:focus-within {
+  outline: 1px solid var(--line-2);
+}
+
+.gh-write-preview {
+  display: flex;
+  gap: 4px;
+  padding: 6px;
+  border-bottom: 1px solid var(--line);
+}
+
+.gh-write-preview button {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--r-pill);
+  color: var(--text-3);
+  font-size: 13px;
+}
+
+.gh-write-preview button[aria-selected="true"] {
+  background: var(--tone);
+  color: var(--text);
+}
+
+.gh-box textarea {
+  display: block;
+  width: 100%;
+  min-height: 76px;
+  padding: 12px 16px;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  resize: none;
+}
+
+.gh-box textarea::placeholder {
+  color: var(--text-3);
+}
+
+.gh-box-tall textarea {
+  min-height: 170px;
+  color: var(--text-2);
+  font: 13px / 1.6 var(--font-code);
+}
+
+.gh-preview {
+  min-height: 76px;
+  padding: 12px 16px;
+}
+
+.gh-box-tall .gh-preview {
+  min-height: 170px;
+}
+
+.gh-box-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--line);
+}
+
+.gh-box-bar .gh-error {
+  margin-right: auto;
+}
+
+.gh-error {
+  color: var(--del);
+  font-size: 13px;
+}
+
+/* GitHub's rendered Markdown, in the window's own type and code colours. */
+.gh-md {
+  min-width: 0;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.gh-md :is(p, ul, ol, blockquote, table, pre, details, h1, h2, h3, h4, h5, h6, hr, .highlight, .markdown-alert) {
+  margin: 0 0 10px;
+}
+
+.gh-md > :last-child {
+  margin-bottom: 0;
+}
+
+.gh-md :is(h1, h2, h3, h4, h5, h6) {
+  margin-top: 14px;
+  font-weight: 650;
+  line-height: 1.3;
+}
+
+.gh-md > :is(h1, h2, h3, h4, h5, h6):first-child {
+  margin-top: 0;
+}
+
+.gh-md h1 {
+  font-size: 1.3em;
+}
+
+.gh-md h2 {
+  font-size: 1.18em;
+}
+
+.gh-md h3 {
+  font-size: 1.06em;
+}
+
+.gh-md :is(ul, ol) {
+  padding-left: 1.5em;
+}
+
+.gh-md li + li {
+  margin-top: 3px;
+}
+
+.gh-md a {
+  color: var(--accent-text);
+  text-decoration: none;
+}
+
+.gh-md a:hover {
+  text-decoration: underline;
+}
+
+.gh-md strong {
+  font-weight: 650;
+}
+
+.gh-md code {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--raised);
+  font-family: var(--font-code);
+  font-size: var(--fs-code);
+}
+
+.gh-md pre {
+  overflow: auto;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text-2);
+  font: var(--fs-code) / 1.6 var(--font-code);
+  font-variant-ligatures: none;
+  tab-size: 4;
+}
+
+.gh-card .gh-md pre {
+  background: var(--page);
+}
+
+.gh-md pre code {
+  padding: 0;
+  background: none;
+  font: inherit;
+}
+
+.gh-md blockquote {
+  padding-left: 12px;
+  border-left: 2px solid var(--line-2);
+  color: var(--text-2);
+}
+
+.gh-md hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+
+/* Wide tables scroll inside the card rather than widening the page. */
+.gh-md table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.gh-md :is(th, td) {
+  padding: 5px 10px;
+  border: 1px solid var(--line-2);
+  text-align: left;
+}
+
+.gh-md th {
+  color: var(--text-2);
+  font-weight: 600;
+}
+
+/* GitHub's own style keeps an image in proportion and is dropped with every style; its width and
+ * height stay, so a narrowed image would keep its full height. */
+.gh-md img {
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--r-row);
+}
+
+/* A phone screenshot is narrowed until it is at most 420 px high. Only GithubHtml gives an image a
+ * style: --gh-ratio, its width over its height. */
+.gh-md img[style] {
+  max-width: min(100%, calc(420px * var(--gh-ratio)));
+}
+
+.gh-md img[src]:not([data-gh-loading]) {
+  cursor: zoom-in;
+}
+
+.gh-md img[data-gh-loading] {
+  background: var(--tone);
+}
+
+/* Until it loads, an image without GitHub's size shows as a small box. */
+.gh-md img:not([src]) {
+  display: inline-block;
+  width: 160px;
+  height: 90px;
+  background: var(--tone);
+}
+
+.gh-md details {
+  color: var(--text-2);
+}
+
+.gh-md summary {
+  cursor: pointer;
+}
+
+.gh-md .contains-task-list {
+  padding-left: 0;
+  list-style: none;
+}
+
+.gh-md .task-list-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.gh-task {
+  position: relative;
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin-top: 3px;
+  border: 1.5px solid var(--text-3);
+  border-radius: 4px;
+}
+
+.gh-task-on {
+  border-color: var(--text-2);
+  background: var(--text-2);
+}
+
+.gh-task-on::after {
+  position: absolute;
+  top: 1px;
+  left: 4px;
+  width: 4px;
+  height: 8px;
+  border: solid var(--page);
+  border-width: 0 2px 2px 0;
+  rotate: 45deg;
+  content: "";
+}
+
+.gh-md .markdown-alert {
+  padding: 6px 12px;
+  border-left: 3px solid var(--accent-text);
+  border-radius: 0 var(--r-row) var(--r-row) 0;
+  background: color-mix(in srgb, var(--accent-text) 5%, transparent);
+  color: var(--text-2);
+}
+
+.gh-md .markdown-alert-warning {
+  border-left-color: var(--warn);
+}
+
+.gh-md .markdown-alert-caution {
+  border-left-color: var(--del);
+}
+
+.gh-md .markdown-alert-title {
+  margin-bottom: 2px;
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.gh-md .markdown-alert-warning .markdown-alert-title {
+  color: var(--warn);
+}
+
+.gh-md .markdown-alert-caution .markdown-alert-title {
+  color: var(--del);
+}
+
+/* GitHub's highlighting classes in the chat's code colours: greys, emphasis by weight and shade. */
+.gh-md :is(.pl-k, .pl-ent, .pl-kos, .pl-bu) {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.gh-md :is(.pl-s, .pl-pds, .pl-c1, .pl-en, .pl-e, .pl-v, .pl-sr, .pl-s1, .pl-sre, .pl-cce, .pl-smi, .pl-pse, .pl-mh, .pl-ms) {
+  color: var(--text);
+}
+
+.gh-md .pl-c {
+  color: var(--text-3);
+  font-style: italic;
+}
+
+.gh-md .pl-mi1 {
+  color: var(--add);
+}
+
+.gh-md .pl-md {
+  color: var(--del);
+}
+
+/* Pull request pages. */
+.gh-subtabs {
+  display: flex;
+  margin: 4px 0 18px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.gh-check {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 16px;
+  border-top: 1px solid var(--line);
+  font-size: 13.5px;
+}
+
+.gh-check:first-child {
+  border-top: 0;
+}
+
+.gh-check-time {
+  color: var(--text-3);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.gh-details {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-3);
+  font-size: 12.5px;
+}
+
+.gh-details:hover {
+  color: var(--text);
+}
+
+.gh-details .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.gh-dot {
+  justify-self: center;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--r-pill);
+  background: var(--accent-text);
+}
+
+.gh-neutral {
+  color: var(--text-3);
+}
+
+.gh-day {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 14px 0 8px 2px;
+  color: var(--text-3);
+  font-size: 12.5px;
+}
+
+.gh-day:first-child {
+  margin-top: 0;
+}
+
+.gh-day .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.gh-commit {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 12px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--line);
+}
+
+.gh-commit:first-child {
+  border-top: 0;
+}
+
+.gh-commit-headline {
+  font-weight: 550;
+}
+
+.gh-commit-sha {
+  grid-row: span 2;
+  align-self: center;
+  color: var(--text-2);
+}
+
+.gh-commit-who {
+  color: var(--text-3);
+  font-size: 12.5px;
+}
+
+.gh-hint {
+  margin-top: 10px;
+  color: var(--text-3);
+  font-size: 12.5px;
+}
+
+.gh-files {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  align-items: start;
+  gap: 16px;
+}
+
+.gh-file-list {
+  position: sticky;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+
+.gh-file-list button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  border-radius: 8px;
+  color: var(--text-2);
+  font: 12.5px var(--font-code);
+  text-align: left;
+}
+
+.gh-file-list button:hover {
+  color: var(--text);
+}
+
+.gh-file-list button[aria-selected="true"] {
+  background: var(--surface);
+  color: var(--text);
+}
+
+.gh-file-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gh-file-list .diff-counts {
+  margin-left: auto;
+  font-size: 11.5px;
+}
+
+.gh-file-note {
+  padding: 14px 16px;
+  color: var(--text-3);
+}
+
+/* The forms. */
+.gh-form-title {
+  margin-bottom: 16px;
+}
+
+.gh-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/* Claude writes the issue from the owner's words, above the form. */
+.gh-ask {
+  padding: 12px 12px 10px 14px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-card);
+  background: var(--surface);
+  box-shadow: var(--sh-card);
+}
+
+.gh-ask:focus-within {
+  outline: 1px solid var(--line-2);
+}
+
+.gh-ask-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.gh-ask textarea {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  max-height: 240px;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  field-sizing: content;
+  resize: none;
+}
+
+.gh-ask textarea::placeholder {
+  color: var(--text-3);
+}
+
+.gh-ask textarea:read-only {
+  color: var(--text-2);
+}
+
+.gh-ask-hint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  color: var(--text-3);
+  font-size: 12.5px;
+}
+
+.gh-or {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.gh-or::before,
+.gh-or::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+
+.gh-field-label {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.gh-input {
+  display: block;
+  width: 100%;
+  height: 38px;
+  padding: 0 14px;
+  border: 1px solid var(--line-2);
+  border-radius: 12px;
+  outline: 0;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
+
+.gh-input:focus {
+  outline: 1px solid var(--line-2);
+}
+
+.gh-pickers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 24px;
+}
+
+.gh-picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.gh-picked {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 4px 0 9px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-pill);
+  color: var(--text-2);
+  font-size: 12.5px;
+}
+
+.gh-picked i {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--r-pill);
+}
+
+.gh-picked button {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: var(--r-pill);
+  color: var(--text-3);
+}
+
+.gh-picked button:hover {
+  background: var(--tone);
+  color: var(--text);
+}
+
+.gh-picked .icon {
+  width: 12px;
+  height: 12px;
+}
+
+.gh-add-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 10px;
+  border: 1px dashed var(--line-2);
+  border-radius: var(--r-pill);
+  color: var(--text-3);
+  font-size: 12.5px;
+}
+
+.gh-add-chip:hover {
+  color: var(--text);
+}
+
+.gh-add-chip .icon {
+  width: 12px;
+  height: 12px;
+}
+
+.gh-foot {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.gh-foot .gh-error {
+  flex-basis: 100%;
+  text-align: right;
+}
+
+.gh-draft-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-right: auto;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.gh-draft-check input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent-text);
+}
+
+.gh-branches {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 16px;
+  color: var(--text-3);
+}
+
+.gh-branch-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--chip-h);
+  padding: 0 12px;
+  border-radius: var(--r-pill);
+  background: var(--tone);
+  color: var(--text);
+  font: var(--fs-code) var(--font-code);
+}
+
+.gh-push {
+  padding: 12px 16px;
+}
+
+.gh-push h3 {
+  margin-bottom: 6px;
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.gh-push-commit {
+  display: flex;
+  gap: 10px;
+  padding: 3px 0;
+  font-size: 13px;
+}
+
+.gh-push-commit .gh-mono {
+  color: var(--text-3);
+}
+
+.gh-warn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 16px;
+  border-top: 1px solid var(--line);
+  color: var(--warn);
+  font-size: 13px;
+}
+
+.gh-sessions {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.gh-session {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 10px;
+  border-radius: 12px;
+  text-align: left;
+}
+
+.gh-session:hover {
+  background: var(--surface);
+}
+
+.gh-session-title {
+  font-weight: 550;
+}
+
+.gh-session .gh-mono {
+  color: var(--text-3);
+}

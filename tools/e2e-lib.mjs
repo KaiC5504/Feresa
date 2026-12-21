@@ -1,0 +1,223 @@
+// What the end-to-end checks share: the scratch layout, building and installing Feresa Dev,
+// staging an update, reaching the app's page, and the cleanup that stops only what a run started.
+
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+export const repo = resolve(import.meta.dirname, "..");
+const require = createRequire(join(repo, "apps/desktop/package.json"));
+export const { chromium } = require("playwright-core");
+
+export const DESKTOP = "feresa.exe";
+export const CORE = "feresa-core.exe";
+export const HELPER = "feresa-helper.exe";
+/** Where tools/update.ps1 -Dev builds. */
+export const BUILT = join(repo, "target", "next", "debug");
+
+export function ps(script) {
+  return execFileSync("pwsh", ["-NoProfile", "-Command", script], { encoding: "utf8" }).trim();
+}
+
+function rows(filter) {
+  const out = ps(
+    `Get-CimInstance Win32_Process -Filter "${filter}" | ForEach-Object { "$($_.ProcessId)|$($_.ParentProcessId)|$($_.ExecutablePath)|$(([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds())|$($_.Name)" }`,
+  );
+  return out
+    .split(/\r?\n/)
+    .filter(Boolean)
+    .map((row) => {
+      const [pid, parent, path, created, name] = row.split("|");
+      return { pid: Number(pid), parent: Number(parent), path: path ?? "", created: Number(created), name };
+    });
+}
+
+/** Running processes by image name, with the path each runs from and when each started. */
+export const processes = (image) => rows(`Name='${image}'`);
+
+/** The processes `pid` started that still run. */
+export const childrenOf = (pid) => rows(`ParentProcessId=${pid}`);
+
+export const running = (pid) => rows(`ProcessId=${pid}`).length > 0;
+
+export async function until(what, ms, attempt, every = 250) {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const value = await attempt().catch(() => undefined);
+    if (value !== undefined && value !== false) return value;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, every));
+  }
+}
+
+export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+export function freePort() {
+  return new Promise((done, fail) => {
+    const server = createServer();
+    server.once("error", fail);
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address();
+      server.close(() => done(port));
+    });
+  });
+}
+
+export function stamp(path) {
+  const bytes = readFileSync(path);
+  return { size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
+}
+
+/** Scratch install, data and backup folders under %TEMP%, and the pids this run started. */
+export function scratchLayout(prefix) {
+  const scratch = mkdtempSync(join(tmpdir(), prefix));
+  const dataDir = join(scratch, "data");
+  return {
+    scratch,
+    install: join(scratch, "install"),
+    dataDir,
+    backupDir: join(scratch, "backups"),
+    updateDir: join(dataDir, "update"),
+    started: new Set(),
+  };
+}
+
+/** Refuses to run beside another Feresa Dev, which a new window would hand itself over to. */
+export function refuseBesideFeresaDev() {
+  const others = processes(DESKTOP).filter((p) => !p.path.toLowerCase().includes("\\release\\"));
+  if (others.length > 0) throw new Error(`close the running Feresa Dev first (pids ${others.map((p) => p.pid).join(", ")})`);
+}
+
+/** Builds the debug app into target\next with tools/update.ps1 -Dev; returns the folder it staged it in. */
+export function buildDev(layout) {
+  const build = spawnSync("pwsh", ["-NoProfile", "-File", join(repo, "tools/update.ps1"), "-Dev", "-DataDir", join(layout.scratch, "build")], {
+    stdio: "inherit",
+  });
+  if (build.status !== 0) throw new Error("tools/update.ps1 -Dev failed");
+  return join(layout.scratch, "build", "update");
+}
+
+/** Copies the built programs from `built` into the scratch install folder; `helper: false` leaves the helper out. */
+export function installDev(layout, from, { helper = true } = {}) {
+  mkdirSync(layout.install, { recursive: true });
+  for (const name of [DESKTOP, CORE, HELPER]) {
+    const built = join(from, name);
+    if (name !== HELPER || (helper && existsSync(built))) copyFileSync(built, join(layout.install, name));
+  }
+}
+
+export const coreFile = (layout) => JSON.parse(readFileSync(join(layout.dataDir, "core.json"), "utf8"));
+export const helperFile = (layout) => JSON.parse(readFileSync(join(layout.dataDir, "helper.json"), "utf8"));
+
+export const helperInstalled = (layout) => existsSync(join(layout.install, HELPER));
+
+/**
+ * Processes started from the install folder's `file`. Windows names a process, and gives its
+ * path, after the file it started from, even once an update renamed that file to `.old.exe`.
+ */
+export const runsFromInstall = (layout, file) =>
+  processes(file).filter((p) => p.path.toLowerCase() === join(layout.install, file).toLowerCase());
+
+/**
+ * Stages the installed programs, each changed by bytes added at its end, which Windows ignores.
+ * `helperProtocol` overrides the range the core's version line gives.
+ */
+export function stage(layout, { desktop, core, helper = false, helperProtocol }) {
+  const { install, updateDir } = layout;
+  mkdirSync(updateDir, { recursive: true });
+  rmSync(join(updateDir, "manifest.json"), { force: true });
+  const programs = [
+    [DESKTOP, desktop],
+    [CORE, core],
+  ];
+  if (helperInstalled(layout)) programs.push([HELPER, helper]);
+  for (const [name, change] of programs) {
+    copyFileSync(join(install, name), join(updateDir, name));
+    if (change) appendFileSync(join(updateDir, name), `feresa update e2e ${Date.now()} ${Math.random()}`);
+  }
+  const version = execFileSync(join(install, CORE), ["--version"], { encoding: "utf8" });
+  const [, app_version, protocol, schema, helperMin, helperMax] = version.match(
+    /^feresa-core (\S+) \(protocol (\d+), schema (\d+)(?:, helper-protocol (\d+)-(\d+))?\)/,
+  );
+  const manifest = {
+    app_version,
+    protocol_version: Number(protocol),
+    schema_version: Number(schema),
+    built_ms: Date.now(),
+    desktop: stamp(join(updateDir, DESKTOP)),
+    core: stamp(join(updateDir, CORE)),
+  };
+  if (helperInstalled(layout)) manifest.helper = stamp(join(updateDir, HELPER));
+  if (helperProtocol !== undefined) manifest.helper_protocol = helperProtocol;
+  else if (helperMin !== undefined) manifest.helper_protocol = [Number(helperMin), Number(helperMax)];
+  writeFileSync(join(updateDir, "manifest.json"), JSON.stringify(manifest));
+  return manifest;
+}
+
+/** Starts the installed window on the scratch folders, its page reachable on `port`. */
+export function launch(layout, port, env = {}) {
+  const app = spawn(join(layout.install, DESKTOP), [], {
+    env: {
+      ...process.env,
+      FERESA_DATA_DIR: layout.dataDir,
+      FERESA_BACKUP_DIR: layout.backupDir,
+      FERESA_NO_FOCUS: "1",
+      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
+      ...env,
+    },
+    stdio: "ignore",
+    detached: true,
+  });
+  layout.started.add(app.pid);
+  return app;
+}
+
+/** The app's page once it shows `ready`, which an empty data folder shows once the lists came back; `null` waits for nothing. */
+export async function attach(port, ready = "Add a project to start") {
+  const browser = await until("the page's debugging port", 60_000, async () => {
+    const answer = await fetch(`http://127.0.0.1:${port}/json/version`);
+    return answer.ok ? chromium.connectOverCDP(`http://127.0.0.1:${port}`) : undefined;
+  });
+  const page = await until("the app's page", 30_000, async () =>
+    browser
+      .contexts()
+      .flatMap((c) => c.pages())
+      .find((p) => p.url().startsWith("http://tauri.localhost")),
+  );
+  if (ready !== null) await page.getByText(ready).first().waitFor({ timeout: 60_000 });
+  return { browser, page };
+}
+
+/** Waits for the shell's minute check to see the staged build, then clicks Update; returns when it clicked. */
+export async function clickUpdate(page) {
+  await page.getByRole("status").getByText("Update ready").waitFor({ timeout: 90_000 });
+  const at = Date.now();
+  await page.getByRole("status").getByRole("button", { name: "Update" }).click();
+  return at;
+}
+
+/**
+ * Stops whatever this run started and removes the scratch folders. Whatever runs from the scratch
+ * install folder was started by this run. A helper starts a vanished core again, and a core that
+ * was starting may start a helper, so this goes round until nothing runs from there.
+ */
+export async function cleanUp(layout) {
+  const kill = (pid) => spawnSync("taskkill", ["/PID", String(pid), "/F"]);
+  for (let round = 0; round < 20; round++) {
+    const left = [HELPER, DESKTOP, CORE].flatMap((file) => runsFromInstall(layout, file));
+    if (left.length === 0) break;
+    for (const { pid } of left) kill(pid);
+    await sleep(500);
+  }
+  for (const pid of layout.started) if (running(pid)) kill(pid);
+  await sleep(1000);
+  try {
+    rmSync(layout.scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  } catch (error) {
+    console.error(`could not remove ${layout.scratch}: ${error.message}`);
+  }
+}

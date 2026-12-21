@@ -1,0 +1,19 @@
+{
+  "model": "opus",
+  "mode": "auto",
+  "models": [],
+  "efforts": [],
+  "modes": [],
+  "slash_commands": [],
+  "rate_limits": [],
+  "mcp_servers": [],
+  "compacting": {
+    "started_ms": 1766200000000,
+    "from_tokens": 522564,
+    "last": {
+      "before": 51000,
+      "after": 16000,
+      "duration_ms": 21000
+    }
+  }
+}

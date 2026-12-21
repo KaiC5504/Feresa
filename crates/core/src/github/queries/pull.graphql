@@ -1,0 +1,66 @@
+query Pull($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    nameWithOwner
+    pullRequest(number: $number) {
+      ...PullRow
+      bodyHTML
+      assignees(first: 20) { nodes { login } }
+      baseRefName
+      headRefName
+      isCrossRepository
+      headRepositoryOwner { login }
+      additions
+      deletions
+      changedFiles
+      reviewThreads(first: 100) {
+        pageInfo { hasNextPage }
+        nodes {
+          comments(first: 50) {
+            pageInfo { hasNextPage }
+            nodes {
+              id
+              author { login }
+              path
+              line
+              diffHunk
+              bodyHTML
+              createdAt
+              pullRequestReview { id }
+            }
+          }
+        }
+      }
+      timelineItems(
+        first: 100
+        itemTypes: [ISSUE_COMMENT, PULL_REQUEST_REVIEW, LABELED_EVENT, UNLABELED_EVENT, ASSIGNED_EVENT, UNASSIGNED_EVENT, CLOSED_EVENT, REOPENED_EVENT, CROSS_REFERENCED_EVENT, MERGED_EVENT, REVIEW_REQUESTED_EVENT]
+      ) {
+        pageInfo { hasNextPage }
+        nodes {
+          __typename
+          ...Comment
+          ...Labeled
+          ...Unlabeled
+          ...Assigned
+          ...Unassigned
+          ...Closed
+          ...Reopened
+          ...CrossReferenced
+          ... on MergedEvent { actor { login avatarUrl(size: 64) } createdAt mergeRefName commit { abbreviatedOid } }
+          ... on ReviewRequestedEvent {
+            actor { login avatarUrl(size: 64) }
+            createdAt
+            requestedReviewer { ... on User { login } ... on Team { name } ... on Bot { login } ... on Mannequin { login } }
+          }
+          ... on PullRequestReview {
+            id
+            author { login avatarUrl(size: 64) }
+            state
+            submittedAt
+            createdAt
+            bodyHTML
+          }
+        }
+      }
+    }
+  }
+}

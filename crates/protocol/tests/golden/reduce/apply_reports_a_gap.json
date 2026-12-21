@@ -1,0 +1,132 @@
+[
+  {
+    "before": {
+      "seq": 4,
+      "items": [
+        {
+          "id": "a",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "assistant_text",
+            "text": "kept",
+            "streaming": true
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "seq": 6,
+    "event": {
+      "type": "upsert",
+      "item": {
+        "id": "b",
+        "turn_id": "u1",
+        "at_ms": 1766200000000,
+        "body": {
+          "type": "assistant_text",
+          "text": "skipped",
+          "streaming": true
+        }
+      }
+    },
+    "after": {
+      "seq": 4,
+      "items": [
+        {
+          "id": "a",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "assistant_text",
+            "text": "kept",
+            "streaming": true
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "verdict": "gap"
+  },
+  {
+    "before": {
+      "seq": 4,
+      "items": [
+        {
+          "id": "a",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "assistant_text",
+            "text": "kept",
+            "streaming": true
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "seq": 4,
+    "event": {
+      "type": "upsert",
+      "item": {
+        "id": "b",
+        "turn_id": "u1",
+        "at_ms": 1766200000000,
+        "body": {
+          "type": "assistant_text",
+          "text": "repeated",
+          "streaming": true
+        }
+      }
+    },
+    "after": {
+      "seq": 4,
+      "items": [
+        {
+          "id": "a",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "assistant_text",
+            "text": "kept",
+            "streaming": true
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "verdict": "gap"
+  }
+]

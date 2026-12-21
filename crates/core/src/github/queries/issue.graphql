@@ -1,0 +1,34 @@
+query Issue($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    nameWithOwner
+    issue(number: $number) {
+      ...IssueRow
+      bodyHTML
+      assignees(first: 20) { nodes { login } }
+      closedByPullRequestsReferences(first: 10, includeClosedPrs: true) { nodes { number title url } }
+      timelineItems(
+        first: 100
+        itemTypes: [ISSUE_COMMENT, LABELED_EVENT, UNLABELED_EVENT, ASSIGNED_EVENT, UNASSIGNED_EVENT, CLOSED_EVENT, REOPENED_EVENT, CROSS_REFERENCED_EVENT, CONNECTED_EVENT]
+      ) {
+        pageInfo { hasNextPage }
+        nodes {
+          __typename
+          ...Comment
+          ...Labeled
+          ...Unlabeled
+          ...Assigned
+          ...Unassigned
+          ...Closed
+          ...Reopened
+          ...CrossReferenced
+          ... on ConnectedEvent {
+            actor { login avatarUrl(size: 64) }
+            createdAt
+            source { ... on Issue { number title } ... on PullRequest { number title } }
+            subject { ... on Issue { number title } ... on PullRequest { number title } }
+          }
+        }
+      }
+    }
+  }
+}

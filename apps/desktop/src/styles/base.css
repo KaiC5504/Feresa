@@ -1,0 +1,117 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+}
+
+html {
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  overflow: hidden;
+  background: var(--stars-frame), var(--frame);
+  color: var(--text);
+  font: 400 var(--fs) / var(--lh) var(--font-ui);
+}
+
+h1,
+h2,
+h3,
+p {
+  font: inherit;
+}
+
+button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: default;
+}
+
+/* Set while typing by shell/typing.ts: no cursor can change, so Windows keeps the pointer hidden. */
+:root[data-typing],
+:root[data-typing] * {
+  cursor: none !important;
+}
+
+code {
+  font-family: var(--font-code);
+  font-size: var(--fs-code);
+  font-variant-ligatures: none;
+}
+
+:focus-visible {
+  outline: 2px solid var(--text-2);
+  outline-offset: 2px;
+}
+
+/* WebView2 is Chromium: setting scrollbar-width or scrollbar-color would switch these rules off. */
+::-webkit-scrollbar {
+  width: var(--scroll-w);
+  height: var(--scroll-w);
+}
+
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: none;
+}
+
+::-webkit-scrollbar-button {
+  display: none;
+}
+
+/*
+ * A 4 px pill inside the 10 px strip, shown only while the pointer or focus is in its area.
+ * The minimum is 36 px drawn plus the 3 px transparent border at each end, plus 2 px because
+ * Chromium draws the pill about 1 px short at 150 % and 175 %.
+ */
+::-webkit-scrollbar-thumb {
+  min-width: 44px;
+  min-height: 44px;
+  border: 3px solid transparent;
+  border-radius: var(--r-pill);
+  background-clip: padding-box;
+  background-color: transparent;
+}
+
+/*
+ * Chromium restyles a scrollbar only when its scroller restyles, and a :hover or :focus-within that
+ * only reaches the scrollbar does not count. Changing this unused, non-inherited property does.
+ */
+@property --scroll-restyle {
+  syntax: "*";
+  inherits: false;
+}
+
+:hover,
+:focus-within {
+  --scroll-restyle: 1;
+}
+
+:hover::-webkit-scrollbar-thumb,
+:focus-within::-webkit-scrollbar-thumb {
+  background-color: var(--scroll-thumb);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  border-width: 2px;
+  background-color: var(--scroll-thumb-hover);
+}
+
+::-webkit-scrollbar-thumb:active {
+  background-color: var(--scroll-thumb-active);
+}

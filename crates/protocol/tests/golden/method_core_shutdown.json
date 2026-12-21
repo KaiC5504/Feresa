@@ -1,0 +1,5 @@
+{
+  "method": "core.shutdown",
+  "params": {},
+  "result": {}
+}

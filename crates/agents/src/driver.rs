@@ -1,0 +1,201 @@
+//! The interface every agent driver meets: start one agent for a thread, send it what the user
+//! does, receive the thread's events back.
+
+use std::io;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use feresa_helper_protocol::Record;
+use feresa_protocol::{AgentKind, ContextReport, Decision, ImageInput, ItemId, ThreadEvent};
+use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc;
+
+use crate::claude::{Position, ReplayFailure, SpawnTag};
+use crate::host::{BoxFuture, Child, ChildControl, ChildKey, ProcessHost};
+use crate::locate::Install;
+use crate::process::Exit;
+
+/// Also kept in a chat child's tag, which a later core reads back: fields may be added, with
+/// a default for tags that lack them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ThreadStart {
+    pub cwd: PathBuf,
+    pub resume: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub mode: Option<String>,
+    /// Carry on a turn that was cut off, without a new message.
+    pub continue_interrupted: bool,
+    /// Feresa's own MCP server, which the agent starts for itself.
+    pub mcp: Option<McpLaunch>,
+}
+
+/// The command line of a stdio MCP server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpLaunch {
+    pub command: PathBuf,
+    pub args: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Input {
+    Send {
+        item_id: ItemId,
+        text: String,
+        images: Vec<ImageInput>,
+        /// Picked by the caller, since the mapper makes no random numbers; Claude Code names
+        /// the message by it when it takes it in.
+        uuid: String,
+    },
+    /// Ends the running turn and the tool call it is in; background tasks carry on.
+    Stop,
+    /// Gets a message sent during a turn, which the agent has not taken in yet, to the agent at
+    /// once: the running turn stops, as with `Stop`, and the message is answered next.
+    SendNow {
+        item_id: ItemId,
+    },
+    /// Stops one background task (an agent, a command, a monitor) by its id in the thread's
+    /// `background_tasks`, with whatever it started; the rest of the thread carries on.
+    StopTask {
+        task_id: String,
+    },
+    Approval {
+        item_id: ItemId,
+        decision: Decision,
+    },
+    Question {
+        item_id: ItemId,
+        answers: Vec<Vec<String>>,
+    },
+    Plan {
+        item_id: ItemId,
+        approve: bool,
+        feedback: Option<String>,
+    },
+    SetModel {
+        model: String,
+        effort: Option<String>,
+    },
+    SetMode {
+        mode: String,
+    },
+    RemoteControl {
+        enabled: bool,
+    },
+    /// Asks for the context report, which comes back as `Output::Context`.
+    ContextUsage,
+    /// Ends the agent's whole process tree at once, without the grace period dropping `input`
+    /// gives; `Exited` follows once no process of the tree is left.
+    Kill,
+    /// The driver stops and leaves the agent running with its input open, for a later core to
+    /// reattach; no `Exited` follows.
+    Detach,
+}
+
+/// What a running agent sends back.
+///
+/// How a turn ends, which the receiver relies on to tell an ended turn from a cut-off one:
+/// - Every turn ends with exactly one `TurnEnded`, whatever its outcome, and is over then.
+/// - While the program lives, a `TurnEnded` is followed by a `Status` saying what the agent
+///   does next (normally `Idle`).
+/// - When the program ends while a turn is open, the driver closes that turn itself with
+///   `TurnEnded { outcome: Failed, usage: None }` (`Stopped` if it was asked to stop), sends no
+///   `Status`, and then `Exited`.
+/// - So an `Exited` that comes after a failed turn without usage, with no `Status` or
+///   `TurnStarted` in between, means the program died in the middle of that turn, and the
+///   receiver may start it again to carry the turn on. A failed turn without usage followed by
+///   a `Status` is an ordinary failed turn.
+#[derive(Debug, Clone, PartialEq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "nearly every output is an event; boxing it would allocate once per event"
+)]
+pub enum Output {
+    /// In order; whoever receives them gives them their seq.
+    Event(ThreadEvent),
+    /// The agent's own session id: keep it, pass it back as `resume`.
+    AgentSession(String),
+    /// The agent has taken in a message sent during a turn: it is queued no longer.
+    Taken(ItemId),
+    /// The agent's answer to a context report request, after each turn or when asked; `None`
+    /// when it refused.
+    Context(Option<ContextReport>),
+    /// How far into the child's records the outputs before it reach; sent after each record and
+    /// each input.
+    Mark(Position),
+    /// Always the last output. When the program died mid-turn it comes right after the
+    /// `TurnEnded` the driver closed that turn with.
+    Exited(Exit),
+}
+
+/// Dropping `input` ends the agent politely (end of input, then a kill after 3 s). When the
+/// host's records end without an exit, because the core left the host, `output` ends with no
+/// `Exited`.
+pub struct Running {
+    pub input: mpsc::Sender<Input>,
+    pub output: mpsc::Receiver<Output>,
+    /// The host child the agent runs as, for drivers that run one.
+    pub link: Option<ChildLink>,
+}
+
+#[derive(Clone)]
+pub struct ChildLink {
+    pub key: ChildKey,
+    pub control: ChildControl,
+}
+
+/// A child a previous core left running, to be taken over.
+pub struct Reattach {
+    /// Attached from the seq after the tape's last record.
+    pub child: Child,
+    pub tag: SpawnTag,
+    /// The child's tape, read before attaching.
+    pub tape: Vec<Record>,
+    /// What the chat's last save reflects.
+    pub saved: Position,
+    /// The host's last seq for the child when it was reported; records up to it are replayed
+    /// before the agent goes live.
+    pub last_seq: u64,
+}
+
+pub struct Reattached {
+    /// Starts with what happened after the save, then carries on live.
+    pub running: Running,
+    /// What the saved chat already reflects: for the receiver's own state, not for its items.
+    pub silent: Vec<Output>,
+}
+
+pub trait AgentDriver: Send + Sync + 'static {
+    fn kind(&self) -> AgentKind;
+    fn start(&self, spec: ThreadStart, thread_id: &str) -> BoxFuture<'static, io::Result<Running>>;
+    /// On failure the child has been killed.
+    fn reattach(&self, r: Reattach) -> BoxFuture<'static, Result<Reattached, ReplayFailure>> {
+        r.child.control.kill();
+        Box::pin(async { Err(ReplayFailure::BadTag) })
+    }
+}
+
+pub struct ClaudeDriver {
+    pub install: Install,
+    pub host: Arc<dyn ProcessHost>,
+}
+
+impl AgentDriver for ClaudeDriver {
+    fn kind(&self) -> AgentKind {
+        AgentKind::Claude
+    }
+
+    fn start(&self, spec: ThreadStart, thread_id: &str) -> BoxFuture<'static, io::Result<Running>> {
+        Box::pin(crate::claude::start(
+            self.install.clone(),
+            self.host.clone(),
+            spec,
+            thread_id.to_owned(),
+        ))
+    }
+
+    fn reattach(&self, r: Reattach) -> BoxFuture<'static, Result<Reattached, ReplayFailure>> {
+        Box::pin(crate::claude::reattach(self.host.clone(), r))
+    }
+}

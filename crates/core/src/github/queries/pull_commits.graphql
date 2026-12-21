@@ -1,0 +1,34 @@
+query PullCommits($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      allCommits: commits(first: 100) {
+        pageInfo { hasNextPage }
+        nodes { commit { oid messageHeadline committedDate author { name user { login } } } }
+      }
+      lastCommit: commits(last: 1) {
+        nodes {
+          commit {
+            statusCheckRollup {
+              contexts(first: 100) {
+                pageInfo { hasNextPage }
+                nodes {
+                  __typename
+                  ... on CheckRun {
+                    name
+                    status
+                    conclusion
+                    startedAt
+                    completedAt
+                    detailsUrl
+                    checkSuite { workflowRun { workflow { name } } }
+                  }
+                  ... on StatusContext { context state createdAt targetUrl }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

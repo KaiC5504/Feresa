@@ -1,0 +1,892 @@
+//! Chats across a core swap: two cores in turn on one `LocalHost` with tapes, the fake claude
+//! standing in for Claude Code. The first core hands over as an update does, or is cut off with
+//! nothing saved, as a crash would leave it.
+
+mod common;
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use feresa_agents::claude::{Position, SpawnTag};
+use feresa_agents::host::{ChildInfo, ChildKey, LocalHost, ProcessHost, RecordBody, tape_path};
+use feresa_agents::{ClaudeDriver, Install, find_claude};
+use feresa_core::instance::INSTANCE_FILE;
+use feresa_core::store::migrations::MIGRATIONS;
+use feresa_core::store::{Store, items};
+use feresa_core::{
+    CoreConfig, DB_FILE, Policy, RunningCore, StartError, Stop, TAPES_DIR, base_router,
+};
+use feresa_helper_protocol::read_tape;
+use feresa_protocol::*;
+use futures_util::{SinkExt, StreamExt};
+use rusqlite::Connection;
+use serde_json::Value;
+use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
+
+use common::fake_claude;
+
+const TIMEOUT: Duration = Duration::from_secs(20);
+const UPDATED: &str =
+    "Feresa was updated in the middle of an answer. Starting Claude again to carry on.";
+
+/// A data folder with one chat, and the host that outlives each core, as the helper does.
+struct Lab {
+    dir: tempfile::TempDir,
+    folders: tempfile::TempDir,
+    host: Arc<LocalHost>,
+    install: Install,
+    policy: Policy,
+    session: SessionId,
+    thread: ThreadId,
+}
+
+impl Lab {
+    async fn new() -> (Lab, RunningCore, Client) {
+        Lab::with(Policy::default()).await
+    }
+
+    /// The first core, and a client that has the chat open.
+    async fn with(policy: Policy) -> (Lab, RunningCore, Client) {
+        let fake = fake_claude();
+        let dir = tempfile::tempdir().unwrap();
+        let folders = tempfile::tempdir().unwrap();
+        let host = LocalHost::new(Some(dir.path().join(TAPES_DIR)));
+        let install = find_claude(Some(fake)).await.unwrap();
+        let mut lab = Lab {
+            dir,
+            folders,
+            host,
+            install,
+            policy,
+            session: SessionId(String::new()),
+            thread: ThreadId(String::new()),
+        };
+        let running = lab.start().await;
+        let mut client = Client::connect(&running).await;
+        let folder = lab.folders.path().join("app");
+        std::fs::create_dir_all(&folder).unwrap();
+        let project = client
+            .call::<ProjectAdd>(ProjectAddParams {
+                path: folder.to_str().unwrap().into(),
+            })
+            .await
+            .unwrap();
+        let session = client
+            .call::<SessionCreate>(SessionCreateParams {
+                project_id: project.id,
+                title: None,
+                worktree: false,
+                from: None,
+                more_issues: Vec::new(),
+            })
+            .await
+            .unwrap();
+        let thread = client
+            .call::<ThreadCreate>(ThreadCreateParams {
+                session_id: session.id.clone(),
+                agent: AgentKind::Claude,
+            })
+            .await
+            .unwrap();
+        lab.session = session.id;
+        lab.thread = thread.id;
+        (lab, running, client)
+    }
+
+    fn config(&self) -> CoreConfig {
+        let mut config = CoreConfig::new(self.dir.path().to_path_buf(), true);
+        config.host = Some(self.host.clone());
+        config.policy = self.policy.clone();
+        config.drivers.register(Arc::new(ClaudeDriver {
+            install: self.install.clone(),
+            host: self.host.clone(),
+        }));
+        config
+    }
+
+    async fn start(&self) -> RunningCore {
+        match feresa_core::start(self.config(), base_router()).await {
+            Ok(running) => running,
+            Err(StartError::AlreadyRunning) => panic!("a core is already running there"),
+            Err(StartError::Other(err)) => panic!("the core failed to start: {err:#}"),
+        }
+    }
+
+    /// Stops a core the way an update does, leaving its agents running in the host.
+    async fn hand_over(&self, running: RunningCore) {
+        running.stop(Stop::Handover).await;
+    }
+
+    /// A core on a runtime of its own, so dropping that runtime stops it dead.
+    async fn start_crashable(&self) -> Crashable {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let config = self.config();
+        let running = runtime
+            .spawn(async move {
+                feresa_core::start(config, base_router())
+                    .await
+                    .map_err(|err| err.to_string())
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        Crashable { runtime, running }
+    }
+
+    async fn finish(self, running: RunningCore) {
+        running.stop(Stop::Quit).await;
+    }
+
+    fn chat_child(&self) -> Option<ChildInfo> {
+        self.host.children().into_iter().find(|info| {
+            SpawnTag::decode(&info.tag).is_some_and(|tag| tag.thread_id == self.thread.0)
+        })
+    }
+
+    fn tape(&self, key: &str) -> PathBuf {
+        tape_path(&self.dir.path().join(TAPES_DIR), &ChildKey(key.into()))
+    }
+
+    fn db(&self) -> Connection {
+        Connection::open(self.dir.path().join(DB_FILE)).unwrap()
+    }
+
+    /// The saved agent key and position, and how many items are saved.
+    fn saved(&self) -> (Option<String>, Position, usize) {
+        let db = self.db();
+        let (key, seq, out_bytes, writes): (Option<String>, i64, i64, i64) = db
+            .query_row(
+                "SELECT agent_key, tape_seq, tape_out, tape_writes FROM thread_state
+                 WHERE thread_id = ?1",
+                [&self.thread.0],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        let count: i64 = db
+            .query_row(
+                "SELECT count(*) FROM items WHERE thread_id = ?1",
+                [&self.thread.0],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let position = Position {
+            seq: seq as u64,
+            out_bytes: out_bytes as u64,
+            writes: writes as u64,
+        };
+        (key, position, count as usize)
+    }
+}
+
+struct Crashable {
+    runtime: tokio::runtime::Runtime,
+    running: RunningCore,
+}
+
+impl Crashable {
+    /// Every task of the core stops where it is: nothing more is saved and no Detach is sent.
+    fn crash(self) {
+        self.runtime.shutdown_background();
+        drop(self.running);
+    }
+}
+
+async fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + TIMEOUT;
+    while !done() {
+        assert!(tokio::time::Instant::now() < deadline, "{what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+struct Client {
+    ws: Ws,
+    next_id: u64,
+    events: VecDeque<(String, Value)>,
+}
+
+impl Client {
+    async fn connect(running: &RunningCore) -> Client {
+        let mut request = format!("ws://127.0.0.1:{}/", running.port)
+            .into_client_request()
+            .unwrap();
+        request.headers_mut().insert(
+            "Sec-WebSocket-Protocol",
+            HeaderValue::from_str(&format!("feresa.v1, feresa.token.{}", running.token)).unwrap(),
+        );
+        let (ws, _) = tokio::time::timeout(TIMEOUT, connect_async(request))
+            .await
+            .expect("the handshake timed out")
+            .unwrap();
+        let mut client = Client {
+            ws,
+            next_id: 1,
+            events: VecDeque::new(),
+        };
+        client
+            .call::<Hello>(HelloParams {
+                protocol_version: PROTOCOL_VERSION,
+                client: "reattach tests".into(),
+            })
+            .await
+            .unwrap();
+        client
+    }
+
+    async fn call<M: Method>(&mut self, params: M::Params) -> Result<M::Result, RpcError> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let frame = ClientFrame::Request {
+            id,
+            method: M::NAME.into(),
+            params: serde_json::to_value(params).unwrap(),
+        };
+        self.ws
+            .send(Message::text(serde_json::to_string(&frame).unwrap()))
+            .await
+            .unwrap();
+        loop {
+            match self.read_frame().await {
+                ServerFrame::Result { id: got, result } if got == id => {
+                    return Ok(serde_json::from_value(result).unwrap());
+                }
+                ServerFrame::Error { id: got, error } if got == id => return Err(error),
+                ServerFrame::Event { event, data } => self.events.push_back((event, data)),
+                other => panic!("unexpected frame {other:?}"),
+            }
+        }
+    }
+
+    async fn read_frame(&mut self) -> ServerFrame {
+        loop {
+            let message = tokio::time::timeout(TIMEOUT, self.ws.next())
+                .await
+                .expect("timed out waiting for a frame")
+                .expect("the connection closed")
+                .expect("reading a frame failed");
+            match message {
+                Message::Text(text) => return serde_json::from_str(&text).unwrap(),
+                Message::Ping(_) | Message::Pong(_) => {}
+                other => panic!("unexpected message {other:?}"),
+            }
+        }
+    }
+
+    async fn thread_event(&mut self) -> ThreadEventData {
+        loop {
+            if let Some(at) = self
+                .events
+                .iter()
+                .position(|(name, _)| name == OnThreadEvent::NAME)
+            {
+                let (_, data) = self.events.remove(at).unwrap();
+                return serde_json::from_value(data).unwrap();
+            }
+            match self.read_frame().await {
+                ServerFrame::Event { event, data } => self.events.push_back((event, data)),
+                other => panic!("unexpected frame {other:?}"),
+            }
+        }
+    }
+
+    /// The chat as it stands now; later events carry on from it.
+    async fn open(&mut self, thread: &ThreadId) -> ThreadState {
+        let snapshot = self
+            .call::<ThreadOpen>(ThreadOpenParams {
+                thread_id: thread.clone(),
+                tail: None,
+            })
+            .await
+            .unwrap();
+        ThreadState {
+            seq: snapshot.seq,
+            items: snapshot.items,
+            status: snapshot.thread.status,
+            meta: snapshot.meta,
+        }
+    }
+
+    async fn send(&mut self, thread: &ThreadId, text: &str) -> ItemId {
+        self.call::<ThreadSend>(ThreadSendParams {
+            thread_id: thread.clone(),
+            text: text.into(),
+            images: vec![],
+            mentions: vec![],
+            attachments: vec![],
+        })
+        .await
+        .unwrap()
+        .item_id
+    }
+
+    /// Applies events to `state` until `done` holds, checking `each` after every one.
+    async fn follow(
+        &mut self,
+        state: &mut ThreadState,
+        each: impl Fn(&ThreadState),
+        done: impl Fn(&ThreadState) -> bool,
+    ) {
+        each(state);
+        while !done(state) {
+            let event = self.thread_event().await;
+            // Sent before the snapshot was taken, which holds it already.
+            if event.seq <= state.seq {
+                continue;
+            }
+            state
+                .apply(event.seq, &event.event)
+                .unwrap_or_else(|err| panic!("applying {event:?}: {err}"));
+            each(state);
+        }
+    }
+
+    async fn until(&mut self, state: &mut ThreadState, done: impl Fn(&ThreadState) -> bool) {
+        self.follow(state, |_| {}, done).await;
+    }
+}
+
+/// The numbers the counting answers show, in order.
+fn counted(state: &ThreadState) -> Vec<u64> {
+    state
+        .items
+        .iter()
+        .filter_map(|item| match &item.body {
+            ItemBody::AssistantText { text, .. } => Some(text),
+            _ => None,
+        })
+        .flat_map(|text| text.lines().filter_map(|line| line.trim().parse().ok()))
+        .collect()
+}
+
+/// Every number shows once, in order, with none missing.
+fn counts_once(state: &ThreadState) {
+    let numbers = counted(state);
+    let expected: Vec<u64> = (1..=numbers.len() as u64).collect();
+    assert_eq!(
+        numbers, expected,
+        "the count shows a number twice or skips one"
+    );
+}
+
+/// How many answers say `ok`, as the fake does to any message but its own commands.
+fn oks(state: &ThreadState) -> usize {
+    state
+        .items
+        .iter()
+        .filter(|item| matches!(&item.body, ItemBody::AssistantText { text, .. } if text == "ok"))
+        .count()
+}
+
+fn idle(state: &ThreadState) -> bool {
+    state.status == ThreadStatus::Idle
+}
+
+fn notices(state: &ThreadState, wanted: NoticeKind) -> Vec<String> {
+    state
+        .items
+        .iter()
+        .filter_map(|item| match &item.body {
+            ItemBody::Notice { kind, text, .. } if *kind == wanted => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn approval(state: &ThreadState) -> Option<(ItemId, Decision)> {
+    state.items.iter().find_map(|item| match &item.body {
+        ItemBody::Approval(approval) => Some((item.id.clone(), approval.state)),
+        _ => None,
+    })
+}
+
+fn user_message(state: &ThreadState, id: &ItemId) -> Option<bool> {
+    state.items.iter().find_map(|item| match &item.body {
+        ItemBody::UserMessage { queued, .. } if item.id == *id => Some(*queued),
+        _ => None,
+    })
+}
+
+#[tokio::test]
+async fn reattach_mid_text_shows_every_number_once() {
+    let (lab, first, mut a) = Lab::new().await;
+    let mut chat = a.open(&lab.thread).await;
+    a.send(&lab.thread, "count to 9 slowly").await;
+    a.follow(&mut chat, counts_once, |s| counted(s).len() >= 2)
+        .await;
+    lab.hand_over(first).await;
+
+    let second = lab.start().await;
+    let mut b = Client::connect(&second).await;
+    let mut chat = b.open(&lab.thread).await;
+    b.follow(&mut chat, counts_once, |s| idle(s) && counted(s).len() == 9)
+        .await;
+    assert!(notices(&chat, NoticeKind::Resumed).is_empty());
+    lab.finish(second).await;
+}
+
+#[tokio::test]
+async fn reattach_with_a_permission_open_answers_after() {
+    let (lab, first, mut a) = Lab::new().await;
+    let mut chat = a.open(&lab.thread).await;
+    a.send(&lab.thread, "count to 12 slowly").await;
+    a.until(&mut chat, |s| approval(s).is_some()).await;
+    lab.hand_over(first).await;
+
+    let second = lab.start().await;
+    let mut b = Client::connect(&second).await;
+    let mut chat = b.open(&lab.thread).await;
+    let (item_id, decision) = approval(&chat).unwrap();
+    assert_eq!(
+        decision,
+        Decision::Pending,
+        "the open question did not expire"
+    );
+    b.call::<ApprovalAnswer>(ApprovalAnswerParams {
+        thread_id: lab.thread.clone(),
+        item_id,
+        decision: Decision::Allowed,
+    })
+    .await
+    .unwrap();
+    b.follow(&mut chat, counts_once, |s| {
+        idle(s) && counted(s).len() == 12
+    })
+    .await;
+    assert_eq!(approval(&chat).unwrap().1, Decision::Allowed);
+    let ran = chat.items.iter().any(
+        |item| matches!(&item.body, ItemBody::ToolStep(step) if step.status == StepStatus::Done),
+    );
+    assert!(ran, "the allowed command ran");
+    lab.finish(second).await;
+}
+
+#[tokio::test]
+async fn reattach_keeps_remote_control_and_the_background_task() {
+    let (lab, first, mut a) = Lab::new().await;
+    let mut chat = a.open(&lab.thread).await;
+    a.call::<ThreadRemoteControl>(ThreadRemoteControlParams {
+        thread_id: lab.thread.clone(),
+        enabled: true,
+    })
+    .await
+    .unwrap();
+    a.until(&mut chat, |s| s.meta.remote_control.is_some())
+        .await;
+    a.send(&lab.thread, "count to 11 slowly").await;
+    a.until(&mut chat, |s| approval(s).is_some()).await;
+    let (item_id, _) = approval(&chat).unwrap();
+    a.call::<ApprovalAnswer>(ApprovalAnswerParams {
+        thread_id: lab.thread.clone(),
+        item_id,
+        decision: Decision::Allowed,
+    })
+    .await
+    .unwrap();
+    let running_task = |s: &ThreadState| s.meta.background_tasks.iter().any(|t| t.ended.is_none());
+    a.until(&mut chat, |s| idle(s) && running_task(s)).await;
+    lab.hand_over(first).await;
+
+    let second = lab.start().await;
+    let mut b = Client::connect(&second).await;
+    let mut chat = b.open(&lab.thread).await;
+    assert!(
+        chat.meta.remote_control.is_some(),
+        "Remote Control stays on"
+    );
+    assert!(running_task(&chat), "the background task still runs");
+    let completed = |s: &ThreadState| {
+        s.meta
+            .background_tasks
+            .iter()
+            .any(|t| t.ended.is_some_and(|end| end.outcome == TaskOutcome::Done))
+    };
+    b.follow(
+        &mut chat,
+        |s| assert!(s.meta.remote_control.is_some(), "Remote Control went off"),
+        completed,
+    )
+    .await;
+    lab.finish(second).await;
+}
+
+#[tokio::test]
+async fn reattach_during_compaction_keeps_its_card() {
+    let (lab, first, mut a) = Lab::new().await;
+    let mut chat = a.open(&lab.thread).await;
+    a.send(&lab.thread, "compact slowly").await;
+    a.until(&mut chat, |s| s.meta.compacting.is_some()).await;
+    let started = chat.meta.compacting.as_ref().unwrap().started_ms;
+    lab.hand_over(first).await;
+
+    let second = lab.start().await;
+    let mut b = Client::connect(&second).await;
+    let mut chat = b.open(&lab.thread).await;
+    let compacting = chat
+        .meta
+        .compacting
+        .clone()
+        .expect("the compaction card stays");
+    assert_eq!(compacting.started_ms, started);
+    b.until(&mut chat, |s| {
+        s.meta.compacting.is_none() && !notices(s, NoticeKind::Compaction).is_empty()
+    })
+    .await;
+    assert_eq!(notices(&chat, NoticeKind::Compaction).len(), 1);
+    assert!(notices(&chat, NoticeKind::Error).is_empty());
+    lab.finish(second).await;
+}
+
+#[tokio::test]
+async fn a_queued_message_stays_queued_and_send_now_works() {
+    let (lab, first, mut a) = Lab::new().await;
+    let mut chat = a.open(&lab.thread).await;
+    a.send(&lab.thread, "count to 30 slowly").await;
+    a.until(&mut chat, |s| counted(s).len() >= 2).await;
+    let waiting = a.send(&lab.thread, "hello").await;
+    a.until(&mut chat, |s| user_message(s, &waiting) == Some(true))
+        .await;
+    lab.hand_over(first).await;
+
+    let second = lab.start().await;
+    let mut b = Client::connect(&second).await;
+    let mut chat = b.open(&lab.thread).await;
+    assert_eq!(user_message(&chat, &waiting), Some(true), "still queued");
+    b.call::<ThreadSendNow>(ThreadSendNowParams {
+        thread_id: lab.thread.clone(),
+        item_id: waiting.clone(),
+    })
+    .await
+    .unwrap();
+    b.until(&mut chat, |s| {
+        idle(s) && user_message(s, &waiting) == Some(false) && oks(s) == 1
+    })
+    .await;
+    counts_once(&chat);
+    lab.finish(second).await;
+}
+
+#[tokio::test]
+async fn a_crash_after_the_last_save_replays_the_rest_live_once() {
+    let (lab, first, a) = Lab::new().await;
+    drop(a);
+    lab.hand_over(first).await;
+    let crashable = lab.start_crashable().await;
+    let mut a = Client::connect(&crashable.running).await;
+    let mut chat = a.open(&lab.thread).await;
+    a.send(&lab.thread, "count to 9 slowly").await;
+    a.follow(&mut chat, counts_once, |s| counted(s).len() >= 3)
+        .await;
+    let (_, saved, _) = lab.saved();
+    crashable.crash();
+    let child = lab.chat_child().unwrap();
+    assert!(
+        child.last_seq > saved.seq,
+        "records came after the last save"
+    );
+
+    let second = lab.start().await;
+    let mut b = Client::connect(&second).await;
+    let mut chat = b.open(&lab.thread).await;
+    b.follow(&mut chat, counts_once, |s| idle(s) && counted(s).len() == 9)
+        .await;
+    assert!(notices(&chat, NoticeKind::Resumed).is_empty());
+    lab.finish(second).await;
+}
+
+#[tokio::test]
+async fn an_agent_that_exited_in_the_gap_settles_quietly() {
+    let (lab, first, mut a) = Lab::new().await;
+    let mut chat = a.open(&lab.thread).await;
+    a.send(&lab.thread, "hello").await;
+    a.until(&mut chat, |s| idle(s) && oks(s) == 1).await;
+    let items = chat.items.len();
+    lab.hand_over(first).await;
+
+    // Claude Code exits in the gap, as when its input ends.
+    let info = lab.chat_child().unwrap();
+    let tape = lab.tape(&info.key);
+    let taped = read_tape(&tape).unwrap().records.last().unwrap().seq;
+    let mut child = lab
+        .host
+        .attach(&ChildKey(info.key.clone()), taped + 1)
+        .await
+        .unwrap();
+    child.control.close_stdin();
+    tokio::time::timeout(TIMEOUT, async {
+        while let Some(record) = child.records.recv().await {
+            if matches!(record.body, RecordBody::Exit { .. }) {
+                return;
+            }
+        }
+        panic!("the records ended before the exit");
+    })
+    .await
+    .expect("claude did not exit");
+    lab.host.detach().await;
+
+    let second = lab.start().await;
+    wait_until("the exited agent's tape was not deleted", || {
+        !tape.exists() && lab.chat_child().is_none()
+    })
+    .await;
+    let mut b = Client::connect(&second).await;
+    let chat = b.open(&lab.thread).await;
+    assert_eq!(chat.status, ThreadStatus::Idle);
+    assert_eq!(chat.items.len(), items, "nothing was added to the chat");
+    lab.finish(second).await;
+}
+
+/// Hands over in the middle of a long answer, then spoils what the next core rebuilds from.
+async fn fall_back_after(spoil: impl FnOnce(&Lab, &ChildInfo)) {
+    let (lab, first, mut a) = Lab::new().await;
+    let mut chat = a.open(&lab.thread).await;
+    a.send(&lab.thread, "count to 30 slowly").await;
+    a.until(&mut chat, |s| counted(s).len() >= 2).await;
+    lab.hand_over(first).await;
+    let old = lab.chat_child().unwrap();
+    spoil(&lab, &old);
+
+    let second = lab.start().await;
+    let mut b = Client::connect(&second).await;
+    let mut chat = b.open(&lab.thread).await;
+    b.until(&mut chat, |s| {
+        notices(s, NoticeKind::Resumed).iter().any(|n| n == UPDATED)
+    })
+    .await;
+    wait_until("the old agent was not ended", || {
+        !lab.host
+            .children()
+            .iter()
+            .any(|info| info.key == old.key && info.alive)
+    })
+    .await;
+    // The resumed agent carries the turn on by itself.
+    b.until(&mut chat, idle).await;
+    let notices = notices(&chat, NoticeKind::Resumed);
+    assert_eq!(notices, [UPDATED]);
+    lab.finish(second).await;
+}
+
+#[tokio::test]
+async fn a_missing_tape_falls_back_with_the_notice() {
+    fall_back_after(|lab, old| std::fs::remove_file(lab.tape(&old.key)).unwrap()).await;
+}
+
+#[tokio::test]
+async fn an_input_lost_in_a_crash_falls_back_with_the_notice() {
+    // The save counts a Write the host never got, as when the core died between making it and
+    // the helper taking it.
+    fall_back_after(|lab, _| {
+        lab.db()
+            .execute(
+                "UPDATE thread_state SET tape_writes = tape_writes + 1 WHERE thread_id = ?1",
+                [&lab.thread.0],
+            )
+            .unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_save_point_and_items_commit_together() {
+    let (lab, running, mut a) = Lab::new().await;
+    let mut chat = a.open(&lab.thread).await;
+    a.send(&lab.thread, "hello").await;
+    a.until(&mut chat, |s| idle(s) && oks(s) == 1).await;
+    let key = lab.chat_child().unwrap().key;
+    wait_until("the answer was not saved", || {
+        let (saved_key, _, items) = lab.saved();
+        saved_key.as_deref() == Some(key.as_str()) && items == chat.items.len()
+    })
+    .await;
+    // Let every save the turn scheduled land.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let before = lab.saved();
+    let kept = lab.chat_child().unwrap().first_kept;
+
+    lab.db()
+        .execute_batch(
+            "CREATE TRIGGER no_saves BEFORE UPDATE ON thread_state
+             BEGIN SELECT RAISE(ABORT, 'saves are off'); END;",
+        )
+        .unwrap();
+    a.send(&lab.thread, "hello again").await;
+    a.until(&mut chat, |s| idle(s) && oks(s) == 2).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(
+        lab.saved(),
+        before,
+        "the items and the save point stay as they were"
+    );
+    let child = lab.chat_child().unwrap();
+    assert!(child.last_seq > before.1.seq);
+    assert_eq!(child.first_kept, kept, "no Saved was sent");
+
+    lab.db().execute_batch("DROP TRIGGER no_saves").unwrap();
+    lab.finish(running).await;
+}
+
+#[tokio::test]
+async fn migration_8_adds_the_save_point() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(DB_FILE);
+    let meta = serde_json::to_string(&ThreadMeta::default()).unwrap();
+    {
+        let db = Connection::open(&path).unwrap();
+        for (index, script) in MIGRATIONS[..7].iter().enumerate() {
+            db.execute_batch(script).unwrap();
+            db.pragma_update(None, "user_version", index as i64 + 1)
+                .unwrap();
+        }
+        db.execute_batch(
+            "INSERT INTO projects (id, name, path, path_key, is_git, created_ms)
+                 VALUES ('p', 'app', 'C:\\app', 'c:\\app', 0, 0);
+             INSERT INTO sessions (id, project_id, title, workdir, created_ms, updated_ms)
+                 VALUES ('s', 'p', 'Session', 'C:\\app', 0, 0);
+             INSERT INTO threads (id, session_id, agent, title, status, created_ms, updated_ms)
+                 VALUES ('t', 's', 'claude', 'Chat', 'idle', 0, 0);",
+        )
+        .unwrap();
+        db.execute("INSERT INTO thread_state VALUES ('t', 3, ?1)", [&meta])
+            .unwrap();
+    }
+    let store = Store::open(&path, None).unwrap();
+    let thread = ThreadId("t".into());
+    let stored = {
+        let thread = thread.clone();
+        store
+            .call(move |db| items::load(db, &thread))
+            .await
+            .unwrap()
+    };
+    assert_eq!(stored.seq, 3);
+    assert_eq!(stored.agent, None);
+
+    let position = Position {
+        seq: 7,
+        out_bytes: 1234,
+        writes: 2,
+    };
+    let stored = store
+        .call(move |db| {
+            items::save(db, &thread, 4, &meta, &[], Some(("agent-key", position)))?;
+            items::load(db, &thread)
+        })
+        .await
+        .unwrap();
+    assert_eq!(stored.seq, 4);
+    assert_eq!(stored.agent, Some(("agent-key".to_owned(), position)));
+    let schema: i64 = store
+        .call(|db| Ok(db.query_row("PRAGMA user_version", [], |row| row.get(0))?))
+        .await
+        .unwrap();
+    assert_eq!(schema, MIGRATIONS.len() as i64);
+}
+
+#[tokio::test]
+async fn a_tape_past_the_limit_lets_the_agent_go_when_quiet() {
+    let policy = Policy {
+        max_tape_bytes: 1,
+        ..Policy::default()
+    };
+    let (lab, running, mut a) = Lab::with(policy).await;
+    let mut chat = a.open(&lab.thread).await;
+    a.send(&lab.thread, "hello").await;
+    a.until(&mut chat, |s| idle(s) && oks(s) == 1).await;
+    let first = lab.chat_child().unwrap().key;
+    let tape = lab.tape(&first);
+    wait_until("the agent was not let go", || {
+        lab.chat_child().is_none() && !tape.exists()
+    })
+    .await;
+
+    a.send(&lab.thread, "hello again").await;
+    a.until(&mut chat, |s| idle(s) && oks(s) == 2).await;
+    assert!(notices(&chat, NoticeKind::Error).is_empty());
+    lab.finish(running).await;
+}
+
+fn terminal_child(host: &LocalHost, id: &TerminalId) -> Option<ChildInfo> {
+    host.children()
+        .into_iter()
+        .find(|info| info.tag == feresa_core::live::terminal_tag(id))
+}
+
+#[tokio::test]
+async fn handover_leaves_agents_and_terminals_running() {
+    let (lab, first, mut a) = Lab::new().await;
+    let terminal = a
+        .call::<TerminalCreate>(TerminalCreateParams {
+            session_id: lab.session.clone(),
+        })
+        .await
+        .unwrap();
+    let mut chat = a.open(&lab.thread).await;
+    a.send(&lab.thread, "count to 9 slowly").await;
+    a.follow(&mut chat, counts_once, |s| counted(s).len() >= 2)
+        .await;
+    a.call::<CoreHandover>(Empty {}).await.unwrap();
+    // What `main` does once a client asks.
+    tokio::time::timeout(TIMEOUT, first.handover_requested())
+        .await
+        .expect("the core was never asked to hand over");
+    first.stop(Stop::Handover).await;
+    assert!(!lab.dir.path().join(INSTANCE_FILE).exists());
+    assert!(lab.chat_child().is_some_and(|info| info.alive));
+    assert!(terminal_child(&lab.host, &terminal.id).is_some_and(|info| info.alive));
+
+    let second = lab.start().await;
+    let mut b = Client::connect(&second).await;
+    let listed = b
+        .call::<TerminalList>(TerminalListParams {
+            session_id: lab.session.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].status, TerminalStatus::Running);
+    let mut chat = b.open(&lab.thread).await;
+    b.follow(&mut chat, counts_once, |s| idle(s) && counted(s).len() == 9)
+        .await;
+    assert!(notices(&chat, NoticeKind::Resumed).is_empty());
+    lab.finish(second).await;
+}
+
+#[tokio::test]
+async fn quit_ends_every_child_through_the_host() {
+    let (lab, first, mut a) = Lab::new().await;
+    a.call::<TerminalCreate>(TerminalCreateParams {
+        session_id: lab.session.clone(),
+    })
+    .await
+    .unwrap();
+    let mut chat = a.open(&lab.thread).await;
+    a.send(&lab.thread, "count to 9 slowly").await;
+    a.follow(&mut chat, counts_once, |s| counted(s).len() >= 2)
+        .await;
+    assert_eq!(lab.host.children().len(), 2);
+    a.call::<CoreShutdown>(Empty {}).await.unwrap();
+    tokio::time::timeout(TIMEOUT, first.shutdown_requested())
+        .await
+        .expect("the core was never asked to stop");
+    first.stop(Stop::Quit).await;
+    let running: Vec<ChildInfo> = lab
+        .host
+        .children()
+        .into_iter()
+        .filter(|info| info.alive)
+        .collect();
+    assert!(running.is_empty(), "still running after Quit: {running:?}");
+}

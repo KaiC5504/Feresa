@@ -1,0 +1,13 @@
+.measure-frame {
+  height: 100%;
+  padding: var(--inset) var(--inset) var(--inset) var(--sidebar-w);
+}
+
+.measure-island {
+  display: flex;
+  height: 100%;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--r-island);
+  background: var(--page);
+}

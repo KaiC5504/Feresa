@@ -1,0 +1,3 @@
+@import "./fitted.css";
+/* The optical-size axis lets the title use the cut drawn for its size, as the reference page does. */
+@import "@fontsource-variable/fraunces/opsz.css";

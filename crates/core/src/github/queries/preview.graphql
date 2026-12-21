@@ -1,0 +1,6 @@
+query Preview($owner: String!, $name: String!, $branch: String!) {
+  repository(owner: $owner, name: $name) {
+    defaultBranchRef { name }
+    pullRequests(headRefName: $branch, states: OPEN, first: 10) { nodes { number title url isCrossRepository } }
+  }
+}

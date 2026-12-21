@@ -1,0 +1,91 @@
+import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { App } from "../App";
+import { Markdown } from "../chat/Markdown";
+import { ConnectionContext } from "../client/connection";
+import { createFakeConnection } from "../client/fake";
+import { GH_OWNER, githubFixtures } from "../dev/githubFixtures";
+import { callsOf } from "./testing";
+
+// A chat that holds only a message with links, as Claude Code writes them after `gh pr create`.
+vi.mock("../chat/ChatView", () => ({
+  ChatView() {
+    const owner = GH_OWNER;
+    return (
+      <section aria-label="Chat">
+        <Markdown
+          text={[
+            `Opened [the pull request](https://github.com/${owner}/feresa/pull/59).`,
+            `It fixes https://github.com/${owner}/Feresa/issues/57#issuecomment-1.`,
+            "See [the cli's issue](https://github.com/cli/cli/issues/1).",
+          ].join("\n\n")}
+        />
+      </section>
+    );
+  },
+}));
+
+beforeEach(() => localStorage.clear());
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+async function openChat() {
+  const conn = createFakeConnection(structuredClone(githubFixtures));
+  const app = render(() => (
+    <ConnectionContext.Provider value={conn}>
+      <App />
+    </ConnectionContext.Provider>
+  ));
+  const nav = within(await app.findByRole("navigation", { name: "Sessions" }));
+  fireEvent.click(await nav.findByRole("option", { name: /Agent helper/ }));
+  return { app, conn, chat: within(await app.findByRole("region", { name: "Chat" })) };
+}
+
+describe("links in a chat", () => {
+  it("the_projects_own_pull_request_opens_on_the_github_page", async () => {
+    const outside = vi.spyOn(window, "open").mockReturnValue(null);
+    const { app, conn, chat } = await openChat();
+    fireEvent.click(chat.getByRole("link", { name: "the pull request" }));
+    await app.findByRole("region", { name: "GitHub" });
+    await waitFor(() => expect(callsOf(conn, "github.pull").some((p) => (p as { number: number }).number === 59)).toBe(true));
+    expect(outside).not.toHaveBeenCalled();
+  });
+
+  it("a_bare_issue_link_opens_on_the_github_page", async () => {
+    const outside = vi.spyOn(window, "open").mockReturnValue(null);
+    const { app, conn, chat } = await openChat();
+    fireEvent.click(chat.getByRole("link", { name: /issues\/57/ }));
+    await app.findByRole("region", { name: "GitHub" });
+    await waitFor(() => expect(callsOf(conn, "github.issue").some((p) => (p as { number: number }).number === 57)).toBe(true));
+    expect(outside).not.toHaveBeenCalled();
+  });
+
+  it("another_repositorys_link_opens_in_the_browser", async () => {
+    const outside = vi.spyOn(window, "open").mockReturnValue(null);
+    const { app, chat } = await openChat();
+    fireEvent.click(chat.getByRole("link", { name: "the cli's issue" }));
+    expect(outside).toHaveBeenCalledWith("https://github.com/cli/cli/issues/1", "_blank", "noopener,noreferrer");
+    expect(app.queryByRole("region", { name: "GitHub" })).toBeNull();
+  });
+
+  it("a_link_in_the_github_pages_preview_belongs_to_the_pages_project", async () => {
+    const outside = vi.spyOn(window, "open").mockReturnValue(null);
+    // The session in view is Feresa's; the page is on Kazumi.
+    const { app, conn } = await openChat();
+    fireEvent.click(within(app.getByRole("navigation", { name: "Sessions" })).getByRole("button", { name: "GitHub" }));
+    const page = within(await app.findByRole("region", { name: "GitHub" }));
+    fireEvent.click(await page.findByRole("button", { name: "Feresa" }));
+    fireEvent.click(app.getByRole("menuitemradio", { name: /Kazumi/ }));
+    fireEvent.click(await page.findByRole("button", { name: "New issue" }));
+    fireEvent.input(await page.findByRole("textbox", { name: "Description" }), {
+      target: { value: `Like [that one](https://github.com/${GH_OWNER}/Kazumi/pull/59).` },
+    });
+    fireEvent.click(page.getByRole("tab", { name: "Preview" }));
+
+    fireEvent.click(page.getByRole("link", { name: "that one" }));
+    await waitFor(() => expect(callsOf(conn, "github.pull")).toContainEqual(expect.objectContaining({ project_id: "kazumi", number: 59 })));
+    expect(outside).not.toHaveBeenCalled();
+  });
+});

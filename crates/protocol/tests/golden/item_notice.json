@@ -1,0 +1,9 @@
+{
+  "id": "i12",
+  "at_ms": 1766200000000,
+  "body": {
+    "type": "notice",
+    "kind": "compaction",
+    "text": "The conversation was compacted"
+  }
+}

@@ -1,0 +1,19 @@
+.pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: var(--chip-h);
+  padding: 0 12px;
+  border-radius: var(--r-pill);
+  background: var(--tone);
+  color: var(--text-2);
+  font-size: 0.9em;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.pill-selected {
+  background: var(--tab-on);
+  color: var(--tab-on-text);
+}

@@ -1,0 +1,13 @@
+{
+  "id": "i7",
+  "turn_id": "u2",
+  "at_ms": 1766200000000,
+  "body": {
+    "type": "subagent",
+    "label": "Map the folders",
+    "prompt": "List the folders here and say what each holds.",
+    "status": "running",
+    "background": true,
+    "latest_step": "Finding *"
+  }
+}

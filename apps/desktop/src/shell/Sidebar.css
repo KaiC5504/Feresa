@@ -1,0 +1,558 @@
+.sidebar {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  min-height: 0;
+  padding: 14px 10px;
+}
+
+.sidebar-sky {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: -1;
+  pointer-events: none;
+}
+
+.sidebar-shoot {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: -1;
+  width: 90px;
+  height: 1.5px;
+  border-radius: 2px;
+  background: linear-gradient(to right, transparent, rgb(255 255 255 / 0.9));
+  opacity: 0;
+  rotate: 18deg;
+  transform-origin: right center;
+  pointer-events: none;
+  animation: sidebar-shoot 1.1s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes sidebar-shoot {
+  0% {
+    opacity: 0;
+    translate: 20px 6px;
+  }
+
+  15% {
+    opacity: 1;
+  }
+
+  100% {
+    opacity: 0;
+    translate: 250px 86px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-shoot {
+    display: none;
+  }
+}
+
+/* Level with the island's top row, so its button lines up with the tabs and the window buttons. */
+.sidebar-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 10px 10px;
+  font-size: 15.5px;
+  font-weight: 700;
+}
+
+/* The sidebar's button at the row's right end, its 34 px held to the row's 24. */
+.sidebar-top > button {
+  margin: -5px -10px -5px auto;
+}
+
+.sidebar-mark {
+  flex: none;
+  width: 24px;
+  height: 24px;
+}
+
+/* GitHub and Add project folder as icons, the first centred under the fin; any error goes under them. */
+.sidebar-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 0 6px 8px;
+}
+
+.sidebar-strip button {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--r-pill);
+  color: var(--text-2);
+}
+
+.sidebar-strip button:hover:enabled {
+  background: var(--tone);
+  color: var(--text);
+}
+
+.sidebar-strip button[aria-current="page"] {
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+  color: var(--text);
+}
+
+.sidebar-strip button:disabled {
+  opacity: 0.5;
+}
+
+.sidebar-strip .gh-mark {
+  width: 16px;
+  height: 16px;
+  fill: currentColor;
+}
+
+.sidebar-strip .add-project {
+  display: contents;
+}
+
+.sidebar-strip .flow-error {
+  flex-basis: 100%;
+  padding: 4px 4px 0;
+}
+
+/* Their places from the top as the sidebar opens; see panelMotion.css. */
+.sidebar-strip {
+  --k: 1;
+}
+
+.sidebar-list > :nth-child(1) {
+  --k: 2;
+}
+
+.sidebar-list > :nth-child(2) {
+  --k: 3;
+}
+
+.sidebar-list > :nth-child(3) {
+  --k: 4;
+}
+
+.sidebar-list > :nth-child(4) {
+  --k: 5;
+}
+
+.sidebar-list > :nth-child(n + 5) {
+  --k: 6;
+}
+
+/*
+ * The scrollbar strip sits in the sidebar's right padding, so rows keep their full width. The left
+ * padding moves inside the list, so the selected row's shadow is not cut off at the list's edge.
+ */
+.sidebar-list {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  margin-right: calc(-1 * var(--scroll-w));
+  margin-left: -10px;
+  padding-left: 10px;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+
+.sidebar-section,
+.sidebar-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sidebar-section-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 22px 10px 6px;
+}
+
+.sidebar-section-title {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--text-3);
+  font-size: 11.5px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.sidebar-count {
+  height: 19px;
+  padding: 0 7px;
+  border-radius: var(--r-pill);
+  background: var(--raised);
+  color: var(--text-2);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+  line-height: 19px;
+}
+
+.sidebar-project {
+  padding-top: 5px;
+}
+
+/* A project's header is a row of its own, as in the Island sample: folder icon, name in bold. */
+.sidebar-project .sidebar-section-header {
+  min-height: var(--row-h);
+  padding: 0 10px;
+}
+
+.sidebar-project .sidebar-section-title {
+  align-self: stretch;
+}
+
+.sidebar-project .sidebar-section-title {
+  color: var(--text);
+  font-size: var(--fs);
+  font-weight: 700;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.sidebar-folder {
+  display: grid;
+}
+
+.sidebar-section-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The folder row is one button over the row's full height, up to the + and … buttons. */
+.sidebar-folder-toggle {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  align-self: stretch;
+  min-width: 0;
+  text-align: left;
+}
+
+/*
+ * The folder row's own pill, as tall as a session row and centred on its text: lit under the
+ * pointer, and drawn like a selected row while the session in front is folded away inside it.
+ */
+.sidebar-project .sidebar-section-header {
+  position: relative;
+  isolation: isolate;
+}
+
+.sidebar-project .sidebar-section-header::before {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  border-radius: var(--r-row);
+  content: "";
+  pointer-events: none;
+}
+
+.sidebar-project .sidebar-section-header:hover::before,
+.sidebar-folder-current .sidebar-section-header::before {
+  background: var(--surface);
+}
+
+.sidebar-folder-current .sidebar-section-header::before {
+  box-shadow: inset 0 0 0 1px var(--line), var(--sh-card);
+}
+
+/*
+ * A project's rows fold away under its folder row: the height eases on the panels' curve, the
+ * rows fade in from the top a beat apart as it opens and all together as it shuts. While it
+ * moves, and while it is shut, the rows are clipped to the height it has.
+ */
+.sidebar-fold {
+  --fold-ease: cubic-bezier(0.22, 1, 0.36, 1);
+
+  display: grid;
+  /* The folder row's pill reaches 5 px below its name; the rows keep their distance from the name. */
+  margin-top: -5px;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 420ms var(--fold-ease);
+}
+
+.sidebar-fold[data-open] {
+  grid-template-rows: 1fr;
+}
+
+.sidebar-fold > .sidebar-rows {
+  min-height: 0;
+}
+
+.sidebar-fold:not([data-open]) > .sidebar-rows,
+.sidebar-fold[data-moving] > .sidebar-rows {
+  overflow: clip;
+}
+
+.sidebar-fold .sidebar-row {
+  transition:
+    opacity 220ms ease calc(30ms + var(--i, 0) * 30ms),
+    translate 220ms var(--fold-ease) calc(30ms + var(--i, 0) * 30ms);
+}
+
+.sidebar-fold:not([data-open]) .sidebar-row {
+  opacity: 0;
+  translate: 0 -4px;
+  transition:
+    opacity 160ms ease,
+    translate 160ms ease;
+}
+
+.sidebar-project .sidebar-row {
+  padding-left: 22px;
+}
+
+.sidebar-section-actions {
+  display: flex;
+  gap: 2px;
+  margin-left: auto;
+}
+
+.sidebar-add {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--r-pill);
+  color: var(--text-3);
+  opacity: 0;
+}
+
+.sidebar-section-header:hover .sidebar-add,
+.sidebar-add:focus-visible {
+  opacity: 1;
+}
+
+.sidebar-add:hover {
+  background: var(--tone);
+  color: var(--text);
+}
+
+.sidebar-row {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 10px;
+  width: 100%;
+  min-height: var(--row-h);
+  padding: 7px 10px;
+  border-radius: var(--r-row);
+  font-weight: 600;
+  text-align: left;
+}
+
+.sidebar-row-title {
+  color: var(--text-2);
+}
+
+.sidebar-row-selected .sidebar-row-title {
+  color: var(--text);
+}
+
+.sidebar-row:hover {
+  background: var(--surface);
+}
+
+/* The hairline is inset like a card's border, so it stays inside the row wherever the list clips. */
+.sidebar-row-selected {
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--line), var(--sh-card);
+}
+
+.sidebar-row:focus-visible {
+  outline-offset: -2px;
+}
+
+.sidebar-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--r-pill);
+}
+
+.sidebar-dot-accent-text {
+  background: var(--accent-text);
+}
+
+.sidebar-dot-warn {
+  background: var(--warn);
+}
+
+.sidebar-dot-text-3 {
+  background: var(--text-3);
+}
+
+.sidebar-dot-del {
+  background: var(--del);
+}
+
+.sidebar-row-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar-row-end {
+  display: flex;
+  grid-row: 1;
+  grid-column: 3;
+  align-items: center;
+  gap: 6px;
+}
+
+.sidebar-row-unread {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--r-pill);
+  background: var(--text);
+}
+
+.sidebar-row-age {
+  color: var(--text-3);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+}
+
+.sidebar-row-ref {
+  color: var(--text-3);
+  font-weight: 400;
+}
+
+.sidebar-row-place {
+  display: flex;
+  grid-column: 2;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--text-3);
+  font-size: 12px;
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+.sidebar-row-branch {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sidebar-row-pull {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  font-weight: 500;
+}
+
+/*
+ * Lifted by a long press: a step up from the rows around it, on a deeper shadow, drawn on a layer
+ * of its own that only fades, so the row's text stays sharp. The rows it passes step aside on
+ * the compositor; the held one follows the pointer by transform alone.
+ */
+.sidebar-list {
+  --lift-shadow: 0 14px 28px -12px rgb(0 0 0 / 0.85), 0 2px 6px -2px rgb(0 0 0 / 0.5);
+}
+
+.sidebar-row::before,
+.sidebar-project::before {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--line-2), var(--lift-shadow);
+  content: "";
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 140ms ease;
+}
+
+.sidebar-project {
+  position: relative;
+  isolation: isolate;
+}
+
+.sidebar-project::before {
+  inset: 5px 0 0;
+  border-radius: 12px;
+  background: var(--page);
+}
+
+[data-sort-id][data-held]::before {
+  opacity: 1;
+}
+
+[data-sort-id][data-held],
+[data-sort-id][data-settling] {
+  z-index: 2;
+}
+
+[data-sort-id][data-held] {
+  will-change: transform;
+}
+
+[data-sort-list][data-sorting] > [data-sort-id]:not([data-held]) {
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.sidebar-list[data-dragging] {
+  user-select: none;
+}
+
+.sidebar-list[data-dragging],
+.sidebar-list[data-dragging] * {
+  cursor: grabbing;
+}
+
+.sidebar-list[data-dragging] .sidebar-row:not(.sidebar-row-selected):hover {
+  background: none;
+}
+
+.sidebar-list[data-dragging] .sidebar-section-header:hover::before {
+  background: none;
+}
+
+.sidebar-list[data-dragging] .sidebar-folder-current .sidebar-section-header::before {
+  background: var(--surface);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-fold,
+  .sidebar-fold .sidebar-row,
+  .sidebar-fold:not([data-open]) .sidebar-row,
+  [data-sort-list][data-sorting] > [data-sort-id]:not([data-held]),
+  .sidebar-row::before,
+  .sidebar-project::before {
+    transition: none;
+  }
+}
+
+.sidebar-announce {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

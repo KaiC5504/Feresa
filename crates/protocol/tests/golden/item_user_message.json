@@ -1,0 +1,21 @@
+{
+  "id": "i1",
+  "turn_id": "u2",
+  "at_ms": 1766200000000,
+  "body": {
+    "type": "user_message",
+    "text": "Fix the issue list",
+    "images": [
+      {
+        "id": "img1",
+        "media_type": "image/png",
+        "width": 800,
+        "height": 600
+      }
+    ],
+    "mentions": [
+      "src/github/issues.rs"
+    ],
+    "queued": false
+  }
+}

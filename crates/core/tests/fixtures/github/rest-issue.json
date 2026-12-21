@@ -1,0 +1,38 @@
+{
+  "url": "https://api.github.com/repos/cli/cli/issues/14053",
+  "id": 5052287033,
+  "node_id": "I_kwDODKw3uc8AAAABLSPIOQ",
+  "number": 14053,
+  "title": "`gh auth status` reports rate limit / network failures as \"token is invalid\" with misleading re-auth advice",
+  "html_url": "https://github.com/cli/cli/issues/14053",
+  "state": "closed",
+  "state_reason": "completed",
+  "user": {
+    "login": "MumuTW"
+  },
+  "labels": [
+    {
+      "name": "bug",
+      "color": "d73a4a"
+    },
+    {
+      "name": "priority-3",
+      "color": "eded04"
+    },
+    {
+      "name": "gh-auth",
+      "color": "9A3D69"
+    }
+  ],
+  "assignees": [
+    {
+      "login": "babakks"
+    },
+    {
+      "login": "Copilot"
+    }
+  ],
+  "comments": 6,
+  "created_at": "2026-08-03T17:01:48Z",
+  "updated_at": "2026-11-10T15:45:38Z"
+}

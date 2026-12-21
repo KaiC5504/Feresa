@@ -1,0 +1,28 @@
+/* A 6 px strip over the edge; its pill shows on hover, while dragging and on keyboard focus. */
+.resize-handle {
+  position: absolute;
+  z-index: 1;
+  width: 6px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.resize-handle::after {
+  position: absolute;
+  inset: var(--r-island) 2px;
+  border-radius: var(--r-pill);
+  content: "";
+}
+
+.resize-handle:hover::after,
+.resize-handle[data-dragging]::after {
+  background: var(--line-2);
+}
+
+.resize-handle:focus-visible {
+  outline: none;
+}
+
+.resize-handle:focus-visible::after {
+  background: var(--text-2);
+}

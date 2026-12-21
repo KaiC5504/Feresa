@@ -1,0 +1,27 @@
+{
+  "method": "session.create",
+  "params": {
+    "project_id": "p1",
+    "title": "Fix the login",
+    "worktree": true
+  },
+  "result": {
+    "id": "s1",
+    "project_id": "p1",
+    "title": "Fix the login",
+    "workdir": "D:\\Repos\\Apps\\Feresa-wt\\fix-the-login",
+    "worktree": {
+      "branch": "feresa/fix-the-login",
+      "base": "main",
+      "made_by_feresa": true
+    },
+    "branch": "feresa/fix-the-login",
+    "pinned": false,
+    "archived": false,
+    "status": "idle",
+    "unread": false,
+    "position": -3,
+    "created_ms": 1766200000000,
+    "updated_ms": 1766200000000
+  }
+}

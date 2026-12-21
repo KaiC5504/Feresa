@@ -1,0 +1,31 @@
+{
+  "id": "i9",
+  "turn_id": "u2",
+  "at_ms": 1766200000000,
+  "body": {
+    "type": "question",
+    "prompts": [
+      {
+        "header": "Branch",
+        "question": "Which branch should I use?",
+        "multi_select": false,
+        "options": [
+          {
+            "label": "main",
+            "description": "The default branch"
+          },
+          {
+            "label": "stage-1",
+            "description": "The current work"
+          }
+        ]
+      }
+    ],
+    "answers": [
+      [
+        "stage-1"
+      ]
+    ],
+    "state": "allowed"
+  }
+}

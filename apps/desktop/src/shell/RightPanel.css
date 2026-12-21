@@ -1,0 +1,76 @@
+/*
+ * Gives way before the chat goes under a 320 px column with its side margins. The cards hold to the
+ * right edge, so the closing edge passes over them from the left.
+ */
+.right-panel-edge {
+  --slide: 8px;
+  position: relative;
+  display: flex;
+  flex: none;
+  justify-content: flex-end;
+  max-width: calc(100% - 320px - 56px);
+  min-height: 0;
+}
+
+/* Centred on the panel's left edge, clear of the chat's scrollbar pill. */
+.panel-resize {
+  top: 0;
+  bottom: 16px;
+  left: -3px;
+}
+
+/* Its width is the edge's resting width (the edge's own max-width, measured on the body), not the moving one. */
+.right-panel-column {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  width: min(var(--edge-w), calc(100cqw - 320px - 56px));
+  min-height: 0;
+}
+
+/* The panel's button, its right edge on the cards' and the first card 42 px below its top. */
+.right-panel-head {
+  display: flex;
+  flex: none;
+  justify-content: flex-end;
+  margin-bottom: 8px;
+  padding-right: 16px;
+}
+
+/* The right padding gives up the scrollbar strip so the cards keep a 16 px margin. */
+.right-panel {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: 0 calc(16px - var(--scroll-w)) 16px 0;
+  scrollbar-gutter: stable;
+}
+
+/* After the head, which comes in first. */
+.right-panel > :nth-child(1) {
+  --k: 1;
+}
+
+.right-panel > :nth-child(2) {
+  --k: 2;
+}
+
+.right-panel > :nth-child(3) {
+  --k: 3;
+}
+
+.right-panel > :nth-child(4) {
+  --k: 4;
+}
+
+.right-panel > :nth-child(5) {
+  --k: 5;
+}
+
+.right-panel > :nth-child(n + 6) {
+  --k: 6;
+}

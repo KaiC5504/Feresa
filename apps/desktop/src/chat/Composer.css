@@ -1,0 +1,468 @@
+.composer-dock {
+  max-width: var(--column-w);
+  margin: 0 auto;
+}
+
+/*
+ * One row when the draft is one line: attach, the text, the model and Send side by side. The text
+ * grows upward as it wraps while the buttons stay on its last line; pictures, files and problems sit
+ * above it at full width.
+ */
+.composer {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: end;
+  padding: 8px 8px 8px 10px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-composer);
+  /* Solid, not glass: one backdrop blur anywhere turns WebView2's ClearType text off in the whole window. */
+  background: var(--composer);
+  box-shadow: var(--sh-focal);
+}
+
+/*
+ * The text box's focus lights the composer's own border, with no second ring: a 1 px outline laid
+ * exactly over it. Buttons inside keep their own ring.
+ */
+.composer:has(.composer-input:focus-visible) {
+  outline: 1px solid var(--text-2);
+  outline-offset: -1px;
+}
+
+/* Files dragged from Explorer over the chat: the focus border, and a quiet word over the box. */
+.composer[data-dropping] {
+  outline: 1px solid var(--text-2);
+  outline-offset: -1px;
+}
+
+.composer-drop {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border-radius: calc(var(--r-composer) - 1px);
+  background: color-mix(in srgb, var(--composer) 94%, transparent);
+  color: var(--text-2);
+  pointer-events: none;
+}
+
+.composer-input {
+  display: block;
+  width: 100%;
+  min-height: calc(1lh + 14px);
+  /* Grows with its text up to 40 % of the chat's height, then scrolls. */
+  max-height: 40cqh;
+  padding: 7px 8px;
+  overflow-y: auto;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 15px;
+  field-sizing: content;
+  resize: none;
+}
+
+.composer-problem {
+  margin-bottom: 10px;
+  color: var(--warn);
+  overflow-wrap: anywhere;
+}
+
+.composer-input:focus-visible {
+  outline: none;
+}
+
+.composer-input::placeholder {
+  color: var(--text-2);
+}
+
+.composer-images,
+.composer-files,
+.composer-problem {
+  grid-column: 1 / -1;
+}
+
+.composer-bar {
+  display: contents;
+}
+
+.composer-attach {
+  order: 1;
+  margin-bottom: 4px;
+}
+
+.composer-input {
+  order: 2;
+}
+
+.composer-bar > :not(.composer-attach, .composer-actions) {
+  order: 3;
+  margin: 0 6px 2px 0;
+}
+
+.composer-actions {
+  order: 4;
+}
+
+/* Where the chat works on the left, how it runs on the right: quiet, outside the box. */
+.composer-under {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 6px 8px 0;
+  color: var(--text-3);
+  font-size: 12.5px;
+}
+
+.composer-where,
+.composer-how {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.composer-how {
+  margin-left: auto;
+}
+
+.composer-quiet {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 8px;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+button.composer-quiet:hover,
+.composer-quiet[aria-expanded="true"],
+.composer-quiet[aria-pressed="true"] {
+  color: var(--text);
+}
+
+button.composer-quiet:hover,
+.composer-quiet[aria-expanded="true"] {
+  background: var(--tone);
+}
+
+.composer-quiet > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.composer-where-sep {
+  flex: none;
+  width: 1px;
+  height: 12px;
+  margin: 0 4px;
+  background: var(--line-2);
+}
+
+.composer-attach {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--r-pill);
+  color: var(--text-2);
+}
+
+.composer-attach:hover {
+  background: var(--tone);
+  color: var(--text);
+}
+
+
+.composer-remote[aria-pressed="true"] .icon {
+  fill: currentColor;
+  fill-opacity: 0.25;
+}
+
+/* The link is live: the phone can reach the chat now. */
+.composer-remote {
+  position: relative;
+}
+
+.composer-remote[data-live]::after {
+  position: absolute;
+  top: 4px;
+  right: 2px;
+  width: 5px;
+  height: 5px;
+  border-radius: var(--r-pill);
+  background: var(--accent-text);
+  content: "";
+}
+
+.composer-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--chip-h);
+  padding: 0 9px;
+  border-radius: var(--r-pill);
+  background: var(--tone);
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.composer-chip:hover {
+  color: var(--text);
+}
+
+/* The 16 px box keeps icons sharp; the chip still spaces them as 14 px. */
+.composer-chip > .icon {
+  margin: 0 -1px;
+}
+
+.claude-mark {
+  flex: none;
+  color: var(--claude);
+  fill: currentColor;
+}
+
+.composer-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.composer-round {
+  position: relative;
+  display: grid;
+  place-items: center;
+  isolation: isolate;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--r-pill);
+  background: var(--btn-dark);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+  color: var(--text);
+}
+
+.composer-round:hover:enabled {
+  background: var(--btn-dark-hover);
+}
+
+.composer-round:disabled {
+  background: none;
+  color: var(--text-3);
+}
+
+/* The constellation sits on the edges, clear of the icon. */
+.composer-round::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36' fill='white'%3E%3Cpath d='M8 12L11 7L17 5' fill='none' stroke='white' stroke-opacity='.35' stroke-width='.6'/%3E%3Ccircle cx='8' cy='12' r='.9'/%3E%3Ccircle cx='11' cy='7' r='.9'/%3E%3Ccircle cx='17' cy='5' r='.9'/%3E%3Ccircle cx='25' cy='7' r='0.5' fill-opacity='0.8'/%3E%3Ccircle cx='29' cy='12' r='0.4' fill-opacity='0.6'/%3E%3Ccircle cx='31' cy='17' r='0.35' fill-opacity='0.45'/%3E%3Ccircle cx='30' cy='23' r='0.5' fill-opacity='0.7'/%3E%3Ccircle cx='25' cy='30' r='0.4' fill-opacity='0.5'/%3E%3Ccircle cx='14' cy='30' r='0.5' fill-opacity='0.7'/%3E%3Ccircle cx='7' cy='23' r='0.4' fill-opacity='0.5'/%3E%3Ccircle cx='5' cy='17' r='0.35' fill-opacity='0.4'/%3E%3C/svg%3E") center / 36px 36px no-repeat;
+}
+
+.composer-round:disabled::before,
+.composer-queue::before {
+  opacity: 0.45;
+}
+
+.composer-queue {
+  background: var(--tone);
+}
+
+.composer-queue:hover:enabled {
+  background: var(--line-2);
+}
+
+.composer-stop path {
+  fill: currentColor;
+}
+
+.composer-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 2px 0 8px 2px;
+}
+
+.composer-images {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 2px 0 8px 2px;
+}
+
+/* As wide as its picture, and wide enough for the remove button on a tall, thin one. */
+.composer-image {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 48px;
+  max-width: 192px;
+}
+
+.composer-image img {
+  display: block;
+  height: 96px;
+  border-radius: var(--r-row);
+  object-fit: cover;
+}
+
+/* Its width is left out of the chip's, so a long name is cut to the picture's width. */
+.composer-image-name {
+  overflow: hidden;
+  color: var(--text-3);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  contain: inline-size;
+}
+
+.composer-image-remove {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--r-pill);
+  background: var(--scrim);
+  color: var(--text);
+}
+
+.composer-image-remove:hover {
+  background: var(--frame);
+}
+
+.composer-meta {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  height: 30px;
+  color: var(--text-3);
+  font-size: 0.86em;
+  white-space: nowrap;
+}
+
+.composer-warn {
+  color: var(--warn);
+}
+
+.picker {
+  position: relative;
+}
+
+.popover {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  min-width: 220px;
+  max-height: 300px;
+  padding: 6px;
+  overflow-y: auto;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-card);
+  background: var(--surface);
+  box-shadow: var(--sh-focal);
+}
+
+.suggestions {
+  right: 0;
+}
+
+.picker-end .popover {
+  right: 0;
+  left: auto;
+}
+
+.popover-header {
+  padding: 6px 10px 4px;
+  color: var(--text-3);
+  font-size: 0.82em;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.picker-group + .picker-group {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
+}
+
+.popover-item {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: var(--btn-h);
+  padding: 0 10px;
+  border-radius: var(--r-row);
+  color: var(--text);
+  text-align: left;
+}
+
+.popover-item:hover,
+.popover-item[aria-selected="true"] {
+  background: var(--tone);
+}
+
+.popover-item-label {
+  flex: none;
+  white-space: nowrap;
+}
+
+.suggestions .popover-item-label {
+  font-family: var(--font-code);
+  font-size: var(--fs-code);
+}
+
+.popover-item-detail {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:is(.popover-item:hover, .popover-item[aria-selected="true"]) .popover-item-detail {
+  color: var(--text-2);
+}
+
+.popover-item > .icon {
+  margin-left: auto;
+  color: var(--text-2);
+}
+
+.popover-empty {
+  padding: 8px 10px;
+  color: var(--text-3);
+}
+
+.popover-item:disabled {
+  color: var(--text-3);
+  cursor: default;
+}
+
+.popover-item:disabled:hover {
+  background: none;
+}

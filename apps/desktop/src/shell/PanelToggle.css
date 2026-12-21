@@ -1,0 +1,14 @@
+.panel-toggle {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--btn-h);
+  height: var(--btn-h);
+  border-radius: var(--r-pill);
+  color: var(--text-2);
+}
+
+.panel-toggle:hover {
+  background: var(--tone);
+  color: var(--text);
+}

@@ -1,0 +1,7 @@
+{
+  "method": "terminal.detach",
+  "params": {
+    "terminal_id": "m1"
+  },
+  "result": {}
+}

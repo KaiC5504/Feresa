@@ -1,0 +1,3987 @@
+//! The thread runtime over a real core and socket, with a driver the test plays by hand.
+
+use std::collections::VecDeque;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use feresa_agents::claude::map::{Effect, Mapper};
+use feresa_agents::driver::Output;
+use feresa_agents::{AgentDriver, Exit, Input, Running, ThreadStart};
+use feresa_core::titles::Titler;
+use feresa_core::{CoreConfig, Drivers, RunningCore, StartError, Stop, base_router, start};
+use feresa_protocol::*;
+use futures_util::future::BoxFuture;
+use futures_util::{SinkExt, StreamExt};
+use serde_json::Value;
+use tokio::net::TcpStream;
+use tokio::sync::mpsc;
+use tokio::sync::mpsc::error::TryRecvError;
+use tokio::sync::oneshot;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
+
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+/// A driver whose agents are played by the test: each start hands the test the other ends.
+struct ScriptedDriver {
+    kind: AgentKind,
+    starts: mpsc::UnboundedSender<Agent>,
+}
+
+struct Agent {
+    spec: ThreadStart,
+    input: mpsc::Receiver<Input>,
+    output: mpsc::Sender<Output>,
+}
+
+impl AgentDriver for ScriptedDriver {
+    fn kind(&self) -> AgentKind {
+        self.kind
+    }
+
+    fn start(&self, spec: ThreadStart, _: &str) -> BoxFuture<'static, io::Result<Running>> {
+        let (input_tx, input) = mpsc::channel(256);
+        let (output, output_rx) = mpsc::channel(256);
+        let _ = self.starts.send(Agent {
+            spec,
+            input,
+            output,
+        });
+        Box::pin(async move {
+            Ok(Running {
+                input: input_tx,
+                output: output_rx,
+                link: None,
+            })
+        })
+    }
+}
+
+/// A driver whose program cannot be started.
+struct FailingDriver(io::ErrorKind);
+
+impl AgentDriver for FailingDriver {
+    fn kind(&self) -> AgentKind {
+        AgentKind::Claude
+    }
+
+    fn start(&self, _: ThreadStart, _: &str) -> BoxFuture<'static, io::Result<Running>> {
+        let kind = self.0;
+        Box::pin(async move { Err(io::Error::from(kind)) })
+    }
+}
+
+/// A driver with a bug: starting panics. Counts how often it was asked.
+#[derive(Default)]
+struct PanickingDriver(AtomicUsize);
+
+impl AgentDriver for PanickingDriver {
+    fn kind(&self) -> AgentKind {
+        AgentKind::Claude
+    }
+
+    fn start(&self, _: ThreadStart, _: &str) -> BoxFuture<'static, io::Result<Running>> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        panic!("this driver panics on purpose")
+    }
+}
+
+impl Agent {
+    async fn emit(&self, event: ThreadEvent) {
+        self.output.send(Output::Event(event)).await.unwrap();
+    }
+
+    async fn session(&self, id: &str) {
+        self.output
+            .send(Output::AgentSession(id.into()))
+            .await
+            .unwrap();
+    }
+
+    /// Ends the agent the way the Claude driver does when its program dies mid-turn: it
+    /// closes the open turn itself, without usage, then reports the exit.
+    async fn die_closing(self, turn: &str) {
+        self.emit(ThreadEvent::TurnEnded {
+            turn_id: TurnId(turn.into()),
+            outcome: TurnOutcome::Failed,
+            usage: None,
+        })
+        .await;
+        self.die().await;
+    }
+
+    async fn die(self) {
+        self.exit_with(1, "it crashed").await;
+    }
+
+    async fn exit_with(self, code: i32, stderr: &str) {
+        let _ = self
+            .output
+            .send(Output::Exited(Exit {
+                code: Some(code),
+                stderr_tail: stderr.into(),
+            }))
+            .await;
+    }
+
+    async fn input(&mut self) -> Input {
+        tokio::time::timeout(TIMEOUT, self.input.recv())
+            .await
+            .expect("the agent got no input")
+            .expect("the agent was dropped")
+    }
+
+    /// The next input, which must be a message; the uuid the core made for it is checked and
+    /// left out.
+    async fn message(&mut self) -> (ItemId, String, Vec<ImageInput>) {
+        match self.input().await {
+            Input::Send {
+                item_id,
+                text,
+                images,
+                uuid,
+            } => {
+                let uuid = uuid::Uuid::parse_str(&uuid).expect("a message has a uuid");
+                assert_eq!(uuid.get_version_num(), 7);
+                (item_id, text, images)
+            }
+            other => panic!("expected a message, got {other:?}"),
+        }
+    }
+
+    /// Waits until the runtime lets go of the agent.
+    async fn dropped(&mut self) {
+        tokio::time::timeout(TIMEOUT, async {
+            while self.input.recv().await.is_some() {}
+        })
+        .await
+        .expect("the agent was never dropped");
+    }
+
+    fn alive(&mut self) -> bool {
+        matches!(self.input.try_recv(), Err(TryRecvError::Empty))
+    }
+}
+
+struct Harness {
+    dir: tempfile::TempDir,
+    _folders: tempfile::TempDir,
+    running: Option<RunningCore>,
+    driver: Arc<ScriptedDriver>,
+    starts: mpsc::UnboundedReceiver<Agent>,
+    session: Session,
+    thread: Thread,
+}
+
+async fn harness() -> Harness {
+    Harness::with(|_| {}).await
+}
+
+impl Harness {
+    /// A core with the scripted Claude driver, one project, one session and one chat.
+    async fn with(configure: impl FnOnce(&mut CoreConfig)) -> Harness {
+        let dir = tempfile::tempdir().unwrap();
+        let folders = tempfile::tempdir().unwrap();
+        let (starts_tx, starts) = mpsc::unbounded_channel();
+        let driver = Arc::new(ScriptedDriver {
+            kind: AgentKind::Claude,
+            starts: starts_tx,
+        });
+        let mut config = CoreConfig::new(dir.path().to_path_buf(), true);
+        config.drivers.register(driver.clone());
+        configure(&mut config);
+        let running = start_core(config).await;
+
+        let mut client = Client::connect(running.port, &running.token).await;
+        let folder = folders.path().join("app");
+        std::fs::create_dir_all(&folder).unwrap();
+        let project = client
+            .call::<ProjectAdd>(ProjectAddParams {
+                path: folder.to_str().unwrap().into(),
+            })
+            .await
+            .unwrap();
+        let session = client
+            .call::<SessionCreate>(SessionCreateParams {
+                project_id: project.id,
+                title: None,
+                worktree: false,
+                from: None,
+                more_issues: Vec::new(),
+            })
+            .await
+            .unwrap();
+        let thread = client
+            .call::<ThreadCreate>(ThreadCreateParams {
+                session_id: session.id.clone(),
+                agent: AgentKind::Claude,
+            })
+            .await
+            .unwrap();
+        Harness {
+            dir,
+            _folders: folders,
+            running: Some(running),
+            driver,
+            starts,
+            session,
+            thread,
+        }
+    }
+
+    fn running(&self) -> &RunningCore {
+        self.running.as_ref().unwrap()
+    }
+
+    async fn client(&self) -> Client {
+        Client::connect(self.running().port, &self.running().token).await
+    }
+
+    async fn new_thread(&self, client: &mut Client, agent: AgentKind) -> Thread {
+        client
+            .call::<ThreadCreate>(ThreadCreateParams {
+                session_id: self.session.id.clone(),
+                agent,
+            })
+            .await
+            .unwrap()
+    }
+
+    /// The next agent the runtime started.
+    async fn agent(&mut self) -> Agent {
+        tokio::time::timeout(TIMEOUT, self.starts.recv())
+            .await
+            .expect("no agent was started")
+            .unwrap()
+    }
+
+    fn no_new_agent(&mut self) {
+        assert!(self.starts.try_recv().is_err(), "an agent was started");
+    }
+
+    async fn restart(&mut self) {
+        self.running.take().unwrap().stop(Stop::Quit).await;
+        let config = CoreConfig::new(self.dir.path().to_path_buf(), true);
+        config.drivers.register(self.driver.clone());
+        self.running = Some(start_core(config).await);
+    }
+
+    async fn stop(mut self) {
+        self.running.take().unwrap().stop(Stop::Quit).await;
+    }
+}
+
+async fn start_core(config: CoreConfig) -> RunningCore {
+    match start(config, base_router()).await {
+        Ok(running) => running,
+        Err(StartError::AlreadyRunning) => panic!("a core is already running there"),
+        Err(StartError::Other(err)) => panic!("the core failed to start: {err:#}"),
+    }
+}
+
+type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+struct Client {
+    ws: Ws,
+    next_id: u64,
+    events: VecDeque<(String, Value)>,
+}
+
+impl Client {
+    /// Connects and says hello.
+    async fn connect(port: u16, token: &str) -> Client {
+        let mut request = format!("ws://127.0.0.1:{port}/")
+            .into_client_request()
+            .unwrap();
+        request.headers_mut().insert(
+            "Sec-WebSocket-Protocol",
+            HeaderValue::from_str(&format!("feresa.v1, feresa.token.{token}")).unwrap(),
+        );
+        let (ws, _) = tokio::time::timeout(TIMEOUT, connect_async(request))
+            .await
+            .expect("the handshake timed out")
+            .unwrap();
+        let mut client = Client {
+            ws,
+            next_id: 1,
+            events: VecDeque::new(),
+        };
+        client
+            .call::<Hello>(HelloParams {
+                protocol_version: PROTOCOL_VERSION,
+                client: "thread tests".into(),
+            })
+            .await
+            .unwrap();
+        client
+    }
+
+    async fn call<M: Method>(&mut self, params: M::Params) -> Result<M::Result, RpcError> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let frame = ClientFrame::Request {
+            id,
+            method: M::NAME.into(),
+            params: serde_json::to_value(params).unwrap(),
+        };
+        self.ws
+            .send(Message::text(serde_json::to_string(&frame).unwrap()))
+            .await
+            .unwrap();
+        loop {
+            match self.read_frame().await {
+                ServerFrame::Result { id: got, result } if got == id => {
+                    return Ok(serde_json::from_value(result).unwrap());
+                }
+                ServerFrame::Error { id: got, error } if got == id => return Err(error),
+                ServerFrame::Event { event, data } => self.events.push_back((event, data)),
+                other => panic!("unexpected frame {other:?}"),
+            }
+        }
+    }
+
+    async fn read_frame(&mut self) -> ServerFrame {
+        loop {
+            let message = tokio::time::timeout(TIMEOUT, self.ws.next())
+                .await
+                .expect("timed out waiting for a frame")
+                .expect("the connection closed")
+                .expect("reading a frame failed");
+            match message {
+                Message::Text(text) => return serde_json::from_str(&text).unwrap(),
+                Message::Ping(_) | Message::Pong(_) => {}
+                other => panic!("unexpected message {other:?}"),
+            }
+        }
+    }
+
+    /// The oldest event of kind `E` that `matches`; events of other kinds stay queued in order.
+    async fn event_where<E: EventKind>(&mut self, matches: impl Fn(&E::Data) -> bool) -> E::Data {
+        let mut checked = 0;
+        loop {
+            while checked < self.events.len() {
+                let (name, data) = &self.events[checked];
+                if name == E::NAME {
+                    let parsed: E::Data = serde_json::from_value(data.clone()).unwrap();
+                    if matches(&parsed) {
+                        self.events.remove(checked);
+                        return parsed;
+                    }
+                }
+                checked += 1;
+            }
+            match self.read_frame().await {
+                ServerFrame::Event { event, data } => self.events.push_back((event, data)),
+                other => panic!("unexpected frame {other:?}"),
+            }
+        }
+    }
+
+    async fn thread_event(&mut self) -> ThreadEventData {
+        self.event_where::<OnThreadEvent>(|_| true).await
+    }
+
+    /// Thread events in arrival order, up to and including the first that `last` accepts.
+    async fn thread_events_until(
+        &mut self,
+        last: impl Fn(&ThreadEvent) -> bool,
+    ) -> Vec<ThreadEventData> {
+        let mut events = Vec::new();
+        loop {
+            let event = self.thread_event().await;
+            let done = last(&event.event);
+            events.push(event);
+            if done {
+                return events;
+            }
+        }
+    }
+
+    fn queued<E: EventKind>(&self) -> usize {
+        self.events
+            .iter()
+            .filter(|(name, _)| name == E::NAME)
+            .count()
+    }
+
+    /// Sends a request without waiting for its answer.
+    async fn fire<M: Method>(&mut self, params: M::Params) {
+        let frame = ClientFrame::Request {
+            id: self.next_id,
+            method: M::NAME.into(),
+            params: serde_json::to_value(params).unwrap(),
+        };
+        self.next_id += 1;
+        self.ws
+            .send(Message::text(serde_json::to_string(&frame).unwrap()))
+            .await
+            .unwrap();
+    }
+
+    /// Waits for `count` answers, which must all be results.
+    async fn results(&mut self, count: usize) {
+        let mut seen = 0;
+        while seen < count {
+            match self.read_frame().await {
+                ServerFrame::Result { .. } => seen += 1,
+                ServerFrame::Event { event, data } => self.events.push_back((event, data)),
+                ServerFrame::Error { error, .. } => panic!("a request failed: {error:?}"),
+            }
+        }
+    }
+
+    /// One round trip, so whatever the core sent before it has arrived.
+    async fn sync(&mut self) {
+        self.call::<ProjectList>(ProjectListParams {})
+            .await
+            .unwrap();
+    }
+
+    async fn open(&mut self, thread: &ThreadId) -> ThreadSnapshot {
+        self.call::<ThreadOpen>(ThreadOpenParams {
+            thread_id: thread.clone(),
+            tail: None,
+        })
+        .await
+        .unwrap()
+    }
+
+    async fn send(&mut self, thread: &ThreadId, text: &str) -> ItemId {
+        self.call::<ThreadSend>(ThreadSendParams {
+            thread_id: thread.clone(),
+            text: text.into(),
+            images: vec![],
+            mentions: vec![],
+            attachments: vec![],
+        })
+        .await
+        .unwrap()
+        .item_id
+    }
+
+    /// Closes the socket and waits until the core has let go of the connection.
+    async fn hang_up(mut self) {
+        self.ws.close(None).await.unwrap();
+        tokio::time::timeout(TIMEOUT, async {
+            while let Some(Ok(_)) = self.ws.next().await {}
+        })
+        .await
+        .expect("the core never closed the connection");
+    }
+}
+
+fn state_of(snapshot: &ThreadSnapshot) -> ThreadState {
+    ThreadState {
+        seq: snapshot.seq,
+        items: snapshot.items.clone(),
+        status: snapshot.thread.status,
+        meta: snapshot.meta.clone(),
+    }
+}
+
+fn apply_all(state: &mut ThreadState, events: &[ThreadEventData]) {
+    for event in events {
+        state
+            .apply(event.seq, &event.event)
+            .unwrap_or_else(|err| panic!("applying {event:?}: {err}"));
+    }
+}
+
+fn is_status(status: ThreadStatus) -> impl Fn(&ThreadEvent) -> bool {
+    move |event| matches!(event, ThreadEvent::Status { status: got } if *got == status)
+}
+
+fn is_upsert_of(id: &ItemId) -> impl Fn(&ThreadEvent) -> bool + '_ {
+    move |event| matches!(event, ThreadEvent::Upsert { item } if item.id == *id)
+}
+
+fn notices(events: &[ThreadEventData], kind: NoticeKind) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|event| match &event.event {
+            ThreadEvent::Upsert { item } => notice_text(item, kind),
+            _ => None,
+        })
+        .collect()
+}
+
+fn notice_text(item: &Item, wanted: NoticeKind) -> Option<String> {
+    match &item.body {
+        ItemBody::Notice { kind, text, .. } if *kind == wanted => Some(text.clone()),
+        _ => None,
+    }
+}
+
+fn statuses(events: &[ThreadEventData]) -> Vec<ThreadStatus> {
+    events
+        .iter()
+        .filter_map(|event| match event.event {
+            ThreadEvent::Status { status } => Some(status),
+            _ => None,
+        })
+        .collect()
+}
+
+fn item(id: &str, body: ItemBody) -> Item {
+    Item {
+        id: ItemId(id.into()),
+        turn_id: None,
+        parent_id: None,
+        at_ms: 1_766_200_000_000,
+        body,
+    }
+}
+
+fn text(id: &str, text: &str, streaming: bool) -> Item {
+    item(
+        id,
+        ItemBody::AssistantText {
+            text: text.into(),
+            streaming,
+        },
+    )
+}
+
+fn approval(id: &str, state: Decision) -> Item {
+    item(
+        id,
+        ItemBody::Approval(Approval {
+            tool_item_id: None,
+            kind: ToolKind::Command,
+            title: "rm -rf build".into(),
+            detail: None,
+            can_allow_for_session: true,
+            state,
+        }),
+    )
+}
+
+fn usage() -> Usage {
+    Usage {
+        input_tokens: 10,
+        output_tokens: 20,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        cost_usd: None,
+        duration_ms: 900,
+    }
+}
+
+async fn turn_starts(agent: &Agent, turn: &str) {
+    agent
+        .emit(ThreadEvent::TurnStarted {
+            turn_id: TurnId(turn.into()),
+        })
+        .await;
+    agent
+        .emit(ThreadEvent::Status {
+            status: ThreadStatus::Running,
+        })
+        .await;
+}
+
+async fn turn_ends(agent: &Agent, turn: &str) {
+    agent
+        .emit(ThreadEvent::TurnEnded {
+            turn_id: TurnId(turn.into()),
+            outcome: TurnOutcome::Completed,
+            usage: Some(usage()),
+        })
+        .await;
+    agent
+        .emit(ThreadEvent::Status {
+            status: ThreadStatus::Idle,
+        })
+        .await;
+}
+
+/// A whole turn as the Claude driver sends it: the answer streams in word by word.
+async fn answer(agent: &Agent, turn: &str, words: &str) {
+    turn_starts(agent, turn).await;
+    let id = format!("{turn}-answer");
+    agent
+        .emit(ThreadEvent::Upsert {
+            item: text(&id, "", true),
+        })
+        .await;
+    for word in words.split_inclusive(' ') {
+        agent
+            .emit(ThreadEvent::TextDelta {
+                item_id: ItemId(id.clone()),
+                field: DeltaField::Text,
+                text: word.into(),
+            })
+            .await;
+    }
+    agent
+        .emit(ThreadEvent::Upsert {
+            item: text(&id, words, false),
+        })
+        .await;
+    turn_ends(agent, turn).await;
+}
+
+fn assert_code(result: Result<impl std::fmt::Debug, RpcError>, code: ErrorCode) -> RpcError {
+    match result {
+        Err(err) => {
+            assert_eq!(err.code, code, "{err:?}");
+            assert!(!err.message.is_empty());
+            err
+        }
+        Ok(value) => panic!("expected {code:?}, got {value:?}"),
+    }
+}
+
+fn same_folder(a: impl AsRef<Path>, b: impl AsRef<Path>) -> bool {
+    dunce::canonicalize(a).unwrap() == dunce::canonicalize(b).unwrap()
+}
+
+#[tokio::test]
+async fn send_streams_events_in_order_to_a_subscriber() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let snapshot = a.open(&h.thread.id).await;
+    assert_eq!(snapshot.seq, 0);
+    assert_eq!(snapshot.total_items, 0);
+    assert!(snapshot.items.is_empty());
+    let mut state = state_of(&snapshot);
+
+    let sent = a.send(&h.thread.id, "Tell me a story").await;
+    let mut agent = h.agent().await;
+    assert!(same_folder(&agent.spec.cwd, &h.session.workdir));
+    assert_eq!(agent.spec.resume, None);
+    assert!(!agent.spec.continue_interrupted);
+    assert_eq!(
+        agent.message().await,
+        (sent.clone(), "Tell me a story".into(), vec![])
+    );
+    answer(&agent, "t1", "Once upon a time there was a core").await;
+
+    let events = a.thread_events_until(is_status(ThreadStatus::Idle)).await;
+    let seqs: Vec<u64> = events.iter().map(|event| event.seq).collect();
+    let expected: Vec<u64> = (1..=events.len() as u64).collect();
+    assert_eq!(seqs, expected, "every event gets the next seq");
+    assert!(events.iter().all(|event| event.thread_id == h.thread.id));
+    assert_eq!(
+        statuses(&events),
+        [
+            ThreadStatus::Starting,
+            ThreadStatus::Running,
+            ThreadStatus::Idle
+        ]
+    );
+
+    apply_all(&mut state, &events);
+    assert_eq!(state.items.len(), 2);
+    assert_eq!(state.items[0].id, sent);
+    match &state.items[0].body {
+        ItemBody::UserMessage { text, queued, .. } => {
+            assert_eq!(text, "Tell me a story");
+            assert!(!queued);
+        }
+        other => panic!("the first item is {other:?}"),
+    }
+    assert_eq!(
+        state.items[1].body,
+        text("x", "Once upon a time there was a core", false).body
+    );
+    assert_eq!(state, state_of(&a.open(&h.thread.id).await));
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn two_subscribers_get_the_same_events() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let mut b = h.client().await;
+    a.open(&h.thread.id).await;
+    b.open(&h.thread.id).await;
+
+    a.send(&h.thread.id, "Hello").await;
+    let mut agent = h.agent().await;
+    agent.input().await;
+    answer(&agent, "t1", "Hello to you both").await;
+
+    let seen_by_a = a.thread_events_until(is_status(ThreadStatus::Idle)).await;
+    let seen_by_b = b.thread_events_until(is_status(ThreadStatus::Idle)).await;
+    assert!(seen_by_a.len() >= 9, "{seen_by_a:?}");
+    assert_eq!(seen_by_a, seen_by_b);
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn open_returns_a_snapshot_that_later_events_continue_from() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let mut b = h.client().await;
+    a.open(&h.thread.id).await;
+    a.send(&h.thread.id, "Count to four").await;
+    let mut agent = h.agent().await;
+    agent.input().await;
+    turn_starts(&agent, "t1").await;
+    let answer_id = ItemId("t1-answer".into());
+    agent
+        .emit(ThreadEvent::Upsert {
+            item: text("t1-answer", "one", true),
+        })
+        .await;
+    let before = a.thread_events_until(is_upsert_of(&answer_id)).await;
+
+    // b joins in the middle of the turn.
+    let snapshot = b.open(&h.thread.id).await;
+    assert_eq!(snapshot.seq, before.last().unwrap().seq);
+    assert_eq!(snapshot.thread.status, ThreadStatus::Running);
+    let mut joined = state_of(&snapshot);
+
+    for word in [" two", " three"] {
+        agent
+            .emit(ThreadEvent::TextDelta {
+                item_id: answer_id.clone(),
+                field: DeltaField::Text,
+                text: word.into(),
+            })
+            .await;
+    }
+    agent
+        .emit(ThreadEvent::Upsert {
+            item: text("t1-answer", "one two three four", false),
+        })
+        .await;
+    turn_ends(&agent, "t1").await;
+
+    let rest_for_b = b.thread_events_until(is_status(ThreadStatus::Idle)).await;
+    let rest_for_a = a.thread_events_until(is_status(ThreadStatus::Idle)).await;
+    assert_eq!(rest_for_b[0].seq, snapshot.seq + 1);
+    assert_eq!(rest_for_a, rest_for_b);
+    apply_all(&mut joined, &rest_for_b);
+    assert_eq!(joined, state_of(&a.open(&h.thread.id).await));
+
+    let tail = b
+        .call::<ThreadOpen>(ThreadOpenParams {
+            thread_id: h.thread.id.clone(),
+            tail: Some(1),
+        })
+        .await
+        .unwrap();
+    assert_eq!(tail.total_items, 2);
+    assert_eq!(tail.first_index, 1);
+    assert_eq!(tail.items, joined.items[1..]);
+    let older = b
+        .call::<ThreadItems>(ThreadItemsParams {
+            thread_id: h.thread.id.clone(),
+            start: 0,
+            limit: 1,
+        })
+        .await
+        .unwrap();
+    assert_eq!(older, joined.items[..1]);
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn a_closed_or_dropped_connection_gets_nothing_more() {
+    let mut h = harness().await;
+    let mut watcher = h.client().await;
+    let mut a = h.client().await;
+    let mut dropped = h.client().await;
+    a.open(&h.thread.id).await;
+    dropped.open(&h.thread.id).await;
+
+    a.send(&h.thread.id, "Run the tests").await;
+    let mut agent = h.agent().await;
+    agent.input().await;
+    turn_starts(&agent, "t1").await;
+    a.thread_events_until(is_status(ThreadStatus::Running))
+        .await;
+
+    a.call::<ThreadClose>(ThreadCloseParams {
+        thread_id: h.thread.id.clone(),
+    })
+    .await
+    .unwrap();
+    dropped.hang_up().await;
+    // Queued behind the close and the hang-up, so both are handled when it answers.
+    watcher
+        .call::<ThreadItems>(ThreadItemsParams {
+            thread_id: h.thread.id.clone(),
+            start: 0,
+            limit: 10,
+        })
+        .await
+        .unwrap();
+
+    agent
+        .emit(ThreadEvent::Upsert {
+            item: text("t1-answer", "All green", false),
+        })
+        .await;
+    turn_ends(&agent, "t1").await;
+
+    // Nobody is subscribed any more, so the finished turn is unread.
+    let changed = watcher
+        .event_where::<OnThreadChanged>(|thread| thread.unread)
+        .await;
+    assert_eq!(changed.id, h.thread.id);
+    a.sync().await;
+    assert_eq!(a.queued::<OnThreadEvent>(), 0, "{:?}", a.events);
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn items_survive_a_restart() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    a.open(&h.thread.id).await;
+    a.send(&h.thread.id, "Remember this").await;
+    let mut agent = h.agent().await;
+    agent.input().await;
+    agent.session("claude-session-1").await;
+    agent
+        .emit(ThreadEvent::Meta {
+            meta: ThreadMeta {
+                model: Some("opus".into()),
+                ..ThreadMeta::default()
+            },
+        })
+        .await;
+    answer(&agent, "t1", "Noted").await;
+    a.thread_events_until(is_status(ThreadStatus::Idle)).await;
+    let before = a.open(&h.thread.id).await;
+    drop(a);
+
+    h.restart().await;
+    let mut a = h.client().await;
+    let after = a.open(&h.thread.id).await;
+    assert_eq!(after.seq, before.seq);
+    assert_eq!(after.items, before.items);
+    assert_eq!(after.meta, before.meta);
+    assert_eq!(after.total_items, 2);
+    assert_eq!(after.thread.status, ThreadStatus::Idle);
+    assert_eq!(
+        after.thread.agent_session_id.as_deref(),
+        Some("claude-session-1")
+    );
+    h.no_new_agent();
+
+    a.send(&h.thread.id, "Keep going").await;
+    let mut agent = h.agent().await;
+    assert_eq!(agent.spec.resume.as_deref(), Some("claude-session-1"));
+    assert!(!agent.spec.continue_interrupted);
+    assert_eq!(agent.spec.model.as_deref(), Some("opus"));
+    agent.input().await;
+    turn_starts(&agent, "t2").await;
+    a.thread_events_until(is_status(ThreadStatus::Running))
+        .await;
+    drop(a);
+
+    // Stopped in the middle of a turn: the first open resumes it, and the chat says so.
+    h.restart().await;
+    let mut a = h.client().await;
+    let snapshot = a.open(&h.thread.id).await;
+    let agent = h.agent().await;
+    assert_eq!(agent.spec.resume.as_deref(), Some("claude-session-1"));
+    assert!(agent.spec.continue_interrupted);
+    assert_eq!(snapshot.thread.status, ThreadStatus::Resuming);
+    assert_eq!(snapshot.total_items, 4);
+    let warning = snapshot
+        .items
+        .iter()
+        .find_map(|item| notice_text(item, NoticeKind::Resumed));
+    let warning = warning.expect("a notice says the answer is being picked up again");
+    assert!(warning.contains("carry on"), "{warning}");
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn follow_up_while_running_reaches_the_driver() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    a.open(&h.thread.id).await;
+    a.send(&h.thread.id, "Refactor the parser").await;
+    let mut agent = h.agent().await;
+    agent.input().await;
+    turn_starts(&agent, "t1").await;
+    a.thread_events_until(is_status(ThreadStatus::Running))
+        .await;
+
+    let follow_up = a.send(&h.thread.id, "Keep the old API too").await;
+    assert_eq!(
+        agent.message().await,
+        (follow_up.clone(), "Keep the old API too".into(), vec![])
+    );
+    h.no_new_agent();
+    let events = a.thread_events_until(is_upsert_of(&follow_up)).await;
+    match &events.last().unwrap().event {
+        ThreadEvent::Upsert { item } => assert!(matches!(
+            item.body,
+            ItemBody::UserMessage { queued: true, .. }
+        )),
+        other => panic!("{other:?}"),
+    }
+
+    turn_ends(&agent, "t1").await;
+    let events = a.thread_events_until(is_status(ThreadStatus::Idle)).await;
+    let picked_up = events.iter().any(|event| {
+        matches!(&event.event, ThreadEvent::Upsert { item }
+            if item.id == follow_up && matches!(item.body, ItemBody::UserMessage { queued: false, .. }))
+    });
+    assert!(picked_up, "{events:?}");
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn send_now_hands_a_queued_message_to_the_agent() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    let first = a.send(&thread_id, "Write the release notes").await;
+    let mut agent = h.agent().await;
+    agent.input().await;
+    turn_starts(&agent, "t1").await;
+    a.thread_events_until(is_status(ThreadStatus::Running))
+        .await;
+    let send_now = |item_id: &ItemId| ThreadSendNowParams {
+        thread_id: thread_id.clone(),
+        item_id: item_id.clone(),
+    };
+
+    // Only a queued message can be sent now.
+    let err = a.call::<ThreadSendNow>(send_now(&first)).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::Conflict);
+
+    let urgent = a.send(&thread_id, "Stop, use the new version number").await;
+    agent.input().await;
+    a.thread_events_until(is_upsert_of(&urgent)).await;
+    a.call::<ThreadSendNow>(send_now(&urgent)).await.unwrap();
+    assert_eq!(
+        agent.input().await,
+        Input::SendNow {
+            item_id: urgent.clone()
+        }
+    );
+
+    // Once the agent says it has taken the message in, it is queued no longer.
+    agent
+        .output
+        .send(Output::Taken(urgent.clone()))
+        .await
+        .unwrap();
+    let events = a.thread_events_until(is_upsert_of(&urgent)).await;
+    assert!(matches!(
+        &events.last().unwrap().event,
+        ThreadEvent::Upsert { item } if matches!(item.body, ItemBody::UserMessage { queued: false, .. })
+    ));
+    let err = a
+        .call::<ThreadSendNow>(send_now(&urgent))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Conflict);
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn stop_and_answers_reach_the_driver_and_a_stale_answer_is_a_conflict() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    a.send(&thread_id, "Clean the build").await;
+    let mut agent = h.agent().await;
+    agent.input().await;
+    turn_starts(&agent, "t1").await;
+
+    agent
+        .emit(ThreadEvent::Upsert {
+            item: approval("ap1", Decision::Pending),
+        })
+        .await;
+    agent
+        .emit(ThreadEvent::Status {
+            status: ThreadStatus::NeedsApproval,
+        })
+        .await;
+    a.thread_events_until(is_status(ThreadStatus::NeedsApproval))
+        .await;
+    let ap1 = ItemId("ap1".into());
+    let answer = |item_id: &ItemId| ApprovalAnswerParams {
+        thread_id: thread_id.clone(),
+        item_id: item_id.clone(),
+        decision: Decision::Allowed,
+    };
+    a.call::<ApprovalAnswer>(answer(&ap1)).await.unwrap();
+    assert_eq!(
+        agent.input().await,
+        Input::Approval {
+            item_id: ap1.clone(),
+            decision: Decision::Allowed,
+        }
+    );
+
+    agent
+        .emit(ThreadEvent::Upsert {
+            item: approval("ap1", Decision::Allowed),
+        })
+        .await;
+    agent
+        .emit(ThreadEvent::Status {
+            status: ThreadStatus::Running,
+        })
+        .await;
+    a.thread_events_until(is_status(ThreadStatus::Running))
+        .await;
+    assert_code(
+        a.call::<ApprovalAnswer>(answer(&ap1)).await,
+        ErrorCode::Conflict,
+    );
+    assert_code(
+        a.call::<ApprovalAnswer>(answer(&ItemId("no-such-item".into())))
+            .await,
+        ErrorCode::NotFound,
+    );
+
+    let question = Question {
+        prompts: vec![QuestionPrompt {
+            header: "Scope".into(),
+            question: "Delete the cache too?".into(),
+            multi_select: false,
+            options: vec![QuestionOption {
+                label: "Yes".into(),
+                description: "Everything".into(),
+            }],
+        }],
+        answers: None,
+        state: Decision::Pending,
+    };
+    agent
+        .emit(ThreadEvent::Upsert {
+            item: item("q1", ItemBody::Question(question)),
+        })
+        .await;
+    let plan = ItemBody::PlanProposal {
+        markdown: "1. Delete build\n".into(),
+        state: Decision::Pending,
+    };
+    agent
+        .emit(ThreadEvent::Upsert {
+            item: item("p1", plan),
+        })
+        .await;
+    let q1 = ItemId("q1".into());
+    let p1 = ItemId("p1".into());
+    a.thread_events_until(is_upsert_of(&p1)).await;
+
+    assert_code(
+        a.call::<ApprovalAnswer>(answer(&q1)).await,
+        ErrorCode::Conflict,
+    );
+    a.call::<QuestionAnswer>(QuestionAnswerParams {
+        thread_id: thread_id.clone(),
+        item_id: q1.clone(),
+        answers: vec![vec!["Yes".into()]],
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        agent.input().await,
+        Input::Question {
+            item_id: q1,
+            answers: vec![vec!["Yes".into()]],
+        }
+    );
+    a.call::<PlanAnswer>(PlanAnswerParams {
+        thread_id: thread_id.clone(),
+        item_id: p1.clone(),
+        approve: false,
+        feedback: Some("Smaller steps".into()),
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        agent.input().await,
+        Input::Plan {
+            item_id: p1,
+            approve: false,
+            feedback: Some("Smaller steps".into()),
+        }
+    );
+
+    a.call::<ThreadSetModel>(ThreadSetModelParams {
+        thread_id: thread_id.clone(),
+        model: "sonnet".into(),
+        effort: Some("high".into()),
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        agent.input().await,
+        Input::SetModel {
+            model: "sonnet".into(),
+            effort: Some("high".into()),
+        }
+    );
+    a.call::<ThreadSetMode>(ThreadSetModeParams {
+        thread_id: thread_id.clone(),
+        mode: "plan".into(),
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        agent.input().await,
+        Input::SetMode {
+            mode: "plan".into()
+        }
+    );
+    a.call::<ThreadStop>(ThreadStopParams {
+        thread_id: thread_id.clone(),
+    })
+    .await
+    .unwrap();
+    assert_eq!(agent.input().await, Input::Stop);
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn agent_exit_mid_turn_resumes_then_fails_after_three() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    a.send(&thread_id, "Build it").await;
+    let mut agent = h.agent().await;
+    agent.input().await;
+    agent.session("s-1").await;
+    turn_starts(&agent, "t1").await;
+    agent
+        .emit(ThreadEvent::Upsert {
+            item: approval("ap1", Decision::Pending),
+        })
+        .await;
+    let ap1 = ItemId("ap1".into());
+    let mut seen = a.thread_events_until(is_upsert_of(&ap1)).await;
+
+    // Mostly as the Claude driver reports it (the turn closed without usage); once with the
+    // turn left open.
+    agent.die_closing("t1").await;
+    for attempt in 1..=3 {
+        let events = a
+            .thread_events_until(is_status(ThreadStatus::Resuming))
+            .await;
+        let warnings = notices(&events, NoticeKind::Resumed);
+        assert_eq!(warnings.len(), 1, "attempt {attempt}: {events:?}");
+        assert!(warnings[0].contains("it crashed"), "{}", warnings[0]);
+        if attempt == 1 {
+            let expired = events.iter().any(|event| {
+                matches!(&event.event, ThreadEvent::Upsert { item }
+                    if item.id == ap1 && item.body == approval("ap1", Decision::Expired).body)
+            });
+            assert!(expired, "{events:?}");
+            let stale = a
+                .call::<ApprovalAnswer>(ApprovalAnswerParams {
+                    thread_id: thread_id.clone(),
+                    item_id: ap1.clone(),
+                    decision: Decision::Allowed,
+                })
+                .await;
+            assert_code(stale, ErrorCode::Conflict);
+        }
+        let resumed = h.agent().await;
+        assert_eq!(
+            resumed.spec.resume.as_deref(),
+            Some("s-1"),
+            "attempt {attempt}"
+        );
+        assert!(resumed.spec.continue_interrupted, "attempt {attempt}");
+        let turn = format!("t1-{attempt}");
+        turn_starts(&resumed, &turn).await;
+        if attempt == 2 {
+            resumed.die().await;
+        } else {
+            resumed.die_closing(&turn).await;
+        }
+        seen.extend(events);
+    }
+
+    let events = a.thread_events_until(is_status(ThreadStatus::Failed)).await;
+    seen.extend(events.iter().cloned());
+    let mut open = false;
+    for event in &seen {
+        match event.event {
+            ThreadEvent::TurnStarted { .. } => {
+                assert!(!open, "a turn started before the last one ended: {seen:?}");
+                open = true;
+            }
+            ThreadEvent::TurnEnded { .. } => {
+                assert!(open, "a turn ended twice: {seen:?}");
+                open = false;
+            }
+            _ => {}
+        }
+    }
+    assert!(!open, "the cut-off turn is closed: {seen:?}");
+    let notice = notices(&events, NoticeKind::Error);
+    let notice = notice.first().expect("a notice says what happened");
+    assert!(notice.contains("Retry"), "{notice}");
+    assert!(notice.contains("it crashed"), "{notice}");
+    let failed = a
+        .event_where::<OnThreadChanged>(|thread| thread.status == ThreadStatus::Failed)
+        .await;
+    assert_eq!(failed.id, thread_id);
+    h.no_new_agent();
+
+    // Sending a new message starts over as well.
+    a.send(&thread_id, "Try again").await;
+    let agent = h.agent().await;
+    assert_eq!(agent.spec.resume.as_deref(), Some("s-1"));
+    assert!(!agent.spec.continue_interrupted);
+    h.stop().await;
+}
+
+fn background(agents: u32) -> ThreadEvent {
+    ThreadEvent::Meta {
+        meta: ThreadMeta {
+            background_agents: agents,
+            ..ThreadMeta::default()
+        },
+    }
+}
+
+/// Claude's turn ended while agents it started in the background still work: the chat counts as
+/// working until the last of them ends, and its agent is not let go meanwhile.
+#[tokio::test]
+async fn background_agents_keep_a_chat_working_and_its_agent_alive() {
+    let mut h = Harness::with(|config| {
+        config.policy.idle_timeout = Duration::from_millis(50);
+        config.policy.max_idle_agents = 0;
+    })
+    .await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    a.send(&thread_id, "Map the folders in the background")
+        .await;
+    let mut agent = h.agent().await;
+    agent.input().await;
+    turn_starts(&agent, "t1").await;
+    a.event_where::<OnSessionChanged>(|session| session.status == SessionStatus::Running)
+        .await;
+    agent.emit(background(1)).await;
+    turn_ends(&agent, "t1").await;
+    a.thread_events_until(is_status(ThreadStatus::Idle)).await;
+    a.sync().await;
+
+    // The turn is over and the thread is idle, but the session and the thread still work.
+    let sessions = a
+        .call::<SessionList>(SessionListParams { project_id: None })
+        .await
+        .unwrap();
+    assert_eq!(sessions[0].status, SessionStatus::Running);
+    let threads = a
+        .call::<ThreadList>(ThreadListParams {
+            session_id: h.session.id.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(threads[0].status, ThreadStatus::Idle);
+    assert_eq!(threads[0].background_agents, 1);
+
+    // Neither the idle timeout nor the limit of idle agents lets it go.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(
+        agent.alive(),
+        "an agent with background agents working was let go"
+    );
+
+    // The last background agent ends: the session is idle and the idle clock starts.
+    agent.emit(background(0)).await;
+    a.event_where::<OnSessionChanged>(|session| session.status == SessionStatus::Idle)
+        .await;
+    agent.dropped().await;
+    h.no_new_agent();
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn background_agents_end_with_the_agent() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    a.send(&thread_id, "Map the folders in the background")
+        .await;
+    let mut agent = h.agent().await;
+    agent.input().await;
+    turn_starts(&agent, "t1").await;
+    agent.emit(background(1)).await;
+    turn_ends(&agent, "t1").await;
+    a.event_where::<OnSessionChanged>(|session| session.status == SessionStatus::Running)
+        .await;
+    agent.exit_with(0, "").await;
+    a.thread_events_until(
+        |e| matches!(e, ThreadEvent::Meta { meta } if meta.background_agents == 0),
+    )
+    .await;
+    a.event_where::<OnSessionChanged>(|session| session.status == SessionStatus::Idle)
+        .await;
+    h.stop().await;
+}
+
+/// What ran in the background lived in the agent's process: it shows as stopped once that ends.
+#[tokio::test]
+async fn background_tasks_stop_with_the_agent() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    a.send(&thread_id, "Build it in the background").await;
+    let mut agent = h.agent().await;
+    agent.input().await;
+    turn_starts(&agent, "t1").await;
+    let running = |id: &str, kind: TaskKind| BackgroundTask {
+        id: id.into(),
+        kind,
+        name: format!("Task {id}"),
+        detail: None,
+        by_subagent: false,
+        item_id: None,
+        started_ms: 1_000,
+        ended: None,
+    };
+    let done = BackgroundTask {
+        ended: Some(TaskEnd {
+            outcome: TaskOutcome::Done,
+            at_ms: 2_000,
+        }),
+        ..running("c0", TaskKind::Command)
+    };
+    agent
+        .emit(ThreadEvent::Meta {
+            meta: ThreadMeta {
+                background_agents: 1,
+                background_tasks: vec![
+                    running("a1", TaskKind::Agent),
+                    running("c1", TaskKind::Command),
+                    done.clone(),
+                ],
+                ..ThreadMeta::default()
+            },
+        })
+        .await;
+    turn_ends(&agent, "t1").await;
+    agent.exit_with(0, "").await;
+    let stopped = |meta: &ThreadMeta| {
+        !meta.background_tasks.is_empty() && meta.background_tasks.iter().all(|t| t.ended.is_some())
+    };
+    let events = a
+        .thread_events_until(|e| matches!(e, ThreadEvent::Meta { meta } if stopped(meta)))
+        .await;
+    let Some(ThreadEvent::Meta { meta }) = events.last().map(|e| &e.event) else {
+        panic!("{events:?}");
+    };
+    assert_eq!(meta.background_agents, 0);
+    let ends: Vec<(&str, Option<TaskOutcome>)> = meta
+        .background_tasks
+        .iter()
+        .map(|t| (t.id.as_str(), t.ended.map(|e| e.outcome)))
+        .collect();
+    assert_eq!(
+        ends,
+        [
+            ("a1", Some(TaskOutcome::Stopped)),
+            ("c1", Some(TaskOutcome::Stopped)),
+            ("c0", Some(TaskOutcome::Done)),
+        ]
+    );
+    assert_eq!(meta.background_tasks[2], done);
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn stop_task_reaches_the_driver_only_for_a_running_task() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    a.send(&thread_id, "Map the code in the background").await;
+    let mut agent = h.agent().await;
+    agent.input().await;
+    turn_starts(&agent, "t1").await;
+    let agent_task = BackgroundTask {
+        id: "a1".into(),
+        kind: TaskKind::Agent,
+        name: "Map the code".into(),
+        detail: None,
+        by_subagent: false,
+        item_id: None,
+        started_ms: 1_000,
+        ended: None,
+    };
+    let finished = BackgroundTask {
+        id: "c1".into(),
+        kind: TaskKind::Command,
+        ended: Some(TaskEnd {
+            outcome: TaskOutcome::Done,
+            at_ms: 2_000,
+        }),
+        ..agent_task.clone()
+    };
+    agent
+        .emit(ThreadEvent::Meta {
+            meta: ThreadMeta {
+                background_agents: 1,
+                background_tasks: vec![agent_task, finished],
+                ..ThreadMeta::default()
+            },
+        })
+        .await;
+    a.thread_events_until(
+        |e| matches!(e, ThreadEvent::Meta { meta } if meta.background_tasks.len() == 2),
+    )
+    .await;
+    let stop_task = |task_id: &str| ThreadStopTaskParams {
+        thread_id: thread_id.clone(),
+        task_id: task_id.into(),
+    };
+
+    a.call::<ThreadStopTask>(stop_task("a1")).await.unwrap();
+    assert_eq!(
+        agent.input().await,
+        Input::StopTask {
+            task_id: "a1".into()
+        }
+    );
+    for task_id in ["c1", "gone"] {
+        let err = a
+            .call::<ThreadStopTask>(stop_task(task_id))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Conflict, "{task_id}");
+    }
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn idle_agents_are_dropped_by_time_and_by_count() {
+    // Long enough that the two newest agents are surely still warm when the oldest goes, on a
+    // slow machine too.
+    let mut h = Harness::with(|config| {
+        config.policy.idle_timeout = Duration::from_secs(4);
+        config.policy.max_idle_agents = 2;
+    })
+    .await;
+    let mut a = h.client().await;
+
+    let busy = h.thread.id.clone();
+    a.send(&busy, "Take your time").await;
+    let mut busy_agent = h.agent().await;
+    busy_agent.input().await;
+    turn_starts(&busy_agent, "t1").await;
+
+    let mut idle = Vec::new();
+    for _ in 0..3 {
+        let thread = h.new_thread(&mut a, AgentKind::Claude).await;
+        a.call::<ThreadPrewarm>(ThreadPrewarmParams {
+            thread_id: thread.id,
+        })
+        .await
+        .unwrap();
+        idle.push(h.agent().await);
+    }
+    // A third idle agent is one too many: the one idle longest goes.
+    idle[0].dropped().await;
+    assert!(idle[1].alive() && idle[2].alive());
+    // The others go once they have been idle too long.
+    idle[1].dropped().await;
+    idle[2].dropped().await;
+    assert!(busy_agent.alive(), "a running agent is never dropped");
+    h.no_new_agent();
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn prewarm_starts_the_agent_quietly_for_the_next_message() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    a.sync().await;
+    let changed = a.queued::<OnThreadChanged>();
+    a.call::<ThreadPrewarm>(ThreadPrewarmParams {
+        thread_id: thread_id.clone(),
+    })
+    .await
+    .unwrap();
+    let mut agent = h.agent().await;
+    assert!(!agent.spec.continue_interrupted);
+    a.sync().await;
+    assert_eq!(a.queued::<OnThreadEvent>(), 0, "the status never moved");
+    assert_eq!(a.queued::<OnThreadChanged>(), changed);
+
+    a.send(&thread_id, "Hello").await;
+    assert!(matches!(agent.input().await, Input::Send { .. }));
+    h.no_new_agent();
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn first_message_names_the_thread_and_session() {
+    let h = harness().await;
+    let mut a = h.client().await;
+    let first = "Fix the flaky login test on Windows: it fails one run in five on CI";
+    let title: String = first.chars().take(60).collect();
+    a.send(&h.thread.id, first).await;
+    let named = a
+        .event_where::<OnThreadChanged>(|thread| thread.title != "New chat")
+        .await;
+    assert_eq!(named.title, title);
+    let session = a
+        .event_where::<OnSessionChanged>(|session| session.title != "New session")
+        .await;
+    assert_eq!(session.title, title);
+
+    let other = h.new_thread(&mut a, AgentKind::Claude).await;
+    a.send(&other.id, "Second chat").await;
+    a.event_where::<OnThreadChanged>(|thread| {
+        thread.id == other.id && thread.title == "Second chat"
+    })
+    .await;
+    a.send(&h.thread.id, "Another message").await;
+    a.sync().await;
+    let threads = a
+        .call::<ThreadList>(ThreadListParams {
+            session_id: h.session.id.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(threads[0].title, title, "later messages keep the name");
+    let sessions = a
+        .call::<SessionList>(SessionListParams { project_id: None })
+        .await
+        .unwrap();
+    assert_eq!(sessions[0].title, title, "the session keeps its first name");
+    h.stop().await;
+}
+
+/// The sidebar orders sessions and says how long ago each was active by `updated_ms`.
+#[tokio::test]
+async fn a_turn_starting_or_ending_is_activity_in_its_session() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    a.send(&h.thread.id, "Take your time").await;
+    let mut first = h.agent().await;
+    first.input().await;
+    turn_starts(&first, "t1").await;
+    let running = a
+        .event_where::<OnSessionChanged>(|session| session.status == SessionStatus::Running)
+        .await;
+
+    // The session is running already, so only the activity can change it.
+    let other = h.new_thread(&mut a, AgentKind::Claude).await;
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    a.send(&other.id, "And this").await;
+    let started = a
+        .event_where::<OnSessionChanged>(|session| session.updated_ms > running.updated_ms)
+        .await;
+    assert_eq!(started.status, SessionStatus::Running);
+    let mut second = h.agent().await;
+    second.input().await;
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    answer(&second, "t1", "Done").await;
+    let ended = a
+        .event_where::<OnSessionChanged>(|session| session.updated_ms > started.updated_ms)
+        .await;
+    assert_eq!(ended.status, SessionStatus::Running);
+    h.stop().await;
+}
+
+/// Runs git in `folder` with no global or system config, so the owner's settings do not matter.
+fn git(folder: &Path, args: &[&str]) {
+    let output = std::process::Command::new("git")
+        .args(args)
+        .current_dir(folder)
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            folder.join("..").join("empty.gitconfig"),
+        )
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[tokio::test]
+async fn a_branch_switched_in_the_terminal_shows_after_the_next_turn() {
+    let mut h = harness().await;
+    let folder = PathBuf::from(&h.session.workdir);
+    git(&folder, &["-c", "init.defaultBranch=main", "init", "-q"]);
+    let mut a = h.client().await;
+    a.send(&h.thread.id, "Start").await;
+    let mut agent = h.agent().await;
+    agent.input().await;
+    answer(&agent, "t1", "Done").await;
+    a.event_where::<OnSessionChanged>(|session| session.branch.as_deref() == Some("main"))
+        .await;
+
+    git(&folder, &["checkout", "-q", "-b", "feature/login"]);
+    a.send(&h.thread.id, "Again").await;
+    agent.input().await;
+    answer(&agent, "t2", "Done").await;
+    let switched = a
+        .event_where::<OnSessionChanged>(|session| {
+            session
+                .branch
+                .as_ref()
+                .is_some_and(|branch| branch != "main")
+        })
+        .await;
+    assert_eq!(switched.branch.as_deref(), Some("feature/login"));
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn a_finished_turn_alerts_and_marks_the_chat_unread() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    a.send(&thread_id, "Long job").await;
+    let mut agent = h.agent().await;
+    agent.input().await;
+    let long = "x".repeat(200);
+    answer(
+        &agent,
+        "t1",
+        &format!(
+            "{long}
+Second line"
+        ),
+    )
+    .await;
+
+    let alert = a.event_where::<OnThreadAlert>(|_| true).await;
+    assert_eq!(alert.thread_id, thread_id);
+    assert_eq!(alert.session_id, h.session.id);
+    assert_eq!(alert.kind, AlertKind::Finished);
+    assert_eq!(alert.item_id, None);
+    assert_eq!(alert.text, "x".repeat(120));
+    let unread = a
+        .event_where::<OnThreadChanged>(|thread| thread.unread)
+        .await;
+    assert_eq!(unread.id, thread_id);
+
+    a.sync().await;
+    a.events.clear();
+    let snapshot = a.open(&thread_id).await;
+    assert!(!snapshot.thread.unread);
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn a_stopped_turn_does_not_alert() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    a.send(&thread_id, "Long job").await;
+    let mut agent = h.agent().await;
+    agent.input().await;
+    turn_starts(&agent, "t1").await;
+    agent
+        .emit(ThreadEvent::Upsert {
+            item: text("t1-answer", "Half an answer", false),
+        })
+        .await;
+    agent
+        .emit(ThreadEvent::TurnEnded {
+            turn_id: TurnId("t1".into()),
+            outcome: TurnOutcome::Stopped,
+            usage: Some(usage()),
+        })
+        .await;
+    agent
+        .emit(ThreadEvent::Status {
+            status: ThreadStatus::Idle,
+        })
+        .await;
+    a.thread_events_until(is_status(ThreadStatus::Idle)).await;
+    a.sync().await;
+    assert_eq!(a.queued::<OnThreadAlert>(), 0);
+    assert!(
+        !a.events.iter().any(
+            |(name, data)| name == OnThreadChanged::NAME && data["unread"] == Value::Bool(true)
+        ),
+        "a stopped turn is not unread"
+    );
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn an_approval_alert_carries_the_item_id() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    a.send(&thread_id, "Clean the build").await;
+    let mut agent = h.agent().await;
+    agent.input().await;
+    turn_starts(&agent, "t1").await;
+    agent
+        .emit(ThreadEvent::Upsert {
+            item: approval("ap1", Decision::Pending),
+        })
+        .await;
+
+    let alert = a.event_where::<OnThreadAlert>(|_| true).await;
+    assert_eq!(alert.kind, AlertKind::Approval);
+    assert_eq!(alert.item_id, Some(ItemId("ap1".into())));
+    assert_eq!(alert.text, "Wants to rm -rf build");
+    a.event_where::<OnThreadChanged>(|thread| thread.unread)
+        .await;
+
+    // The same card again, answered, is no new alert.
+    agent
+        .emit(ThreadEvent::Upsert {
+            item: approval("ap1", Decision::Allowed),
+        })
+        .await;
+    a.thread_events_until(|event| {
+        matches!(event, ThreadEvent::Upsert { item } if item.body == approval("ap1", Decision::Allowed).body)
+    })
+    .await;
+    a.sync().await;
+    assert_eq!(a.queued::<OnThreadAlert>(), 0);
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn a_session_is_unread_while_any_of_its_chats_is() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    let session_id = h.session.id.clone();
+    a.send(&thread_id, "Long job").await;
+    let mut agent = h.agent().await;
+    agent.input().await;
+    answer(&agent, "t1", "Done").await;
+    let unread = a
+        .event_where::<OnSessionChanged>(|session| session.unread)
+        .await;
+    assert_eq!(unread.id, session_id);
+    let listed = a
+        .call::<SessionList>(SessionListParams { project_id: None })
+        .await
+        .unwrap();
+    assert!(listed.iter().any(|s| s.id == session_id && s.unread));
+
+    a.call::<ThreadMarkRead>(ThreadMarkReadParams {
+        thread_id: thread_id.clone(),
+    })
+    .await
+    .unwrap();
+    let read = a
+        .event_where::<OnSessionChanged>(|session| !session.unread)
+        .await;
+    assert_eq!(read.id, session_id);
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn mark_read_clears_unread() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.send(&thread_id, "Long job").await;
+    let mut agent = h.agent().await;
+    agent.input().await;
+    answer(&agent, "t1", "Done").await;
+    a.event_where::<OnThreadChanged>(|thread| thread.unread)
+        .await;
+
+    a.call::<ThreadMarkRead>(ThreadMarkReadParams {
+        thread_id: thread_id.clone(),
+    })
+    .await
+    .unwrap();
+    let read = a
+        .event_where::<OnThreadChanged>(|thread| !thread.unread)
+        .await;
+    assert_eq!(read.id, thread_id);
+    let listed = a
+        .call::<ThreadList>(ThreadListParams {
+            session_id: h.session.id.clone(),
+        })
+        .await
+        .unwrap();
+    assert!(!listed.iter().any(|thread| thread.unread));
+
+    let missing = a
+        .call::<ThreadMarkRead>(ThreadMarkReadParams {
+            thread_id: ThreadId("no-such-chat".into()),
+        })
+        .await;
+    assert_code(missing, ErrorCode::NotFound);
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn files_search_matches_and_honours_gitignore() {
+    let h = harness().await;
+    let mut a = h.client().await;
+    let root = PathBuf::from(&h.session.workdir);
+    for (path, contents) in [
+        (".gitignore", "target/\n*.log\n"),
+        ("src/main.rs", "fn main() {}"),
+        ("src/domain/manifest.txt", ""),
+        ("notes/Main Ideas.md", ""),
+        ("README.md", ""),
+        ("target/debug/main.exe", ""),
+        ("main.log", ""),
+    ] {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, contents).unwrap();
+    }
+    let mut search = async |query: &str, limit: u32| {
+        a.call::<FileSearch>(FileSearchParams {
+            session_id: h.session.id.clone(),
+            query: query.into(),
+            limit,
+        })
+        .await
+    };
+
+    let found = search("main", 10).await.unwrap();
+    assert_eq!(found[0], "src/main.rs", "{found:?}");
+    assert!(
+        found.contains(&"notes/Main Ideas.md".to_string()),
+        "{found:?}"
+    );
+    assert!(
+        found.contains(&"src/domain/manifest.txt".to_string()),
+        "{found:?}"
+    );
+    assert!(
+        !found
+            .iter()
+            .any(|path| path.starts_with("target/") || path.ends_with(".log")),
+        "{found:?}"
+    );
+    assert!(!found.contains(&"README.md".to_string()));
+    assert_eq!(search("MAIN", 1).await.unwrap(), ["src/main.rs"]);
+    assert_eq!(search("smr", 10).await.unwrap(), ["src/main.rs"]);
+    assert!(search("zzz", 10).await.unwrap().is_empty());
+    let missing = a
+        .call::<FileSearch>(FileSearchParams {
+            session_id: SessionId("no-such-session".into()),
+            query: "main".into(),
+            limit: 10,
+        })
+        .await;
+    assert_code(missing, ErrorCode::NotFound);
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn files_exist_answers_exactly_even_for_ignored_files() {
+    let h = harness().await;
+    let mut a = h.client().await;
+    let root = PathBuf::from(&h.session.workdir);
+    for (path, contents) in [
+        (".gitignore", ".env\n"),
+        (".env", "SECRET=1"),
+        ("src/main.rs", "fn main() {}"),
+    ] {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, contents).unwrap();
+    }
+    std::fs::write(root.with_file_name("outside.txt"), "").unwrap();
+    let absolute = root.join("src/main.rs").to_string_lossy().into_owned();
+
+    let paths = [
+        ".env",
+        "src/main.rs",
+        "SRC\\Main.rs",
+        "src",
+        "src/mai",
+        "missing.txt",
+        "../outside.txt",
+        absolute.as_str(),
+    ];
+    let found = a
+        .call::<FilesExist>(FilesExistParams {
+            session_id: h.session.id.clone(),
+            paths: paths.iter().map(|p| p.to_string()).collect(),
+        })
+        .await
+        .unwrap();
+    // Windows' file system ignores case, so `SRC\Main.rs` is the same file.
+    assert_eq!(found, [true, true, true, true, false, false, false, false]);
+    let missing = a
+        .call::<FilesExist>(FilesExistParams {
+            session_id: SessionId("no-such-session".into()),
+            paths: vec!["src/main.rs".into()],
+        })
+        .await;
+    assert_code(missing, ErrorCode::NotFound);
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn image_round_trip() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    let png = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4];
+    let image = ImageInput {
+        media_type: "image/png".into(),
+        data_base64: BASE64.encode(png),
+    };
+    let sent = a
+        .call::<ThreadSend>(ThreadSendParams {
+            thread_id: thread_id.clone(),
+            text: "What is this?".into(),
+            images: vec![image.clone()],
+            mentions: vec!["src/main.rs".into()],
+            attachments: vec![],
+        })
+        .await
+        .unwrap()
+        .item_id;
+    let mut agent = h.agent().await;
+    assert_eq!(
+        agent.message().await,
+        (sent.clone(), "What is this?".into(), vec![image.clone()])
+    );
+    let events = a.thread_events_until(is_upsert_of(&sent)).await;
+    let refs = match &events.last().unwrap().event {
+        ThreadEvent::Upsert { item } => match &item.body {
+            ItemBody::UserMessage {
+                images, mentions, ..
+            } => {
+                assert_eq!(mentions, &["src/main.rs"]);
+                images.clone()
+            }
+            other => panic!("{other:?}"),
+        },
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(refs.len(), 1);
+    assert_eq!(refs[0].media_type, "image/png");
+    let stored = h
+        .dir
+        .path()
+        .join("images")
+        .join(&thread_id.0)
+        .join(&refs[0].id);
+    assert_eq!(std::fs::read(stored).unwrap(), png);
+    let fetched = a
+        .call::<ImageGet>(ImageGetParams {
+            thread_id: thread_id.clone(),
+            image_id: refs[0].id.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(fetched, image);
+
+    let get = |image_id: &str| ImageGetParams {
+        thread_id: thread_id.clone(),
+        image_id: image_id.into(),
+    };
+    assert_code(
+        a.call::<ImageGet>(get("../../feresa.db")).await,
+        ErrorCode::BadRequest,
+    );
+    assert_code(
+        a.call::<ImageGet>(get("0198f00d-0000-7000-8000-000000000000.png"))
+            .await,
+        ErrorCode::NotFound,
+    );
+    let tiff = a
+        .call::<ThreadSend>(ThreadSendParams {
+            thread_id: thread_id.clone(),
+            text: "And this?".into(),
+            images: vec![ImageInput {
+                media_type: "image/tiff".into(),
+                data_base64: BASE64.encode([1, 2, 3]),
+            }],
+            mentions: vec![],
+            attachments: vec![],
+        })
+        .await;
+    assert_code(tiff, ErrorCode::BadRequest);
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn attached_files_stay_on_the_message_and_claude_gets_the_text() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    let text = "Read these\n\n@\"C:\\My Files\\slip (2).pdf\" @docs";
+    let attachments = vec![
+        FileAttachment {
+            path: "C:\\My Files\\slip (2).pdf".into(),
+            folder: false,
+        },
+        FileAttachment {
+            path: "docs".into(),
+            folder: true,
+        },
+    ];
+    let sent = a
+        .call::<ThreadSend>(ThreadSendParams {
+            thread_id: thread_id.clone(),
+            text: text.into(),
+            images: vec![],
+            mentions: vec!["C:\\My Files\\slip (2).pdf".into(), "docs".into()],
+            attachments: attachments.clone(),
+        })
+        .await
+        .unwrap()
+        .item_id;
+    let mut agent = h.agent().await;
+    assert_eq!(agent.message().await, (sent.clone(), text.into(), vec![]));
+    a.thread_events_until(is_upsert_of(&sent)).await;
+    // The name comes from what was typed, not from the paths after it.
+    let named = a
+        .event_where::<OnThreadChanged>(|thread| thread.title != "New chat")
+        .await;
+    assert_eq!(named.title, "Read these");
+    drop(a);
+
+    h.restart().await;
+    let mut a = h.client().await;
+    let snapshot = a.open(&thread_id).await;
+    let kept = snapshot.items.iter().find(|item| item.id == sent).unwrap();
+    match &kept.body {
+        ItemBody::UserMessage {
+            text: kept_text,
+            attachments: kept_attachments,
+            ..
+        } => {
+            assert_eq!(kept_text, text);
+            assert_eq!(kept_attachments, &attachments);
+        }
+        other => panic!("{other:?}"),
+    }
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn no_driver_is_agent_missing() {
+    let h = Harness::with(|config| config.drivers = Drivers::default()).await;
+    let mut a = h.client().await;
+    let sent = a
+        .call::<ThreadSend>(ThreadSendParams {
+            thread_id: h.thread.id.clone(),
+            text: "Hello?".into(),
+            images: vec![],
+            mentions: vec![],
+            attachments: vec![],
+        })
+        .await;
+    let err = assert_code(sent, ErrorCode::AgentMissing);
+    assert!(err.message.contains("Claude Code"), "{}", err.message);
+    let prewarm = a
+        .call::<ThreadPrewarm>(ThreadPrewarmParams {
+            thread_id: h.thread.id.clone(),
+        })
+        .await;
+    assert_code(prewarm, ErrorCode::AgentMissing);
+    let snapshot = a.open(&h.thread.id).await;
+    assert!(snapshot.items.is_empty(), "nothing was sent");
+    assert_eq!(snapshot.thread.status, ThreadStatus::Idle);
+    h.stop().await;
+
+    // A core with a Claude driver has none for Codex.
+    let h = harness().await;
+    let mut a = h.client().await;
+    let codex = h.new_thread(&mut a, AgentKind::Codex).await;
+    let sent = a
+        .call::<ThreadSend>(ThreadSendParams {
+            thread_id: codex.id,
+            text: "Hello?".into(),
+            images: vec![],
+            mentions: vec![],
+            attachments: vec![],
+        })
+        .await;
+    assert_code(sent, ErrorCode::AgentMissing);
+    h.stop().await;
+}
+
+/// A chat view that unmounts and mounts again sends both at once on one socket; the open must
+/// win, or the view silently stops streaming.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn close_then_open_on_one_connection_apply_in_order() {
+    const ROUNDS: usize = 150;
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let mut b = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    for round in 0..ROUNDS {
+        a.fire::<ThreadClose>(ThreadCloseParams {
+            thread_id: thread_id.clone(),
+        })
+        .await;
+        a.fire::<ThreadOpen>(ThreadOpenParams {
+            thread_id: thread_id.clone(),
+            tail: None,
+        })
+        .await;
+        a.results(2).await;
+
+        // With no agent, a model change is a Meta event at once. It went into a's queue before
+        // b was answered, so one round trip on a brings it in.
+        b.call::<ThreadSetModel>(ThreadSetModelParams {
+            thread_id: thread_id.clone(),
+            model: format!("model-{round}"),
+            effort: None,
+        })
+        .await
+        .unwrap();
+        a.sync().await;
+        assert_eq!(
+            a.queued::<OnThreadEvent>(),
+            1,
+            "round {round}: a is still subscribed"
+        );
+        a.events.clear();
+    }
+
+    a.send(&thread_id, "Still there?").await;
+    let mut agent = h.agent().await;
+    agent.input().await;
+    answer(&agent, "t1", "Yes").await;
+    let events = a.thread_events_until(is_status(ThreadStatus::Idle)).await;
+    let seqs: Vec<u64> = events.iter().map(|event| event.seq).collect();
+    let expected: Vec<u64> = (ROUNDS as u64 + 1..).take(seqs.len()).collect();
+    assert_eq!(seqs, expected, "every event of the turn arrived");
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn a_missing_folder_fails_the_thread_with_a_notice() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    a.open(&h.thread.id).await;
+    std::fs::remove_dir_all(&h.session.workdir).unwrap();
+
+    a.send(&h.thread.id, "Hello").await;
+    let events = a.thread_events_until(is_status(ThreadStatus::Failed)).await;
+    let notice = events.iter().find_map(|event| match &event.event {
+        ThreadEvent::Upsert { item } => match &item.body {
+            ItemBody::Notice { text, .. } => Some(text.clone()),
+            _ => None,
+        },
+        _ => None,
+    });
+    let notice = notice.expect("a notice says what happened");
+    assert!(notice.contains("missing"), "{notice}");
+    assert!(
+        notice.ends_with("Put it back, then Retry sends your message again."),
+        "{notice}"
+    );
+    h.no_new_agent();
+
+    // A failed chat waits for a send or Retry; focusing its composer changes nothing.
+    a.sync().await;
+    let changed = a.queued::<OnThreadChanged>();
+    a.call::<ThreadPrewarm>(ThreadPrewarmParams {
+        thread_id: h.thread.id.clone(),
+    })
+    .await
+    .unwrap();
+    a.sync().await;
+    assert_eq!(a.queued::<OnThreadEvent>(), 0);
+    assert_eq!(a.queued::<OnThreadChanged>(), changed);
+    h.no_new_agent();
+    let search = a
+        .call::<FileSearch>(FileSearchParams {
+            session_id: h.session.id.clone(),
+            query: "x".into(),
+            limit: 5,
+        })
+        .await;
+    assert_code(search, ErrorCode::NotFound);
+    h.stop().await;
+}
+
+/// What a core given `finder` finds when a chat needs a Claude driver and has none: nothing
+/// until `installed` is set, then `driver`. Counts the searches.
+fn finder(
+    installed: Arc<AtomicBool>,
+    searches: Arc<AtomicUsize>,
+    driver: Arc<ScriptedDriver>,
+) -> impl Fn(AgentKind) -> BoxFuture<'static, Option<Arc<dyn AgentDriver>>> + Send + Sync + 'static
+{
+    move |kind| {
+        searches.fetch_add(1, Ordering::SeqCst);
+        let found = (kind == AgentKind::Claude && installed.load(Ordering::SeqCst))
+            .then(|| driver.clone() as Arc<dyn AgentDriver>);
+        Box::pin(async move { found })
+    }
+}
+
+#[tokio::test]
+async fn an_agent_that_cannot_start_fails_the_thread_with_a_notice() {
+    let (starts_tx, mut starts) = mpsc::unbounded_channel();
+    let reinstalled = Arc::new(ScriptedDriver {
+        kind: AgentKind::Claude,
+        starts: starts_tx,
+    });
+    let found = finder(Arc::new(AtomicBool::new(true)), Arc::default(), reinstalled);
+    let h = Harness::with(|config| {
+        config
+            .drivers
+            .register(Arc::new(FailingDriver(io::ErrorKind::NotFound)));
+        config.drivers.find_with(found);
+    })
+    .await;
+    let mut a = h.client().await;
+    a.open(&h.thread.id).await;
+    a.send(&h.thread.id, "Hello").await;
+    let events = a.thread_events_until(is_status(ThreadStatus::Failed)).await;
+    let notice = notices(&events, NoticeKind::Error);
+    let notice = notice.first().expect("a notice says what happened");
+    assert!(notice.contains("Install"), "{notice}");
+    assert!(notice.contains("again"), "{notice}");
+    assert!(!notice.contains("restart"), "{notice}");
+
+    // The program it had is gone, so the next send looks for it again.
+    a.send(&h.thread.id, "Hello again").await;
+    let agent = tokio::time::timeout(TIMEOUT, starts.recv()).await.unwrap();
+    assert!(agent.is_some());
+    h.stop().await;
+}
+
+/// The core outlives the window, so Claude Code installed while it runs must be found
+/// without restarting anything.
+#[tokio::test]
+async fn claude_installed_after_the_core_started_is_found_when_a_chat_needs_it() {
+    let installed = Arc::new(AtomicBool::new(false));
+    let searches = Arc::new(AtomicUsize::new(0));
+    let (starts_tx, mut starts) = mpsc::unbounded_channel();
+    let late = Arc::new(ScriptedDriver {
+        kind: AgentKind::Claude,
+        starts: starts_tx,
+    });
+    let found = finder(installed.clone(), searches.clone(), late);
+    let h = Harness::with(|config| {
+        config.drivers = Drivers::default();
+        config.drivers.find_with(found);
+    })
+    .await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    let prewarm = a
+        .call::<ThreadPrewarm>(ThreadPrewarmParams {
+            thread_id: thread_id.clone(),
+        })
+        .await;
+    assert_code(prewarm, ErrorCode::AgentMissing);
+    let sent = a
+        .call::<ThreadSend>(ThreadSendParams {
+            thread_id: thread_id.clone(),
+            text: "Hello?".into(),
+            images: vec![],
+            mentions: vec![],
+            attachments: vec![],
+        })
+        .await;
+    let err = assert_code(sent, ErrorCode::AgentMissing);
+    assert!(!err.message.contains("restart"), "{}", err.message);
+    assert_eq!(searches.load(Ordering::SeqCst), 2);
+
+    installed.store(true, Ordering::SeqCst);
+    a.send(&thread_id, "Hello").await;
+    let mut agent = tokio::time::timeout(TIMEOUT, starts.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(agent.input.recv().await, Some(Input::Send { .. })));
+
+    // Found once is kept.
+    let other = h.new_thread(&mut a, AgentKind::Claude).await;
+    a.send(&other.id, "Hello there").await;
+    tokio::time::timeout(TIMEOUT, starts.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(searches.load(Ordering::SeqCst), 3);
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn an_agent_that_dies_before_its_session_says_why() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    a.open(&h.thread.id).await;
+    a.send(&h.thread.id, "Hello").await;
+    let mut agent = h.agent().await;
+    agent.input().await;
+    turn_starts(&agent, "t1").await;
+    agent
+        .exit_with(
+            3,
+            "loading settings for kai@example.com\nError: the config file is broken\n",
+        )
+        .await;
+
+    let events = a.thread_events_until(is_status(ThreadStatus::Failed)).await;
+    let notice = notices(&events, NoticeKind::Error);
+    let notice = notice.first().expect("a notice says what happened");
+    assert!(notice.contains("code 3"), "{notice}");
+    assert!(notice.contains("the config file is broken"), "{notice}");
+    assert!(notice.contains("again"), "{notice}");
+    assert!(!notice.contains("kai@example.com"), "{notice}");
+    h.no_new_agent();
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn a_signed_out_agent_says_to_sign_in_and_is_not_restarted() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    a.open(&h.thread.id).await;
+    a.send(&h.thread.id, "Hello").await;
+    let mut agent = h.agent().await;
+    agent.input().await;
+    agent.session("s-1").await;
+    turn_starts(&agent, "t1").await;
+    agent
+        .exit_with(1, "Invalid API key · Please run /login\n")
+        .await;
+
+    let events = a.thread_events_until(is_status(ThreadStatus::Failed)).await;
+    assert!(
+        !statuses(&events).contains(&ThreadStatus::Resuming),
+        "{events:?}"
+    );
+    let notice = notices(&events, NoticeKind::Error);
+    let notice = notice.first().expect("a notice says what happened");
+    assert!(notice.contains("sign in"), "{notice}");
+    assert!(notice.contains("claude"), "{notice}");
+    h.no_new_agent();
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn turns_cut_off_by_a_stop_resume_when_the_core_starts_without_anyone_opening_them() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    a.send(&thread_id, "Build it").await;
+    let mut agent = h.agent().await;
+    agent.input().await;
+    agent.session("s-1").await;
+    turn_starts(&agent, "t1").await;
+    a.thread_events_until(is_status(ThreadStatus::Running))
+        .await;
+    // This one stops before its agent has a conversation to resume.
+    let other = h.new_thread(&mut a, AgentKind::Claude).await;
+    a.send(&other.id, "Hello").await;
+    let mut other_agent = h.agent().await;
+    other_agent.input().await;
+    a.sync().await;
+    drop(a);
+    // Held until the core has stopped, so the stop cuts the turns off, not the agents' exits.
+    h.restart().await;
+    drop((agent, other_agent));
+
+    let resumed = h.agent().await;
+    assert_eq!(resumed.spec.resume.as_deref(), Some("s-1"));
+    assert!(resumed.spec.continue_interrupted);
+    let mut b = h.client().await;
+    let deadline = tokio::time::Instant::now() + TIMEOUT;
+    loop {
+        let threads = b
+            .call::<ThreadList>(ThreadListParams {
+                session_id: h.session.id.clone(),
+            })
+            .await
+            .unwrap();
+        let status = |id: &ThreadId| threads.iter().find(|t| t.id == *id).unwrap().status;
+        if status(&thread_id) == ThreadStatus::Resuming && status(&other.id) == ThreadStatus::Failed
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "statuses stayed {:?}",
+            threads.iter().map(|t| t.status).collect::<Vec<_>>()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    h.no_new_agent();
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn shutdown_stops_the_core_and_leaves_turns_to_resume() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    a.send(&thread_id, "Build it").await;
+    let mut agent = h.agent().await;
+    agent.input().await;
+    agent.session("s-1").await;
+    turn_starts(&agent, "t1").await;
+    a.thread_events_until(is_status(ThreadStatus::Running))
+        .await;
+
+    a.call::<CoreShutdown>(Empty {}).await.unwrap();
+    // What `main` does once a client asks: the same stop as Ctrl+C.
+    tokio::time::timeout(TIMEOUT, h.running().shutdown_requested())
+        .await
+        .expect("the core was never asked to stop");
+    let running = h.running.take().unwrap();
+    running.stop(Stop::Quit).await;
+    agent.dropped().await;
+    assert!(
+        !h.dir
+            .path()
+            .join(feresa_core::instance::INSTANCE_FILE)
+            .exists()
+    );
+
+    let config = CoreConfig::new(h.dir.path().to_path_buf(), true);
+    config.drivers.register(h.driver.clone());
+    h.running = Some(start_core(config).await);
+    let resumed = h.agent().await;
+    assert_eq!(resumed.spec.resume.as_deref(), Some("s-1"));
+    assert!(resumed.spec.continue_interrupted);
+    h.stop().await;
+}
+
+/// A driver whose start waits until the test lets it go, then fails.
+struct GatedDriver {
+    entered: std::sync::mpsc::Sender<()>,
+    gate: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl AgentDriver for GatedDriver {
+    fn kind(&self) -> AgentKind {
+        AgentKind::Claude
+    }
+
+    fn start(&self, _: ThreadStart, _: &str) -> BoxFuture<'static, io::Result<Running>> {
+        let _ = self.entered.send(());
+        let _ = self.gate.lock().unwrap().recv_timeout(TIMEOUT);
+        Box::pin(async { Err(io::Error::other("let go by the test")) })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_socket_answers_while_cut_off_turns_are_still_being_resumed() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    a.send(&thread_id, "Build it").await;
+    let mut agent = h.agent().await;
+    agent.input().await;
+    agent.session("s-1").await;
+    turn_starts(&agent, "t1").await;
+    a.thread_events_until(is_status(ThreadStatus::Running))
+        .await;
+    drop(a);
+    h.running.take().unwrap().stop(Stop::Quit).await;
+    drop(agent);
+
+    let (entered_tx, entered) = std::sync::mpsc::channel();
+    let (open_gate, gate) = std::sync::mpsc::channel();
+    let config = CoreConfig::new(h.dir.path().to_path_buf(), true);
+    config.drivers.register(Arc::new(GatedDriver {
+        entered: entered_tx,
+        gate: std::sync::Mutex::new(gate),
+    }));
+    h.running = Some(start_core(config).await);
+    tokio::task::spawn_blocking(move || entered.recv_timeout(TIMEOUT))
+        .await
+        .unwrap()
+        .expect("the cut-off turn was never resumed");
+
+    let mut b = h.client().await;
+    let threads = b
+        .call::<ThreadList>(ThreadListParams {
+            session_id: h.session.id.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(threads[0].status, ThreadStatus::Resuming);
+    open_gate.send(()).unwrap();
+    h.stop().await;
+}
+
+/// Claude Code deletes conversations it has not used for a while, and `--resume` of one
+/// exits at once with this on stderr (checked on the real CLI).
+#[tokio::test]
+async fn a_conversation_claude_no_longer_has_starts_afresh_on_the_next_message() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    a.send(&thread_id, "Hello").await;
+    let mut agent = h.agent().await;
+    agent.input().await;
+    agent.session("s-1").await;
+    answer(&agent, "t1", "Hi").await;
+    a.thread_events_until(is_status(ThreadStatus::Idle)).await;
+    drop((a, agent));
+    h.restart().await;
+
+    let mut a = h.client().await;
+    a.open(&thread_id).await;
+    a.send(&thread_id, "Again").await;
+    let mut agent = h.agent().await;
+    assert_eq!(agent.spec.resume.as_deref(), Some("s-1"));
+    agent.input().await;
+    turn_starts(&agent, "t2").await;
+    agent
+        .exit_with(1, "No conversation found with session ID: s-1\n")
+        .await;
+
+    let events = a.thread_events_until(is_status(ThreadStatus::Idle)).await;
+    let seen = statuses(&events);
+    assert!(!seen.contains(&ThreadStatus::Resuming), "{seen:?}");
+    assert!(!seen.contains(&ThreadStatus::Failed), "{seen:?}");
+    let notice = notices(&events, NoticeKind::Info);
+    let notice = notice.first().expect("a notice says what happened");
+    assert!(notice.contains("new"), "{notice}");
+    a.sync().await;
+    h.no_new_agent();
+
+    // Forgotten for good, not just until the core stops.
+    drop(a);
+    h.restart().await;
+    let mut a = h.client().await;
+    a.send(&thread_id, "Once more").await;
+    let agent = h.agent().await;
+    assert_eq!(agent.spec.resume, None);
+    h.stop().await;
+}
+
+/// The driver documents that a turn it closes because its program died is followed by
+/// `Exited`; a failed turn without usage while the program lives is an ordinary end.
+#[tokio::test]
+async fn a_failed_turn_without_usage_while_the_agent_lives_ends_the_turn() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    a.send(&thread_id, "Do it").await;
+    let mut agent = h.agent().await;
+    agent.input().await;
+    agent.session("s-1").await;
+    turn_starts(&agent, "t1").await;
+    agent
+        .emit(ThreadEvent::TurnEnded {
+            turn_id: TurnId("t1".into()),
+            outcome: TurnOutcome::Failed,
+            usage: None,
+        })
+        .await;
+    agent
+        .emit(ThreadEvent::Status {
+            status: ThreadStatus::Idle,
+        })
+        .await;
+    a.thread_events_until(is_status(ThreadStatus::Idle)).await;
+
+    let next = a.send(&thread_id, "Try that again").await;
+    let events = a.thread_events_until(is_upsert_of(&next)).await;
+    match &events.last().unwrap().event {
+        ThreadEvent::Upsert { item } => assert!(
+            matches!(item.body, ItemBody::UserMessage { queued: false, .. }),
+            "{item:?}"
+        ),
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(agent.input().await, Input::Send { .. }));
+    answer(&agent, "t2", "Done").await;
+    a.thread_events_until(is_status(ThreadStatus::Idle)).await;
+
+    // Its program ending later, while idle, cuts nothing off.
+    agent.die().await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    a.sync().await;
+    h.no_new_agent();
+    let later: Vec<ThreadEventData> = std::iter::from_fn(|| {
+        a.events
+            .iter()
+            .position(|(name, _)| name == OnThreadEvent::NAME)
+            .and_then(|at| a.events.remove(at))
+            .map(|(_, data)| serde_json::from_value(data).unwrap())
+    })
+    .collect();
+    assert!(statuses(&later).is_empty(), "{later:?}");
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn a_panic_in_the_thread_is_internal_and_not_retried() {
+    let driver = Arc::new(PanickingDriver::default());
+    let registered = driver.clone();
+    let h = Harness::with(move |config| config.drivers.register(registered)).await;
+    let mut a = h.client().await;
+    let sent = a
+        .call::<ThreadSend>(ThreadSendParams {
+            thread_id: h.thread.id.clone(),
+            text: "Hello".into(),
+            images: vec![],
+            mentions: vec![],
+            attachments: vec![],
+        })
+        .await;
+    assert_code(sent, ErrorCode::Internal);
+    assert_eq!(driver.0.load(Ordering::SeqCst), 1, "the send ran only once");
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn deleting_a_session_lets_go_of_its_open_thread() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    a.open(&h.thread.id).await;
+    a.call::<ThreadPrewarm>(ThreadPrewarmParams {
+        thread_id: h.thread.id.clone(),
+    })
+    .await
+    .unwrap();
+    let mut agent = h.agent().await;
+
+    // The agent is killed, and the delete answers only once it has exited: the session's
+    // folder goes next, which a process still ending would keep in use.
+    {
+        let delete = a.call::<SessionDelete>(SessionDeleteParams {
+            session_id: h.session.id.clone(),
+            delete_branch: false,
+            force: false,
+        });
+        tokio::pin!(delete);
+        tokio::select! {
+            deleted = &mut delete => panic!("the delete answered first: {deleted:?}"),
+            input = agent.input() => assert_eq!(input, Input::Kill),
+        }
+        tokio::select! {
+            deleted = &mut delete => panic!("the delete did not wait for the exit: {deleted:?}"),
+            () = tokio::time::sleep(Duration::from_millis(300)) => {}
+        }
+        agent
+            .output
+            .send(Output::Exited(Exit {
+                code: Some(1),
+                stderr_tail: String::new(),
+            }))
+            .await
+            .unwrap();
+        delete.await.unwrap();
+    }
+    agent.dropped().await;
+    let sent = a
+        .call::<ThreadSend>(ThreadSendParams {
+            thread_id: h.thread.id.clone(),
+            text: "Still there?".into(),
+            images: vec![],
+            mentions: vec![],
+            attachments: vec![],
+        })
+        .await;
+    assert_code(sent, ErrorCode::NotFound);
+    h.no_new_agent();
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn deleting_a_session_or_project_deletes_its_images() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let png = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4];
+    let send_image = async |a: &mut Client, thread_id: &ThreadId| {
+        a.call::<ThreadSend>(ThreadSendParams {
+            thread_id: thread_id.clone(),
+            text: "What is this?".into(),
+            images: vec![ImageInput {
+                media_type: "image/png".into(),
+                data_base64: BASE64.encode(png),
+            }],
+            mentions: vec![],
+            attachments: vec![],
+        })
+        .await
+        .unwrap();
+    };
+    let images = h.dir.path().join("images");
+    send_image(&mut a, &h.thread.id).await;
+    h.agent().await;
+    assert!(images.join(&h.thread.id.0).is_dir());
+    a.call::<SessionDelete>(SessionDeleteParams {
+        session_id: h.session.id.clone(),
+        delete_branch: false,
+        force: false,
+    })
+    .await
+    .unwrap();
+    assert!(!images.join(&h.thread.id.0).exists());
+
+    let session = a
+        .call::<SessionCreate>(SessionCreateParams {
+            project_id: h.session.project_id.clone(),
+            title: None,
+            worktree: false,
+            from: None,
+            more_issues: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let thread = a
+        .call::<ThreadCreate>(ThreadCreateParams {
+            session_id: session.id,
+            agent: AgentKind::Claude,
+        })
+        .await
+        .unwrap();
+    send_image(&mut a, &thread.id).await;
+    h.agent().await;
+    assert!(images.join(&thread.id.0).is_dir());
+    a.call::<ProjectRemove>(ProjectRemoveParams {
+        project_id: h.session.project_id.clone(),
+    })
+    .await
+    .unwrap();
+    assert!(!images.join(&thread.id.0).exists());
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn open_and_items_return_at_most_a_thousand_items() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    a.send(&thread_id, "Write a lot").await;
+    let mut agent = h.agent().await;
+    agent.input().await;
+    turn_starts(&agent, "t1").await;
+    for n in 0..1100 {
+        agent
+            .emit(ThreadEvent::Upsert {
+                item: text(&format!("line-{n}"), "x", false),
+            })
+            .await;
+    }
+    turn_ends(&agent, "t1").await;
+    a.thread_events_until(is_status(ThreadStatus::Idle)).await;
+
+    let snapshot = a
+        .call::<ThreadOpen>(ThreadOpenParams {
+            thread_id: thread_id.clone(),
+            tail: Some(5000),
+        })
+        .await
+        .unwrap();
+    assert_eq!(snapshot.total_items, 1101);
+    assert_eq!(snapshot.items.len(), 1000);
+    assert_eq!(snapshot.first_index, 101);
+    let items = a
+        .call::<ThreadItems>(ThreadItemsParams {
+            thread_id,
+            start: 0,
+            limit: 5000,
+        })
+        .await
+        .unwrap();
+    assert_eq!(items.len(), 1000);
+    h.stop().await;
+}
+
+/// Gives up on a turn the way three deaths in a row do, leaving the thread failed.
+async fn give_up(h: &mut Harness, a: &mut Client, thread_id: &ThreadId) -> Vec<ThreadEventData> {
+    a.send(thread_id, "Build it").await;
+    let mut agent = h.agent().await;
+    agent.input().await;
+    agent.session("s-1").await;
+    turn_starts(&agent, "t1").await;
+    agent.die_closing("t1").await;
+    for attempt in 1..=3 {
+        a.thread_events_until(is_status(ThreadStatus::Resuming))
+            .await;
+        let resumed = h.agent().await;
+        let turn = format!("t1-{attempt}");
+        turn_starts(&resumed, &turn).await;
+        resumed.die_closing(&turn).await;
+    }
+    a.thread_events_until(is_status(ThreadStatus::Failed)).await
+}
+
+#[tokio::test]
+async fn retry_carries_on_a_turn_that_gave_up() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    let events = give_up(&mut h, &mut a, &thread_id).await;
+    let notice = notices(&events, NoticeKind::Error);
+    assert!(notice[0].contains("Retry"), "{}", notice[0]);
+
+    // What is retried outlives the core.
+    drop(a);
+    h.restart().await;
+    let mut a = h.client().await;
+    a.open(&thread_id).await;
+    a.call::<ThreadRetry>(ThreadRetryParams {
+        thread_id: thread_id.clone(),
+    })
+    .await
+    .unwrap();
+    a.thread_events_until(is_status(ThreadStatus::Resuming))
+        .await;
+    let resumed = h.agent().await;
+    assert_eq!(resumed.spec.resume.as_deref(), Some("s-1"));
+    assert!(resumed.spec.continue_interrupted);
+
+    // The count starts over: one more death is resumed rather than given up on.
+    turn_starts(&resumed, "t2").await;
+    resumed.die_closing("t2").await;
+    a.thread_events_until(is_status(ThreadStatus::Resuming))
+        .await;
+    let again = h.agent().await;
+    assert!(again.spec.continue_interrupted);
+    answer(&again, "t3", "Done").await;
+    a.thread_events_until(is_status(ThreadStatus::Idle)).await;
+
+    let not_failed = a.call::<ThreadRetry>(ThreadRetryParams { thread_id }).await;
+    assert_code(not_failed, ErrorCode::Conflict);
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn retry_without_a_turn_to_carry_on_starts_the_agent_for_the_next_message() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    a.send(&thread_id, "Hello").await;
+    let mut agent = h.agent().await;
+    agent.input().await;
+    // The message was answered, so Retry has nothing to send again.
+    answer(&agent, "t1", "Hi").await;
+    turn_starts(&agent, "t2").await;
+    agent.exit_with(3, "Error: boom").await;
+    a.thread_events_until(is_status(ThreadStatus::Failed)).await;
+
+    a.call::<ThreadRetry>(ThreadRetryParams {
+        thread_id: thread_id.clone(),
+    })
+    .await
+    .unwrap();
+    a.thread_events_until(is_status(ThreadStatus::Idle)).await;
+    let mut agent = h.agent().await;
+    assert_eq!(agent.spec.resume, None);
+    assert!(!agent.spec.continue_interrupted);
+
+    a.send(&thread_id, "Hello again").await;
+    match agent.input().await {
+        Input::Send { text, .. } => assert_eq!(text, "Hello again"),
+        other => panic!("{other:?}"),
+    }
+    h.no_new_agent();
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn prewarm_after_the_idle_stop_starts_the_agent_again() {
+    let mut h =
+        Harness::with(|config| config.policy.idle_timeout = Duration::from_millis(50)).await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    let prewarm = ThreadPrewarmParams {
+        thread_id: thread_id.clone(),
+    };
+    a.call::<ThreadPrewarm>(prewarm.clone()).await.unwrap();
+    let mut first = h.agent().await;
+    first.dropped().await;
+
+    a.call::<ThreadPrewarm>(prewarm).await.unwrap();
+    let mut again = h.agent().await;
+    a.send(&thread_id, "Hello").await;
+    assert!(matches!(again.input().await, Input::Send { .. }));
+    h.no_new_agent();
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn a_message_sent_as_the_agent_closes_its_input_says_the_agent_is_busy() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    a.send(&thread_id, "Hello").await;
+    let mut agent = h.agent().await;
+    agent.input().await;
+    answer(&agent, "t1", "Hi").await;
+    a.thread_events_until(is_status(ThreadStatus::Idle)).await;
+
+    agent.input.close();
+    let sent = a
+        .call::<ThreadSend>(ThreadSendParams {
+            thread_id: thread_id.clone(),
+            text: "And this".into(),
+            images: vec![],
+            mentions: vec![],
+            attachments: vec![],
+        })
+        .await;
+    let err = assert_code(sent, ErrorCode::AgentBusy);
+    assert!(err.message.contains("stopped"), "{}", err.message);
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn retry_after_the_agent_could_not_start_sends_the_waiting_message() {
+    let (starts_tx, mut starts) = mpsc::unbounded_channel();
+    let reinstalled = Arc::new(ScriptedDriver {
+        kind: AgentKind::Claude,
+        starts: starts_tx,
+    });
+    let found = finder(Arc::new(AtomicBool::new(true)), Arc::default(), reinstalled);
+    let h = Harness::with(|config| {
+        config
+            .drivers
+            .register(Arc::new(FailingDriver(io::ErrorKind::NotFound)));
+        config.drivers.find_with(found);
+    })
+    .await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    let image = ImageInput {
+        media_type: "image/png".into(),
+        data_base64: BASE64.encode([0x89, b'P', b'N', b'G', 1, 2, 3]),
+    };
+    let sent = a
+        .call::<ThreadSend>(ThreadSendParams {
+            thread_id: thread_id.clone(),
+            text: "Hello".into(),
+            images: vec![image.clone()],
+            mentions: vec!["src/main.rs".into()],
+            attachments: vec![],
+        })
+        .await
+        .unwrap()
+        .item_id;
+    let events = a.thread_events_until(is_status(ThreadStatus::Failed)).await;
+    let notice = notices(&events, NoticeKind::Error);
+    assert!(
+        notice[0].contains("Retry sends your message again"),
+        "{}",
+        notice[0]
+    );
+
+    a.call::<ThreadRetry>(ThreadRetryParams {
+        thread_id: thread_id.clone(),
+    })
+    .await
+    .unwrap();
+    let mut agent = tokio::time::timeout(TIMEOUT, starts.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(agent.message().await, (sent, "Hello".into(), vec![image]));
+    a.sync().await;
+    assert!(agent.alive(), "the message went once");
+    let snapshot = a.open(&thread_id).await;
+    let messages = snapshot
+        .items
+        .iter()
+        .filter(|item| matches!(item.body, ItemBody::UserMessage { .. }))
+        .count();
+    assert_eq!(messages, 1, "the message is not shown twice");
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn retry_after_the_agent_stopped_before_its_session_sends_the_message_again() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    let sent = a.send(&thread_id, "Hello").await;
+    let agent = h.agent().await;
+    turn_starts(&agent, "t1").await;
+    agent.exit_with(3, "Error: boom").await;
+    a.thread_events_until(is_status(ThreadStatus::Failed)).await;
+
+    a.call::<ThreadRetry>(ThreadRetryParams {
+        thread_id: thread_id.clone(),
+    })
+    .await
+    .unwrap();
+    let mut agent = h.agent().await;
+    match agent.input().await {
+        Input::Send { item_id, text, .. } => {
+            assert_eq!(item_id, sent);
+            assert_eq!(text, "Hello");
+        }
+        other => panic!("{other:?}"),
+    }
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn retry_sends_the_text_without_an_image_that_is_missing() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    let sent = a
+        .call::<ThreadSend>(ThreadSendParams {
+            thread_id: thread_id.clone(),
+            text: "What is this?".into(),
+            images: vec![ImageInput {
+                media_type: "image/png".into(),
+                data_base64: BASE64.encode([0x89, b'P', b'N', b'G', 1, 2, 3]),
+            }],
+            mentions: vec![],
+            attachments: vec![],
+        })
+        .await
+        .unwrap()
+        .item_id;
+    let agent = h.agent().await;
+    turn_starts(&agent, "t1").await;
+    agent.exit_with(3, "Error: boom").await;
+    a.thread_events_until(is_status(ThreadStatus::Failed)).await;
+    std::fs::remove_dir_all(h.dir.path().join("images").join(&thread_id.0)).unwrap();
+
+    a.call::<ThreadRetry>(ThreadRetryParams {
+        thread_id: thread_id.clone(),
+    })
+    .await
+    .unwrap();
+    let mut agent = h.agent().await;
+    assert_eq!(
+        agent.message().await,
+        (sent, "What is this?".into(), vec![])
+    );
+    let events = a
+        .thread_events_until(|event| {
+            matches!(event, ThreadEvent::Upsert { item } if notice_text(item, NoticeKind::Info).is_some())
+        })
+        .await;
+    assert_eq!(
+        notices(&events, NoticeKind::Info),
+        ["An image from this message is missing; sent the text without it."]
+    );
+    h.stop().await;
+}
+
+/// The recorded line Claude Code prints when asked to resume a conversation it no longer has.
+fn gone_result() -> (String, String) {
+    let recording = include_str!("../../agents/tests/fixtures/resume-gone.jsonl");
+    let line = recording
+        .lines()
+        .map(|record| serde_json::from_str::<Value>(record).unwrap())
+        .find(|record| record["dir"] == "out")
+        .unwrap()["line"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let session = serde_json::from_str::<Value>(&line).unwrap()["session_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    (line, session)
+}
+
+/// Plays a resumed start the way the Claude driver maps Claude Code refusing it because the
+/// conversation is gone; any other start is played by the test through `.0`.
+struct GoneDriver(Arc<ScriptedDriver>);
+
+impl AgentDriver for GoneDriver {
+    fn kind(&self) -> AgentKind {
+        AgentKind::Claude
+    }
+
+    fn start(&self, spec: ThreadStart, thread_id: &str) -> BoxFuture<'static, io::Result<Running>> {
+        if spec.resume.is_none() {
+            return self.0.start(spec, thread_id);
+        }
+        let (line, session) = gone_result();
+        let (input, _) = mpsc::channel(1);
+        let (output, output_rx) = mpsc::channel(256);
+        let mut mapper = Mapper::new(&spec, "gone");
+        for effect in mapper.line(&line, 0) {
+            let sent = match effect {
+                Effect::Event(event) => Output::Event(event),
+                Effect::Session(id) => Output::AgentSession(id),
+                Effect::Taken(item_id) => Output::Taken(item_id),
+                Effect::Write(_) | Effect::Context(_) => continue,
+            };
+            output.try_send(sent).unwrap();
+        }
+        let exit = Exit {
+            code: Some(1),
+            stderr_tail: format!("No conversation found with session ID: {session}\n"),
+        };
+        output.try_send(Output::Exited(exit)).unwrap();
+        Box::pin(async move {
+            Ok(Running {
+                input,
+                output: output_rx,
+                link: None,
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn prewarm_does_not_move_the_session_up_the_list() {
+    let (starts_tx, mut starts) = mpsc::unbounded_channel();
+    let scripted = Arc::new(ScriptedDriver {
+        kind: AgentKind::Claude,
+        starts: starts_tx,
+    });
+    let h = Harness::with(|config| {
+        config.policy.idle_timeout = Duration::from_millis(50);
+        config.drivers.register(Arc::new(GoneDriver(scripted)));
+    })
+    .await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    a.send(&thread_id, "Hello").await;
+    let mut agent = tokio::time::timeout(TIMEOUT, starts.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    agent.input().await;
+    agent.session(&gone_result().1).await;
+    answer(&agent, "t1", "Hi").await;
+    a.thread_events_until(is_status(ThreadStatus::Idle)).await;
+    agent.dropped().await;
+
+    let updated = |sessions: Vec<Session>| {
+        sessions
+            .into_iter()
+            .find(|session| session.id == h.session.id)
+            .unwrap()
+            .updated_ms
+    };
+    let list = SessionListParams { project_id: None };
+    let before = updated(a.call::<SessionList>(list.clone()).await.unwrap());
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    a.call::<ThreadPrewarm>(ThreadPrewarmParams {
+        thread_id: thread_id.clone(),
+    })
+    .await
+    .unwrap();
+    let events = a
+        .thread_events_until(|event| {
+            matches!(event, ThreadEvent::Upsert { item } if notice_text(item, NoticeKind::Info).is_some())
+        })
+        .await;
+    assert!(
+        notices(&events, NoticeKind::Error).is_empty(),
+        "Claude Code's own words are not shown: {events:?}"
+    );
+    assert!(statuses(&events).is_empty(), "{events:?}");
+    a.sync().await;
+    let after = updated(a.call::<SessionList>(list).await.unwrap());
+    assert_eq!(after, before);
+    h.stop().await;
+}
+
+fn remote_on() -> ThreadMeta {
+    ThreadMeta {
+        remote_control: Some(RemoteControl {
+            url: Some("https://claude.ai/code/session_x".into()),
+            name: None,
+        }),
+        ..ThreadMeta::default()
+    }
+}
+
+/// Turns Remote Control on as Claude Code would answer it, and waits until the core has it.
+async fn turn_remote_control_on(h: &mut Harness, a: &mut Client, thread_id: &ThreadId) -> Agent {
+    a.call::<ThreadRemoteControl>(ThreadRemoteControlParams {
+        thread_id: thread_id.clone(),
+        enabled: true,
+    })
+    .await
+    .unwrap();
+    let mut agent = h.agent().await;
+    assert_eq!(agent.input().await, Input::RemoteControl { enabled: true });
+    agent.emit(ThreadEvent::Meta { meta: remote_on() }).await;
+    a.thread_events_until(
+        |e| matches!(e, ThreadEvent::Meta { meta } if meta.remote_control.is_some()),
+    )
+    .await;
+    agent
+}
+
+#[tokio::test]
+async fn remote_control_keeps_the_agent_past_the_idle_stop() {
+    let mut h =
+        Harness::with(|config| config.policy.idle_timeout = Duration::from_millis(50)).await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    let mut agent = turn_remote_control_on(&mut h, &mut a, &thread_id).await;
+
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(agent.alive(), "an agent under Remote Control was let go");
+
+    a.call::<ThreadRemoteControl>(ThreadRemoteControlParams {
+        thread_id: thread_id.clone(),
+        enabled: false,
+    })
+    .await
+    .unwrap();
+    assert_eq!(agent.input().await, Input::RemoteControl { enabled: false });
+    agent
+        .emit(ThreadEvent::Meta {
+            meta: ThreadMeta::default(),
+        })
+        .await;
+    agent.dropped().await;
+    h.no_new_agent();
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn a_restarted_agent_has_remote_control_off() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+
+    // The agent's process ends: Remote Control went with it.
+    let agent = turn_remote_control_on(&mut h, &mut a, &thread_id).await;
+    agent.exit_with(0, "").await;
+    a.thread_events_until(
+        |e| matches!(e, ThreadEvent::Meta { meta } if meta.remote_control.is_none()),
+    )
+    .await;
+
+    // The core stops while it is on: it is off when the chat loads again.
+    let agent = turn_remote_control_on(&mut h, &mut a, &thread_id).await;
+    drop(a);
+    h.restart().await;
+    drop(agent);
+    let mut b = h.client().await;
+    let snapshot = b.open(&thread_id).await;
+    assert_eq!(state_of(&snapshot).meta.remote_control, None);
+    h.no_new_agent();
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn remote_control_turns_on_by_default_when_the_agent_starts() {
+    let mut h = Harness::with(|config| config.policy.remote_by_default = true).await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    a.send(&thread_id, "Hello").await;
+    let mut agent = h.agent().await;
+    assert_eq!(agent.input().await, Input::RemoteControl { enabled: true });
+    assert!(matches!(agent.input().await, Input::Send { text, .. } if text == "Hello"));
+
+    // A chat the owner turned it off in keeps it off when its agent starts again.
+    let other = h.new_thread(&mut a, AgentKind::Claude).await;
+    a.open(&other.id).await;
+    a.call::<ThreadRemoteControl>(ThreadRemoteControlParams {
+        thread_id: other.id.clone(),
+        enabled: false,
+    })
+    .await
+    .unwrap();
+    a.send(&other.id, "Quiet").await;
+    let mut agent = h.agent().await;
+    assert!(matches!(agent.input().await, Input::Send { text, .. } if text == "Quiet"));
+    h.stop().await;
+}
+
+fn report(used: u64) -> ContextReport {
+    ContextReport {
+        used,
+        compact_at: Some(967_000),
+        window: Some(1_000_000),
+        categories: vec![ContextCategory {
+            name: "Messages".into(),
+            tokens: used,
+        }],
+        breakdown: vec![],
+    }
+}
+
+#[tokio::test]
+async fn thread_context_without_an_agent_returns_the_last_report() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    let ask = ThreadContextParams {
+        thread_id: thread_id.clone(),
+    };
+    a.open(&thread_id).await;
+    a.send(&thread_id, "Hello").await;
+    let mut agent = h.agent().await;
+    agent.input().await;
+    turn_starts(&agent, "t1").await;
+    turn_ends(&agent, "t1").await;
+
+    // While the agent runs it is asked again.
+    let (asked, ()) = tokio::join!(a.call::<ThreadContext>(ask.clone()), async {
+        assert_eq!(agent.input().await, Input::ContextUsage);
+        agent
+            .output
+            .send(Output::Context(Some(report(200))))
+            .await
+            .unwrap();
+    });
+    assert_eq!(asked.unwrap(), report(200));
+
+    agent.exit_with(0, "").await;
+    a.sync().await;
+    assert_eq!(a.call::<ThreadContext>(ask).await.unwrap(), report(200));
+    h.no_new_agent();
+
+    // A chat with no report yet has the figure from its last turn's usage.
+    let other = h.new_thread(&mut a, AgentKind::Claude).await;
+    a.open(&other.id).await;
+    a.call::<ThreadPrewarm>(ThreadPrewarmParams {
+        thread_id: other.id.clone(),
+    })
+    .await
+    .unwrap();
+    let agent = h.agent().await;
+    let meta = ThreadMeta {
+        context: Some(ContextUse {
+            used_tokens: 1200,
+            max_tokens: 200_000,
+        }),
+        compact_at: Some(190_000),
+        ..ThreadMeta::default()
+    };
+    agent.emit(ThreadEvent::Meta { meta }).await;
+    a.thread_events_until(|e| matches!(e, ThreadEvent::Meta { .. }))
+        .await;
+    agent.exit_with(0, "").await;
+    a.sync().await;
+    let got = a
+        .call::<ThreadContext>(ThreadContextParams {
+            thread_id: other.id.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        got,
+        ContextReport {
+            used: 1200,
+            compact_at: Some(190_000),
+            window: Some(200_000),
+            categories: vec![],
+            breakdown: vec![],
+        }
+    );
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn thread_context_answers_with_the_last_report_when_the_agent_never_does() {
+    let mut h =
+        Harness::with(|config| config.policy.context_timeout = Duration::from_millis(300)).await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    let ask = ThreadContextParams {
+        thread_id: thread_id.clone(),
+    };
+    a.open(&thread_id).await;
+    a.send(&thread_id, "Hello").await;
+    let mut agent = h.agent().await;
+    agent.input().await;
+    turn_starts(&agent, "t1").await;
+    turn_ends(&agent, "t1").await;
+    let (asked, ()) = tokio::join!(a.call::<ThreadContext>(ask.clone()), async {
+        assert_eq!(agent.input().await, Input::ContextUsage);
+        agent
+            .output
+            .send(Output::Context(Some(report(200))))
+            .await
+            .unwrap();
+    });
+    assert_eq!(asked.unwrap(), report(200));
+
+    // Asked again, the agent says nothing; the last report comes back after the time limit.
+    let (asked, input) = tokio::join!(a.call::<ThreadContext>(ask.clone()), agent.input());
+    assert_eq!(input, Input::ContextUsage);
+    assert_eq!(asked.unwrap(), report(200));
+
+    // A request left waiting cannot hold up the core's stop.
+    a.fire::<ThreadContext>(ask).await;
+    assert_eq!(agent.input().await, Input::ContextUsage);
+    tokio::time::timeout(Duration::from_secs(5), h.stop())
+        .await
+        .expect("the core stopped");
+}
+
+/// A title request the test answers by hand.
+struct TitleAsk {
+    text: String,
+    answer: oneshot::Sender<io::Result<String>>,
+}
+
+struct FakeTitler(mpsc::UnboundedSender<TitleAsk>);
+
+impl Titler for FakeTitler {
+    fn title(&self, text: String) -> BoxFuture<'static, io::Result<String>> {
+        let (answer, answered) = oneshot::channel();
+        let _ = self.0.send(TitleAsk { text, answer });
+        Box::pin(async move {
+            answered
+                .await
+                .unwrap_or_else(|_| Err(io::Error::other("the test dropped the request")))
+        })
+    }
+}
+
+async fn titled_harness() -> (Harness, mpsc::UnboundedReceiver<TitleAsk>) {
+    let (asks_tx, asks) = mpsc::unbounded_channel();
+    let h = Harness::with(move |config| config.titler = Arc::new(FakeTitler(asks_tx))).await;
+    (h, asks)
+}
+
+async fn title_ask(asks: &mut mpsc::UnboundedReceiver<TitleAsk>) -> TitleAsk {
+    tokio::time::timeout(TIMEOUT, asks.recv())
+        .await
+        .expect("no title was asked for")
+        .unwrap()
+}
+
+async fn titles(client: &mut Client, h: &Harness) -> (String, String) {
+    let threads = client
+        .call::<ThreadList>(ThreadListParams {
+            session_id: h.session.id.clone(),
+        })
+        .await
+        .unwrap();
+    let thread = threads.iter().find(|t| t.id == h.thread.id).unwrap();
+    let sessions = client
+        .call::<SessionList>(SessionListParams { project_id: None })
+        .await
+        .unwrap();
+    (thread.title.clone(), sessions[0].title.clone())
+}
+
+/// Time for a title task to have done anything it was going to do.
+async fn settle() {
+    tokio::time::sleep(Duration::from_millis(200)).await;
+}
+
+#[tokio::test]
+async fn the_first_message_gets_claudes_title() {
+    let (h, mut asks) = titled_harness().await;
+    let mut a = h.client().await;
+    let first = format!("Fix the flaky login test {}", "x".repeat(3000));
+    a.send(&h.thread.id, &first).await;
+    let ask = title_ask(&mut asks).await;
+    assert_eq!(ask.text, first.chars().take(2000).collect::<String>());
+    ask.answer
+        .send(Ok("\"Flaky Login Test.\"\n".into()))
+        .unwrap();
+    let thread = a
+        .event_where::<OnThreadChanged>(|thread| thread.title == "Flaky Login Test")
+        .await;
+    assert_eq!(thread.id, h.thread.id);
+    a.event_where::<OnSessionChanged>(|session| session.title == "Flaky Login Test")
+        .await;
+    assert_eq!(
+        titles(&mut a, &h).await,
+        ("Flaky Login Test".into(), "Flaky Login Test".into())
+    );
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn a_chat_renamed_before_the_title_arrives_keeps_its_name() {
+    let (h, mut asks) = titled_harness().await;
+    let mut a = h.client().await;
+    a.send(&h.thread.id, "Fix the flaky login test").await;
+    let ask = title_ask(&mut asks).await;
+    a.call::<ThreadRename>(ThreadRenameParams {
+        thread_id: h.thread.id.clone(),
+        title: "Mine".into(),
+    })
+    .await
+    .unwrap();
+    ask.answer.send(Ok("Flaky Login Test".into())).unwrap();
+    a.event_where::<OnSessionChanged>(|session| session.title == "Flaky Login Test")
+        .await;
+    assert_eq!(
+        titles(&mut a, &h).await,
+        ("Mine".into(), "Flaky Login Test".into())
+    );
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn a_failed_title_call_keeps_the_cut_title_quietly() {
+    let (h, mut asks) = titled_harness().await;
+    let mut a = h.client().await;
+    a.send(&h.thread.id, "Fix the flaky login test").await;
+    let ask = title_ask(&mut asks).await;
+    ask.answer
+        .send(Err(io::Error::new(io::ErrorKind::TimedOut, "no answer")))
+        .unwrap();
+    let other = h.new_thread(&mut a, AgentKind::Claude).await;
+    a.send(&other.id, "Explain the build script").await;
+    let ask = title_ask(&mut asks).await;
+    ask.answer
+        .send(Ok("Here is a title for this chat".into()))
+        .unwrap();
+    settle().await;
+    a.sync().await;
+    let cut = "Fix the flaky login test".to_string();
+    assert_eq!(titles(&mut a, &h).await, (cut.clone(), cut));
+    let threads = a
+        .call::<ThreadList>(ThreadListParams {
+            session_id: h.session.id.clone(),
+        })
+        .await
+        .unwrap();
+    let other = threads.iter().find(|t| t.id == other.id).unwrap();
+    assert_eq!(
+        other.title, "Explain the build script",
+        "an unusable answer changes nothing"
+    );
+    assert!(asks.try_recv().is_err(), "a failed call is not retried");
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn a_second_message_never_asks_for_a_title() {
+    let (h, mut asks) = titled_harness().await;
+    let mut a = h.client().await;
+    a.send(&h.thread.id, "Fix the flaky login test").await;
+    title_ask(&mut asks)
+        .await
+        .answer
+        .send(Ok("Flaky Login Test".into()))
+        .unwrap();
+    a.event_where::<OnThreadChanged>(|thread| thread.title == "Flaky Login Test")
+        .await;
+    a.send(&h.thread.id, "And the logout test too").await;
+
+    let renamed = h.new_thread(&mut a, AgentKind::Claude).await;
+    a.call::<ThreadRename>(ThreadRenameParams {
+        thread_id: renamed.id.clone(),
+        title: "Mine".into(),
+    })
+    .await
+    .unwrap();
+    a.send(&renamed.id, "A chat named before its first message")
+        .await;
+    settle().await;
+    assert!(asks.try_recv().is_err(), "a title was asked for again");
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn the_session_takes_the_title_only_while_it_still_has_the_cut_one() {
+    let (h, mut asks) = titled_harness().await;
+    let mut a = h.client().await;
+    a.send(&h.thread.id, "Fix the flaky login test").await;
+    let ask = title_ask(&mut asks).await;
+    a.call::<SessionUpdate>(SessionUpdateParams {
+        session_id: h.session.id.clone(),
+        title: Some("My session".into()),
+        pinned: None,
+        archived: None,
+    })
+    .await
+    .unwrap();
+    ask.answer.send(Ok("Flaky Login Test".into())).unwrap();
+    a.event_where::<OnThreadChanged>(|thread| thread.title == "Flaky Login Test")
+        .await;
+    assert_eq!(
+        titles(&mut a, &h).await,
+        ("Flaky Login Test".into(), "My session".into())
+    );
+
+    let other = h.new_thread(&mut a, AgentKind::Claude).await;
+    a.send(&other.id, "My session").await;
+    title_ask(&mut asks)
+        .await
+        .answer
+        .send(Ok("Session Words".into()))
+        .unwrap();
+    a.event_where::<OnThreadChanged>(|thread| thread.title == "Session Words")
+        .await;
+    a.sync().await;
+    assert_eq!(
+        titles(&mut a, &h).await.1,
+        "My session",
+        "a session named by the owner is never retitled by a later chat"
+    );
+    h.stop().await;
+}
+
+fn choices(ids: &[&str]) -> Vec<Choice> {
+    ids.iter()
+        .map(|id| Choice {
+            id: (*id).into(),
+            label: id.to_uppercase(),
+        })
+        .collect()
+}
+
+async fn set_model(client: &mut Client, thread: &ThreadId, model: &str, effort: Option<&str>) {
+    client
+        .call::<ThreadSetModel>(ThreadSetModelParams {
+            thread_id: thread.clone(),
+            model: model.into(),
+            effort: effort.map(Into::into),
+        })
+        .await
+        .unwrap();
+}
+
+async fn set_mode(client: &mut Client, thread: &ThreadId, mode: &str) {
+    client
+        .call::<ThreadSetMode>(ThreadSetModeParams {
+            thread_id: thread.clone(),
+            mode: mode.into(),
+        })
+        .await
+        .unwrap();
+}
+
+fn is_meta(event: &ThreadEvent) -> bool {
+    matches!(event, ThreadEvent::Meta { .. })
+}
+
+/// The models list is saved off the thread's task, so a test waits for it to land.
+async fn catalog_saved(dir: &Path) {
+    let db = rusqlite::Connection::open(dir.join("feresa.db")).unwrap();
+    tokio::time::timeout(TIMEOUT, async {
+        loop {
+            let saved: i64 = db
+                .query_row(
+                    "SELECT COUNT(*) FROM prefs WHERE key = 'claude.catalog'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            if saved > 0 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the models list was never saved");
+}
+
+#[tokio::test]
+async fn a_new_chat_starts_on_the_last_picked_model_and_mode() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let first = h.thread.id.clone();
+    set_model(&mut a, &first, "sonnet", Some("high")).await;
+    a.call::<ThreadPrewarm>(ThreadPrewarmParams {
+        thread_id: first.clone(),
+    })
+    .await
+    .unwrap();
+    let mut agent = h.agent().await;
+    set_mode(&mut a, &first, "acceptEdits").await;
+    assert_eq!(
+        agent.input().await,
+        Input::SetMode {
+            mode: "acceptEdits".into()
+        }
+    );
+
+    let second = h.new_thread(&mut a, AgentKind::Claude).await;
+    let meta = a.open(&second.id).await.meta;
+    assert_eq!(meta.model.as_deref(), Some("sonnet"));
+    assert_eq!(meta.effort.as_deref(), Some("high"));
+    assert_eq!(meta.mode.as_deref(), Some("acceptEdits"));
+    assert_eq!(meta.modes, feresa_agents::claude::modes());
+
+    a.send(&second.id, "Hello").await;
+    let started = h.agent().await;
+    assert_eq!(started.spec.model.as_deref(), Some("sonnet"));
+    assert_eq!(started.spec.effort.as_deref(), Some("high"));
+    assert_eq!(started.spec.mode.as_deref(), Some("acceptEdits"));
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn plan_is_never_carried_into_a_new_chat() {
+    let h = harness().await;
+    let mut a = h.client().await;
+    let first = h.thread.id.clone();
+    set_mode(&mut a, &first, "plan").await;
+    let second = h.new_thread(&mut a, AgentKind::Claude).await;
+    assert_eq!(a.open(&second.id).await.meta.mode.as_deref(), Some("auto"));
+
+    set_mode(&mut a, &first, "acceptEdits").await;
+    set_mode(&mut a, &first, "plan").await;
+    let third = h.new_thread(&mut a, AgentKind::Claude).await;
+    assert_eq!(
+        a.open(&third.id).await.meta.mode.as_deref(),
+        Some("acceptEdits")
+    );
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn a_new_chat_lists_the_models_from_the_last_start_before_its_agent_runs() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let first = h.thread.id.clone();
+    a.open(&first).await;
+    a.send(&first, "Hello").await;
+    let agent = h.agent().await;
+    agent
+        .emit(ThreadEvent::Meta {
+            meta: ThreadMeta {
+                model: Some("opus".into()),
+                effort: Some("low".into()),
+                mode: Some("auto".into()),
+                models: choices(&["opus", "sonnet"]),
+                efforts: choices(&["low", "high"]),
+                modes: feresa_agents::claude::modes(),
+                ..ThreadMeta::default()
+            },
+        })
+        .await;
+    a.thread_events_until(is_meta).await;
+    catalog_saved(h.dir.path()).await;
+
+    let second = h.new_thread(&mut a, AgentKind::Claude).await;
+    let meta = a.open(&second.id).await.meta;
+    assert_eq!(meta.models, choices(&["opus", "sonnet"]));
+    assert_eq!(meta.efforts, choices(&["low", "high"]));
+    assert_eq!(meta.model, None, "what the agent reports is not a pick");
+    assert_eq!(meta.effort, None);
+    h.no_new_agent();
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn an_agent_meta_without_models_keeps_the_known_list() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    a.send(&thread_id, "Hello").await;
+    let agent = h.agent().await;
+    let listed = ThreadMeta {
+        model: Some("opus".into()),
+        mode: Some("auto".into()),
+        models: choices(&["opus", "sonnet"]),
+        efforts: choices(&["low", "high"]),
+        modes: feresa_agents::claude::modes(),
+        ..ThreadMeta::default()
+    };
+    agent
+        .emit(ThreadEvent::Meta {
+            meta: listed.clone(),
+        })
+        .await;
+    a.thread_events_until(is_meta).await;
+    agent
+        .emit(ThreadEvent::Meta {
+            meta: ThreadMeta {
+                models: vec![],
+                efforts: vec![],
+                mode: Some("acceptEdits".into()),
+                ..listed.clone()
+            },
+        })
+        .await;
+    let events = a.thread_events_until(is_meta).await;
+    let Some(ThreadEvent::Meta { meta }) = events.last().map(|data| &data.event) else {
+        panic!("no meta arrived");
+    };
+    assert_eq!(meta.models, listed.models);
+    assert_eq!(meta.efforts, listed.efforts);
+    assert_eq!(meta.mode.as_deref(), Some("acceptEdits"));
+    let snapshot = h.client().await.open(&thread_id).await;
+    assert_eq!(snapshot.meta.models, listed.models);
+    h.stop().await;
+}
+
+fn compacting_meta(started_ms: i64) -> ThreadMeta {
+    ThreadMeta {
+        compacting: Some(Compacting {
+            started_ms,
+            from_tokens: Some(500_000),
+            last: None,
+        }),
+        ..ThreadMeta::default()
+    }
+}
+
+fn compacting_of(event: &ThreadEvent) -> Option<Option<Compacting>> {
+    match event {
+        ThreadEvent::Meta { meta } => Some(meta.compacting.clone()),
+        _ => None,
+    }
+}
+
+#[tokio::test]
+async fn compacting_shows_in_a_reopened_chat_and_the_next_one_knows_the_last() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    a.send(&thread_id, "/compact").await;
+    let mut agent = h.agent().await;
+    agent.input().await;
+    turn_starts(&agent, "t1").await;
+    agent
+        .emit(ThreadEvent::Meta {
+            meta: compacting_meta(1_000),
+        })
+        .await;
+    let events = a
+        .thread_events_until(|e| matches!(compacting_of(e), Some(Some(_))))
+        .await;
+    let first = compacting_of(&events.last().unwrap().event)
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.last, None, "nothing known before the first one");
+
+    // Another view of the chat, as after a switch or a reload, starts from the same moment.
+    let reopened = h.client().await.open(&thread_id).await;
+    assert_eq!(reopened.meta.compacting, Some(first));
+
+    agent
+        .emit(ThreadEvent::Upsert {
+            item: item(
+                "n1",
+                ItemBody::Notice {
+                    kind: NoticeKind::Compaction,
+                    text: "The conversation was compacted from 500000 to 40000 tokens.".into(),
+                    compacted: Some(Compacted {
+                        before: 500_000,
+                        after: 40_000,
+                        duration_ms: Some(10_000),
+                    }),
+                },
+            ),
+        })
+        .await;
+    agent
+        .emit(ThreadEvent::Meta {
+            meta: ThreadMeta::default(),
+        })
+        .await;
+    turn_ends(&agent, "t1").await;
+    a.thread_events_until(is_status(ThreadStatus::Idle)).await;
+    assert_eq!(a.open(&thread_id).await.meta.compacting, None);
+
+    // The last compaction is the install's, so another chat's compaction knows it too.
+    let other = h.new_thread(&mut a, AgentKind::Claude).await;
+    a.open(&other.id).await;
+    a.send(&other.id, "/compact").await;
+    let mut agent = h.agent().await;
+    agent.input().await;
+    turn_starts(&agent, "t1").await;
+    agent
+        .emit(ThreadEvent::Meta {
+            meta: compacting_meta(2_000),
+        })
+        .await;
+    let learnt = Some(Compacted {
+        before: 500_000,
+        after: 40_000,
+        duration_ms: Some(10_000),
+    });
+    let events = a
+        .thread_events_until(|e| matches!(compacting_of(e), Some(Some(_))))
+        .await;
+    let second = compacting_of(&events.last().unwrap().event)
+        .unwrap()
+        .unwrap();
+    assert_eq!(second.last, learnt);
+
+    // The agent's next word on the chat's meta knows nothing of it; it is kept.
+    let mut later = compacting_meta(2_000);
+    later.model = Some("opus".into());
+    agent.emit(ThreadEvent::Meta { meta: later }).await;
+    let events = a
+        .thread_events_until(|e| matches!(e, ThreadEvent::Meta { meta } if meta.model.is_some()))
+        .await;
+    let kept = compacting_of(&events.last().unwrap().event)
+        .unwrap()
+        .unwrap();
+    assert_eq!(kept.last, learnt);
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn compacting_ends_when_its_agent_or_the_core_stops() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    a.send(&thread_id, "/compact").await;
+    let mut agent = h.agent().await;
+    agent.input().await;
+    turn_starts(&agent, "t1").await;
+    agent
+        .emit(ThreadEvent::Meta {
+            meta: compacting_meta(1_000),
+        })
+        .await;
+    a.thread_events_until(|e| matches!(compacting_of(e), Some(Some(_))))
+        .await;
+    agent.exit_with(0, "").await;
+    a.thread_events_until(|e| compacting_of(e) == Some(None))
+        .await;
+    drop(a);
+
+    // Stopped while it compacted: the chat that loads again is not left compacting.
+    let mut a = h.client().await;
+    let other = h.new_thread(&mut a, AgentKind::Claude).await;
+    a.open(&other.id).await;
+    a.send(&other.id, "/compact").await;
+    let mut agent = h.agent().await;
+    agent.input().await;
+    turn_starts(&agent, "t1").await;
+    agent
+        .emit(ThreadEvent::Meta {
+            meta: compacting_meta(3_000),
+        })
+        .await;
+    a.thread_events_until(|e| matches!(compacting_of(e), Some(Some(_))))
+        .await;
+    drop(a);
+    h.restart().await;
+    let snapshot = h.client().await.open(&other.id).await;
+    assert_eq!(snapshot.meta.compacting, None);
+    h.stop().await;
+}

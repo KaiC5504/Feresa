@@ -1,0 +1,39 @@
+import { type Component, createMemo } from "solid-js";
+import { Dynamic } from "solid-js/web";
+import type { ItemBody } from "../../protocol/ItemBody";
+import type { ThreadStore } from "../threadStore";
+import { Approval } from "./Approval";
+import { AssistantText } from "./AssistantText";
+import "./items.css";
+import { IssueDraft } from "./IssueDraft";
+import { Notice } from "./Notice";
+import { Other } from "./Other";
+import { PlanProposal } from "./PlanProposal";
+import { Question } from "./Question";
+import type { ItemProps } from "./shared";
+import { Subagent } from "./Subagent";
+import { Thinking } from "./Thinking";
+import { Todo } from "./Todo";
+import { ToolStep } from "./ToolStep";
+import { UserMessage } from "./UserMessage";
+
+const views: Record<ItemBody["type"], Component<ItemProps>> = {
+  user_message: UserMessage,
+  assistant_text: AssistantText,
+  thinking: Thinking,
+  tool_step: ToolStep,
+  approval: Approval,
+  question: Question,
+  plan_proposal: PlanProposal,
+  todo: Todo,
+  subagent: Subagent,
+  notice: Notice,
+  issue_draft: IssueDraft,
+  other: Other,
+};
+
+export function ItemView(props: { id: string; store: ThreadStore }) {
+  const item = props.store.item(props.id);
+  const view = createMemo(() => views[item().body.type] ?? Other);
+  return <Dynamic component={view()} item={item} store={props.store} />;
+}

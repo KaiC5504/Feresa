@@ -1,0 +1,23 @@
+{
+  "id": "i4",
+  "at_ms": 1766200000000,
+  "body": {
+    "type": "user_message",
+    "text": "What is in these?\n\n@\"C:\\Users\\me\\Downloads\\slip (2).pdf\" @docs",
+    "images": [],
+    "mentions": [
+      "C:\\Users\\me\\Downloads\\slip (2).pdf",
+      "docs"
+    ],
+    "attachments": [
+      {
+        "path": "C:\\Users\\me\\Downloads\\slip (2).pdf"
+      },
+      {
+        "path": "docs",
+        "folder": true
+      }
+    ],
+    "queued": false
+  }
+}

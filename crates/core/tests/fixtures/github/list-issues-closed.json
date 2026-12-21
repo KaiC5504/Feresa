@@ -1,0 +1,121 @@
+{
+  "data": {
+    "search": {
+      "issueCount": 5752,
+      "pageInfo": {
+        "hasNextPage": true,
+        "endCursor": "Y3Vyc29yOjMw"
+      },
+      "nodes": [
+        {
+          "__typename": "Issue",
+          "number": 15387,
+          "title": "gh skill: add support for Tirion agent",
+          "url": "https://github.com/cli/cli/issues/15387",
+          "state": "CLOSED",
+          "stateReason": "COMPLETED",
+          "createdAt": "2026-12-18T15:10:38Z",
+          "updatedAt": "2026-12-18T16:53:42Z",
+          "author": {
+            "login": "AbbasNS"
+          },
+          "comments": {
+            "totalCount": 2
+          },
+          "labels": {
+            "nodes": [
+              {
+                "name": "enhancement",
+                "color": "0dd8ac"
+              },
+              {
+                "name": "gh-skill",
+                "color": "f7481e"
+              }
+            ]
+          }
+        },
+        {
+          "__typename": "Issue",
+          "number": 15374,
+          "title": "`gh skill install` fails when logged out since v2.108.0",
+          "url": "https://github.com/cli/cli/issues/15374",
+          "state": "CLOSED",
+          "stateReason": "NOT_PLANNED",
+          "createdAt": "2026-12-17T07:23:53Z",
+          "updatedAt": "2026-12-17T22:03:21Z",
+          "author": {
+            "login": "sarisia"
+          },
+          "comments": {
+            "totalCount": 3
+          },
+          "labels": {
+            "nodes": [
+              {
+                "name": "enhancement",
+                "color": "0dd8ac"
+              },
+              {
+                "name": "gh-skill",
+                "color": "f7481e"
+              },
+              {
+                "name": "auto-bugfix-ineligible",
+                "color": "D4C5F9"
+              }
+            ]
+          }
+        },
+        {
+          "__typename": "Issue",
+          "number": 15311,
+          "title": "List issues within a given numerical range",
+          "url": "https://github.com/cli/cli/issues/15311",
+          "state": "CLOSED",
+          "stateReason": "NOT_PLANNED",
+          "createdAt": "2026-12-10T16:09:37Z",
+          "updatedAt": "2026-12-11T16:56:00Z",
+          "author": {
+            "login": "andreasabel"
+          },
+          "comments": {
+            "totalCount": 3
+          },
+          "labels": {
+            "nodes": [
+              {
+                "name": "gh-issue",
+                "color": "430568"
+              }
+            ]
+          }
+        },
+        {
+          "__typename": "Issue",
+          "number": 15305,
+          "title": "Dependabot triggering via gh",
+          "url": "https://github.com/cli/cli/issues/15305",
+          "state": "CLOSED",
+          "stateReason": "DUPLICATE",
+          "createdAt": "2026-12-10T02:50:44Z",
+          "updatedAt": "2026-12-10T03:02:08Z",
+          "author": {
+            "login": "broksonic21"
+          },
+          "comments": {
+            "totalCount": 2
+          },
+          "labels": {
+            "nodes": [
+              {
+                "name": "duplicate",
+                "color": "fef2c0"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

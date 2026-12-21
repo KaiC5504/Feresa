@@ -1,0 +1,112 @@
+import type { WindowControls } from "./window";
+import { createTauriHost } from "./tauriHost";
+
+/** A Windows notification about one chat; `kind` is the alert's. */
+export interface Notification {
+  title: string;
+  body: string;
+  thread_id: string;
+  kind: string;
+  item_id?: string;
+}
+
+/** What the owner did with a notification: clicked its body, or one of its buttons. */
+export interface ToastAction {
+  thread_id: string;
+  item_id?: string;
+  action: "open" | "allow" | "deny";
+}
+
+/** The parts of the shell that outlive the window: notifications and Quit from the tray. */
+export interface AppShell {
+  notify(n: Notification): Promise<void>;
+  exit(): Promise<void>;
+  onToast(handler: (action: ToastAction) => void): () => void;
+  onQuit(handler: () => void): () => void;
+}
+
+/** A build staged by tools/update.ps1 that differs from the running one. */
+export interface UpdateReady {
+  app_version: string;
+  built_ms: number;
+  /** The core restarts too: its program or its protocol changed. */
+  with_core: boolean;
+  /** The core changes without stopping anything: the running one hands its agents and terminals to the next. */
+  seamless: boolean;
+  /** The helper's program changes too; a running helper carries on from the old one. */
+  helper_changed: boolean;
+}
+
+/** Where the core listens. */
+export interface CoreEndpoint {
+  port: number;
+  token: string;
+  /** The core an update put in failed to start, so the one from before it is running again. */
+  rolled_back?: boolean;
+}
+
+/** Swapping in a staged build: the programs first, then a new window in place of this one. */
+export interface UpdateShell {
+  updateStatus(): Promise<UpdateReady | null>;
+  onUpdateReady(handler: (ready: UpdateReady | null) => void): () => void;
+  /** "Update Feresa" in the tray menu. */
+  onUpdateAsked(handler: () => void): () => void;
+  /** Refused when the staged build no longer matches what was offered, `withCore` included. */
+  swapUpdate(withCore: boolean): Promise<void>;
+  undoUpdate(): Promise<void>;
+  /**
+   * Starts the new window and exits this one. Taking over, the new window paints while this one
+   * stays up and shows in its place before it goes; otherwise it starts once this one has gone.
+   */
+  relaunch(takeOver: boolean): Promise<void>;
+  /** This window has reached its core, so the programs an update replaced can go. */
+  updateSettled(): Promise<void>;
+  /** The page shows its content, not a loading state: when a window taking over shows. */
+  pageReady(): Promise<void>;
+}
+
+/** Files dragged in from outside the window, at a point on the page in CSS pixels. */
+export type FileDrag =
+  | { type: "over"; x: number; y: number }
+  | { type: "drop"; x: number; y: number; paths: string[] }
+  | { type: "leave" };
+
+/** A dropped image as the shell read it, or why it did not. */
+export type DroppedImage =
+  | { kind: "image"; media_type: string; data_base64: string }
+  | { kind: "too_large" }
+  | { kind: "unsupported" };
+
+/** A dropped file or folder as the shell found it; `preview` is an SVG or BMP small enough to draw. */
+export type DroppedFile =
+  | { kind: "folder" }
+  | { kind: "file"; preview?: { media_type: string; data_base64: string } };
+
+/** The shell takes drops from Explorer itself, so the page gets their paths, not files. */
+export interface FileDrops {
+  onFileDrag(handler: (drag: FileDrag) => void): () => void;
+  /** Refused for a path that did not come from a drop just now, and once read, for that drop. */
+  readDroppedImage(path: string, maxBytes: number): Promise<DroppedImage>;
+  /** Refused as `readDroppedImage` is; each drop of a path is read once, by one or the other. */
+  describeDropped(path: string): Promise<DroppedFile>;
+  /** Windows' own file picker; what it returns is read as a drop is. */
+  pickFiles(): Promise<string[]>;
+}
+
+/** What the page may ask of whatever window it runs in. */
+export interface Host extends AppShell, UpdateShell, FileDrops {
+  window: WindowControls;
+  pickFolder(): Promise<string | undefined>;
+  coreEndpoint(): Promise<CoreEndpoint>;
+  openExternal(url: string): Promise<void>;
+  /** Windows' "Hide pointer while typing" mouse setting. */
+  hidesPointerWhileTyping(): Promise<boolean>;
+}
+
+let host: Host | undefined;
+
+/** The Tauri host inside the app, undefined in a plain browser. */
+export function detectHost(): Host | undefined {
+  if (host === undefined && "__TAURI_INTERNALS__" in window) host = createTauriHost();
+  return host;
+}

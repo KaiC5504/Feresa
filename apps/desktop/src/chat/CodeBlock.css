@@ -1,0 +1,64 @@
+.code-block {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--r-row);
+  background: var(--surface);
+}
+
+.code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: var(--btn-h);
+  padding: 0 6px 0 14px;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-3);
+}
+
+.code-lang {
+  font-family: var(--font-code);
+  font-size: var(--fs-code);
+}
+
+.code-copy {
+  height: 24px;
+  padding: 0 10px;
+  border-radius: var(--r-pill);
+  color: var(--text-2);
+  font-size: 0.86em;
+  font-weight: 600;
+}
+
+.code-copy:hover {
+  background: var(--tone);
+  color: var(--text);
+}
+
+.code-pre {
+  padding: 10px 14px;
+  overflow-x: auto;
+  color: var(--text-2);
+  font: var(--fs-code) / 1.65 var(--font-code);
+  font-variant-ligatures: none;
+  tab-size: 4;
+}
+
+.code-pre code {
+  font: inherit;
+}
+
+/* Highlighting stays in the greys: emphasis by weight and shade, colour is kept for meaning. */
+.hljs :is(.hljs-keyword, .hljs-built_in, .hljs-type, .hljs-selector-tag, .hljs-meta) {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.hljs :is(.hljs-string, .hljs-number, .hljs-literal, .hljs-title, .hljs-attr, .hljs-symbol) {
+  color: var(--text);
+}
+
+.hljs :is(.hljs-comment, .hljs-quote) {
+  color: var(--text-3);
+  font-style: italic;
+}

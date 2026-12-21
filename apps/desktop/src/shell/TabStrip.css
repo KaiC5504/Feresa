@@ -1,0 +1,139 @@
+.tabstrip,
+.tabstrip-tabs {
+  display: flex;
+  align-items: center;
+  align-self: stretch;
+  gap: 8px;
+  min-width: 0;
+}
+
+/*
+ * Tabs that do not fit scroll sideways inside the strip, with no scrollbar, so they never reach
+ * the add button or the window buttons. The padding, taken back by the margin, keeps the focus
+ * ring of the first and last tab inside the strip's clip.
+ */
+.tabstrip-tabs {
+  margin: 0 -4px;
+  padding: 0 4px;
+  overflow-x: auto;
+}
+
+.tabstrip-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.tab {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: var(--tab-h);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-pill);
+  color: var(--text-2);
+  font-size: 0.96em;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.tab-selected {
+  border-color: var(--tab-on);
+  background: var(--tab-on);
+  color: var(--tab-on-text);
+}
+
+.tab-label {
+  display: flex;
+  align-items: center;
+  align-self: stretch;
+  gap: 8px;
+  padding: 0 14px;
+  border-radius: var(--r-pill);
+}
+
+/* The ring goes round the whole pill, on the page, where it is visible on the selected tab too. */
+.tab-label:focus-visible {
+  outline: none;
+}
+
+.tab:has(.tab-label:focus-visible) {
+  outline: 2px solid var(--text-2);
+  outline-offset: 2px;
+}
+
+.tab-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--r-pill);
+}
+
+.tab-dot-accent-text {
+  background: var(--accent-text);
+}
+
+.tab-dot-warn {
+  background: var(--warn);
+}
+
+.tab-dot-del {
+  background: var(--del);
+}
+
+.tab-unread {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--r-pill);
+  background: var(--text);
+}
+
+/* The light pill would swallow the dots; a dark edge keeps them visible there. */
+.tab-selected .tab-dot {
+  box-shadow: 0 0 0 1px var(--tab-on-text);
+}
+
+.tab-selected .tab-dot-accent-text {
+  background: var(--accent-on-light);
+}
+
+.tab-selected .tab-unread {
+  background: var(--tab-on-text);
+}
+
+.tab-badge {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Pulled into the label's right padding so the label keeps even padding and stays centred. */
+.tab-close {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin: 0 5px 0 -9px;
+  border-radius: var(--r-pill);
+}
+
+.tab:not(.tab-selected) .tab-close:hover {
+  background: var(--tone);
+  color: var(--text);
+}
+
+.tab-selected .tab-close:focus-visible {
+  outline-color: var(--tab-on-text);
+}
+
+.tabstrip-add {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--tab-h);
+  height: var(--tab-h);
+  border-radius: var(--r-pill);
+  color: var(--text-2);
+}
+
+.tabstrip-add:hover {
+  background: var(--tone);
+  color: var(--text);
+}

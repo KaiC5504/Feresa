@@ -1,0 +1,88 @@
+import { render } from "@solidjs/testing-library";
+import { ConnectionContext } from "../client/connection";
+import { createFakeConnection, type FakeConnection } from "../client/fake";
+import { CHAT_THREAD_ID, chatFixtures, chatSnapshot } from "../dev/chatFixtures";
+import type { AccountKind } from "../protocol/AccountKind";
+import type { Item } from "../protocol/Item";
+import type { ItemBody } from "../protocol/ItemBody";
+import type { ThreadEvent } from "../protocol/ThreadEvent";
+import type { ThreadMeta } from "../protocol/ThreadMeta";
+import { ChatView } from "./ChatView";
+import type { ThreadStore } from "./threadStore";
+
+/** jsdom has no layout: every element reports this viewport height, and items measure as nothing. */
+export const VIEWPORT_H = 800;
+
+class StubResizeObserver {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+
+export function stubLayout() {
+  globalThis.ResizeObserver ??= StubResizeObserver as unknown as typeof ResizeObserver;
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return this.classList.contains("chat-scroll") ? VIEWPORT_H : 0;
+    },
+  });
+  Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+    configurable: true,
+    get(this: HTMLElement) {
+      if (!this.classList.contains("chat-scroll")) return 0;
+      const space = this.querySelector<HTMLElement>(".chat-space");
+      return Math.max(VIEWPORT_H, Number.parseFloat(space?.style.height ?? "0"));
+    },
+  });
+}
+
+export const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+
+/** Lets pending requests settle and one frame of queued events apply. */
+export async function settle() {
+  for (let i = 0; i < 3; i++) await Promise.resolve();
+  await nextFrame();
+  for (let i = 0; i < 3; i++) await Promise.resolve();
+}
+
+export function makeItem(id: string, body: ItemBody, extra: Partial<Item> = {}): Item {
+  return { id, at_ms: 0, body, ...extra };
+}
+
+export function renderChat(
+  options: {
+    items?: Item[];
+    account?: AccountKind | null;
+    count?: number;
+    workdir?: string;
+    meta?: Partial<ThreadMeta>;
+  } = {},
+) {
+  const seed = chatFixtures({ count: options.count ?? 40 });
+  if (options.items !== undefined || options.account !== undefined) {
+    seed.snapshots[CHAT_THREAD_ID] = chatSnapshot(
+      options.items ?? seed.snapshots[CHAT_THREAD_ID]!.items,
+      options.account === undefined ? "subscription" : options.account,
+    );
+  }
+  const snapshot = seed.snapshots[CHAT_THREAD_ID]!;
+  snapshot.meta = { ...snapshot.meta, ...options.meta };
+  const conn: FakeConnection = createFakeConnection(seed);
+  let seq = 0;
+  let store: ThreadStore | undefined;
+  const hold = (open: ThreadStore) => {
+    store = open;
+    return () => {};
+  };
+  const view = render(() => (
+    <ConnectionContext.Provider value={conn}>
+      <ChatView threadId={CHAT_THREAD_ID} workdir={options.workdir} onStore={hold} />
+    </ConnectionContext.Provider>
+  ));
+  const emit = (event: ThreadEvent, at = ++seq) => {
+    seq = at;
+    conn.emit("thread.event", { thread_id: CHAT_THREAD_ID, seq: at, event });
+  };
+  return { ...view, conn, seed, emit, store: () => store! };
+}

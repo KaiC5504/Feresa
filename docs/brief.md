@@ -1,0 +1,47 @@
+# Feresa in brief
+
+What stands today. `docs/decisions.md` holds the owner's decisions by topic, with their words; `grep -n '^## ' docs/decisions.md` lists the sections, and only the ones for the topic at hand need reading. `docs/progress.md` is how to build, run, update and check.
+
+## What it is
+
+The owner's own ADE: a Windows app for working with Claude Code (and later Codex) through the owner's installed CLIs, built from scratch because Orca and T3 Code do not look the way the owner wants. The look comes first, then features. Later it grows into one system across the owner's PC, laptop, Mac and iPhone (§16).
+
+Built so far, all merged into `main`: Claude chat, sessions, worktrees, terminals, changes, the right panel, in-app updates, GitHub issues and pull requests with draft issues in the chat, and the agent helper (a core update stops nothing).
+
+## Standing rules from the owner
+
+The owner's own words for each are in §2.
+
+- **The owner picks by feel.** For every taste or visual choice, show live samples (a page in `docs/ui/<topic>-round-N.html`, deleted once the pick is built) and take the pick. Asking why is fine, and several questions can go at once.
+- **Record decisions in `docs/decisions.md`**, by topic: the owner's words and what was built. A change rewrites its topic's section to what stands now; a new topic is a new section at the end. Update this brief when a standing rule or the look changes.
+- **Subagents run on the latest Opus only** (`model: "opus"`), never Fable or below; forks are fine. Build fast; run independent pieces side by side in worktrees.
+- **Subscription use, the official way** (§3). Feresa runs the owner's own unmodified `claude` and `codex` on their own sign-in; never API billing, never read, copy or pass on a login or token. Never `--bare`.
+- **The real Claude Code only when a check truly needs it.** Everything else, tests and the dev app included, runs the fake `claude`; see `CLAUDE.md`, "Testing without spending tokens".
+- **Pull request or straight to `main`: Claude judges.** Big or risky changes get a PR reviewed by fresh agents before merging; small, simple ones go straight to `main`.
+- **Build every finished change for the owner** (§14): once it is merged into `main`, fast-forward the main checkout and run `tools\update.ps1`. It only stages the build for the running Feresa in `D:\Apps\Dev\Feresa`; it must not affect the owner's current work, and the owner is the one who clicks Update.
+- **No extra apps to install** for a feature (Tailscale was rejected). Everything lives in the Windows app and, later, the iOS app.
+- **Names and anything that could clash** with another product: offer only ones already checked.
+- The crafting-ui house style (`kaic-taste.md`) is optional here: drop any part that fights what a developer tool needs.
+
+## How it is built
+
+- Three programs side by side: `feresa.exe` (Tauri 2 window, SolidJS; the crate is still `feresa-desktop`), `feresa-core.exe` (Rust; sessions, database, GitHub through `gh`), `feresa-helper.exe` (holds every `claude` process and terminal shell). Window protocol 4, database schema 9, forward only (§5).
+- The core speaks `stream-json` straight to the installed `claude` (§4). Codex will speak `codex app-server`; not built yet.
+- Performance targets, "beat the best": new session < 150 ms, typing while streaming < 45 ms, 2,000-item chat < 60 ms, and the measured checks enforce them (§5).
+
+## The look
+
+Island (§6), dark only, plain greys, colour only for meaning, blue always means working.
+
+- Accent **Frost** `#c2e4ff`; on the light selected tab the running dot is `#2e7ab8`. Finished marks are grey `#8e8e8e`; GitHub "done" is violet `#b9a7ff`.
+- **Geist** 14 px and **Geist Mono** 12.5 px, as hinted static copies made by `tools/fit-fonts.py`; Fraunces for page titles. No `backdrop-filter` anywhere: it turns ClearType off. The composer is solid `#262626`.
+- Chat column up to 1000 px, centred in the room the resizable right panel leaves. The composer is T3 Code's one-line layout with Feresa's pickers; the agent is picked inside the model chip (§10).
+- Right panel cards, in order: Issues, Plan, Running, Context, Usage, Changes. Issues are one line each and the line opens it; Changes is the totals line, or the session's pull request alone once there is one (§9). A session's pull request also shows as a mark after its branch in the sidebar (§8).
+- Motion: no bounce in a dev tool; panels ease on `cubic-bezier(0.22, 1, 0.36, 1)` over 420 ms; animations for new work can come from the Bencho MCP.
+- Icons: outline, fixed 16 px so they land on device pixels at 150 %.
+- Stars: a faint, still white scatter over the whole window, a constellation at the top of the sidebar, beside the New session title and above every empty page, and a shooting star when a session finishes. Primary buttons, Send, Stop and Update are dark grey `#333333` with a hairline, a small constellation and edge stars; other buttons keep their grey with fainter stars. Nothing is tinted.
+- App icon: the fin over one straight line at every size, no tile, black on a light taskbar and white on a dark one (§7).
+
+## Still open
+
+Open work is in GitHub issues (`gh issue list`): Codex (#5), appearance settings (#6), app tabs (#7), the iPhone app and link (#8), Mac and SSH tabs (#9, #10), benchmarks against other apps (#11), and the known bugs. The owner's hand checks are in `docs/progress.md`, "What is next".

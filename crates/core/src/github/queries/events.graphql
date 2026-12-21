@@ -1,0 +1,29 @@
+fragment Comment on IssueComment {
+  id
+  author { login avatarUrl(size: 64) }
+  authorAssociation
+  createdAt
+  bodyHTML
+}
+fragment Labeled on LabeledEvent { actor { login avatarUrl(size: 64) } createdAt label { name color } }
+fragment Unlabeled on UnlabeledEvent { actor { login avatarUrl(size: 64) } createdAt label { name color } }
+fragment Assigned on AssignedEvent {
+  actor { login avatarUrl(size: 64) }
+  createdAt
+  assignee { ... on User { login } ... on Bot { login } ... on Mannequin { login } ... on Organization { login } }
+}
+fragment Unassigned on UnassignedEvent {
+  actor { login avatarUrl(size: 64) }
+  createdAt
+  assignee { ... on User { login } ... on Bot { login } ... on Mannequin { login } ... on Organization { login } }
+}
+fragment Closed on ClosedEvent { actor { login avatarUrl(size: 64) } createdAt }
+fragment Reopened on ReopenedEvent { actor { login avatarUrl(size: 64) } createdAt }
+fragment CrossReferenced on CrossReferencedEvent {
+  actor { login avatarUrl(size: 64) }
+  createdAt
+  source {
+    ... on Issue { number title repository { nameWithOwner } }
+    ... on PullRequest { number title repository { nameWithOwner } }
+  }
+}

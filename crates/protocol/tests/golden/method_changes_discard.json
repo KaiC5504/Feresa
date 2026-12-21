@@ -1,0 +1,8 @@
+{
+  "method": "changes.discard",
+  "params": {
+    "session_id": "s1",
+    "path": "src/github/issues.rs"
+  },
+  "result": {}
+}

@@ -1,0 +1,2081 @@
+[
+  {
+    "before": {
+      "seq": 0,
+      "items": [],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "seq": 1,
+    "event": {
+      "type": "upsert",
+      "item": {
+        "id": "todo",
+        "turn_id": "u1",
+        "at_ms": 1766200000000,
+        "body": {
+          "type": "todo",
+          "entries": [
+            {
+              "text": "Write the tests",
+              "status": "in_progress"
+            }
+          ]
+        }
+      }
+    },
+    "after": {
+      "seq": 1,
+      "items": [
+        {
+          "id": "todo",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "todo",
+            "entries": [
+              {
+                "text": "Write the tests",
+                "status": "in_progress"
+              }
+            ]
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "verdict": "ok"
+  },
+  {
+    "before": {
+      "seq": 1,
+      "items": [
+        {
+          "id": "todo",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "todo",
+            "entries": [
+              {
+                "text": "Write the tests",
+                "status": "in_progress"
+              }
+            ]
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "seq": 2,
+    "event": {
+      "type": "text_delta",
+      "item_id": "todo",
+      "field": "text",
+      "text": "lost"
+    },
+    "after": {
+      "seq": 2,
+      "items": [
+        {
+          "id": "todo",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "todo",
+            "entries": [
+              {
+                "text": "Write the tests",
+                "status": "in_progress"
+              }
+            ]
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "verdict": "unknown_item"
+  },
+  {
+    "before": {
+      "seq": 2,
+      "items": [
+        {
+          "id": "todo",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "todo",
+            "entries": [
+              {
+                "text": "Write the tests",
+                "status": "in_progress"
+              }
+            ]
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "seq": 3,
+    "event": {
+      "type": "upsert",
+      "item": {
+        "id": "diff",
+        "turn_id": "u1",
+        "at_ms": 1766200000000,
+        "body": {
+          "type": "tool_step",
+          "kind": "command",
+          "title": "ls",
+          "status": "done",
+          "input": {
+            "command": "ls"
+          },
+          "result": {
+            "type": "diff",
+            "files": []
+          }
+        }
+      }
+    },
+    "after": {
+      "seq": 3,
+      "items": [
+        {
+          "id": "todo",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "todo",
+            "entries": [
+              {
+                "text": "Write the tests",
+                "status": "in_progress"
+              }
+            ]
+          }
+        },
+        {
+          "id": "diff",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "diff",
+              "files": []
+            }
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "verdict": "ok"
+  },
+  {
+    "before": {
+      "seq": 3,
+      "items": [
+        {
+          "id": "todo",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "todo",
+            "entries": [
+              {
+                "text": "Write the tests",
+                "status": "in_progress"
+              }
+            ]
+          }
+        },
+        {
+          "id": "diff",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "diff",
+              "files": []
+            }
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "seq": 4,
+    "event": {
+      "type": "upsert",
+      "item": {
+        "id": "text",
+        "turn_id": "u1",
+        "at_ms": 1766200000000,
+        "body": {
+          "type": "tool_step",
+          "kind": "command",
+          "title": "ls",
+          "status": "done",
+          "input": {
+            "command": "ls"
+          },
+          "result": {
+            "type": "text",
+            "text": "a",
+            "truncated": false
+          }
+        }
+      }
+    },
+    "after": {
+      "seq": 4,
+      "items": [
+        {
+          "id": "todo",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "todo",
+            "entries": [
+              {
+                "text": "Write the tests",
+                "status": "in_progress"
+              }
+            ]
+          }
+        },
+        {
+          "id": "diff",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "diff",
+              "files": []
+            }
+          }
+        },
+        {
+          "id": "text",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "text",
+              "text": "a",
+              "truncated": false
+            }
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "verdict": "ok"
+  },
+  {
+    "before": {
+      "seq": 4,
+      "items": [
+        {
+          "id": "todo",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "todo",
+            "entries": [
+              {
+                "text": "Write the tests",
+                "status": "in_progress"
+              }
+            ]
+          }
+        },
+        {
+          "id": "diff",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "diff",
+              "files": []
+            }
+          }
+        },
+        {
+          "id": "text",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "text",
+              "text": "a",
+              "truncated": false
+            }
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "seq": 5,
+    "event": {
+      "type": "upsert",
+      "item": {
+        "id": "error",
+        "turn_id": "u1",
+        "at_ms": 1766200000000,
+        "body": {
+          "type": "tool_step",
+          "kind": "command",
+          "title": "ls",
+          "status": "done",
+          "input": {
+            "command": "ls"
+          },
+          "result": {
+            "type": "error",
+            "message": "failed"
+          }
+        }
+      }
+    },
+    "after": {
+      "seq": 5,
+      "items": [
+        {
+          "id": "todo",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "todo",
+            "entries": [
+              {
+                "text": "Write the tests",
+                "status": "in_progress"
+              }
+            ]
+          }
+        },
+        {
+          "id": "diff",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "diff",
+              "files": []
+            }
+          }
+        },
+        {
+          "id": "text",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "text",
+              "text": "a",
+              "truncated": false
+            }
+          }
+        },
+        {
+          "id": "error",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "error",
+              "message": "failed"
+            }
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "verdict": "ok"
+  },
+  {
+    "before": {
+      "seq": 5,
+      "items": [
+        {
+          "id": "todo",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "todo",
+            "entries": [
+              {
+                "text": "Write the tests",
+                "status": "in_progress"
+              }
+            ]
+          }
+        },
+        {
+          "id": "diff",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "diff",
+              "files": []
+            }
+          }
+        },
+        {
+          "id": "text",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "text",
+              "text": "a",
+              "truncated": false
+            }
+          }
+        },
+        {
+          "id": "error",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "error",
+              "message": "failed"
+            }
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "seq": 6,
+    "event": {
+      "type": "upsert",
+      "item": {
+        "id": "step",
+        "turn_id": "u1",
+        "at_ms": 1766200000000,
+        "body": {
+          "type": "tool_step",
+          "kind": "command",
+          "title": "ls",
+          "status": "done",
+          "input": {
+            "command": "ls"
+          }
+        }
+      }
+    },
+    "after": {
+      "seq": 6,
+      "items": [
+        {
+          "id": "todo",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "todo",
+            "entries": [
+              {
+                "text": "Write the tests",
+                "status": "in_progress"
+              }
+            ]
+          }
+        },
+        {
+          "id": "diff",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "diff",
+              "files": []
+            }
+          }
+        },
+        {
+          "id": "text",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "text",
+              "text": "a",
+              "truncated": false
+            }
+          }
+        },
+        {
+          "id": "error",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "error",
+              "message": "failed"
+            }
+          }
+        },
+        {
+          "id": "step",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            }
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "verdict": "ok"
+  },
+  {
+    "before": {
+      "seq": 6,
+      "items": [
+        {
+          "id": "todo",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "todo",
+            "entries": [
+              {
+                "text": "Write the tests",
+                "status": "in_progress"
+              }
+            ]
+          }
+        },
+        {
+          "id": "diff",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "diff",
+              "files": []
+            }
+          }
+        },
+        {
+          "id": "text",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "text",
+              "text": "a",
+              "truncated": false
+            }
+          }
+        },
+        {
+          "id": "error",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "error",
+              "message": "failed"
+            }
+          }
+        },
+        {
+          "id": "step",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            }
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "seq": 7,
+    "event": {
+      "type": "upsert",
+      "item": {
+        "id": "a",
+        "turn_id": "u1",
+        "at_ms": 1766200000000,
+        "body": {
+          "type": "assistant_text",
+          "text": "kept",
+          "streaming": true
+        }
+      }
+    },
+    "after": {
+      "seq": 7,
+      "items": [
+        {
+          "id": "todo",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "todo",
+            "entries": [
+              {
+                "text": "Write the tests",
+                "status": "in_progress"
+              }
+            ]
+          }
+        },
+        {
+          "id": "diff",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "diff",
+              "files": []
+            }
+          }
+        },
+        {
+          "id": "text",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "text",
+              "text": "a",
+              "truncated": false
+            }
+          }
+        },
+        {
+          "id": "error",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "error",
+              "message": "failed"
+            }
+          }
+        },
+        {
+          "id": "step",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            }
+          }
+        },
+        {
+          "id": "a",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "assistant_text",
+            "text": "kept",
+            "streaming": true
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "verdict": "ok"
+  },
+  {
+    "before": {
+      "seq": 7,
+      "items": [
+        {
+          "id": "todo",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "todo",
+            "entries": [
+              {
+                "text": "Write the tests",
+                "status": "in_progress"
+              }
+            ]
+          }
+        },
+        {
+          "id": "diff",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "diff",
+              "files": []
+            }
+          }
+        },
+        {
+          "id": "text",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "text",
+              "text": "a",
+              "truncated": false
+            }
+          }
+        },
+        {
+          "id": "error",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "error",
+              "message": "failed"
+            }
+          }
+        },
+        {
+          "id": "step",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            }
+          }
+        },
+        {
+          "id": "a",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "assistant_text",
+            "text": "kept",
+            "streaming": true
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "seq": 8,
+    "event": {
+      "type": "text_delta",
+      "item_id": "diff",
+      "field": "output",
+      "text": "lost"
+    },
+    "after": {
+      "seq": 8,
+      "items": [
+        {
+          "id": "todo",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "todo",
+            "entries": [
+              {
+                "text": "Write the tests",
+                "status": "in_progress"
+              }
+            ]
+          }
+        },
+        {
+          "id": "diff",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "diff",
+              "files": []
+            }
+          }
+        },
+        {
+          "id": "text",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "text",
+              "text": "a",
+              "truncated": false
+            }
+          }
+        },
+        {
+          "id": "error",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "error",
+              "message": "failed"
+            }
+          }
+        },
+        {
+          "id": "step",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            }
+          }
+        },
+        {
+          "id": "a",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "assistant_text",
+            "text": "kept",
+            "streaming": true
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "verdict": "unknown_item"
+  },
+  {
+    "before": {
+      "seq": 8,
+      "items": [
+        {
+          "id": "todo",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "todo",
+            "entries": [
+              {
+                "text": "Write the tests",
+                "status": "in_progress"
+              }
+            ]
+          }
+        },
+        {
+          "id": "diff",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "diff",
+              "files": []
+            }
+          }
+        },
+        {
+          "id": "text",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "text",
+              "text": "a",
+              "truncated": false
+            }
+          }
+        },
+        {
+          "id": "error",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "error",
+              "message": "failed"
+            }
+          }
+        },
+        {
+          "id": "step",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            }
+          }
+        },
+        {
+          "id": "a",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "assistant_text",
+            "text": "kept",
+            "streaming": true
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "seq": 9,
+    "event": {
+      "type": "text_delta",
+      "item_id": "text",
+      "field": "output",
+      "text": "lost"
+    },
+    "after": {
+      "seq": 9,
+      "items": [
+        {
+          "id": "todo",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "todo",
+            "entries": [
+              {
+                "text": "Write the tests",
+                "status": "in_progress"
+              }
+            ]
+          }
+        },
+        {
+          "id": "diff",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "diff",
+              "files": []
+            }
+          }
+        },
+        {
+          "id": "text",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "text",
+              "text": "a",
+              "truncated": false
+            }
+          }
+        },
+        {
+          "id": "error",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "error",
+              "message": "failed"
+            }
+          }
+        },
+        {
+          "id": "step",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            }
+          }
+        },
+        {
+          "id": "a",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "assistant_text",
+            "text": "kept",
+            "streaming": true
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "verdict": "unknown_item"
+  },
+  {
+    "before": {
+      "seq": 9,
+      "items": [
+        {
+          "id": "todo",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "todo",
+            "entries": [
+              {
+                "text": "Write the tests",
+                "status": "in_progress"
+              }
+            ]
+          }
+        },
+        {
+          "id": "diff",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "diff",
+              "files": []
+            }
+          }
+        },
+        {
+          "id": "text",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "text",
+              "text": "a",
+              "truncated": false
+            }
+          }
+        },
+        {
+          "id": "error",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "error",
+              "message": "failed"
+            }
+          }
+        },
+        {
+          "id": "step",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            }
+          }
+        },
+        {
+          "id": "a",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "assistant_text",
+            "text": "kept",
+            "streaming": true
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "seq": 10,
+    "event": {
+      "type": "text_delta",
+      "item_id": "error",
+      "field": "output",
+      "text": "lost"
+    },
+    "after": {
+      "seq": 10,
+      "items": [
+        {
+          "id": "todo",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "todo",
+            "entries": [
+              {
+                "text": "Write the tests",
+                "status": "in_progress"
+              }
+            ]
+          }
+        },
+        {
+          "id": "diff",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "diff",
+              "files": []
+            }
+          }
+        },
+        {
+          "id": "text",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "text",
+              "text": "a",
+              "truncated": false
+            }
+          }
+        },
+        {
+          "id": "error",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "error",
+              "message": "failed"
+            }
+          }
+        },
+        {
+          "id": "step",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            }
+          }
+        },
+        {
+          "id": "a",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "assistant_text",
+            "text": "kept",
+            "streaming": true
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "verdict": "unknown_item"
+  },
+  {
+    "before": {
+      "seq": 10,
+      "items": [
+        {
+          "id": "todo",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "todo",
+            "entries": [
+              {
+                "text": "Write the tests",
+                "status": "in_progress"
+              }
+            ]
+          }
+        },
+        {
+          "id": "diff",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "diff",
+              "files": []
+            }
+          }
+        },
+        {
+          "id": "text",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "text",
+              "text": "a",
+              "truncated": false
+            }
+          }
+        },
+        {
+          "id": "error",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "error",
+              "message": "failed"
+            }
+          }
+        },
+        {
+          "id": "step",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            }
+          }
+        },
+        {
+          "id": "a",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "assistant_text",
+            "text": "kept",
+            "streaming": true
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "seq": 11,
+    "event": {
+      "type": "text_delta",
+      "item_id": "step",
+      "field": "text",
+      "text": "lost"
+    },
+    "after": {
+      "seq": 11,
+      "items": [
+        {
+          "id": "todo",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "todo",
+            "entries": [
+              {
+                "text": "Write the tests",
+                "status": "in_progress"
+              }
+            ]
+          }
+        },
+        {
+          "id": "diff",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "diff",
+              "files": []
+            }
+          }
+        },
+        {
+          "id": "text",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "text",
+              "text": "a",
+              "truncated": false
+            }
+          }
+        },
+        {
+          "id": "error",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "error",
+              "message": "failed"
+            }
+          }
+        },
+        {
+          "id": "step",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            }
+          }
+        },
+        {
+          "id": "a",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "assistant_text",
+            "text": "kept",
+            "streaming": true
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "verdict": "unknown_item"
+  },
+  {
+    "before": {
+      "seq": 11,
+      "items": [
+        {
+          "id": "todo",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "todo",
+            "entries": [
+              {
+                "text": "Write the tests",
+                "status": "in_progress"
+              }
+            ]
+          }
+        },
+        {
+          "id": "diff",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "diff",
+              "files": []
+            }
+          }
+        },
+        {
+          "id": "text",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "text",
+              "text": "a",
+              "truncated": false
+            }
+          }
+        },
+        {
+          "id": "error",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "error",
+              "message": "failed"
+            }
+          }
+        },
+        {
+          "id": "step",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            }
+          }
+        },
+        {
+          "id": "a",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "assistant_text",
+            "text": "kept",
+            "streaming": true
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "seq": 12,
+    "event": {
+      "type": "text_delta",
+      "item_id": "a",
+      "field": "output",
+      "text": "lost"
+    },
+    "after": {
+      "seq": 12,
+      "items": [
+        {
+          "id": "todo",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "todo",
+            "entries": [
+              {
+                "text": "Write the tests",
+                "status": "in_progress"
+              }
+            ]
+          }
+        },
+        {
+          "id": "diff",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "diff",
+              "files": []
+            }
+          }
+        },
+        {
+          "id": "text",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "text",
+              "text": "a",
+              "truncated": false
+            }
+          }
+        },
+        {
+          "id": "error",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "error",
+              "message": "failed"
+            }
+          }
+        },
+        {
+          "id": "step",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "done",
+            "input": {
+              "command": "ls"
+            }
+          }
+        },
+        {
+          "id": "a",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "assistant_text",
+            "text": "kept",
+            "streaming": true
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "verdict": "unknown_item"
+  }
+]

@@ -1,0 +1,23 @@
+{
+  "id": "i7",
+  "turn_id": "u2",
+  "parent_id": "i6",
+  "at_ms": 1766200000000,
+  "body": {
+    "type": "tool_step",
+    "kind": "command",
+    "title": "cargo test",
+    "detail": "Run the tests",
+    "status": "failed",
+    "input": {
+      "command": "cargo test"
+    },
+    "result": {
+      "type": "command",
+      "output": "test result: FAILED",
+      "exit_code": 101,
+      "truncated": false
+    },
+    "duration_ms": 4210
+  }
+}

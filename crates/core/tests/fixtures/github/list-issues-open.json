@@ -1,0 +1,129 @@
+{
+  "data": {
+    "search": {
+      "issueCount": 1103,
+      "pageInfo": {
+        "hasNextPage": true,
+        "endCursor": "Y3Vyc29yOjMw"
+      },
+      "nodes": [
+        {
+          "__typename": "Issue",
+          "number": 15394,
+          "title": "Regression in 2.106.0: `gh auth logout --user X` wipes the Git credentials of your other accounts",
+          "url": "https://github.com/cli/cli/issues/15394",
+          "state": "OPEN",
+          "stateReason": null,
+          "createdAt": "2026-12-20T02:47:20Z",
+          "updatedAt": "2026-12-20T03:31:19Z",
+          "author": {
+            "login": "ThiagoRangel7"
+          },
+          "comments": {
+            "totalCount": 2
+          },
+          "labels": {
+            "nodes": [
+              {
+                "name": "bug",
+                "color": "d73a4a"
+              },
+              {
+                "name": "priority-2",
+                "color": "FFA501"
+              },
+              {
+                "name": "gh-auth",
+                "color": "9A3D69"
+              }
+            ]
+          }
+        },
+        {
+          "__typename": "Issue",
+          "number": 15393,
+          "title": "62994894593",
+          "url": "https://github.com/cli/cli/issues/15393",
+          "state": "OPEN",
+          "stateReason": null,
+          "createdAt": "2026-12-19T02:16:37Z",
+          "updatedAt": "2026-12-19T02:16:53Z",
+          "author": {
+            "login": "douglas08lokao-arch"
+          },
+          "comments": {
+            "totalCount": 0
+          },
+          "labels": {
+            "nodes": [
+              {
+                "name": "needs-triage",
+                "color": "D6393F"
+              }
+            ]
+          }
+        },
+        {
+          "__typename": "Issue",
+          "number": 15383,
+          "title": "`FetchRelease` masks non-404 REST errors as `release not found` for published releases",
+          "url": "https://github.com/cli/cli/issues/15383",
+          "state": "OPEN",
+          "stateReason": null,
+          "createdAt": "2026-12-18T02:52:48Z",
+          "updatedAt": "2026-12-18T14:11:43Z",
+          "author": {
+            "login": "jakebailey"
+          },
+          "comments": {
+            "totalCount": 7
+          },
+          "labels": {
+            "nodes": [
+              {
+                "name": "bug",
+                "color": "d73a4a"
+              },
+              {
+                "name": "priority-3",
+                "color": "eded04"
+              },
+              {
+                "name": "auto-bugfix-ineligible",
+                "color": "D4C5F9"
+              }
+            ]
+          }
+        },
+        {
+          "__typename": "Issue",
+          "number": 15378,
+          "title": "Support pluggable credential storage providers for gh auth",
+          "url": "https://github.com/cli/cli/issues/15378",
+          "state": "OPEN",
+          "stateReason": null,
+          "createdAt": "2026-12-17T18:11:33Z",
+          "updatedAt": "2026-12-18T12:51:48Z",
+          "author": {
+            "login": "domenkozar"
+          },
+          "comments": {
+            "totalCount": 4
+          },
+          "labels": {
+            "nodes": [
+              {
+                "name": "enhancement",
+                "color": "0dd8ac"
+              },
+              {
+                "name": "gh-auth",
+                "color": "9A3D69"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

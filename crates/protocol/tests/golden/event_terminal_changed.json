@@ -1,0 +1,12 @@
+{
+  "event": "terminal.changed",
+  "data": {
+    "id": "m1",
+    "session_id": "s1",
+    "title": "Terminal",
+    "shell": "pwsh.exe",
+    "status": "exited",
+    "exit_code": 0,
+    "created_ms": 1766200000000
+  }
+}

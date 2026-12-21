@@ -1,0 +1,1812 @@
+use std::collections::HashMap;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use feresa_agents::claude::{Position, SpawnTag};
+use feresa_agents::driver::Output;
+use feresa_agents::host::{ChildInfo, ChildKey, tape_path};
+use feresa_agents::{
+    AgentDriver, ChildLink, Exit, Input, McpLaunch, Reattach, Reattached, ThreadStart,
+};
+use feresa_helper_protocol::read_tape;
+use feresa_protocol::{
+    AgentKind, AlertKind, Compacted, ContextReport, Decision, Empty, FileAttachment, ImageInput,
+    ImageRef, Item, ItemBody, ItemId, NoticeKind, OnSessionChanged, OnThreadAlert, OnThreadChanged,
+    OnThreadEvent, ProjectId, RpcError, SessionId, ThreadAlert, ThreadEvent, ThreadEventData,
+    ThreadId, ThreadMeta, ThreadSendResult, ThreadSnapshot, ThreadState, ThreadStatus, TurnId,
+    TurnOutcome,
+};
+use rusqlite::Connection;
+use tokio::sync::mpsc;
+use tokio::sync::mpsc::error::TrySendError;
+use tokio::time::Instant;
+
+use super::notices;
+use super::policy::{DEFAULT_TAIL, Idle, MAX_PAGE, MAX_RESUMES};
+use super::store::{self as thread_store, AgentPoint, Loaded, Storage};
+use super::{Answer, Command, Reply, Scope, lock};
+use crate::events::{Conn, ConnId, event_frame};
+use crate::handlers::{images, sessions as session_handlers};
+use crate::live;
+use crate::prefs::{self, Catalog};
+use crate::router::{agent_busy, agent_missing, conflict, internal, not_found, unavailable};
+use crate::store::{new_id, now_ms, sessions, threads};
+use crate::titles;
+use crate::{Core, github};
+
+const TITLE_CHARS: usize = 60;
+const ALERT_CHARS: usize = 120;
+/// How long a killed agent gets to report its exit; the driver waits for its whole tree first.
+const KILL_WAIT: Duration = Duration::from_secs(5);
+/// How long a handed-over agent's driver gets to stop.
+const DETACH_WAIT: Duration = Duration::from_secs(5);
+
+struct Agent {
+    input: mpsc::Sender<Input>,
+    output: mpsc::Receiver<Output>,
+    /// The host child it runs as, when its driver runs one; such a driver marks its outputs.
+    link: Option<ChildLink>,
+}
+
+/// How a turn was cut off.
+#[derive(Clone, Copy)]
+enum Cut<'a> {
+    Died(Option<&'a Exit>),
+    CoreClosed,
+    /// A core update left the agent running, and this core could not take it over.
+    Updated,
+}
+
+struct ThreadTask {
+    core: Arc<Core>,
+    id: ThreadId,
+    session_id: SessionId,
+    project_id: ProjectId,
+    kind: AgentKind,
+    workdir: String,
+    agent_session_id: Option<String>,
+    state: ThreadState,
+    storage: Storage,
+    subscribers: HashMap<ConnId, Conn>,
+    agent: Option<Agent>,
+    /// From a send, or a turn the agent starts itself, until the turn ends: an agent that
+    /// exits in between exited mid-turn.
+    busy: bool,
+    /// The last turn ended failed and without usage, which is how a driver closes a turn
+    /// whose program died. If the exit follows before a status, a new turn or a send, that
+    /// turn is resumed.
+    cut_off: bool,
+    turn: Option<TurnId>,
+    resumes: u32,
+    /// The turn this failed thread gave up on was cut off, and Retry carries it on.
+    resumable: bool,
+    idle_since: Option<Instant>,
+    /// Remote Control goes on when the agent starts.
+    remote_wanted: bool,
+    /// The agent's last context report, kept while the thread is loaded.
+    context: Option<ContextReport>,
+    /// Waiting for the running agent's context report, each until its deadline.
+    context_waiting: Vec<(Instant, Reply<ContextReport>)>,
+    forgotten: bool,
+    shut_down: bool,
+    handed_over: bool,
+    /// The child of the agent this chat ran last, kept after the agent goes so the save that
+    /// covers its exit lets the host forget it.
+    link: Option<ChildLink>,
+    /// How far into that child's records the outputs applied to the chat reach.
+    position: Position,
+    /// Outputs past the last mark have been applied: a save now would hold more than its
+    /// position says, so it waits for the mark.
+    unmarked: bool,
+    save_waiting: bool,
+}
+
+pub(super) async fn run(
+    core: Arc<Core>,
+    id: ThreadId,
+    generation: u64,
+    mut commands: mpsc::UnboundedReceiver<Command>,
+) {
+    let loaded = match thread_store::load(&core, &id).await {
+        Ok(Some(loaded)) => loaded,
+        Ok(None) => {
+            let err = not_found("That chat does not exist.");
+            return refuse(&core, &id, generation, commands, err);
+        }
+        Err(err) => {
+            let err = internal(err.context("loading a chat"));
+            return refuse(&core, &id, generation, commands, err);
+        }
+    };
+    let stored_agent = loaded.stored.agent.clone();
+    let mut task = ThreadTask::new(core.clone(), loaded);
+    let chat = id.clone();
+    task.remote_wanted = match core
+        .store
+        .call(move |db| prefs::remote_choice(db, &chat))
+        .await
+    {
+        Ok(choice) => choice.unwrap_or(core.config.policy.remote_by_default),
+        Err(err) => {
+            tracing::error!(thread = %id.0, "reading the Remote Control choice failed: {err:#}");
+            core.config.policy.remote_by_default
+        }
+    };
+    task.recover(stored_agent).await;
+    loop {
+        let due = task.storage.due;
+        let context_due = task.context_due();
+        tokio::select! {
+            command = commands.recv() => match command {
+                Some(command) => task.command(command).await,
+                None => {
+                    task.close_down().await;
+                    return;
+                }
+            },
+            output = next_output(&mut task.agent) => task.output(output).await,
+            () = until(due) => task.save().await,
+            () = until(context_due) => task.context_overdue(),
+        }
+        // Whatever is still queued is answered, so a caller never has to guess whether its
+        // command ran.
+        if task.shut_down {
+            return refuse(
+                &core,
+                &id,
+                generation,
+                commands,
+                unavailable("Feresa is stopping."),
+            );
+        }
+        if task.forgotten {
+            let err = not_found("That chat does not exist.");
+            return refuse(&core, &id, generation, commands, err);
+        }
+        if task.handed_over {
+            let err = unavailable("Feresa is updating.");
+            return refuse(&core, &id, generation, commands, err);
+        }
+        if task.unloadable() {
+            task.save().await;
+            if core.threads.unload(&id, generation, &commands) {
+                return;
+            }
+        }
+    }
+}
+
+/// Answers every waiting command with `err` once the thread cannot be loaded.
+fn refuse(
+    core: &Core,
+    id: &ThreadId,
+    generation: u64,
+    mut commands: mpsc::UnboundedReceiver<Command>,
+    err: RpcError,
+) {
+    core.threads.unloaded(id, generation);
+    commands.close();
+    while let Ok(command) = commands.try_recv() {
+        match command {
+            Command::Open { reply, .. } => drop(reply.send(Err(err.clone()))),
+            Command::Items { reply, .. } => drop(reply.send(Err(err.clone()))),
+            Command::Send { reply, .. } => drop(reply.send(Err(err.clone()))),
+            Command::Context { reply } => drop(reply.send(Err(err.clone()))),
+            Command::Prewarm { reply }
+            | Command::Retry { reply }
+            | Command::Stop { reply }
+            | Command::SendNow { reply, .. }
+            | Command::StopTask { reply, .. }
+            | Command::SetModel { reply, .. }
+            | Command::SetMode { reply, .. }
+            | Command::RemoteControl { reply, .. }
+            | Command::Answer { reply, .. } => drop(reply.send(Err(err.clone()))),
+            Command::Shutdown { done }
+            | Command::Forget { done, .. }
+            | Command::Handover { done } => drop(done.send(())),
+            Command::Unsubscribe { .. } | Command::DropAgent { .. } => {}
+        }
+    }
+}
+
+async fn next_output(agent: &mut Option<Agent>) -> Option<Output> {
+    match agent {
+        Some(agent) => agent.output.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn until(due: Option<Instant>) {
+    match due {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
+impl ThreadTask {
+    fn new(core: Arc<Core>, loaded: Loaded) -> ThreadTask {
+        let Loaded {
+            thread,
+            session,
+            stored,
+            resumable,
+        } = loaded;
+        let state = ThreadState {
+            seq: stored.seq,
+            items: stored.items,
+            status: thread.status,
+            meta: stored.meta,
+        };
+        ThreadTask {
+            core,
+            id: thread.id,
+            session_id: session.id,
+            project_id: session.project_id,
+            kind: thread.agent,
+            workdir: session.workdir,
+            agent_session_id: thread.agent_session_id,
+            storage: Storage::new(&state, stored.agent),
+            state,
+            subscribers: HashMap::new(),
+            agent: None,
+            busy: false,
+            cut_off: false,
+            turn: None,
+            resumes: 0,
+            resumable,
+            idle_since: None,
+            remote_wanted: false,
+            context: None,
+            context_waiting: Vec::new(),
+            forgotten: false,
+            shut_down: false,
+            handed_over: false,
+            link: None,
+            position: Position::default(),
+            unmarked: false,
+            save_waiting: false,
+        }
+    }
+
+    /// An agent the host still runs for this chat is taken over. Otherwise no agent outlived
+    /// the core: prompts left waiting cannot be answered any more, and a turn that was running
+    /// when the core stopped carries on.
+    async fn recover(&mut self, stored: AgentPoint) {
+        let live = lock(&self.core.live)
+            .as_mut()
+            .and_then(|live| live.chats.remove(&self.id));
+        let cut = match live {
+            Some((info, tag)) => {
+                if self.reattach(info, tag, stored).await {
+                    return;
+                }
+                Cut::Updated
+            }
+            None => Cut::CoreClosed,
+        };
+        let interrupted = threads::UNDER_WAY.contains(&self.state.status);
+        self.expire_prompts().await;
+        self.remote_control_ended().await;
+        self.compacting_ended().await;
+        self.background_ended().await;
+        if interrupted {
+            self.carry_on(cut).await;
+        }
+    }
+
+    /// Rebuilds the agent a previous core left running from its child's records, and carries
+    /// on with it; false once it could not be, and the child has been ended.
+    async fn reattach(&mut self, info: ChildInfo, tag: SpawnTag, stored: AgentPoint) -> bool {
+        let key = ChildKey(info.key.clone());
+        let tape = tape_path(&self.core.config.tapes_dir(), &key);
+        let saved = match stored {
+            Some((saved_key, saved)) if saved_key == info.key => saved,
+            _ => {
+                tracing::warn!(thread = %self.id.0, %key, "the agent left running is not the one this chat saved; ending it");
+                return self.end_child(info, tape).await;
+            }
+        };
+        let read = {
+            let tape = tape.clone();
+            tokio::task::spawn_blocking(move || read_tape(&tape)).await
+        };
+        let records = match read {
+            Ok(Ok(read)) if read.key == info.key => read.records,
+            Ok(Ok(_)) => {
+                tracing::warn!(thread = %self.id.0, %key, "the agent's tape belongs to another child; ending it");
+                return self.end_child(info, tape).await;
+            }
+            Ok(Err(err)) => {
+                tracing::warn!(thread = %self.id.0, %key, %err, "the agent's tape cannot be read; ending it");
+                return self.end_child(info, tape).await;
+            }
+            Err(err) => {
+                tracing::error!(thread = %self.id.0, %key, "reading the agent's tape failed: {err}");
+                return self.end_child(info, tape).await;
+            }
+        };
+        let Ok(driver) = self.driver().await else {
+            return self.end_child(info, tape).await;
+        };
+        let from_seq = records.last().map_or(0, |record| record.seq) + 1;
+        let child = match self.core.host.attach(&key, from_seq).await {
+            Ok(child) => child,
+            Err(err) => {
+                tracing::warn!(thread = %self.id.0, %key, %err, "cannot take over the agent left running");
+                return false;
+            }
+        };
+        let control = child.control.clone();
+        let reattached = driver
+            .reattach(Reattach {
+                child,
+                tag,
+                tape: records,
+                saved,
+                last_seq: info.last_seq,
+            })
+            .await;
+        let Reattached { running, silent } = match reattached {
+            Ok(reattached) => reattached,
+            Err(failure) => {
+                tracing::warn!(thread = %self.id.0, %key, %failure, "the agent left running cannot be rebuilt");
+                // The driver has ended it; none of its records are wanted any more.
+                control.saved(u64::MAX);
+                remove_tape(&tape);
+                return false;
+            }
+        };
+        for output in silent {
+            self.silent(output).await;
+        }
+        self.link = running.link.clone();
+        self.position = saved;
+        self.agent = Some(Agent {
+            input: running.input,
+            output: running.output,
+            link: running.link,
+        });
+        // Timers from the old core start again from zero.
+        if !self.busy && !self.cut_off {
+            self.set_idle(true);
+        }
+        true
+    }
+
+    /// Ends a child this chat will not take over, and waits for its exit.
+    async fn end_child(&self, info: ChildInfo, tape: PathBuf) -> bool {
+        live::end(self.core.host.clone(), vec![info]).await;
+        remove_tape(&tape);
+        false
+    }
+
+    /// An output the saved chat already shows: it sets only the task's own state.
+    async fn silent(&mut self, output: Output) {
+        match output {
+            Output::Event(ThreadEvent::TurnStarted { turn_id }) => {
+                self.turn = Some(turn_id);
+                self.busy = true;
+                self.cut_off = false;
+            }
+            Output::Event(ThreadEvent::TurnEnded { outcome, usage, .. }) => {
+                self.turn = None;
+                self.busy = false;
+                self.cut_off = outcome == TurnOutcome::Failed && usage.is_none();
+            }
+            Output::Event(ThreadEvent::Status { .. }) => self.cut_off = false,
+            Output::AgentSession(id) => self.remember_session(Some(id)).await,
+            Output::Context(report) => {
+                if report.is_some() {
+                    self.context = report;
+                }
+            }
+            Output::Event(_) | Output::Taken(_) | Output::Mark(_) | Output::Exited(_) => {}
+        }
+    }
+
+    fn unloadable(&self) -> bool {
+        self.subscribers.is_empty() && self.agent.is_none() && !self.busy
+    }
+
+    async fn command(&mut self, command: Command) {
+        match command {
+            Command::Open { conn, tail, reply } => {
+                let _ = reply.send(self.open(conn, tail).await);
+            }
+            Command::Unsubscribe { conn } => {
+                self.subscribers.remove(&conn);
+            }
+            Command::Items {
+                start,
+                limit,
+                reply,
+            } => {
+                let _ = reply.send(Ok(self.items(start, limit)));
+            }
+            Command::Send {
+                text,
+                images,
+                mentions,
+                attachments,
+                reply,
+            } => {
+                let _ = reply.send(self.send(text, images, mentions, attachments).await);
+            }
+            Command::Prewarm { reply } => {
+                let _ = reply.send(self.prewarm().await);
+            }
+            Command::Retry { reply } => {
+                let _ = reply.send(self.retry().await);
+            }
+            Command::Stop { reply } => {
+                let result = match self.agent {
+                    Some(_) => self.pass(Input::Stop),
+                    None => Ok(Empty {}),
+                };
+                let _ = reply.send(result);
+            }
+            Command::SendNow { item_id, reply } => {
+                let _ = reply.send(self.send_now(item_id));
+            }
+            Command::StopTask { task_id, reply } => {
+                let _ = reply.send(self.stop_task(task_id));
+            }
+            Command::SetModel {
+                model,
+                effort,
+                reply,
+            } => {
+                let (picked, picked_effort) = (model.clone(), effort.clone());
+                let result = if self.agent.is_some() {
+                    self.pass(Input::SetModel { model, effort })
+                } else {
+                    // Kept for the next start.
+                    let mut meta = self.state.meta.clone();
+                    meta.model = Some(model);
+                    if effort.is_some() {
+                        meta.effort = effort;
+                    }
+                    self.emit(ThreadEvent::Meta { meta }).await;
+                    Ok(Empty {})
+                };
+                if result.is_ok() {
+                    self.remember_pick(move |db| prefs::pick_model(db, picked, picked_effort))
+                        .await;
+                }
+                let _ = reply.send(result);
+            }
+            Command::SetMode { mode, reply } => {
+                let picked = mode.clone();
+                let result = if self.agent.is_some() {
+                    self.pass(Input::SetMode { mode })
+                } else {
+                    let mut meta = self.state.meta.clone();
+                    meta.mode = Some(mode);
+                    self.emit(ThreadEvent::Meta { meta }).await;
+                    Ok(Empty {})
+                };
+                if result.is_ok() {
+                    self.remember_pick(move |db| prefs::pick_mode(db, picked))
+                        .await;
+                }
+                let _ = reply.send(result);
+            }
+            Command::RemoteControl { enabled, reply } => {
+                let _ = reply.send(self.remote_control(enabled).await);
+            }
+            Command::Context { reply } => {
+                if self.agent.is_none() || self.pass(Input::ContextUsage).is_err() {
+                    let _ = reply.send(Ok(self.context_report()));
+                } else {
+                    let due = Instant::now() + self.core.config.policy.context_timeout;
+                    self.context_waiting.push((due, reply));
+                }
+            }
+            Command::Answer {
+                item_id,
+                answer,
+                reply,
+            } => {
+                let _ = reply.send(self.answer(item_id, answer));
+            }
+            Command::DropAgent { since } => {
+                self.settle().await;
+                if !self.busy && self.idle_since == Some(since) {
+                    self.drop_agent().await;
+                }
+            }
+            Command::Forget { scope, done } => {
+                let mine = match scope {
+                    Scope::Session(id) => id == self.session_id,
+                    Scope::Project(id) => id == self.project_id,
+                };
+                if mine {
+                    self.forgotten = true;
+                    self.kill_agent().await;
+                }
+                let _ = done.send(());
+            }
+            Command::Shutdown { done } => {
+                self.close_down().await;
+                self.shut_down = true;
+                let _ = done.send(());
+            }
+            Command::Handover { done } => {
+                self.hand_over().await;
+                self.handed_over = true;
+                let _ = done.send(());
+            }
+        }
+    }
+
+    async fn output(&mut self, output: Option<Output>) {
+        let marked = self
+            .agent
+            .as_ref()
+            .is_some_and(|agent| agent.link.is_some());
+        if marked && !matches!(output, None | Some(Output::Mark(_) | Output::Exited(_))) {
+            self.unmarked = true;
+        }
+        match output {
+            Some(Output::Event(event)) => self.driver_event(event).await,
+            Some(Output::AgentSession(id)) => self.remember_session(Some(id)).await,
+            Some(Output::Taken(item_id)) => self.unqueue(Some(&item_id)).await,
+            Some(Output::Context(report)) => {
+                if report.is_some() {
+                    self.context = report;
+                }
+                self.answer_context_waiting();
+            }
+            Some(Output::Exited(exit)) => self.agent_gone(Some(exit)).await,
+            Some(Output::Mark(position)) => self.marked(position).await,
+            None => self.agent_gone(None).await,
+        }
+    }
+
+    async fn driver_event(&mut self, mut event: ThreadEvent) {
+        if let ThreadEvent::Meta { meta } = &mut event {
+            self.known_models(meta);
+            self.known_last_compaction(meta).await;
+        }
+        if let ThreadEvent::Upsert { item } = &event
+            && let ItemBody::Notice {
+                compacted: Some(compacted),
+                ..
+            } = &item.body
+        {
+            self.remember_compaction(compacted).await;
+        }
+        let mut ended = None;
+        let prompt = match &event {
+            ThreadEvent::Upsert { item } if !self.state.items.iter().any(|i| i.id == item.id) => {
+                prompt_alert(&item.body).map(|(kind, text)| (kind, item.id.clone(), text))
+            }
+            _ => None,
+        };
+        let remote_before = self.remote_control_on();
+        match &event {
+            ThreadEvent::TurnStarted { turn_id } => {
+                self.turn = Some(turn_id.clone());
+                self.busy = true;
+                self.cut_off = false;
+                self.set_idle(false);
+            }
+            ThreadEvent::TurnEnded { outcome, usage, .. } => {
+                self.turn = None;
+                self.cut_off = *outcome == TurnOutcome::Failed && usage.is_none();
+                if !self.cut_off {
+                    self.resumes = 0;
+                }
+                ended = Some(*outcome);
+            }
+            // A driver whose program lives says what it does next; one whose program died
+            // sends nothing more before the exit.
+            ThreadEvent::Status { .. } => {
+                let lived_on = std::mem::take(&mut self.cut_off);
+                if lived_on && !self.busy && self.agent.is_some() {
+                    self.set_idle(true);
+                }
+            }
+            _ => {}
+        }
+        self.emit(event).await;
+        if self.remote_control_on() != remote_before {
+            self.offer_to_reaper();
+        }
+        if let Some((kind, item_id, text)) = prompt {
+            self.alert(kind, Some(item_id), text).await;
+        }
+        if let Some(outcome) = ended {
+            self.turn_done(outcome).await;
+        }
+    }
+
+    async fn turn_done(&mut self, outcome: TurnOutcome) {
+        self.busy = false;
+        self.unqueue(None).await;
+        self.save().await;
+        if outcome == TurnOutcome::Completed {
+            let text = self.last_answer_line();
+            self.alert(AlertKind::Finished, None, text).await;
+        }
+        // Off the thread's task, so git and gh never hold up the chat.
+        let (core, session_id) = (self.core.clone(), self.session_id.clone());
+        tokio::spawn(async move {
+            if let Err(err) = session_handlers::refresh_branch(&core, session_id.clone()).await {
+                tracing::warn!("reading the session's branch failed: {err:#}");
+            }
+            github::link_session_pull_or_log(&core, &session_id).await;
+        });
+        // An agent whose turn was cut off is about to exit, and must not be let go first.
+        if self.agent.is_some() && !self.cut_off {
+            self.set_idle(true);
+        }
+    }
+
+    async fn marked(&mut self, position: Position) {
+        self.position = position;
+        self.unmarked = false;
+        if std::mem::take(&mut self.save_waiting) {
+            self.save().await;
+        } else {
+            let point = self.agent_point();
+            self.storage.schedule(self.state.seq, &point);
+        }
+        if self.tape_full() && self.quiet() {
+            tracing::info!(thread = %self.id.0, "the agent's tape is past its limit; letting the agent go");
+            self.drop_agent().await;
+        }
+    }
+
+    fn tape_full(&self) -> bool {
+        self.agent
+            .as_ref()
+            .is_some_and(|agent| agent.link.is_some())
+            && self.position.out_bytes > self.core.config.policy.max_tape_bytes
+    }
+
+    /// The turn has ended, nothing waits for the owner and nothing runs in the background.
+    fn quiet(&self) -> bool {
+        let meta = &self.state.meta;
+        !self.busy
+            && !self.cut_off
+            && meta.background_agents == 0
+            && meta
+                .background_tasks
+                .iter()
+                .all(|task| task.ended.is_some())
+            && meta.compacting.is_none()
+            && !self.state.items.iter().any(|item| is_waiting(&item.body))
+    }
+
+    /// Applies outputs up to the next mark, so the chat's state and its position agree.
+    async fn settle(&mut self) {
+        while self.unmarked {
+            let Some(agent) = &mut self.agent else {
+                self.unmarked = false;
+                return;
+            };
+            let output = agent.output.recv().await;
+            self.output(output).await;
+        }
+    }
+
+    /// Lets go of an idle agent; the next message starts it again.
+    async fn drop_agent(&mut self) {
+        self.let_go();
+        self.answer_context_waiting();
+        self.set_idle(false);
+        self.remote_control_ended().await;
+    }
+
+    /// Lets go of the agent, which ends once its input has. The host is told to forget its
+    /// child once the child has exited.
+    fn let_go(&mut self) {
+        let Some(Agent {
+            input,
+            mut output,
+            link,
+        }) = self.agent.take()
+        else {
+            return;
+        };
+        self.unmarked = false;
+        drop(input);
+        if let Some(link) = link {
+            tokio::spawn(async move {
+                if let Some(seq) = until_exited(&mut output).await {
+                    link.control.saved(seq);
+                }
+            });
+        }
+    }
+
+    /// Saves, then leaves the agent running for the next core: whatever its driver sends after
+    /// the save is on the record, and the next core replays it.
+    async fn hand_over(&mut self) {
+        self.settle().await;
+        self.save().await;
+        self.answer_context_waiting();
+        self.set_idle(false);
+        let Some(Agent {
+            input, mut output, ..
+        }) = self.agent.take()
+        else {
+            return;
+        };
+        let detached = tokio::time::timeout(DETACH_WAIT, async {
+            if input.send(Input::Detach).await.is_ok() {
+                while output.recv().await.is_some() {}
+            }
+        })
+        .await;
+        if detached.is_err() {
+            tracing::warn!(thread = %self.id.0, "the agent's driver did not stop in time");
+        }
+    }
+
+    fn agent_point(&self) -> AgentPoint {
+        self.link
+            .as_ref()
+            .map(|link| (link.key.0.clone(), self.position))
+    }
+
+    fn set_agent(&mut self, agent: Agent) {
+        self.link = agent.link.clone();
+        self.position = Position::default();
+        self.unmarked = false;
+        self.agent = Some(agent);
+    }
+
+    async fn agent_gone(&mut self, exit: Option<Exit>) {
+        self.agent = None;
+        self.unmarked = false;
+        // Covers the exit, so the host deletes the tape, before a new agent takes the link.
+        self.save().await;
+        self.answer_context_waiting();
+        self.set_idle(false);
+        self.expire_prompts().await;
+        self.remote_control_ended().await;
+        self.compacting_ended().await;
+        self.background_ended().await;
+        let mid_turn = self.busy || self.cut_off;
+        self.cut_off = false;
+        if self.agent_session_id.is_some() && notices::is_conversation_gone(exit.as_ref()) {
+            return self.start_afresh().await;
+        }
+        if mid_turn {
+            return self.carry_on(Cut::Died(exit.as_ref())).await;
+        }
+        if !matches!(self.state.status, ThreadStatus::Idle | ThreadStatus::Failed) {
+            self.set_status(ThreadStatus::Idle).await;
+        }
+    }
+
+    /// Ends the agent's whole process tree at once and waits until it has exited.
+    async fn kill_agent(&mut self) {
+        let Some(Agent {
+            input,
+            mut output,
+            link,
+        }) = self.agent.take()
+        else {
+            return;
+        };
+        self.unmarked = false;
+        self.answer_context_waiting();
+        // With its queue full, the dropped input ends the agent all the same, after a grace
+        // period.
+        let _ = input.try_send(Input::Kill);
+        drop(input);
+        match tokio::time::timeout(KILL_WAIT, until_exited(&mut output)).await {
+            Ok(last) => {
+                if let (Some(link), Some(seq)) = (link, last) {
+                    link.control.saved(seq);
+                }
+            }
+            Err(_) => tracing::warn!(thread = %self.id.0, "the agent did not end in time"),
+        }
+    }
+
+    /// Starts the agent again to finish a turn that was cut off, and says so in the chat; or
+    /// gives up on the turn when starting again cannot help.
+    async fn carry_on(&mut self, cut: Cut<'_>) {
+        let kind = self.kind;
+        let exit = match cut {
+            Cut::Died(exit) => exit,
+            Cut::CoreClosed | Cut::Updated => None,
+        };
+        let resumable = self.agent_session_id.is_some();
+        if notices::is_signed_out(exit) {
+            return self.fail(notices::signed_out(kind), resumable).await;
+        }
+        if !resumable {
+            let message = match cut {
+                Cut::Died(exit) => notices::died_before_session(kind, exit),
+                Cut::CoreClosed | Cut::Updated => notices::closed_before_session(kind),
+            };
+            return self.fail(message, false).await;
+        }
+        if self.resumes >= MAX_RESUMES {
+            let message = notices::gave_up(kind, self.resumes + 1, exit);
+            return self.fail(message, true).await;
+        }
+        let Ok(driver) = self.driver().await else {
+            return self.fail(notices::missing(kind), true).await;
+        };
+        // Clients never see a turn start before the last one ended.
+        if let Some(turn_id) = self.turn.take() {
+            self.emit(ThreadEvent::TurnEnded {
+                turn_id,
+                outcome: TurnOutcome::Failed,
+                usage: None,
+            })
+            .await;
+        }
+        let message = match cut {
+            Cut::Died(exit) => notices::resuming(kind, exit),
+            Cut::CoreClosed => notices::resuming_after_restart(kind),
+            Cut::Updated => notices::updated_mid_answer(),
+        };
+        self.notice(NoticeKind::Resumed, message).await;
+        self.resumes += 1;
+        self.busy = true;
+        self.launch(&driver, true).await;
+    }
+
+    /// The agent no longer has its side of the conversation, so resuming cannot work. Feresa's
+    /// copy stays, and the next message starts the agent on a new conversation.
+    async fn start_afresh(&mut self) {
+        self.remember_session(None).await;
+        if let Some(turn_id) = self.turn.take() {
+            self.emit(ThreadEvent::TurnEnded {
+                turn_id,
+                outcome: TurnOutcome::Failed,
+                usage: None,
+            })
+            .await;
+        }
+        let was_busy = std::mem::replace(&mut self.busy, false);
+        self.resumes = 0;
+        self.notice(NoticeKind::Info, notices::conversation_gone(self.kind))
+            .await;
+        self.set_status(ThreadStatus::Idle).await;
+        if was_busy {
+            self.mark_unread_if_unwatched().await;
+        }
+    }
+
+    /// Gives up on the turn: the thread says why and what to do, and the next send starts over.
+    /// A `resumable` turn was cut off where Retry can carry it on.
+    async fn fail(&mut self, message: String, resumable: bool) {
+        self.let_go();
+        self.answer_context_waiting();
+        self.set_idle(false);
+        self.remote_control_ended().await;
+        self.background_ended().await;
+        if let Some(turn_id) = self.turn.take() {
+            self.emit(ThreadEvent::TurnEnded {
+                turn_id,
+                outcome: TurnOutcome::Failed,
+                usage: None,
+            })
+            .await;
+        }
+        self.busy = false;
+        self.resumes = 0;
+        self.notice(NoticeKind::Error, message.clone()).await;
+        // Stored before the status, so a thread stored as failed always has its own answer.
+        self.resumable = resumable;
+        let id = self.id.clone();
+        let saved = self
+            .core
+            .store
+            .call(move |db| threads::set_resumable(db, &id, resumable))
+            .await;
+        if let Err(err) = saved {
+            tracing::error!(thread = %self.id.0, "saving whether the chat can carry on failed: {err:#}");
+        }
+        self.set_status(ThreadStatus::Failed).await;
+        self.alert(AlertKind::Failed, None, message).await;
+    }
+
+    /// Starts the agent; when it cannot start, the thread is failed and says why.
+    async fn launch(&mut self, driver: &Arc<dyn AgentDriver>, continue_interrupted: bool) -> bool {
+        let status = if continue_interrupted {
+            ThreadStatus::Resuming
+        } else {
+            ThreadStatus::Starting
+        };
+        self.set_status(status).await;
+        match self.start_agent(driver, continue_interrupted).await {
+            Ok(agent) => {
+                self.set_agent(agent);
+                true
+            }
+            Err(message) => {
+                self.fail(message, continue_interrupted).await;
+                false
+            }
+        }
+    }
+
+    async fn start_agent(
+        &self,
+        driver: &Arc<dyn AgentDriver>,
+        continue_interrupted: bool,
+    ) -> Result<Agent, String> {
+        // A short `\\?\` path is made plain: a verbatim path is not always taken as a
+        // process's current folder.
+        let cwd = dunce::simplified(Path::new(&self.workdir)).to_path_buf();
+        if !cwd.is_dir() {
+            return Err(notices::folder_missing(&self.workdir));
+        }
+        let spec = ThreadStart {
+            cwd: cwd.clone(),
+            resume: self.agent_session_id.clone(),
+            model: self.state.meta.model.clone(),
+            effort: self.state.meta.effort.clone(),
+            mode: self.state.meta.mode.clone(),
+            continue_interrupted,
+            mcp: if self.kind == AgentKind::Claude {
+                self.mcp_launch()
+            } else {
+                None
+            },
+        };
+        let running = driver.start(spec, &self.id.0).await.map_err(|err| {
+            if err.kind() == io::ErrorKind::NotFound {
+                self.core.config.drivers.lost(driver);
+            }
+            notices::cannot_start(self.kind, &cwd, &err)
+        })?;
+        if self.remote_wanted && self.kind == AgentKind::Claude {
+            // Queued behind the agent's own start, so it goes right after initialize.
+            let _ = running
+                .input
+                .try_send(Input::RemoteControl { enabled: true });
+        }
+        Ok(Agent {
+            input: running.input,
+            output: running.output,
+            link: running.link,
+        })
+    }
+
+    /// `feresa-core mcp` for this chat, from the core's own program: it reaches this core through
+    /// `core.json` in the data folder, so it keeps working across a core restart.
+    fn mcp_launch(&self) -> Option<McpLaunch> {
+        let exe = match std::env::current_exe() {
+            Ok(exe) => exe,
+            Err(err) => {
+                tracing::warn!(thread = %self.id.0, "the chat gets no draft tools: cannot find the core's own program: {err}");
+                return None;
+            }
+        };
+        // Claude starts the server in the chat's folder, where a relative path means nothing.
+        let data_dir = &self.core.config.data_dir;
+        let data_dir = std::path::absolute(data_dir).unwrap_or_else(|_| data_dir.clone());
+        Some(McpLaunch {
+            command: dunce::simplified(&exe).to_path_buf(),
+            args: vec![
+                "mcp".into(),
+                "--data-dir".into(),
+                data_dir.to_string_lossy().into_owned(),
+                "--thread".into(),
+                self.id.0.clone(),
+            ],
+        })
+    }
+
+    async fn driver(&self) -> Result<Arc<dyn AgentDriver>, RpcError> {
+        self.core
+            .config
+            .drivers
+            .find(self.kind)
+            .await
+            .ok_or_else(|| agent_missing(notices::cannot_find(self.kind)))
+    }
+
+    async fn open(&mut self, conn: Conn, tail: Option<u32>) -> Result<ThreadSnapshot, RpcError> {
+        let conn_id = conn.id();
+        self.subscribers.insert(conn_id, conn);
+        let id = self.id.clone();
+        let thread = self
+            .core
+            .commit(move |db, out| {
+                if let Some(change) = threads::set_unread(db, &id, false)? {
+                    return Ok(Some(change.announce(out)));
+                }
+                threads::get(db, &id)
+            })
+            .await
+            .map_err(internal)
+            .and_then(|thread| thread.ok_or_else(|| not_found("That chat does not exist.")));
+        let thread = match thread {
+            Ok(thread) => thread,
+            Err(err) => {
+                self.subscribers.remove(&conn_id);
+                return Err(err);
+            }
+        };
+        let total = self.state.items.len();
+        let tail = tail.unwrap_or(DEFAULT_TAIL).min(MAX_PAGE);
+        let first = total.saturating_sub(tail as usize);
+        Ok(ThreadSnapshot {
+            thread,
+            seq: self.state.seq,
+            total_items: total as u32,
+            first_index: first as u32,
+            items: self.state.items[first..].to_vec(),
+            meta: self.state.meta.clone(),
+        })
+    }
+
+    fn items(&self, start: u32, limit: u32) -> Vec<Item> {
+        let total = self.state.items.len();
+        let start = (start as usize).min(total);
+        let end = start
+            .saturating_add(limit.min(MAX_PAGE) as usize)
+            .min(total);
+        self.state.items[start..end].to_vec()
+    }
+
+    async fn send(
+        &mut self,
+        text: String,
+        images: Vec<ImageInput>,
+        mentions: Vec<String>,
+        attachments: Vec<FileAttachment>,
+    ) -> Result<ThreadSendResult, RpcError> {
+        let driver = self.driver().await?;
+        let refs = images::store(&self.core.config.data_dir, &self.id, &images).await?;
+        let item_id = ItemId(new_id());
+        let has_attachments = !attachments.is_empty();
+        let message = Item {
+            id: item_id.clone(),
+            turn_id: None,
+            parent_id: None,
+            at_ms: now_ms(),
+            body: ItemBody::UserMessage {
+                text: text.clone(),
+                images: refs,
+                mentions,
+                attachments,
+                queued: self.busy,
+            },
+        };
+        // Attachments follow the typed text after a blank line, as `@` references; a name made
+        // from their paths says nothing, unless they are all there is.
+        let typed = match text.rsplit_once("\n\n") {
+            Some((typed, _)) if has_attachments => typed,
+            _ => &text,
+        };
+        self.emit(ThreadEvent::Upsert { item: message }).await;
+        self.name_after(typed).await;
+
+        let was_busy = std::mem::replace(&mut self.busy, true);
+        self.cut_off = false;
+        self.set_idle(false);
+        if self.agent.is_none() {
+            self.resumes = 0;
+            if !self.launch(&driver, false).await {
+                return Ok(ThreadSendResult { item_id });
+            }
+        }
+        let input = Input::Send {
+            item_id: item_id.clone(),
+            text,
+            images,
+            uuid: uuid::Uuid::now_v7().to_string(),
+        };
+        if let Err(err) = self.pass(input) {
+            self.busy = was_busy;
+            if !was_busy && self.agent.is_some() {
+                self.set_idle(true);
+            }
+            return Err(err);
+        }
+        Ok(ThreadSendResult { item_id })
+    }
+
+    /// Starts the agent if needed; Claude Code's reply turns up as the thread's meta and a
+    /// notice. The choice is kept for the chat's next agent.
+    async fn remote_control(&mut self, enabled: bool) -> Result<Empty, RpcError> {
+        self.remote_wanted = enabled;
+        let id = self.id.clone();
+        let kept = self
+            .core
+            .store
+            .call(move |db| prefs::choose_remote(db, &id, enabled))
+            .await;
+        if let Err(err) = kept {
+            tracing::error!(thread = %self.id.0, "saving the Remote Control choice failed: {err:#}");
+        }
+        if self.agent.is_none() {
+            if !enabled {
+                self.remote_control_ended().await;
+                return Ok(Empty {});
+            }
+            let driver = self.driver().await?;
+            let agent = self
+                .start_agent(&driver, false)
+                .await
+                .map_err(unavailable)?;
+            self.set_agent(agent);
+            if !self.busy {
+                self.set_idle(true);
+            }
+            if self.kind == AgentKind::Claude {
+                return Ok(Empty {});
+            }
+        }
+        self.pass(Input::RemoteControl { enabled })
+    }
+
+    /// The last report the agent gave, or the context figure from the last turn's usage.
+    fn context_report(&self) -> ContextReport {
+        self.context.clone().unwrap_or_else(|| ContextReport {
+            used: self
+                .state
+                .meta
+                .context
+                .as_ref()
+                .map_or(0, |c| c.used_tokens),
+            compact_at: self.state.meta.compact_at,
+            window: self.state.meta.context.as_ref().map(|c| c.max_tokens),
+            ..ContextReport::default()
+        })
+    }
+
+    fn answer_context_waiting(&mut self) {
+        for (_, reply) in std::mem::take(&mut self.context_waiting) {
+            let _ = reply.send(Ok(self.context_report()));
+        }
+    }
+
+    fn context_due(&self) -> Option<Instant> {
+        self.context_waiting.iter().map(|(due, _)| *due).min()
+    }
+
+    /// A CLI that never answers must not hold a caller, nor the core's stop, which waits for
+    /// running requests: an overdue caller gets the last report kept.
+    fn context_overdue(&mut self) {
+        let now = Instant::now();
+        let (overdue, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.context_waiting)
+            .into_iter()
+            .partition(|(due, _)| *due <= now);
+        self.context_waiting = waiting;
+        for (_, reply) in overdue {
+            let _ = reply.send(Ok(self.context_report()));
+        }
+    }
+
+    fn remote_control_on(&self) -> bool {
+        self.state.meta.remote_control.is_some()
+    }
+
+    /// Remote Control lives in the agent's process, so it ends with it.
+    async fn remote_control_ended(&mut self) {
+        if self.remote_control_on() {
+            let mut meta = self.state.meta.clone();
+            meta.remote_control = None;
+            self.emit(ThreadEvent::Meta { meta }).await;
+        }
+    }
+
+    /// An agent under Remote Control does not time out, only counts toward the idle limit.
+    /// Turned on or off, its idle time starts over.
+    fn offer_to_reaper(&mut self) {
+        if self.idle_since.take().is_some() {
+            self.set_idle(true);
+        }
+    }
+
+    /// Starts the agent ahead of a message the owner is about to send. The status stays as it
+    /// is, and a failed chat is left alone: it waits for a send or Retry, which a prewarm on
+    /// focus would otherwise take away.
+    async fn prewarm(&mut self) -> Result<Empty, RpcError> {
+        if self.agent.is_some() || self.state.status == ThreadStatus::Failed {
+            return Ok(Empty {});
+        }
+        let driver = self.driver().await?;
+        let agent = self
+            .start_agent(&driver, false)
+            .await
+            .map_err(unavailable)?;
+        self.set_agent(agent);
+        if !self.busy {
+            self.set_idle(true);
+        }
+        Ok(Empty {})
+    }
+
+    async fn retry(&mut self) -> Result<Empty, RpcError> {
+        if self.state.status != ThreadStatus::Failed {
+            return Err(conflict("Only a chat that has failed can be retried."));
+        }
+        let driver = self.driver().await?;
+        self.resumes = 0;
+        if std::mem::take(&mut self.resumable) && self.agent_session_id.is_some() {
+            self.notice(NoticeKind::Resumed, notices::retrying(self.kind))
+                .await;
+            self.busy = true;
+            self.launch(&driver, true).await;
+            return Ok(Empty {});
+        }
+        let waiting = match self.waiting_message() {
+            Some((item_id, text, refs)) => {
+                let loaded = images::load(&self.core.config.data_dir, &self.id, &refs).await?;
+                if loaded.len() < refs.len() {
+                    self.notice(NoticeKind::Info, notices::image_missing())
+                        .await;
+                }
+                Some(Input::Send {
+                    item_id,
+                    text,
+                    images: loaded,
+                    uuid: uuid::Uuid::now_v7().to_string(),
+                })
+            }
+            None => None,
+        };
+        if !self.launch(&driver, false).await {
+            return Ok(Empty {});
+        }
+        if let Some(input) = waiting {
+            self.busy = true;
+            if let Err(err) = self.pass(input) {
+                self.busy = false;
+                self.set_status(ThreadStatus::Idle).await;
+                self.set_idle(true);
+                return Err(err);
+            }
+            return Ok(Empty {});
+        }
+        self.set_status(ThreadStatus::Idle).await;
+        self.set_idle(true);
+        Ok(Empty {})
+    }
+
+    /// The owner's last message when only notices followed it, so no agent ever answered it.
+    /// A turn that started is no answer: the Claude driver starts one the moment it is given a
+    /// message, before Claude Code has read it.
+    fn waiting_message(&self) -> Option<(ItemId, String, Vec<ImageRef>)> {
+        for item in self.state.items.iter().rev() {
+            match &item.body {
+                ItemBody::UserMessage { text, images, .. } => {
+                    return Some((item.id.clone(), text.clone(), images.clone()));
+                }
+                ItemBody::Notice { .. } => {}
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    fn send_now(&self, item_id: ItemId) -> Result<Empty, RpcError> {
+        let queued = self.state.items.iter().rev().any(|item| {
+            item.id == item_id && matches!(item.body, ItemBody::UserMessage { queued: true, .. })
+        });
+        if !queued || self.agent.is_none() {
+            return Err(conflict("That message is not waiting any more."));
+        }
+        self.pass(Input::SendNow { item_id })
+    }
+
+    fn stop_task(&self, task_id: String) -> Result<Empty, RpcError> {
+        let running = self
+            .state
+            .meta
+            .background_tasks
+            .iter()
+            .any(|task| task.id == task_id && task.ended.is_none());
+        if !running || self.agent.is_none() {
+            return Err(conflict("That is not running any more."));
+        }
+        self.pass(Input::StopTask { task_id })
+    }
+
+    fn answer(&self, item_id: ItemId, answer: Answer) -> Result<Empty, RpcError> {
+        let item = self
+            .state
+            .items
+            .iter()
+            .rev()
+            .find(|item| item.id == item_id)
+            .ok_or_else(|| not_found("There is no such item in this chat."))?;
+        let waiting = match (&item.body, &answer) {
+            (ItemBody::Approval(approval), Answer::Approval(_)) => {
+                approval.state == Decision::Pending
+            }
+            (ItemBody::Question(question), Answer::Question(_)) => {
+                question.state == Decision::Pending
+            }
+            (ItemBody::PlanProposal { state, .. }, Answer::Plan { .. }) => {
+                *state == Decision::Pending
+            }
+            _ => false,
+        };
+        if !waiting || self.agent.is_none() {
+            return Err(conflict("That is not waiting for an answer any more."));
+        }
+        let input = match answer {
+            Answer::Approval(decision) => Input::Approval { item_id, decision },
+            Answer::Question(answers) => Input::Question { item_id, answers },
+            Answer::Plan { approve, feedback } => Input::Plan {
+                item_id,
+                approve,
+                feedback,
+            },
+        };
+        self.pass(input)
+    }
+
+    /// Hands input to the agent without waiting, so a slow agent cannot hold up the thread.
+    fn pass(&self, input: Input) -> Result<Empty, RpcError> {
+        let Some(agent) = &self.agent else {
+            return Err(conflict("The agent is not running."));
+        };
+        match agent.input.try_send(input) {
+            Ok(()) => Ok(Empty {}),
+            Err(TrySendError::Full(_)) => Err(agent_busy(
+                "The agent is not taking input right now. Try again in a moment.",
+            )),
+            Err(TrySendError::Closed(_)) => Err(agent_busy(
+                "The agent has just stopped. Try again in a moment.",
+            )),
+        }
+    }
+
+    /// Numbers, applies, stores and sends one event; the only way the state changes.
+    async fn emit(&mut self, event: ThreadEvent) {
+        let seq = self.state.seq + 1;
+        let before = self.state.status;
+        let background_before = self.state.meta.background_agents;
+        if let Err(err) = self.state.apply(seq, &event) {
+            tracing::warn!(thread = %self.id.0, "an event did not apply: {err}");
+        }
+        self.storage.touched(&event, &self.state);
+        self.publish(ThreadEventData {
+            thread_id: self.id.clone(),
+            seq,
+            event,
+        });
+        if self.state.meta.background_agents != background_before {
+            self.background_changed().await;
+        }
+        if self.state.status != before {
+            self.status_changed().await;
+            self.save().await;
+        } else {
+            let point = self.agent_point();
+            self.storage.schedule(self.state.seq, &point);
+        }
+    }
+
+    /// While agents it started in the background work, the chat counts as working, and its
+    /// agent is not idle: letting it go would end them. The idle clock starts when the last ends.
+    async fn background_changed(&mut self) {
+        let id = self.id.clone();
+        let agents = self.state.meta.background_agents;
+        let saved = self
+            .core
+            .commit(move |db, out| {
+                if let Some(change) = threads::set_background(db, &id, agents)? {
+                    change.announce(out);
+                }
+                Ok(())
+            })
+            .await;
+        if let Err(err) = saved {
+            tracing::error!(thread = %self.id.0, "saving the chat's background agents failed: {err:#}");
+        }
+        if agents > 0 {
+            self.set_idle(false);
+        } else if !self.busy && !self.cut_off && self.agent.is_some() {
+            self.set_idle(true);
+        }
+    }
+
+    /// Background agents and commands live in the agent's process, so they end with it.
+    async fn background_ended(&mut self) {
+        let mut meta = self.state.meta.clone();
+        if meta.stop_background(now_ms()) {
+            self.emit(ThreadEvent::Meta { meta }).await;
+        }
+    }
+
+    /// A subscriber that has fallen behind is dropped here and must open the thread again.
+    fn publish(&mut self, data: ThreadEventData) {
+        if self.subscribers.is_empty() {
+            return;
+        }
+        let Some(frame) = event_frame::<OnThreadEvent>(&data) else {
+            return;
+        };
+        self.subscribers.retain(|_, conn| conn.offer(frame.clone()));
+    }
+
+    async fn set_status(&mut self, status: ThreadStatus) {
+        if self.state.status != status {
+            self.emit(ThreadEvent::Status { status }).await;
+        }
+    }
+
+    async fn status_changed(&mut self) {
+        let id = self.id.clone();
+        let status = self.state.status;
+        let saved = self
+            .core
+            .commit(move |db, out| {
+                if let Some(change) = threads::set_status(db, &id, status)? {
+                    change.announce(out);
+                }
+                Ok(())
+            })
+            .await;
+        if let Err(err) = saved {
+            tracing::error!(thread = %self.id.0, "saving the chat's status failed: {err:#}");
+        }
+    }
+
+    /// Tells every client about something the owner may want to hear about, and marks the chat
+    /// unread until a client says the owner has seen it.
+    async fn alert(&mut self, kind: AlertKind, item_id: Option<ItemId>, text: String) {
+        let id = self.id.clone();
+        let alert = ThreadAlert {
+            thread_id: self.id.clone(),
+            session_id: self.session_id.clone(),
+            kind,
+            item_id,
+            text,
+        };
+        let saved = self
+            .core
+            .commit(move |db, out| {
+                if let Some(change) = threads::set_unread(db, &id, true)? {
+                    change.announce(out);
+                }
+                out.broadcast::<OnThreadAlert>(&alert);
+                Ok(())
+            })
+            .await;
+        if let Err(err) = saved {
+            tracing::error!(thread = %self.id.0, "alerting about the chat failed: {err:#}");
+        }
+    }
+
+    fn last_answer_line(&self) -> String {
+        let text = self
+            .state
+            .items
+            .iter()
+            .rev()
+            .find_map(|item| match &item.body {
+                ItemBody::AssistantText { text, .. } if !text.trim().is_empty() => Some(text),
+                _ => None,
+            });
+        match text.and_then(|text| text.lines().map(str::trim).find(|line| !line.is_empty())) {
+            Some(line) => line.chars().take(ALERT_CHARS).collect(),
+            None => "Finished".to_owned(),
+        }
+    }
+
+    async fn mark_unread_if_unwatched(&mut self) {
+        if !self.subscribers.is_empty() {
+            return;
+        }
+        let id = self.id.clone();
+        let saved = self
+            .core
+            .commit(move |db, out| {
+                if let Some(change) = threads::set_unread(db, &id, true)? {
+                    change.announce(out);
+                }
+                Ok(())
+            })
+            .await;
+        if let Err(err) = saved {
+            tracing::error!(thread = %self.id.0, "marking the chat unread failed: {err:#}");
+        }
+    }
+
+    /// A thread still called `New chat` is named after its first message, and so is its
+    /// session if that is still `New session`; then Claude is asked for a shorter title.
+    async fn name_after(&mut self, text: &str) {
+        let mut title = String::new();
+        for word in text.split_whitespace() {
+            if title.chars().count() >= TITLE_CHARS {
+                break;
+            }
+            if !title.is_empty() {
+                title.push(' ');
+            }
+            title.push_str(word);
+        }
+        let title: String = title.chars().take(TITLE_CHARS).collect();
+        if title.is_empty() {
+            return;
+        }
+        let id = self.id.clone();
+        let session_id = self.session_id.clone();
+        let cut = title.clone();
+        let saved = self
+            .core
+            .commit(move |db, out| {
+                let Some(thread) = threads::name_if_default(db, &id, &title)? else {
+                    return Ok(None);
+                };
+                out.broadcast::<OnThreadChanged>(&thread);
+                let session = sessions::name_if_default(db, &session_id, &title)?;
+                if let Some(session) = &session {
+                    out.broadcast::<OnSessionChanged>(session);
+                }
+                Ok(Some(session.map(|session| session.id)))
+            })
+            .await;
+        match saved {
+            Ok(Some(session)) => titles::start(&self.core, self.id.clone(), session, cut, text),
+            Ok(None) => {}
+            Err(err) => tracing::error!(thread = %self.id.0, "naming the chat failed: {err:#}"),
+        }
+    }
+
+    async fn remember_session(&mut self, agent_session_id: Option<String>) {
+        if self.agent_session_id == agent_session_id {
+            return;
+        }
+        let id = self.id.clone();
+        let stored = agent_session_id.clone();
+        let saved = self
+            .core
+            .store
+            .call(move |db| threads::set_agent_session(db, &id, stored.as_deref()))
+            .await;
+        if let Err(err) = saved {
+            tracing::error!(thread = %self.id.0, "saving the agent's session failed: {err:#}");
+        }
+        self.agent_session_id = agent_session_id;
+    }
+
+    /// Prompts nobody can answer any more, because the agent that asked is gone.
+    async fn expire_prompts(&mut self) {
+        let waiting: Vec<Item> = self
+            .state
+            .items
+            .iter()
+            .filter(|item| is_waiting(&item.body))
+            .cloned()
+            .collect();
+        for mut item in waiting {
+            match &mut item.body {
+                ItemBody::Approval(approval) => approval.state = Decision::Expired,
+                ItemBody::Question(question) => question.state = Decision::Expired,
+                ItemBody::PlanProposal { state, .. } => *state = Decision::Expired,
+                _ => {}
+            }
+            self.emit(ThreadEvent::Upsert { item }).await;
+        }
+    }
+
+    /// Follow-ups sent during a turn have reached the agent once it ends, or `only` one has
+    /// when the agent says it took it in.
+    async fn unqueue(&mut self, only: Option<&ItemId>) {
+        let queued: Vec<Item> = self
+            .state
+            .items
+            .iter()
+            .filter(|item| only.is_none_or(|id| item.id == *id))
+            .filter(|item| matches!(item.body, ItemBody::UserMessage { queued: true, .. }))
+            .cloned()
+            .collect();
+        for mut item in queued {
+            if let ItemBody::UserMessage { queued, .. } = &mut item.body {
+                *queued = false;
+            }
+            self.emit(ThreadEvent::Upsert { item }).await;
+        }
+    }
+
+    async fn notice(&mut self, kind: NoticeKind, text: String) {
+        let item = Item {
+            id: ItemId(new_id()),
+            turn_id: None,
+            parent_id: None,
+            at_ms: now_ms(),
+            body: ItemBody::Notice {
+                kind,
+                text,
+                compacted: None,
+            },
+        };
+        self.emit(ThreadEvent::Upsert { item }).await;
+    }
+
+    /// Stored before the reply, so a chat created after it starts on this pick.
+    async fn remember_pick(
+        &self,
+        pick: impl FnOnce(&Connection) -> anyhow::Result<()> + Send + 'static,
+    ) {
+        if self.kind != AgentKind::Claude {
+            return;
+        }
+        if let Err(err) = self.core.store.call(move |db| pick(db)).await {
+            tracing::error!(thread = %self.id.0, "saving the owner's pick failed: {err:#}");
+        }
+    }
+
+    /// An agent that has not listed its models yet keeps the list the chat already shows; a
+    /// new list is what the next new chat offers before its own agent runs.
+    fn known_models(&self, meta: &mut ThreadMeta) {
+        if meta.models.is_empty() {
+            meta.models = self.state.meta.models.clone();
+            meta.efforts = self.state.meta.efforts.clone();
+            meta.model_efforts = self.state.meta.model_efforts.clone();
+            return;
+        }
+        let known = &self.state.meta;
+        if self.kind != AgentKind::Claude
+            || (meta.models == known.models
+                && meta.efforts == known.efforts
+                && meta.model_efforts == known.model_efforts)
+        {
+            return;
+        }
+        let catalog = Catalog {
+            models: meta.models.clone(),
+            efforts: meta.efforts.clone(),
+            model_efforts: meta.model_efforts.clone(),
+        };
+        let core = self.core.clone();
+        tokio::spawn(async move {
+            let saved = core
+                .store
+                .call(move |db| prefs::remember_catalog(db, &catalog))
+                .await;
+            if let Err(err) = saved {
+                tracing::error!("saving the models Claude offers failed: {err:#}");
+            }
+        });
+    }
+
+    /// The agent knows nothing of earlier compactions; the core adds the last one to a
+    /// compaction the agent starts.
+    async fn known_last_compaction(&self, meta: &mut ThreadMeta) {
+        let Some(compacting) = meta.compacting.as_mut() else {
+            return;
+        };
+        if let Some(known) = &self.state.meta.compacting
+            && known.started_ms == compacting.started_ms
+        {
+            compacting.last = known.last;
+            return;
+        }
+        match self.core.store.call(|db| prefs::last_compaction(db)).await {
+            Ok(last) => compacting.last = last,
+            Err(err) => tracing::error!("reading the last compaction failed: {err:#}"),
+        }
+    }
+
+    async fn remember_compaction(&self, compacted: &Compacted) {
+        let compacted = *compacted;
+        let saved = self
+            .core
+            .store
+            .call(move |db| prefs::remember_compaction(db, &compacted))
+            .await;
+        if let Err(err) = saved {
+            tracing::error!("saving the compaction's figures failed: {err:#}");
+        }
+    }
+
+    /// No word to end a compaction comes from an agent that is gone.
+    async fn compacting_ended(&mut self) {
+        if self.state.meta.compacting.is_some() {
+            let mut meta = self.state.meta.clone();
+            meta.compacting = None;
+            self.emit(ThreadEvent::Meta { meta }).await;
+        }
+    }
+
+    fn set_idle(&mut self, idle: bool) {
+        let since = (idle && self.state.meta.background_agents == 0).then(Instant::now);
+        if since.is_none() && self.idle_since.is_none() {
+            return;
+        }
+        self.idle_since = since;
+        let remote = self.remote_control_on();
+        let idle = since.map(|since| Idle { since, remote });
+        self.core.threads.set_idle(&self.id, idle);
+    }
+
+    /// Saves the chat with its position in the agent's records, then lets the host forget the
+    /// records the save covers.
+    async fn save(&mut self) {
+        if self.unmarked {
+            self.save_waiting = true;
+            self.storage.due = None;
+            return;
+        }
+        let point = self.agent_point();
+        if self
+            .storage
+            .save(&self.core, &self.id, &self.state, point)
+            .await
+            && let Some(link) = &self.link
+        {
+            link.control.saved(self.position.seq);
+        }
+    }
+
+    async fn close_down(&mut self) {
+        self.settle().await;
+        self.save().await;
+        self.let_go();
+    }
+}
+
+/// Reads outputs until the exit; the seq of the mark that covers it.
+async fn until_exited(output: &mut mpsc::Receiver<Output>) -> Option<u64> {
+    let mut last = None;
+    while let Some(output) = output.recv().await {
+        match output {
+            Output::Mark(position) => last = Some(position.seq),
+            Output::Exited(_) => return last,
+            _ => {}
+        }
+    }
+    None
+}
+
+fn remove_tape(tape: &Path) {
+    match std::fs::remove_file(tape) {
+        Ok(()) => {}
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => tracing::warn!(tape = %tape.display(), %err, "could not delete a tape"),
+    }
+}
+
+/// The alert a new card asks for: one that waits for the owner.
+fn prompt_alert(body: &ItemBody) -> Option<(AlertKind, String)> {
+    match body {
+        ItemBody::Approval(approval) if approval.state == Decision::Pending => Some((
+            AlertKind::Approval,
+            format!("Wants to {}", lower_first(&approval.title)),
+        )),
+        ItemBody::Question(question) if question.state == Decision::Pending => {
+            let text = question
+                .prompts
+                .first()
+                .map(|prompt| prompt.question.clone())
+                .unwrap_or_default();
+            Some((AlertKind::Question, text))
+        }
+        ItemBody::PlanProposal { state, .. } if *state == Decision::Pending => {
+            Some((AlertKind::Plan, "Plan ready for review".to_owned()))
+        }
+        _ => None,
+    }
+}
+
+/// "Run the tests" reads as "Wants to run the tests"; a word in capitals such as "README" stays.
+fn lower_first(text: &str) -> String {
+    let mut chars = text.chars();
+    match (chars.next(), chars.next()) {
+        (Some(first), Some(second)) if first.is_uppercase() && second.is_lowercase() => {
+            first.to_lowercase().chain(text.chars().skip(1)).collect()
+        }
+        _ => text.to_owned(),
+    }
+}
+
+fn is_waiting(body: &ItemBody) -> bool {
+    match body {
+        ItemBody::Approval(approval) => approval.state == Decision::Pending,
+        ItemBody::Question(question) => question.state == Decision::Pending,
+        ItemBody::PlanProposal { state, .. } => *state == Decision::Pending,
+        _ => false,
+    }
+}

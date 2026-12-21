@@ -1,0 +1,103 @@
+use std::env;
+use std::ffi::OsStr;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+pub fn app_name(dev: bool) -> &'static str {
+    if dev { "Feresa Dev" } else { "Feresa" }
+}
+
+pub fn default_data_dir(dev: bool) -> PathBuf {
+    let local = env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .or_else(|| {
+            env::var_os("USERPROFILE").map(|home| Path::new(&home).join("AppData").join("Local"))
+        })
+        .unwrap_or_else(env::temp_dir);
+    local.join(app_name(dev))
+}
+
+/// `<data folder> Backups` beside the data folder, never inside it, so the backups outlive it.
+pub fn default_backup_dir(data_dir: &Path) -> PathBuf {
+    let mut name = data_dir
+        .file_name()
+        .map_or_else(|| "Feresa".into(), OsStr::to_os_string);
+    name.push(" Backups");
+    data_dir.with_file_name(name)
+}
+
+/// A folder as a project stores it.
+pub(crate) struct ProjectFolder {
+    /// Canonical, without the `\\?\` prefix unless the path needs it (over 260 characters).
+    pub path: String,
+    pub name: String,
+    /// The canonical path lower-cased, since Windows treats paths that differ only in case as one.
+    pub key: String,
+}
+
+pub(crate) enum FolderError {
+    NotAbsolute,
+    NotFound,
+    NotAFolder,
+    NotUnicode,
+    Unreadable(io::Error),
+}
+
+pub(crate) fn project_folder(path: &str) -> Result<ProjectFolder, FolderError> {
+    let path = Path::new(path);
+    if !path.is_absolute() {
+        return Err(FolderError::NotAbsolute);
+    }
+    let metadata = fs::metadata(path).map_err(|err| match err.kind() {
+        io::ErrorKind::NotFound => FolderError::NotFound,
+        _ => FolderError::Unreadable(err),
+    })?;
+    if !metadata.is_dir() {
+        return Err(FolderError::NotAFolder);
+    }
+    let canonical = dunce::canonicalize(path).map_err(FolderError::Unreadable)?;
+    let text = canonical
+        .to_str()
+        .ok_or(FolderError::NotUnicode)?
+        .to_owned();
+    let name = match canonical.file_name() {
+        Some(name) => name.to_string_lossy().into_owned(),
+        None => text.clone(),
+    };
+    Ok(ProjectFolder {
+        key: text.to_lowercase(),
+        path: text,
+        name,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn data_dir_names() {
+        assert!(default_data_dir(true).ends_with("Feresa Dev"));
+        assert!(default_data_dir(false).ends_with("Feresa"));
+        assert_eq!(app_name(true), "Feresa Dev");
+        assert_eq!(app_name(false), "Feresa");
+    }
+
+    #[test]
+    fn backups_sit_beside_the_data_folder() {
+        let local = Path::new(r"C:\Users\me\AppData\Local");
+        assert_eq!(
+            default_backup_dir(&local.join("Feresa")),
+            local.join("Feresa Backups")
+        );
+        assert_eq!(
+            default_backup_dir(&local.join("Feresa Dev")),
+            local.join("Feresa Dev Backups")
+        );
+        assert_eq!(
+            default_backup_dir(Path::new(r"D:\scratch\data\")),
+            Path::new(r"D:\scratch\data Backups")
+        );
+    }
+}

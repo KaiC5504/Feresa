@@ -1,0 +1,13 @@
+{
+  "event": "thread.event",
+  "data": {
+    "thread_id": "t1",
+    "seq": 41,
+    "event": {
+      "type": "text_delta",
+      "item_id": "i3",
+      "field": "text",
+      "text": "Hel"
+    }
+  }
+}

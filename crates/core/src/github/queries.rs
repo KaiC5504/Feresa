@@ -1,0 +1,41 @@
+//! The GraphQL the core sends through `gh api graphql`. Each query names itself first
+//! (`query List(`, `query Issue(`, ...), which is also what a `FakeGh` reply is matched on.
+
+pub(super) const LIST: &str = concat!(
+    include_str!("queries/list.graphql"),
+    include_str!("queries/issue_row.graphql"),
+    include_str!("queries/pull_row.graphql"),
+);
+
+pub(super) const SUMMARY: &str = concat!(
+    include_str!("queries/summary.graphql"),
+    include_str!("queries/issue_row.graphql"),
+    include_str!("queries/pull_row.graphql"),
+);
+
+pub(super) const COUNTS: &str = include_str!("queries/counts.graphql");
+
+pub(super) const META: &str = include_str!("queries/meta.graphql");
+
+pub(super) const ISSUE: &str = concat!(
+    include_str!("queries/issue.graphql"),
+    include_str!("queries/issue_row.graphql"),
+    include_str!("queries/events.graphql"),
+);
+
+pub(super) const PULL: &str = concat!(
+    include_str!("queries/pull.graphql"),
+    include_str!("queries/pull_row.graphql"),
+    include_str!("queries/events.graphql"),
+);
+
+/// Asked beside `PULL`: GitHub answers the two halves together sooner than the whole.
+pub(super) const PULL_COMMITS: &str = include_str!("queries/pull_commits.graphql");
+
+pub(super) const PULL_SIZE: &str = include_str!("queries/pull_size.graphql");
+
+pub(super) const HEAD: &str = include_str!("queries/head.graphql");
+
+pub(super) const PREVIEW: &str = include_str!("queries/preview.graphql");
+
+pub(super) const BRANCH_PULLS: &str = include_str!("queries/branch_pulls.graphql");

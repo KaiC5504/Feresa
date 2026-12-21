@@ -1,0 +1,10 @@
+{
+  "id": "i3",
+  "turn_id": "u2",
+  "at_ms": 1766200000000,
+  "body": {
+    "type": "assistant_text",
+    "text": "Hello",
+    "streaming": true
+  }
+}

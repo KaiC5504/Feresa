@@ -1,0 +1,133 @@
+import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { afterEach, describe, expect, it } from "vitest";
+import { ConnectionContext } from "../client/connection";
+import { createFakeConnection } from "../client/fake";
+import type { GithubLink } from "../protocol/GithubLink";
+import type { GithubPull } from "../protocol/GithubPull";
+import type { Project } from "../protocol/Project";
+import { type Start, StartPage, WORKTREE_KEY } from "./StartPage";
+
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+});
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+const project: Project = {
+  id: "feresa",
+  name: "Feresa",
+  path: "D:\\Repos\\Apps\\Feresa",
+  is_git: true,
+  github: { owner: "KaiC5504", repo: "Feresa" },
+  created_ms: 0,
+  position: 0,
+  collapsed: false,
+};
+
+const issue: GithubLink = {
+  kind: "issue",
+  number: 58,
+  title: "Terminal loses its scrollback after a core update",
+  url: "https://github.com/KaiC5504/Feresa/issues/58",
+};
+
+const pullLink: GithubLink = {
+  kind: "pull",
+  number: 59,
+  title: "Fix #58: keep terminal scrollback through a swap",
+  url: "https://github.com/KaiC5504/Feresa/pull/59",
+};
+
+const pull = (head: string, head_owner?: string): GithubPull => ({
+  summary: {
+    kind: "pull",
+    number: 59,
+    title: pullLink.title,
+    state: "open",
+    draft: false,
+    author: "KaiC5504",
+    created_ms: 0,
+    updated_ms: 0,
+    comments: 0,
+    labels: [],
+    url: pullLink.url,
+  },
+  body_html: "",
+  assignees: [],
+  timeline: [],
+  more_on_github: false,
+  base: "main",
+  head,
+  ...(head_owner === undefined ? {} : { head_owner }),
+  additions: 0,
+  deletions: 0,
+  changed_files: 0,
+  commits: [],
+  checks: [],
+});
+
+function show(from: GithubLink, pulls: Record<number, GithubPull> = {}) {
+  const conn = createFakeConnection({ projects: [project], sessions: [], threads: [], snapshots: {}, github: { pulls } });
+  const started: Start[] = [];
+  const view = render(() => (
+    <ConnectionContext.Provider value={conn}>
+      <StartPage project={project} from={from} onStart={async (start) => void started.push(start)} onLeave={() => {}} />
+    </ConnectionContext.Provider>
+  ));
+  const box = () => view.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement;
+  return { conn, view, started, box };
+}
+
+describe("the start page from GitHub", () => {
+  it("start_page_from_issue_prefills_and_locks_worktree", async () => {
+    // The owner's usual pick is no worktree; a session from an issue has one all the same.
+    localStorage.setItem(WORKTREE_KEY, "false");
+    const { view, started, box } = show(issue);
+    view.getByRole("heading", { name: "New session" });
+    view.getByText("From issue #58 · Terminal loses its scrollback after a core update");
+    expect(box().value).toBe(
+      "Work on issue #58: Terminal loses its scrollback after a core update\nhttps://github.com/KaiC5504/Feresa/issues/58",
+    );
+    const worktree = view.getByRole("button", { name: "Worktree · issue-58" });
+    expect(worktree.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(worktree);
+    expect(worktree.getAttribute("aria-pressed")).toBe("true");
+    expect(localStorage.getItem(WORKTREE_KEY)).toBe("false");
+
+    fireEvent.keyDown(box(), { key: "Enter" });
+    await settle();
+    expect(started).toHaveLength(1);
+    expect(started[0]).toMatchObject({
+      worktree: true,
+      from: issue,
+      text: "Work on issue #58: Terminal loses its scrollback after a core update\nhttps://github.com/KaiC5504/Feresa/issues/58",
+    });
+    // The plain start page keeps its own draft.
+    expect(localStorage.getItem("feresa.newSession.draft.feresa")).toBeNull();
+  });
+
+  it("start_page_from_pull_names_the_pull_request", async () => {
+    const { view, started, box, conn } = show(pullLink, { 59: pull("keep-scrollback") });
+    view.getByText("From pull request #59 · Fix #58: keep terminal scrollback through a swap");
+    expect(box().value).toBe(
+      "Work on pull request #59: Fix #58: keep terminal scrollback through a swap\nhttps://github.com/KaiC5504/Feresa/pull/59",
+    );
+    // The branch is the pull request's head, once GitHub says what it is.
+    await settle();
+    expect(conn.calls.filter((c) => c.method === "github.pull").map((c) => c.params)).toEqual([
+      { project_id: "feresa", number: 59 },
+    ]);
+    view.getByRole("button", { name: "Worktree · keep-scrollback" });
+
+    fireEvent.keyDown(box(), { key: "Enter" });
+    await settle();
+    expect(started[0]).toMatchObject({ worktree: true, from: pullLink });
+    cleanup();
+
+    // A head in a fork is fetched into pr-n.
+    const fork = show(pullLink, { 59: pull("main", "someone") });
+    await settle();
+    fork.view.getByRole("button", { name: "Worktree · pr-59" });
+  });
+});

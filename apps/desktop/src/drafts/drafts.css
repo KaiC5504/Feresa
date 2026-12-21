@@ -1,0 +1,204 @@
+.issue-mark-open {
+  color: var(--add);
+}
+
+/* Done on GitHub: an issue closed as completed, a merged pull request. */
+.issue-mark-completed,
+.issue-mark-merged {
+  color: var(--done-gh, #b9a7ff);
+}
+
+.issue-mark-closed,
+.issue-mark-draft {
+  color: var(--text-3);
+}
+
+.draft-card {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  background: var(--surface);
+  box-shadow: var(--sh-card);
+}
+
+.draft-head {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px 12px;
+  padding: 12px 16px;
+}
+
+.draft-toggle {
+  cursor: pointer;
+}
+
+.draft-title {
+  min-width: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.draft-discarded .draft-title {
+  color: var(--text-3);
+  font-weight: 500;
+}
+
+.draft-acts {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.draft-chevron {
+  display: grid;
+  place-items: center;
+  width: var(--chip-h);
+  height: var(--chip-h);
+  margin-right: -7px;
+  border-radius: var(--r-pill);
+  color: var(--text-3);
+}
+
+.draft-chevron:hover {
+  background: var(--tone);
+  color: var(--text);
+}
+
+.draft-open .draft-chevron .icon {
+  transform: rotate(180deg);
+}
+
+.draft-meta {
+  display: flex;
+  flex-wrap: wrap;
+  grid-column: 2 / 4;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--text-3);
+  font-size: 12.5px;
+}
+
+.draft-kind {
+  font-size: 11.5px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.draft-number {
+  font-family: var(--font-code);
+  font-size: var(--fs-code);
+}
+
+.draft-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-pill);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1;
+}
+
+.draft-label i {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--r-pill);
+  background: var(--text-3);
+}
+
+.draft-problem {
+  padding: 0 16px 12px;
+  color: var(--warn);
+  font-size: 12.5px;
+}
+
+.draft-body {
+  border-top: 1px solid var(--line);
+}
+
+.draft-text {
+  padding: 12px 16px;
+}
+
+.draft-empty {
+  color: var(--text-3);
+}
+
+.draft-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--line);
+}
+
+.draft-hint {
+  min-width: 0;
+  margin-right: auto;
+  color: var(--text-3);
+  font-size: 12.5px;
+}
+
+.draft-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 16px;
+}
+
+.draft-field {
+  display: block;
+  width: 100%;
+  height: 36px;
+  padding: 0 14px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-row);
+  outline: 0;
+  background: var(--page);
+  color: var(--text);
+  font: inherit;
+}
+
+/* As on the message box: a 1 px line over the border, not a border colour. */
+.draft-field:focus-visible {
+  outline: 1px solid var(--text-3);
+  outline-offset: -1px;
+}
+
+.draft-area {
+  height: auto;
+  min-height: 120px;
+  padding: 10px 14px;
+  font: 13px / 1.6 var(--font-code);
+  resize: none;
+}
+
+.draft-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.draft-list-head {
+  padding: 6px 4px 0;
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.draft-list-problem {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--text-3);
+  font-size: 12.5px;
+}

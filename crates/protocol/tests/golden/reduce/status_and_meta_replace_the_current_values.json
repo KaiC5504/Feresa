@@ -1,0 +1,123 @@
+[
+  {
+    "before": {
+      "seq": 0,
+      "items": [],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "seq": 1,
+    "event": {
+      "type": "status",
+      "status": "running"
+    },
+    "after": {
+      "seq": 1,
+      "items": [],
+      "status": "running",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "verdict": "ok"
+  },
+  {
+    "before": {
+      "seq": 1,
+      "items": [],
+      "status": "running",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "seq": 2,
+    "event": {
+      "type": "meta",
+      "meta": {
+        "model": "opus",
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "after": {
+      "seq": 2,
+      "items": [],
+      "status": "running",
+      "meta": {
+        "model": "opus",
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "verdict": "ok"
+  },
+  {
+    "before": {
+      "seq": 2,
+      "items": [],
+      "status": "running",
+      "meta": {
+        "model": "opus",
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "seq": 3,
+    "event": {
+      "type": "meta",
+      "meta": {
+        "effort": "high",
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "after": {
+      "seq": 3,
+      "items": [],
+      "status": "running",
+      "meta": {
+        "effort": "high",
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "verdict": "ok"
+  }
+]

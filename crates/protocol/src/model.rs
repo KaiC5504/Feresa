@@ -1,0 +1,382 @@
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use crate::{Compacted, GithubLink, ItemId, ProjectId, SessionId, ThreadId};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentKind {
+    Claude,
+    Codex,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Project {
+    pub id: ProjectId,
+    pub name: String,
+    pub path: String,
+    pub is_git: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub github: Option<GithubRepo>,
+    /// Its place in the sidebar: lower comes first. A new project comes before every other.
+    #[serde(default)]
+    pub position: i64,
+    /// Whether the sidebar folds its sessions away under its folder row.
+    #[serde(default)]
+    pub collapsed: bool,
+    pub created_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct GithubRepo {
+    pub owner: String,
+    pub repo: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Session {
+    pub id: SessionId,
+    pub project_id: ProjectId,
+    pub title: String,
+    pub workdir: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub worktree: Option<Worktree>,
+    /// The branch checked out in `workdir`, or the short commit id when HEAD is detached;
+    /// absent outside a repository.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub branch: Option<String>,
+    pub pinned: bool,
+    pub archived: bool,
+    pub status: SessionStatus,
+    /// Whether any of its chats is unread; like `status`, it follows from its threads.
+    #[serde(default)]
+    pub unread: bool,
+    /// Its place among all sessions, which orders its project's list: lower comes first. A new
+    /// session comes before every other.
+    #[serde(default)]
+    pub position: i64,
+    /// Its place in the Pinned list while pinned, which keeps an order of its own: lower comes
+    /// first, and a session just pinned comes before every other there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pinned_position: Option<i64>,
+    /// The issue it was started from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub issue: Option<GithubLink>,
+    /// The issues it was started from after the first, which is `issue`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub more_issues: Vec<GithubLink>,
+    /// The pull request it was started from, or the one made from its branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pull: Option<GithubLink>,
+    pub created_ms: i64,
+    pub updated_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Worktree {
+    pub branch: String,
+    pub base: String,
+    pub made_by_feresa: bool,
+}
+
+/// What deleting a session would lose.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct DeleteCheck {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub worktree: Option<WorktreeCheck>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct WorktreeCheck {
+    pub path: String,
+    pub branch: String,
+    /// Files changed and not committed.
+    pub uncommitted: u32,
+    /// Commits on the branch that no remote has.
+    pub unpushed: u32,
+    /// Whether the branch is merged into the worktree's base.
+    pub merged: bool,
+    /// The branch was the owner's before the session, so deleting the session never deletes it.
+    #[serde(default)]
+    pub branch_kept: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionStatus {
+    Idle,
+    Running,
+    NeedsYou,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Thread {
+    pub id: ThreadId,
+    pub session_id: SessionId,
+    pub agent: AgentKind,
+    pub title: String,
+    pub status: ThreadStatus,
+    pub unread: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub agent_session_id: Option<String>,
+    /// Agents the agent started in the background that are still working, after its turn too.
+    /// While there are any, the chat counts as working.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub background_agents: u32,
+    pub created_ms: i64,
+    pub updated_ms: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadStatus {
+    Idle,
+    Starting,
+    Running,
+    NeedsApproval,
+    NeedsAnswer,
+    Resuming,
+    Failed,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+pub struct ThreadMeta {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub effort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub mode: Option<String>,
+    pub models: Vec<Choice>,
+    /// The efforts the chosen model takes.
+    pub efforts: Vec<Choice>,
+    /// The efforts each model takes, so a model and its effort can be picked in one go.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub model_efforts: Vec<ModelEfforts>,
+    pub modes: Vec<Choice>,
+    pub slash_commands: Vec<SlashCommand>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub context: Option<ContextUse>,
+    /// The auto-compact window, as Claude Code's `/context` shows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub compact_at: Option<u64>,
+    pub rate_limits: Vec<RateLimit>,
+    pub mcp_servers: Vec<McpServer>,
+    /// What the agent reports paying for the session; absent until it has said.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub account: Option<AccountKind>,
+    /// Present while Remote Control is on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub remote_control: Option<RemoteControl>,
+    /// Present while the agent compacts the conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub compacting: Option<Compacting>,
+    /// Agents the agent started in the background that are still working, after its turn too.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub background_agents: u32,
+    /// What the agent runs in the background, as it last reported, and the tasks that ended in
+    /// the last few seconds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub background_tasks: Vec<BackgroundTask>,
+}
+
+impl ThreadMeta {
+    /// Ends every background task still running, as when the agent's process goes; true when
+    /// anything changed.
+    pub fn stop_background(&mut self, at_ms: i64) -> bool {
+        let mut changed = std::mem::take(&mut self.background_agents) > 0;
+        for task in &mut self.background_tasks {
+            if task.ended.is_none() {
+                task.ended = Some(TaskEnd {
+                    outcome: TaskOutcome::Stopped,
+                    at_ms,
+                });
+                changed = true;
+            }
+        }
+        changed
+    }
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// A sub-agent, shell command, monitor or workflow the agent runs in the background.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct BackgroundTask {
+    pub id: String,
+    pub kind: TaskKind,
+    /// What the agent called it.
+    pub name: String,
+    /// An agent's type, a command's or monitor's command line, or a workflow's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub detail: Option<String>,
+    /// Started by a sub-agent, not by the main agent.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub by_subagent: bool,
+    /// The tool call that started it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub item_id: Option<ItemId>,
+    pub started_ms: i64,
+    /// Absent while it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub ended: Option<TaskEnd>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskKind {
+    Agent,
+    Command,
+    Monitor,
+    Workflow,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct TaskEnd {
+    pub outcome: TaskOutcome,
+    pub at_ms: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskOutcome {
+    Done,
+    Failed,
+    Stopped,
+}
+
+/// A compaction under way. Claude Code reports no progress, so the interface estimates it from
+/// these.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Compacting {
+    pub started_ms: i64,
+    /// Tokens in the context when it started, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub from_tokens: Option<u64>,
+    /// The last compaction on this install with all its figures, which the estimate is scaled
+    /// by; absent before the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last: Option<Compacted>,
+}
+
+/// The Remote Control link and session name, as far as Claude Code's reply gave them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct RemoteControl {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountKind {
+    Subscription,
+    ApiKey,
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Choice {
+    pub id: String,
+    pub label: String,
+}
+
+/// A model, by its choice's id, and the effort levels it takes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ModelEfforts {
+    pub model: String,
+    pub efforts: Vec<Choice>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct SlashCommand {
+    pub name: String,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ContextUse {
+    pub used_tokens: u64,
+    pub max_tokens: u64,
+}
+
+/// What is in the agent's context, from its own report.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+pub struct ContextReport {
+    pub used: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub compact_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub window: Option<u64>,
+    /// What takes up the context, largest first.
+    pub categories: Vec<ContextCategory>,
+    /// The messages' share split by kind: tool calls, tool results, attachments, assistant, user.
+    pub breakdown: Vec<ContextCategory>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ContextCategory {
+    pub name: String,
+    pub tokens: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct RateLimit {
+    pub label: String,
+    pub used_percent: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub resets_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct McpServer {
+    pub name: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Usage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cost_usd: Option<f64>,
+    pub duration_ms: u64,
+}

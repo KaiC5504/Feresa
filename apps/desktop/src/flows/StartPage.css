@@ -1,0 +1,68 @@
+.start-page {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: center;
+  gap: 20px;
+  min-height: 0;
+  padding: 0 28px 12vh;
+}
+
+.start-page .composer-dock {
+  width: 100%;
+}
+
+.start-head {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.start-sky {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  z-index: -1;
+  translate: -50% -50%;
+  pointer-events: none;
+}
+
+.start-title {
+  font: 600 var(--fs-title) / 1.15 var(--font-title);
+  letter-spacing: -0.02em;
+}
+
+.start-project {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-2);
+}
+
+.start-from {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  height: 28px;
+  margin-top: 2px;
+  padding: 0 12px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-pill);
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.start-from span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A session from GitHub always has its own worktree. */
+.start-worktree[aria-disabled="true"] {
+  cursor: default;
+}

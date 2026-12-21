@@ -1,0 +1,14 @@
+{
+  "id": "i4",
+  "turn_id": "u2",
+  "at_ms": 1766200000000,
+  "body": {
+    "type": "approval",
+    "tool_item_id": "i5",
+    "kind": "edit",
+    "title": "Edit src/github/issues.rs",
+    "detail": "2 lines added, 1 removed",
+    "can_allow_for_session": true,
+    "state": "allowed_for_session"
+  }
+}

@@ -1,0 +1,41 @@
+.popover-row {
+  display: flex;
+  flex: none;
+  border-radius: var(--r-row);
+}
+
+.popover-row > .popover-item {
+  flex: 1;
+  min-width: 0;
+}
+
+/*
+ * A row with a side list reads as one row: the chevron shares its highlight. The row whose list is
+ * open keeps it only while no other row is under the pointer, so two rows never light at once.
+ */
+.popover-row:has(.popover-sub):hover,
+.popover:not(:has(.popover-row:hover)) .popover-row:has(.popover-sub[aria-expanded="true"]) {
+  background: var(--tone);
+}
+
+.popover-row:has(.popover-sub) > .popover-item:hover {
+  background: none;
+}
+
+.popover-sub {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  border-radius: var(--r-row);
+  color: var(--text-2);
+}
+
+.popover-sub:hover,
+.popover-sub[aria-expanded="true"] {
+  color: var(--text);
+}
+
+.popover-side {
+  min-width: 160px;
+}

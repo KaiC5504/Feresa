@@ -1,0 +1,7 @@
+query List($q: String!, $after: String) {
+  search(type: ISSUE, query: $q, first: 30, after: $after) {
+    issueCount
+    pageInfo { hasNextPage endCursor }
+    nodes { __typename ...IssueRow ...PullRow }
+  }
+}

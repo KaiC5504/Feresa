@@ -1,0 +1,7 @@
+{
+  "method": "thread.mark_read",
+  "params": {
+    "thread_id": "t1"
+  },
+  "result": {}
+}

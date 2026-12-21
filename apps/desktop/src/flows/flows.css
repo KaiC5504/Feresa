@@ -1,0 +1,275 @@
+.menu {
+  position: fixed;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  min-width: 200px;
+  max-width: 320px;
+  padding: 6px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-card);
+  background: var(--surface);
+  box-shadow: var(--sh-focal);
+}
+
+.menu-item {
+  display: flex;
+  align-items: center;
+  flex: none;
+  height: var(--chip-h);
+  padding: 0 10px;
+  border-radius: var(--r-row);
+  font-weight: 500;
+  text-align: left;
+}
+
+.menu-item > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The tick sits in a box of its own size, centred in the row whether it shows or not. */
+.menu-check {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  margin-right: 10px;
+  color: var(--text-2);
+}
+
+.menu-detail {
+  flex: none;
+  margin-left: auto;
+  padding-left: 16px;
+  color: var(--text-3);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.menu-item:hover,
+.menu-item:focus-visible {
+  background: var(--tone);
+  outline: none;
+}
+
+.menu-heading {
+  padding: 10px 10px 4px;
+  color: var(--text-3);
+  font-size: 11.5px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.dialog-scrim {
+  position: fixed;
+  z-index: 30;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: var(--scrim);
+}
+
+.dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: min(440px, 100%);
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  background: var(--surface);
+  box-shadow: var(--sh-focal);
+}
+
+.dialog-title {
+  font-size: 1.07em;
+  font-weight: 650;
+}
+
+.dialog-body {
+  color: var(--text-2);
+}
+
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.dialog-danger {
+  display: contents;
+  color: var(--del);
+}
+
+.dialog-label {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--text-3);
+  font-size: 0.9em;
+}
+
+.dialog-input {
+  width: 100%;
+  height: var(--btn-h);
+  padding: 0 12px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-row);
+  background: var(--page);
+  color: var(--text);
+  font: inherit;
+}
+
+.flow-error {
+  color: var(--del);
+  font-size: 0.93em;
+}
+
+.banner {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(560px, 100%);
+  min-height: var(--chip-h);
+  padding: 4px 14px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-pill);
+  background: var(--raised);
+  box-shadow: var(--sh-card);
+  color: var(--text-2);
+  font-size: 0.93em;
+  font-weight: 600;
+}
+
+.banner-late {
+  animation: banner-wait 0s 1s both;
+}
+
+@keyframes banner-wait {
+  from {
+    visibility: hidden;
+  }
+}
+
+.banner-long {
+  border-radius: var(--r-card);
+}
+
+.banner-reason {
+  font-weight: 400;
+}
+
+.banner-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--r-pill);
+  background: var(--warn);
+}
+
+.banner-failure {
+  padding-right: 4px;
+  border-radius: var(--r-card);
+  color: var(--text);
+}
+
+.banner-failure::before {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--r-pill);
+  background: var(--del);
+}
+
+.banner-close {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--r-pill);
+  color: var(--text-2);
+}
+
+.banner-close:hover {
+  background: var(--tone);
+  color: var(--text);
+}
+
+.empty {
+  display: grid;
+  flex: 1;
+  place-items: center;
+  min-height: 0;
+  padding: 28px;
+}
+
+.empty-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  width: min(420px, 100%);
+  text-align: center;
+}
+
+.empty-sky {
+  flex: none;
+  margin-bottom: 2px;
+}
+
+.empty-title {
+  font: 600 var(--fs-title) / 1.15 var(--font-title);
+  letter-spacing: -0.02em;
+}
+
+.empty-text {
+  color: var(--text-2);
+}
+
+.empty-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.empty-loading {
+  align-items: stretch;
+}
+
+.add-project {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+}
+
+.dialog-losses {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  color: var(--warn);
+}
+
+.dialog-losses:empty {
+  display: none;
+}
+
+.dialog-tick {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.dialog-tick input {
+  accent-color: var(--text);
+}

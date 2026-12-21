@@ -1,0 +1,723 @@
+use std::{collections::BTreeSet, path::Path};
+
+use feresa_protocol::*;
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+
+/// Parses `tests/golden/<name>` as `T`, serialises it back and requires the same JSON.
+fn golden<T: Serialize + DeserializeOwned>(name: &str) -> T {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/golden")
+        .join(name);
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{name}: {e}"));
+    let expected: Value = serde_json::from_str(&text).unwrap();
+    let parsed: T = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{name}: {e}"));
+    assert_eq!(serde_json::to_value(&parsed).unwrap(), expected, "{name}");
+    parsed
+}
+
+fn round_trip<T: Serialize + DeserializeOwned>(value: &Value) -> T {
+    let parsed: T = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(&serde_json::to_value(&parsed).unwrap(), value);
+    parsed
+}
+
+/// Reads `tests/golden/<name>`, `{ method, params, result }`, and requires `method` to be `M`'s
+/// name and the params and result to round trip as `M`'s types.
+fn method<M: Method>(name: &str) -> (M::Params, M::Result) {
+    let case: Value = golden(name);
+    assert_eq!(case["method"], M::NAME, "{name}");
+    (round_trip(&case["params"]), round_trip(&case["result"]))
+}
+
+/// Reads the event frame in `tests/golden/<name>` and requires it to be `E` with data that round
+/// trips as `E::Data`.
+fn event<E: EventKind>(name: &str) -> E::Data {
+    let ServerFrame::Event { event, data } = golden(name) else {
+        panic!("{name}: not an event frame");
+    };
+    assert_eq!(event, E::NAME, "{name}");
+    round_trip(&data)
+}
+
+#[test]
+fn request_thread_send() {
+    let ClientFrame::Request { id, method, params } = golden("request_thread_send.json");
+    assert_eq!(id, 7);
+    assert_eq!(method, ThreadSend::NAME);
+    let params: ThreadSendParams = round_trip(&params);
+    assert_eq!(params.thread_id, ThreadId("t1".into()));
+    assert_eq!(params.text, "hi");
+}
+
+#[test]
+fn result_frame() {
+    let ServerFrame::Result { id: 7, result } = golden("result.json") else {
+        panic!("not a result frame");
+    };
+    let result: ThreadSendResult = round_trip(&result);
+    assert_eq!(result.item_id, ItemId("i9".into()));
+}
+
+#[test]
+fn error_frame() {
+    let frame: ServerFrame = golden("error.json");
+    assert_eq!(
+        frame,
+        ServerFrame::Error {
+            id: 7,
+            error: RpcError {
+                code: ErrorCode::NotFound,
+                message: "no such thread".into(),
+            },
+        }
+    );
+}
+
+#[test]
+fn event_frame() {
+    let ServerFrame::Event { event, data } = golden("event.json") else {
+        panic!("not an event frame");
+    };
+    assert_eq!(event, "thread.event");
+    let data: ThreadEventData = round_trip(&data);
+    assert_eq!(data.seq, 41);
+    assert_eq!(
+        data.event,
+        ThreadEvent::TextDelta {
+            item_id: ItemId("i3".into()),
+            field: DeltaField::Text,
+            text: "Hel".into(),
+        }
+    );
+}
+
+#[test]
+fn item_user_message() {
+    let item: Item = golden("item_user_message.json");
+    assert!(matches!(item.body, ItemBody::UserMessage { .. }));
+}
+
+#[test]
+fn item_user_message_attachments() {
+    let item: Item = golden("item_user_message_attachments.json");
+    let ItemBody::UserMessage { attachments, .. } = item.body else {
+        panic!("not a user message");
+    };
+    assert_eq!(
+        attachments,
+        [
+            FileAttachment {
+                path: r"C:\Users\me\Downloads\slip (2).pdf".into(),
+                folder: false,
+            },
+            FileAttachment {
+                path: "docs".into(),
+                folder: true,
+            },
+        ]
+    );
+}
+
+#[test]
+fn item_assistant_text() {
+    let item: Item = golden("item_assistant_text.json");
+    assert!(matches!(item.body, ItemBody::AssistantText { .. }));
+}
+
+#[test]
+fn item_thinking() {
+    let item: Item = golden("item_thinking.json");
+    assert!(matches!(item.body, ItemBody::Thinking { .. }));
+}
+
+#[test]
+fn item_tool_step_diff() {
+    let item: Item = golden("item_tool_step_diff.json");
+    let ItemBody::ToolStep(step) = item.body else {
+        panic!("not a tool step");
+    };
+    assert!(matches!(step.result, Some(ToolResult::Diff { .. })));
+    assert_eq!(item.parent_id, None);
+    assert_eq!(step.detail, None);
+}
+
+#[test]
+fn item_tool_step_command() {
+    let item: Item = golden("item_tool_step_command.json");
+    let ItemBody::ToolStep(step) = item.body else {
+        panic!("not a tool step");
+    };
+    assert!(matches!(
+        step.result,
+        Some(ToolResult::Command {
+            exit_code: Some(101),
+            ..
+        })
+    ));
+}
+
+#[test]
+fn item_approval() {
+    let item: Item = golden("item_approval.json");
+    assert!(matches!(item.body, ItemBody::Approval(_)));
+}
+
+#[test]
+fn item_question() {
+    let item: Item = golden("item_question.json");
+    assert!(matches!(item.body, ItemBody::Question(_)));
+}
+
+#[test]
+fn item_plan_proposal() {
+    let item: Item = golden("item_plan_proposal.json");
+    assert!(matches!(item.body, ItemBody::PlanProposal { .. }));
+}
+
+#[test]
+fn item_todo() {
+    let item: Item = golden("item_todo.json");
+    assert!(matches!(item.body, ItemBody::Todo { .. }));
+}
+
+#[test]
+fn item_subagent() {
+    let item: Item = golden("item_subagent.json");
+    assert!(matches!(item.body, ItemBody::Subagent { .. }));
+}
+
+/// Stored sub-agent items from before background agents have neither field; `item_subagent`
+/// loads one.
+#[test]
+fn item_subagent_in_the_background() {
+    let item: Item = golden("item_subagent_background.json");
+    let ItemBody::Subagent {
+        background,
+        latest_step,
+        ..
+    } = item.body
+    else {
+        panic!("not a subagent item");
+    };
+    assert!(background);
+    assert_eq!(latest_step.as_deref(), Some("Finding *"));
+}
+
+#[test]
+fn item_notice() {
+    let item: Item = golden("item_notice.json");
+    assert!(matches!(
+        item.body,
+        ItemBody::Notice {
+            compacted: None,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn item_notice_of_a_compaction() {
+    let item: Item = golden("item_notice_compacted.json");
+    let ItemBody::Notice { compacted, .. } = item.body else {
+        panic!("not a notice");
+    };
+    assert_eq!(
+        compacted,
+        Some(Compacted {
+            before: 522_564,
+            after: 35_670,
+            duration_ms: Some(14_200),
+        })
+    );
+}
+
+#[test]
+fn item_other() {
+    let item: Item = golden("item_other.json");
+    let ItemBody::Other { raw, .. } = item.body else {
+        panic!("not an other item");
+    };
+    assert_eq!(
+        raw,
+        serde_json::json!({ "anything": [1, 2, { "x": null }] })
+    );
+}
+
+#[test]
+fn error_code_agent_busy() {
+    let code: ErrorCode = round_trip(&json!("agent_busy"));
+    assert_eq!(code, ErrorCode::AgentBusy);
+}
+
+#[test]
+fn thread_meta_remote_control() {
+    let meta: ThreadMeta = golden("meta_remote_control.json");
+    let remote = meta.remote_control.expect("remote control is on");
+    assert_eq!(remote.name.as_deref(), Some("Feresa: Fix the login"));
+}
+
+/// Stored meta from protocol 1 has no `remote_control`; it must still load.
+#[test]
+fn thread_meta_without_remote_control_loads() {
+    let meta: ThreadMeta = round_trip(&json!({
+        "model": "opus",
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": [],
+        "account": "subscription"
+    }));
+    assert_eq!(meta.remote_control, None);
+    assert_eq!(meta.compacting, None);
+}
+
+#[test]
+fn thread_meta_while_compacting() {
+    let meta: ThreadMeta = golden("meta_compacting.json");
+    let compacting = meta.compacting.expect("compacting");
+    assert_eq!(compacting.started_ms, 1_766_200_000_000);
+    assert_eq!(compacting.from_tokens, Some(522_564));
+    assert_eq!(
+        compacting.last,
+        Some(Compacted {
+            before: 51_000,
+            after: 16_000,
+            duration_ms: Some(21_000),
+        })
+    );
+}
+
+#[test]
+fn core_shutdown() {
+    let (Empty {}, Empty {}) = method::<CoreShutdown>("method_core_shutdown.json");
+}
+
+#[test]
+fn core_handover() {
+    let (Empty {}, Empty {}) = method::<CoreHandover>("method_core_handover.json");
+}
+
+#[test]
+fn session_create_in_a_worktree() {
+    let (params, session) = method::<SessionCreate>("method_session_create.json");
+    assert!(params.worktree);
+    assert_eq!(session.worktree.map(|w| w.made_by_feresa), Some(true));
+}
+
+#[test]
+fn reordering_sessions_and_projects() {
+    let (params, Empty {}) = method::<SessionReorder>("method_session_reorder.json");
+    assert_eq!(
+        params.session_ids,
+        [SessionId("s2".into()), SessionId("s1".into())]
+    );
+    let (params, Empty {}) = method::<ProjectReorder>("method_project_reorder.json");
+    assert_eq!(
+        params.project_ids,
+        [ProjectId("p2".into()), ProjectId("p1".into())]
+    );
+}
+
+#[test]
+fn collapsing_a_project() {
+    let (params, project) = method::<ProjectUpdate>("method_project_update.json");
+    assert_eq!(params.collapsed, Some(true));
+    assert!(project.collapsed);
+    assert_eq!(project.position, 1);
+}
+
+/// A session or project from a core that kept no order sits at position 0.
+#[test]
+fn a_record_without_a_position_sits_at_0() {
+    let session: Session = serde_json::from_value(json!({
+        "id": "s1", "project_id": "p1", "title": "Old", "workdir": "C:/app",
+        "pinned": false, "archived": false, "status": "idle",
+        "created_ms": 1, "updated_ms": 1
+    }))
+    .unwrap();
+    assert_eq!(session.position, 0);
+    let project: Project = serde_json::from_value(json!({
+        "id": "p1", "name": "app", "path": "C:/app", "is_git": false, "created_ms": 1
+    }))
+    .unwrap();
+    assert_eq!(project.position, 0);
+    assert!(!project.collapsed);
+}
+
+#[test]
+fn session_delete_with_its_branch() {
+    let (params, Empty {}) = method::<SessionDelete>("method_session_delete.json");
+    assert!(params.delete_branch && params.force);
+}
+
+/// A session from a core that does not report branches has none.
+#[test]
+fn session_without_branch_loads() {
+    let session: Session = round_trip(&json!({
+        "id": "s1",
+        "project_id": "p1",
+        "title": "Fix the login",
+        "workdir": r"D:\Repos\Apps\Feresa",
+        "pinned": false,
+        "archived": false,
+        "status": "idle",
+        "unread": false,
+        "position": 0,
+        "created_ms": 1766200000000i64,
+        "updated_ms": 1766200000000i64
+    }));
+    assert_eq!(session.branch, None);
+}
+
+/// A session from a core that does not derive an unread mark is read.
+#[test]
+fn session_without_unread_loads() {
+    let session: Session = serde_json::from_value(json!({
+        "id": "s1",
+        "project_id": "p1",
+        "title": "Fix the login",
+        "workdir": r"D:\Repos\Apps\Feresa",
+        "pinned": false,
+        "archived": false,
+        "status": "idle",
+        "created_ms": 1766200000000i64,
+        "updated_ms": 1766200000000i64
+    }))
+    .unwrap();
+    assert!(!session.unread);
+}
+
+/// Protocol 1 clients send neither flag.
+#[test]
+fn session_flags_default_to_off() {
+    let create: SessionCreateParams = round_trip(&json!({ "project_id": "p1" }));
+    assert!(!create.worktree);
+    let delete: SessionDeleteParams = round_trip(&json!({ "session_id": "s1" }));
+    assert!(!delete.delete_branch && !delete.force);
+}
+
+#[test]
+fn session_delete_check() {
+    let (params, check) = method::<SessionDeleteCheck>("method_session_delete_check.json");
+    assert_eq!(params.session_id, SessionId("s1".into()));
+    let worktree = check.worktree.expect("the session has a worktree");
+    assert_eq!((worktree.uncommitted, worktree.unpushed), (2, 1));
+    assert!(!worktree.merged);
+
+    let without: DeleteCheck = round_trip(&json!({}));
+    assert_eq!(without.worktree, None);
+}
+
+#[test]
+fn thread_mark_read() {
+    let (params, Empty {}) = method::<ThreadMarkRead>("method_thread_mark_read.json");
+    assert_eq!(params.thread_id, ThreadId("t1".into()));
+}
+
+#[test]
+fn thread_remote_control() {
+    let (params, Empty {}) = method::<ThreadRemoteControl>("method_thread_remote_control.json");
+    assert!(params.enabled);
+}
+
+#[test]
+fn terminal_list() {
+    let (params, terminals) = method::<TerminalList>("method_terminal_list.json");
+    assert_eq!(params.session_id, SessionId("s1".into()));
+    let states: Vec<_> = terminals.iter().map(|t| (t.status, t.exit_code)).collect();
+    assert_eq!(
+        states,
+        [
+            (TerminalStatus::Running, None),
+            (TerminalStatus::Exited, Some(1))
+        ]
+    );
+}
+
+#[test]
+fn terminal_create() {
+    let (params, terminal) = method::<TerminalCreate>("method_terminal_create.json");
+    assert_eq!(terminal.session_id, params.session_id);
+    assert_eq!(terminal.id, TerminalId("m1".into()));
+}
+
+#[test]
+fn terminal_attach() {
+    let (params, attach) = method::<AttachTerminal>("method_terminal_attach.json");
+    assert_eq!(attach.terminal.id, params.terminal_id);
+    assert_eq!(attach.scrollback, "PS D:\\Repos\\Apps\\Feresa> ");
+}
+
+#[test]
+fn terminal_detach() {
+    let (params, Empty {}) = method::<TerminalDetach>("method_terminal_detach.json");
+    assert_eq!(params.terminal_id, TerminalId("m1".into()));
+}
+
+#[test]
+fn terminal_close() {
+    let (params, Empty {}) = method::<TerminalClose>("method_terminal_close.json");
+    assert_eq!(params.terminal_id, TerminalId("m1".into()));
+}
+
+#[test]
+fn terminal_input() {
+    let (params, Empty {}) = method::<TerminalInput>("method_terminal_input.json");
+    assert_eq!(params.data, "git status\r");
+}
+
+#[test]
+fn terminal_resize() {
+    let (params, Empty {}) = method::<TerminalResize>("method_terminal_resize.json");
+    assert_eq!((params.cols, params.rows), (120, 30));
+}
+
+#[test]
+fn changes_list() {
+    let (params, changes) = method::<ChangesList>("method_changes_list.json");
+    assert_eq!(params.session_id, SessionId("s1".into()));
+    assert!(changes.is_git);
+    let renamed = &changes.files[1];
+    assert_eq!(renamed.change, FileChange::Renamed);
+    assert_eq!(renamed.old_path.as_deref(), Some("src/github/prs.rs"));
+    assert!(changes.files[2].binary);
+}
+
+#[test]
+fn changes_diff() {
+    let (params, diff) = method::<ChangesDiff>("method_changes_diff.json");
+    assert_eq!(diff.path, params.path);
+    assert_eq!(diff.hunks[0].lines.len(), 4);
+}
+
+#[test]
+fn changes_discard() {
+    let (params, Empty {}) = method::<ChangesDiscard>("method_changes_discard.json");
+    assert_eq!(params.path, "src/github/issues.rs");
+}
+
+#[test]
+fn terminal_output_event() {
+    let output = event::<OnTerminalOutput>("event_terminal_output.json");
+    assert_eq!(output.terminal_id, TerminalId("m1".into()));
+    assert_eq!(output.data, "On branch main\r\n");
+}
+
+#[test]
+fn terminal_changed_event() {
+    let terminal = event::<OnTerminalChanged>("event_terminal_changed.json");
+    assert_eq!(
+        (terminal.status, terminal.exit_code),
+        (TerminalStatus::Exited, Some(0))
+    );
+}
+
+#[test]
+fn terminal_removed_event() {
+    let removed = event::<OnTerminalRemoved>("event_terminal_removed.json");
+    assert_eq!(removed.terminal_id, TerminalId("m1".into()));
+}
+
+#[test]
+fn thread_alert_event() {
+    let alert = event::<OnThreadAlert>("event_thread_alert.json");
+    assert_eq!(alert.kind, AlertKind::Approval);
+    assert_eq!(alert.item_id, Some(ItemId("i4".into())));
+    assert_eq!(alert.session_id, SessionId("s1".into()));
+
+    let finished: ThreadAlert = round_trip(&json!({
+        "thread_id": "t1",
+        "session_id": "s1",
+        "kind": "finished",
+        "text": "Done"
+    }));
+    assert_eq!(finished.item_id, None);
+}
+
+#[test]
+fn method_names_are_unique_and_match_the_table() {
+    let unique: BTreeSet<&str> = METHOD_NAMES.iter().copied().collect();
+    assert_eq!(
+        unique.len(),
+        METHOD_NAMES.len(),
+        "a method name is used twice"
+    );
+    let table = BTreeSet::from([
+        "hello",
+        "project.list",
+        "project.add",
+        "project.remove",
+        "project.reorder",
+        "project.update",
+        "session.list",
+        "session.create",
+        "session.update",
+        "session.reorder",
+        "session.delete",
+        "thread.list",
+        "thread.create",
+        "thread.open",
+        "thread.close",
+        "thread.items",
+        "thread.send",
+        "thread.stop",
+        "thread.send_now",
+        "thread.stop_task",
+        "thread.prewarm",
+        "thread.retry",
+        "thread.rename",
+        "thread.set_model",
+        "thread.set_mode",
+        "thread.answer_approval",
+        "thread.answer_question",
+        "thread.answer_plan",
+        "files.search",
+        "files.exist",
+        "image.get",
+        "core.shutdown",
+        "core.handover",
+        "thread.mark_read",
+        "thread.remote_control",
+        "thread.context",
+        "session.delete_check",
+        "terminal.list",
+        "terminal.create",
+        "terminal.attach",
+        "terminal.detach",
+        "terminal.close",
+        "terminal.input",
+        "terminal.resize",
+        "changes.list",
+        "changes.diff",
+        "changes.discard",
+        "github.status",
+        "github.counts",
+        "github.meta",
+        "github.list",
+        "github.issue",
+        "github.pull",
+        "github.pull_files",
+        "github.summary",
+        "github.create_issue",
+        "github.write_issue",
+        "github.write_issue_stop",
+        "github.comment",
+        "github.set_state",
+        "github.pr_preview",
+        "github.create_pr",
+        "github.image",
+        "draft.list",
+        "draft.get",
+        "draft.create",
+        "draft.update",
+        "draft.discard",
+        "draft.post",
+    ]);
+    assert_eq!(unique, table);
+}
+
+#[test]
+fn event_names_are_unique_and_match_the_table() {
+    let unique: BTreeSet<&str> = EVENT_NAMES.iter().copied().collect();
+    assert_eq!(
+        unique.len(),
+        EVENT_NAMES.len(),
+        "an event name is used twice"
+    );
+    let table = BTreeSet::from([
+        "thread.event",
+        "thread.changed",
+        "session.changed",
+        "project.changed",
+        "session.removed",
+        "project.removed",
+        "terminal.output",
+        "terminal.changed",
+        "terminal.removed",
+        "thread.alert",
+        "draft.changed",
+    ]);
+    assert_eq!(unique, table);
+}
+
+#[test]
+fn github_summary() {
+    let summary: GithubSummary = golden("github_summary.json");
+    assert_eq!(summary.kind, GithubKind::Pull);
+    assert_eq!(summary.checks.map(|c| c.state), Some(CheckState::Pending));
+    assert_eq!(summary.review, Some(ReviewDecision::Approved));
+    assert!(summary.avatar_url.is_some());
+}
+
+#[test]
+fn method_github_issue_cached() {
+    let (params, issue) = method::<GithubIssueGet>("method_github_issue_cached.json");
+    assert_eq!(params.cached, Some(true));
+    assert!(issue.summary.avatar_url.is_some());
+    let TimelineEntry::Event(event) = &issue.timeline[1] else {
+        panic!("not an event");
+    };
+    assert_eq!(event.actor.as_deref(), Some("octocat"));
+    assert!(event.avatar_url.is_some());
+}
+
+#[test]
+fn method_github_meta() {
+    let (_, meta) = method::<GithubMetaGet>("method_github_meta.json");
+    assert_eq!(meta.viewer, "KaiC5504");
+    assert!(meta.viewer_avatar_url.is_some());
+}
+
+#[test]
+fn timeline_entry_review() {
+    let entry: TimelineEntry = golden("timeline_entry_review.json");
+    let TimelineEntry::Review(review) = entry else {
+        panic!("not a review");
+    };
+    assert_eq!(review.state, ReviewState::ChangesRequested);
+    assert!(review.avatar_url.is_some());
+    assert_eq!(review.comments[0].line, Some(42));
+}
+
+#[test]
+fn issue_draft() {
+    let draft: IssueDraft = golden("issue_draft.json");
+    assert_eq!(draft.state, DraftState::Posted);
+    assert_eq!(draft.posted.map(|link| link.number), Some(61));
+}
+
+#[test]
+fn item_issue_draft() {
+    let item: Item = golden("item_issue_draft.json");
+    let ItemBody::IssueDraft { draft_id, .. } = item.body else {
+        panic!("not an issue draft");
+    };
+    assert_eq!(draft_id.as_deref(), Some("d-k3x9qa"));
+}
+
+#[test]
+fn session_with_links() {
+    let session: Session = golden("session_with_links.json");
+    assert_eq!(session.issue.map(|link| link.number), Some(57));
+    assert_eq!(session.pull.map(|link| link.kind), Some(GithubKind::Pull));
+}
+
+#[test]
+fn github_image_full_size() {
+    let (params, image) = method::<GithubImage>("method_github_image.json");
+    assert!(params.full);
+    assert_eq!(image.media_type, "image/png");
+
+    // Protocol 3 windows ask without it, for the copy sized for the page.
+    let page: GithubImageParams = round_trip(&json!({ "url": params.url }));
+    assert!(!page.full);
+}
+
+#[test]
+fn error_code_github_unavailable() {
+    let code: ErrorCode = round_trip(&json!("github_unavailable"));
+    assert_eq!(code, ErrorCode::GithubUnavailable);
+}

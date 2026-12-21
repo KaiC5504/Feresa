@@ -1,0 +1,211 @@
+[
+  {
+    "before": {
+      "seq": 0,
+      "items": [],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "seq": 1,
+    "event": {
+      "type": "upsert",
+      "item": {
+        "id": "s",
+        "turn_id": "u1",
+        "at_ms": 1766200000000,
+        "body": {
+          "type": "tool_step",
+          "kind": "command",
+          "title": "ls",
+          "status": "running",
+          "input": {
+            "command": "ls"
+          }
+        }
+      }
+    },
+    "after": {
+      "seq": 1,
+      "items": [
+        {
+          "id": "s",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "running",
+            "input": {
+              "command": "ls"
+            }
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "verdict": "ok"
+  },
+  {
+    "before": {
+      "seq": 1,
+      "items": [
+        {
+          "id": "s",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "running",
+            "input": {
+              "command": "ls"
+            }
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "seq": 2,
+    "event": {
+      "type": "text_delta",
+      "item_id": "s",
+      "field": "output",
+      "text": "a\n"
+    },
+    "after": {
+      "seq": 2,
+      "items": [
+        {
+          "id": "s",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "running",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "command",
+              "output": "a\n",
+              "truncated": false
+            }
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "verdict": "ok"
+  },
+  {
+    "before": {
+      "seq": 2,
+      "items": [
+        {
+          "id": "s",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "running",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "command",
+              "output": "a\n",
+              "truncated": false
+            }
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "seq": 3,
+    "event": {
+      "type": "text_delta",
+      "item_id": "s",
+      "field": "output",
+      "text": "b\n"
+    },
+    "after": {
+      "seq": 3,
+      "items": [
+        {
+          "id": "s",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "tool_step",
+            "kind": "command",
+            "title": "ls",
+            "status": "running",
+            "input": {
+              "command": "ls"
+            },
+            "result": {
+              "type": "command",
+              "output": "a\nb\n",
+              "truncated": false
+            }
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "verdict": "ok"
+  }
+]

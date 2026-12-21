@@ -1,0 +1,915 @@
+import { batch, createEffect, createMemo, createSignal, lazy, Match, on, onCleanup, Show, Switch } from "solid-js";
+import "./App.css";
+import { movedPath, typedText } from "./chat/attachments";
+import { ChatView } from "./chat/ChatView";
+import { chatDraftKey, joinDrafts, returnDraft } from "./chat/drafts";
+import { openLink } from "./chat/links";
+import { LinksContext } from "./chat/linksContext";
+import { pickingFiles } from "./chat/fileDrop";
+import { latestMeta } from "./chat/metaCache";
+import { shownPath } from "./chat/paths";
+import type { ThreadStore } from "./chat/threadStore";
+import { ConnectionContext, useConnection } from "./client/connection";
+import { DiffTab } from "./diff/DiffTab";
+import { DraftsContext } from "./drafts/context";
+import { DraftList } from "./drafts/DraftList";
+import type { WsConnection } from "./client/ws";
+import { AddProject } from "./flows/AddProject";
+import { ConnectionBanner } from "./flows/ConnectionBanner";
+import { ConfirmDialog, DeleteWorktreeDialog, RenameDialog } from "./flows/Dialog";
+import { EmptyState, LoadingState } from "./flows/EmptyState";
+import { Menu, type MenuEntry, type Point } from "./flows/Menu";
+import { agentNames, createNewChat, createNewTerminal, newTabEntries } from "./flows/NewChat";
+import { newSessionProject } from "./flows/NewSession";
+import { createNotice, Notice } from "./flows/Notice";
+import { GithubPage } from "./github/GithubPage";
+import { githubItemOf } from "./github/links";
+import { createGithubStore } from "./github/store";
+import { createRestoredNotice } from "./flows/restored";
+import { pickedAgent, type Start, StartPage, startDraftKey } from "./flows/StartPage";
+import { ChangesCard } from "./panel/ChangesCard";
+import { createPanelTurns } from "./panel/GithubCards";
+import { keepLimits, PanelCards } from "./panel/PanelCards";
+import type { GithubLink } from "./protocol/GithubLink";
+import type { Project } from "./protocol/Project";
+import type { RateLimit } from "./protocol/RateLimit";
+import type { Session } from "./protocol/Session";
+import type { Thread } from "./protocol/Thread";
+import type { ThreadStatus } from "./protocol/ThreadStatus";
+import { Frame } from "./shell/Frame";
+import type { AppShell, UpdateShell } from "./shell/host";
+import { Island } from "./shell/Island";
+import { createPanelMotion, prefersReducedMotion, ToggleSlot } from "./shell/panelMotion";
+import { PanelToggle } from "./shell/PanelToggle";
+import { createPanelSize, RightPanel } from "./shell/RightPanel";
+import { Sidebar } from "./shell/Sidebar";
+import { type TabStatus, TabStrip } from "./shell/TabStrip";
+import { TitleBar } from "./shell/TitleBar";
+import { createAppState, holdSends, messageOf, StartFailed, type TabRef } from "./state/app";
+import { createNotifier } from "./state/notify";
+import { createUpdater, takeHandover } from "./state/update";
+import { parseTabKey, tabKey } from "./state/tabs";
+import { Button } from "./ui/Button";
+import { Icon } from "./ui/Icon";
+
+type Asking =
+  | { kind: "delete"; session: Session }
+  | { kind: "rename"; session: Session }
+  | { kind: "renameChat"; thread: Thread }
+  | { kind: "remove"; project: Project }
+  | { kind: "quit"; working: number }
+  | { kind: "update"; running: string };
+
+const tabStatus: Record<ThreadStatus, TabStatus | undefined> = {
+  idle: undefined,
+  starting: "running",
+  running: "running",
+  resuming: "running",
+  needs_approval: "needs_you",
+  needs_answer: "needs_you",
+  failed: "failed",
+};
+
+/** A chat whose turn is over while agents it started in the background still work is working. */
+function threadTabStatus(thread: Thread): TabStatus | undefined {
+  if (thread.status === "idle" && (thread.background_agents ?? 0) > 0) return "running";
+  return tabStatus[thread.status];
+}
+
+const KEPT = "The folder and its files stay as they are.";
+const PANEL_KEY = "feresa.panel";
+const PANEL_MIN_W = 1180;
+/** How long the word that Feresa updated stays while the window is in front; a window updated behind waits for the owner. */
+const UPDATED_FOR_MS = 5_000;
+const UPDATED_TICK_MS = 250;
+const RESTART_STOPS = "Agents and terminals stop and carry on after the restart.";
+const ROLLED_BACK = "The update did not work, so Feresa went back to the version before. Nothing was stopped.";
+/** How long a failed first send waits to learn which chips the worktree has before giving them back as they were. */
+const EXIST_WAIT_MS = 1_000;
+
+// xterm loads with the first terminal tab, not with the window.
+const TerminalView = lazy(() => import("./terminal/TerminalView").then((m) => ({ default: m.TerminalView })));
+
+export function App(props: {
+  pickFolder?(): Promise<string | undefined>;
+  shell?: AppShell;
+  updates?: UpdateShell;
+}) {
+  const conn = useConnection();
+  // The project whose start page is open; nothing is made in the core until its first message.
+  const [startIn, setStartIn] = createSignal<string>();
+  const state = createAppState(conn, () => startIn() !== undefined);
+  const chatConnection = holdSends(conn);
+  // What the GitHub page read stays for the window, so it shows at once each time the page opens again.
+  const githubStore = createGithubStore(conn);
+  // Only the WebSocket connection keeps its last failure, the core's hello and its endpoint's word; the fake one has none.
+  const { lastError, hello, rolledBack } = conn as Partial<Pick<WsConnection, "lastError" | "hello" | "rolledBack">>;
+  const [rollbackDismissed, setRollbackDismissed] = createSignal(false);
+  const notice = createNotice();
+  const restored = createRestoredNotice(() => hello?.());
+  const newChat = createNewChat(state, notice.attempt);
+  const newTerminal = createNewTerminal(state, notice.attempt);
+  // Only a window an update started gets one: what the window before it showed, and a word that it updated.
+  const handover = takeHandover();
+  const [updated, setUpdated] = createSignal(handover !== undefined);
+  if (handover !== undefined) {
+    let seen = 0;
+    const timer = setInterval(() => {
+      if (document.hasFocus()) seen += UPDATED_TICK_MS;
+      if (seen < UPDATED_FOR_MS) return;
+      setUpdated(false);
+      clearInterval(timer);
+    }, UPDATED_TICK_MS);
+    onCleanup(() => clearInterval(timer));
+  }
+  const [sidebarHidden, setSidebarHidden] = createSignal(handover?.sidebarHidden ?? false);
+  const sidebarMotion = createPanelMotion(() => !sidebarHidden());
+  const [panelHidden, setPanelHidden] = createSignal(localStorage.getItem(PANEL_KEY) === "hidden");
+  const panelSize = createPanelSize();
+  const [wide, setWide] = createSignal(window.innerWidth >= PANEL_MIN_W);
+  const onResize = () => setWide(window.innerWidth >= PANEL_MIN_W);
+  window.addEventListener("resize", onResize);
+  onCleanup(() => window.removeEventListener("resize", onResize));
+  const [chatStore, setChatStore] = createSignal<ThreadStore>();
+  // The panel shows for any tab of a session once its tabs are up: chat cards with a chat in front, Changes always.
+  // Hidden while the start page or the GitHub page covers the tabs: a click on its Changes card would open a diff behind the page.
+  const panelSession = () =>
+    shownKey() === undefined || startIn() !== undefined || state.github() !== undefined
+      ? undefined
+      : state.selectedSession()?.id;
+  // Usage windows belong to the account, so the last ones any chat reported stay shown in every chat.
+  const [limits, setLimits] = createSignal<RateLimit[]>();
+  createEffect(() => {
+    const reported = chatStore()?.meta().rate_limits;
+    if (reported !== undefined) setLimits((before) => keepLimits(before, reported));
+  });
+  const holdStore = (store: ThreadStore) => {
+    setChatStore(() => store);
+    return () => setChatStore((now) => (now === store ? undefined : now));
+  };
+  // Each panel's button is on the panel while it shows and in the tab row while it is hidden; a
+  // press from the tab row hands the keyboard to the button on the panel that comes in.
+  let sidebarButton: HTMLButtonElement | undefined;
+  let sidebarRowButton: HTMLButtonElement | undefined;
+  let panelButton: HTMLButtonElement | undefined;
+  let panelRowButton: HTMLButtonElement | undefined;
+  function toggleSidebar() {
+    const fromRow = document.activeElement === sidebarRowButton;
+    setSidebarHidden((hidden) => !hidden);
+    if (fromRow && !sidebarHidden()) sidebarButton?.focus();
+  }
+  function togglePanel() {
+    const fromRow = document.activeElement === panelRowButton;
+    const hidden = !panelHidden();
+    setPanelHidden(hidden);
+    try {
+      localStorage.setItem(PANEL_KEY, hidden ? "hidden" : "shown");
+    } catch {
+      // A full or blocked storage only forgets the choice for the next start.
+    }
+    if (fromRow && !hidden) panelButton?.focus();
+  }
+  const [menu, setMenu] = createSignal<{ at: Point; label: string; entries: MenuEntry[] }>();
+  const [asking, setAsking] = createSignal<Asking>();
+  const startProject = () => state.projects().find((p) => p.id === startIn());
+  const openStart = (projectId?: string) => {
+    const target = newSessionProject(state, projectId);
+    state.setStartFrom();
+    if (target !== undefined) setStartIn(target);
+  };
+  /** The project's start page, starting from an issue or pull request; nothing is made until the owner sends. */
+  const startFromGithub = (projectId: string, from: GithubLink) =>
+    batch(() => {
+      openStart(projectId);
+      state.setStartFrom(from);
+    });
+  // Remounted only when the project or the issue it starts from changes, so a list refresh keeps what is typed.
+  const startTarget = createMemo(
+    () => {
+      const project = startProject();
+      return project === undefined ? undefined : { project, from: state.startFrom() };
+    },
+    undefined,
+    {
+      equals: (a, b) =>
+        a?.project.id === b?.project.id && a?.from?.kind === b?.from?.kind && a?.from?.number === b?.from?.number,
+    },
+  );
+  const repoOf = (projectId: string) => {
+    const github = state.projects().find((p) => p.id === projectId)?.github;
+    return github === undefined ? undefined : `${github.owner}/${github.repo}`;
+  };
+  /** Opens an issue or pull request on the GitHub page, in the project whose repository it is in. */
+  const openGithubLink = (link: GithubLink, projectId?: string) => {
+    const owner =
+      projectId ??
+      state
+        .projects()
+        .find((p) => p.github !== undefined && link.url.toLowerCase().includes(`github.com/${repoOf(p.id)?.toLowerCase()}/`))
+        ?.id;
+    if (owner === undefined) {
+      openLink(link.url);
+      return;
+    }
+    setStartIn();
+    state.showGithub({ projectId: owner, kind: link.kind, open: { kind: link.kind, number: link.number } });
+  };
+  const sessionNamed = (id: string) => state.sessions().find((s) => s.id === id);
+  /** A link to an issue or pull request of the project in view opens on the GitHub page; any other, outside. */
+  const openUrl = (href: string | null) => {
+    const item = href === null ? undefined : githubItemOf(href);
+    const projectId = state.github()?.projectId ?? state.selectedSession()?.project_id;
+    if (item !== undefined && projectId !== undefined && repoOf(projectId)?.toLowerCase() === item.repo) {
+      openGithubLink(item.link, projectId);
+      return;
+    }
+    openLink(href);
+  };
+  const draftsEnv = { repoOf, openIssue: (link: GithubLink) => openGithubLink(link) };
+  createEffect(
+    on(startIn, (projectId) => {
+      if (projectId === undefined) state.setStartFrom();
+    }),
+  );
+  const showGithub = () => {
+    setStartIn();
+    state.showGithub();
+  };
+  // A stand-in giving way to the session it stood for is not the owner moving on.
+  createEffect(
+    on(
+      () => state.selectedSession()?.id,
+      (id, before) => {
+        if (before === undefined || state.madeFor(before) !== id) setStartIn();
+      },
+      { defer: true },
+    ),
+  );
+  createEffect(() => {
+    if (startIn() !== undefined && state.lists().state === "ready" && startProject() === undefined) setStartIn();
+  });
+  // After the effect above, which closes the start page when the first session gets selected.
+  let reopenStart = handover?.startIn;
+  createEffect(
+    on([() => state.lists().state, () => state.selectedSession()?.id], ([lists]) => {
+      if (reopenStart === undefined || lists !== "ready") return;
+      const projectId = reopenStart;
+      reopenStart = undefined;
+      openStart(projectId);
+    }),
+  );
+
+  function start(projectId: string, picked: Start) {
+    const from = state.startFrom();
+    const { made } = state.startSession(projectId, from === undefined ? picked : { ...picked, from });
+    setStartIn();
+    // Focus was on the page that just went; the new chat's message box takes it, as after any send.
+    queueMicrotask(() => document.querySelector<HTMLTextAreaElement>(".chat-view .composer-input")?.focus());
+    const attachments = picked.attachments ?? [];
+    const images = picked.shown?.images ?? picked.images.map((image) => ({ ...image, name: "Image" }));
+    made.then(
+      ({ sessionId, threadId, sent }) => {
+        // Chips hold full paths in the project folder; a worktree session's chat must point at its own copy,
+        // but only where the worktree has one: untracked and ignored files stay where they are.
+        const projectPath = state.projects().find((p) => p.id === projectId)?.path;
+        const session = sessionNamed(sessionId);
+        // The check never holds the handback for long: a box the owner starts typing in takes no returned text.
+        const inSession = async <T extends { path: string }>(files: T[]): Promise<T[]> => {
+          if (projectPath === undefined || session?.worktree === undefined || conn.state() !== "open") return files;
+          const inside = files.map((file) => shownPath(file.path, projectPath));
+          const asked = inside.filter((path, i) => path !== files[i]?.path && path !== ".");
+          const there =
+            asked.length === 0
+              ? []
+              : await Promise.race([
+                  conn.request("files.exist", { session_id: sessionId, paths: asked }).catch(() => undefined),
+                  new Promise<undefined>((resolve) => setTimeout(resolve, EXIST_WAIT_MS)),
+                ]);
+          if (there === undefined) return files;
+          return files.map((file, i) => {
+            const path = inside[i]!;
+            const moved = path === "." || (path !== file.path && there[asked.indexOf(path)] === true);
+            return moved ? { ...file, path: movedPath(file.path, projectPath, session.workdir) } : file;
+          });
+        };
+        sent.catch(async (error: unknown) =>
+          returnDraft(chatDraftKey(threadId), {
+            text: typedText(picked.text, attachments),
+            images,
+            files: await inSession(picked.shown?.files ?? attachments),
+            problem: messageOf(error),
+          }),
+        );
+      },
+      // Nothing was made: the message, and whatever followed it in the chat, goes back to the start
+      // page it was sent from. The page opens only if the chat was still in front.
+      (error: unknown) => {
+        if (!state.projects().some((p) => p.id === projectId)) return;
+        const first = { text: typedText(picked.text, attachments), images, files: picked.shown?.files ?? attachments };
+        const failed = error instanceof StartFailed ? error : undefined;
+        const back = (failed?.after ?? []).reduce(joinDrafts, first);
+        batch(() => {
+          returnDraft(startDraftKey(projectId, from), { ...back, problem: messageOf(error) });
+          if (failed?.shown === false) {
+            const name = state.projects().find((p) => p.id === projectId)?.name ?? "the project";
+            notice.tell(`The new session in ${name} could not be made: ${messageOf(error)} Its message is back on the start page.`);
+            return;
+          }
+          openStart(projectId);
+          state.setStartFrom(from);
+        });
+      },
+    );
+  }
+
+  /** Starts ticked issues on the picks the start page would open with, staying on the GitHub page. */
+  async function startIssues(projectId: string, issues: GithubLink[], together: boolean) {
+    const { model, effort, mode } = latestMeta();
+    return state.startIssues(
+      projectId,
+      issues,
+      together,
+      {
+        agent: pickedAgent(),
+        ...(model === undefined ? {} : { model }),
+        ...(effort === undefined ? {} : { effort }),
+        ...(mode === undefined ? {} : { mode }),
+      },
+      (threadId, text, error) =>
+        returnDraft(chatDraftKey(threadId), { text, images: [], files: [], problem: messageOf(error) }),
+    );
+  }
+
+  // Not a loading state: the lists, the session's tabs and the chat in front have come from the core.
+  const contentReady = () => {
+    if (state.lists().state === "loading") return false;
+    if (startIn() !== undefined || state.selectedSession() === undefined) return true;
+    if (state.tabsLoading()?.state !== "ready") return state.tabsLoading()?.state === "failed";
+    return state.frontTab()?.kind !== "chat" || chatStore()?.phase() === "ready" || chatStore()?.phase() === "failed";
+  };
+  // The folder and file pickers are Windows' own dialogs, so the page cannot see they are open.
+  const [picking, setPicking] = createSignal(0);
+  const updater =
+    props.updates === undefined
+      ? undefined
+      : createUpdater(chatConnection, state, props.updates, {
+          busy: () => picking() > 0 || pickingFiles(),
+          keep: () => ({ sidebarHidden: sidebarHidden(), startIn: startIn() }),
+          contentReady,
+          attempt: notice.attempt,
+        });
+  if (props.updates !== undefined) onCleanup(props.updates.onUpdateAsked(() => void askToUpdate()));
+
+  async function askToUpdate() {
+    const ready = updater?.ready();
+    if (updater === undefined || ready === undefined) return;
+    if (!ready.with_core || ready.seamless)
+      return void notice.attempt("Feresa could not update.", () => updater.apply(ready.with_core));
+    const running = await updater.running();
+    setAsking({ kind: "update", running });
+  }
+
+  const shell = props.shell;
+  if (shell !== undefined) {
+    const showChat = (sessionId: string, threadId: string) => {
+      const shown = state.showChat(sessionId, threadId);
+      if (shown) setStartIn();
+      return shown;
+    };
+    createNotifier(chatConnection, { ...state, showChat }, shell);
+    onCleanup(shell.onQuit(() => askToQuit(shell)));
+  }
+
+  async function quit(shell: AppShell) {
+    try {
+      await conn.request("core.shutdown", {});
+    } catch (error) {
+      // A core that dropped the connection is stopping or gone; Quit still closes the window.
+      if (conn.state() === "open") throw error;
+    }
+    await shell.exit();
+  }
+
+  function askToQuit(shell: AppShell) {
+    if (conn.state() !== "open") return void shell.exit();
+    const working = state.sessions().filter((s) => s.status === "running" || s.status === "needs_you").length;
+    if (working > 0) setAsking({ kind: "quit", working });
+    else void notice.attempt("Feresa could not stop its core.", () => quit(shell));
+  }
+
+  async function pickFolder() {
+    setPicking((n) => n + 1);
+    try {
+      return await props.pickFolder?.();
+    } finally {
+      setPicking((n) => n - 1);
+    }
+  }
+  const listsFailed = () => {
+    const lists = state.lists();
+    return lists.state === "failed" ? lists.message : undefined;
+  };
+  const tabsFailed = () => {
+    const tabs = state.tabsLoading();
+    return tabs?.state === "failed" ? tabs.message : undefined;
+  };
+  const tabLabel = (tab: TabRef) => {
+    if (tab.kind === "chat") return state.thread(tab.id)?.title ?? "";
+    if (tab.kind === "terminal") return state.terminal(tab.id)?.title ?? "Terminal";
+    if (tab.path === "*") return "All changes";
+    return tab.path.split(/[\\/]/).pop() ?? tab.path;
+  };
+  // Only chat tabs carry a status and an unread mark; terminals and diffs have neither.
+  const tabItems = () =>
+    state.tabs().map((tab) => {
+      const thread = tab.kind === "chat" ? state.thread(tab.id) : undefined;
+      return {
+        id: tabKey(tab),
+        label: tabLabel(tab),
+        status: thread === undefined ? undefined : threadTabStatus(thread),
+        unread: thread?.unread,
+        claude: thread?.agent === "claude",
+      };
+    });
+  const frontKey = () => {
+    const front = state.frontTab();
+    return front === undefined ? undefined : tabKey(front);
+  };
+  // While a session first loads its chat list, the tab in view stays until the new one can be shown,
+  // so the message box is not swapped for a loading state for those frames.
+  const shownKey = createMemo<string | undefined>((before) => {
+    const key = frontKey();
+    if (key !== undefined) return key;
+    // Not asked for yet counts as loading: the selection changes a moment before the list is requested.
+    const tabs = state.tabsLoading();
+    return tabs === undefined || tabs.state === "loading" ? before : undefined;
+  });
+  const shownChat = createMemo(() => {
+    const key = shownKey();
+    const tab = key === undefined ? undefined : parseTabKey(key);
+    return tab?.kind === "chat" ? tab.id : undefined;
+  });
+  const sessionOfThread = (threadId: string) => {
+    const sessionId = state.thread(threadId)?.session_id;
+    return state.sessions().find((s) => s.id === sessionId);
+  };
+  // The tabs stay with the tab in view: kept as they were until the session's chat list is in.
+  const shownTabs = createMemo<ReturnType<typeof tabItems>>((before) => {
+    const tabs = state.tabsLoading();
+    return tabs === undefined || tabs.state === "loading" ? before : tabItems();
+  }, []);
+  const byKey = (act: (tab: TabRef) => void) => (key: string) => {
+    const tab = parseTabKey(key);
+    if (tab !== undefined) act(tab);
+  };
+  const chatOfKey = (key: string) => {
+    const tab = parseTabKey(key);
+    return tab?.kind === "chat" ? state.thread(tab.id) : undefined;
+  };
+
+  function renameChat(key: string) {
+    const thread = chatOfKey(key);
+    if (thread !== undefined && !state.standIn(thread.id)) setAsking({ kind: "renameChat", thread });
+  }
+
+  function tabMenu(key: string, at: Point) {
+    const tab = parseTabKey(key);
+    const thread = chatOfKey(key);
+    if (tab !== undefined && thread === undefined) {
+      setMenu({ at, label: tabLabel(tab), entries: [{ label: "Close", onSelect: () => state.closeTab(tab) }] });
+      return;
+    }
+    if (thread === undefined || state.standIn(thread.id)) return;
+    setMenu({
+      at,
+      label: thread.title,
+      entries: [
+        { label: "Rename", onSelect: () => setAsking({ kind: "renameChat", thread }) },
+        { label: "Close", onSelect: () => state.closeTab({ kind: "chat", id: thread.id }) },
+      ],
+    });
+  }
+
+  function cycleTab(step: number) {
+    const tabs = state.tabs();
+    if (tabs.length === 0) return;
+    const at = tabs.findIndex((t) => tabKey(t) === frontKey());
+    state.selectTab(tabs[(at + step + tabs.length) % tabs.length]!);
+  }
+
+  // A session or chat still being made has nothing to add to, rename or close yet.
+  function addTab(button: HTMLElement) {
+    if (state.standIn(state.selectedSession()?.id ?? "")) return;
+    const box = button.getBoundingClientRect();
+    setMenu({
+      at: { x: box.left, y: box.bottom + 4 },
+      label: "New tab",
+      entries: newTabEntries(state, (agent) => void newChat(agent), () => void newTerminal()),
+    });
+  }
+
+  function sessionMenu(sessionId: string, at: Point) {
+    const session = state.sessions().find((s) => s.id === sessionId);
+    if (session === undefined || state.standIn(sessionId)) return;
+    setMenu({
+      at,
+      label: session.title,
+      entries: [
+        { label: "Rename", onSelect: () => setAsking({ kind: "rename", session }) },
+        {
+          label: session.pinned ? "Unpin" : "Pin",
+          onSelect: () =>
+            void notice.attempt(`Could not ${session.pinned ? "unpin" : "pin"} the session.`, () =>
+              state.pinSession(session.id, !session.pinned),
+            ),
+        },
+        { label: "Delete session", onSelect: () => setAsking({ kind: "delete", session }) },
+      ],
+    });
+  }
+
+  function projectMenu(projectId: string, at: Point) {
+    const project = state.projects().find((p) => p.id === projectId);
+    if (project === undefined) return;
+    setMenu({
+      at,
+      label: project.name,
+      entries: [
+        { label: `New session in ${project.name}`, onSelect: () => openStart(project.id) },
+        { label: "Remove project", onSelect: () => setAsking({ kind: "remove", project }) },
+      ],
+    });
+  }
+
+  const panelWanted = () => (!panelHidden() && wide() ? panelSession() : undefined);
+  // At start the panel is simply there when the first session's tabs come up, rather than easing in.
+  // Marked a microtask later, so the change that first shows a session still reads as unseen.
+  let sessionSeen = false;
+  createEffect(() => {
+    if (panelSession() !== undefined && !sessionSeen) queueMicrotask(() => (sessionSeen = true));
+  });
+  const panelMotion = createPanelMotion(
+    () => panelWanted() !== undefined,
+    () => !sessionSeen || prefersReducedMotion(),
+  );
+  // While it closes, the panel keeps the session it showed, so its cards fade out with it.
+  const panelShown = createMemo<string | undefined>((last) =>
+    panelMotion.mounted() ? (panelWanted() ?? last) : undefined,
+  );
+  // Only while the owner has hidden it: a panel hidden by a narrow window or a page in front has no button.
+  const panelRowShown = () => panelHidden() && wide() && panelSession() !== undefined;
+
+  // `code` names the key's place, so the shortcuts stay put on any keyboard layout.
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (!event.ctrlKey || event.altKey || event.metaKey || event.repeat) return;
+    if (asking() !== undefined) return;
+    // The tabs are behind the start page or the GitHub page, so what acts on them waits until it closes.
+    const covered = startProject() !== undefined || state.github() !== undefined;
+    if (covered && ["Tab", "KeyT", "KeyW", "Backquote"].includes(event.code)) return;
+    if (event.code === "Tab") cycleTab(event.shiftKey ? -1 : 1);
+    else if (event.shiftKey && event.code === "KeyB") togglePanel();
+    else if (event.shiftKey) return;
+    else if (event.code === "KeyB") toggleSidebar();
+    else if (event.code === "KeyT") void newChat("claude");
+    else if (event.code === "KeyW") {
+      const front = state.frontTab();
+      if (front !== undefined) state.closeTab(front);
+    } else if (event.code === "KeyN") openStart();
+    else if (event.code === "Backquote") void newTerminal();
+    else return;
+    event.preventDefault();
+  };
+  window.addEventListener("keydown", onKeyDown);
+  onCleanup(() => window.removeEventListener("keydown", onKeyDown));
+
+  return (
+    <ConnectionContext.Provider value={chatConnection}>
+      <Frame
+        motion={sidebarMotion}
+        sidebarToggle={() => sidebarRowButton}
+        sidebar={
+          <Sidebar
+            projects={state.projects()}
+            sessions={state.sessions()}
+            selected={state.github() === undefined || startProject() !== undefined ? state.selectedSession()?.id : undefined}
+            unread={state.unreadSessions()}
+            toggle={<PanelToggle panel="sidebar" hidden={sidebarHidden()} onToggle={toggleSidebar} ref={sidebarButton} />}
+            github={{ selected: state.github() !== undefined && startProject() === undefined, onOpen: showGithub }}
+            onSelect={(sessionId) => {
+              setStartIn();
+              state.selectSession(sessionId);
+            }}
+            onNewSession={openStart}
+            onSessionMenu={sessionMenu}
+            onProjectMenu={projectMenu}
+            onReorderSessions={(ids) =>
+              void notice.attempt("Could not move the session.", () => state.reorderSessions(ids))
+            }
+            onReorderProjects={(ids) =>
+              void notice.attempt("Could not move the project.", () => state.reorderProjects(ids))
+            }
+            onCollapse={(projectId, collapsed) =>
+              void notice.attempt(`Could not ${collapsed ? "fold" : "unfold"} the project.`, () =>
+                state.collapseProject(projectId, collapsed),
+              )
+            }
+            action={<AddProject icon label="Add project folder" pickFolder={pickFolder} addProject={state.addProject} />}
+          />
+        }
+      >
+        <LinksContext.Provider value={openUrl}>
+        <DraftsContext.Provider value={draftsEnv}>
+        <Island>
+          <div class="app-top" data-drag-region>
+            <ToggleSlot side="start" open={sidebarHidden()} moving={sidebarMotion.moving()}>
+              <PanelToggle panel="sidebar" hidden={sidebarHidden()} onToggle={toggleSidebar} ref={sidebarRowButton} />
+            </ToggleSlot>
+            <Show when={state.selectedSession() && startProject() === undefined && state.github() === undefined}>
+              <TabStrip
+                tabs={shownTabs()}
+                selected={shownKey()}
+                onSelect={byKey(state.selectTab)}
+                onClose={byKey(state.closeTab)}
+                onRename={renameChat}
+                onMenu={tabMenu}
+                onAdd={addTab}
+              />
+            </Show>
+            <TitleBar>
+              <ToggleSlot side="end" open={panelRowShown()} moving={panelMotion.moving()}>
+                <PanelToggle panel="right" hidden={panelHidden()} onToggle={togglePanel} ref={panelRowButton} />
+                <span class="titlebar-sep" aria-hidden="true" />
+              </ToggleSlot>
+            </TitleBar>
+          </div>
+          <div class="app-body">
+            <main class="app-chat">
+              <div class="app-notices">
+                <ConnectionBanner state={state.connection()} everOpen={state.everOpen()} reason={lastError?.()} />
+                <Notice message={restored.message()} onDismiss={restored.dismiss} />
+                <Notice message={notice.message()} onDismiss={notice.dismiss} />
+                <Notice
+                  message={rolledBack?.() && !rollbackDismissed() ? ROLLED_BACK : undefined}
+                  onDismiss={() => setRollbackDismissed(true)}
+                />
+                <Show when={updated()}>
+                  <div class="banner" role="status">
+                    {handover?.nothingStopped ? "Updated, nothing was stopped" : "Feresa updated."}
+                  </div>
+                </Show>
+                <Show when={updater?.waitingForQuiet() && updater.ready()}>
+                  <div class="banner app-update" role="status">
+                    <span>Update waits until nothing is running</span>
+                    <Button kind="primary" onClick={() => void askToUpdate()}>Update now</Button>
+                  </div>
+                </Show>
+                <Show when={!updater?.waiting() && !updater?.waitingForQuiet() && updater?.ready()}>
+                  {(ready) => (
+                    <div class="banner app-update" role="status">
+                      <span>Update ready</span>
+                      <Show when={ready().with_core && !ready().seamless}>
+                        <span class="banner-reason">Running chats restart and pick up again.</span>
+                      </Show>
+                      <Button kind="primary" onClick={() => void askToUpdate()}>Update</Button>
+                    </div>
+                  )}
+                </Show>
+              </div>
+              <Switch>
+                <Match when={state.lists().state === "loading"}>
+                  <LoadingState />
+                </Match>
+                <Match when={listsFailed()}>
+                  {(message) => (
+                    <EmptyState title="Feresa could not load your projects" text={message()}>
+                      <Button onClick={() => void state.reload()}>Try again</Button>
+                    </EmptyState>
+                  )}
+                </Match>
+                <Match when={startTarget()} keyed>
+                  {({ project, from }) => (
+                    <StartPage
+                      project={project}
+                      from={from}
+                      onStart={(picked) => start(project.id, picked)}
+                      onLeave={() => setStartIn()}
+                    />
+                  )}
+                </Match>
+                <Match when={state.github()}>
+                  {(view) => (
+                    <GithubPage
+                      projects={state.projects()}
+                      sessions={state.sessions()}
+                      view={view()}
+                      onView={state.showGithub}
+                      store={githubStore}
+                      onStart={startFromGithub}
+                      onStartIssues={startIssues}
+                      leftover={state.leftover}
+                      drafts={(projectId) => <DraftList projectId={projectId} onOpenIssue={(link) => openGithubLink(link, projectId)} />}
+                      onGoToSession={(sessionId) => {
+                        setStartIn();
+                        state.selectSession(sessionId);
+                      }}
+                    />
+                  )}
+                </Match>
+                <Match when={state.projects().length === 0}>
+                  <EmptyState
+                    title="Add a project to start"
+                    text="A project is a folder on this PC. Sessions and their chats with agents work inside it."
+                  >
+                    <AddProject pickFolder={pickFolder} addProject={state.addProject} />
+                  </EmptyState>
+                </Match>
+                <Match when={state.selectedSession()}>
+                  <Switch>
+                    {/* Not keyed: one chat to the next is a swap inside the view, not a new view. */}
+                    <Match when={shownChat()}>
+                      {(threadId) => (
+                        <ChatView
+                          threadId={threadId()}
+                          status={state.thread(threadId())?.status}
+                          onStore={holdStore}
+                          storeOf={state.standInStore}
+                          workdir={sessionOfThread(threadId())?.workdir}
+                          branch={sessionOfThread(threadId())?.branch}
+                          project={state.projects().find((p) => p.id === sessionOfThread(threadId())?.project_id)?.name}
+                        />
+                      )}
+                    </Match>
+                    <Match when={shownKey()} keyed>
+                      {(key) => {
+                        const tab = parseTabKey(key)!;
+                        if (tab.kind === "terminal") return <TerminalView terminalId={tab.id} />;
+                        const session = state.selectedSession();
+                        return session === undefined || tab.kind !== "diff" ? undefined : (
+                          <DiffTab sessionId={session.id} path={tab.path} workdir={session.workdir} />
+                        );
+                      }}
+                    </Match>
+                    <Match when={tabsFailed()}>
+                      {(message) => (
+                        <EmptyState title="The chats could not be loaded" text={message()}>
+                          <Button onClick={state.retryTabs}>Try again</Button>
+                        </EmptyState>
+                      )}
+                    </Match>
+                    <Match when={state.tabsLoading()?.state !== "ready"}>
+                      <LoadingState />
+                    </Match>
+                    <Match when={true}>
+                      <EmptyState title="No chat open" text="Closed chats are under the + beside the tabs.">
+                        <Button kind="primary" onClick={() => void newChat("claude")}>
+                          <Icon name="plus" />
+                          New {agentNames.claude} chat
+                        </Button>
+                      </EmptyState>
+                    </Match>
+                  </Switch>
+                </Match>
+                <Match when={state.selectedProject()}>
+                  {(project) => (
+                    <EmptyState
+                      title={`No sessions in ${project().name} yet`}
+                      text="A session is one piece of work in this folder, with its own chats."
+                    >
+                      <Button kind="primary" onClick={() => openStart(project().id)}>
+                        <Icon name="plus" />
+                        New session
+                      </Button>
+                    </EmptyState>
+                  )}
+                </Match>
+              </Switch>
+            </main>
+            <Show when={panelMotion.mounted()}>
+              {/* Keyed on the session, so switching chats or tabs inside it keeps the Changes card as it is. */}
+              <RightPanel
+                size={panelSize}
+                motion={panelMotion}
+                session={panelShown()}
+                head={<PanelToggle panel="right" hidden={panelHidden()} onToggle={togglePanel} ref={panelButton} />}
+                toggle={() => (panelRowShown() ? panelRowButton : undefined)}
+              >
+                {(sessionId) => {
+                  const turns = createPanelTurns(sessionId, () => sessionNamed(sessionId));
+                  return (
+                    <>
+                      <Show when={chatStore()} keyed>
+                        {(store) => (
+                          <PanelCards
+                            store={store}
+                            limits={limits()}
+                            session={sessionNamed(sessionId)}
+                            turns={turns()}
+                            onOpenGithub={(link) => openGithubLink(link, sessionNamed(sessionId)?.project_id)}
+                          />
+                        )}
+                      </Show>
+                      <ChangesCard
+                        sessionId={sessionId}
+                        making={state.standIn(sessionId)}
+                        session={sessionNamed(sessionId)}
+                        turns={turns()}
+                        onOpen={(path) => state.openDiff(sessionId, path)}
+                        onOpenGithub={(link) => openGithubLink(link, sessionNamed(sessionId)?.project_id)}
+                      />
+                    </>
+                  );
+                }}
+              </RightPanel>
+            </Show>
+          </div>
+        </Island>
+        </DraftsContext.Provider>
+        </LinksContext.Provider>
+      </Frame>
+      <Show when={menu()} keyed>
+        {(open) => <Menu at={open.at} label={open.label} entries={open.entries} onClose={() => setMenu()} />}
+      </Show>
+      <Show when={asking()} keyed>
+        {(ask) => {
+          const close = () => setAsking();
+          if (ask.kind === "rename")
+            return (
+              <RenameDialog
+                title={ask.session.title}
+                onRename={(title) => state.renameSession(ask.session.id, title)}
+                onClose={close}
+              />
+            );
+          if (ask.kind === "delete" && ask.session.worktree?.made_by_feresa)
+            return (
+              <DeleteWorktreeDialog
+                session={ask.session}
+                check={() => state.deleteCheck(ask.session.id)}
+                onDelete={(options) => state.deleteSession(ask.session.id, options)}
+                onClose={close}
+              />
+            );
+          if (ask.kind === "renameChat")
+            return (
+              <RenameDialog
+                title={ask.thread.title}
+                heading="Rename chat"
+                onRename={(title) => state.renameChat(ask.thread.id, title)}
+                onClose={close}
+              />
+            );
+          if (ask.kind === "update")
+            return (
+              <ConfirmDialog
+                title="Update and restart Feresa?"
+                body={`${ask.running === "" ? "Nothing is running now." : `Running now: ${ask.running}.`} ${RESTART_STOPS}`}
+                action="Update and restart"
+                onConfirm={() => updater!.apply(true)}
+                onClose={close}
+                secondary={
+                  ask.running === ""
+                    ? undefined
+                    : {
+                        label: "Update when nothing is running",
+                        onClick() {
+                          updater!.waitForQuiet();
+                          close();
+                        },
+                      }
+                }
+              />
+            );
+          if (ask.kind === "quit")
+            return (
+              <ConfirmDialog
+                title="Quit Feresa?"
+                body={`${ask.working === 1 ? "1 agent is" : `${ask.working} agents are`} still working. Quit stops them; they carry on next time Feresa starts.`}
+                action="Quit"
+                onConfirm={() => quit(shell!)}
+                onClose={close}
+              />
+            );
+          if (ask.kind === "delete")
+            return (
+              <ConfirmDialog
+                title={`Delete “${ask.session.title}”?`}
+                body={`Its chats are removed from Feresa. ${KEPT}`}
+                action="Delete session"
+                onConfirm={() => state.deleteSession(ask.session.id)}
+                onClose={close}
+              />
+            );
+          return (
+            <ConfirmDialog
+              title={`Remove “${ask.project.name}” from Feresa?`}
+              body={`Its sessions and their chats are removed from Feresa. ${KEPT}`}
+              action="Remove project"
+              onConfirm={() => state.removeProject(ask.project.id)}
+              onClose={close}
+            />
+          );
+        }}
+      </Show>
+    </ConnectionContext.Provider>
+  );
+}

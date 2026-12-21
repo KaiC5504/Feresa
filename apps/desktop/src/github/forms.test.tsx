@@ -1,0 +1,396 @@
+import { cleanup, fireEvent, waitFor, within } from "@solidjs/testing-library";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { RpcFailure } from "../client/connection";
+import { githubFixtures } from "../dev/githubFixtures";
+import type { PrPreview } from "../protocol/PrPreview";
+import type { WrittenIssue } from "../protocol/WrittenIssue";
+import { forgetNewIssuePages } from "./NewIssue";
+import { callsOf, renderPage, settle } from "./testing";
+
+beforeEach(() => localStorage.clear());
+afterEach(() => {
+  cleanup();
+  forgetNewIssuePages();
+});
+
+const NEW_ISSUE = 59 + 2;
+
+describe("new issue", () => {
+  it("new_issue_needs_a_title_then_creates_and_opens_it", async () => {
+    const page = renderPage();
+    fireEvent.click(await page.findByRole("button", { name: "New issue" }));
+    page.getByRole("heading", { name: "New issue" });
+    const create = page.getByRole("button", { name: "Create issue" });
+    expect(create).toHaveProperty("disabled", true);
+
+    fireEvent.input(page.getByRole("textbox", { name: "Title" }), { target: { value: "   " } });
+    expect(create).toHaveProperty("disabled", true);
+    fireEvent.input(page.getByRole("textbox", { name: "Title" }), { target: { value: "Ctrl+Tab should skip closed chats" } });
+    fireEvent.input(page.getByRole("textbox", { name: "Description" }), { target: { value: "It lands on a closed one." } });
+    fireEvent.click(create);
+    page.getByRole("button", { name: "Creating…" });
+    await settle();
+
+    expect(callsOf(page.conn, "github.create_issue")).toEqual([
+      { project_id: "feresa", title: "Ctrl+Tab should skip closed chats", body: "It lands on a closed one.", labels: [], assignees: [] },
+    ]);
+    expect(page.state().github()).toEqual({ projectId: "feresa", kind: "issue", open: { kind: "issue", number: NEW_ISSUE } });
+    page.getByRole("heading", { name: `Ctrl+Tab should skip closed chats #${NEW_ISSUE}` });
+    await page.findByText("It lands on a closed one.");
+
+    // A created issue leaves no draft behind.
+    fireEvent.click(page.getByRole("button", { name: "Issues" }));
+    fireEvent.click(await page.findByRole("button", { name: "New issue" }));
+    expect((page.getByRole("textbox", { name: "Title" }) as HTMLInputElement).value).toBe("");
+  });
+
+  it("new_issue_preview_renders_markdown", async () => {
+    const page = renderPage({ view: { form: "new_issue" } });
+    const body = await page.findByRole("textbox", { name: "Description" });
+    fireEvent.input(body, { target: { value: "**Steps**\n\n- open three chats\n- `Ctrl+Tab`" } });
+    fireEvent.click(page.getByRole("tab", { name: "Preview" }));
+    expect(page.queryByRole("textbox", { name: "Description" })).toBeNull();
+    expect(page.container.querySelector(".gh-preview strong")?.textContent).toBe("Steps");
+    expect(page.container.querySelector(".gh-preview code")?.textContent).toBe("Ctrl+Tab");
+
+    fireEvent.click(page.getByRole("tab", { name: "Write" }));
+    expect((page.getByRole("textbox", { name: "Description" }) as HTMLTextAreaElement).value).toContain("**Steps**");
+  });
+
+  it("labels_and_assignees_come_from_meta", async () => {
+    const page = renderPage({ view: { form: "new_issue" } });
+    fireEvent.input(await page.findByRole("textbox", { name: "Title" }), { target: { value: "Keys" } });
+    await settle();
+
+    fireEvent.click(page.getByRole("button", { name: "Add label" }));
+    const labels = within(page.getByRole("menu", { name: "Labels" }));
+    expect(labels.getAllByRole("menuitemcheckbox").map((i) => i.textContent)).toEqual(["bug", "terminal", "ui", "core", "keys"]);
+    fireEvent.click(labels.getByRole("menuitemcheckbox", { name: "keys" }));
+    fireEvent.click(page.getByRole("button", { name: "Add label" }));
+    expect(within(page.getByRole("menu", { name: "Labels" })).getByRole("menuitemcheckbox", { name: "keys" }).getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(within(page.getByRole("menu", { name: "Labels" })).getByRole("menuitemcheckbox", { name: "bug" }));
+
+    fireEvent.click(page.getByRole("button", { name: "Add assignee" }));
+    fireEvent.click(within(page.getByRole("menu", { name: "Assignees" })).getByRole("menuitemcheckbox", { name: "reviewer-bot" }));
+
+    const picked = within(page.getByRole("group", { name: "Labels" }));
+    picked.getByText("keys");
+    picked.getByText("bug");
+    fireEvent.click(picked.getByRole("button", { name: "Remove keys" }));
+    expect(picked.queryByText("keys")).toBeNull();
+
+    fireEvent.click(page.getByRole("button", { name: "Create issue" }));
+    await settle();
+    expect(callsOf(page.conn, "github.create_issue")[0]).toMatchObject({ labels: ["bug"], assignees: ["reviewer-bot"] });
+    expect(callsOf(page.conn, "github.meta")).toEqual([{ project_id: "feresa" }]);
+  });
+
+  it("new_issue_form_survives_leaving_the_page_and_cancel_clears_it", async () => {
+    const page = renderPage({ view: { form: "new_issue" } });
+    fireEvent.input(await page.findByRole("textbox", { name: "Title" }), { target: { value: "Half a thought" } });
+    fireEvent.click(page.getByRole("button", { name: "Issues" }));
+    await page.findByRole("list", { name: "Issues" });
+    cleanup();
+
+    const again = renderPage({ view: { form: "new_issue" } });
+    const title = (await again.findByRole("textbox", { name: "Title" })) as HTMLInputElement;
+    expect(title.value).toBe("Half a thought");
+    fireEvent.click(again.getByRole("button", { name: "Cancel" }));
+    expect(again.state().github()?.form).toBeUndefined();
+    fireEvent.click(await again.findByRole("button", { name: "New issue" }));
+    expect((again.getByRole("textbox", { name: "Title" }) as HTMLInputElement).value).toBe("");
+  });
+});
+
+type Page = ReturnType<typeof renderPage>;
+
+/** Holds every `github.write_issue` until the test answers it; the fake core still records the call. */
+function holdWrites(page: Page) {
+  const writes: { resolve(written: WrittenIssue): void; reject(error: unknown): void }[] = [];
+  const request = page.conn.request.bind(page.conn);
+  page.conn.request = ((method: string, params: unknown) => {
+    const answer = request(method as "hello", params as never);
+    if (method !== "github.write_issue") return answer;
+    return new Promise((resolve, reject) => writes.push({ resolve, reject }));
+  }) as typeof page.conn.request;
+  return writes;
+}
+
+const describeBox = (page: Page) => page.findByRole("textbox", { name: "Describe the problem" }) as Promise<HTMLTextAreaElement>;
+const valueOf = (page: Page, name: string) => (page.getByRole("textbox", { name }) as HTMLInputElement).value;
+const HINT = "Claude reads the project if it needs to. Nothing is posted until you press Create issue.";
+const runOf = (page: Page, at = 0) => callsOf(page.conn, "github.write_issue")[at]!.run;
+
+describe("claude writes the issue", () => {
+  it("write_fills_the_form_and_nothing_is_posted_until_create_issue", async () => {
+    const page = renderPage({ view: { form: "new_issue" } });
+    const box = await describeBox(page);
+    const write = page.getByRole("button", { name: "Write" });
+    expect(write).toHaveProperty("disabled", true);
+    expect(write.querySelector(".claude-mark")).not.toBeNull();
+    page.getByText(HINT);
+    page.getByText("or write it yourself");
+
+    fireEvent.input(box, { target: { value: "  The model menu widens when I point at Default  " } });
+    fireEvent.click(write);
+    await settle();
+
+    expect(callsOf(page.conn, "github.write_issue")).toEqual([
+      { project_id: "feresa", run: expect.any(String), text: "The model menu widens when I point at Default" },
+    ]);
+    expect(valueOf(page, "Title")).toBe("Fake issue from a description");
+    expect(valueOf(page, "Description")).toBe("Written by the fake claude from: The model menu widens when I point at Default");
+    const picked = within(page.getByRole("group", { name: "Labels" }));
+    picked.getByText("bug");
+    expect(picked.queryByText("made-up-label")).toBeNull();
+    expect(box.value).toBe("");
+    expect(callsOf(page.conn, "github.create_issue")).toEqual([]);
+
+    fireEvent.click(page.getByRole("button", { name: "Create issue" }));
+    await settle();
+    expect(callsOf(page.conn, "github.create_issue")).toEqual([
+      {
+        project_id: "feresa",
+        title: "Fake issue from a description",
+        body: "Written by the fake claude from: The model menu widens when I point at Default",
+        labels: ["bug"],
+        assignees: [],
+      },
+    ]);
+  });
+
+  it("while_claude_writes_stop_shows_and_only_the_projects_labels_land", async () => {
+    const page = renderPage({ view: { form: "new_issue" } });
+    const writes = holdWrites(page);
+    const box = await describeBox(page);
+    fireEvent.input(page.getByRole("textbox", { name: "Title" }), { target: { value: "My own title" } });
+    fireEvent.input(box, { target: { value: "Ctrl+Tab lands on closed chats" } });
+    const write = page.getByRole("button", { name: "Write" });
+    fireEvent.keyDown(box, { key: "Enter", ctrlKey: true });
+
+    expect(page.getByRole("button", { name: "Stop writing" })).toBe(write);
+    expect(write.textContent).toBe("Stop");
+    expect(page.queryByRole("button", { name: "Write" })).toBeNull();
+    page.getByText("Claude is writing the issue…");
+    expect(box.readOnly).toBe(true);
+    expect(box.value).toBe("Ctrl+Tab lands on closed chats");
+    expect(page.getByRole("button", { name: "Create issue" })).toHaveProperty("disabled", true);
+
+    writes[0]!.resolve({ title: "Ctrl+Tab lands on closed chats", body: "**Steps**", labels: ["keys", "made-up", "ui"] });
+    await settle();
+    expect(valueOf(page, "Title")).toBe("Ctrl+Tab lands on closed chats");
+    expect(valueOf(page, "Description")).toBe("**Steps**");
+    const picked = within(page.getByRole("group", { name: "Labels" }));
+    picked.getByText("keys");
+    picked.getByText("ui");
+    expect(picked.queryByText("made-up")).toBeNull();
+    page.getByText(HINT);
+    expect(page.getByRole("button", { name: "Create issue" })).toHaveProperty("disabled", false);
+    expect(callsOf(page.conn, "github.create_issue")).toEqual([]);
+  });
+
+  it("stop_ends_the_run_and_its_answer_is_dropped", async () => {
+    const page = renderPage({ view: { form: "new_issue" } });
+    const writes = holdWrites(page);
+    const box = await describeBox(page);
+    fireEvent.input(box, { target: { value: "The panel flickers" } });
+    const button = page.getByRole("button", { name: "Write" });
+    button.focus();
+    fireEvent.click(button);
+    expect(document.activeElement).toBe(page.getByRole("button", { name: "Stop writing" }));
+    fireEvent.click(button);
+    await settle();
+
+    expect(callsOf(page.conn, "github.write_issue_stop")).toEqual([{ project_id: "feresa", run: runOf(page) }]);
+    expect(document.activeElement).toBe(page.getByRole("button", { name: "Write" }));
+    expect(box.readOnly).toBe(false);
+    expect(box.value).toBe("The panel flickers");
+
+    writes[0]!.reject(new RpcFailure("conflict", "Stopped before Claude finished."));
+    await settle();
+    expect(page.queryByText("Stopped before Claude finished.")).toBeNull();
+    expect(valueOf(page, "Title")).toBe("");
+
+    // The next run has a name of its own, so the stop above can never reach it.
+    fireEvent.click(button);
+    expect(runOf(page, 1)).not.toBe(runOf(page));
+  });
+
+  it("a_failed_write_says_why_and_keeps_the_words", async () => {
+    const page = renderPage({ view: { form: "new_issue" } });
+    const writes = holdWrites(page);
+    const box = await describeBox(page);
+    fireEvent.input(box, { target: { value: "The panel flickers" } });
+    fireEvent.click(page.getByRole("button", { name: "Write" }));
+    writes[0]!.reject(new RpcFailure("unavailable", "Claude Code said: Not logged in · Please run /login"));
+    await settle();
+
+    expect(page.getByRole("alert").textContent).toBe("Claude Code said: Not logged in · Please run /login");
+    expect(box.value).toBe("The panel flickers");
+    expect(page.getByRole("button", { name: "Write" })).toHaveProperty("disabled", false);
+    expect(valueOf(page, "Title")).toBe("");
+  });
+
+  it("claudes_answer_lands_after_leaving_the_page_and_coming_back", async () => {
+    const page = renderPage({ view: { form: "new_issue" } });
+    const writes = holdWrites(page);
+    fireEvent.input(await describeBox(page), { target: { value: "The panel flickers" } });
+    fireEvent.click(page.getByRole("button", { name: "Write" }));
+    fireEvent.click(page.getByRole("button", { name: "Issues" }));
+    await page.findByRole("list", { name: "Issues" });
+    fireEvent.click(page.getByRole("button", { name: "New issue" }));
+    await describeBox(page);
+    page.getByText("Claude is writing the issue…");
+
+    writes[0]!.resolve({ title: "Panel flickers", body: "It flickers.", labels: [] });
+    await settle();
+    expect(valueOf(page, "Title")).toBe("Panel flickers");
+  });
+
+  it("an_answer_lands_in_its_own_projects_form_after_switching_project", async () => {
+    const page = renderPage({ view: { form: "new_issue" } });
+    const writes = holdWrites(page);
+    fireEvent.input(await describeBox(page), { target: { value: "The panel flickers" } });
+    fireEvent.click(page.getByRole("button", { name: "Write" }));
+
+    page.state().showGithub({ projectId: "kazumi", form: "new_issue" });
+    await settle();
+    expect((await describeBox(page)).value).toBe("");
+    page.getByText(HINT);
+    writes[0]!.resolve({ title: "Panel flickers", body: "It flickers.", labels: [] });
+    await settle();
+    expect(valueOf(page, "Title")).toBe("");
+    expect(valueOf(page, "Description")).toBe("");
+
+    page.state().showGithub({ projectId: "feresa", form: "new_issue" });
+    await settle();
+    expect(valueOf(page, "Title")).toBe("Panel flickers");
+    expect(valueOf(page, "Description")).toBe("It flickers.");
+  });
+
+  it("cancel_while_claude_writes_stops_the_run_and_its_answer_is_dropped", async () => {
+    const page = renderPage({ view: { form: "new_issue" } });
+    const writes = holdWrites(page);
+    fireEvent.input(await describeBox(page), { target: { value: "The panel flickers" } });
+    fireEvent.click(page.getByRole("button", { name: "Write" }));
+    fireEvent.click(page.getByRole("button", { name: "Cancel" }));
+    await settle();
+
+    expect(callsOf(page.conn, "github.write_issue_stop")).toEqual([{ project_id: "feresa", run: runOf(page) }]);
+    expect(page.state().github()?.form).toBeUndefined();
+    writes[0]!.resolve({ title: "Panel flickers", body: "It flickers.", labels: [] });
+    await settle();
+
+    fireEvent.click(await page.findByRole("button", { name: "New issue" }));
+    expect((await describeBox(page)).value).toBe("");
+    expect(valueOf(page, "Title")).toBe("");
+    page.getByText(HINT);
+  });
+
+  it("write_waits_while_the_issue_is_being_created", async () => {
+    const page = renderPage({ view: { form: "new_issue" } });
+    fireEvent.input(await describeBox(page), { target: { value: "The panel flickers" } });
+    fireEvent.input(page.getByRole("textbox", { name: "Title" }), { target: { value: "Panel flickers" } });
+    fireEvent.click(page.getByRole("button", { name: "Create issue" }));
+
+    page.getByRole("button", { name: "Creating…" });
+    expect(page.getByRole("button", { name: "Write" })).toHaveProperty("disabled", true);
+    fireEvent.keyDown(page.getByRole("textbox", { name: "Describe the problem" }), { key: "Enter", ctrlKey: true });
+    await settle();
+    expect(callsOf(page.conn, "github.write_issue")).toEqual([]);
+  });
+});
+
+const withPreview = (preview: Partial<PrPreview>) => ({
+  ...githubFixtures,
+  github: {
+    ...githubFixtures.github,
+    previews: { scrollback: { ...githubFixtures.github.previews!.scrollback!, ...preview } },
+  },
+});
+
+describe("new pull request", () => {
+  it("new_pull_shows_commits_to_push_and_uncommitted_warning", async () => {
+    const page = renderPage({ view: { kind: "pull", form: { newPull: "scrollback" } } });
+    await page.findByRole("heading", { name: "New pull request" });
+    await page.findByText("Pushed to GitHub first");
+    const branches = page.container.querySelector(".gh-branches")!;
+    expect(branches.textContent).toBe("issue-58intomainfrom the session Scrollback after update");
+    page.getByText("Terminals read their scrollback from the store first");
+    page.getByText("a41c9e2");
+    page.getByText("Test: a clean update keeps the history");
+    page.getByText("2 files are changed but not committed. They are not part of the pull request.");
+    expect((page.getByRole("textbox", { name: "Title" }) as HTMLInputElement).value).toBe(
+      "Fix #58: Terminal loses its scrollback after a core update",
+    );
+    expect((page.getByRole("textbox", { name: "Description" }) as HTMLTextAreaElement).value).toBe("Fixes #58.");
+    expect(page.getByRole("button", { name: "Push and create" })).toHaveProperty("disabled", false);
+  });
+
+  it("existing_pull_request_goes_to_it", async () => {
+    const existing = {
+      kind: "pull" as const,
+      number: 59,
+      title: "Fix #58: keep terminal scrollback through a swap",
+      url: "https://github.com/KaiC5504/Feresa/pull/59",
+    };
+    const page = renderPage({ seed: withPreview({ existing }), view: { kind: "pull", form: { newPull: "scrollback" } } });
+    await waitFor(() => expect(page.state().github()).toEqual({ projectId: "feresa", kind: "pull", open: { kind: "pull", number: 59 } }));
+    await page.findByRole("tablist", { name: "Pull request" });
+    expect(callsOf(page.conn, "github.create_pr")).toEqual([]);
+  });
+
+  it("nothing_ahead_says_so_and_cannot_create", async () => {
+    const page = renderPage({ seed: withPreview({ ahead: 0, to_push: [] }), view: { kind: "pull", form: { newPull: "scrollback" } } });
+    await page.findByText("This branch has nothing that main does not.");
+    expect(page.getByRole("button", { name: "Push and create" })).toHaveProperty("disabled", true);
+  });
+
+  it("push_and_create_opens_the_new_pull_request", async () => {
+    const page = renderPage({ view: { kind: "pull", form: { newPull: "scrollback" } } });
+    await page.findByText("Pushed to GitHub first");
+    fireEvent.input(page.getByRole("textbox", { name: "Title" }), { target: { value: "Fix #58: keep scrollback" } });
+    fireEvent.click(page.getByRole("checkbox", { name: "Draft" }));
+    fireEvent.click(page.getByRole("button", { name: "Push and create" }));
+    page.getByRole("button", { name: "Pushing…" });
+    await settle();
+
+    expect(callsOf(page.conn, "github.create_pr")).toEqual([
+      { session_id: "scrollback", base: "main", title: "Fix #58: keep scrollback", body: "Fixes #58.", draft: true },
+    ]);
+    expect(page.state().github()).toEqual({ projectId: "feresa", kind: "pull", open: { kind: "pull", number: NEW_ISSUE } });
+    page.getByRole("heading", { name: `Fix #58: keep scrollback #${NEW_ISSUE}` });
+    await page.findByRole("tablist", { name: "Pull request" });
+    // The session now holds its pull request, so the page offers to go to it.
+    await page.findByRole("button", { name: "Go to session" });
+  });
+
+  it("a_refused_push_shows_gits_reason", async () => {
+    const page = renderPage({ view: { kind: "pull", form: { newPull: "scrollback" } } });
+    const request = page.conn.request.bind(page.conn);
+    page.conn.request = ((method: string, params: unknown) =>
+      method === "github.create_pr"
+        ? Promise.reject(new RpcFailure("unavailable", "git push failed: ! [rejected] issue-58 -> issue-58 (fetch first)"))
+        : request(method as "hello", params as never)) as typeof page.conn.request;
+    await page.findByText("Pushed to GitHub first");
+    fireEvent.click(page.getByRole("button", { name: "Push and create" }));
+    await page.findByText("git push failed: ! [rejected] issue-58 -> issue-58 (fetch first)");
+    expect(page.queryByText(/not answering/)).toBeNull();
+  });
+
+  it("new_pull_from_page_asks_for_the_session", async () => {
+    const pr59 = { kind: "pull" as const, number: 59, title: "Keep scrollback", url: "https://github.com/KaiC5504/Feresa/pull/59" };
+    const withPull = { ...githubFixtures.sessions[1]!, id: "pr-59", title: "Review 59", branch: "pr-59", pull: pr59 };
+    const page = renderPage({ seed: { ...githubFixtures, sessions: [...githubFixtures.sessions, withPull] }, view: { kind: "pull" } });
+    fireEvent.click(await page.findByRole("button", { name: "New pull request" }));
+    page.getByRole("heading", { name: "New pull request" });
+    const sessions = within(page.getByRole("list", { name: "Sessions" }));
+    expect(sessions.getAllByRole("button").map((b) => b.textContent)).toEqual([
+      "Scrollback after updateissue-58",
+      "Agent helperagent-helper",
+    ]);
+    fireEvent.click(sessions.getByRole("button", { name: /Scrollback after update/ }));
+    expect(page.state().github()?.form).toEqual({ newPull: "scrollback" });
+    await page.findByText("Pushed to GitHub first");
+  });
+});

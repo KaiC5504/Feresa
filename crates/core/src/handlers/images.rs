@@ -1,0 +1,162 @@
+//! Images sent in a chat, kept under `<data_dir>\images\<thread>\<image id>`.
+
+use std::path::{Path, PathBuf};
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use feresa_protocol::{ImageGetParams, ImageInput, ImageRef, RpcError, ThreadId};
+
+use super::blocking;
+use crate::router::{Ctx, bad_request, internal, not_found};
+use crate::store::new_id;
+
+/// What an agent accepts, and the extension each is stored with.
+const TYPES: &[(&str, &str)] = &[
+    ("image/png", "png"),
+    ("image/jpeg", "jpg"),
+    ("image/gif", "gif"),
+    ("image/webp", "webp"),
+];
+
+fn folder(data_dir: &Path, thread: &ThreadId) -> PathBuf {
+    data_dir.join("images").join(&thread.0)
+}
+
+/// Stores the images of a message and returns what its item refers to them by.
+pub(crate) async fn store(
+    data_dir: &Path,
+    thread: &ThreadId,
+    images: &[ImageInput],
+) -> Result<Vec<ImageRef>, RpcError> {
+    if images.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut named = Vec::new();
+    for image in images {
+        let Some((_, extension)) = TYPES.iter().find(|(media, _)| *media == image.media_type)
+        else {
+            return Err(bad_request(format!(
+                "Feresa can send PNG, JPEG, GIF and WebP images, not {}.",
+                image.media_type
+            )));
+        };
+        named.push((format!("{}.{extension}", new_id()), image.clone()));
+    }
+    let folder = folder(data_dir, thread);
+    blocking(move || {
+        let mut decoded = Vec::new();
+        for (id, image) in &named {
+            let bytes = BASE64
+                .decode(&image.data_base64)
+                .map_err(|_| bad_request("An image is not valid base64."))?;
+            decoded.push((id, bytes));
+        }
+        std::fs::create_dir_all(&folder)
+            .map_err(|err| internal(anyhow::anyhow!("creating {}: {err}", folder.display())))?;
+        for (id, bytes) in decoded {
+            let path = folder.join(id);
+            std::fs::write(&path, bytes)
+                .map_err(|err| internal(anyhow::anyhow!("writing {}: {err}", path.display())))?;
+        }
+        Ok(named
+            .iter()
+            .map(|(id, image)| ImageRef {
+                id: id.clone(),
+                media_type: image.media_type.clone(),
+                width: None,
+                height: None,
+            })
+            .collect())
+    })
+    .await?
+}
+
+/// Deletes the images of threads that were deleted. A folder that cannot go is only logged:
+/// nothing refers to it any more.
+pub(super) async fn delete(data_dir: &Path, threads: Vec<ThreadId>) {
+    let folders: Vec<PathBuf> = threads
+        .iter()
+        .map(|thread| folder(data_dir, thread))
+        .collect();
+    let deleted = blocking(move || {
+        for folder in folders {
+            match std::fs::remove_dir_all(&folder) {
+                Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+                    tracing::warn!("cannot delete {}: {err}", folder.display());
+                }
+                _ => {}
+            }
+        }
+    })
+    .await;
+    if let Err(err) = deleted {
+        tracing::warn!(
+            "deleting the images of deleted chats failed: {}",
+            err.message
+        );
+    }
+}
+
+/// The images of a message already in the chat, as they were sent, leaving out any that is no
+/// longer stored.
+pub(crate) async fn load(
+    data_dir: &Path,
+    thread: &ThreadId,
+    images: &[ImageRef],
+) -> Result<Vec<ImageInput>, RpcError> {
+    if images.is_empty() {
+        return Ok(Vec::new());
+    }
+    let folder = folder(data_dir, thread);
+    let images = images.to_vec();
+    blocking(move || {
+        let mut loaded = Vec::new();
+        for image in images {
+            let path = folder.join(&image.id);
+            match std::fs::read(&path) {
+                Ok(bytes) => loaded.push(ImageInput {
+                    media_type: image.media_type,
+                    data_base64: BASE64.encode(bytes),
+                }),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    return Err(internal(anyhow::anyhow!(
+                        "reading {}: {err}",
+                        path.display()
+                    )));
+                }
+            }
+        }
+        Ok(loaded)
+    })
+    .await?
+}
+
+pub(super) async fn get(ctx: Ctx, params: ImageGetParams) -> Result<ImageInput, RpcError> {
+    // Both ids become path components, so only names Feresa itself makes are accepted.
+    let plain = |name: &str| {
+        !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    };
+    let media_type = params
+        .image_id
+        .rsplit_once('.')
+        .filter(|(stem, _)| plain(stem))
+        .and_then(|(_, extension)| TYPES.iter().find(|(_, known)| *known == extension))
+        .map(|(media, _)| *media)
+        .filter(|_| plain(&params.thread_id.0))
+        .ok_or_else(|| bad_request("That is not an image id."))?;
+    let path = folder(&ctx.core.config.data_dir, &params.thread_id).join(&params.image_id);
+    let bytes = blocking(move || std::fs::read(path))
+        .await?
+        .map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                not_found("There is no such image.")
+            } else {
+                internal(anyhow::anyhow!("reading an image: {err}"))
+            }
+        })?;
+    Ok(ImageInput {
+        media_type: media_type.into(),
+        data_base64: BASE64.encode(bytes),
+    })
+}

@@ -1,0 +1,7 @@
+{
+  "method": "project.reorder",
+  "params": {
+    "project_ids": ["p2", "p1"]
+  },
+  "result": {}
+}

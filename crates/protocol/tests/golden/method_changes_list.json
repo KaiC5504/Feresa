@@ -1,0 +1,37 @@
+{
+  "method": "changes.list",
+  "params": {
+    "session_id": "s1"
+  },
+  "result": {
+    "is_git": true,
+    "base": "main",
+    "files": [
+      {
+        "path": "src/github/issues.rs",
+        "change": "modified",
+        "added": 2,
+        "removed": 1,
+        "binary": false,
+        "uncommitted": true
+      },
+      {
+        "path": "src/github/pulls.rs",
+        "old_path": "src/github/prs.rs",
+        "change": "renamed",
+        "added": 0,
+        "removed": 0,
+        "binary": false,
+        "uncommitted": false
+      },
+      {
+        "path": "assets/logo.png",
+        "change": "added",
+        "added": 0,
+        "removed": 0,
+        "binary": true,
+        "uncommitted": true
+      }
+    ]
+  }
+}

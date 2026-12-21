@@ -1,0 +1,7 @@
+{
+  "method": "session.reorder",
+  "params": {
+    "session_ids": ["s2", "s1"]
+  },
+  "result": {}
+}

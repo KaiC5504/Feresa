@@ -1,0 +1,64 @@
+import type { GithubLink } from "../protocol/GithubLink";
+import type { GithubSummary } from "../protocol/GithubSummary";
+import type { Session } from "../protocol/Session";
+
+/** A pull request's link carries its state, so a session started from it shows its mark at once. */
+export const linkOf = (summary: GithubSummary): GithubLink => ({
+  kind: summary.kind,
+  number: summary.number,
+  title: summary.title,
+  url: summary.url,
+  ...(summary.kind === "pull" ? { state: summary.state } : {}),
+});
+
+/** Every issue the session was started from, the first one first. */
+export function issuesOf(session: Session): GithubLink[] {
+  return session.issue === undefined ? [] : [session.issue, ...(session.more_issues ?? [])];
+}
+
+/**
+ * What the sidebar shows after a session's title: `#58`, or `#2 +2` for a session with three issues.
+ * Its pull request has a mark of its own after the branch.
+ */
+export function refOf(session: Session): string | undefined {
+  if (session.issue === undefined) return undefined;
+  const more = session.more_issues?.length ?? 0;
+  return more === 0 ? `#${session.issue.number}` : `#${session.issue.number} +${more}`;
+}
+
+/** The repository (`owner/repo`, lower case) and the item a github.com issue or pull request link points at. */
+export function githubItemOf(href: string): { repo: string; link: GithubLink } | undefined {
+  let url: URL;
+  try {
+    url = new URL(href);
+  } catch {
+    return undefined;
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return undefined;
+  if (url.hostname !== "github.com" && url.hostname !== "www.github.com") return undefined;
+  const found = /^\/([^/]+)\/([^/]+)\/(issues|pull)\/(\d+)(?:\/.*)?$/.exec(url.pathname);
+  if (found === null) return undefined;
+  const [, owner, repo, kind, number] = found;
+  return {
+    repo: `${owner}/${repo}`.toLowerCase(),
+    link: { kind: kind === "pull" ? "pull" : "issue", number: Number(number), title: `#${number}`, url: url.href },
+  };
+}
+
+/** `#2`, `#2 and #3`, `#2, #3 and #4`. */
+export function numbersWords(numbers: number[]): string {
+  const named = numbers.map((n) => `#${n}`);
+  return named.length < 2 ? (named[0] ?? "") : `${named.slice(0, -1).join(", ")} and ${named.at(-1)}`;
+}
+
+/** The first message of a session started from GitHub: what to work on, and its link. */
+export const startText = (from: GithubLink) =>
+  `Work on ${from.kind === "issue" ? "issue" : "pull request"} #${from.number}: ${from.title}\n${from.url}`;
+
+/** The first message of a session started from one issue or several, which it lists by number with their links. */
+export function startTextFor(issues: GithubLink[]): string {
+  if (issues.length === 1) return startText(issues[0]!);
+  const sorted = [...issues].sort((a, b) => a.number - b.number);
+  const heading = `Work on issues ${numbersWords(sorted.map((issue) => issue.number))}:`;
+  return [heading, ...sorted.flatMap((issue) => [`#${issue.number}: ${issue.title}`, issue.url])].join("\n");
+}

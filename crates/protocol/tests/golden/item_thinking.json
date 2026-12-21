@@ -1,0 +1,10 @@
+{
+  "id": "i2",
+  "turn_id": "u2",
+  "at_ms": 1766200000000,
+  "body": {
+    "type": "thinking",
+    "text": "The list is built in issues.rs",
+    "streaming": false
+  }
+}

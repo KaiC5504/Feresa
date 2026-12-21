@@ -1,0 +1,101 @@
+# Feresa: progress report
+
+How to build, run, update and check Feresa, and what is next. What the owner decided is in `docs/brief.md` (short) and `docs/decisions.md` (full).
+
+## Where it stands
+
+Everything is on `main`: stage 1 (Claude chat), stage 2 (sessions, worktrees, terminals, changes, right panel, in-app update), stage 3 (GitHub) and the agent helper, plus the work since: starting several issues at once, the fin icon, the stars, a session's pull request and Claude writing issues. Window protocol 4, database schema 9.
+
+- Every GitHub call goes through the installed `gh`; `FERESA_GH_EXE` names another program. Tests use a fake `gh` and never post to GitHub.
+- Each Claude chat starts `feresa-core mcp --data-dir <dir> --thread <id>` as its MCP server, which calls the core over its socket per call.
+- The fake claude answers `draft an issue` by drafting "Fake issue" through that server.
+- The New issue page's Write runs `claude -p` in the project's folder with tools that only read (decisions §12); the fake claude answers it with "Fake issue from a description", and a description with `bill an api key` shows the refusal of a run that is not on the subscription.
+
+Not built yet: Codex, settings, app tabs, the iPhone app.
+
+## Getting it onto another computer
+
+Needs Windows 11, Rust 1.100.1 with the MSVC build tools, Node 24 with npm, git, and `claude` installed and signed in.
+
+```
+git clone https://github.com/KaiC5504/Feresa.git D:\Repos\Apps\Feresa
+cd D:\Repos\Apps\Feresa
+cd apps\desktop
+npm install
+npm run tauri build -- --no-bundle
+cd ..\..
+cargo build --release -p feresa-core -p feresa-helper
+target\release\feresa.exe
+```
+
+The three programs must sit side by side: `feresa.exe` (the window), `feresa-core.exe` (the main part) and `feresa-helper.exe` (the small part that holds the agents and terminals, so a core update does not stop them).
+
+**Installing:** run `tools\update.ps1`, then `tools\install.ps1`. It copies the three programs into `D:\Apps\Dev\Feresa` (or `-To <folder>`) and adds Feresa to the Start menu. Quit any other Feresa from its tray icon, then open Feresa from Start. It is needed once: from then on the running app swaps in every build `tools\update.ps1` stages, in its own folder.
+
+**Rebuilding the release by hand:** Quit Feresa from the tray first (it ends `feresa-core` and `feresa-helper`; closing the window stops neither), since a release build can't replace a running `feresa-core.exe`. `tools\update.ps1` (below) is the way that stops nothing.
+
+Good to know:
+
+- The release build is named Feresa and keeps its data in `%LOCALAPPDATA%\Feresa`. A debug build is named Feresa Dev and uses `%LOCALAPPDATA%\Feresa Dev`.
+- The icon files in `apps/desktop/src-tauri/icons` are made by `node tools/make-icons.mjs` from the fin in `apps/desktop/src/shell/fin.ts` (it also writes `docs/icon/feresa-fin.svg` and the 4096 px copies), one file per size Windows shows from 100 to 400 % (needs Chrome or Edge, and Node 22.18 or later). Run it again after changing the drawing (`docs/decisions.md` §7).
+- The window's Geist and Geist Mono are fitted copies in `apps/desktop/src/styles/fitted`, made by `tools/fit-fonts.py` (needs `pip install fonttools brotli ttfautohint-py`). Run it again after updating `@fontsource-variable/geist` or `geist-mono`, or when a new weight is used (`docs/decisions.md` §6).
+- `FERESA_DATA_DIR` points the app at another data folder. `FERESA_NO_FOCUS=1` opens the window without taking focus (used by tests).
+- Debug builds talk to `feresa-fake-claude.exe` beside the core, not Claude Code: it answers from a script, with no account, no network and no tokens (`cargo build -p feresa-agents --bin feresa-fake-claude`). `FERESA_CLAUDE_EXE` names another program, or `real` for Claude Code itself. Release builds always use Claude Code.
+- The core backs up its database into `%LOCALAPPDATA%\Feresa Backups` (`Feresa Dev Backups` for the dev app), beside the data folder, and puts the newest good backup back when `feresa.db` is missing (`docs/decisions.md` §13). `FERESA_BACKUP_DIR` points the backups at another folder.
+
+## Checks
+
+Every pull request and push to `main` runs fmt, typecheck, `npm test`, clippy and `cargo test` on GitHub Actions (`.github/workflows/ci.yml`, Windows, about 15 minutes; docs-only changes are skipped). The measured checks and the smoke test run only on this PC. The last full local run is below; run the checks again before calling a change done.
+
+| Check | Command | Result |
+|---|---|---|
+| Rust tests | `cargo test --workspace` | all pass (at `f184d66`) |
+| Lints and format | `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check` | clean (at `f184d66`) |
+| Interface tests | `npm test` in `apps\desktop` | 572 pass |
+| Types | `npm run typecheck` | clean |
+| Measured checks (headless browser) | `npm run measure` | 218; one file at a time, about 2.5 minutes (below) |
+| Real app with the real core | `npm run smoke` | not run: the owner's Feresa was open |
+
+Measured numbers from the last runs, at 100 to 175 % display scale:
+
+| Measure | Limit | Today |
+|---|---|---|
+| New session to a focused message box | < 150 ms | 8 ms |
+| Send on the start page to the message in the new chat | ≤ 2 frames, then on every frame | the first frame |
+| Typing while 200 deltas a second stream | median ≤ 16 ms, worst ≤ 50 ms | median 5 to 6 ms, worst 7 to 9 ms |
+| 200 KB paste, then typing | paste ≤ 200 ms; keys median ≤ 16 ms, worst ≤ 50 ms | paste 80 to 83 ms, keys median 7 ms; beside a build at 100 % CPU, 190 ms and a median of 17 ms (a miss) |
+| 2,000-item chat, last item painted | median of 7 first opens, each on a fresh page, < 60 ms | 54 to 55 ms (samples 53 to 61 ms): thin room |
+| Switching sessions | message box still, same size, on 15 frames | passes |
+| Typing beside a terminal taking 2 MB of output | median ≤ 16 ms, worst ≤ 50 ms | median 4 to 5 ms, worst 42 to 48 ms: one of the first keys on a fresh page waits on a 70 to 80 ms frame; thin room |
+| Switching between long and short chats (sessions and tabs) | the chat left, then the next one at its end, no frame between; snapshot to painted < 60 ms | passes; 3 to 12 ms, and 33 to 37 ms for the first long-to-short switch in a fresh browser |
+
+The files run one at a time, and a second `npm run measure` on the PC waits for the first to end (`tests/measure/lock.ts`; decisions §5). Two runs on a quiet PC passed all 218. A run beside a debug build, with every core at 100 % for its first 12 seconds, missed one: the paste's key median at 100 % scale, 17 ms against 16.
+
+## Updating
+
+Feresa updates itself without stopping the work where it can. Since the agent helper (`docs/decisions.md` §14), every `claude` process and terminal shell lives in `feresa-helper.exe`, not in the core, so most core updates stop nothing either.
+
+1. Stage a new build: `tools\update.ps1` (or `tools\update.ps1 -DataDir <folder>` for another data folder). It builds the release app into `target\next`, so the running build is never touched, and copies `feresa.exe`, `feresa-core.exe`, `feresa-helper.exe` and `manifest.json` into `%LOCALAPPDATA%\Feresa\update`. It stops nothing.
+2. Within a minute the window sees the staged build. There are three kinds of update:
+   - **Window only** (the staged core program is byte for byte the installed one, and the running core speaks the same protocol and database version). The window puts it in by itself, with no notice before: once it has had no key or pointer input for 5 s while in front, or 1 s after the last input while behind another window, minimised or in the tray, and never while a menu, dialog or picker is open, a button is held, files are dragged over it, or an answer or plan feedback is typed but unsent. The new window loads hidden while the old one stays up, shows in its place and state, then the old one goes. The session, tab, drafts, panel and sidebar come back as they were. If it fails, the old window stays, says why, and offers Update, which then relaunches the plain way.
+   - **Core, handed over** (the core changed, the running core's children are in a helper, and the staged core speaks the running helper's protocol). The same: no click and no dialog. The old core saves each chat's place and leaves its children to the helper; the new core rebuilds each chat from the agent's recorded output. Agents keep streaming, questions stay open and terminals keep their shells. The screen stands still for about 1.4 s, almost all of it the new window starting. A send made in that gap waits and goes once the new core answers.
+   - **Core, restarted** (anything else that changes the core: the update that first brings the helper, a core running without a helper, or a staged core that cannot talk to the running helper). The window shows "Update ready" and "Running chats restart and pick up again." with an Update button, and the tray menu has "Update Feresa". Update first lists what is running ("2 agents working, 1 terminal"), then "Update and restart" restarts the core; when something runs it also offers "Update when nothing is running", which waits for a quiet moment. Cut-off turns carry on by themselves; terminals come back with their history and a fresh shell.
+3. Afterwards the window reads "Updated, nothing was stopped" when nothing was stopped, or "Feresa updated." after a restart, until it has been in front for 5 s.
+
+Before any core update the new core backs up the database; when it cannot, or the data folder has no `feresa.db`, the update stops and changes nothing. A changed helper program is swapped in, but the running helper carries on from its renamed file until the next time a helper starts.
+
+Each running program is renamed to `.old.exe` and the new one moved into its place; the old files are deleted only once the new window has reached its core. If any step fails, the old programs are put back and the error says what state things are in; when a new core fails to start before it touched the database, the old one goes back and the window says "The update did not work, so Feresa went back to the version before. Nothing was stopped." A build staged before the one installed, or one whose core speaks an older protocol or knows fewer database versions, is never offered. The first check goes by when each build was staged, not how old its code is, so an older branch staged later is stopped only by the protocol and database checks. A core whose code did not change is not rebuilt, so its bytes match and the update is window-only; the first update after a hand build into `target\release` restarts the core once. `tools\update.ps1 -Dev` stages Feresa Dev instead.
+
+**The helper's own rules.** One helper runs per data folder. It starts with the first core and only talks to `feresa-core.exe` from its own folder. A core that vanishes (crashed, killed, or stopped with Ctrl+C) is started again by the helper after 1 s, at most 3 times; with no core for 30 minutes the helper ends everything and exits. Quit ends the agents, the terminals and the helper, all within a second. Closing the window ends nothing. When the helper cannot start, the core runs the agents itself, and its next update restarts them.
+
+**Checking it end to end.** `node tools/update-e2e.mjs` runs the window-only update and a core update beside a helper. `node tools/helper-e2e.mjs [--no-build]` runs a core update and a killed core while a turn streams, a background agent runs and a terminal is busy, then Quit. Both build Feresa Dev into `target\next`, use only scratch folders under `%TEMP%` and the fake `claude`, refuse to run beside another Feresa Dev, and kill only processes they started. What they share is in `tools/e2e-lib.mjs`. Measured on a debug build: the screen stood still for a median 1359 ms over 5 updates (the limit is 2700 ms) and at most about 500 ms around a killed core; everything was gone under 1 s after Quit; the helper uses 1.6 MB at rest; the first word came in 7.0 ms through the helper against 6.7 ms without it.
+
+## What is next
+
+1. **The owner's hand checks**, where not done yet.
+   - `npm run smoke` with the Feresa window closed (it refuses while one is open).
+   - A message from the phone through Remote Control.
+   - The real tray icon and Windows notifications, and the tray and taskbar fin turning white and back when the taskbar is switched to dark and light in Settings, Personalization, Colors (decisions §7), with Feresa pinned to the taskbar and not pinned.
+   - Right-click "Open link in new window" on a link in a chat, and dragging a link out.
+   - GitHub: ticking three issues and starting them both ways (one session each, one for all).
+2. **Everything else is in GitHub issues** (`gh issue list`): planned features, known bugs and the small findings put off from stage 2 (#19).

@@ -1,0 +1,493 @@
+import { children, createEffect, createMemo, createSignal, createUniqueId, For, type JSX, on, onCleanup, onMount, Show } from "solid-js";
+import type { Project } from "../protocol/Project";
+import type { Session } from "../protocol/Session";
+import type { SessionStatus } from "../protocol/SessionStatus";
+import { useNow } from "../state/clock";
+import { PullMark, stateWord } from "../drafts/icons";
+import { GithubMark } from "../github/icons";
+import { refOf } from "../github/links";
+import { groupSessions, type SessionGroups } from "../state/sessions";
+import { Icon } from "../ui/Icon";
+import { finPaths } from "./fin";
+import { prefersReducedMotion } from "./panelMotion";
+import { SidebarSky } from "./SidebarSky";
+import { createSortable, step } from "./sortable";
+import "./Sidebar.css";
+
+type Point = { x: number; y: number };
+type Group = SessionGroups["projects"][number];
+
+const dots: Record<SessionStatus, { class: string; label: string }> = {
+  running: { class: "sidebar-dot-accent-text", label: "Running" },
+  needs_you: { class: "sidebar-dot-warn", label: "Needs you" },
+  idle: { class: "sidebar-dot-text-3", label: "Idle" },
+  failed: { class: "sidebar-dot-del", label: "Failed" },
+};
+
+/** What a folded project's row says for the sessions it hides, most pressing first. */
+const hiddenMarks: { status: SessionStatus; class: string; label: string }[] = [
+  { status: "needs_you", class: "sidebar-dot-warn", label: "A session needs you" },
+  { status: "running", class: "sidebar-dot-accent-text", label: "A session is running" },
+  { status: "failed", class: "sidebar-dot-del", label: "A session failed" },
+];
+
+/** How long a project's list takes to fold or unfold: the panels' timing. */
+export const FOLD_MS = 420;
+
+const sameIds = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((id, i) => id === b[i]);
+
+export function Sidebar(props: {
+  projects: Project[];
+  sessions: Session[];
+  selected?: string;
+  /** Sessions with a chat the owner has not seen since an alert. */
+  unread?: ReadonlySet<string>;
+  onSelect(id: string): void;
+  onNewSession(projectId: string): void;
+  onSessionMenu?(sessionId: string, at: Point): void;
+  onProjectMenu?(projectId: string, at: Point): void;
+  /** One list's sessions in their new order: a project's, or the pinned. Without it they do not move. */
+  onReorderSessions?(sessionIds: string[]): void;
+  onReorderProjects?(projectIds: string[]): void;
+  onCollapse?(projectId: string, collapsed: boolean): void;
+  /** The sidebar's own button, at the end of the brand row. */
+  toggle?: JSX.Element;
+  /** An icon button after GitHub's, under the brand. */
+  action?: JSX.Element;
+  /** GitHub's icon button under the brand; `selected` while the GitHub page shows. */
+  github?: { selected: boolean; onOpen(): void };
+}) {
+  const action = children(() => props.action);
+  const groups = createMemo(() => groupSessions(props.projects, props.sessions));
+  const projectIds = createMemo(() => groups().projects.map((g) => g.project.id), [], { equals: sameIds });
+  const groupById = createMemo(() => new Map(groups().projects.map((g) => [g.project.id, g])));
+  const now = useNow();
+  const [said, setSaid] = createSignal("");
+  let saying: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => clearTimeout(saying));
+  /** The same words again are cleared first, or the live region has nothing new to say. */
+  function say(text: string) {
+    clearTimeout(saying);
+    if (text !== said()) return setSaid(text);
+    setSaid("");
+    saying = setTimeout(() => setSaid(text), 100);
+  }
+  let list!: HTMLDivElement;
+
+  const nameOf = (kind: string, id: string) =>
+    kind === "projects" ? groupById().get(id)?.project.name : props.sessions.find((s) => s.id === id)?.title;
+
+  function reorder(kind: string, ids: string[], moved: string) {
+    if (kind === "projects") props.onReorderProjects?.(ids);
+    else props.onReorderSessions?.(ids);
+    say(`${nameOf(kind, moved) ?? "Moved"}: ${ids.indexOf(moved) + 1} of ${ids.length}.`);
+  }
+
+  /** Alt+Up and Alt+Down move the focused row, or the focused folder, one place. */
+  function moveKeys(event: KeyboardEvent) {
+    if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const by = event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0;
+    const own = event.currentTarget as HTMLElement;
+    // A folder row moves its project; a session row moves only itself, when it can move at all.
+    const item = own.matches(".sidebar-row") ? own : own.closest<HTMLElement>("[data-sort-id]");
+    if (by === 0 || item?.dataset.sortId === undefined) return;
+    event.preventDefault();
+    if (!step(item, by, reorder, prefersReducedMotion())) {
+      const kind = item.parentElement?.dataset.sortList ?? "";
+      say(`${nameOf(kind, item.dataset.sortId!) ?? "It"} is already ${by < 0 ? "first" : "last"}.`);
+    }
+  }
+
+  onMount(() => {
+    const sortable = createSortable({
+      scroller: list,
+      reduced: prefersReducedMotion,
+      onReorder: reorder,
+      onCancel: (kind, id) => say(`${nameOf(kind, id) ?? "It"} put back.`),
+    });
+    onCleanup(() => sortable.dispose());
+  });
+
+  // A session that stops running with nothing waiting on the owner sends a star across the sky.
+  const [shots, setShots] = createSignal(0);
+  let running = new Set<string>();
+  createEffect(() => {
+    const finished = props.sessions.some((s) => s.status === "idle" && running.has(s.id));
+    running = new Set(props.sessions.filter((s) => s.status === "running").map((s) => s.id));
+    if (finished) setShots((n) => n + 1);
+  });
+
+  return (
+    <nav class="sidebar" aria-label="Sessions">
+      <SidebarSky shots={shots()} />
+      <div class="sidebar-top motion-piece" data-drag-region>
+        <FinMark />
+        Feresa
+        {props.toggle}
+      </div>
+      <Show when={props.github !== undefined || action() !== undefined}>
+        <div class="sidebar-strip motion-piece">
+          <Show when={props.github}>
+            {(github) => (
+              <button
+                type="button"
+                aria-label="GitHub"
+                title="GitHub"
+                aria-current={github().selected ? "page" : undefined}
+                onClick={() => github().onOpen()}
+              >
+                <GithubMark />
+              </button>
+            )}
+          </Show>
+          {action()}
+        </div>
+      </Show>
+      <div ref={list} class="sidebar-list motion-pieces" data-sort-list="projects">
+        <Show when={groups().pinned.length > 0}>
+          <Section
+            label="Pinned"
+            sessions={groups().pinned}
+            selected={props.selected}
+            unread={props.unread}
+            now={now()}
+            movable={props.onReorderSessions !== undefined}
+            onSelect={props.onSelect}
+            onMenu={props.onSessionMenu}
+            onMoveKeys={moveKeys}
+          />
+        </Show>
+        <For each={projectIds()}>
+          {(id) => {
+            // Kept while the project leaves, so its section can be let go without a gap.
+            const group = createMemo<Group>((last) => groupById().get(id) ?? last!);
+            return (
+              <Section
+                label={group().project.name}
+                project={{
+                  id,
+                  collapsed: group().project.collapsed,
+                  movable: props.onReorderProjects !== undefined,
+                  onToggle: () => props.onCollapse?.(id, !group().project.collapsed),
+                }}
+                sessions={group().sessions}
+                selected={props.selected}
+                unread={props.unread}
+                now={now()}
+                movable={props.onReorderSessions !== undefined}
+                onSelect={props.onSelect}
+                onMenu={props.onSessionMenu}
+                onMoveKeys={moveKeys}
+                add={{
+                  label: `New session in ${group().project.name}`,
+                  onClick: () => props.onNewSession(id),
+                }}
+                more={
+                  props.onProjectMenu === undefined
+                    ? undefined
+                    : {
+                        label: `More for ${group().project.name}`,
+                        onClick: (at) => props.onProjectMenu?.(id, at),
+                      }
+                }
+              />
+            );
+          }}
+        </For>
+      </div>
+      <div class="sidebar-announce" aria-live="polite">
+        {said()}
+      </div>
+    </nav>
+  );
+}
+
+/** The app's fin in the window's text grey, drawn on whole device pixels: about 24 px, sized to the drawing. */
+function FinMark() {
+  const ratio = createPixelRatio();
+  const size = () => Math.round(24 * ratio());
+  const paths = createMemo(() => finPaths(size()));
+  return (
+    <svg
+      class="sidebar-mark"
+      viewBox={`0 0 ${size()} ${size()}`}
+      style={{ width: `${size() / ratio()}px`, height: `${size() / ratio()}px` }}
+      aria-hidden="true"
+      fill="var(--text)"
+    >
+      <path d={paths().fin} />
+      <path d={paths().line} />
+    </svg>
+  );
+}
+
+/** Device pixels per CSS pixel, kept current when the display scale changes or the window moves screens. */
+function createPixelRatio() {
+  const [ratio, setRatio] = createSignal(window.devicePixelRatio || 1);
+  let query: MediaQueryList | undefined;
+  const watch = () => {
+    query?.removeEventListener("change", watch);
+    setRatio(window.devicePixelRatio || 1);
+    query = window.matchMedia?.(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+    query?.addEventListener("change", watch);
+  };
+  watch();
+  onCleanup(() => query?.removeEventListener("change", watch));
+  return ratio;
+}
+
+/** Whether a project's list is still easing open or shut; while it moves, it is clipped. */
+function createFold(collapsed: () => boolean) {
+  const [moving, setMoving] = createSignal(false);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  createEffect(
+    on(
+      collapsed,
+      () => {
+        clearTimeout(timer);
+        if (prefersReducedMotion()) return setMoving(false);
+        setMoving(true);
+        timer = setTimeout(() => setMoving(false), FOLD_MS);
+      },
+      { defer: true },
+    ),
+  );
+  onCleanup(() => clearTimeout(timer));
+  return moving;
+}
+
+function Section(props: {
+  label: string;
+  /** A project's own section: its folder row folds its rows away, and the whole section moves. */
+  project?: { id: string; collapsed: boolean; movable: boolean; onToggle(): void };
+  sessions: Session[];
+  selected?: string;
+  unread?: ReadonlySet<string>;
+  now: number;
+  movable: boolean;
+  onSelect(id: string): void;
+  onMenu?(sessionId: string, at: Point): void;
+  onMoveKeys(event: KeyboardEvent): void;
+  add?: { label: string; onClick(): void };
+  more?: { label: string; onClick(at: Point): void };
+}) {
+  const headingId = createUniqueId();
+  const rowsId = createUniqueId();
+  const ids = createMemo(() => props.sessions.map((s) => s.id), [], { equals: sameIds });
+  const byId = createMemo(() => new Map(props.sessions.map((s) => [s.id, s])));
+  const collapsed = () => props.project?.collapsed === true;
+  const folding = createFold(collapsed);
+  // Folded away, nothing about its sessions may hide: the most pressing status, unread, and
+  // whether the session in front is among them.
+  const hidden = createMemo(() => {
+    if (!collapsed()) return undefined;
+    const statuses = new Set(props.sessions.map((s) => s.status));
+    return {
+      mark: hiddenMarks.find((m) => statuses.has(m.status)),
+      unread: props.sessions.some((s) => props.unread?.has(s.id)),
+      current: props.sessions.some((s) => s.id === props.selected),
+    };
+  });
+
+  const title = () => (
+    <>
+      <Show when={props.project}>
+        {(project) => (
+          <span class="sidebar-folder">
+            <Icon name={project().collapsed ? "folder" : "folder-open"} />
+          </span>
+        )}
+      </Show>
+      <span class="sidebar-section-name">{props.label}</span> <span class="sidebar-count">{props.sessions.length}</span>
+    </>
+  );
+
+  return (
+    <section
+      class="sidebar-section"
+      classList={{ "sidebar-project": props.project !== undefined, "sidebar-folder-current": hidden()?.current }}
+      data-sort-id={props.project?.movable ? props.project.id : undefined}
+    >
+      <div class="sidebar-section-header" data-sort-handle={props.project?.movable ? "" : undefined}>
+        <h2 id={headingId} class="sidebar-section-title">
+          <Show when={props.project} fallback={title()}>
+            {(project) => (
+              <button
+                type="button"
+                class="sidebar-folder-toggle"
+                aria-expanded={!project().collapsed}
+                aria-controls={props.sessions.length > 0 ? rowsId : undefined}
+                aria-keyshortcuts={project().movable ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
+                onClick={() => project().onToggle()}
+                onKeyDown={(event) => props.onMoveKeys(event)}
+              >
+                {title()}
+                <Show when={hidden()?.unread}>
+                  {" "}
+                  <span class="sidebar-row-unread" role="img" aria-label="Unread" />
+                </Show>
+                <Show when={hidden()?.mark}>
+                  {(mark) => (
+                    <>
+                      {" "}
+                      <span class={`sidebar-dot ${mark().class}`} role="img" aria-label={mark().label} />
+                    </>
+                  )}
+                </Show>
+              </button>
+            )}
+          </Show>
+        </h2>
+        <div class="sidebar-section-actions" data-sort-ignore>
+          <Show when={props.more}>
+            {(more) => (
+              <button
+                type="button"
+                class="sidebar-add"
+                aria-label={more().label}
+                aria-haspopup="menu"
+                onClick={(event) => {
+                  const box = event.currentTarget.getBoundingClientRect();
+                  more().onClick({ x: box.left, y: box.bottom + 4 });
+                }}
+              >
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <circle cx="6" cy="12" r="1.2" />
+                  <circle cx="12" cy="12" r="1.2" />
+                  <circle cx="18" cy="12" r="1.2" />
+                </svg>
+              </button>
+            )}
+          </Show>
+          <Show when={props.add}>
+            {(add) => (
+              <button type="button" class="sidebar-add" aria-label={add().label} onClick={() => add().onClick()}>
+                <Icon name="plus" small />
+              </button>
+            )}
+          </Show>
+        </div>
+      </div>
+      {/* An empty project shows its header only: a listbox with no options is announced as broken. */}
+      <Show when={props.sessions.length > 0}>
+        <div
+          class="sidebar-fold"
+          data-open={collapsed() ? undefined : ""}
+          data-moving={folding() ? "" : undefined}
+          inert={collapsed()}
+        >
+          <div id={rowsId} class="sidebar-rows" role="listbox" aria-labelledby={headingId} data-sort-list="sessions">
+            <For each={ids()}>
+              {(id, index) => {
+                const session = createMemo<Session>((last) => byId().get(id) ?? last!);
+                return (
+                  <Row
+                    session={session()}
+                    index={index()}
+                    selected={id === props.selected}
+                    unread={props.unread?.has(id) ?? false}
+                    now={props.now}
+                    movable={props.movable}
+                    onSelect={props.onSelect}
+                    onMenu={props.onMenu}
+                    onMoveKeys={props.onMoveKeys}
+                  />
+                );
+              }}
+            </For>
+          </div>
+        </div>
+      </Show>
+    </section>
+  );
+}
+
+function Row(props: {
+  session: Session;
+  /** Its place in the list, which staggers the rows as a folded list opens. */
+  index: number;
+  selected: boolean;
+  unread: boolean;
+  now: number;
+  movable: boolean;
+  onSelect(id: string): void;
+  onMenu?(sessionId: string, at: Point): void;
+  onMoveKeys(event: KeyboardEvent): void;
+}) {
+  const dot = () => dots[props.session.status];
+  // The spaces between the parts are not drawn (grid items) but keep the row's spoken name readable.
+  return (
+    <button
+      type="button"
+      role="option"
+      class="sidebar-row"
+      classList={{ "sidebar-row-selected": props.selected }}
+      style={{ "--i": Math.min(props.index, 8) }}
+      aria-selected={props.selected}
+      aria-keyshortcuts={props.movable ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
+      data-sort-id={props.movable ? props.session.id : undefined}
+      data-sort-handle={props.movable ? "" : undefined}
+      onClick={() => props.onSelect(props.session.id)}
+      onKeyDown={(event) => props.onMoveKeys(event)}
+      onContextMenu={(event) => {
+        if (props.onMenu === undefined) return;
+        event.preventDefault();
+        // The context-menu key gives no pointer position, so the menu opens at the row instead.
+        const box = event.currentTarget.getBoundingClientRect();
+        const fromKey = event.clientX === 0 && event.clientY === 0;
+        props.onMenu(
+          props.session.id,
+          fromKey ? { x: box.left + 12, y: box.bottom } : { x: event.clientX, y: event.clientY },
+        );
+      }}
+    >
+      <span class={`sidebar-dot ${dot().class}`} role="img" aria-label={dot().label} />{" "}
+      <span class="sidebar-row-title" data-truncate>
+        {props.session.title}
+        <Show when={refOf(props.session)}>{(ref) => <span class="sidebar-row-ref"> {ref()}</span>}</Show>
+      </span>{" "}
+      <span class="sidebar-row-end">
+        <Show when={props.unread}>
+          <span class="sidebar-row-unread" role="img" aria-label="Unread" />{" "}
+        </Show>
+        <time class="sidebar-row-age" dateTime={new Date(props.session.updated_ms).toISOString()}>
+          {age(props.session.updated_ms, props.now)}
+        </time>
+      </span>{" "}
+      <span class="sidebar-row-place">
+        <span class="sidebar-row-branch" data-truncate>
+          {props.session.branch ?? folderName(props.session.workdir)}
+        </span>
+        <Show when={props.session.pull}>
+          {(pull) => (
+            <>
+              {" "}
+              <span class="sidebar-row-pull">
+                <PullMark
+                  state={pull().state ?? "open"}
+                  muted={pull().state === undefined}
+                  label={pull().state === undefined ? "Pull request" : `${stateWord(pull().state!)} pull request`}
+                />
+                {`#${pull().number}`}
+              </span>
+            </>
+          )}
+        </Show>
+      </span>
+    </button>
+  );
+}
+
+function age(ms: number, now: number): string {
+  const minutes = Math.floor((now - ms) / 60_000);
+  if (minutes < 1) return "now";
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h`;
+  const days = Math.floor(hours / 24);
+  return days < 7 ? `${days}d` : `${Math.floor(days / 7)}w`;
+}
+
+function folderName(path: string): string {
+  return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+}

@@ -1,0 +1,16 @@
+{
+  "method": "session.delete_check",
+  "params": {
+    "session_id": "s1"
+  },
+  "result": {
+    "worktree": {
+      "path": "D:\\Repos\\Apps\\Feresa-wt\\fix-the-login",
+      "branch": "feresa/fix-the-login",
+      "uncommitted": 2,
+      "unpushed": 1,
+      "merged": false,
+      "branch_kept": false
+    }
+  }
+}

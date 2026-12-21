@@ -1,0 +1,10 @@
+{
+  "event": "thread.alert",
+  "data": {
+    "thread_id": "t1",
+    "session_id": "s1",
+    "kind": "approval",
+    "item_id": "i4",
+    "text": "Wants to edit src/github/issues.rs"
+  }
+}

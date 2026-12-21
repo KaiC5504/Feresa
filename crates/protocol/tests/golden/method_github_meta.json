@@ -1,0 +1,11 @@
+{
+  "method": "github.meta",
+  "params": { "project_id": "p1" },
+  "result": {
+    "labels": [{ "name": "bug", "color": "d73a4a" }],
+    "assignees": ["KaiC5504"],
+    "default_branch": "main",
+    "viewer": "KaiC5504",
+    "viewer_avatar_url": "https://avatars.githubusercontent.com/u/1?s=64&v=4"
+  }
+}

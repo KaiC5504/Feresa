@@ -1,0 +1,5 @@
+query Head($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) { number title url baseRefName headRefName isCrossRepository }
+  }
+}
