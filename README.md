@@ -1,0 +1,112 @@
+# Feresa
+
+<img src="docs/icon/feresa-fin.svg" alt="Feresa's fin icon" width="96" align="right">
+
+Feresa is a Windows desktop app for working with AI coding agents. It runs the Claude Code CLI you already have installed and signed in, and puts chats, sessions, worktrees, terminals, changes and GitHub in one window.
+
+It is a personal project, built for its author's own use first, and it is still early. It runs only on Windows, and Claude Code is the only agent it supports for now. Codex support is planned.
+
+Feresa is named after the pygmy killer whale, a small cousin of the orca.
+
+## What it does
+
+- **Claude chat** streams answers, tool calls, plans, questions and permission prompts, along with background agents and context usage.
+- **Sessions and worktrees.** Each session can work in its own git worktree and branch, and the sidebar shows every session's status and branch.
+- **Terminals** sit in tabs beside the chat and keep their shells when Feresa updates.
+- **Changes**: see what a session changed, as diffs.
+- **GitHub**, through your installed `gh`:
+  - browse issues and pull requests
+  - start sessions from them, several at once if you like
+  - see a session's pull request
+  - let Claude draft issues from the chat or the New issue page
+- **Updates that keep your work running.** Agents and terminals live in a small helper process, so most updates swap in without stopping a running turn.
+
+## How it works
+
+Feresa is three programs that sit side by side:
+
+| Program | Built from | Does |
+|---|---|---|
+| `feresa.exe` | `apps/desktop` (Tauri 2, SolidJS) | The window |
+| `feresa-core.exe` | `crates/core` (Rust) | Sessions, the SQLite database, git, GitHub through `gh`, the agent connection |
+| `feresa-helper.exe` | `crates/helper` (Rust) | Holds every `claude` process and terminal shell, so a core update does not stop them |
+
+The core talks to `claude` over its `stream-json` protocol (see `docs/notes/claude-wire.md`).
+
+### Your subscription, the official way
+
+Feresa runs your own unmodified `claude` binary as a child process. You sign in through Claude Code's own login, and Feresa never reads, stores or passes on your credentials. It removes API-key variables from the agent's environment, so turns run on your Claude subscription rather than API billing.
+
+Feresa is not made by, affiliated with or endorsed by Anthropic.
+
+## Building
+
+You need:
+
+- Windows 11
+- Rust 1.100.1 with the MSVC build tools (`rust-toolchain.toml` picks the version)
+- Node 24 with npm
+- git
+- Claude Code installed and signed in
+- the GitHub CLI `gh`, signed in, for the GitHub pages
+
+```
+git clone https://github.com/KaiC5504/Feresa.git
+cd Feresa\apps\desktop
+npm install
+npm run tauri build -- --no-bundle
+cd ..\..
+cargo build --release -p feresa-core -p feresa-helper
+target\release\feresa.exe
+```
+
+The release build keeps its data in `%LOCALAPPDATA%\Feresa`, with database backups in `%LOCALAPPDATA%\Feresa Backups`.
+
+**Installing:** `tools\update.ps1` then `tools\install.ps1` copies the three programs to `D:\Apps\Dev\Feresa` (or `-To <folder>`) and adds Feresa to the Start menu. After that, the running app picks up every build that `tools\update.ps1` stages. `docs/progress.md` covers updating in full.
+
+## Developing
+
+Debug builds never call the real Claude Code. They talk to a fake `claude` that answers from a script, with no account, no network and no tokens:
+
+```
+cargo build -p feresa-agents --bin feresa-fake-claude
+```
+
+It answers `ok` to any message. `count to N slowly` streams a turn with a question, a command and a background agent.
+
+- Set `FERESA_CLAUDE_EXE=real` to use Claude Code itself.
+- Debug builds are named Feresa Dev and keep their data apart from the release build.
+- `FERESA_DATA_DIR` and `FERESA_BACKUP_DIR` point the app at other folders.
+
+Checks:
+
+| Check | Command |
+|---|---|
+| Rust tests | `cargo test --workspace` |
+| Lints and format | `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --check` |
+| Window tests | `npm test` in `apps\desktop` |
+| Types | `npm run typecheck` in `apps\desktop` |
+| Measured speed checks (headless browser) | `npm run measure` in `apps\desktop` |
+
+GitHub Actions runs format, types, the window tests, clippy and the Rust tests on every pull request and every push to `main`.
+
+## Repository layout
+
+```
+apps/desktop/          the window: SolidJS interface and the Tauri shell (src-tauri)
+crates/core/           feresa-core: sessions, database, git, GitHub, MCP server
+crates/agents/         drives agent CLIs (Claude Code), plus the fake claude for tests
+crates/helper/         feresa-helper: holds agent processes and terminals
+crates/protocol/       the window <-> core protocol, exported to TypeScript
+crates/helper-protocol/ the core <-> helper protocol
+tools/                 install, update, end-to-end, icon and font scripts
+docs/                  brief, decisions, progress and protocol notes
+```
+
+- `docs/brief.md` says what Feresa is and how it looks.
+- `docs/decisions.md` records every design decision by topic.
+- `docs/progress.md` covers building, updating and checking.
+
+## License
+
+Feresa is licensed under the [GNU General Public License v3.0](LICENSE). The bundled Geist and Geist Mono fonts are under the SIL Open Font License; their licence files are in `apps/desktop/src/styles/fitted`.
