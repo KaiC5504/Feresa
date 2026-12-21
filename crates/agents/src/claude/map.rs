@@ -11,12 +11,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Mutex;
 
 use feresa_protocol::{
-    AccountKind, Approval, Choice, Compacted, Compacting, ContextReport, ContextUse, DRAFT_TOOL,
-    Decision, DeltaField, DiffLine, FileChange, FileDiff, Hunk, Item, ItemBody, ItemId, LineKind,
-    McpServer, ModelEfforts, NoticeKind, POST_TOOL, Question, QuestionOption, QuestionPrompt,
-    RateLimit, RemoteControl, SlashCommand, StepStatus, TaskKind, ThreadEvent, ThreadMeta,
-    ThreadStatus, TodoEntry, TodoStatus, ToolKind, ToolResult, ToolStep, TurnId, TurnOutcome,
-    UPDATE_TOOL, Usage, draft_id_in,
+    AccountKind, Approval, BATCH_TOOL, Choice, Compacted, Compacting, ContextReport, ContextUse,
+    DRAFT_TOOL, Decision, DeltaField, DiffLine, FileChange, FileDiff, Hunk, Item, ItemBody, ItemId,
+    LineKind, McpServer, ModelEfforts, NoticeKind, POST_TOOL, Question, QuestionOption,
+    QuestionPrompt, RateLimit, RemoteControl, SlashCommand, StepStatus, TaskKind, ThreadEvent,
+    ThreadMeta, ThreadStatus, TodoEntry, TodoStatus, ToolKind, ToolResult, ToolStep, TurnId,
+    TurnOutcome, UPDATE_TOOL, Usage, draft_id_in,
 };
 use serde_json::{Map, Value};
 
@@ -103,6 +103,7 @@ enum Role {
     Plan,
     Todo,
     Draft,
+    Batch,
 }
 
 #[derive(Debug, Clone)]
@@ -607,6 +608,7 @@ impl Mapper {
             }
             "Agent" | "Task" => Role::Subagent,
             DRAFT_TOOL => Role::Draft,
+            BATCH_TOOL => Role::Batch,
             _ => Role::Step,
         };
         match role {
@@ -649,6 +651,15 @@ impl Mapper {
                 let body = ItemBody::IssueDraft {
                     draft_id: None,
                     title: text_field(&input, "title").unwrap_or_default(),
+                    status: StepStatus::Running,
+                };
+                let item = self.item(id.clone(), parent.as_deref(), at_ms, body);
+                self.upsert(item, out);
+            }
+            Role::Batch => {
+                let body = ItemBody::IssueBatch {
+                    issues: issue_numbers(&input),
+                    reason: text_field(&input, "reason").unwrap_or_default(),
                     status: StepStatus::Running,
                 };
                 let item = self.item(id.clone(), parent.as_deref(), at_ms, body);
@@ -829,6 +840,17 @@ impl Mapper {
                             StepStatus::Failed
                         };
                         *draft_id = made;
+                    }
+                });
+            }
+            Role::Batch => {
+                self.update(&item_id, out, |body| {
+                    if let ItemBody::IssueBatch { status, .. } = body {
+                        *status = if is_error {
+                            StepStatus::Failed
+                        } else {
+                            StepStatus::Done
+                        };
                     }
                 });
             }
@@ -1663,6 +1685,24 @@ fn text_body(thinking: bool, text: String, streaming: bool) -> ItemBody {
     }
 }
 
+/// The issue numbers of a `propose_issue_batch` call, once each and in Claude's order; `#12` and
+/// `"12"` count as 12.
+fn issue_numbers(input: &Value) -> Vec<u64> {
+    let mut seen = BTreeSet::new();
+    input
+        .get("issues")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|issue| match issue {
+            Value::Number(n) => n.as_u64(),
+            Value::String(s) => s.trim().trim_start_matches('#').parse().ok(),
+            _ => None,
+        })
+        .filter(|n| *n > 0 && seen.insert(*n))
+        .collect()
+}
+
 fn is_open(status: StepStatus) -> bool {
     matches!(status, StepStatus::Pending | StepStatus::Running)
 }
@@ -1676,6 +1716,7 @@ fn close_open(body: &mut ItemBody) {
         ItemBody::ToolStep(ToolStep { status, .. })
         | ItemBody::Subagent { status, .. }
         | ItemBody::IssueDraft { status, .. }
+        | ItemBody::IssueBatch { status, .. }
             if is_open(*status) =>
         {
             *status = StepStatus::Stopped
@@ -2256,6 +2297,31 @@ mod tests {
                 _ => None,
             })
             .unwrap_or_else(|| panic!("no item {id} in {effects:?}"))
+    }
+
+    #[test]
+    fn batch_tool_becomes_issue_batch_item() {
+        let mut mapper = Mapper::new(&ThreadStart::default(), "t");
+        let input = serde_json::json!({"issues": [14, "#15", "16", 14, 0, "x"], "reason": "All in the chat start."});
+        let effects = mapper.line(&tool_use_line("toolu_1", BATCH_TOOL, input.clone()), 1);
+        let running = ItemBody::IssueBatch {
+            issues: vec![14, 15, 16],
+            reason: "All in the chat start.".into(),
+            status: StepStatus::Running,
+        };
+        assert_eq!(last_body(&effects, "toolu_1"), running);
+        let effects = mapper.line(&tool_result_line("toolu_1", "Shown.", false), 2);
+        let ItemBody::IssueBatch { status, issues, .. } = last_body(&effects, "toolu_1") else {
+            panic!("not a batch");
+        };
+        assert_eq!((status, issues), (StepStatus::Done, vec![14, 15, 16]));
+
+        mapper.line(&tool_use_line("toolu_2", BATCH_TOOL, input), 3);
+        let effects = mapper.line(&tool_result_line("toolu_2", "No.", true), 4);
+        let ItemBody::IssueBatch { status, .. } = last_body(&effects, "toolu_2") else {
+            panic!("not a batch");
+        };
+        assert_eq!(status, StepStatus::Failed);
     }
 
     #[test]

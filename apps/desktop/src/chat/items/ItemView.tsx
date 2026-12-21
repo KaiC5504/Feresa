@@ -5,6 +5,7 @@ import type { ThreadStore } from "../threadStore";
 import { Approval } from "./Approval";
 import { AssistantText } from "./AssistantText";
 import "./items.css";
+import { IssueBatch } from "./IssueBatch";
 import { IssueDraft } from "./IssueDraft";
 import { Notice } from "./Notice";
 import { Other } from "./Other";
@@ -29,6 +30,7 @@ const views: Record<ItemBody["type"], Component<ItemProps>> = {
   subagent: Subagent,
   notice: Notice,
   issue_draft: IssueDraft,
+  issue_batch: IssueBatch,
   other: Other,
 };
 

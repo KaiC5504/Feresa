@@ -11,7 +11,7 @@ import { shownPath } from "./chat/paths";
 import type { ThreadStore } from "./chat/threadStore";
 import { ConnectionContext, useConnection } from "./client/connection";
 import { DiffTab } from "./diff/DiffTab";
-import { DraftsContext } from "./drafts/context";
+import { DraftsContext, type DraftsEnv } from "./drafts/context";
 import { DraftList } from "./drafts/DraftList";
 import type { WsConnection } from "./client/ws";
 import { AddProject } from "./flows/AddProject";
@@ -225,7 +225,14 @@ export function App(props: {
     }
     openLink(href);
   };
-  const draftsEnv = { repoOf, openIssue: (link: GithubLink) => openGithubLink(link) };
+  const draftsEnv: DraftsEnv = {
+    repoOf,
+    openIssue: (link) => openGithubLink(link),
+    sessions: () => state.sessions(),
+    leftover: (sessionId) => state.leftover(sessionId),
+    startIssues,
+    showSession: (sessionId) => state.selectSession(sessionId),
+  };
   createEffect(
     on(startIn, (projectId) => {
       if (projectId === undefined) state.setStartFrom();

@@ -3,7 +3,7 @@ import type { ItemBody } from "../protocol/ItemBody";
 import type { ChatIconName } from "./icons";
 
 /**
- * Kinds that fold into a run's one line; anything else, an approval, a question or a draft issue's card
+ * Kinds that fold into a run's one line; anything else, an approval, a question or an issue card
  * above all, ends the run. A to-do update folds too: the right panel's Plan card shows the list.
  */
 const FOLDED = new Set<ItemBody["type"]>(["tool_step", "thinking", "subagent", "todo"]);

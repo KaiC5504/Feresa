@@ -1,6 +1,6 @@
 //! Feresa's MCP server, which each Claude chat starts as `feresa-core mcp --data-dir <dir>
 //! --thread <id>`: MCP's stdio transport (one JSON-RPC 2.0 message per line) spoken by hand, with
-//! three tools for draft issues. Each tool call reads `core.json` and opens a connection of its
+//! three tools for draft issues and one that proposes issues to work on together. Each tool call reads `core.json` and opens a connection of its
 //! own, so the server outlives a core restart. Stdout carries nothing but JSON-RPC.
 
 use std::io::{self, BufRead, Write};
@@ -23,7 +23,8 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 
 use crate::instance::{INSTANCE_FILE, InstanceFile};
 
-const INSTRUCTIONS: &str = "When the owner asks for GitHub issues to be written, draft each one with draft_issue; it shows as a card they can edit. Post with post_issue only when they ask. Never use gh to create issues.";
+const INSTRUCTIONS: &str = "When the owner asks for GitHub issues to be written, draft each one with draft_issue; it shows as a card they can edit. Post with post_issue only when they ask. Never use gh to create issues. When the owner asks which issues can be worked on together, call propose_issue_batch once per batch; each shows as a card they start one session and worktree from.";
+const BATCH_SHOWN: &str = "Shown to the owner as a card in this chat. They can untick issues and start one session and worktree for the rest, or a session each. Nothing has started yet.";
 /// Answered when a client's `initialize` names no version of its own.
 const LATEST_VERSION: &str = "2025-06-18";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -105,6 +106,7 @@ impl Server {
             "draft_issue" => self.draft(arguments),
             "update_draft_issue" => self.update(arguments),
             "post_issue" => self.post(arguments),
+            "propose_issue_batch" => propose_batch(arguments),
             _ => return Err((INVALID_PARAMS, format!("Unknown tool {name}."))),
         };
         let (text, is_error) = match answer {
@@ -199,6 +201,24 @@ struct PostArgs {
     draft: String,
 }
 
+#[derive(Deserialize)]
+struct BatchArgs {
+    issues: Vec<u64>,
+    reason: String,
+}
+
+/// The card is the chat's own item, made from the call itself, so the core keeps nothing.
+fn propose_batch(arguments: Value) -> Result<String, String> {
+    let args: BatchArgs = parse("propose_issue_batch", arguments)?;
+    if args.issues.is_empty() || args.issues.contains(&0) {
+        return Err("Name at least one issue, by its number.".into());
+    }
+    if args.reason.trim().is_empty() {
+        return Err("Say in one line why these issues go together.".into());
+    }
+    Ok(BATCH_SHOWN.into())
+}
+
 fn parse<T: DeserializeOwned>(tool: &str, arguments: Value) -> Result<T, String> {
     serde_json::from_value(arguments).map_err(|err| format!("Wrong arguments for {tool}: {err}."))
 }
@@ -264,6 +284,24 @@ fn tools() -> Value {
                 "type": "object",
                 "properties": {"draft": draft},
                 "required": ["draft"],
+                "additionalProperties": false,
+            },
+        },
+        {
+            "name": "propose_issue_batch",
+            "description": "Propose open issues of this chat's project that one session can work on together, in one worktree. It shows in the chat as a card the owner starts the session from; nothing starts until they press it. Call it once per batch. Leave out issues already in a session.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "issues": {
+                        "type": "array",
+                        "items": {"type": "integer", "minimum": 1},
+                        "minItems": 1,
+                        "description": "The issues' numbers.",
+                    },
+                    "reason": {"type": "string", "description": "One line on why they go together."},
+                },
+                "required": ["issues", "reason"],
                 "additionalProperties": false,
             },
         },

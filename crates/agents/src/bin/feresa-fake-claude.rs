@@ -7,7 +7,8 @@
 //! command and starts a background agent that ends `FAKE_CLAUDE_TASK_MS` (20,000) after it
 //! started. The turn ends at `N` once the answer has come. `compact slowly` compacts the
 //! conversation, which takes 40 intervals. `draft an issue` calls `draft_issue` on the `feresa`
-//! server of `--mcp-config`, as Claude Code would, and shows the call and its answer. Any other
+//! server of `--mcp-config`, as Claude Code would, and shows the call and its answer;
+//! `propose a batch` calls `propose_issue_batch` there with issues 1 and 2. Any other
 //! message is answered `ok`, as is the turn a resumed process carries on by itself. Messages sent
 //! during a turn wait for it.
 //!
@@ -23,7 +24,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, ExitCode, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use feresa_protocol::{DRAFT_TOOL, MCP_SERVER};
+use feresa_protocol::{BATCH_TOOL, DRAFT_TOOL, MCP_SERVER};
 use serde_json::{Value, json};
 
 const VERSION: &str = "2.1.999";
@@ -39,6 +40,8 @@ const COMPACT_TICKS: u32 = 40;
 const DRAFT_PROMPT: &str = "draft an issue";
 const DRAFT_TITLE: &str = "Fake issue";
 const DRAFT_BODY: &str = "Drafted by the fake claude.";
+const BATCH_PROMPT: &str = "propose a batch";
+const BATCH_REASON: &str = "Both touch the fake claude.";
 const ISSUE_TITLE: &str = "Fake issue from a description";
 /// Labels a project may have, and one no project has, so the core's check shows.
 const ISSUE_LABELS: [&str; 3] = ["bug", "auth", "made-up-label"];
@@ -527,9 +530,16 @@ impl Fake {
                 });
             }
             None if message.text.trim().eq_ignore_ascii_case(DRAFT_PROMPT) => {
-                self.draft_issue();
+                let input = json!({"title": DRAFT_TITLE, "body": DRAFT_BODY});
+                self.call_feresa(DRAFT_TOOL, input);
                 self.delta("Drafted.");
                 self.end_turn(&turn, "Drafted.", false);
+            }
+            None if message.text.trim().eq_ignore_ascii_case(BATCH_PROMPT) => {
+                let input = json!({"issues": [1, 2], "reason": BATCH_REASON});
+                self.call_feresa(BATCH_TOOL, input);
+                self.delta("Proposed.");
+                self.end_turn(&turn, "Proposed.", false);
             }
             None => {
                 self.delta("ok");
@@ -538,9 +548,9 @@ impl Fake {
         }
     }
 
-    fn draft_issue(&mut self) {
+    /// Calls one of the `feresa` server's tools, named as Claude Code names it.
+    fn call_feresa(&mut self, name: &str, input: Value) {
         let tool_use_id = self.id("toolu");
-        let input = json!({"title": DRAFT_TITLE, "body": DRAFT_BODY});
         let message_id = self.id("msg");
         emit(&json!({
             "type": "assistant",
@@ -549,13 +559,16 @@ impl Fake {
                 "type": "message",
                 "role": "assistant",
                 "model": self.model,
-                "content": [{"type": "tool_use", "id": tool_use_id, "name": DRAFT_TOOL, "input": input}],
+                "content": [{"type": "tool_use", "id": tool_use_id, "name": name, "input": input}],
             },
             "parent_tool_use_id": null,
             "session_id": self.session,
         }));
         let (text, is_error) = match &self.mcp {
-            Some(server) => call_tool(server, "draft_issue", &input),
+            Some(server) => {
+                let tool = name.rsplit("__").next().unwrap_or(name);
+                call_tool(server, tool, &input)
+            }
             None => (format!("No MCP server named {MCP_SERVER}."), true),
         };
         emit(&json!({
