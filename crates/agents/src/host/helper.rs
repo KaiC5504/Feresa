@@ -37,6 +37,7 @@ use super::{
     BoxFuture, Child, ChildKey, ChildShared, HostKind, Outbox, ProcessHost, RecordBody, SpawnSpec,
     adopt, new_tape, remove_tape, spawn_message, started,
 };
+use crate::alone::spawn_alone_std;
 
 const POLL: Duration = Duration::from_millis(25);
 /// How long a busy pipe, or one served by the wrong process, is tried again.
@@ -707,14 +708,11 @@ fn start(opts: &HelperOptions) -> io::Result<std::process::Child> {
         command.arg("--dev");
     }
     let flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
-    match command
-        .creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB)
-        .spawn()
-    {
+    match spawn_alone_std(command.creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB)) {
         // A job that forbids breaking away refuses the whole start; the helper then shares
         // the core's job.
         Err(err) if err.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => {
-            command.creation_flags(flags).spawn()
+            spawn_alone_std(command.creation_flags(flags))
         }
         other => other,
     }

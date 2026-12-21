@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 
+use feresa_agents::spawn_alone;
 use futures_util::future::BoxFuture;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::Semaphore;
@@ -105,7 +106,7 @@ impl GhRunner for SystemGh {
         #[cfg(windows)]
         gh.creation_flags(CREATE_NO_WINDOW);
         Box::pin(async move {
-            let mut child = gh.spawn().map_err(|err| match err.kind() {
+            let mut child = spawn_alone(&mut gh).map_err(|err| match err.kind() {
                 io::ErrorKind::NotFound => GhError::Missing,
                 _ => GhError::Io(err.to_string()),
             })?;

@@ -2291,6 +2291,8 @@ fn command_line_is_the_recorded_one() {
         let set_again = [
             "BUN_ENABLE_CRASH_REPORTING",
             "CLAUDE_CODE_RESUME_INTERRUPTED_TURN",
+            "CLAUDE_CODE_DISABLE_TERMINAL_TITLE",
+            "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION",
         ];
         if name != "CLAUDE_CONFIG_DIR" && !set_again.contains(&name.as_str()) {
             assert!(!names.contains(name.as_str()), "{name} reached the child");
@@ -2302,6 +2304,8 @@ fn command_line_is_the_recorded_one() {
     }
     for (k, v) in [
         ("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1"),
+        ("CLAUDE_CODE_DISABLE_TERMINAL_TITLE", "1"),
+        ("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION", "false"),
         ("BUN_ENABLE_CRASH_REPORTING", "0"),
         ("PATH", r"C:\Windows"),
     ] {

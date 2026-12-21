@@ -1,5 +1,10 @@
 //! Changed files against a session's base, over a real core and real git in temp folders.
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "in a test, a pipe end one of these takes only delays a child's exit"
+)]
+
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 

@@ -1,6 +1,11 @@
 //! GitHub over a real core, with a fake `gh` that answers with replies recorded from
 //! github.com (read only, `cli/cli` and `github/docs`), and real git in temp folders.
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "in a test, a pipe end one of these takes only delays a child's exit"
+)]
+
 mod common;
 
 use std::collections::{HashMap, VecDeque};

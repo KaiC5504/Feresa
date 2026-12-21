@@ -12,11 +12,16 @@
 //! message is answered `ok`, as is the turn a resumed process carries on by itself. Messages sent
 //! during a turn wait for it.
 //!
-//! `-p` answers the title call with a title, and the issue writer's call (`--json-schema`) with an
-//! `init` line on the subscription, then a fixed issue labelled `bug`, `auth` and one label no
-//! project has. A description with `take your time` waits a minute first; one with `fail to write`
-//! fails as a signed-out Claude Code does; one with `bill an api key` says it runs on an API key
-//! and then waits a minute.
+//! `-p` starts with an `init` line on the subscription, then answers the title call with a title,
+//! and the issue writer's call (`--json-schema`) with a fixed issue labelled `bug`, `auth` and one
+//! label no project has. A description with `take your time` waits a minute first; one with
+//! `fail to write` fails as a signed-out Claude Code does. A first message or description with
+//! `bill an api key` says it runs on an API key and then waits a minute.
+
+#![expect(
+    clippy::disallowed_methods,
+    reason = "a program of its own, with no engine in it"
+)]
 
 use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -47,7 +52,7 @@ const ISSUE_TITLE: &str = "Fake issue from a description";
 const ISSUE_LABELS: [&str; 3] = ["bug", "auth", "made-up-label"];
 const SLOW_ISSUE: &str = "take your time";
 const FAILED_ISSUE: &str = "fail to write";
-const API_KEY_ISSUE: &str = "bill an api key";
+const API_KEY: &str = "bill an api key";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -59,10 +64,23 @@ fn main() -> ExitCode {
         // `-p` takes the whole prompt before it answers.
         let mut prompt = String::new();
         let _ = io::stdin().read_to_string(&mut prompt);
-        if args.iter().any(|a| a == "--json-schema") {
-            return write_issue(prompt.trim());
+        let prompt = prompt.trim();
+        let key = if prompt.contains(API_KEY) {
+            "ANTHROPIC_API_KEY"
+        } else {
+            "none"
+        };
+        emit(
+            &json!({"type": "system", "subtype": "init", "model": MODEL, "apiKeySource": key,
+            "claude_code_version": VERSION}),
+        );
+        if key != "none" {
+            std::thread::sleep(Duration::from_secs(60));
         }
-        println!("{TITLE}");
+        if args.iter().any(|a| a == "--json-schema") {
+            return write_issue(prompt);
+        }
+        emit(&json!({"type": "result", "subtype": "success", "is_error": false, "result": TITLE}));
         return ExitCode::SUCCESS;
     }
     let lines = read_lines();
@@ -81,20 +99,11 @@ fn main() -> ExitCode {
     }
 }
 
-/// The issue writer's run as `--output-format stream-json --verbose` prints it: the `init` line,
-/// then the result with the issue as its structured output, made from the description and the
-/// folder it runs in.
+/// The rest of the issue writer's run as `--output-format stream-json --verbose` prints it: the
+/// result with the issue as its structured output, made from the description and the folder it
+/// runs in.
 fn write_issue(description: &str) -> ExitCode {
-    let key = if description.contains(API_KEY_ISSUE) {
-        "ANTHROPIC_API_KEY"
-    } else {
-        "none"
-    };
-    emit(
-        &json!({"type": "system", "subtype": "init", "model": MODEL, "apiKeySource": key,
-        "claude_code_version": VERSION}),
-    );
-    if description.contains(SLOW_ISSUE) || key != "none" {
+    if description.contains(SLOW_ISSUE) {
         std::thread::sleep(Duration::from_secs(60));
     }
     if description.contains(FAILED_ISSUE) {

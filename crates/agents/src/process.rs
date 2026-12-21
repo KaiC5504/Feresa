@@ -14,6 +14,7 @@ use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::task::JoinHandle;
 use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
 
+use crate::alone::spawn_alone;
 use crate::job::Job;
 use crate::lines::MAX_LINE;
 
@@ -62,7 +63,8 @@ impl AgentProcess {
     /// Must be called inside a tokio runtime: stderr is read by a task of its own.
     pub fn spawn(spec: Spawn) -> io::Result<AgentProcess> {
         let job = Job::new()?;
-        let mut child = Command::new(&spec.exe)
+        let mut command = Command::new(&spec.exe);
+        command
             .args(&spec.args)
             .current_dir(&spec.cwd)
             .env_clear()
@@ -71,8 +73,8 @@ impl AgentProcess {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED)
-            .kill_on_drop(true)
-            .spawn()?;
+            .kill_on_drop(true);
+        let mut child = spawn_alone(&mut command)?;
         let pid = child
             .id()
             .ok_or_else(|| io::Error::other("the child has no process id"))?;

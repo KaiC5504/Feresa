@@ -1,6 +1,11 @@
 //! Feresa's MCP server as Claude Code runs it: `feresa-core mcp` over stdio, against a real core
 //! it finds through `core.json`. And the chats that start it.
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "in a test, a pipe end one of these takes only delays a child's exit"
+)]
+
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};

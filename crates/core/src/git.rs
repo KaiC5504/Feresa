@@ -3,6 +3,7 @@ use std::process::{Output, Stdio};
 use std::time::Duration;
 
 use anyhow::Context;
+use feresa_agents::spawn_alone;
 use feresa_protocol::GithubRepo;
 
 #[cfg(windows)]
@@ -114,7 +115,8 @@ pub(crate) async fn output_within(
         .kill_on_drop(true);
     #[cfg(windows)]
     git.creation_flags(CREATE_NO_WINDOW);
-    match tokio::time::timeout(limit, git.output()).await {
+    let git = spawn_alone(&mut git).context("cannot run git")?;
+    match tokio::time::timeout(limit, git.wait_with_output()).await {
         Ok(output) => output.context("cannot run git"),
         Err(_) => anyhow::bail!("git {} took longer than {limit:?}", args.join(" ")),
     }

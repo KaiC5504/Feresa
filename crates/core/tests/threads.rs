@@ -1,5 +1,10 @@
 //! The thread runtime over a real core and socket, with a driver the test plays by hand.
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "in a test, a pipe end one of these takes only delays a child's exit"
+)]
+
 use std::collections::VecDeque;
 use std::io;
 use std::path::{Path, PathBuf};

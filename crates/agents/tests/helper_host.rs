@@ -515,7 +515,7 @@ struct Started(std::process::Child);
 
 impl Started {
     fn new(command: &mut Command) -> Started {
-        Started(command.spawn().unwrap())
+        Started(feresa_agents::spawn_alone_std(command).unwrap())
     }
 
     fn id(&self) -> u32 {

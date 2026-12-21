@@ -28,6 +28,20 @@ pub fn scrubbed_env(
     parent.into_iter().filter(|(name, _)| keeps(name)).collect()
 }
 
+/// For every `claude` Feresa starts: `scrubbed_env` with Claude Code's own model calls that
+/// Feresa has no use for switched off, the terminal title and the next-prompt suggestion.
+pub fn claude_env(
+    parent: impl IntoIterator<Item = (OsString, OsString)>,
+) -> Vec<(OsString, OsString)> {
+    let mut env = scrubbed_env(parent);
+    env.push(("CLAUDE_CODE_DISABLE_TERMINAL_TITLE".into(), "1".into()));
+    env.push((
+        "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION".into(),
+        "false".into(),
+    ));
+    env
+}
+
 fn keeps(name: &OsStr) -> bool {
     let name = name.to_string_lossy().to_ascii_uppercase();
     // A user who moved their Claude settings folder still needs it.
@@ -68,5 +82,19 @@ mod tests {
             ("MY_CLAUDE_NOTE", "kept"),
         ]);
         assert_eq!(scrubbed_env(parent), expected);
+    }
+
+    #[test]
+    fn claude_env_turns_the_side_calls_off_even_when_the_parent_turned_them_on() {
+        let parent = pairs(&[
+            ("PATH", r"C:\Windows\System32"),
+            ("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION", "true"),
+        ]);
+        let expected = pairs(&[
+            ("PATH", r"C:\Windows\System32"),
+            ("CLAUDE_CODE_DISABLE_TERMINAL_TITLE", "1"),
+            ("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION", "false"),
+        ]);
+        assert_eq!(claude_env(parent), expected);
     }
 }
