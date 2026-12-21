@@ -80,6 +80,13 @@ pub enum ItemBody {
         title: String,
         status: StepStatus,
     },
+    /// Claude's `propose_issue_batch` call: issues it judged one session can work on together,
+    /// which the owner starts from the card.
+    IssueBatch {
+        issues: Vec<u64>,
+        reason: String,
+        status: StepStatus,
+    },
     /// Something an agent sent that had no item of its own, kept as it arrived. Stored chats
     /// still hold these; the interface does not show them.
     Other {

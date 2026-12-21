@@ -1,5 +1,5 @@
-//! The fake `claude` drafting an issue through the MCP server its command line names, as the
-//! end-to-end checks of draft cards use it.
+//! The fake `claude` drafting an issue and proposing a batch through the MCP server its command
+//! line names, as the end-to-end checks of draft and batch cards use them.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -14,8 +14,9 @@ use feresa_protocol::{ItemBody, ItemId, StepStatus, ThreadEvent, ThreadState, Tu
 const FAKE: &str = env!("CARGO_BIN_EXE_feresa-fake-claude");
 const CHILD: &str = env!("CARGO_BIN_EXE_feresa-test-child");
 
-#[tokio::test]
-async fn the_fake_drafts_an_issue_through_its_mcp_server() {
+/// Sends `text` to the fake, with the test child as its `feresa` server, and gives the chat once
+/// the turn has ended.
+async fn turn(text: &str) -> ThreadState {
     let install = find_claude(Some(Path::new(FAKE))).await.unwrap();
     let folder = tempfile::tempdir().unwrap();
     let Running {
@@ -41,7 +42,7 @@ async fn the_fake_drafts_an_issue_through_its_mcp_server() {
         .send(Input::Send {
             item_id: ItemId("user-1".into()),
             uuid: "00000000-0000-7000-8000-000000000001".into(),
-            text: "Draft an issue".into(),
+            text: text.into(),
             images: Vec::new(),
         })
         .await
@@ -65,6 +66,12 @@ async fn the_fake_drafts_an_issue_through_its_mcp_server() {
         }
     };
     assert_eq!(outcome, TurnOutcome::Completed);
+    state
+}
+
+#[tokio::test]
+async fn the_fake_drafts_an_issue_through_its_mcp_server() {
+    let state = turn("Draft an issue").await;
     let drafts: Vec<&ItemBody> = state
         .items
         .iter()
@@ -76,6 +83,25 @@ async fn the_fake_drafts_an_issue_through_its_mcp_server() {
         [&ItemBody::IssueDraft {
             draft_id: Some("d-fake01".into()),
             title: "Fake issue".into(),
+            status: StepStatus::Done,
+        }]
+    );
+}
+
+#[tokio::test]
+async fn the_fake_proposes_a_batch_through_its_mcp_server() {
+    let state = turn("Propose a batch").await;
+    let batches: Vec<&ItemBody> = state
+        .items
+        .iter()
+        .map(|item| &item.body)
+        .filter(|body| matches!(body, ItemBody::IssueBatch { .. }))
+        .collect();
+    assert_eq!(
+        batches,
+        [&ItemBody::IssueBatch {
+            issues: vec![1, 2],
+            reason: "Both touch the fake claude.".into(),
             status: StepStatus::Done,
         }]
     );

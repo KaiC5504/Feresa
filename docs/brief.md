@@ -6,7 +6,7 @@ What stands today. `docs/decisions.md` holds the owner's decisions by topic, wit
 
 The owner's own ADE: a Windows app for working with Claude Code (and later Codex) through the owner's installed CLIs, built from scratch because Orca and T3 Code do not look the way the owner wants. The look comes first, then features. Later it grows into one system across the owner's PC, laptop, Mac and iPhone (§16).
 
-Built so far, all merged into `main`: Claude chat, sessions, worktrees, terminals, changes, the right panel, in-app updates, GitHub issues and pull requests with draft issues in the chat, and the agent helper (a core update stops nothing).
+Built so far, all merged into `main`: Claude chat, sessions, worktrees, terminals, changes, the right panel, in-app updates, GitHub issues and pull requests with draft issues and cards of issues to work on together in the chat, and the agent helper (a core update stops nothing).
 
 ## Standing rules from the owner
 

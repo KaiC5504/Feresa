@@ -16,6 +16,8 @@ import type { PrPreview } from "../protocol/PrPreview";
 import { messageOf, type StartFailure } from "../state/app";
 import { linkOf, numbersWords } from "./links";
 
+const STARTING_ALREADY = "Another start in this project is still under way.";
+
 /** Something asked of the core; `value` stays from the last answer while it is asked again or fails. */
 export type Load<T> = { state: "loading" | "ready" | "failed"; value?: T; message?: string };
 
@@ -161,6 +163,13 @@ export function createGithubStore(conn: Connection) {
   const [ticks, setTicks] = createSignal<Ticks>({ projectId: "", issues: [] });
   // Kept here rather than in the list, so a list shown again while its start runs cannot run it twice.
   const [running, setRunning] = createSignal<ReadonlySet<string>>(new Set());
+  const hold = (projectId: string) => setRunning((now) => new Set(now).add(projectId));
+  const release = (projectId: string) =>
+    setRunning((now) => {
+      const next = new Set(now);
+      next.delete(projectId);
+      return next;
+    });
   const [said, setSaid] = createSignal<Said & { projectId: string }>();
   let saidTimer: ReturnType<typeof setTimeout> | undefined;
   function say(projectId: string, text?: string, problem = false) {
@@ -375,7 +384,7 @@ export function createGithubStore(conn: Connection) {
     ) {
       const issues = untrack(ticks).projectId === projectId ? untrack(ticks).issues : [];
       if (untrack(running).has(projectId) || issues.length === 0) return;
-      setRunning((now) => new Set(now).add(projectId));
+      hold(projectId);
       say(projectId);
       try {
         const failed = await run(issues.map(linkOf), together);
@@ -390,11 +399,26 @@ export function createGithubStore(conn: Connection) {
       } catch (error) {
         say(projectId, messageOf(error), true);
       } finally {
-        setRunning((now) => {
-          const next = new Set(now);
-          next.delete(projectId);
-          return next;
-        });
+        release(projectId);
+      }
+    },
+
+    /**
+     * Starts issues picked somewhere other than the list, such as a chat's card, under the same
+     * rule of one start per project at a time, so no issue can land in two sessions.
+     */
+    async startPicked(
+      projectId: string,
+      issues: GithubLink[],
+      together: boolean,
+      run: (issues: GithubLink[], together: boolean) => Promise<StartFailure[]>,
+    ): Promise<StartFailure[]> {
+      if (untrack(running).has(projectId)) return issues.map((link) => ({ link, message: STARTING_ALREADY }));
+      hold(projectId);
+      try {
+        return await run(issues, together);
+      } finally {
+        release(projectId);
       }
     },
 

@@ -11,7 +11,7 @@ import { shownPath } from "./chat/paths";
 import type { ThreadStore } from "./chat/threadStore";
 import { ConnectionContext, useConnection } from "./client/connection";
 import { DiffTab } from "./diff/DiffTab";
-import { DraftsContext } from "./drafts/context";
+import { DraftsContext, type DraftsEnv } from "./drafts/context";
 import { DraftList } from "./drafts/DraftList";
 import type { WsConnection } from "./client/ws";
 import { AddProject } from "./flows/AddProject";
@@ -225,7 +225,16 @@ export function App(props: {
     }
     openLink(href);
   };
-  const draftsEnv = { repoOf, openIssue: (link: GithubLink) => openGithubLink(link) };
+  const draftsEnv: DraftsEnv = {
+    repoOf,
+    openIssue: (link, projectId) => openGithubLink(link, projectId),
+    sessions: () => state.sessions(),
+    leftover: (sessionId) => state.leftover(sessionId),
+    startIssues: (projectId, issues, together) =>
+      githubStore.startPicked(projectId, issues, together, (picked, both) => startIssues(projectId, picked, both)),
+    startingIn: (projectId) => githubStore.starting(projectId),
+    showSession: (sessionId) => state.selectSession(sessionId),
+  };
   createEffect(
     on(startIn, (projectId) => {
       if (projectId === undefined) state.setStartFrom();
@@ -322,7 +331,7 @@ export function App(props: {
     );
   }
 
-  /** Starts ticked issues on the picks the start page would open with, staying on the GitHub page. */
+  /** Starts issues on the picks the start page would open with, staying on the page they were picked on. */
   async function startIssues(projectId: string, issues: GithubLink[], together: boolean) {
     const { model, effort, mode } = latestMeta();
     return state.startIssues(

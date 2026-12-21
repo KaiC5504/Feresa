@@ -1,0 +1,278 @@
+import { type Accessor, createMemo, createSignal, For, onCleanup, type Setter, Show, untrack } from "solid-js";
+import { RpcFailure, useConnection } from "../client/connection";
+import { issuesOf, linkOf } from "../github/links";
+import { summariesFor } from "../panel/summaries";
+import type { GithubSummary } from "../protocol/GithubSummary";
+import type { StepStatus } from "../protocol/StepStatus";
+import { messageOf } from "../state/app";
+import { Button } from "../ui/Button";
+import { useDraftsEnv } from "./context";
+import { IssueMark, stateWord } from "./icons";
+import "./drafts.css";
+
+type Kept<T> = [Accessor<T>, Setter<T>];
+
+/**
+ * Issues Claude proposed for one session, as the GitHub page's ticks would pick them: the owner
+ * unticks any, then starts one session and worktree for the rest, or a session each.
+ */
+export function BatchCard(props: {
+  issues: number[];
+  reason: string;
+  status: StepStatus;
+  /** The chat's project; unknown while its session loads. */
+  projectId?: string;
+  /** The issues the owner unticked, kept by the chat as its rows come and go. */
+  unticked: Kept<number[]>;
+  /** Why the last start failed, kept the same way. */
+  problem: Kept<string | undefined>;
+}) {
+  const working = () => props.status === "pending" || props.status === "running";
+  return (
+    <Show
+      when={props.status === "done" && props.projectId}
+      fallback={
+        <div class="draft-card draft-quiet">
+          <div class="draft-head">
+            <BatchMark />
+            <span class="draft-title">{titleOf(props.issues)}</span>
+            <span class="draft-meta">
+              {working() ? "Proposing…" : props.status === "done" ? props.reason : "Couldn't propose these issues"}
+            </span>
+          </div>
+        </div>
+      }
+    >
+      {(projectId) => <Ready {...props} projectId={projectId()} />}
+    </Show>
+  );
+}
+
+const titleOf = (issues: number[]) => (issues.length === 1 ? "1 issue" : `${issues.length} issues`) + " for one session";
+
+function Ready(props: {
+  issues: number[];
+  reason: string;
+  projectId: string;
+  unticked: Kept<number[]>;
+  problem: Kept<string | undefined>;
+}) {
+  const env = useDraftsEnv();
+  const summaries = useSummaries(props.projectId, props.issues);
+  const [unticked, setUnticked] = props.unticked;
+  const [problem, setProblem] = props.problem;
+  // Only the card that was pressed says so; any other start in the project just holds it.
+  const [pressed, setPressed] = createSignal(false);
+  const busy = () => env.startingIn(props.projectId);
+
+  const holder = (number: number) => {
+    // A kept summary can name a session deleted since.
+    const marked = summaries.of(number)?.session_id;
+    if (marked !== undefined && env.sessions().some((s) => s.id === marked)) return marked;
+    return env
+      .sessions()
+      .find((s) => s.project_id === props.projectId && !s.archived && issuesOf(s).some((issue) => issue.number === number))?.id;
+  };
+  // Only an issue GitHub answered is open, so a wrong number or a pull request's never starts.
+  const free = (number: number) => {
+    const summary = summaries.of(number);
+    if (summary?.kind !== "issue" || summary.state !== "open") return false;
+    const id = holder(number);
+    return id === undefined || env.leftover(id);
+  };
+  const ticked = createMemo(() => props.issues.filter((n) => free(n) && !unticked().includes(n)));
+  const toggle = (number: number) =>
+    setUnticked((now) => (now.includes(number) ? now.filter((n) => n !== number) : [...now, number]));
+  const onlyHolder = createMemo(() => {
+    const ids = new Set(props.issues.map((n) => (free(n) ? undefined : holder(n))));
+    return ids.size === 1 ? [...ids][0] : undefined;
+  });
+  const openRow = (number: number) => {
+    const known = summaries.of(number);
+    const repo = env.repoOf(props.projectId);
+    if (known !== undefined) env.openIssue(linkOf(known), props.projectId);
+    else if (repo !== undefined)
+      env.openIssue({ kind: "issue", number, title: `#${number}`, url: `https://github.com/${repo}/issues/${number}` }, props.projectId);
+  };
+
+  function start(together: boolean) {
+    const startIssues = env.startIssues;
+    const picked = ticked().flatMap((n) => summaries.of(n) ?? []);
+    if (startIssues === undefined || picked.length === 0 || busy()) return;
+    setPressed(true);
+    setProblem();
+    startIssues(props.projectId, picked.map(linkOf), together).then(
+      (failed) => {
+        setPressed(false);
+        if (failed.length > 0) {
+          const numbers = failed.map((f) => `#${f.link.number}`).join(", ");
+          setProblem(`${numbers} did not start: ${failed[0]!.message}`);
+        }
+      },
+      (error: unknown) => {
+        setPressed(false);
+        setProblem(messageOf(error));
+      },
+    );
+  }
+
+  return (
+    <div class="draft-card batch-card" aria-label="Issues for one session">
+      <div class="draft-head">
+        <BatchMark />
+        <span class="draft-title">{titleOf(props.issues)}</span>
+        <span class="draft-acts">
+          <Show
+            when={ticked().length > 0 && env.startIssues !== undefined}
+            fallback={
+              <Show when={onlyHolder()}>
+                {(id) => (
+                  <Button size="sm" onClick={() => env.showSession(id())}>
+                    Open session
+                  </Button>
+                )}
+              </Show>
+            }
+          >
+            <Show
+              when={ticked().length > 1}
+              fallback={
+                <Button kind="primary" size="sm" disabled={busy()} onClick={() => start(true)}>
+                  {pressed() ? "Starting…" : "Start session"}
+                </Button>
+              }
+            >
+              <Button kind="primary" size="sm" disabled={busy()} onClick={() => start(true)}>
+                {pressed() ? "Starting…" : "One session"}
+              </Button>
+              <Button size="sm" disabled={busy()} onClick={() => start(false)}>
+                {`${ticked().length} sessions`}
+              </Button>
+            </Show>
+          </Show>
+        </span>
+        <span class="draft-meta">{props.reason}</span>
+      </div>
+      <Show when={problem()}>{(text) => <p class="draft-problem">{text()}</p>}</Show>
+      <ul class="batch-rows">
+        <For each={props.issues}>
+          {(number) => {
+            const summary = () => summaries.of(number);
+            const state = () => summary()?.state;
+            const held = () => (free(number) ? undefined : holder(number));
+            const why = () => {
+              const problem = summaries.problem(number);
+              if (problem !== undefined) return problem.missing ? "Not found" : undefined;
+              const now = state();
+              return now !== undefined && now !== "open" ? stateWord(now) : undefined;
+            };
+            const on = () => free(number) && !unticked().includes(number);
+            return (
+              <li classList={{ "batch-off": !on() }}>
+                <button
+                  type="button"
+                  role="checkbox"
+                  class="batch-tick"
+                  aria-checked={on()}
+                  aria-label={`Include #${number}`}
+                  title={held() !== undefined ? "Already in a session" : why()}
+                  disabled={!free(number) || busy()}
+                  onClick={() => toggle(number)}
+                >
+                  <TickMark />
+                </button>
+                <button
+                  type="button"
+                  class="batch-row"
+                  title={summaries.problem(number)?.message ?? summary()?.title}
+                  onClick={() => openRow(number)}
+                >
+                  <IssueMark state={state() ?? "open"} muted={state() === undefined} label={state() && stateWord(state()!)} />
+                  <span class="batch-title">{summary()?.title ?? `Issue #${number}`}</span>
+                  <Show when={why()}>{(text) => <span class="batch-why">{text()}</span>}</Show>
+                  <span class="batch-number">{`#${number}`}</span>
+                </button>
+                <Show when={summaries.problem(number)?.missing === false}>
+                  <button type="button" class="batch-held" onClick={() => summaries.ask(number)}>
+                    Retry
+                  </button>
+                </Show>
+                <Show when={held()}>
+                  {(id) => (
+                    <button type="button" class="batch-held" onClick={() => env.showSession(id())}>
+                      In a session
+                    </button>
+                  )}
+                </Show>
+              </li>
+            );
+          }}
+        </For>
+      </ul>
+    </div>
+  );
+}
+
+type Problem = { message: string; missing: boolean };
+
+/**
+ * Each issue's summary: the one last seen at once, and GitHub's answer each time the card shows,
+ * as a kept copy can be minutes old and the card decides what can start.
+ */
+function useSummaries(projectId: string, numbers: number[]) {
+  const conn = useConnection();
+  const kept = summariesFor(conn);
+  const [seen, setSeen] = createSignal<ReadonlyMap<number, GithubSummary>>(new Map());
+  const [problems, setProblems] = createSignal<ReadonlyMap<number, Problem>>(new Map());
+  let live = true;
+  onCleanup(() => (live = false));
+  const put = <T,>(set: Setter<ReadonlyMap<number, T>>, number: number, value: T | undefined) =>
+    set((now) => {
+      const next = new Map(now);
+      if (value === undefined) next.delete(number);
+      else next.set(number, value);
+      return next;
+    });
+  const ask = (number: number) => {
+    put(setProblems, number, undefined);
+    conn.request("github.summary", { project_id: projectId, kind: "issue", number }).then(
+      (found) => {
+        kept.put(projectId, found);
+        if (live) put(setSeen, number, found);
+      },
+      (error: unknown) => {
+        if (!live || untrack(seen).has(number)) return;
+        const missing = error instanceof RpcFailure && error.code === "not_found";
+        put(setProblems, number, { message: messageOf(error), missing });
+      },
+    );
+  };
+  for (const number of numbers) {
+    const known = kept.get(projectId, "issue", number);
+    if (known !== undefined) put(setSeen, number, known.summary);
+    ask(number);
+  }
+  return {
+    of: (number: number) => seen().get(number),
+    problem: (number: number) => problems().get(number),
+    ask,
+  };
+}
+
+/** Stacked issue circles: several issues, one session. */
+function BatchMark() {
+  return (
+    <svg class="icon issue-mark issue-mark-draft" viewBox="0 0 24 24" aria-hidden="true">
+      <circle cx="9" cy="12" r="6" />
+      <path d="M14.5 6.6a6 6 0 0 1 0 10.8" />
+    </svg>
+  );
+}
+
+function TickMark() {
+  return (
+    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="m6 12.5 4 4 8-9" />
+    </svg>
+  );
+}

@@ -10,6 +10,7 @@ pub const MCP_SERVER: &str = "feresa";
 pub const DRAFT_TOOL: &str = "mcp__feresa__draft_issue";
 pub const UPDATE_TOOL: &str = "mcp__feresa__update_draft_issue";
 pub const POST_TOOL: &str = "mcp__feresa__post_issue";
+pub const BATCH_TOOL: &str = "mcp__feresa__propose_issue_batch";
 
 const DRAFTED: &str = "Drafted ";
 

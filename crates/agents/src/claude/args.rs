@@ -4,7 +4,7 @@
 
 use std::ffi::OsString;
 
-use feresa_protocol::{DRAFT_TOOL, MCP_SERVER, UPDATE_TOOL};
+use feresa_protocol::{BATCH_TOOL, DRAFT_TOOL, MCP_SERVER, UPDATE_TOOL};
 use serde_json::json;
 
 use crate::driver::{McpLaunch, ThreadStart};
@@ -46,12 +46,13 @@ pub fn args(spec: &ThreadStart) -> Vec<OsString> {
     if let Some(mcp) = &spec.mcp {
         args.push("--mcp-config".into());
         args.push(mcp_config(mcp).into());
-        // A draft reaches nobody, so making and changing one never waits for a permission;
-        // posting goes through the chat's permission mode like any other tool. Last, because the
-        // flag takes every value up to the next flag.
+        // A draft or a proposed batch reaches nobody, so making one never waits for a
+        // permission; posting goes through the chat's permission mode like any other tool. Last,
+        // because the flag takes every value up to the next flag.
         args.push("--allowedTools".into());
         args.push(DRAFT_TOOL.into());
         args.push(UPDATE_TOOL.into());
+        args.push(BATCH_TOOL.into());
     }
     args
 }
@@ -125,14 +126,15 @@ mod tests {
             args[at + 1..],
             [
                 "mcp__feresa__draft_issue",
-                "mcp__feresa__update_draft_issue"
+                "mcp__feresa__update_draft_issue",
+                "mcp__feresa__propose_issue_batch"
             ]
         );
         assert!(!args.iter().any(|a| a.contains("post_issue")));
 
         let plain = strings(&ThreadStart::default());
         assert_eq!(args[..plain.len()], plain[..]);
-        assert_eq!(args.len(), plain.len() + 5);
+        assert_eq!(args.len(), plain.len() + 6);
     }
 
     #[test]

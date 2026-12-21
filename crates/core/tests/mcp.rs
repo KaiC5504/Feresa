@@ -24,7 +24,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 
 const TIMEOUT: Duration = Duration::from_secs(20);
-const INSTRUCTIONS: &str = "When the owner asks for GitHub issues to be written, draft each one with draft_issue; it shows as a card they can edit. Post with post_issue only when they ask. Never use gh to create issues.";
+const INSTRUCTIONS: &str = "When the owner asks for GitHub issues to be written, draft each one with draft_issue; it shows as a card they can edit. Post with post_issue only when they ask. Never use gh to create issues. When the owner asks which issues can be worked on together, call propose_issue_batch once per batch; each shows as a card they start one session and worktree from.";
 
 async fn start_in(dir: &Path, config: impl FnOnce(&mut CoreConfig)) -> RunningCore {
     let mut core_config = CoreConfig::new(dir.to_path_buf(), true);
@@ -163,7 +163,7 @@ impl Drop for Server {
 }
 
 #[tokio::test]
-async fn initialize_lists_three_tools_with_instructions() {
+async fn initialize_lists_four_tools_with_instructions() {
     let dir = tempfile::tempdir().unwrap();
     let mut server = Server::start(dir.path(), &ThreadId("t-1".into()));
     let reply = server.initialize().await;
@@ -176,13 +176,22 @@ async fn initialize_lists_three_tools_with_instructions() {
     let reply = server.request("tools/list", json!({})).await;
     let tools = reply["result"]["tools"].as_array().unwrap();
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["draft_issue", "update_draft_issue", "post_issue"]);
+    assert_eq!(
+        names,
+        [
+            "draft_issue",
+            "update_draft_issue",
+            "post_issue",
+            "propose_issue_batch"
+        ]
+    );
     let required = |tool: &Value| -> Vec<String> {
         serde_json::from_value(tool["inputSchema"]["required"].clone()).unwrap()
     };
     assert_eq!(required(&tools[0]), ["title", "body"]);
     assert_eq!(required(&tools[1]), ["draft"]);
     assert_eq!(required(&tools[2]), ["draft"]);
+    assert_eq!(required(&tools[3]), ["issues", "reason"]);
     for tool in tools {
         assert!(!tool["description"].as_str().unwrap().is_empty());
         assert_eq!(tool["inputSchema"]["type"], "object");
@@ -210,7 +219,34 @@ async fn initialize_lists_three_tools_with_instructions() {
     assert_eq!(garbled["id"], Value::Null);
     // Still answering after the bad line.
     let again = server.request("tools/list", json!({})).await;
-    assert_eq!(again["result"]["tools"].as_array().unwrap().len(), 3);
+    assert_eq!(again["result"]["tools"].as_array().unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn propose_issue_batch_answers_without_the_core() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = Server::start(dir.path(), &ThreadId("t-1".into()));
+    server.initialize().await;
+
+    let (text, is_error) = server
+        .call_tool(
+            "propose_issue_batch",
+            json!({"issues": [14, 15], "reason": "Both in the chat start."}),
+        )
+        .await;
+    assert!(!is_error, "{text}");
+    assert!(text.starts_with("Shown to the owner as a card"), "{text}");
+
+    for (arguments, says) in [
+        (json!({"issues": [], "reason": "x"}), "at least one issue"),
+        (json!({"issues": [0], "reason": "x"}), "at least one issue"),
+        (json!({"issues": [3], "reason": " "}), "why"),
+        (json!({"issues": [3]}), "reason"),
+    ] {
+        let (text, is_error) = server.call_tool("propose_issue_batch", arguments).await;
+        assert!(is_error, "{text}");
+        assert!(text.contains(says), "{text}");
+    }
 }
 
 #[tokio::test]

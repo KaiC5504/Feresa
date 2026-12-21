@@ -73,7 +73,14 @@ function show(ui: () => JSX.Element, drafts: IssueDraft[] = [draft("d1")], befor
   const view = render(() => (
     <ConnectionContext.Provider value={conn}>
       <DraftsContext.Provider
-        value={{ repoOf: (id) => (id === "feresa" ? "KaiC5504/Feresa" : undefined), openIssue: () => {} }}
+        value={{
+          repoOf: (id) => (id === "feresa" ? "KaiC5504/Feresa" : undefined),
+          openIssue: () => {},
+          sessions: () => [],
+          leftover: () => false,
+          startingIn: () => false,
+          showSession: () => {},
+        }}
       >
         {ui()}
       </DraftsContext.Provider>
