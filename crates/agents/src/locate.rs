@@ -5,7 +5,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::env::scrubbed_env;
+use crate::env::claude_env;
 use crate::process::{AgentProcess, Output, Spawn};
 
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
@@ -61,7 +61,7 @@ async fn read_version(exe: &Path) -> Result<String, String> {
         exe: exe.to_path_buf(),
         args: vec!["--version".into()],
         cwd: std::env::temp_dir(),
-        env: scrubbed_env(std::env::vars_os()),
+        env: claude_env(std::env::vars_os()),
     })
     .map_err(|e| e.to_string())?;
     process.close_stdin();

@@ -3,7 +3,7 @@
 
 #![expect(
     clippy::disallowed_methods,
-    reason = "the tests' own short program runs"
+    reason = "in a test, a pipe end one of these takes only delays a child's exit"
 )]
 
 mod common;

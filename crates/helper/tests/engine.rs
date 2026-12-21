@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::os::windows::process::CommandExt;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Barrier};
+use std::sync::{Arc, Barrier, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use feresa_helper::engine::{Engine, EngineError, Limits, Outlet, start_alone};
@@ -597,15 +597,66 @@ async fn ten_children_at_once_leak_no_handles() {
 }
 
 /// Programs started the usual way, killed when dropped.
-struct Others(Vec<std::process::Child>);
+#[derive(Default)]
+struct Others(Mutex<Vec<std::process::Child>>);
+
+impl Others {
+    fn count(&self) -> usize {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).len()
+    }
+}
 
 impl Drop for Others {
     fn drop(&mut self) {
-        for other in &mut self.0 {
+        let others = self.0.get_mut().unwrap_or_else(PoisonError::into_inner);
+        for other in others {
             let _ = other.kill();
             let _ = other.wait();
         }
     }
+}
+
+/// Sets its flag when dropped, a panic's unwinding included.
+struct SetOnDrop<'a>(&'a AtomicBool);
+
+impl Drop for SetOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Starts 30 children with `start` while another thread keeps starting programs through
+/// `start_alone`, which run until `others` is dropped.
+fn start_while_others_start(
+    engine: &Engine,
+    others: &Others,
+    start: impl Fn(&Engine) -> u64,
+) -> Vec<u64> {
+    let done = AtomicBool::new(false);
+    let children = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !done.load(Ordering::Relaxed) && others.count() < 200 {
+                let mut sleeper =
+                    std::process::Command::new(env!("CARGO_BIN_EXE_helper-test-child"));
+                sleeper
+                    .arg("sleep")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .creation_flags(CREATE_NO_WINDOW);
+                let sleeper = start_alone(|| sleeper.spawn()).unwrap();
+                others
+                    .0
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(sleeper);
+            }
+        });
+        let _done = SetOnDrop(&done);
+        (0..30).map(|_| start(engine)).collect()
+    });
+    assert!(others.count() > 1, "programs were started meanwhile");
+    children
 }
 
 #[tokio::test]
@@ -616,34 +667,27 @@ async fn a_program_started_alone_meanwhile_holds_no_childs_pipe() {
         ..Limits::default()
     });
     let mut outlet = engine.open_outlet();
-    let done = AtomicBool::new(false);
-    let mut others = Others(Vec::new());
-    let children: Vec<u64> = std::thread::scope(|scope| {
-        let started = scope.spawn(|| {
-            let mut started = Vec::new();
-            while !done.load(Ordering::Relaxed) {
-                let mut sleeper =
-                    std::process::Command::new(env!("CARGO_BIN_EXE_helper-test-child"));
-                sleeper
-                    .arg("sleep")
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .creation_flags(CREATE_NO_WINDOW);
-                started.push(start_alone(|| sleeper.spawn()).unwrap());
-            }
-            started
-        });
-        let children = (0..30).map(|_| spawn(&engine, &["echo"])).collect();
-        done.store(true, Ordering::Relaxed);
-        others.0 = started.join().unwrap();
-        children
-    });
-    assert!(others.0.len() > 1, "programs were started meanwhile");
-
+    let others = Others::default();
+    let children = start_while_others_start(&engine, &others, |engine| spawn(engine, &["echo"]));
     let mut seen = Seen::new();
     for &child in &children {
         engine.close_stdin(child).unwrap();
+        until_exit(&mut outlet, &engine, &mut seen, child).await;
+    }
+}
+
+#[tokio::test]
+async fn a_program_started_alone_meanwhile_holds_no_consoles_output() {
+    // The Exit waits for the console's output to end, which it does not while another program
+    // holds the console's end of it.
+    let engine = Engine::new(Limits::default());
+    let mut outlet = engine.open_outlet();
+    let others = Others::default();
+    let children = start_while_others_start(&engine, &others, |engine| {
+        spawn_console(engine, &["exit", "0"], b"\x1b[1;1R")
+    });
+    let mut seen = Seen::new();
+    for &child in &children {
         until_exit(&mut outlet, &engine, &mut seen, child).await;
     }
 }

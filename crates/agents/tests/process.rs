@@ -315,6 +315,8 @@ async fn a_one_shot_question_goes_on_stdin_with_no_tools_settings_or_history() {
             "arg --disable-slash-commands",
             "arg --system-prompt",
             "arg Name the chat.",
+            "env CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1",
+            "env CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false",
             "stdin Fix the login bug",
         ];
         assert_eq!(answer.lines().collect::<Vec<_>>(), expected);

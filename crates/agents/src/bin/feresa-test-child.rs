@@ -104,6 +104,14 @@ fn main() -> ExitCode {
             }
             init("none");
             let mut said: String = args[1..].iter().map(|arg| format!("arg {arg}\n")).collect();
+            for name in [
+                "CLAUDE_CODE_DISABLE_TERMINAL_TITLE",
+                "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION",
+            ] {
+                if let Ok(value) = std::env::var(name) {
+                    said.push_str(&format!("env {name}={value}\n"));
+                }
+            }
             said.push_str(&format!("stdin {prompt}"));
             println!(
                 "{}",

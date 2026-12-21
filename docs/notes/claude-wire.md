@@ -129,9 +129,9 @@ Variables the driver sets:
 - `BUN_ENABLE_CRASH_REPORTING=0` and no `NODE_OPTIONS`, as the kit does [kit].
 - `CLAUDE_CODE_ENTRYPOINT`: the kit sets `sdk-ts` when unset [kit]; the spike left it unset and the
   debug log reported `cc_entrypoint=sdk-cli` [obs].
-- `CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1` and `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false`, on `-p`
-  runs too: they made no measurable difference (see Extra model calls), and keep a later CLI from
-  starting those calls.
+- `CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1` and `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false`, set for
+  `-p` runs too: in a chat turn they made no measurable difference (see Extra model calls); they
+  keep a later CLI from starting those calls.
 
 ## Framing
 

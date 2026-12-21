@@ -3,15 +3,15 @@
 //! through `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`; a console child inherits nothing.
 //!
 //! The pipe ends are inheritable while the child starts, and a program started the usual way
-//! takes every inheritable handle in the process, so anything else this process starts goes
-//! through `start_alone`.
+//! takes every inheritable handle in the process, so anything else this process starts with
+//! inheritance on goes through `start_alone`.
 
 use std::ffi::c_void;
 use std::fs::File;
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, PoisonError, RwLock};
 
 use feresa_helper_protocol::{Mode, Spawn};
 use windows_sys::Win32::Foundation::{
@@ -34,14 +34,16 @@ use super::job::Job;
 
 const PIPE_BUFFER: u32 = 64 << 10;
 
-/// Held while a child starts, which covers every moment a handle of the engine's is inheritable.
-static STARTING: Mutex<()> = Mutex::new(());
+/// Read while a handle of the engine's is inheritable, so children still start side by side
+/// (each inherits only its own handles through its list); written by `start_alone`.
+static INHERITABLE: RwLock<()> = RwLock::new(());
 
 /// Runs `start`, which starts a program the usual way (as `std::process::Command` does,
-/// inheriting every inheritable handle in this process), while no child of an engine in this
-/// process is starting, so the program cannot take a child's pipe ends and hold its output open.
+/// inheriting every inheritable handle in this process), while no handle of an engine in this
+/// process is inheritable, so the program cannot take a child's pipe ends and hold its output
+/// open.
 pub fn start_alone<T>(start: impl FnOnce() -> T) -> T {
-    let _alone = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
+    let _alone = INHERITABLE.write().unwrap_or_else(PoisonError::into_inner);
     start()
 }
 
@@ -70,8 +72,6 @@ pub(super) enum Io {
 }
 
 pub(super) fn start(spawn: &Spawn) -> Result<Started, SpawnError> {
-    // A console's start makes handles inheritable inside `CreatePseudoConsole` too.
-    let _alone = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
     let failed = |what: &str, err: io::Error| SpawnError {
         not_found: matches!(
             err.raw_os_error().map(|code| code as u32),
@@ -119,6 +119,8 @@ pub(super) fn start(spawn: &Spawn) -> Result<Started, SpawnError> {
 
     let (process, io, pty) = match spawn.mode {
         Mode::Piped => {
+            // Taken before the pipes, so on an early return they close before it is let go.
+            let _inheritable = INHERITABLE.read().unwrap_or_else(PoisonError::into_inner);
             let pipes = (|| Ok::<_, io::Error>((pipe()?, pipe()?, pipe()?)))()
                 .map_err(|err| failed("no pipes for", err))?;
             let (
@@ -161,8 +163,13 @@ pub(super) fn start(spawn: &Spawn) -> Result<Started, SpawnError> {
             (process, io, None)
         }
         Mode::Console { cols, rows } => {
-            let (pty, input, output) =
-                Pty::new(cols, rows).map_err(|err| failed("no console for", err))?;
+            let made = {
+                // `CreatePseudoConsole` makes inheritable copies of its pipe ends while it
+                // starts the console's own process.
+                let _inheritable = INHERITABLE.read().unwrap_or_else(PoisonError::into_inner);
+                Pty::new(cols, rows)
+            };
+            let (pty, input, output) = made.map_err(|err| failed("no console for", err))?;
             let mut attributes = Attributes::new().map_err(|err| failed("cannot start", err))?;
             // SAFETY: for this attribute the value is the console handle itself, which `pty`
             // keeps open past `create`.
