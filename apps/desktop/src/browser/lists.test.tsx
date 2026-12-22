@@ -601,6 +601,58 @@ describe("the cards over a page", () => {
     expect(says()).toEqual(["site1", "site4", "photos"]);
   });
 
+  it("a_press_counts_from_when_it_began", async () => {
+    const app = await show();
+    stackCards();
+    vi.useFakeTimers();
+    const hold = (name: string, ms: number) => {
+      const button = app.getByRole("button", { name });
+      fireEvent.pointerDown(button);
+      vi.advanceTimersByTime(ms);
+      fireEvent.click(button);
+    };
+    const reached = () => [...app.calls("answer"), ...app.calls("downloadAct")];
+    app.browser.emit.ask(ask(1));
+    vi.advanceTimersByTime(430);
+    hold("Allow", 110);
+    expect(reached()).toEqual([]);
+    app.browser.emit.askGone(1);
+    app.browser.emit.ask(ask(2));
+    vi.advanceTimersByTime(100);
+    hold("Allow", 900);
+    expect(reached()).toEqual([]);
+    app.browser.emit.askGone(2);
+
+    app.browser.emit.download(download());
+    vi.advanceTimersByTime(430);
+    hold("Cancel", 110);
+    expect(reached()).toEqual([]);
+    hold("Cancel", 110);
+    expect(reached()).toEqual([["downloadAct", "d1", "cancel"]]);
+  });
+
+  it("a_held_key_presses_once_and_counts_from_when_it_went_down", async () => {
+    const app = await show();
+    stackCards();
+    vi.useFakeTimers();
+    app.browser.emit.ask(ask(1));
+    const allow = app.getByRole("button", { name: "Allow" });
+    vi.advanceTimersByTime(100);
+    fireEvent.keyDown(allow, { key: " " });
+    for (let time = 0; time < 900; time += 300) {
+      vi.advanceTimersByTime(300);
+      fireEvent.keyDown(allow, { key: " ", repeat: true });
+    }
+    fireEvent.click(allow);
+    expect(app.calls("answer")).toEqual([]);
+    // Its repeats would each click the button.
+    expect(fireEvent.keyDown(allow, { key: "Enter", repeat: true })).toBe(false);
+    vi.advanceTimersByTime(600);
+    expect(fireEvent.keyDown(allow, { key: "Enter" })).toBe(true);
+    fireEvent.click(allow);
+    expect(app.calls("answer")).toEqual([["answer", 1, true]]);
+  });
+
   it("a_double_click_on_a_question_does_not_reach_the_download_that_moves_up", async () => {
     const app = await show();
     stackCards();

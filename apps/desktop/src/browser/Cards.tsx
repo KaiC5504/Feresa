@@ -54,13 +54,34 @@ function createHolds(column: () => HTMLElement): Hold {
       if (card.contains(event.target as Node)) return;
       if (question || (event instanceof PointerEvent && isIn(card, event))) start();
     };
-    const onClick = (event: Event) => {
+    const steady = () => {
       look();
-      if (performance.now() - since >= STEADY_MS) return;
+      return performance.now() - since >= STEADY_MS;
+    };
+    /** The press that is going on began too soon, however late it lets go. */
+    let early = false;
+    const onPress = (event: Event) => {
+      if (event instanceof KeyboardEvent) {
+        if (!(event.target instanceof HTMLButtonElement) || (event.key !== "Enter" && event.key !== " ")) return;
+        if (event.repeat) {
+          // Each repeat of Enter would click the button again.
+          if (event.key === "Enter") event.preventDefault();
+          return;
+        }
+      }
+      early = !steady();
+      if (early && question) start();
+    };
+    const onClick = (event: Event) => {
+      const meant = !early && steady();
+      early = false;
+      if (meant) return;
       if (question) start();
       event.preventDefault();
       event.stopPropagation();
     };
+    card.addEventListener("pointerdown", onPress, true);
+    card.addEventListener("keydown", onPress, true);
     card.addEventListener("click", onClick, true);
     onMount(() => {
       looks.add(lookHere);
