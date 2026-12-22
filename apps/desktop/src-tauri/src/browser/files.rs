@@ -142,13 +142,13 @@ pub fn forbid_saving(view: &ICoreWebView2) -> Result<()> {
 }
 
 /// `concerned`: the frame, link and picture, "" for none. A page without an address of its own can
-/// be a local one's.
+/// be a local one's, and an address that the parser refuses can be a file to the engine.
 fn may_save(page: &str, concerned: &[String]) -> bool {
     let scheme = |address: &str| Url::parse(address).ok().map(|url| url.scheme().to_string());
     matches!(scheme(page).as_deref(), Some("http" | "https"))
-        && !concerned
-            .iter()
-            .any(|address| scheme(address).as_deref() == Some("file"))
+        && concerned.iter().all(|address| {
+            address.is_empty() || scheme(address).is_some_and(|scheme| scheme != "file")
+        })
 }
 
 fn refuse(env: &ICoreWebView2Environment, args: &ICoreWebView2WebResourceRequestedEventArgs) {
@@ -195,6 +195,7 @@ mod tests {
         let file = "file:///D:/a.html";
         assert!(may_save(web, &["".into(), web.into(), "blob:x".into()]));
         assert!(!may_save(web, &["".into(), "FILE://server/a.png".into()]));
+        assert!(!may_save(web, &["".into(), "file://xn--a/a.png".into()]));
         for page in [file, "about:blank", "", "blob:file:///x"] {
             assert!(!may_save(page, &[]), "{page}");
         }

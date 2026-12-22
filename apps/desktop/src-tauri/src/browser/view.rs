@@ -435,9 +435,12 @@ fn is_a_page(url: &str) -> bool {
 
 fn site_name(url: &str) -> String {
     let url = Url::parse(url).ok();
-    let web = url.filter(|url| matches!(url.scheme(), "http" | "https"));
-    web.and_then(|url| url.host_str().map(str::to_string))
-        .unwrap_or_else(|| "A local page".into())
+    let name = url.as_ref().and_then(|url| match url.scheme() {
+        "http" | "https" => url.host_str(),
+        "file" => Some("A local page"),
+        _ => None,
+    });
+    name.unwrap_or("A page").into()
 }
 
 #[derive(Clone, Copy)]
@@ -582,4 +585,24 @@ fn attach_frames(page: &ICoreWebView2, session: &str) {
         "filter": [{ "type": "iframe" }],
     });
     cdp::call_in(page, session, "Target.setAutoAttach", ask, |_| ());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_notice_calls_only_a_file_a_local_page() {
+        for (url, name) in [
+            ("https://a.example:81/b", "a.example"),
+            ("http://bank.example:pw@a.example/", "a.example"),
+            ("file:///D:/a.html", "A local page"),
+            ("http://bank.example:pw@xn--a.example/", "A page"),
+            ("about:blank", "A page"),
+            ("blob:https://a.example/1", "A page"),
+            ("", "A page"),
+        ] {
+            assert_eq!(site_name(url), name, "{url}");
+        }
+    }
 }

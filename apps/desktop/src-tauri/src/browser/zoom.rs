@@ -58,10 +58,13 @@ pub fn write(path: &Path, text: &[u8]) -> io::Result<()> {
     fs::rename(temp, path)
 }
 
+/// Empty for local files. Sites whose address the parser refuses share a name no host can have.
 pub fn site(address: &str) -> String {
-    let url = Url::parse(address).ok();
-    let host = url.as_ref().and_then(Url::host_str);
-    host.unwrap_or_default().into()
+    match Url::parse(address) {
+        Ok(url) => url.host_str().unwrap_or_default().into(),
+        Err(_) if address.is_empty() => String::new(),
+        Err(_) => "?".into(),
+    }
 }
 
 pub fn is_same(one: f64, other: f64) -> bool {
@@ -107,6 +110,7 @@ mod tests {
         assert_eq!(again.of("https://a.com/two"), 1.5);
         assert_eq!(again.of("https://www.a.com/"), 1.0);
         assert_eq!(again.of("file:///C:/b.html"), 1.25);
+        assert_eq!(again.of("http://xn--a.example/"), 1.0);
         assert!(Zooms::read(&dir.path().join("gone.json")).is_empty());
     }
 }

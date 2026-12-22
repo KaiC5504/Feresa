@@ -222,6 +222,16 @@ fn an_address_with_a_name_in_it(real: &Real) {
     let id = opened["id"].as_str().unwrap();
     let state = real.until(id, "loaded", is_there);
     assert_eq!(state["url"], *bare);
+
+    // The engine opens this host, which always is this computer, and the parser refuses it.
+    let odd = written
+        .replace("127.0.0.1", "xn--a.localhost")
+        .replace("sign-in-here", "odd");
+    real.run("named", &format!("location = '{odd}'; 1"), false);
+    let state = real.until("named", "loaded at the odd host", |state| {
+        state["title"] == "/odd" && state["loading"] == false
+    });
+    assert_eq!(state["url"], "about:blank");
     let told = real.told.lock().unwrap().clone();
     let named = told
         .iter()
