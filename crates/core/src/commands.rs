@@ -117,12 +117,12 @@ fn end_word(word: &mut Option<Word>, words: &mut Vec<Word>, redirected: &mut boo
 }
 
 /// The worktree a `git worktree add` makes, as far as its text tells.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Added {
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Added {
     /// The name of its folder.
-    Folder(String),
-    /// Its new branch, when the folder is not written out.
-    Branch(String),
+    pub folder: Option<String>,
+    /// The branch it makes.
+    pub branch: Option<String>,
 }
 
 pub fn worktrees_added(line: &str, shell: Shell) -> Vec<Added> {
@@ -144,6 +144,11 @@ pub fn worktrees_added(line: &str, shell: Shell) -> Vec<Added> {
         .collect()
 }
 
+/// What the program gets, when the text says.
+fn written(word: Option<&Word>) -> Option<&str> {
+    word.filter(|word| !word.open).map(|word| &*word.text)
+}
+
 fn added(words: &[Word]) -> Option<Added> {
     let mut branch = None;
     let mut folder = None;
@@ -159,15 +164,18 @@ fn added(words: &[Word]) -> Option<Added> {
             _ => folder = folder.or(Some(word)),
         }
     }
-    let folder = folder?;
-    if folder.open {
-        return branch
-            .filter(|branch| !branch.open)
-            .map(|branch| Added::Branch(branch.text.clone()));
-    }
-    let name = folder.text.trim_end_matches(['/', '\\']);
-    let name = name.rsplit(['/', '\\', ':']).next()?;
-    (!name.is_empty() && name != "." && name != "..").then(|| Added::Folder(name.to_owned()))
+    let folder = written(folder).and_then(|path| {
+        path.trim_end_matches(['/', '\\'])
+            .rsplit(['/', '\\', ':'])
+            .next()
+    });
+    let added = Added {
+        folder: folder
+            .filter(|name| !matches!(*name, "" | "." | ".."))
+            .map(str::to_owned),
+        branch: written(branch).map(str::to_owned),
+    };
+    (added != Added::default()).then_some(added)
 }
 
 #[cfg(test)]
@@ -220,25 +228,30 @@ mod tests {
 
     #[test]
     fn the_worktrees_a_line_adds_are_named() {
-        let folder = |name: &str| Added::Folder(name.into());
-        let branch = |name: &str| Added::Branch(name.into());
+        let added = |folder: &str, branch: &str| {
+            let given = |name: &str| (!name.is_empty()).then(|| name.to_owned());
+            Added {
+                folder: given(folder),
+                branch: given(branch),
+            }
+        };
         let bash = |line: &str| worktrees_added(line, Shell::Bash);
-        assert_eq!(bash("git worktree add ../x-core"), [folder("x-core")]);
+        assert_eq!(bash("git worktree add ../x-core"), [added("x-core", "")]);
         assert_eq!(
             bash("cd /d/r && git -C /d/r worktree add -b feat --no-track '/d/w/x y/' main && ls"),
-            [folder("x y")]
+            [added("x y", "feat")]
         );
         assert_eq!(
             bash("git worktree add -b a \"$W/a\"; git worktree add -B b $(pwd)-b"),
-            [branch("a"), branch("b")]
+            [added("", "a"), added("", "b")]
         );
         assert_eq!(
             bash("git worktree add 2>/dev/null ../x main"),
-            [folder("x")]
+            [added("x", "")]
         );
         assert_eq!(
             worktrees_added("git worktree add ..\\x-core -b x", Shell::PowerShell),
-            [folder("x-core")]
+            [added("x-core", "x")]
         );
         for nothing in [
             "git worktree list",

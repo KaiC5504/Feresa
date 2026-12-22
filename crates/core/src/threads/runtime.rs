@@ -854,6 +854,7 @@ impl ThreadTask {
         else {
             return;
         };
+        self.core.commands.forget(&self.id);
         self.unmarked = false;
         drop(input);
         if let Some(link) = link {
@@ -938,6 +939,7 @@ impl ThreadTask {
         else {
             return;
         };
+        self.core.commands.forget(&self.id);
         self.unmarked = false;
         self.answer_context_waiting();
         // With its queue full, the dropped input ends the agent all the same, after a grace

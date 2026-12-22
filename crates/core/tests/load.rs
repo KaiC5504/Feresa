@@ -164,6 +164,7 @@ impl Agent {
                 tool: "Bash".into(),
                 call: None,
                 input: json!({"command": "cargo build"}),
+                output: Value::Null,
                 cwd: "C:\\".into(),
                 agent_id: agent_id.map(String::from),
             }))

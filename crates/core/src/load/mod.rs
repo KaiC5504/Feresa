@@ -255,6 +255,8 @@ impl LoadMonitor {
             if !self.state().wanted() {
                 limits = Limits::new(self.hold);
                 drives = None;
+                counting.abort_all();
+                self.state().folders.clear();
                 self.forget();
                 self.restore().await;
                 // A stored permit, so work that began since the check above still wakes it.

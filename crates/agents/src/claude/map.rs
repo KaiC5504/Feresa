@@ -1393,6 +1393,11 @@ impl Mapper {
                     tool: input.tool_name,
                     call: input.tool_use_id,
                     input: input.tool_input,
+                    output: if input.error.is_null() {
+                        input.tool_response
+                    } else {
+                        input.error
+                    },
                     cwd: input.cwd,
                     agent_id: input.agent_id,
                 };

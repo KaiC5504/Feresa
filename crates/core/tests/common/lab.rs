@@ -16,7 +16,7 @@ use feresa_core::{Core, CoreConfig, RunningCore, Stop, base_router, start};
 use feresa_protocol::*;
 use futures_util::future::BoxFuture;
 use futures_util::{SinkExt, StreamExt};
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
@@ -65,7 +65,13 @@ impl Agent {
         self.output.send(Output::Event(event)).await.unwrap();
     }
 
-    async fn ask(&mut self, point: HookPoint, call: &str, command: &str) -> HookAnswer {
+    async fn ask(
+        &mut self,
+        point: HookPoint,
+        call: &str,
+        input: Value,
+        output: Value,
+    ) -> HookAnswer {
         let id = format!("{point:?} {call}");
         self.output
             .send(Output::Hook(HookAsk {
@@ -73,7 +79,8 @@ impl Agent {
                 point,
                 tool: "Bash".into(),
                 call: Some(call.into()),
-                input: json!({ "command": command }),
+                input,
+                output,
                 cwd: self.spec.cwd.clone(),
                 agent_id: None,
             }))
@@ -99,12 +106,30 @@ impl Agent {
     pub async fn begin(&mut self, command: &str) -> (String, HookAnswer) {
         self.calls += 1;
         let call = format!("call-{}", self.calls);
-        let answer = self.ask(HookPoint::BeforeShell, &call, command).await;
+        let input = json!({ "command": command });
+        let answer = self
+            .ask(HookPoint::BeforeShell, &call, input, Value::Null)
+            .await;
         (call, answer)
     }
 
     pub async fn ran(&mut self, call: &str, command: &str) -> HookAnswer {
-        self.ask(HookPoint::AfterTool, call, command).await
+        let input = json!({ "command": command });
+        let output = json!({ "stdout": "", "stderr": "" });
+        self.ask(HookPoint::AfterTool, call, input, output).await
+    }
+
+    /// The command goes on in the background.
+    pub async fn left_running(&mut self, call: &str, command: &str) {
+        let input = json!({ "command": command, "run_in_background": true });
+        let output = json!({ "stdout": "", "stderr": "", "backgroundTaskId": "b1" });
+        self.ask(HookPoint::AfterTool, call, input, output).await;
+    }
+
+    pub async fn failed(&mut self, call: &str, command: &str, error: &str) {
+        let input = json!({ "command": command });
+        self.ask(HookPoint::AfterFailure, call, input, json!(error))
+            .await;
     }
 
     /// Runs a command, with `work` in its place.
@@ -186,6 +211,10 @@ impl Lab {
         git(&self.repo(), args);
     }
 
+    pub fn git_says(&self, args: &[&str]) -> String {
+        git(&self.repo(), args)
+    }
+
     pub async fn client(&self) -> Client {
         Client::connect(&self.running).await
     }
@@ -219,7 +248,8 @@ impl Lab {
     }
 }
 
-pub fn git(folder: &Path, args: &[&str]) {
+/// What git printed.
+pub fn git(folder: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
         .args(args)
@@ -232,6 +262,7 @@ pub fn git(folder: &Path, args: &[&str]) {
         "git {args:?}: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+    String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
 pub struct Client {

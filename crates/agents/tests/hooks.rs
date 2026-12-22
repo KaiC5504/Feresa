@@ -85,6 +85,7 @@ fn a_hook_request_becomes_an_output_and_its_answer_is_written_once() {
             tool: "Bash".into(),
             call: Some("toolu_1".into()),
             input: json!({"command": "echo hi"}),
+            output: Value::Null,
             cwd: PathBuf::from("C:\\work"),
             agent_id: Some("agent-7".into()),
         })]
@@ -92,6 +93,23 @@ fn a_hook_request_becomes_an_output_and_its_answer_is_written_once() {
     let first = mapper.input(answer("h1", HookAnswer::Nothing));
     assert_eq!(written(&first), [response("h1", json!({}))]);
     assert_eq!(mapper.input(answer("h1", HookAnswer::Nothing)), []);
+}
+
+#[test]
+fn a_hook_after_a_call_brings_what_the_call_gave() {
+    for (field, given) in [
+        ("tool_response", json!({"stdout": "one", "stderr": ""})),
+        ("error", json!("Exit code 128\nfatal: it did not work")),
+    ] {
+        let mut line: Value =
+            serde_json::from_str(&hook_line("h1", "after-tool", "PostToolUse")).unwrap();
+        line["request"]["input"][field] = given.clone();
+        let effects = mapper().line(&line.to_string(), 1);
+        let [Effect::Hook(ask)] = &effects[..] else {
+            panic!("{effects:?}");
+        };
+        assert_eq!(ask.output, given);
+    }
 }
 
 #[test]

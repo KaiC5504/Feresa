@@ -63,6 +63,8 @@ pub struct HookAsk {
     /// The same for the hooks before and after one call.
     pub call: Option<String>,
     pub input: Value,
+    /// What the call gave, or its error; null before it ran.
+    pub output: Value,
     pub cwd: PathBuf,
     /// The subagent making the call; `None` for the main agent.
     pub agent_id: Option<String>,

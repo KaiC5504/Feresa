@@ -478,6 +478,10 @@ pub struct ControlRequestLine {
 pub struct HookInput {
     pub tool_name: String,
     pub tool_input: Value,
+    #[serde(default)]
+    pub tool_response: Value,
+    #[serde(default)]
+    pub error: Value,
     pub cwd: PathBuf,
     #[serde(default)]
     pub tool_use_id: Option<String>,

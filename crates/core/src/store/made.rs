@@ -5,7 +5,7 @@ use feresa_protocol::SessionId;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
-use super::{from_sql_name, projects, sessions, sql_name};
+use super::{from_sql_name, now_ms, projects, sessions, sql_name};
 use crate::worktrees::path_key;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -20,34 +20,55 @@ pub enum Kind {
 pub struct Row {
     pub path: PathBuf,
     pub kind: Kind,
-    /// For a worktree, when git made its entry: one made later at the same path is another.
-    pub made_ms: i64,
 }
 
 pub fn of(db: &Connection, id: &SessionId) -> anyhow::Result<Vec<Row>> {
     let mut statement = db.prepare_cached(
-        "SELECT path, kind, made_ms FROM session_made WHERE session_id = ?1 ORDER BY kind, path",
+        "SELECT path, kind FROM session_made WHERE session_id = ?1 ORDER BY kind, path",
     )?;
     let rows = statement
         .query_map([&id.0], |row| {
             Ok(Row {
                 path: PathBuf::from(row.get::<_, String>(0)?),
                 kind: from_sql_name(1, &row.get::<_, String>(1)?)?,
-                made_ms: row.get(2)?,
             })
         })?
         .collect::<Result<_, _>>()?;
     Ok(rows)
 }
 
+/// What the other sessions made.
+pub fn of_others(db: &Connection, id: &SessionId) -> anyhow::Result<Vec<PathBuf>> {
+    let mut statement =
+        db.prepare_cached("SELECT DISTINCT path FROM session_made WHERE session_id != ?1")?;
+    let paths = statement
+        .query_map([&id.0], |row| row.get::<_, String>(0))?
+        .map(|path| path.map(PathBuf::from))
+        .collect::<Result<_, _>>()?;
+    Ok(paths)
+}
+
+pub fn is_recorded(db: &Connection, path: &str) -> anyhow::Result<bool> {
+    let found = db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM session_made WHERE path = ?1)",
+        [path],
+        |row| row.get(0),
+    )?;
+    Ok(found)
+}
+
+pub fn remove(db: &Connection, id: &SessionId, path: &Path) -> anyhow::Result<()> {
+    let path = path.to_str().context("the folder is not valid text")?;
+    db.execute(
+        "DELETE FROM session_made WHERE session_id = ?1 AND path = ?2",
+        params![id.0, path],
+    )?;
+    Ok(())
+}
+
 /// Records a worktree git has only just made for a command of the session, unless it is a
 /// session's or a project's folder. Whoever had one at this path before has it no more.
-pub fn add_worktree(
-    db: &Connection,
-    id: &SessionId,
-    path: &Path,
-    made_ms: i64,
-) -> anyhow::Result<bool> {
+pub fn add_worktree(db: &Connection, id: &SessionId, path: &Path) -> anyhow::Result<bool> {
     let key = path_key(path);
     let taken = |folder: &str| path_key(Path::new(folder)) == key;
     if sessions::list(db, None)?.iter().any(|s| taken(&s.workdir))
@@ -56,22 +77,16 @@ pub fn add_worktree(
         return Ok(false);
     }
     forget(db, path)?;
-    add(db, id, path, Kind::Worktree, made_ms)?;
+    add(db, id, path, Kind::Worktree)?;
     Ok(true)
 }
 
 /// `false` when the session has it already.
-pub fn add(
-    db: &Connection,
-    id: &SessionId,
-    path: &Path,
-    kind: Kind,
-    made_ms: i64,
-) -> anyhow::Result<bool> {
+pub fn add(db: &Connection, id: &SessionId, path: &Path, kind: Kind) -> anyhow::Result<bool> {
     let path = path.to_str().context("the folder is not valid text")?;
     let added = db.execute(
         "INSERT OR IGNORE INTO session_made (session_id, kind, path, made_ms) VALUES (?1, ?2, ?3, ?4)",
-        params![id.0, sql_name(&kind)?, path, made_ms],
+        params![id.0, sql_name(&kind)?, path, now_ms()],
     )?;
     Ok(added > 0)
 }
@@ -118,7 +133,7 @@ mod tests {
                 let project = project("C:\\app");
                 let session = |place| sessions::create(db, &project.id, None, place);
                 let first = session(Place::Folder { branch: None })?.unwrap();
-                assert!(add_worktree(db, &first.id, &folder, 1)?);
+                assert!(add_worktree(db, &first.id, &folder)?);
                 assert_eq!(of(db, &first.id)?.len(), 1);
                 session(Place::Worktree {
                     workdir: folder.to_str().unwrap().into(),
@@ -127,8 +142,8 @@ mod tests {
                     made_branch: true,
                 })?;
                 assert_eq!(of(db, &first.id)?, []);
-                assert!(!add_worktree(db, &first.id, &folder, 1)?);
-                assert!(!add_worktree(db, &first.id, Path::new("C:\\OTHER\\"), 1)?);
+                assert!(!add_worktree(db, &first.id, &folder)?);
+                assert!(!add_worktree(db, &first.id, Path::new("C:\\OTHER\\"))?);
                 Ok(())
             })
             .await
