@@ -289,7 +289,7 @@ export function DeleteSessionDialog(props: {
         )}
       </Show>
       <Show when={made().length > 0}>
-        <p class="dialog-made-label">What else it made:</p>
+        <p class="dialog-made-label">Also removed, as the session made them:</p>
         <ul class="dialog-made">
           <For each={made()}>
             {(one) => (
