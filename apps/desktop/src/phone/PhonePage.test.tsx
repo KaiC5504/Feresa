@@ -134,6 +134,16 @@ describe("adding a phone", () => {
     expect(callsOf(conn, "phone.pair_stop")).toHaveLength(1);
   });
 
+  it("a_code_already_there_is_not_followed_by_another_with_nobody_there", async () => {
+    const { conn, button, findByRole } = await openApp();
+    await conn.request("phone.pair_start", {});
+    fireEvent.click(button);
+    await findByRole("img", { name: /code/i });
+    await conn.request("phone.pair_stop", {});
+    await settle();
+    expect(callsOf(conn, "phone.pair_start")).toHaveLength(1);
+  });
+
   it("pairing_joins_the_stars", async () => {
     const { conn, code, page, card } = await openPage();
     const said = document.querySelector(".phone-said")!;

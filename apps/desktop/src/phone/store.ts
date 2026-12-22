@@ -130,6 +130,7 @@ export function createPhoneStore(conn: Connection, here: Accessor<boolean> = () 
   // a code on screen holds updates back.
   createEffect(() => {
     if (!fresh()) return;
+    if (!pairing() || code() !== undefined) wanted = false;
     if (pairing()) {
       if (code() === undefined && codeProblem() === undefined && (here() || wanted)) untrack(startCode);
     } else if (code() !== undefined) {
@@ -195,7 +196,10 @@ export function createPhoneStore(conn: Connection, here: Accessor<boolean> = () 
       if (reload) void load();
     },
     async remove(phoneId) {
-      apply(await conn.request("phone.remove", { phone_id: phoneId }));
+      const next = await conn.request("phone.remove", { phone_id: phoneId });
+      // With the last phone gone the page is for pairing again.
+      wanted = true;
+      apply(next);
     },
     async setPushKey(path, keyId) {
       apply(await conn.request("phone.set_push_key", keyId === undefined ? { path } : { path, key_id: keyId }));

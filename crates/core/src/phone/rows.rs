@@ -1,6 +1,7 @@
 //! A chat's items as the phone's rows: the window's own rows, with runs of steps told in the
 //! words of `apps/desktop/src/chat/runs.ts`.
 
+use feresa_phone_protocol::card::visible;
 use feresa_phone_protocol::{
     Ask, AskKind, AskState, Mark, Prompt, PromptOption, Row, RowBody, Step, StepState,
 };
@@ -332,8 +333,8 @@ fn command(step: &ToolStep) -> Option<&str> {
 pub(super) fn ask(item: &Item, place: &Place) -> Option<Ask> {
     let kind = match &item.body {
         ItemBody::Approval(approval) => AskKind::Permission {
-            title: asks_to(approval),
-            detail: approval.detail.clone(),
+            title: visible(&asks_to(approval)),
+            detail: approval.detail.as_deref().map(visible),
             command: approval.kind == ToolKind::Command && approval.detail.is_some(),
             can_allow_for_session: approval.can_allow_for_session,
         },

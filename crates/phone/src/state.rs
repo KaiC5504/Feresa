@@ -95,6 +95,8 @@ pub struct Shared {
     /// The saver waits on this.
     pub unsaved: Condvar,
     changed: watch::Sender<()>,
+    /// Held while the files change; taken before `state`.
+    pub disk: Mutex<()>,
     pub clock: Clock,
     pub dir: PathBuf,
 }
@@ -106,6 +108,7 @@ impl Shared {
             state: Mutex::new(state),
             unsaved: Condvar::new(),
             changed: watch::Sender::new(()),
+            disk: Mutex::new(()),
             clock,
             dir,
         }
@@ -121,6 +124,22 @@ impl Shared {
         self.unsaved.notify_one();
         self.changed.send_replace(());
         result
+    }
+
+    /// Ends the pairing begun as `epoch`. Its files go first: once the app hears of this it may
+    /// open the same folder anew.
+    pub fn forget(&self, epoch: u64) {
+        let _disk = self.disk.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.lock().epoch != epoch {
+            return;
+        }
+        saved::erase(&self.dir);
+        self.with(|state| {
+            if state.epoch == epoch {
+                state.forget();
+                state.unsaved = Unsaved::default();
+            }
+        });
     }
 
     /// Waits until `find` finds something in the state.
@@ -407,7 +426,7 @@ impl State {
         }
         for (thread_id, chat) in &mut self.chats {
             // The PC counts a chat it sends as read, and with the app away nobody reads it.
-            let looked_at = self.front || !chat.waiters.is_empty();
+            let looked_at = self.front || chat.waiters.iter().any(|waiter| !waiter.is_closed());
             if looked_at && ready(chat.due) {
                 chat.due = Due::Sent;
                 let request = Request::OpenChat {
@@ -852,8 +871,8 @@ impl State {
                     }
                 }
             }
-            (What::Unpair(tell), _) => {
-                let _ = tell.send(());
+            (What::Unpair(tell), reply) => {
+                let _ = tell.send(matches!(reply, Reply::Done {}));
             }
             (What::Nothing, _) => {}
         }

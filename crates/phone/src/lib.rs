@@ -230,17 +230,33 @@ impl Phone {
         let shared = self.shared.clone();
         self.run(async move {
             let mut told = true;
-            if shared.lock().pairing.is_some() {
+            let (epoch, paired) = {
+                let state = shared.lock();
+                (state.epoch, state.pairing.is_some())
+            };
+            if paired {
                 let _need = shared.need();
                 let goodbye = async {
                     let link = shared.until(|state| state.link.clone()).await;
                     let (tx, rx) = oneshot::channel();
                     link.ask(Request::Unpair {}, What::Unpair(tx));
-                    rx.await.is_ok()
+                    match rx.await {
+                        Ok(told) => told,
+                        // Cut off before the reply; the next connection shows how it went.
+                        Err(_) => std::future::pending().await,
+                    }
                 };
-                told = timeout(GOODBYE, goodbye).await.unwrap_or(false);
+                // A PC that has removed this phone says so when it connects.
+                let gone = shared.until(|state| (state.epoch != epoch).then_some(true));
+                let either = async {
+                    tokio::select! {
+                        gone = gone => gone,
+                        told = goodbye => told,
+                    }
+                };
+                told = timeout(GOODBYE, either).await.unwrap_or(false);
             }
-            shared.with(|state| state.forget());
+            shared.forget(epoch);
             told
         })
         .await

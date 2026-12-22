@@ -7,8 +7,8 @@ use crate::{PhoneError, state::Due};
 
 /// How many items are asked for at a time.
 pub const ITEMS: u32 = 60;
-/// The most asked for at once when a chat is asked for again.
-const MOST_ITEMS: u32 = 300;
+/// The most asked for at once when a chat is asked for again; the PC sends no more.
+const MOST_ITEMS: u32 = 200;
 const SAVED_ROWS: usize = 200;
 
 pub struct Chat {

@@ -94,7 +94,6 @@ enum Page: Hashable {
 
     func leftFront() {
         inFront = false
-        guard answering.isEmpty else { return }
         phone?.rest()
     }
 
@@ -193,6 +192,8 @@ enum Page: Hashable {
 
     // MARK: Answers
 
+    private static let finalNote = "final-"
+
     enum Outcome {
         case answered(Answered)
         /// Not confirmed in time; the library sends it again by itself.
@@ -242,7 +243,6 @@ enum Page: Hashable {
             if case .refused(let why) = outcome { refusals[item] = why }
             readUnsent()
         }
-        if !inFront, answering.isEmpty { phone.rest() }
         return outcome
     }
 
@@ -303,14 +303,14 @@ enum Page: Hashable {
         if !inFront { Task { await note("Your PC did not take your answer", why, thread: thread, item: item) } }
     }
 
-    /// A notification of the app's own, about an answer that did not get there.
-    func note(_ title: String, _ body: String, thread: String, item: String) async {
+    /// A notification of the app's own, about an answer. One that is `final` stays when its item no longer waits.
+    func note(_ title: String, _ body: String, thread: String, item: String, final: Bool = true) async {
         let note = UNMutableNotificationContent()
         note.title = title
         note.body = body
         note.userInfo = ["thread": thread, "item": item]
         try? await UNUserNotificationCenter.current().add(
-            UNNotificationRequest(identifier: "unsent-\(item)", content: note, trigger: nil))
+            UNNotificationRequest(identifier: (final ? Self.finalNote : "unsent-") + item, content: note, trigger: nil))
     }
 
     /// A notification about something answered since has nothing left to say.
@@ -320,7 +320,10 @@ enum Page: Hashable {
         Task {
             let center = UNUserNotificationCenter.current()
             let done = await center.deliveredNotifications().filter {
-                ($0.request.content.userInfo["item"] as? String).map { !waiting.contains($0) } ?? false
+                guard !$0.request.identifier.hasPrefix(Self.finalNote),
+                    let item = $0.request.content.userInfo["item"] as? String
+                else { return false }
+                return !waiting.contains(item)
             }
             center.removeDeliveredNotifications(withIdentifiers: done.map(\.request.identifier))
         }

@@ -84,10 +84,15 @@ final class Delegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterD
     private func answer(_ thread: String, _ item: String, allow: Bool) async {
         let model = Model.shared
         switch await model.answer(thread: thread, item: item, allow ? .allow : .deny) {
+        case .answered(let answered) where answered.state == .expired:
+            await model.note("No longer needed", "Your answer came too late.", thread: thread, item: item)
+        case .answered(let answered) where !answered.yours:
+            await model.note("Already answered on your PC", "Your answer changed nothing.", thread: thread, item: item)
         case .answered: break
         case .kept:
             await model.note(
-                "Your answer has not reached your PC", "Open Feresa to send it.", thread: thread, item: item)
+                "Your answer has not reached your PC", "Open Feresa to send it.", thread: thread, item: item,
+                final: false)
         case .refused(let why):
             await model.note("Your PC did not take your answer", why, thread: thread, item: item)
         }
@@ -163,6 +168,8 @@ struct Root: View {
     private var locked = UserDefaults.standard.bool(forKey: Lock.setting)
     private var behind = false
     private var asking = false
+    /// Turned away once; Face ID leaving the screen makes the app active again, which must not ask for ever.
+    private var refused = false
 
     private var on: Bool { UserDefaults.standard.bool(forKey: Lock.setting) }
     var covers: Bool { on && (locked || behind) }
@@ -172,10 +179,11 @@ struct Root: View {
         case .background:
             behind = true
             locked = on
+            refused = false
         case .inactive: behind = !asking
         case .active:
             behind = false
-            if locked { Task { await open() } }
+            if locked, !refused { Task { await open() } }
         @unknown default: break
         }
     }
@@ -183,7 +191,8 @@ struct Root: View {
     func open() async {
         guard locked, !asking else { return }
         asking = true
-        if await Lock.confirm("Open Feresa") { locked = false }
+        refused = !(await Lock.confirm("Open Feresa"))
+        if !refused { locked = false }
         asking = false
     }
 

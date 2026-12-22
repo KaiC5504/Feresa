@@ -41,6 +41,7 @@ pub struct Said {
     /// How many times an answer decided something.
     pub decided: u32,
     pub on_answer: OnAnswer,
+    pub lets_go: bool,
     out: Option<mpsc::UnboundedSender<PcFrame>>,
 }
 
@@ -69,6 +70,7 @@ impl Pc {
             answers: HashMap::new(),
             decided: 0,
             on_answer: OnAnswer::Confirm,
+            lets_go: true,
             out: None,
         };
         Self::start(SecretKey::generate(), 0, Arc::new(Mutex::new(said))).await
@@ -260,6 +262,7 @@ impl Pc {
                 }
                 Reply::Answered(said.answers[&answer_id].clone())
             }
+            Request::Unpair {} if !said.lets_go => failed(Failure::Unavailable),
             Request::CloseChat { .. } | Request::SetPush { .. } | Request::Unpair {} => {
                 Reply::Done {}
             }

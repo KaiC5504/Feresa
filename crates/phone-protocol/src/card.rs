@@ -126,7 +126,14 @@ pub fn content(home: &[HomeSession]) -> Option<Card> {
         }
         (None, None) => return None,
     };
-    let (detail, cut) = shown(&detail);
+    let (lines, left_out) = shown(&detail);
+    let (detail, cut) = match kind {
+        CardKind::Permission => (lines, left_out),
+        // Only opened from the card, so iOS may break and cut it.
+        CardKind::Open | CardKind::Working => {
+            cut(&detail, DETAIL_COLUMNS * DETAIL_LINES, DETAIL_LINES)
+        }
+    };
     Some(Card {
         kind,
         thread_id: thread_id.clone(),
@@ -177,69 +184,92 @@ pub fn asked(ask: &Ask) -> (CardKind, String) {
 /// "Edit main.rs" over "src/main.rs" is one line, "Edit src/main.rs"; anything else is two.
 fn titled(title: &str, detail: &str) -> String {
     let name = detail.rsplit(['\\', '/']).next().unwrap_or(detail);
-    match title.strip_suffix(name) {
-        Some(verb) if !name.is_empty() => format!("{verb}{detail}"),
+    match title.split_once(' ') {
+        Some((verb @ ("Read" | "Edit" | "Write"), file)) if file == name => {
+            format!("{verb} {detail}")
+        }
         _ => format!("{title}\n{detail}"),
     }
 }
 
-/// As much of what is asked as the lock screen draws, and whether anything was left out. Lines are
-/// counted as they wrap there: text the card cuts by itself would be allowed unseen.
+/// What is asked in the lines the lock screen draws, and whether anything is left out or may not
+/// be seen. The lines are broken here, since text the card breaks or cuts by itself could be
+/// allowed unseen.
 pub fn shown(text: &str) -> (String, bool) {
-    let text = visible(text.trim());
-    let (mut line, mut column) = (1, 0);
-    let mut end = text.len();
-    let mut at = 0;
-    for word in text.split_inclusive(char::is_whitespace) {
-        let letters = word.trim_end_matches(char::is_whitespace);
-        let width: usize = letters.chars().map(columns).sum();
-        // A word that does not fit starts on a line of its own, and is broken only when longer.
-        if column > 0 && column + width > DETAIL_COLUMNS {
-            (line, column) = (line + 1, 0);
-        }
-        for (offset, c) in word.char_indices() {
-            let width = columns(c);
-            if c != '\n' && !c.is_whitespace() && column + width > DETAIL_COLUMNS {
-                (line, column) = (line + 1, 0);
+    let text = visible(text.trim()).replace('\t', "    ");
+    let unsure = text.chars().any(|c| c != '\n' && columns(c).is_none());
+    let mut lines: Vec<String> = text.lines().flat_map(broken).collect();
+    let cut = lines.len() > DETAIL_LINES;
+    if cut {
+        lines.truncate(DETAIL_LINES);
+        if let Some(last) = lines.last_mut() {
+            while width(last) >= DETAIL_COLUMNS {
+                last.pop();
             }
-            if line > DETAIL_LINES {
-                end = end.min(at + offset);
-                break;
-            }
-            match c {
-                '\n' => (line, column) = (line + 1, 0),
-                _ => column += width,
-            }
+            last.push('…');
         }
-        if line > DETAIL_LINES && end < text.len() {
-            break;
-        }
-        at += word.len();
     }
-    if end == text.len() {
-        return (text, false);
-    }
-    let mut kept: Vec<char> = text[..end].trim_end().chars().collect();
-    kept.pop();
-    (format!("{}…", kept.iter().collect::<String>()), true)
+    (lines.join("\n"), cut || unsure)
 }
 
-fn columns(c: char) -> usize {
+/// The line in pieces that fit, broken between words where it can be.
+fn broken(line: &str) -> Vec<String> {
+    let mut lines = vec![String::new()];
+    for word in line.split_inclusive(' ') {
+        let mut last = lines.len() - 1;
+        if !lines[last].is_empty() && width(&lines[last]) + width(word.trim_end()) > DETAIL_COLUMNS
+        {
+            lines.push(String::new());
+            last += 1;
+        }
+        for c in word.chars() {
+            if c != ' ' && width(&lines[last]) + columns(c).unwrap_or(2) > DETAIL_COLUMNS {
+                lines.push(String::new());
+                last += 1;
+            }
+            lines[last].push(c);
+        }
+    }
+    for line in &mut lines {
+        line.truncate(line.trim_end().len());
+    }
+    lines
+}
+
+fn width(text: &str) -> usize {
+    text.chars().map(|c| columns(c).unwrap_or(2)).sum()
+}
+
+/// How wide the card draws a character at most; `None` for one that may be drawn otherwise, not
+/// at all, or as part of another.
+fn columns(c: char) -> Option<usize> {
     match c {
-        '\n' => 0,
-        '\t' => 8,
-        // From here on come the scripts and emoji that are drawn twice as wide.
-        '\u{1100}'.. => 2,
-        _ => 1,
+        ' '..='~' => Some(1),
+        // Latin, Greek and Cyrillic, then quotes, dashes and the like.
+        '\u{a1}'..='\u{ac}' | '\u{ae}'..='\u{24f}' => Some(1),
+        '\u{386}'..='\u{3ff}' | '\u{400}'..='\u{481}' | '\u{48a}'..='\u{52f}' => Some(1),
+        '\u{2010}'..='\u{2026}' | '\u{2030}'..='\u{205e}' => Some(1),
+        // Arrows, mathematics and boxes come from whichever font has them.
+        '\u{20a0}'..='\u{20bf}' | '\u{2190}'..='\u{22ff}' | '\u{2500}'..='\u{25ff}' => Some(2),
+        // Chinese, Japanese and Korean.
+        '\u{3001}'..='\u{3029}' | '\u{3041}'..='\u{3096}' | '\u{30a1}'..='\u{30ff}' => Some(2),
+        '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{ac00}'..='\u{d7a3}' => Some(2),
+        '\u{ff01}'..='\u{ff60}' | '\u{fffd}' => Some(2),
+        '\u{1f300}'..='\u{1f3fa}' | '\u{1f400}'..='\u{1f64f}' | '\u{1f680}'..='\u{1f6ff}' => {
+            Some(3)
+        }
+        '\u{1f900}'..='\u{1f9ff}' => Some(3),
+        _ => None,
     }
 }
 
-/// Shows characters that would hide text or draw it in another order.
+/// Shows characters that would hide text, break its lines or draw it in another order.
 pub fn visible(text: &str) -> String {
     let hides = |c: char| match c {
         '\n' | '\t' => false,
-        '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2060}' | '\u{feff}' => true,
-        '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => true,
+        '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}' | '\u{200e}' | '\u{200f}' => true,
+        '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}' => true,
+        '\u{feff}' | '\u{ffa0}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'.. => true,
         _ => c.is_control(),
     };
     text.replace("\r\n", "\n").replace(hides, "\u{fffd}")
@@ -316,8 +346,13 @@ mod tests {
         for fits in ["x".repeat(room), "字".repeat(room / 2), words(3)] {
             let card = content(&[session(Group::NeedsYou, vec![ask("i", 1, &fits)])]).unwrap();
             assert!(!card.cut, "{fits}");
-            assert_eq!(card.text.detail, fits);
+            let lines: Vec<&str> = card.text.detail.lines().collect();
+            assert_eq!(lines.len(), DETAIL_LINES);
+            assert_eq!(lines.concat(), fits.replace(' ', ""));
         }
+        let path = "src/docker-compose.yml/installer/user-settings/production-build -y";
+        let (text, cut) = shown(path);
+        assert!(!cut && text.lines().all(|line| width(line) <= DETAIL_COLUMNS));
     }
 
     #[test]
@@ -348,6 +383,10 @@ mod tests {
             text("Open https://a.b", Some("Sum it up"), false),
             "Open https://a.b\nSum it up"
         );
+        assert_eq!(
+            text("Open https://a.b", Some("https://c.d/https://a.b"), false),
+            "Open https://a.b\nhttps://c.d/https://a.b"
+        );
     }
 
     #[test]
@@ -356,6 +395,13 @@ mod tests {
             shown("a\u{202e}b\u{200b}c\u{1b}").0,
             "a\u{fffd}b\u{fffd}c\u{fffd}"
         );
+        assert_eq!(shown("echo a\u{2028}rm").0, "echo a\u{fffd}rm");
+        for unsure in ["\u{ba4}\u{bae}", "a\u{200d}b", "a\u{301}", "\u{fdfd}"] {
+            assert!(shown(unsure).1, "{unsure:?}");
+        }
+        for sure in ["naïve", "Привет", "日本", "a → b", "\u{fffd}"] {
+            assert!(!shown(sure).1, "{sure}");
+        }
     }
 
     #[test]

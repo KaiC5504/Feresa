@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use feresa_phone_protocol::{Answer, ChatPage, HomeSession, PushSetup};
@@ -67,10 +67,7 @@ pub struct Saved {
 pub fn load(dir: &Path) -> Saved {
     // iOS can end the app halfway through forgetting a pairing.
     if matches!(dir.join(PAIRING).try_exists(), Ok(false)) {
-        for file in [HOME, OUTBOX] {
-            let _ = fs::remove_file(dir.join(file));
-        }
-        let _ = fs::remove_dir_all(dir.join(CHATS));
+        erase_all_but(dir, &[PUSH]);
     }
     let outbox: Vec<Value> = read(&dir.join(OUTBOX)).unwrap_or_default();
     Saved {
@@ -83,6 +80,20 @@ pub fn load(dir: &Path) -> Saved {
             .collect(),
         push: read(&dir.join(PUSH)),
     }
+}
+
+/// Removes everything a pairing left.
+pub fn erase(dir: &Path) {
+    erase_all_but(dir, &[]);
+}
+
+fn erase_all_but(dir: &Path, kept: &[&str]) {
+    for file in [PAIRING, HOME, OUTBOX, PUSH] {
+        if !kept.contains(&file) {
+            let _ = fs::remove_file(dir.join(file));
+        }
+    }
+    let _ = fs::remove_dir_all(dir.join(CHATS));
 }
 
 pub fn load_chat(dir: &Path, thread_id: &str) -> Option<ChatPage> {
@@ -142,21 +153,24 @@ impl Unsaved {
 /// Runs on a thread of its own until the phone is dropped, and writes what is left first.
 pub fn keep_saving(shared: Arc<Shared>, dir: PathBuf) {
     loop {
-        let over;
-        let work = {
+        {
             let state = shared.lock();
             let state = shared
                 .unsaved
                 .wait_while(state, |state| !state.over && !state.unsaved.any())
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let (mut state, _) = shared
+            let _ = shared
                 .unsaved
                 .wait_timeout_while(state, SOON, |state| !state.over && !state.unsaved.urgent)
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            over = state.over;
-            Work::take(&mut state, shared.now_ms())
+        }
+        let disk = shared.disk.lock().unwrap_or_else(PoisonError::into_inner);
+        let (work, over) = {
+            let mut state = shared.lock();
+            (Work::take(&mut state, shared.now_ms()), state.over)
         };
         work.write(&dir);
+        drop(disk);
         shared.lock().drop_closed_chats();
         if over {
             return;
@@ -195,10 +209,7 @@ impl Work {
 
     fn write(self, dir: &Path) {
         if self.forget {
-            for file in [PAIRING, HOME, OUTBOX, PUSH] {
-                let _ = fs::remove_file(dir.join(file));
-            }
-            let _ = fs::remove_dir_all(dir.join(CHATS));
+            erase(dir);
         }
         if let Some(pairing) = &self.pairing {
             put(&dir.join(PAIRING), pairing.as_ref());

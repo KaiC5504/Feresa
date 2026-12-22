@@ -35,7 +35,7 @@ pub enum What {
     },
     Answer(String),
     Push(u64),
-    Unpair(oneshot::Sender<()>),
+    Unpair(oneshot::Sender<bool>),
     Nothing,
 }
 

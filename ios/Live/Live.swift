@@ -55,15 +55,11 @@ struct Shown {
 
     /// Nothing is allowed unseen: only a permission whose whole text is on the card.
     var canAnswer: Bool { state.kind == .permission && !state.cut && words != nil }
-    /// The island has room for one line; wide characters take two columns, as `card.rs` counts them.
+    /// A permission comes in the lines it is drawn in, broken by `card.rs`; iOS breaks anything else.
     var fitsOneLine: Bool {
-        guard let detail = words?.detail, !detail.contains(where: \.isWhitespaceButSpace) else { return false }
-        return detail.unicodeScalars.reduce(0) { $0 + ($1.value >= 0x1100 ? 2 : 1) } <= 38
+        guard let detail = words?.detail, !detail.contains("\n") else { return false }
+        return state.kind == .permission || detail.utf8.count <= 38
     }
-}
-
-private extension Character {
-    var isWhitespaceButSpace: Bool { isWhitespace && self != " " }
 }
 
 private struct CardTitle: View {
@@ -95,8 +91,8 @@ private struct LockCard: View {
                 Actions(shown: shown, answerable: shown.canAnswer)
             }
             if let words = shown.words {
-                // With something waiting, its text and buttons need the room iOS gives a card.
-                ForEach(Array(words.sessions.prefix(shown.waits ? 1 : 2).enumerated()), id: \.offset) { _, session in
+                // iOS cuts a card at 160 points: with something waiting there is room for a session under one line only.
+                ForEach(Array(words.sessions.prefix(!shown.waits ? 2 : shown.fitsOneLine ? 1 : 0).enumerated()), id: \.offset) { _, session in
                     Working(session: session)
                 }
                 if !shown.waits, words.more > 0 {

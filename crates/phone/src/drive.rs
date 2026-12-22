@@ -77,11 +77,7 @@ impl Driver {
                 End::Unwanted => {}
                 End::Paused(_) => self.let_go().await,
                 End::NotPaired => {
-                    shared.with(|state| {
-                        if state.epoch == epoch {
-                            state.forget();
-                        }
-                    });
+                    shared.forget(epoch);
                     self.let_go().await;
                 }
                 End::Lost { lasted: true } => shared.with(|state| state.failures = 0),

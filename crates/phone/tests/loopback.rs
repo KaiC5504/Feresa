@@ -622,10 +622,7 @@ async fn unpairing_tells_the_pc_and_forgets_everything() {
         phone.ears.links.lock().unwrap().last() == Some(&LinkState::Unpaired)
     })
     .await;
-    until("nothing is left on disk", || {
-        fs::read_dir(dir.path()).unwrap().count() == 0
-    })
-    .await;
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     assert_eq!(phone.allow(500).await, Err(PhoneError::NotPaired));
 }
 
@@ -638,6 +635,36 @@ async fn unpairing_does_not_wait_long_for_a_pc_that_is_gone() {
     assert!(!soon(phone.unpair()).await);
     assert!(start.elapsed() < Duration::from_secs(4));
     assert!(!phone.is_paired());
+}
+
+#[tokio::test]
+async fn unpairing_says_whether_the_pc_still_lists_the_phone() {
+    let (dir, pc, key) = (tempdir().unwrap(), Pc::new().await, new_key());
+    let phone = TestPhone::connected(dir.path(), &key, &pc).await;
+    pc.said().lets_go = false;
+    assert!(!soon(phone.unpair()).await);
+    drop(phone);
+
+    drop(TestPhone::paired(dir.path(), &key, &pc).await);
+    pc.said().paired.clear();
+    let phone = TestPhone::new(dir.path(), &key);
+    let start = Instant::now();
+    assert!(soon(phone.unpair()).await);
+    assert!(start.elapsed() < Duration::from_secs(2));
+}
+
+#[tokio::test]
+async fn a_chat_given_up_on_is_not_opened_with_the_app_away() {
+    let (dir, pc, key) = (tempdir().unwrap(), Pc::new().await, new_key());
+    let phone = TestPhone::paired(dir.path(), &key, &pc).await;
+    soon(pc.endpoint.close()).await;
+    let opened = soon(phone.open_chat("chat".into())).await;
+    assert_eq!(opened.unwrap_err(), PhoneError::OutOfReach);
+
+    let pc = pc.again().await;
+    soon(phone.set_push(PushSetup::default())).await.unwrap();
+    phone.allow(10_000).await.unwrap();
+    assert_eq!(pc.count(is_open), 0);
 }
 
 #[tokio::test]
