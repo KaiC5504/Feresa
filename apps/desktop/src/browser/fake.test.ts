@@ -33,6 +33,17 @@ describe("fake browser", () => {
     ]);
   });
 
+  it("going_somewhere_opens_a_page_that_is_not_open", async () => {
+    const browser = createFakeBrowser();
+    const states: PageState[] = [];
+    browser.onState((state) => states.push(state));
+
+    await browser.go("p1", "http://localhost:5173");
+    await browser.go("p1", "http://localhost:5173");
+
+    expect(states).toEqual([page, { ...page, can_go_back: true }]);
+  });
+
   it("each_event_reaches_its_handler_until_it_is_dropped", () => {
     const { emit, ...browser } = createFakeBrowser();
     const opened: OpenedPage = { id: "popup-1", opener: "p1", url: "https://example.com/", behind: false };

@@ -193,7 +193,7 @@ describe.each(SCALES)("flows at display scale %s", (scale) => {
     await click('[aria-label="New tab"]');
     await page.locator(".menu").waitFor();
     const menu = expectReadable(await page.evaluate(audit, ".menu"), "new tab menu");
-    expect(menu.texts).toEqual(["Claude Code", "Terminal", "Closed chats", "Codex"]);
+    expect(menu.texts).toEqual(["Claude Code", "Terminal", "Browser page", "Closed chats", "Codex"]);
     await shot("menu-new-tab");
     await click(".menu-item", "Codex");
     expect(await page.locator('[role="tab"]').count()).toBe(2);

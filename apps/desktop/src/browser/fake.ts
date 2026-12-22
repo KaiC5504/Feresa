@@ -56,8 +56,12 @@ export function createFakeBrowser(): FakeBrowser {
   const download = channel<Download>();
   const notice = channel<string>();
 
+  const open = new Set<string>();
+
   /** The shell's events come after the call that caused them, never during it. */
-  async function load(id: string, url: string, canGoBack: boolean) {
+  async function load(id: string, url: string) {
+    const canGoBack = open.has(id);
+    open.add(id);
     await Promise.resolve();
     state.emit(finished(id, url, canGoBack));
   }
@@ -66,7 +70,10 @@ export function createFakeBrowser(): FakeBrowser {
     calls,
     emit: {
       state: state.emit,
-      opened: opened.emit,
+      opened(page) {
+        open.add(page.id);
+        opened.emit(page);
+      },
       closed: closed.emit,
       key: key.emit,
       pressed: pressed.emit,
@@ -77,7 +84,7 @@ export function createFakeBrowser(): FakeBrowser {
     },
     async open(...args) {
       calls.push(["open", ...args]);
-      await load(args[0], args[1], false);
+      await load(args[0], args[1]);
     },
     async place(...args) {
       calls.push(["place", ...args]);
@@ -94,7 +101,7 @@ export function createFakeBrowser(): FakeBrowser {
     },
     async go(...args) {
       calls.push(["go", ...args]);
-      await load(args[0], args[1], true);
+      await load(args[0], args[1]);
     },
     async act(...args) {
       calls.push(["act", ...args]);
@@ -108,6 +115,7 @@ export function createFakeBrowser(): FakeBrowser {
     },
     async close(...args) {
       calls.push(["close", ...args]);
+      open.delete(args[0]);
     },
     async localPages(...args) {
       calls.push(["localPages", ...args]);

@@ -53,6 +53,7 @@ export type Download = {
 export type PageKey = { page: string; code: string; ctrl: boolean; shift: boolean; alt: boolean };
 
 export interface BrowserShell {
+  /** For a remembered or a linked address. */
   open(id: string, address: string, scroll?: number): Promise<void>;
   /**
    * The page in front and its area; null hides every page. Without an area it takes the last one
@@ -64,6 +65,7 @@ export interface BrowserShell {
   holes(holes: Hole[]): Promise<void>;
   /** A JPEG data: URL of the page in front, for a dialog to dim. */
   still(id: string): Promise<string | undefined>;
+  /** For what the owner typed or picked; makes the page if it is not open yet. */
   go(id: string, typed: string): Promise<void>;
   act(id: string, action: PageAction): Promise<void>;
   /** `at` counts from 1, and is 0 when nothing matches. */

@@ -1,5 +1,8 @@
 import { batch, createEffect, createMemo, createSignal, lazy, Match, on, onCleanup, Show, Switch } from "solid-js";
 import "./App.css";
+import { editAddress, PageTab } from "./browser/PageTab";
+import { createPages, pageKey } from "./browser/pages";
+import type { BrowserShell, PageKey } from "./browser/shell";
 import { movedPath, typedText } from "./chat/attachments";
 import { ChatView } from "./chat/ChatView";
 import { chatDraftKey, joinDrafts, returnDraft } from "./chat/drafts";
@@ -88,6 +91,10 @@ const ROLLED_BACK = "The update did not work, so Feresa went back to the version
 /** How long a failed first send waits to learn which chips the worktree has before giving them back as they were. */
 const EXIST_WAIT_MS = 1_000;
 
+/** After the change at hand is on the page. */
+const focusMessageBox = () =>
+  queueMicrotask(() => document.querySelector<HTMLTextAreaElement>(".app-chat .composer-input")?.focus());
+
 // xterm loads with the first terminal tab, not with the window.
 const TerminalView = lazy(() => import("./terminal/TerminalView").then((m) => ({ default: m.TerminalView })));
 
@@ -97,12 +104,14 @@ export function App(props: {
   disk?: PickerShell;
   shell?: AppShell;
   updates?: UpdateShell;
+  browser?: BrowserShell;
 }) {
   const conn = useConnection();
   // The project whose start page is open; nothing is made in the core until its first message. It
   // closes only when the owner leaves it: the selection behind it can change on its own.
   const [startIn, setStartIn] = createSignal<string>();
   const state = createAppState(conn, () => startIn() !== undefined);
+  const pages = createPages(props.browser, state);
   const chatConnection = holdSends(conn);
   // What the GitHub page read stays for the window, so it shows at once each time the page opens again.
   const githubStore = createGithubStore(conn);
@@ -137,8 +146,9 @@ export function App(props: {
   const [chatStore, setChatStore] = createSignal<ThreadStore>();
   // The panel shows for any tab of a session once its tabs are up: chat cards with a chat in front, Changes always.
   // Hidden while the start page or the GitHub page covers the tabs: a click on its Changes card would open a diff behind the page.
+  // A web page has the island to itself too.
   const panelSession = () =>
-    shownKey() === undefined || startIn() !== undefined || state.github() !== undefined
+    shownKey() === undefined || startIn() !== undefined || state.github() !== undefined || pages.front() !== undefined
       ? undefined
       : state.selectedSession()?.id;
   // Usage windows belong to the account, so the last ones any chat reported stay shown in every chat.
@@ -271,7 +281,7 @@ export function App(props: {
     const { made } = state.startSession(projectId, from === undefined ? picked : { ...picked, from });
     setStartIn();
     // Focus was on the page that just went; the new chat's message box takes it, as after any send.
-    queueMicrotask(() => document.querySelector<HTMLTextAreaElement>(".chat-view .composer-input")?.focus());
+    focusMessageBox();
     const attachments = picked.attachments ?? [];
     const images = picked.shown?.images ?? picked.images.map((image) => ({ ...image, name: "Image" }));
     made.then(
@@ -417,10 +427,14 @@ export function App(props: {
   const tabLabel = (tab: TabRef) => {
     if (tab.kind === "chat") return state.thread(tab.id)?.title ?? "";
     if (tab.kind === "terminal") return state.terminal(tab.id)?.title ?? "Terminal";
+    if (tab.kind === "page") {
+      const page = state.page(tab.id);
+      return page?.title || page?.url || pages.of(tab.id)?.url || "New page";
+    }
     if (tab.path === "*") return "All changes";
     return tab.path.split(/[\\/]/).pop() ?? tab.path;
   };
-  // Only chat tabs carry a status and an unread mark; terminals and diffs have neither.
+  // Only chat tabs carry a status and an unread mark; the others have neither.
   const tabItems = () =>
     state.tabs().map((tab) => {
       const thread = tab.kind === "chat" ? state.thread(tab.id) : undefined;
@@ -430,6 +444,7 @@ export function App(props: {
         status: thread === undefined ? undefined : threadTabStatus(thread),
         unread: thread !== undefined && state.unreadChat(thread.id),
         claude: thread?.agent === "claude",
+        page: tab.kind === "page" ? { icon: pages.of(tab.id)?.icon } : undefined,
       };
     });
   const frontKey = () => {
@@ -491,11 +506,22 @@ export function App(props: {
     });
   }
 
+  /** Puts a tab the owner picked in front, a page with the keyboard. */
+  function selectTab(tab: TabRef) {
+    state.selectTab(tab);
+    pages.focusFront();
+  }
+
   function cycleTab(step: number) {
     const tabs = state.tabs();
     if (tabs.length === 0) return;
     const at = tabs.findIndex((t) => tabKey(t) === frontKey());
-    state.selectTab(tabs[(at + step + tabs.length) % tabs.length]!);
+    selectTab(tabs[(at + step + tabs.length) % tabs.length]!);
+  }
+
+  function newPage(after?: string) {
+    const session = state.selectedSession();
+    if (session !== undefined) state.openPage(session.id, undefined, { after });
   }
 
   // A session or chat still being made has nothing to add to, rename or close yet.
@@ -505,7 +531,12 @@ export function App(props: {
     setMenu({
       at: { x: box.left, y: box.bottom + 4 },
       label: "New tab",
-      entries: newTabEntries(state, (agent) => void newChat(agent), () => void newTerminal()),
+      entries: newTabEntries(
+        state,
+        (agent) => void newChat(agent),
+        () => void newTerminal(),
+        props.browser && (() => newPage()),
+      ),
     });
   }
 
@@ -562,27 +593,47 @@ export function App(props: {
   const panelRowShown = () => panelHidden() && wide() && panelSession() !== undefined;
 
   // `code` names the key's place, so the shortcuts stay put on any keyboard layout.
-  const onKeyDown = (event: KeyboardEvent) => {
-    if (!event.ctrlKey || event.altKey || event.metaKey || event.repeat) return;
-    if (asking() !== undefined || pickRequest() !== undefined) return;
+  function shortcut(key: Omit<PageKey, "page">): boolean {
+    if (asking() !== undefined || pickRequest() !== undefined) return false;
+    const page = pages.front();
+    const asked = page === undefined ? undefined : pageKey(key);
+    if (page !== undefined && asked !== undefined) {
+      if (asked === "address") editAddress(pages);
+      else void notice.attempt("That did not reach the page.", () => pages.act(page, asked));
+      return true;
+    }
+    if (!key.ctrl || key.alt) return false;
     // The tabs are behind the start page or the GitHub page, so what acts on them waits until it closes.
     const covered = startProject() !== undefined || state.github() !== undefined;
-    if (covered && ["Tab", "KeyT", "KeyW", "Backquote"].includes(event.code)) return;
-    if (event.code === "Tab") cycleTab(event.shiftKey ? -1 : 1);
-    else if (event.shiftKey && event.code === "KeyB") togglePanel();
-    else if (event.shiftKey) return;
-    else if (event.code === "KeyB") toggleSidebar();
-    else if (event.code === "KeyT") void newChat("claude");
-    else if (event.code === "KeyW") {
-      const front = state.frontTab();
+    if (covered && ["Tab", "KeyT", "KeyW", "Backquote"].includes(key.code)) return false;
+    const front = state.frontTab();
+    if (key.code === "Tab") cycleTab(key.shift ? -1 : 1);
+    else if (key.shift && key.code === "KeyB") togglePanel();
+    else if (key.shift) return false;
+    else if (key.code === "KeyB") toggleSidebar();
+    else if (key.code === "KeyT") {
+      if (front?.kind === "page") newPage(tabKey(front));
+      else void newChat("claude");
+    } else if (key.code === "KeyW") {
       if (front !== undefined) state.closeTab(front);
-    } else if (event.code === "KeyN") openStart();
-    else if (event.code === "Backquote") void newTerminal();
-    else return;
-    event.preventDefault();
+      pages.focusFront();
+    } else if (key.code === "KeyN") openStart();
+    else if (key.code === "Backquote") void newTerminal();
+    else return false;
+    // The keyboard was in the page or its address row, and both are gone.
+    if (page !== undefined && pages.front() === undefined) focusMessageBox();
+    return true;
+  }
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.metaKey) return;
+    const key = { code: event.code, ctrl: event.ctrlKey, shift: event.shiftKey, alt: event.altKey };
+    // Held down, F5 meant for the page would reload Feresa's own.
+    const handled = event.repeat ? pages.front() !== undefined && pageKey(key) !== undefined : shortcut(key);
+    if (handled) event.preventDefault();
   };
   window.addEventListener("keydown", onKeyDown);
   onCleanup(() => window.removeEventListener("keydown", onKeyDown));
+  if (props.browser !== undefined) onCleanup(props.browser.onKey(shortcut));
 
   return (
     <ConnectionContext.Provider value={chatConnection}>
@@ -630,7 +681,7 @@ export function App(props: {
               <TabStrip
                 tabs={shownTabs()}
                 selected={shownKey()}
-                onSelect={byKey(state.selectTab)}
+                onSelect={byKey(selectTab)}
                 onClose={byKey(state.closeTab)}
                 onRename={renameChat}
                 onMenu={tabMenu}
@@ -738,6 +789,16 @@ export function App(props: {
                           workdir={sessionOfThread(threadId())?.workdir}
                           branch={sessionOfThread(threadId())?.branch}
                           project={state.projects().find((p) => p.id === sessionOfThread(threadId())?.project_id)?.name}
+                        />
+                      )}
+                    </Match>
+                    <Match when={pages.front()} keyed>
+                      {(id) => (
+                        <PageTab
+                          id={id}
+                          pages={pages}
+                          moving={sidebarMotion.moving() || panelMotion.moving()}
+                          attempt={notice.attempt}
                         />
                       )}
                     </Match>

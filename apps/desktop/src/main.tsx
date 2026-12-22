@@ -1,5 +1,6 @@
 import { render } from "solid-js/web";
 import { App } from "./App";
+import { createFakeBrowser } from "./browser/fake";
 import { type Connection, ConnectionContext } from "./client/connection";
 import { createFakeConnection } from "./client/fake";
 import { createWsConnection } from "./client/ws";
@@ -34,7 +35,13 @@ const pickFolder = async () => (await pick("folder"))[0];
 
 const app = () => (
   <ConnectionContext.Provider value={connection}>
-    <App pickFolder={pickFolder} disk={host ?? createFakeDisk()} shell={host} updates={host} />
+    <App
+      pickFolder={pickFolder}
+      disk={host ?? createFakeDisk()}
+      shell={host}
+      updates={host}
+      browser={host?.browser ?? createFakeBrowser()}
+    />
   </ConnectionContext.Provider>
 );
 

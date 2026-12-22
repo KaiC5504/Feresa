@@ -2,7 +2,11 @@ import { createSignal } from "solid-js";
 import type { Terminal } from "../protocol/Terminal";
 import type { Thread } from "../protocol/Thread";
 
-export type TabRef = { kind: "chat"; id: string } | { kind: "terminal"; id: string } | { kind: "diff"; path: string };
+export type TabRef =
+  | { kind: "chat"; id: string }
+  | { kind: "terminal"; id: string }
+  | { kind: "page"; id: string }
+  | { kind: "diff"; path: string };
 
 export function tabKey(tab: TabRef): string {
   return tab.kind === "diff" ? `diff:${tab.path}` : `${tab.kind}:${tab.id}`;
@@ -13,7 +17,7 @@ export function parseTabKey(key: string): TabRef | undefined {
   const kind = key.slice(0, colon);
   const rest = key.slice(colon + 1);
   if (colon < 0 || rest === "") return undefined;
-  if (kind === "chat" || kind === "terminal") return { kind, id: rest };
+  if (kind === "chat" || kind === "terminal" || kind === "page") return { kind, id: rest };
   if (kind === "diff") return { kind, path: rest };
   return undefined;
 }
@@ -21,8 +25,14 @@ export function parseTabKey(key: string): TabRef | undefined {
 export const sameTab = (a: TabRef | undefined, b: TabRef | undefined) =>
   a !== undefined && b !== undefined && tabKey(a) === tabKey(b);
 
-/** One session's tabs as remembered: the front tab's key, the closed chats' keys and the open diffs' paths. */
-export type TabEntry = { front?: string; closed: string[]; diffs: string[] };
+/**
+ * A web page as remembered; a new page has no address. `after` is the key of the tab it stands
+ * behind: without one it stands first, and behind a tab that is gone, last.
+ */
+export type PageEntry = { id: string; url: string; title: string; after?: string };
+
+/** One session's tabs as remembered: the front tab's key, the closed chats' keys, the open diffs' paths and the pages. */
+export type TabEntry = { front?: string; closed: string[]; diffs: string[]; pages: PageEntry[] };
 type TabMemory = Record<string, TabEntry>;
 
 const TABS_KEY = "feresa.tabs";
@@ -30,6 +40,14 @@ const TABS_KEY = "feresa.tabs";
 const isText = (value: unknown): value is string => typeof value === "string";
 /** Earlier builds kept bare chat ids. */
 const asKey = (value: string) => (parseTabKey(value) === undefined ? `chat:${value}` : value);
+
+function asPage(value: unknown): PageEntry | undefined {
+  if (value === null || typeof value !== "object") return undefined;
+  const { id, url, title, after } = value as Record<string, unknown>;
+  if (!isText(id) || id === "" || !isText(url) || !isText(title)) return undefined;
+  if (after !== undefined && !isText(after)) return undefined;
+  return { id, url, title, ...(after === undefined ? {} : { after }) };
+}
 
 /** Only well-formed entries are kept: a damaged one only costs which tabs were open, so it is dropped. */
 export function readTabMemory(): TabMemory {
@@ -43,26 +61,59 @@ export function readTabMemory(): TabMemory {
   const memory: TabMemory = {};
   for (const [sessionId, entry] of Object.entries(saved)) {
     if (entry === null || typeof entry !== "object") continue;
-    const { front, closed, diffs } = entry as { front?: unknown; closed?: unknown; diffs?: unknown };
+    const { front, closed, diffs, pages } = entry as Record<string, unknown>;
     if (!Array.isArray(closed) || !closed.every(isText)) continue;
     const paths = Array.isArray(diffs) ? diffs.filter(isText) : [];
-    memory[sessionId] = { closed: closed.map(asKey), diffs: paths };
+    const kept = Array.isArray(pages) ? pages.map(asPage).filter((page) => page !== undefined) : [];
+    memory[sessionId] = { closed: closed.map(asKey), diffs: paths, pages: kept };
     if (isText(front)) memory[sessionId].front = asKey(front);
   }
   return memory;
 }
 
-/** Chats and terminals by when they were made, then diffs in the order they were opened. */
+/** Chats and terminals by when they were made, then diffs in the order they were opened, each with the pages behind it. */
 export function orderTabs(chats: Thread[], terminals: Terminal[], entry: TabEntry | undefined): TabRef[] {
   const closed = new Set(entry?.closed ?? []);
+  const pages = entry?.pages ?? [];
   const made: { ref: TabRef; at: number }[] = [
-    ...chats
-      .filter((t) => !closed.has(`chat:${t.id}`))
-      .map((t) => ({ ref: { kind: "chat", id: t.id } as const, at: t.created_ms })),
+    ...chats.map((t) => ({ ref: { kind: "chat", id: t.id } as const, at: t.created_ms })),
     ...terminals.map((t) => ({ ref: { kind: "terminal", id: t.id } as const, at: t.created_ms })),
   ];
   made.sort((a, b) => a.at - b.at);
-  return [...made.map((m) => m.ref), ...(entry?.diffs ?? []).map((path): TabRef => ({ kind: "diff", path }))];
+
+  const order: TabRef[] = [];
+  const placed = new Set<string>();
+  const placeBehind = (key: string | undefined) => pages.filter((page) => page.after === key).forEach(place);
+  const place = (page: PageEntry) => {
+    if (placed.has(page.id)) return;
+    placed.add(page.id);
+    const ref: TabRef = { kind: "page", id: page.id };
+    order.push(ref);
+    placeBehind(tabKey(ref));
+  };
+
+  placeBehind(undefined);
+  for (const ref of [...made.map((m) => m.ref), ...(entry?.diffs ?? []).map((path): TabRef => ({ kind: "diff", path }))]) {
+    // A closed chat still holds the place of the pages behind it.
+    if (!closed.has(tabKey(ref))) order.push(ref);
+    placeBehind(tabKey(ref));
+  }
+  pages.forEach(place);
+  return order;
+}
+
+/** The pages left when `closing` goes: those behind it stay where they are, now behind `before`. */
+function pagesWithout(pages: PageEntry[], closing: TabRef, before: TabRef | undefined): PageEntry[] {
+  if (closing.kind === "chat") return pages;
+  const key = tabKey(closing);
+  const behind = (page: PageEntry) => page.after === key;
+  const move = ({ after: _, ...page }: PageEntry): PageEntry =>
+    before === undefined ? page : { ...page, after: tabKey(before) };
+  if (closing.kind !== "page") return pages.map((page) => (behind(page) ? move(page) : page));
+  // They take its slot in the list too, which orders the pages behind one tab.
+  return pages.flatMap((page) =>
+    page.id === closing.id ? pages.filter(behind).map(move) : behind(page) ? [] : [page],
+  );
 }
 
 /** The tab that takes the front when `closing` goes: the one after it, else the one before. */
@@ -82,7 +133,7 @@ export function createTabMemory() {
   }
 
   function remember(sessionId: string, change: (entry: TabEntry) => TabEntry) {
-    setMemory((all) => save({ ...all, [sessionId]: change(all[sessionId] ?? { closed: [], diffs: [] }) }));
+    setMemory((all) => save({ ...all, [sessionId]: change(all[sessionId] ?? { closed: [], diffs: [], pages: [] }) }));
   }
 
   return {
@@ -94,17 +145,40 @@ export function createTabMemory() {
     show(sessionId: string, tab: TabRef) {
       const key = tabKey(tab);
       remember(sessionId, (entry) => ({
+        ...entry,
         front: key,
         closed: entry.closed.filter((k) => k !== key),
         diffs: tab.kind === "diff" && !entry.diffs.includes(tab.path) ? [...entry.diffs, tab.path] : entry.diffs,
       }));
     },
-    hide(sessionId: string, tab: TabRef, front: TabRef | undefined) {
+    /** `front` takes the front; `before` is the tab just before `tab` in the strip. */
+    hide(sessionId: string, tab: TabRef, front: TabRef | undefined, before: TabRef | undefined) {
       const key = tabKey(tab);
       remember(sessionId, (entry) => ({
         front: front === undefined ? undefined : tabKey(front),
         closed: tab.kind === "chat" ? [...entry.closed.filter((k) => k !== key), key] : entry.closed,
         diffs: tab.kind === "diff" ? entry.diffs.filter((p) => p !== tab.path) : entry.diffs,
+        pages: pagesWithout(entry.pages, tab, before),
+      }));
+    },
+    page(id: string): (PageEntry & { sessionId: string }) | undefined {
+      for (const [sessionId, entry] of Object.entries(memory())) {
+        const page = entry.pages.find((p) => p.id === id);
+        if (page !== undefined) return { ...page, sessionId };
+      }
+      return undefined;
+    },
+    addPage(sessionId: string, page: PageEntry, inFront: boolean) {
+      remember(sessionId, (entry) => ({
+        ...entry,
+        front: inFront ? tabKey({ kind: "page", id: page.id }) : entry.front,
+        pages: [...entry.pages, page],
+      }));
+    },
+    setPage(sessionId: string, id: string, change: { url?: string; title?: string }) {
+      remember(sessionId, (entry) => ({
+        ...entry,
+        pages: entry.pages.map((page) => (page.id === id ? { ...page, ...change } : page)),
       }));
     },
     dropSession(sessionId: string) {

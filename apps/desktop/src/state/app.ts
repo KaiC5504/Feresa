@@ -22,7 +22,7 @@ import { createJournal, mergeReply } from "./journal";
 import { firstPosition, reorder } from "./order";
 import { createProjects } from "./projects";
 import { createSessions, firstSession, groupSessions, type SessionGroups } from "./sessions";
-import { createTabMemory, nextFront, orderTabs, parseTabKey as parseKey, sameTab, type TabRef } from "./tabs";
+import { createTabMemory, nextFront, orderTabs, parseTabKey as parseKey, sameTab, type TabRef, tabKey } from "./tabs";
 import { createThreads, type Loading } from "./threads";
 
 export type { TabRef } from "./tabs";
@@ -126,8 +126,20 @@ export interface AppState {
   openTerminal(sessionId: string): Promise<void>;
   openDiff(sessionId: string, path: string): void;
   selectTab(tab: TabRef): void;
-  /** Closing a terminal's tab closes the terminal; a chat's tab only hides the chat. */
+  /**
+   * Closing a terminal's tab closes the terminal; a chat's tab only hides the chat. A page in front
+   * goes back to the tab it stands behind, such as the page that opened it.
+   */
   closeTab(tab: TabRef): void;
+  /**
+   * Opens a web page as a tab at the end of the strip, or right after the tab with the key `after`,
+   * and answers its id. Without an address it is a new page. The shell names its own pop-ups with
+   * `id`. Does nothing in a session still being made.
+   */
+  openPage(sessionId: string, address?: string, opts?: { id?: string; behind?: boolean; after?: string }): string;
+  /** A page open as a tab in any session, as remembered. */
+  page(id: string): { sessionId: string; url: string; title: string } | undefined;
+  setPage(id: string, change: { url?: string; title?: string }): void;
   /** Brings a closed chat back as a tab. */
   openTab(threadId: string): void;
   retryTabs(): void;
@@ -519,7 +531,10 @@ export function createAppState(conn: Connection, covered: Accessor<boolean> = ()
   const frontOf = (sessionId: string): TabRef | undefined => {
     const tabs = tabsOf(sessionId);
     const wanted = tabMemory.entry(sessionId)?.front;
-    return tabs.find((t) => wanted !== undefined && sameTab(t, parseKey(wanted))) ?? tabs[0];
+    const front = tabs.find((t) => wanted !== undefined && sameTab(t, parseKey(wanted)));
+    if (front !== undefined) return front;
+    // Pages are known before the chats are: until those are in, one would load in place of the chat in front.
+    return threads.status(sessionId)?.state === "ready" ? tabs[0] : tabs.find((t) => t.kind !== "page");
   };
   const closedOf = (sessionId: string) => {
     const closed = new Set(tabMemory.entry(sessionId)?.closed ?? []);
@@ -533,6 +548,7 @@ export function createAppState(conn: Connection, covered: Accessor<boolean> = ()
   const sessionOfTab = (tab: TabRef) => {
     if (tab.kind === "chat") return threads.find(tab.id)?.session_id;
     if (tab.kind === "terminal") return findTerminal(tab.id)?.session_id;
+    if (tab.kind === "page") return tabMemory.page(tab.id)?.sessionId;
     return selectedSessionId();
   };
   function findTerminal(terminalId: string) {
@@ -1165,6 +1181,24 @@ export function createAppState(conn: Connection, covered: Accessor<boolean> = ()
       tabMemory.show(sessionId, { kind: "diff", path });
     },
 
+    openPage(sessionId, address = "", { id = crypto.randomUUID(), behind = false, after } = {}) {
+      if (standInSessions.has(sessionId)) return id;
+      const last = tabsOf(sessionId).at(-1);
+      const behindTab = after ?? (last === undefined ? undefined : tabKey(last));
+      const page = { id, url: address, title: "", ...(behindTab === undefined ? {} : { after: behindTab }) };
+      tabMemory.addPage(sessionId, page, !behind);
+      return id;
+    },
+
+    page: tabMemory.page,
+
+    setPage(id, { url, title }) {
+      const page = tabMemory.page(id);
+      if (page === undefined) return;
+      const next = { url: url ?? page.url, title: title ?? page.title };
+      if (next.url !== page.url || next.title !== page.title) tabMemory.setPage(page.sessionId, id, next);
+    },
+
     selectTab(tab) {
       const sessionId = sessionOfTab(tab);
       if (sessionId !== undefined) tabMemory.setFront(sessionId, tab);
@@ -1173,7 +1207,12 @@ export function createAppState(conn: Connection, covered: Accessor<boolean> = ()
     closeTab(tab) {
       const sessionId = sessionOfTab(tab);
       if (sessionId === undefined || standInSessions.has(sessionId)) return;
-      tabMemory.hide(sessionId, tab, nextFront(tabsOf(sessionId), tab, frontOf(sessionId)));
+      const tabs = tabsOf(sessionId);
+      const front = frontOf(sessionId);
+      const after = tab.kind === "page" ? tabMemory.page(tab.id)?.after : undefined;
+      const back = sameTab(tab, front) ? tabs.find((t) => tabKey(t) === after) : undefined;
+      const before = tabs[tabs.findIndex((t) => sameTab(t, tab)) - 1];
+      tabMemory.hide(sessionId, tab, back ?? nextFront(tabs, tab, front), before);
       // Closing a chat's tab only stops this window following its events, and closing a terminal
       // that is already gone changes nothing, so a failure leaves nothing for the owner to act on.
       if (tab.kind === "chat") conn.request("thread.close", { thread_id: tab.id }).catch(() => {});
