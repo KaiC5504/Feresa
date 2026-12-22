@@ -51,6 +51,19 @@ export function processesNaming(folder) {
 
 export const running = (pid) => rows(`ProcessId=${pid}`).length > 0;
 
+/** The processes a run started, each with when it began: Windows gives an ended one's pid to another program. */
+class Started {
+  #began = new Map();
+
+  add(pid) {
+    for (const { created } of rows(`ProcessId=${pid}`)) this.#began.set(pid, created);
+  }
+
+  running() {
+    return [...this.#began].filter(([pid, began]) => rows(`ProcessId=${pid}`)[0]?.created === began).map(([pid]) => pid);
+  }
+}
+
 export async function until(what, ms, attempt, every = 250) {
   const deadline = Date.now() + ms;
   for (;;) {
@@ -89,7 +102,7 @@ export function scratchLayout(prefix) {
     dataDir,
     backupDir: join(scratch, "backups"),
     updateDir: join(dataDir, "update"),
-    started: new Set(),
+    started: new Started(),
   };
 }
 
@@ -288,7 +301,7 @@ export async function cleanUp(layout) {
     for (const { pid } of left) kill(pid);
     await sleep(500);
   }
-  for (const pid of layout.started) if (running(pid)) kill(pid);
+  for (const pid of layout.started.running()) kill(pid);
   await sleep(1000);
   try {
     rmSync(layout.scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
