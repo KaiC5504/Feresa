@@ -55,44 +55,69 @@ export function moved<T>(list: readonly T[], from: number, to: number): T[] {
   return next;
 }
 
+const SLIDE = "sort-slide";
+
 /**
- * Runs `change`, which moves `items` in the page, then slides each one from where it showed to
- * where it now sits. Transform only, so the compositor runs it and nothing is laid out per frame.
+ * Notes where `items` show now; the function it returns, called once they have moved in the page,
+ * slides each one from there to where it now sits. Transform only, so the compositor runs it and
+ * nothing is laid out per frame.
  */
-export function slideInto(items: readonly HTMLElement[], change: () => void, reduced: boolean): Animation[] {
+export function slideFrom(items: readonly HTMLElement[], reduced: boolean): () => Animation[] {
+  if (reduced) return () => [];
   const before = items.map((el) => el.getBoundingClientRect().top);
-  change();
-  if (reduced) return [];
-  const animations: Animation[] = [];
-  items.forEach((el, i) => {
-    if (!el.isConnected || typeof el.animate !== "function") return;
-    const delta = before[i]! - el.getBoundingClientRect().top;
-    if (Math.abs(delta) < 0.5) return;
-    animations.push(
-      el.animate([{ transform: `translate3d(0, ${delta}px, 0)` }, { transform: "none" }], {
-        duration: SETTLE_MS,
-        easing: EASE,
-      }),
-    );
-  });
-  return animations;
+  return () => {
+    // A slide still under way would count as part of where its item now sits.
+    for (const el of items) for (const a of el.getAnimations?.() ?? []) if (a.id === SLIDE) a.cancel();
+    const animations: Animation[] = [];
+    items.forEach((el, i) => {
+      if (!el.isConnected || typeof el.animate !== "function") return;
+      const delta = before[i]! - el.getBoundingClientRect().top;
+      if (Math.abs(delta) < 0.5) return;
+      animations.push(
+        el.animate([{ transform: `translate3d(0, ${delta}px, 0)` }, { transform: "none" }], {
+          id: SLIDE,
+          duration: SETTLE_MS,
+          easing: EASE,
+        }),
+      );
+    });
+    return animations;
+  };
 }
 
-/** The sortable items beside `item`, its list's kind and their ids, in the order shown. */
+/** Runs `change`, which moves `items` in the page, then slides them into place. */
+export function slideInto(items: readonly HTMLElement[], change: () => void, reduced: boolean): Animation[] {
+  const slide = slideFrom(items, reduced);
+  change();
+  return slide();
+}
+
+/** Moving an element in the page drops its focus; the function it returns gives it back. */
+export function keepFocus(): () => void {
+  const focused = document.activeElement;
+  return () => {
+    if (focused instanceof HTMLElement && document.activeElement !== focused && focused.isConnected) {
+      focused.focus({ preventScroll: true });
+    }
+  };
+}
+
+const sortables = (list: HTMLElement) =>
+  [...list.children].filter((el): el is HTMLElement => el instanceof HTMLElement && el.dataset.sortId !== undefined);
+
+/** The sortable items in `item`'s own group, its list's kind and their ids, in the order shown. */
 function listOf(item: HTMLElement) {
   const list = item.parentElement;
   const kind = list?.dataset.sortList;
   if (list === null || kind === undefined) return undefined;
-  const items = [...list.children].filter(
-    (el): el is HTMLElement => el instanceof HTMLElement && el.dataset.sortId !== undefined,
-  );
+  const items = sortables(list).filter((el) => el.dataset.sortGroup === item.dataset.sortGroup);
   return { list, kind, items, ids: items.map((el) => el.dataset.sortId!) };
 }
 
 export type Reorder = (kind: string, ids: string[], moved: string) => void;
 
 /**
- * Moves `item` one place up or down its list, as Alt+arrow does; the keyboard stays where it was.
+ * Moves `item` one place up or down its group, as Alt+arrow does; the keyboard stays where it was.
  * False when it is already at that end.
  */
 export function step(item: HTMLElement, by: -1 | 1, onReorder: Reorder, reduced: boolean): boolean {
@@ -101,12 +126,9 @@ export function step(item: HTMLElement, by: -1 | 1, onReorder: Reorder, reduced:
   const from = found.items.indexOf(item);
   const to = from + by;
   if (to < 0 || to >= found.items.length) return false;
-  const focused = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
+  const refocus = keepFocus();
   slideInto(found.items, () => onReorder(found.kind, moved(found.ids, from, to), found.ids[from]!), reduced);
-  // Moving an element in the page drops its focus.
-  if (focused !== undefined && document.activeElement !== focused && focused.isConnected) {
-    focused.focus({ preventScroll: true });
-  }
+  refocus();
   item.scrollIntoView?.({ block: "nearest" });
   return true;
 }
@@ -139,7 +161,8 @@ type Gesture = {
 
 /**
  * Long-press to lift, drag up or down to reorder, inside `scroller`. Items carry `data-sort-id` and
- * sit side by side in an element whose `data-sort-list` names their kind. A press starts on an
+ * sit side by side in an element whose `data-sort-list` names their kind; those with a
+ * `data-sort-group` stay among the ones that share it. A press starts on an
  * element marked `data-sort-handle`, never on one marked `data-sort-ignore` inside it. A short
  * press stays a click, and moving before the item lifts is a click or a scroll.
  */
@@ -148,6 +171,8 @@ export function createSortable(options: {
   reduced(): boolean;
   onReorder: Reorder;
   onCancel?(kind: string, id: string): void;
+  /** The list an item is held in, which must keep its order until this says `undefined`. */
+  onHold?(list: HTMLElement | undefined): void;
 }) {
   const { scroller } = options;
   let gesture: Gesture | undefined;
@@ -211,6 +236,7 @@ export function createSortable(options: {
       // A pointer that is already gone ends the gesture through pointercancel.
     }
     window.addEventListener("keydown", onKeyDown, true);
+    options.onHold?.(found.list);
   }
 
   function follow(clientY: number) {
@@ -256,11 +282,12 @@ export function createSortable(options: {
     delete d.item.dataset.held;
     d.item.dataset.settling = "";
     const landed = slideInto(
-      d.items,
+      sortables(d.list),
       () => {
         delete d.list.dataset.sorting;
         for (const el of d.items) el.style.transform = "";
         if (order !== undefined) options.onReorder(d.kind, order, d.ids[d.from]!);
+        options.onHold?.(undefined);
       },
       options.reduced(),
     );

@@ -22,7 +22,7 @@ import type { Terminal } from "../protocol/Terminal";
 import type { Thread } from "../protocol/Thread";
 import type { ThreadSnapshot } from "../protocol/ThreadSnapshot";
 import type { WorktreeCheck } from "../protocol/WorktreeCheck";
-import { firstPosition, reorder } from "../state/order";
+import { firstPosition, groupOf, reorder } from "../state/order";
 import { type Connection, RpcFailure } from "./connection";
 
 export type FakeConnection = Connection & {
@@ -406,7 +406,15 @@ export function createFakeConnection(seed: {
       threads = threads.map((t) => (t.id === thread_id ? read : t));
       changed("thread.changed", read);
       const session = sessions.find((s) => s.id === found.session_id);
-      if (session !== undefined) changed("session.changed", withUnread(session));
+      if (session !== undefined) {
+        const seen = withUnread(session);
+        // As in the core, a session that joins another group goes first.
+        if (groupOf(seen.status, true) !== groupOf(seen.status, seen.unread)) {
+          seen.position = firstPosition(sessions);
+          sessions = sessions.map((s) => (s.id === seen.id ? { ...s, position: seen.position } : s));
+        }
+        changed("session.changed", seen);
+      }
       return {};
     },
     "thread.open": ({ thread_id, tail }) => {

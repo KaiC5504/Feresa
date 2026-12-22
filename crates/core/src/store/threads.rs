@@ -290,14 +290,15 @@ impl ThreadChange {
 }
 
 /// Commits, reporting the session too when it was `touched` or its derived status or unread
-/// mark is not what it was in `before`.
+/// mark is not what it was in `before`; when those put it in another group, it goes first there.
 fn finish(
     tx: Transaction,
     thread: Thread,
     before: &Session,
     touched: bool,
 ) -> anyhow::Result<ThreadChange> {
-    let after = sessions::get(&tx, &before.id)?.context("a thread's session vanished")?;
+    let mut after = sessions::get(&tx, &before.id)?.context("a thread's session vanished")?;
+    sessions::lift_if_regrouped(&tx, before, &mut after)?;
     tx.commit()?;
     let moved = after.status != before.status || after.unread != before.unread;
     let session = (touched || moved).then_some(after);

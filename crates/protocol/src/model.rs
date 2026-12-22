@@ -54,8 +54,9 @@ pub struct Session {
     /// Whether any of its chats is unread; like `status`, it follows from its threads.
     #[serde(default)]
     pub unread: bool,
-    /// Its place among all sessions, which orders its project's list: lower comes first. A new
-    /// session comes before every other.
+    /// Its place among all sessions, which orders each group (active, done, idle) of its project's
+    /// list: lower comes first. A new session, and one that joins another group, comes before
+    /// every other.
     #[serde(default)]
     pub position: i64,
     /// Its place in the Pinned list while pinned, which keeps an order of its own: lower comes

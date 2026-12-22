@@ -301,6 +301,43 @@ pub fn reorder(db: &mut Connection, ids: &[SessionId]) -> anyhow::Result<Option<
     Ok(Some(moved))
 }
 
+/// The groups a project's list shows its sessions in, in this order. The window sorts by the same
+/// ones, in `state/order.ts`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Group {
+    /// A turn under way, waiting on the owner included.
+    Active,
+    /// Finished or failed, and not yet seen.
+    Done,
+    Idle,
+}
+
+fn group(session: &Session) -> Group {
+    match session.status {
+        SessionStatus::Running | SessionStatus::NeedsYou => Group::Active,
+        SessionStatus::Idle | SessionStatus::Failed if session.unread => Group::Done,
+        SessionStatus::Idle | SessionStatus::Failed => Group::Idle,
+    }
+}
+
+/// Puts a session whose group is not what it was in `before` ahead of every other, which makes it
+/// first in the group it joined. Its place in the Pinned list stays.
+pub(super) fn lift_if_regrouped(
+    db: &Connection,
+    before: &Session,
+    after: &mut Session,
+) -> anyhow::Result<()> {
+    if group(before) == group(after) {
+        return Ok(());
+    }
+    after.position = first_position(db, Ordered::Sessions)?;
+    db.execute(
+        "UPDATE sessions SET position = ?2 WHERE id = ?1",
+        params![after.id.0, after.position],
+    )?;
+    Ok(())
+}
+
 /// `false` when there is no such session. Its threads go with it.
 pub fn delete(db: &Connection, id: &SessionId) -> anyhow::Result<bool> {
     Ok(db.execute("DELETE FROM sessions WHERE id = ?1", [&id.0])? == 1)
