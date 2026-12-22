@@ -144,9 +144,7 @@ impl Task {
         let last = matches!(record.body, RecordBody::Exit { .. });
         if last {
             self.tape = None;
-            let mut state = self.shared.state();
-            state.exit_seq = Some(record.seq);
-            state.gone = true;
+            self.shared.ended(record.seq);
         }
         if taker {
             self.waiting.push_back(record);
@@ -157,11 +155,7 @@ impl Task {
     fn lost(&mut self) {
         let seq = self.last_seq + 1;
         self.tape = None;
-        {
-            let mut state = self.shared.state();
-            state.exit_seq = Some(seq);
-            state.gone = true;
-        }
+        self.shared.ended(seq);
         self.waiting.push_back(Record {
             seq,
             at_ms: now_ms(),

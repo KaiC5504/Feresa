@@ -1,21 +1,24 @@
 //! Each loaded thread is one task that alone owns its state and its agent; everything else
 //! talks to it through commands.
 
+mod agents;
+mod freeze;
 mod notices;
 pub mod policy;
 mod runtime;
 mod store;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use feresa_agents::AgentDriver;
 use feresa_protocol::{
-    AgentKind, ContextReport, Decision, Empty, FileAttachment, ImageInput, Item, ItemId, ProjectId,
-    RpcError, SessionId, ThreadId, ThreadSendResult, ThreadSnapshot,
+    AgentKind, BackgroundTask, ContextReport, Decision, Empty, FileAttachment, ImageInput, Item,
+    ItemId, ProjectId, RpcError, RunningKind, SessionId, ThreadId, ThreadSendResult,
+    ThreadSnapshot,
 };
 use futures_util::future::BoxFuture;
 use tokio::sync::{Notify, mpsc, oneshot};
@@ -26,6 +29,8 @@ use crate::Core;
 use crate::events::{Conn, ConnId};
 use crate::router::internal;
 use crate::store::threads;
+use agents::Agents;
+pub use freeze::{Frozen, StillRunning};
 pub use policy::Policy;
 
 /// Looks for an agent's program, which may have been installed since the core started.
@@ -174,6 +179,76 @@ pub(crate) enum Command {
     Handover {
         done: oneshot::Sender<()>,
     },
+    /// What the chat is doing.
+    Doing {
+        reply: oneshot::Sender<Doing>,
+    },
+    /// The session does not run here any more: saves and ends the agent, leaving a turn it cuts
+    /// off to be carried on. Answers whether the chat is saved.
+    Freeze {
+        done: oneshot::Sender<bool>,
+    },
+}
+
+impl Command {
+    /// Whether it would start the agent, reach it, or change what the chat does next.
+    fn works(&self) -> bool {
+        match self {
+            Command::Send { .. }
+            | Command::Prewarm { .. }
+            | Command::Retry { .. }
+            | Command::Stop { .. }
+            | Command::SendNow { .. }
+            | Command::StopTask { .. }
+            | Command::SetModel { .. }
+            | Command::SetMode { .. }
+            | Command::RemoteControl { .. }
+            | Command::Answer { .. } => true,
+            Command::Open { .. }
+            | Command::Unsubscribe { .. }
+            | Command::Items { .. }
+            | Command::Context { .. }
+            | Command::DropAgent { .. }
+            | Command::ProgramChanged
+            | Command::Forget { .. }
+            | Command::Shutdown { .. }
+            | Command::Handover { .. }
+            | Command::Doing { .. }
+            | Command::Freeze { .. } => false,
+        }
+    }
+
+    /// Answers with `err`; a command nobody waits for on success is only acknowledged.
+    fn refuse(self, err: RpcError) {
+        match self {
+            Command::Open { reply, .. } => drop(reply.send(Err(err))),
+            Command::Items { reply, .. } => drop(reply.send(Err(err))),
+            Command::Send { reply, .. } => drop(reply.send(Err(err))),
+            Command::Context { reply } => drop(reply.send(Err(err))),
+            Command::Prewarm { reply }
+            | Command::Retry { reply }
+            | Command::Stop { reply }
+            | Command::SendNow { reply, .. }
+            | Command::StopTask { reply, .. }
+            | Command::SetModel { reply, .. }
+            | Command::SetMode { reply, .. }
+            | Command::RemoteControl { reply, .. }
+            | Command::Answer { reply, .. } => drop(reply.send(Err(err))),
+            Command::Shutdown { done }
+            | Command::Forget { done, .. }
+            | Command::Handover { done } => drop(done.send(())),
+            // Dropped unanswered, which says the task has ended.
+            Command::Doing { .. } | Command::Freeze { .. } => {}
+            Command::Unsubscribe { .. } | Command::DropAgent { .. } | Command::ProgramChanged => {}
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Doing {
+    /// `Chat` or `Question` while a turn runs or the owner's answer is waited for.
+    turn: Option<RunningKind>,
+    background: Vec<BackgroundTask>,
 }
 
 pub(crate) enum Answer {
@@ -198,7 +273,6 @@ const ATTEMPTS: usize = 5;
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 const FORGET_GRACE: Duration = Duration::from_secs(10);
 const HANDOVER_GRACE: Duration = Duration::from_secs(10);
-
 /// The loaded threads.
 pub struct Threads {
     registry: Arc<Registry>,
@@ -213,6 +287,10 @@ struct Registry {
     idle_changed: Notify,
     reaper: Mutex<Option<JoinHandle<()>>>,
     recovery: Mutex<Option<JoinHandle<()>>>,
+    agents: Agents,
+    /// Chats whose turn a lock cut off, for when they are loaded again.
+    locked: Mutex<HashSet<ThreadId>>,
+    stopping: AtomicBool,
 }
 
 struct Entry {
@@ -241,7 +319,8 @@ impl Threads {
 
     /// Loads, in the background, every thread whose turn the last stop cut off and every
     /// thread whose agent the host still runs, so each one carries on or says why it cannot
-    /// without waiting for someone to open it.
+    /// without waiting for someone to open it. A thread whose session runs on another device
+    /// loads only to end an agent left running.
     pub(crate) fn recover(&self, core: &Arc<Core>) {
         let core = core.clone();
         let recovery = tokio::spawn(async move {

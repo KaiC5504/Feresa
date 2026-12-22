@@ -12,7 +12,7 @@ use tokio::process::Child;
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const GIT_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const GIT_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(crate) fn is_repo(folder: &Path) -> bool {
     folder.join(".git").exists()

@@ -16,7 +16,7 @@ pub(super) async fn list(ctx: Ctx, params: TerminalListParams) -> Result<Vec<Ter
 }
 
 pub(super) async fn create(ctx: Ctx, params: TerminalCreateParams) -> Result<Terminal, RpcError> {
-    let session = ctx.core.session(&params.session_id).await?;
+    let (session, _working) = ctx.core.work_in(&params.session_id).await?;
     ctx.core.terminals.create(&ctx.core, &session).await
 }
 
@@ -63,6 +63,8 @@ pub(super) fn resize(
 }
 
 pub(super) async fn close(ctx: Ctx, params: TerminalCloseParams) -> Result<Empty, RpcError> {
+    let session = ctx.core.terminals.session_of(&params.terminal_id)?;
+    let (_, _working) = ctx.core.work_in(&session).await?;
     ctx.core
         .terminals
         .close(&ctx.core, &params.terminal_id)

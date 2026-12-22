@@ -19,6 +19,7 @@ pub mod paths;
 mod prefs;
 pub mod router;
 mod server;
+mod session_work;
 pub mod store;
 pub mod terminals;
 pub mod threads;
@@ -52,6 +53,7 @@ pub use crate::instance::InstanceLock;
 use crate::issue_writer::{IssueWriter, NoIssueWriter};
 use crate::live::LiveChildren;
 use crate::router::{Router, internal, not_found};
+use crate::session_work::SessionWork;
 use crate::store::{Store, sessions};
 use crate::terminals::Terminals;
 use crate::threads::Threads;
@@ -132,6 +134,7 @@ pub struct Core {
     pub threads: Threads,
     title_calls: Arc<tokio::sync::Semaphore>,
     pub(crate) issue_runs: issue_writer::Runs,
+    pub(crate) session_work: SessionWork,
     pub terminals: Terminals,
     pub host: Arc<dyn ProcessHost>,
     /// The children the host still ran at start whose chat or terminal is still here, until
@@ -228,6 +231,7 @@ impl RunningCore {
         }
         let _ = stop.send(true);
         core.issue_runs.close();
+        core.threads.refuse_freezes();
         core.claude_updates.stop();
         if let Err(err) = server.await {
             tracing::error!("the server task failed: {err}");
@@ -350,10 +354,8 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         .clone()
         .unwrap_or_else(|| LocalHost::new(None) as Arc<dyn ProcessHost>);
     let reported = live::sort(host.children());
-    let (live, strays) = store.call(move |db| live::known(db, reported)).await?;
-    if !strays.is_empty() {
-        tokio::spawn(live::end(host.clone(), strays));
-    }
+    let live = store.call(move |db| live::known(db, reported)).await?;
+    let strays = live.unknown.clone();
     let terminals = Terminals::new(config.data_dir.join(TERMINALS_DIR));
     let github_images = github::Images::new(config.data_dir.join("cache").join("github-images"));
     let claude_updates = ClaudeUpdates::new(config.claude_releases.clone());
@@ -364,6 +366,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         threads: Threads::new(),
         title_calls: Arc::new(tokio::sync::Semaphore::new(titles::MAX_CALLS)),
         issue_runs: issue_writer::Runs::default(),
+        session_work: SessionWork::default(),
         terminals,
         host,
         live: Mutex::new(Some(live)),
@@ -375,6 +378,10 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         handing_over: AtomicBool::new(false),
         restored_from_ms: restored.map(|restored| restored.made_ms),
     });
+    if !strays.is_empty() {
+        let host = core.host.clone();
+        tokio::spawn(live::end_strays(Arc::downgrade(&core), host, strays));
+    }
     core.terminals.start(&core).await?;
     core.threads.start(&core);
     ClaudeUpdates::start(&core);

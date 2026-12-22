@@ -11,6 +11,7 @@ use futures_util::future::join_all;
 
 use super::{each_once, images, title};
 use crate::router::{Ctx, bad_request, github_unavailable, internal, not_found, unavailable};
+use crate::session_work::on_the_move;
 use crate::store::now_ms;
 use crate::store::sessions::{self as store, Place};
 use crate::store::{projects, threads};
@@ -256,7 +257,10 @@ pub(super) async fn delete_check(
 }
 
 pub(super) async fn delete(ctx: Ctx, params: SessionDeleteParams) -> Result<Empty, RpcError> {
-    let session = ctx.core.session(&params.session_id).await?;
+    let (session, _working) = ctx
+        .core
+        .work_unless(&params.session_id, on_the_move)
+        .await?;
     let id = params.session_id.clone();
     let reused = ctx
         .core
@@ -332,6 +336,10 @@ async fn folder_branch(folder: &Path) -> Option<String> {
 
 /// Names a fresh worktree's branch after the session's new title and tells clients.
 pub(crate) async fn follow_title(core: &Core, session: &Session) {
+    // A move is packing the branch, or has taken it along.
+    let Ok((_, _working)) = core.work_in(&session.id).await else {
+        return;
+    };
     let renamed = match worktrees::follow_title(session, &session.title).await {
         Ok(Some(branch)) => branch,
         Ok(None) => return,
