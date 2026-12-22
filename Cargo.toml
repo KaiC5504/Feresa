@@ -16,6 +16,7 @@ feresa-protocol = { path = "crates/protocol" }
 feresa-agents = { path = "crates/agents" }
 feresa-helper-protocol = { path = "crates/helper-protocol" }
 feresa-helper = { path = "crates/helper" }
+feresa-phone-protocol = { path = "crates/phone-protocol" }
 anyhow = "1"
 base64 = "0.23"
 dunce = "1"
@@ -35,6 +36,7 @@ tracing = "0.1"
 tracing-subscriber = "0.3"
 trash = "5"
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+uniffi = { version = "0.33", features = ["tokio"] }
 uuid = { version = "1", features = ["v7"] }
 
 # Shrinking a phone screenshot for an issue page takes seconds unoptimised, longer than fetching

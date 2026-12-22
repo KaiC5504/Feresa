@@ -8,9 +8,9 @@ use crate::{
     GithubItemParams, GithubLink, GithubListParams, GithubMeta, GithubPage, GithubPrPreviewParams,
     GithubProjectParams, GithubPull, GithubSetStateParams, GithubStatus, GithubSummary,
     GithubSummaryParams, GithubWriteIssueParams, GithubWriteIssueStopParams, IssueDraft, Item,
-    ItemId, PrPreview, Project, ProjectId, Session, SessionId, SlashCommand, Terminal,
-    TerminalAttach, TerminalId, TerminalOutput, TerminalRemoved, Thread, ThreadAlert, ThreadEvent,
-    ThreadId, ThreadMeta, WrittenIssue,
+    ItemId, PhoneRemoveParams, PhoneSetPushKeyParams, PhoneStatus, PrPreview, Project, ProjectId,
+    Session, SessionId, SlashCommand, Terminal, TerminalAttach, TerminalId, TerminalOutput,
+    TerminalRemoved, Thread, ThreadAlert, ThreadEvent, ThreadId, ThreadMeta, WrittenIssue,
 };
 
 pub trait Method {
@@ -580,6 +580,17 @@ methods! {
     DraftDiscard = "draft.discard": DraftIdParams => IssueDraft;
     /// Posts the draft as it is now, edits included.
     DraftPost = "draft.post": DraftIdParams => IssueDraft;
+    PhoneStatusGet = "phone.status": Empty => PhoneStatus;
+    /// Shows a new code for one phone, in place of any before it.
+    PhonePairStart = "phone.pair_start": Empty => PhoneStatus;
+    PhonePairStop = "phone.pair_stop": Empty => PhoneStatus;
+    /// Drops the phone's connection at once and forgets its keys.
+    PhoneRemove = "phone.remove": PhoneRemoveParams => PhoneStatus;
+    /// Keeps a copy of the key; `bad_request` says what is wrong with the file, or that its id
+    /// must be given.
+    PhoneSetPushKey = "phone.set_push_key": PhoneSetPushKeyParams => PhoneStatus;
+    /// Sends a notification to every paired phone; fails with what Apple said.
+    PhoneTestPush = "phone.test_push": Empty => Empty;
 }
 
 pub(crate) trait EventVisitor {
@@ -624,4 +635,5 @@ events! {
     OnTerminalRemoved = "terminal.removed": TerminalRemoved;
     OnThreadAlert = "thread.alert": ThreadAlert;
     OnDraftChanged = "draft.changed": IssueDraft;
+    OnPhoneChanged = "phone.changed": PhoneStatus;
 }

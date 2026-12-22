@@ -1,0 +1,14 @@
+[package]
+name = "feresa-phone-protocol"
+version.workspace = true
+edition.workspace = true
+
+[features]
+# The iPhone library hands these types to Swift as they are.
+uniffi = ["dep:uniffi"]
+
+[dependencies]
+base64.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uniffi = { workspace = true, optional = true }

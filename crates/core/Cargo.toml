@@ -13,6 +13,7 @@ base64.workspace = true
 dunce.workspace = true
 feresa-agents.workspace = true
 feresa-helper-protocol.workspace = true
+feresa-phone-protocol.workspace = true
 feresa-protocol.workspace = true
 futures-util.workspace = true
 getrandom.workspace = true

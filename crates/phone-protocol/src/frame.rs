@@ -1,0 +1,294 @@
+//! Requests, replies and events, each a big-endian `u32` length and that many bytes of JSON.
+
+use std::fmt;
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::{Answer, Answered, AppInfo, ChatPage, HomeSession, Mark, PushSetup, Row};
+
+/// The most one frame may hold.
+pub const MAX_FRAME: usize = 4 << 20;
+
+/// The first request is `Hello`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "method", content = "params", rename_all = "snake_case")]
+pub enum Request {
+    Hello {
+        version: u32,
+        app: AppInfo,
+    },
+    /// Answers `Home`, then `Event::Home` follows for as long as the connection lasts.
+    WatchHome,
+    /// Marks the chat read, answers `Chat`, then its events follow until `CloseChat`.
+    OpenChat {
+        thread_id: String,
+        /// How many of its last items to send.
+        items: u32,
+    },
+    /// The rows of up to `items` items before item `before`; answers `Chat`.
+    OlderRows {
+        thread_id: String,
+        before: u32,
+        items: u32,
+    },
+    CloseChat {
+        thread_id: String,
+    },
+    /// Answers `Answered` once the item has changed. The same `answer_id` again gets the first
+    /// one's result.
+    Answer {
+        answer_id: String,
+        thread_id: String,
+        item_id: String,
+        answer: Answer,
+    },
+    SetPush {
+        push: PushSetup,
+    },
+    Unpair,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "reply", content = "data", rename_all = "snake_case")]
+pub enum Reply {
+    Welcome {
+        version: u32,
+        pc_name: String,
+        core_version: String,
+    },
+    Home {
+        sessions: Vec<HomeSession>,
+    },
+    Chat {
+        page: ChatPage,
+    },
+    Answered(Answered),
+    Done,
+    Failed {
+        code: Failure,
+        message: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Failure {
+    /// The chat or item is gone.
+    NotFound,
+    /// This side is older than what was asked; the message says which to update.
+    Unsupported,
+    /// Trying again soon may work, such as while the core updates.
+    Unavailable,
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "event", content = "data", rename_all = "snake_case")]
+pub enum Event {
+    /// Sessions that changed or are new, and the ids of those that left.
+    Home {
+        changed: Vec<HomeSession>,
+        #[serde(default)]
+        removed: Vec<String>,
+    },
+    /// Replaces every row after `after`, or all of them.
+    Rows {
+        thread_id: String,
+        #[serde(default)]
+        after: Option<String>,
+        rows: Vec<Row>,
+    },
+    /// More text at the end of a reply that streams.
+    Append {
+        thread_id: String,
+        row_id: String,
+        text: String,
+    },
+    ChatMark {
+        thread_id: String,
+        title: String,
+        mark: Mark,
+    },
+    ChatGone {
+        thread_id: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RequestFrame {
+    pub id: u64,
+    pub request: Request,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum PcFrame {
+    Reply { id: u64, body: Reply },
+    Event { body: Event },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BadFrame(pub String);
+
+impl fmt::Display for BadFrame {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for BadFrame {}
+
+/// `message` with its length in front, ready to be written.
+pub fn encode<T: Serialize>(message: &T) -> Result<Vec<u8>, BadFrame> {
+    let mut bytes = vec![0; 4];
+    serde_json::to_writer(&mut bytes, message).map_err(|err| BadFrame(err.to_string()))?;
+    let length = length_of(bytes.len() - 4)?;
+    bytes[..4].copy_from_slice(&length.to_be_bytes());
+    Ok(bytes)
+}
+
+/// How many bytes follow the length just read.
+pub fn body_length(length: [u8; 4]) -> Result<usize, BadFrame> {
+    let length = u32::from_be_bytes(length) as usize;
+    length_of(length).map(|_| length)
+}
+
+fn length_of(length: usize) -> Result<u32, BadFrame> {
+    if length > MAX_FRAME {
+        return Err(BadFrame(format!("a frame of {length} bytes is too long")));
+    }
+    Ok(length as u32)
+}
+
+pub fn decode<T: DeserializeOwned>(body: &[u8]) -> Result<T, BadFrame> {
+    serde_json::from_slice(body).map_err(|err| BadFrame(err.to_string()))
+}
+
+/// The request's id, and the request unless this side does not know it.
+pub fn decode_request(body: &[u8]) -> Result<(u64, Option<Request>), BadFrame> {
+    let value: Value = decode(body)?;
+    let id = value
+        .get("id")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| BadFrame("a request has no id".into()))?;
+    let request = value.get("request").cloned().unwrap_or_default();
+    Ok((id, serde_json::from_value(request).ok()))
+}
+
+/// What the PC sent; `None` for an event this side does not know. A reply it does not know
+/// fails its request instead of leaving it to wait.
+pub fn decode_pc(body: &[u8]) -> Result<Option<PcFrame>, BadFrame> {
+    let value: Value = decode(body)?;
+    let id = value.get("id").and_then(Value::as_u64);
+    match (serde_json::from_value(value), id) {
+        (Ok(frame), _) => Ok(Some(frame)),
+        (Err(_), Some(id)) => Ok(Some(PcFrame::Reply {
+            id,
+            body: Reply::Failed {
+                code: Failure::Unsupported,
+                message: "Update Feresa on your iPhone.".into(),
+            },
+        })),
+        (Err(_), None) => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::{PairCode, RowBody};
+
+    #[test]
+    fn a_frame_survives_the_wire_and_a_huge_one_is_refused() {
+        let frame = RequestFrame {
+            id: 7,
+            request: Request::WatchHome,
+        };
+        let bytes = encode(&frame).unwrap();
+        let length = body_length(bytes[..4].try_into().unwrap()).unwrap();
+        assert_eq!(length, bytes.len() - 4);
+        assert_eq!(
+            decode_request(&bytes[4..]).unwrap(),
+            (7, Some(Request::WatchHome))
+        );
+        assert!(body_length([0xff; 4]).is_err());
+    }
+
+    #[test]
+    fn an_unknown_request_keeps_its_id() {
+        let body = json!({ "id": 9, "request": { "method": "play_music", "params": {} } });
+        let body = serde_json::to_vec(&body).unwrap();
+        assert_eq!(decode_request(&body).unwrap(), (9, None));
+    }
+
+    #[test]
+    fn an_unknown_event_is_passed_over_and_an_unknown_reply_fails_its_request() {
+        let event = json!({ "body": { "event": "confetti", "data": {} } });
+        assert_eq!(
+            decode_pc(&serde_json::to_vec(&event).unwrap()).unwrap(),
+            None
+        );
+        let reply = json!({ "id": 3, "body": { "reply": "confetti", "data": {} } });
+        let decoded = decode_pc(&serde_json::to_vec(&reply).unwrap()).unwrap();
+        assert!(matches!(
+            decoded,
+            Some(PcFrame::Reply {
+                id: 3,
+                body: Reply::Failed {
+                    code: Failure::Unsupported,
+                    ..
+                }
+            })
+        ));
+    }
+
+    #[test]
+    fn replies_and_events_are_told_apart() {
+        for frame in [
+            PcFrame::Reply {
+                id: 1,
+                body: Reply::Done,
+            },
+            PcFrame::Event {
+                body: Event::ChatGone {
+                    thread_id: "t".into(),
+                },
+            },
+        ] {
+            let bytes = encode(&frame).unwrap();
+            assert_eq!(decode_pc(&bytes[4..]).unwrap(), Some(frame));
+        }
+    }
+
+    #[test]
+    fn an_unknown_row_keeps_its_title() {
+        let row = json!({
+            "id": "r", "at_ms": 1, "title": "Drafted an issue", "new_field": true,
+            "body": { "type": "issue_draft", "number": 4 },
+        });
+        let row: Row = serde_json::from_value(row).unwrap();
+        assert_eq!(
+            (row.title.as_str(), row.body),
+            ("Drafted an issue", RowBody::Unknown)
+        );
+    }
+
+    #[test]
+    fn a_pair_code_survives_its_text() {
+        let code = PairCode {
+            pc: "key".into(),
+            relay: Some("https://relay.example/".into()),
+            addrs: vec!["192.0.2.1:4000".into()],
+            secret: "one-time".into(),
+        };
+        assert_eq!(PairCode::parse(&code.to_text()), Ok(code));
+        for other in ["", "https://example.com", "feresa:!!", "feresa:e30"] {
+            assert!(PairCode::parse(other).is_err(), "{other}");
+        }
+    }
+}
