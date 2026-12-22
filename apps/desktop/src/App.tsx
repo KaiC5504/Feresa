@@ -6,8 +6,8 @@ import type { BrowserShell, PageKey } from "./browser/shell";
 import { movedPath, typedText } from "./chat/attachments";
 import { ChatView } from "./chat/ChatView";
 import { chatDraftKey, joinDrafts, returnDraft } from "./chat/drafts";
-import { openLink } from "./chat/links";
-import { LinksContext } from "./chat/linksContext";
+import { isSite, openLink } from "./chat/links";
+import { LinksContext, LocalPagesContext, type OpenUrl } from "./chat/linksContext";
 import { latestMeta } from "./chat/metaCache";
 import { shownPath } from "./chat/paths";
 import type { ThreadStore } from "./chat/threadStore";
@@ -231,15 +231,37 @@ export function App(props: {
     });
   };
   const sessionNamed = (id: string) => state.sessions().find((s) => s.id === id);
-  /** A link to an issue or pull request of the project in view opens on the GitHub page; any other, outside. */
-  const openUrl = (href: string | null) => {
-    const item = href === null ? undefined : githubItemOf(href);
+  /** The addresses the shell gave for the local pages chats name; no other file opens from a link. */
+  const localPages = new Set<string>();
+  const findLocalPages = async (workdir: string, paths: string[]) => {
+    const found = (await props.browser?.localPages(workdir, paths)) ?? paths.map(() => null);
+    for (const address of found) if (address !== null) localPages.add(address);
+    return found;
+  };
+  /** Opens a page right after the tab in front; false where no session can take one. */
+  function openLinkedPage(address: string): boolean {
+    const session = state.selectedSession();
+    const covered = startIn() !== undefined || state.github() !== undefined;
+    if (props.browser === undefined || session === undefined || covered || state.standIn(session.id)) return false;
+    state.openPage(session.id, address, { after: keyOf(state.frontTab()) });
+    pages.focusFront();
+    return true;
+  }
+  /**
+   * A link to an issue or pull request of the project in view opens on the GitHub page, any other
+   * site as a page of the session. A local page has no program outside to go to, whatever was asked.
+   */
+  const openUrl: OpenUrl = (href, how) => {
+    if (href === null) return;
+    if (localPages.has(href)) return void openLinkedPage(href);
+    if (how?.outside) return openLink(href);
+    const item = githubItemOf(href);
     const projectId = state.github()?.projectId ?? state.selectedSession()?.project_id;
     if (item !== undefined && projectId !== undefined && repoOf(projectId)?.toLowerCase() === item.repo) {
       openGithubLink(item.link, projectId);
       return;
     }
-    openLink(href);
+    if (!isSite(href) || !openLinkedPage(href)) openLink(href);
   };
   /** Leaves the start page in the same step, so the session behind it is never in view between the two. */
   const showSession = (sessionId: string) =>
@@ -663,6 +685,7 @@ export function App(props: {
         }
       >
         <LinksContext.Provider value={openUrl}>
+        <LocalPagesContext.Provider value={findLocalPages}>
         <DraftsContext.Provider value={draftsEnv}>
         <Island>
           <div class="app-top" data-drag-region>
@@ -876,6 +899,7 @@ export function App(props: {
           </div>
         </Island>
         </DraftsContext.Provider>
+        </LocalPagesContext.Provider>
         </LinksContext.Provider>
       </Frame>
       <Show when={menu()} keyed>

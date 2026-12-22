@@ -139,8 +139,9 @@ export interface AppState {
   closeTab(tab: TabRef): void;
   /**
    * Opens a web page as a tab at the end of the strip, or right after the tab with the key `after`,
-   * and answers its id. Without an address it is a new page. The shell names its own pop-ups with
-   * `id`. Does nothing in a session still being made.
+   * and answers its id. Those opened `behind` one tab stand after it in the order they were opened.
+   * Without an address it is a new page. The shell names its own pop-ups with `id`. Does nothing in
+   * a session still being made.
    */
   openPage(sessionId: string, address?: string, opts?: { id?: string; behind?: boolean; after?: string }): string;
   /** A page open as a tab in any session, as remembered. */

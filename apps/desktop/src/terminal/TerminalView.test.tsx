@@ -1,5 +1,6 @@
 import { render } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { LinksContext } from "../chat/linksContext";
 import { ConnectionContext } from "../client/connection";
 import { createFakeConnection, type FakeConnection } from "../client/fake";
 import { fixtures } from "../dev/fixtures";
@@ -77,7 +78,14 @@ vi.mock("../shell/host", () => ({
 }));
 vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
 vi.mock("@xterm/addon-search", () => ({ SearchAddon: class { findNext() {} findPrevious() {} } }));
-vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
+const links = vi.hoisted(() => ({ press: undefined as undefined | ((event: MouseEvent, uri: string) => void) }));
+vi.mock("@xterm/addon-web-links", () => ({
+  WebLinksAddon: class {
+    constructor(press: (event: MouseEvent, uri: string) => void) {
+      links.press = press;
+    }
+  },
+}));
 vi.mock("@xterm/addon-webgl", () => ({ WebglAddon: class { onContextLoss() {} dispose() {} } }));
 
 const TERMINAL: Terminal = {
@@ -117,6 +125,23 @@ afterEach(() => {
 });
 
 describe("TerminalView", () => {
+  it("a_link_is_followed_as_in_a_chat_and_ctrl_click_goes_outside", () => {
+    const openUrl = vi.fn();
+    render(() => (
+      <LinksContext.Provider value={openUrl}>
+        <ConnectionContext.Provider value={createFakeConnection(structuredClone(fixtures))}>
+          <TerminalView terminalId={TERMINAL.id} />
+        </ConnectionContext.Provider>
+      </LinksContext.Provider>
+    ));
+    links.press!(new MouseEvent("click"), "http://localhost:5173");
+    links.press!(new MouseEvent("click", { ctrlKey: true }), "https://example.com/");
+    expect(openUrl.mock.calls).toEqual([
+      ["http://localhost:5173", { outside: false }],
+      ["https://example.com/", { outside: true }],
+    ]);
+  });
+
   it("attach_writes_the_scrollback_then_live_output", async () => {
     const conn = createFakeConnection({ ...fixtures, terminals: [TERMINAL] });
     conn.emit("terminal.output", { terminal_id: TERMINAL.id, data: "before\r\n" });

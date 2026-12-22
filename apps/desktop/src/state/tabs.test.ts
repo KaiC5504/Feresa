@@ -79,20 +79,20 @@ describe("tabs", () => {
     const strip = (chats = [chat("c1", 10), chat("c2", 30)]) => orderTabs(chats, [], readTabMemory().s).map(tabKey);
 
     const [p1, p2, p3, p4] = pages;
-    expect(readTabMemory().s).toEqual({ front: "page:p3", closed: [], diffs: ["a.ts"], pages: [p4, p1, p2, p3] });
-    expect(strip()).toEqual(["chat:c1", "page:p4", "page:p1", "page:p3", "chat:c2", "diff:a.ts", "page:p2"]);
+    expect(readTabMemory().s).toEqual({ front: "page:p3", closed: [], diffs: ["a.ts"], pages: [p1, p4, p2, p3] });
+    expect(strip()).toEqual(["chat:c1", "page:p1", "page:p3", "page:p4", "chat:c2", "diff:a.ts", "page:p2"]);
 
     // What stood behind a tab that closes stays where it is.
     memory.hide("s", { kind: "page", id: "p1" }, undefined, { kind: "chat", id: "c1" });
-    expect(strip()).toEqual(["chat:c1", "page:p4", "page:p3", "chat:c2", "diff:a.ts", "page:p2"]);
+    expect(strip()).toEqual(["chat:c1", "page:p3", "page:p4", "chat:c2", "diff:a.ts", "page:p2"]);
     memory.hide("s", { kind: "diff", path: "a.ts" }, undefined, { kind: "chat", id: "c2" });
-    expect(strip()).toEqual(["chat:c1", "page:p4", "page:p3", "chat:c2", "page:p2"]);
+    expect(strip()).toEqual(["chat:c1", "page:p3", "page:p4", "chat:c2", "page:p2"]);
     memory.hide("s", { kind: "chat", id: "c1" }, undefined, undefined);
-    expect(strip()).toEqual(["page:p4", "page:p3", "chat:c2", "page:p2"]);
+    expect(strip()).toEqual(["page:p3", "page:p4", "chat:c2", "page:p2"]);
     memory.show("s", { kind: "chat", id: "c1" });
-    expect(strip()).toEqual(["chat:c1", "page:p4", "page:p3", "chat:c2", "page:p2"]);
+    expect(strip()).toEqual(["chat:c1", "page:p3", "page:p4", "chat:c2", "page:p2"]);
     // Behind a tab that is gone they come last, and pages behind each other are still all there.
-    expect(strip([chat("c2", 30)])).toEqual(["chat:c2", "page:p2", "page:p4", "page:p3"]);
+    expect(strip([chat("c2", 30)])).toEqual(["chat:c2", "page:p2", "page:p3", "page:p4"]);
     const ring = { closed: [], diffs: [], pages: [page("a", "page:b"), page("b", "page:a")] };
     expect(orderTabs([chat("c1", 10)], [], ring).map(tabKey)).toEqual(["chat:c1", "page:a", "page:b"]);
   });
@@ -107,6 +107,24 @@ describe("tabs", () => {
     expect(strip()).toEqual(["chat:c1", "page:a", "page:pop", "page:b", "page:c"]);
     memory.hide("s", { kind: "page", id: "a" }, undefined, { kind: "chat", id: "c1" });
     expect(strip()).toEqual(["chat:c1", "page:pop", "page:b", "page:c"]);
+  });
+
+  it("pages_opened_behind_keep_their_order_and_one_in_front_goes_right_after_its_opener", () => {
+    const memory = createTabMemory();
+    const strip = () => orderTabs([chat("c1", 10)], [], memory.entry("s")).map(tabKey);
+    memory.addPage("s", page("a", "chat:c1"), true);
+    memory.addPage("s", page("next", "page:a"), true);
+    for (const id of ["one", "two"]) memory.addPage("s", page(id, "page:a"), false);
+    expect(strip()).toEqual(["chat:c1", "page:a", "page:one", "page:two", "page:next"]);
+
+    memory.addPage("s", page("front", "page:a"), true);
+    memory.addPage("s", page("three", "page:a"), false);
+    expect(strip()).toEqual(["chat:c1", "page:a", "page:front", "page:one", "page:two", "page:three", "page:next"]);
+
+    // The last one opened behind closing does not send the next to the front of them.
+    memory.hide("s", { kind: "page", id: "three" }, undefined, { kind: "page", id: "two" });
+    memory.addPage("s", page("four", "page:a"), false);
+    expect(strip()).toEqual(["chat:c1", "page:a", "page:front", "page:one", "page:two", "page:four", "page:next"]);
   });
 
   it("a_pages_own_words_are_kept_within_the_cores_limits", () => {

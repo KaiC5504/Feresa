@@ -25,6 +25,31 @@
   color: var(--text-2);
 }
 
+div.fold-line {
+  position: relative;
+}
+
+.fold-button {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+
+/* Above the button, which covers the whole line. */
+.fold-label a {
+  position: relative;
+  color: var(--accent-text);
+  text-decoration: none;
+}
+
+.fold-label a:hover {
+  text-decoration: underline;
+}
+
+.fold-label a code {
+  color: inherit;
+}
+
 .fold-end {
   flex: none;
   margin-left: auto;

@@ -44,7 +44,8 @@ function finished(id: string, url: string, can_go_back: boolean): PageState {
 }
 
 /** Stands in for the shell where there is none: every page loads at once, at the address as typed. */
-export function createFakeBrowser(): FakeBrowser {
+/** `files` are the local pages there are: the path a chat gives and the address it opens as. */
+export function createFakeBrowser(files: Record<string, string> = {}): FakeBrowser {
   const calls: FakeBrowser["calls"] = [];
   const state = channel<PageState>();
   const opened = channel<OpenedPage>();
@@ -119,7 +120,7 @@ export function createFakeBrowser(): FakeBrowser {
     },
     async localPages(...args) {
       calls.push(["localPages", ...args]);
-      return args[1].map(() => null);
+      return args[1].map((path) => files[path] ?? null);
     },
     async answer(...args) {
       calls.push(["answer", ...args]);
