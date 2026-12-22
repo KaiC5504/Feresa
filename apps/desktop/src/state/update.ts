@@ -7,10 +7,11 @@ import { type Activity, createActivity, quiet } from "./idle";
 import { within } from "./within";
 
 /** "2 agents working, 1 terminal", for the confirm before the core restarts. */
-export function runningSummary(agents: number, terminals: number): string {
+export function runningSummary(agents: number, terminals: number, deletes = 0): string {
   const parts: string[] = [];
   if (agents > 0) parts.push(`${agents} ${agents === 1 ? "agent" : "agents"} working`);
   if (terminals > 0) parts.push(`${terminals} ${terminals === 1 ? "terminal" : "terminals"}`);
+  if (deletes > 0) parts.push(`${deletes} ${deletes === 1 ? "session" : "sessions"} being deleted`);
   return parts.join(", ");
 }
 
@@ -129,6 +130,8 @@ export function createUpdater(
     activity?: Activity;
     /** The web pages: whether one is in front, and those that would lose something. */
     pages?: { front(): boolean; holding(): { title: string; why: string }[]; settle(): Promise<void> };
+    /** Something the owner has yet to read that the next window would not show. */
+    unread?: () => boolean;
   } = {},
 ): Updater {
   const [ready, setReady] = createSignal<UpdateReady>();
@@ -240,7 +243,9 @@ export function createUpdater(
     (async (_failed, action) => {
       await action().catch(() => {});
     });
-  const disturbsNothing = () => !held() && quiet(activity.moment());
+  // How a delete ended is told only in this window.
+  const costsSomething = () => held() || state.beingDeleted() > 0 || options.unread?.() === true;
+  const disturbsNothing = () => !costsSomething() && quiet(activity.moment());
   let settling = false;
   let applying = false;
   /** Once relaunched this window is on its way out, so only one that failed or was put off lets another try. */
@@ -266,7 +271,7 @@ export function createUpdater(
       if (applying || offered === undefined || !waiting() || !disturbsNothing()) return;
       void attempt("Feresa could not update itself.", async () => {
         try {
-          await once(() => apply(offered, true, held));
+          await once(() => apply(offered, true, costsSomething));
         } catch (error) {
           setFailedBuild(offered.built_ms);
           throw error;
@@ -298,7 +303,7 @@ export function createUpdater(
     const terminals = lists.flat().filter((t) => t.status === "running").length;
     // Only now, so one that started while the lists came counts too.
     const agents = sessions().filter((s) => s.status === "running" || s.status === "needs_you").length;
-    return runningSummary(agents, terminals);
+    return runningSummary(agents, terminals, state.beingDeleted());
   }
 
   /** The build the shell refused while this waits, as it turned out to restart the core. */
@@ -322,7 +327,7 @@ export function createUpdater(
     const build = ready();
     if (applying || held() || !waitingForQuiet() || build?.with_core !== true) return;
     // The swap checks files and backs up the data, long enough for an agent or terminal to start.
-    const calledOff = async () => (!build.seamless && !(await quietNow())) || held();
+    const calledOff = async () => (!build.seamless && !(await quietNow())) || held() || state.beingDeleted() > 0;
     await attempt("Feresa could not update.", async () => {
       try {
         if (await once(() => apply(build, failedBuild() === undefined, calledOff))) setWaitingForQuiet(false);

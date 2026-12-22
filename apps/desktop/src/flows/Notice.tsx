@@ -10,14 +10,19 @@ export function createNotice(): {
   message: Accessor<string | undefined>;
   dismiss(): void;
   attempt: Attempt;
-  /** Says something that failed out of sight. */
+  /** Says something that failed out of sight; it stays, beside any other, until dismissed. */
   tell(message: string): void;
 } {
+  const [told, setTold] = createSignal<string[]>([]);
   const [message, setMessage] = createSignal<string>();
   return {
-    message,
-    dismiss: () => setMessage(undefined),
-    tell: setMessage,
+    message: () => [...told(), message() ?? []].flat().join("\n") || undefined,
+    dismiss() {
+      setTold([]);
+      setMessage(undefined);
+    },
+    // A web page can cause the same one over and over.
+    tell: (what) => setTold((all) => (all.includes(what) ? all : [...all, what])),
     async attempt(failed, action) {
       setMessage(undefined);
       try {
@@ -29,7 +34,7 @@ export function createNotice(): {
   };
 }
 
-/** A failed action's message, until it is dismissed or the next action starts. */
+/** What failed, one line each. */
 export function Notice(props: { message?: string; onDismiss(): void }) {
   return (
     <Show when={props.message}>

@@ -214,9 +214,14 @@ pub struct SessionDeleteParams {
     /// delete check's `branch_kept`); that branch always stays.
     #[serde(default, skip_serializing_if = "is_false")]
     pub delete_branch: bool,
-    /// Deletes even uncommitted work and an unmerged branch.
+    /// Deletes whatever the worktree and branch hold, for one git cannot read.
     #[serde(default, skip_serializing_if = "is_false")]
     pub force: bool,
+    /// The `id` of the delete check whose losses the owner agreed to; one that would lose
+    /// anything else is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub agreed: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

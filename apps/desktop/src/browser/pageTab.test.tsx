@@ -455,6 +455,31 @@ describe("page tabs", () => {
     expect(JSON.parse(localStorage.getItem("feresa.tabs")!)[SESSION]).toBeUndefined();
   });
 
+  it("a_delete_closes_the_pages_at_once_and_one_the_core_refuses_brings_them_back", async () => {
+    remember("page:a", remembered("a"));
+    const app = await show();
+    const request = app.conn.request.bind(app.conn);
+    let refuse!: () => void;
+    app.conn.request = (method, params) =>
+      method === "session.delete"
+        ? new Promise((_, reject) => (refuse = () => reject(new Error("Git is busy."))))
+        : request(method, params);
+    fireEvent.contextMenu(app.getByRole("option", { name: /Issue view for GitHub/ }));
+    fireEvent.click(app.getByRole("menuitem", { name: "Delete session" }));
+    fireEvent.click(within(app.getByRole("dialog")).getByRole("button", { name: /^Delete/ }));
+    await settle();
+    expect(app.calls("close")).toEqual([["close", "a"]]);
+    expect(app.queryByRole("tab", { name: "https://example.com/a" })).toBeNull();
+
+    refuse();
+    await settle();
+    fireEvent.click(app.getByRole("option", { name: /Issue view for GitHub/ }));
+    await settle();
+    await settle();
+    expect(app.front()).toBe("https://example.com/a");
+    expect(app.calls("open")).toHaveLength(2);
+  });
+
   it("archiving_a_session_closes_its_pages_and_keeps_their_tabs", async () => {
     remember("page:a", remembered("a"));
     const app = await show();

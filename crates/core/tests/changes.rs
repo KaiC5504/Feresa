@@ -198,6 +198,8 @@ async fn git(folder: &Path, args: &[&str]) -> String {
     let mut command = tokio::process::Command::new("git");
     command
         .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+        // Its check for upkeep after each commit starts two more programs.
+        .args(["-c", "maintenance.auto=false"])
         .args(args)
         .current_dir(folder)
         .env("GIT_CONFIG_GLOBAL", &empty_config)
@@ -264,6 +266,10 @@ fn lines(diff: &FileDiff) -> Vec<(LineKind, &str)> {
         .map(|line| (line.kind, line.text.as_str()))
         .collect()
 }
+
+/// Held by each test that fills the recycle bin: Windows makes a drive's bin on its first use, and
+/// two first uses at once can fail.
+static RECYCLE_BIN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Empties what came from `folder` out of the Recycle Bin, returning the names it held.
 fn take_from_recycle_bin(folder: &Path) -> Vec<String> {
@@ -567,6 +573,7 @@ async fn a_tracked_binary_file_lists_as_binary() {
 
 #[tokio::test]
 async fn discard_restores_a_tracked_file() {
+    let _bin = RECYCLE_BIN.lock().await;
     let temp = tempfile::tempdir().unwrap();
     let repo = git_repo(temp.path(), "repo").await;
     write(&repo, "kept.txt", "original\n");
@@ -591,6 +598,7 @@ async fn discard_restores_a_tracked_file() {
 
 #[tokio::test]
 async fn discard_moves_an_untracked_file_to_the_recycle_bin() {
+    let _bin = RECYCLE_BIN.lock().await;
     let temp = tempfile::tempdir().unwrap();
     let repo = git_repo(temp.path(), "repo").await;
     write(&repo, "kept.txt", "kept\n");
@@ -614,6 +622,7 @@ async fn discard_moves_an_untracked_file_to_the_recycle_bin() {
 
 #[tokio::test]
 async fn discard_moves_a_newly_staged_file_to_the_recycle_bin() {
+    let _bin = RECYCLE_BIN.lock().await;
     let temp = tempfile::tempdir().unwrap();
     let repo = git_repo(temp.path(), "repo").await;
     write(&repo, "kept.txt", "kept\n");
@@ -644,6 +653,7 @@ async fn discard_moves_a_newly_staged_file_to_the_recycle_bin() {
 
 #[tokio::test]
 async fn discard_works_in_a_repository_with_no_commits() {
+    let _bin = RECYCLE_BIN.lock().await;
     let temp = tempfile::tempdir().unwrap();
     let repo = git_repo(temp.path(), "repo").await;
     write(&repo, "staged.txt", "feresa discard test\n");
@@ -752,6 +762,7 @@ async fn discard_brings_back_a_deleted_file_that_was_renamed_on_the_branch() {
 
 #[tokio::test]
 async fn discard_undoes_a_second_rename_of_a_file_renamed_on_the_branch() {
+    let _bin = RECYCLE_BIN.lock().await;
     let temp = tempfile::tempdir().unwrap();
     let (repo, worktree) = worktree_with_a_rename(temp.path()).await;
     git(&worktree, &["mv", "new.txt", "newer.txt"]).await;
@@ -774,6 +785,7 @@ async fn discard_undoes_a_second_rename_of_a_file_renamed_on_the_branch() {
 
 #[tokio::test]
 async fn discard_leaves_nothing_staged_of_a_rename_moved_on_by_hand() {
+    let _bin = RECYCLE_BIN.lock().await;
     let temp = tempfile::tempdir().unwrap();
     let repo = git_repo(temp.path(), "repo").await;
     write(&repo, "one.txt", "a\nb\nc\nd\n");
@@ -799,6 +811,7 @@ async fn discard_leaves_nothing_staged_of_a_rename_moved_on_by_hand() {
 
 #[tokio::test]
 async fn discard_keeps_a_new_file_made_under_the_old_name() {
+    let _bin = RECYCLE_BIN.lock().await;
     let temp = tempfile::tempdir().unwrap();
     let repo = git_repo(temp.path(), "repo").await;
     write(&repo, "old.txt", "a\nb\nc\nd\n");
@@ -816,6 +829,7 @@ async fn discard_keeps_a_new_file_made_under_the_old_name() {
 
 #[tokio::test]
 async fn discard_keeps_an_ignored_file_made_under_the_old_name() {
+    let _bin = RECYCLE_BIN.lock().await;
     let temp = tempfile::tempdir().unwrap();
     let repo = git_repo(temp.path(), "repo").await;
     write(&repo, "config.json", "a\nb\nc\nd\n");
@@ -861,6 +875,7 @@ async fn discard_refuses_while_something_else_stands_where_the_file_was() {
 
 #[tokio::test]
 async fn discard_undoes_a_file_moved_into_or_out_of_a_folder_of_its_own_name() {
+    let _bin = RECYCLE_BIN.lock().await;
     let temp = tempfile::tempdir().unwrap();
     let repo = git_repo(temp.path(), "repo").await;
     write(&repo, "a", "a\nb\nc\nd\n");
@@ -977,6 +992,7 @@ async fn discard_leaves_a_submodule_to_its_own_folder() {
 
 #[tokio::test]
 async fn discard_of_a_new_file_named_as_a_folder_was_goes_to_the_recycle_bin() {
+    let _bin = RECYCLE_BIN.lock().await;
     let temp = tempfile::tempdir().unwrap();
     let repo = git_repo(temp.path(), "repo").await;
     write(&repo, "a/x", "1\n2\n3\n");
@@ -995,6 +1011,7 @@ async fn discard_of_a_new_file_named_as_a_folder_was_goes_to_the_recycle_bin() {
 /// Making a symbolic link takes a right that CI has and a PC may not.
 #[tokio::test]
 async fn an_untracked_symlink_is_not_followed() {
+    let _bin = RECYCLE_BIN.lock().await;
     let temp = tempfile::tempdir().unwrap();
     let repo = git_repo(temp.path(), "repo").await;
     write(&repo, "kept.txt", "kept\n");

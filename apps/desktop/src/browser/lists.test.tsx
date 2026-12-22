@@ -920,6 +920,12 @@ describe("what is kept of a page", () => {
     expect(app.calls("still")).toEqual([]);
   });
 
+  it("a_notice_a_page_causes_again_and_again_is_said_once", async () => {
+    const app = await show();
+    for (let i = 0; i < 3; i++) app.browser.emit.notice("https://ads.test tried to open a page.");
+    expect(app.getByRole("alert").textContent).toBe("https://ads.test tried to open a page.");
+  });
+
   it("a_notice_from_the_shell_shows_as_the_apps_own", async () => {
     const app = await show();
     app.browser.emit.notice("Your sign-ins were put back from their backup.");

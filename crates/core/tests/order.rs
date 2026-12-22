@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use feresa_core::store::Store;
 use feresa_core::store::migrations::MIGRATIONS;
+use feresa_core::store::threads::{self, ThreadChange};
 use feresa_core::{CoreConfig, RunningCore, StartError, Stop, base_router, start};
 use feresa_protocol::*;
 use futures_util::{SinkExt, StreamExt};
@@ -580,4 +581,137 @@ async fn migrations_keep_the_order_the_sidebar_showed() {
     );
     // The Pinned list starts in the order it showed.
     assert_eq!(pinned_apart, pairs(&[("other", 1), ("quiet", 2)]));
+}
+
+/// The threads of a project's three sessions, listed `c`, `b`, `a`.
+async fn three_chats(dir: &Path) -> (Store, [ThreadId; 3]) {
+    let folders = tempfile::tempdir().unwrap();
+    let running = start_in(dir).await;
+    let mut client = Client::connect(&running).await;
+    let app = client.add_project(folders.path(), "app").await;
+    let mut chats = Vec::new();
+    for title in ["a", "b", "c"] {
+        let session = client.new_session(&app, title).await;
+        chats.push(
+            client
+                .call::<ThreadCreate>(ThreadCreateParams {
+                    session_id: session.id,
+                    agent: AgentKind::Claude,
+                })
+                .await
+                .unwrap()
+                .id,
+        );
+    }
+    running.stop(Stop::Quit).await;
+    let store = Store::open(&dir.join("feresa.db"), None).unwrap();
+    (store, chats.try_into().unwrap())
+}
+
+async fn titles(store: &Store) -> Vec<String> {
+    let sessions = store
+        .call(|db| feresa_core::store::sessions::list(db, None))
+        .await
+        .unwrap();
+    sessions.into_iter().map(|s| s.title).collect()
+}
+
+async fn status(store: &Store, id: &ThreadId, status: ThreadStatus) -> ThreadChange {
+    let id = id.clone();
+    store
+        .call(move |db| threads::set_status(db, &id, status))
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+async fn unread(store: &Store, id: &ThreadId, unread: bool) -> ThreadChange {
+    let id = id.clone();
+    store
+        .call(move |db| threads::set_unread(db, &id, unread))
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_session_goes_first_when_its_group_changes_and_only_then() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, [a, b, _]) = three_chats(dir.path()).await;
+    assert_eq!(titles(&store).await, ["c", "b", "a"]);
+
+    let started = status(&store, &a, ThreadStatus::Starting).await;
+    assert_eq!(titles(&store).await, ["a", "c", "b"]);
+    status(&store, &b, ThreadStatus::Starting).await;
+    assert_eq!(titles(&store).await, ["b", "a", "c"]);
+    let place = started.session.unwrap().position;
+
+    // Working and waiting on the owner are both active, and so is an alert about either.
+    status(&store, &a, ThreadStatus::Running).await;
+    status(&store, &a, ThreadStatus::NeedsApproval).await;
+    unread(&store, &a, true).await;
+    unread(&store, &a, false).await;
+    let running = status(&store, &a, ThreadStatus::Running).await;
+    assert_eq!(running.session.unwrap().position, place);
+    assert_eq!(titles(&store).await, ["b", "a", "c"]);
+
+    // Finished, then seen: each is a group of its own, and the change carries the new place.
+    unread(&store, &a, true).await;
+    let finished = status(&store, &a, ThreadStatus::Idle).await;
+    assert!(finished.session.unwrap().position < place);
+    assert_eq!(titles(&store).await, ["a", "b", "c"]);
+    unread(&store, &b, true).await;
+    status(&store, &b, ThreadStatus::Failed).await;
+    assert_eq!(titles(&store).await, ["b", "a", "c"]);
+    unread(&store, &a, false).await;
+    assert_eq!(titles(&store).await, ["a", "b", "c"]);
+
+    // A failure already seen rests with the idle ones, so going idle leaves it in place.
+    unread(&store, &b, false).await;
+    assert_eq!(titles(&store).await, ["b", "a", "c"]);
+    unread(&store, &a, true).await;
+    status(&store, &b, ThreadStatus::Idle).await;
+    assert_eq!(titles(&store).await, ["a", "b", "c"]);
+}
+
+/// The agent goes idle for a moment before it starts on a queued message.
+#[tokio::test]
+async fn a_session_between_two_turns_keeps_its_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, [a, b, _]) = three_chats(dir.path()).await;
+    status(&store, &a, ThreadStatus::Running).await;
+    status(&store, &b, ThreadStatus::Running).await;
+
+    unread(&store, &a, true).await;
+    status(&store, &a, ThreadStatus::Idle).await;
+    assert_eq!(titles(&store).await, ["a", "b", "c"]);
+    status(&store, &a, ThreadStatus::Running).await;
+    assert_eq!(titles(&store).await, ["b", "a", "c"]);
+
+    // A new turn after a rest starts at the top.
+    status(&store, &a, ThreadStatus::Idle).await;
+    tokio::time::sleep(Duration::from_millis(2_100)).await;
+    status(&store, &a, ThreadStatus::Running).await;
+    assert_eq!(titles(&store).await, ["a", "b", "c"]);
+}
+
+#[tokio::test]
+async fn background_agents_keep_a_session_active() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, [a, b, _]) = three_chats(dir.path()).await;
+    let background = async |id: &ThreadId, agents: u32| {
+        let id = id.clone();
+        store
+            .call(move |db| threads::set_background(db, &id, agents))
+            .await
+            .unwrap();
+    };
+
+    status(&store, &a, ThreadStatus::Running).await;
+    status(&store, &b, ThreadStatus::Running).await;
+    background(&a, 1).await;
+    status(&store, &a, ThreadStatus::Idle).await;
+    assert_eq!(titles(&store).await, ["b", "a", "c"]);
+    background(&a, 0).await;
+    assert_eq!(titles(&store).await, ["a", "b", "c"]);
 }
