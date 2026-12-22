@@ -1,0 +1,529 @@
+import { batch, createMemo, createSignal, createUniqueId, For, onCleanup, Show } from "solid-js";
+import { KindIcon } from "../chat/FileChip";
+import { fileName } from "../chat/fileDrop";
+import { ChatIcon, type ChatIconName } from "../chat/icons";
+import { Modal } from "../flows/Modal";
+import type { Project } from "../protocol/Project";
+import type { DiskEntry, DiskListing, OpenedPicker, PickerShell, PlaceKind } from "../shell/host";
+import { messageOf } from "../state/app";
+import { Button } from "../ui/Button";
+import { Icon } from "../ui/Icon";
+import { crumbs, firstSort, matched, parentOf, samePath, shownDate, shownSize, type Sort, type SortBy, sorted } from "./listing";
+import type { PickRequest } from "./request";
+import "./FilePicker.css";
+
+const LAST_KEY = "feresa.picker.folder";
+const RECENT = 5;
+/** `--disk-row` in the CSS. */
+const ROW_H = 34;
+/** The dialog is never taller, so no list shows more rows than fit in this. */
+const TALLEST = 560;
+const SPARE_ROWS = 8;
+/** An answer within this shows the dialog whole at once; a slower drive shows it waiting. */
+const OPEN_WAIT_MS = 150;
+const SLOW_MS = 300;
+/** A name longer than this may be cut off, so it shows whole on hover. */
+const LONG_NAME = 40;
+
+const PLACES: Record<PlaceKind, { label: string; icon: ChatIconName }> = {
+  home: { label: "Home", icon: "home" },
+  desktop: { label: "Desktop", icon: "desktop" },
+  documents: { label: "Documents", icon: "doc" },
+  downloads: { label: "Downloads", icon: "download" },
+  screenshots: { label: "Screenshots", icon: "image" },
+};
+const COLUMNS: { by: SortBy; label: string }[] = [
+  { by: "name", label: "Name" },
+  { by: "modified", label: "Modified" },
+  { by: "size", label: "Size" },
+];
+
+type RailItem = { label: string; path: string; icon: ChatIconName };
+
+/**
+ * Feresa's file and folder picker. The rows and the dialog are made once and only what a click is
+ * about changes: rebuilding them shows as a blink.
+ */
+export function FilePicker(props: { disk: PickerShell; request: PickRequest; projects: Project[] }) {
+  const files = props.request.kind === "files";
+  const title = files ? "Attach" : "Add project folder";
+  const titleId = createUniqueId();
+  const listId = createUniqueId();
+  let filterBox: HTMLInputElement | undefined;
+  let list: HTMLDivElement | undefined;
+  // Read once: a change to a project behind the dialog must not redraw its places.
+  const recent = props.projects.slice(0, RECENT).map((p): RailItem => ({ label: p.name, path: p.path, icon: "folder" }));
+
+  const [opened, setOpened] = createSignal<OpenedPicker>();
+  const [visible, setVisible] = createSignal(false);
+  const [listing, setListing] = createSignal<DiskListing>();
+  const [failed, setFailed] = createSignal<{ path: string; message: string }>();
+  const [typing, setTyping] = createSignal(false);
+  const [filter, setFilter] = createSignal("");
+  const [sort, setSort] = createSignal<Sort>({ by: "name", down: false });
+  const [active, setActive] = createSignal<string>();
+  const [moved, setMoved] = createSignal(false);
+  const [ticks, setTicks] = createSignal<ReadonlySet<string>>(new Set());
+  const [firstRow, setFirstRow] = createSignal(0);
+  const [waiting, setWaiting] = createSignal<string>();
+  const [busy, setBusy] = createSignal(false);
+  const [refused, setRefused] = createSignal<string>();
+
+  let gone = false;
+  let turn = 0;
+  let slow: ReturnType<typeof setTimeout> | undefined;
+  const patience = setTimeout(() => setVisible(true), OPEN_WAIT_MS);
+  onCleanup(() => {
+    gone = true;
+    clearTimeout(patience);
+    clearTimeout(slow);
+    const id = opened()?.id;
+    if (id !== undefined) void props.disk.closePicker(id).catch(() => {});
+    props.request.answer([]);
+  });
+
+  const path = () => failed()?.path ?? listing()?.path ?? "";
+  const rows = createMemo(() => {
+    const wanted = filter().toLowerCase();
+    const entries = failed() === undefined ? (listing()?.entries ?? []) : [];
+    return sorted(wanted === "" ? entries : entries.filter((entry) => entry.name.toLowerCase().includes(wanted)), sort());
+  });
+  const start = createMemo(() => Math.max(0, Math.min(firstRow(), rows().length - 1) - SPARE_ROWS));
+  const drawn = createMemo(() => rows().slice(start(), start() + Math.ceil(TALLEST / ROW_H) + 2 * SPARE_ROWS));
+  const activeRow = createMemo(() => Math.max(0, rows().findIndex((entry) => entry.path === active())));
+  const activePath = createMemo(() => rows()[activeRow()]?.path);
+  const isTicked = (entry: DiskEntry) => ticks().has(entry.path);
+  const rowId = (row: number) => `${listId}-${row}`;
+
+  const rail = createMemo<{ title: string; items: RailItem[] }[]>(() => [
+    { title: "Recent projects", items: recent },
+    { title: "This PC", items: (opened()?.places ?? []).map((place) => ({ ...PLACES[place.kind], path: place.path })) },
+    { title: "Drives", items: (opened()?.drives ?? []).map((drive) => ({ label: drive.slice(0, 2), path: drive, icon: "drive" })) },
+  ]);
+
+  function reveal(row: number) {
+    if (list === undefined) return;
+    const top = row * ROW_H;
+    if (top < list.scrollTop) list.scrollTop = top;
+    else if (top + ROW_H > list.scrollTop + list.clientHeight) list.scrollTop = top + ROW_H - list.clientHeight;
+    setFirstRow(Math.floor(list.scrollTop / ROW_H));
+  }
+
+  function show(found: DiskListing, from?: string) {
+    batch(() => {
+      setListing(found);
+      setFailed();
+      setRefused();
+      setTyping(false);
+      setFilter("");
+      setSort(firstSort(found.path, opened()?.places ?? []));
+      setActive(found.file ?? from);
+      setMoved(false);
+      if (files && found.file !== undefined) setTicks((old) => new Set(old).add(found.file!));
+    });
+    if (list !== undefined) list.scrollTop = 0;
+    reveal(activeRow());
+    if (visible()) filterBox?.focus();
+  }
+
+  /** Lists a folder; a later ask wins over a slow answer. Until it answers, the old list stays. */
+  async function go(to: string, from?: string): Promise<boolean> {
+    const id = opened()?.id;
+    if (id === undefined || busy()) return false;
+    const mine = ++turn;
+    clearTimeout(slow);
+    slow = setTimeout(() => setWaiting(to), SLOW_MS);
+    try {
+      const found = await props.disk.listFolder(id, to);
+      if (gone || mine !== turn) return false;
+      show(found, from);
+      return true;
+    } catch (error) {
+      if (!gone && mine === turn) setFailed({ path: to, message: messageOf(error) });
+      return false;
+    } finally {
+      if (mine === turn) {
+        clearTimeout(slow);
+        setWaiting();
+      }
+    }
+  }
+
+  async function open() {
+    try {
+      const answer = await props.disk.openPicker(props.request.kind);
+      if (gone) return void props.disk.closePicker(answer.id).catch(() => {});
+      setOpened(answer);
+      const place = (kind: PlaceKind) => answer.places.find((p) => p.kind === kind)?.path;
+      const newest = [...props.projects].sort((a, b) => b.created_ms - a.created_ms)[0];
+      const starts = files
+        ? [localStorage.getItem(LAST_KEY) ?? undefined, place("downloads")]
+        : [newest && parentOf(newest.path)];
+      for (const to of [...starts, place("home"), answer.drives[0]]) {
+        // A place clicked while a slow drive was tried first is where the owner wants to be.
+        const before = turn;
+        if (to !== undefined && ((await go(to)) || turn !== before + 1)) break;
+      }
+    } catch (error) {
+      if (!gone) setFailed({ path: "", message: messageOf(error) });
+    }
+    if (!gone) setVisible(true);
+  }
+  void open();
+
+  const up = () => {
+    const parent = parentOf(path());
+    if (parent !== undefined) void go(parent, path());
+  };
+
+  function toggle(entry: DiskEntry) {
+    const next = new Set(ticks());
+    if (!next.delete(entry.path)) next.add(entry.path);
+    setTicks(next);
+  }
+
+  function choose(entry: DiskEntry) {
+    if (entry.folder) void go(entry.path);
+    else if (files) toggle(entry);
+  }
+
+  function onRowClick(event: MouseEvent, entry: DiskEntry) {
+    // The second click of a double-click would land on whatever the first one brought there.
+    if (event.detail > 1) return;
+    setActive(entry.path);
+    if (files && event.target instanceof Element && event.target.closest(".disk-tick") !== null) toggle(entry);
+    else choose(entry);
+  }
+
+  const picked = () => {
+    if (files) return [...ticks()];
+    const at = failed() === undefined ? listing()?.path : undefined;
+    return at !== undefined && parentOf(at) !== undefined ? [at] : [];
+  };
+  const action = () => {
+    if (!files) return `Add ${crumbs(path()).at(-1)?.name ?? "folder"}`;
+    return ticks().size > 1 ? `Attach ${ticks().size}` : "Attach";
+  };
+
+  async function finish() {
+    const id = opened()?.id;
+    const paths = picked();
+    if (id === undefined || paths.length === 0 || busy()) return;
+    setBusy(true);
+    setRefused();
+    try {
+      await props.disk.finishPicker(id, paths);
+      const at = listing()?.path;
+      if (files && at !== undefined) localStorage.setItem(LAST_KEY, at);
+      props.request.answer(paths);
+    } catch (error) {
+      setRefused(messageOf(error));
+      setBusy(false);
+    }
+  }
+
+  const cancel = () => props.request.answer([]);
+
+  function move(by: number) {
+    const next = Math.max(0, Math.min(rows().length - 1, activeRow() + by));
+    setActive(rows()[next]?.path);
+    setMoved(true);
+    reveal(next);
+  }
+
+  function onKeyDown(event: KeyboardEvent) {
+    if (event.isComposing) return;
+    if (event.key === "Enter" && event.ctrlKey) {
+      event.preventDefault();
+      return void finish();
+    }
+    if (event.altKey && event.key === "ArrowUp") {
+      event.preventDefault();
+      return up();
+    }
+    if (event.ctrlKey || event.altKey || event.metaKey || typing()) return;
+    const inFilter = event.target === filterBox;
+    const steps: Record<string, number> = { ArrowDown: 1, ArrowUp: -1, PageDown: 10, PageUp: -10 };
+    const step = steps[event.key];
+    const entry = rows()[activeRow()];
+    if (step !== undefined) {
+      filterBox?.focus();
+      move(step);
+    } else if (event.key === "Backspace" && filter() === "") up();
+    else if (inFilter && event.key === "Enter") entry !== undefined && choose(entry);
+    else if (inFilter && event.key === " " && files && (moved() || filter() === "")) entry !== undefined && toggle(entry);
+    // Letters typed with a button in focus go to the filter too.
+    else if (!inFilter && event.key.length === 1 && event.key !== " ") return filterBox?.focus();
+    else return;
+    event.preventDefault();
+  }
+
+  function onTypedKey(event: KeyboardEvent & { currentTarget: HTMLInputElement }) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      leaveTyping();
+      filterBox?.focus();
+    } else if (event.key === "Enter" && !event.ctrlKey && !event.isComposing) {
+      event.preventDefault();
+      void go(event.currentTarget.value);
+    }
+  }
+
+  /** What was typed and could not be opened goes with it, back to the folder before. */
+  function leaveTyping() {
+    batch(() => {
+      setTyping(false);
+      if (listing() !== undefined) setFailed();
+    });
+  }
+
+  const emptyText = () => {
+    if (listing() === undefined) return "Opening…";
+    return filter() === "" ? "This folder is empty" : "Nothing here matches";
+  };
+
+  return (
+    <Show when={visible()}>
+      <Modal class="disk-picker" scrimClass="disk-scrim" labelledBy={titleId} busy={busy()} onClose={cancel} onKeyDown={onKeyDown}>
+        <div class="disk-head">
+          <h2 id={titleId} class="dialog-title">
+            {title}
+          </h2>
+          <button type="button" class="disk-icon-button" aria-label="Close" disabled={busy()} onClick={cancel}>
+            <Icon name="close" />
+          </button>
+        </div>
+        <div class="disk-body">
+          <nav class="disk-rail" aria-label="Places">
+            <For each={rail()}>
+              {(group) => (
+                <Show when={group.items.length > 0}>
+                  <h3 class="disk-group">{group.title}</h3>
+                  <For each={group.items}>
+                    {(item) => (
+                      <button
+                        type="button"
+                        class="disk-place"
+                        aria-current={samePath(item.path, path()) ? "true" : undefined}
+                        onClick={() => void go(item.path)}
+                      >
+                        <Show when={item.icon !== "folder"} fallback={<Icon name="folder" />}>
+                          <ChatIcon name={item.icon} />
+                        </Show>
+                        <span class="disk-name" data-truncate>
+                          {item.label}
+                        </span>
+                      </button>
+                    )}
+                  </For>
+                </Show>
+              )}
+            </For>
+          </nav>
+          <div class="disk-main">
+            <div class="disk-bar">
+              <button
+                type="button"
+                class="disk-icon-button"
+                aria-label="Up one folder"
+                aria-keyshortcuts="Alt+ArrowUp"
+                disabled={parentOf(path()) === undefined}
+                onClick={up}
+              >
+                <ChatIcon name="up" />
+              </button>
+              <div class="disk-path" onClick={(event) => event.target === event.currentTarget && setTyping(true)}>
+                <Show
+                  when={typing()}
+                  fallback={
+                    <For each={crumbs(path())}>
+                      {(crumb, i) => (
+                        <>
+                          <Show when={i() > 0}>
+                            <ChatIcon name="chevron" class="disk-chevron" />
+                          </Show>
+                          <button
+                            type="button"
+                            class="disk-crumb"
+                            onClick={() => (samePath(crumb.path, path()) ? setTyping(true) : void go(crumb.path))}
+                          >
+                            {crumb.name}
+                          </button>
+                        </>
+                      )}
+                    </For>
+                  }
+                >
+                  <input
+                    ref={(input) => queueMicrotask(() => (input.focus(), input.select()))}
+                    class="disk-typed"
+                    aria-label="Path"
+                    spellcheck={false}
+                    value={path()}
+                    onKeyDown={onTypedKey}
+                    onBlur={(event) => {
+                      // Leaving for another window to copy a path keeps the field open to paste it in.
+                      if (document.activeElement !== event.currentTarget) leaveTyping();
+                    }}
+                  />
+                </Show>
+              </div>
+              <label class="disk-filter">
+                <ChatIcon name="search" />
+                <input
+                  ref={filterBox}
+                  data-autofocus
+                  role="combobox"
+                  aria-label="Filter this folder"
+                  aria-expanded="true"
+                  aria-controls={listId}
+                  aria-activedescendant={activePath() === undefined ? undefined : rowId(activeRow())}
+                  placeholder="Filter"
+                  spellcheck={false}
+                  value={filter()}
+                  onInput={(event) => {
+                    const value = event.currentTarget.value;
+                    batch(() => {
+                      setFilter(value);
+                      setActive();
+                      setMoved(false);
+                    });
+                    reveal(0);
+                  }}
+                />
+              </label>
+            </div>
+            <div class="disk-columns">
+              <For each={COLUMNS}>
+                {(column) => (
+                  <button
+                    type="button"
+                    class={`disk-column disk-${column.by}`}
+                    aria-label={`Sort by ${column.label.toLowerCase()}`}
+                    aria-pressed={sort().by === column.by}
+                    onClick={() => {
+                      setSort((old) => ({ by: column.by, down: old.by === column.by ? !old.down : column.by !== "name" }));
+                      reveal(activeRow());
+                    }}
+                  >
+                    {column.label}
+                    <Show when={sort().by === column.by}>
+                      <ChatIcon name={sort().down ? "down" : "up"} class="disk-order" />
+                    </Show>
+                  </button>
+                )}
+              </For>
+            </div>
+            <Show
+              when={failed()}
+              fallback={
+                <div
+                  ref={list}
+                  id={listId}
+                  class="disk-list"
+                  role="listbox"
+                  aria-label="Files and folders"
+                  aria-multiselectable={files}
+                  aria-busy={waiting() !== undefined}
+                  onScroll={(event) => setFirstRow(Math.floor(event.currentTarget.scrollTop / ROW_H))}
+                  onMouseDown={(event) => event.preventDefault()}
+                >
+                  <Show when={rows().length > 0} fallback={<p class="disk-empty">{emptyText()}</p>}>
+                    <div class="disk-rows" style={{ height: `${rows().length * ROW_H}px` }}>
+                      <For each={drawn()}>
+                        {(entry, i) => (
+                          <div
+                            id={rowId(start() + i())}
+                            class="disk-row"
+                            role="option"
+                            aria-selected={files ? isTicked(entry) : activePath() === entry.path}
+                            aria-disabled={!files && !entry.folder}
+                            aria-setsize={rows().length}
+                            aria-posinset={start() + i() + 1}
+                            data-active={activePath() === entry.path ? "" : undefined}
+                            title={entry.name.length > LONG_NAME ? entry.name : undefined}
+                            style={{ top: `${(start() + i()) * ROW_H}px` }}
+                            onClick={(event) => onRowClick(event, entry)}
+                          >
+                            <Show when={files}>
+                              <span class="disk-tick" data-on={isTicked(entry) ? "" : undefined}>
+                                <ChatIcon name="check" />
+                              </span>
+                            </Show>
+                            <Show when={entry.folder} fallback={<KindIcon path={entry.path} />}>
+                              <Icon name="folder" />
+                            </Show>
+                            <span class="disk-name" data-truncate>
+                              <Name name={entry.name} filter={filter()} />
+                            </span>
+                            <Show when={entry.repository}>
+                              <span class="disk-repository" role="img" aria-label="Repository">
+                                <ChatIcon name="branch" />
+                              </span>
+                            </Show>
+                            <span class="disk-modified">{shownDate(entry.modified_ms)}</span>
+                            <span class="disk-size">{shownSize(entry.size)}</span>
+                          </div>
+                        )}
+                      </For>
+                    </div>
+                  </Show>
+                </div>
+              }
+            >
+              {(problem) => (
+                <p class="disk-empty disk-problem" role="alert">
+                  {problem().message}
+                </p>
+              )}
+            </Show>
+          </div>
+        </div>
+        <Show when={refused()}>
+          <p class="flow-error disk-refused" role="alert">
+            {refused()}
+          </p>
+        </Show>
+        <div class="disk-foot">
+          <span class="disk-picked" data-truncate>
+            <Show when={waiting()} fallback={<Picked files={files} paths={picked()} />}>
+              {(to) => `Opening ${fileName(to())}…`}
+            </Show>
+          </span>
+          <Button disabled={busy()} onClick={cancel}>
+            Cancel
+          </Button>
+          <Button kind="primary" disabled={busy() || picked().length === 0} onClick={() => void finish()}>
+            <span class="disk-action" data-truncate>
+              {action()}
+            </span>
+          </Button>
+        </div>
+      </Modal>
+    </Show>
+  );
+}
+
+function Name(props: { name: string; filter: string }) {
+  const parts = createMemo(() => matched(props.name, props.filter));
+  return (
+    <>
+      {parts()[0]}
+      <Show when={parts()[1] !== ""}>
+        <mark>{parts()[1]}</mark>
+        {parts()[2]}
+      </Show>
+    </>
+  );
+}
+
+function Picked(props: { files: boolean; paths: string[] }) {
+  return (
+    <Show when={props.paths.length > 0} fallback={props.files ? "Tick files or folders to attach" : "Open the project's folder"}>
+      <Show when={props.files} fallback={<code>{props.paths[0]}</code>}>
+        <b>{props.paths.map(fileName).join(", ")}</b>
+      </Show>
+    </Show>
+  );
+}

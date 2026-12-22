@@ -1,0 +1,71 @@
+import { type JSX, onCleanup, onMount } from "solid-js";
+import "./flows.css";
+
+const FOCUSABLE = "button:not(:disabled), input:not(:disabled)";
+/** The second press of a double-click on what opened a dialog lands on the dimmed page behind it. */
+const DOUBLE_CLICK_MS = 500;
+
+/**
+ * The dimmed page and the box on it. Focus stays inside until it closes, then goes back where it
+ * was. While it is busy it cannot be dismissed, so the outcome is shown where it was asked for.
+ */
+export function Modal(props: {
+  class: string;
+  scrimClass?: string;
+  labelledBy: string;
+  describedBy?: string;
+  busy: boolean;
+  onClose(): void;
+  onKeyDown?(event: KeyboardEvent): void;
+  children: JSX.Element;
+}) {
+  const opener = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
+  const openedAt = performance.now();
+  let box!: HTMLDivElement;
+
+  onMount(() =>
+    (box.querySelector<HTMLElement>("[data-autofocus]") ?? box.querySelector<HTMLElement>(FOCUSABLE))?.focus(),
+  );
+  onCleanup(() => opener?.focus());
+
+  function onKeyDown(event: KeyboardEvent) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!props.busy) props.onClose();
+      return;
+    }
+    if (event.key !== "Tab") return props.onKeyDown?.(event);
+    const all = [...box.querySelectorAll<HTMLElement>(FOCUSABLE)];
+    const first = all[0];
+    const last = all[all.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last?.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first?.focus();
+    }
+  }
+
+  function onScrimPress(event: PointerEvent) {
+    if (event.target !== event.currentTarget || props.busy) return;
+    if (performance.now() - openedAt >= DOUBLE_CLICK_MS) props.onClose();
+  }
+
+  return (
+    <div class={`dialog-scrim ${props.scrimClass ?? ""}`} onPointerDown={onScrimPress}>
+      <div
+        ref={box}
+        class={props.class}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={props.labelledBy}
+        aria-describedby={props.describedBy}
+        onKeyDown={onKeyDown}
+      >
+        {props.children}
+      </div>
+    </div>
+  );
+}

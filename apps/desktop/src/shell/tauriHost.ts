@@ -2,9 +2,17 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { open } from "@tauri-apps/plugin-dialog";
 import { createSignal } from "solid-js";
-import type { CoreEndpoint, DroppedFile, DroppedImage, Host, ToastAction, UpdateReady } from "./host";
+import type {
+  CoreEndpoint,
+  DiskListing,
+  DroppedFile,
+  DroppedImage,
+  Host,
+  OpenedPicker,
+  ToastAction,
+  UpdateReady,
+} from "./host";
 
 const NOT_DRAGGABLE = "button, input, a";
 
@@ -42,10 +50,6 @@ export function createTauriHost(): Host {
       close: () => void appWindow.close(),
       isMaximized,
     },
-    async pickFolder() {
-      const picked = await open({ directory: true });
-      return typeof picked === "string" ? picked : undefined;
-    },
     coreEndpoint: () => invoke<CoreEndpoint>("core_endpoint"),
     openExternal: (url) => invoke<void>("open_external", { url }),
     hidesPointerWhileTyping: () => invoke<boolean>("hides_pointer_while_typing"),
@@ -73,6 +77,9 @@ export function createTauriHost(): Host {
     },
     readDroppedImage: (path, maxBytes) => command<DroppedImage>("read_dropped_image", { path, maxBytes }),
     describeDropped: (path) => command<DroppedFile>("describe_dropped", { path }),
-    pickFiles: () => command<string[]>("pick_files"),
+    openPicker: (kind) => command<OpenedPicker>("picker_open", { kind }),
+    listFolder: (id, path) => command<DiskListing>("picker_list", { id, path }),
+    finishPicker: (id, paths) => command<void>("picker_finish", { id, paths }),
+    closePicker: (id) => command<void>("picker_close", { id }),
   };
 }

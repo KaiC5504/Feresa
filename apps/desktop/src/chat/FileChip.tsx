@@ -32,6 +32,15 @@ function PdfIcon() {
   );
 }
 
+/** The mark of a file's kind, by its name, or of a folder. */
+export function KindIcon(props: { path: string; folder?: boolean }) {
+  return (
+    <Show when={ICONS[fileKind(props.path, props.folder)]} fallback={<PdfIcon />}>
+      {(icon) => <ChatIcon name={icon()} />}
+    </Show>
+  );
+}
+
 /** A file or folder sent with a message: its kind, its name, and in the message box an ×. */
 export function FileChip(props: { path: string; folder?: boolean; thumb?: string; title: string; onRemove?: () => void }) {
   const name = () => fileName(props.path);
@@ -41,11 +50,7 @@ export function FileChip(props: { path: string; folder?: boolean; thumb?: string
       <span class="file-chip-icon">
         <Show
           when={props.thumb}
-          fallback={
-            <Show when={ICONS[kind()]} fallback={<PdfIcon />}>
-              {(icon) => <ChatIcon name={icon()} />}
-            </Show>
-          }
+          fallback={<KindIcon path={props.path} folder={props.folder} />}
         >
           {(thumb) => <img src={thumb()} alt="" />}
         </Show>

@@ -1,16 +1,11 @@
-import { createResource, createSignal, createUniqueId, type JSX, onCleanup, onMount, Show } from "solid-js";
+import { createResource, createSignal, createUniqueId, type JSX, Show } from "solid-js";
 import type { DeleteCheck } from "../protocol/DeleteCheck";
 import type { Session } from "../protocol/Session";
 import { messageOf } from "../state/app";
 import { Button } from "../ui/Button";
+import { Modal } from "./Modal";
 import "./flows.css";
 
-const FOCUSABLE = "button:not(:disabled), input:not(:disabled)";
-
-/**
- * An Island-style modal: focus stays inside until it closes, then goes back where it was. While its
- * request runs it cannot be dismissed, so the outcome is shown where it was asked for.
- */
 function Dialog(props: {
   title: string;
   error?: string;
@@ -21,62 +16,21 @@ function Dialog(props: {
 }) {
   const titleId = createUniqueId();
   const bodyId = createUniqueId();
-  const opener = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
-  let box!: HTMLDivElement;
-
-  onMount(() =>
-    (box.querySelector<HTMLElement>("[data-autofocus]") ?? box.querySelector<HTMLElement>(FOCUSABLE))?.focus(),
-  );
-  onCleanup(() => opener?.focus());
-
-  function onKeyDown(event: KeyboardEvent) {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      if (!props.busy) props.onClose();
-      return;
-    }
-    if (event.key !== "Tab") return;
-    const all = [...box.querySelectorAll<HTMLElement>(FOCUSABLE)];
-    const first = all[0];
-    const last = all[all.length - 1];
-    if (event.shiftKey && document.activeElement === first) {
-      event.preventDefault();
-      last?.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault();
-      first?.focus();
-    }
-  }
-
   return (
-    <div
-      class="dialog-scrim"
-      onPointerDown={(event) => event.target === event.currentTarget && !props.busy && props.onClose()}
-    >
-      <div
-        ref={box}
-        class="dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        aria-describedby={bodyId}
-        onKeyDown={onKeyDown}
-      >
-        <h2 id={titleId} class="dialog-title">
-          {props.title}
-        </h2>
-        <div id={bodyId} class="dialog-body">
-          {props.children}
-        </div>
-        <Show when={props.error}>
-          <p class="flow-error" role="alert">
-            {props.error}
-          </p>
-        </Show>
-        <div class="dialog-actions">{props.actions}</div>
+    <Modal class="dialog" labelledBy={titleId} describedBy={bodyId} busy={props.busy} onClose={props.onClose}>
+      <h2 id={titleId} class="dialog-title">
+        {props.title}
+      </h2>
+      <div id={bodyId} class="dialog-body">
+        {props.children}
       </div>
-    </div>
+      <Show when={props.error}>
+        <p class="flow-error" role="alert">
+          {props.error}
+        </p>
+      </Show>
+      <div class="dialog-actions">{props.actions}</div>
+    </Modal>
   );
 }
 

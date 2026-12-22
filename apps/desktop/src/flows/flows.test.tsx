@@ -4,7 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import { type Connection, ConnectionContext, NotConnected, RpcFailure } from "../client/connection";
 import { createFakeConnection, type FakeConnection } from "../client/fake";
+import { createFakeDisk } from "../dev/fakeDisk";
 import { fixtures } from "../dev/fixtures";
+import { pick } from "../picker/request";
 import { keepFiles } from "../chat/draftImages";
 import { chatDraftKey, returnedTo } from "../chat/drafts";
 import type { Notification, ToastAction } from "../shell/host";
@@ -105,6 +107,34 @@ describe("flows", () => {
     await settle();
     expect(called(conn, "project.add")).toHaveLength(3);
     expect(view.queryByRole("alert")).toBeNull();
+  });
+
+  it("add_project_opens_feresas_own_picker_and_holds_the_shortcuts_behind_it", async () => {
+    const conn = createFakeConnection(fixtures);
+    const disk = createFakeDisk();
+    const view = render(() => (
+      <ConnectionContext.Provider value={conn}>
+        <App pickFolder={async () => (await pick("folder"))[0]} disk={disk} />
+      </ConnectionContext.Provider>
+    ));
+    await settle();
+    const add = view.getByRole("button", { name: "Add project folder" });
+    add.focus();
+    fireEvent.click(add);
+    await settle();
+    await settle();
+    const dialog = view.getByRole("dialog", { name: "Add project folder" });
+    press("KeyN");
+    expect(view.queryByRole("textbox", { name: "Message" })).toBeNull();
+    fireEvent.click(within(within(dialog).getByRole("navigation")).getByRole("button", { name: "D:" }));
+    await settle();
+    fireEvent.click(within(dialog).getByRole("option", { name: /Repos/ }));
+    await settle();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add Repos" }));
+    await settle();
+    await settle();
+    expect(view.queryByRole("dialog")).toBeNull();
+    expect(called(conn, "project.add").map((c) => c.params)).toEqual([{ path: "D:\\Repos" }]);
   });
 
   it("delete_session_asks_first_and_cancel_does_nothing", async () => {

@@ -89,14 +89,46 @@ export interface FileDrops {
   readDroppedImage(path: string, maxBytes: number): Promise<DroppedImage>;
   /** Refused as `readDroppedImage` is; each drop of a path is read once, by one or the other. */
   describeDropped(path: string): Promise<DroppedFile>;
-  /** Windows' own file picker; what it returns is read as a drop is. */
-  pickFiles(): Promise<string[]>;
+}
+
+export type PickKind = "files" | "folder";
+export type PlaceKind = "home" | "desktop" | "documents" | "downloads" | "screenshots";
+
+export interface DiskEntry {
+  name: string;
+  path: string;
+  folder: boolean;
+  repository: boolean;
+  modified_ms?: number;
+  size?: number;
+}
+
+export interface DiskListing {
+  path: string;
+  entries: DiskEntry[];
+  /** The file a typed path named, when it named a file and not a folder. */
+  file?: string;
+}
+
+export interface OpenedPicker {
+  id: number;
+  places: { kind: PlaceKind; path: string }[];
+  drives: string[];
+}
+
+/** The shell reads the disk for the page's picker, and takes only what it listed for it. */
+export interface PickerShell {
+  /** Closes any picker opened before. */
+  openPicker(kind: PickKind): Promise<OpenedPicker>;
+  listFolder(id: number, path: string): Promise<DiskListing>;
+  /** Refused for a path the picker did not list; picked files are read as a drop is. */
+  finishPicker(id: number, paths: string[]): Promise<void>;
+  closePicker(id: number): Promise<void>;
 }
 
 /** What the page may ask of whatever window it runs in. */
-export interface Host extends AppShell, UpdateShell, FileDrops {
+export interface Host extends AppShell, UpdateShell, FileDrops, PickerShell {
   window: WindowControls;
-  pickFolder(): Promise<string | undefined>;
   coreEndpoint(): Promise<CoreEndpoint>;
   openExternal(url: string): Promise<void>;
   /** Windows' "Hide pointer while typing" mouse setting. */

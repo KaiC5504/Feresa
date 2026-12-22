@@ -1,0 +1,164 @@
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { type Browser, chromium, type Page } from "playwright-core";
+import { preview, type PreviewServer } from "vite";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+const SCALES = [1, 1.25, 1.5, 1.75];
+const root = join(import.meta.dirname, "../..");
+const shots = join(import.meta.dirname, "shots");
+
+let server: PreviewServer;
+let browser: Browser;
+let url: string;
+
+beforeAll(async () => {
+  server = await preview({ root, logLevel: "silent", preview: { host: "127.0.0.1", port: 0 } });
+  url = server.resolvedUrls?.local[0] ?? "";
+  browser = await chromium.launch({ channel: "chrome", headless: true, ignoreDefaultArgs: ["--hide-scrollbars"] });
+  mkdirSync(shots, { recursive: true });
+});
+
+afterAll(async () => {
+  await browser?.close();
+  await server?.close();
+});
+
+type Frame = { rows: number; animations: number; opacity: number; same: boolean; focus: boolean };
+
+/** Clicks inside the picker, then reads every frame painted in the 600 ms after. */
+function framesAfter(page: Page, selector: string, text: string): Promise<Frame[]> {
+  return page.evaluate(
+    ([selector, text]) =>
+      new Promise<Frame[]>((resolve) => {
+        const dialog = document.querySelector(".disk-picker")!;
+        const scrim = document.querySelector(".disk-scrim")!;
+        const target = [...dialog.querySelectorAll<HTMLElement>(selector)].find((e) => e.textContent?.includes(text));
+        if (target === undefined) throw new Error(`nothing to click: ${selector} ${text}`);
+        const out: Frame[] = [];
+        target.click();
+        const start = performance.now();
+        const read = (now: number) => {
+          out.push({
+            rows: dialog.querySelectorAll(".disk-row").length,
+            animations: document.getAnimations().filter((a) => {
+              const on = (a.effect as KeyframeEffect).target;
+              return on !== null && scrim.contains(on);
+            }).length,
+            opacity: Number(getComputedStyle(dialog).opacity),
+            same: document.querySelector(".disk-picker") === dialog && document.querySelector(".disk-scrim") === scrim,
+            focus: dialog.contains(document.activeElement),
+          });
+          if (now - start > 600) resolve(out);
+          else requestAnimationFrame(read);
+        };
+        requestAnimationFrame(read);
+      }),
+    [selector, text] as const,
+  );
+}
+
+const open = async (page: Page, kind: "files" | "folder") => {
+  await page.evaluate((kind) => void (window as unknown as { feresaPick(kind: string): void }).feresaPick(kind), kind);
+  await page.locator(".disk-picker").waitFor();
+  await page.waitForFunction(() => document.querySelector(".disk-picker")!.getAnimations().length === 0);
+};
+
+const layout = (page: Page) =>
+  page.evaluate(() => {
+    const dialog = document.querySelector<HTMLElement>(".disk-picker")!;
+    const box = dialog.getBoundingClientRect();
+    const middle = (el: Element) => {
+      const r = el.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    };
+    const shown = [...dialog.querySelectorAll<HTMLElement>("*")].filter((e) => e.getClientRects().length > 0);
+    const ownText = (e: Element) => [...e.childNodes].some((n) => n.nodeType === Node.TEXT_NODE && n.textContent?.trim());
+    const list = dialog.querySelector(".disk-list")!;
+    const row = dialog.querySelector(".disk-row")!;
+    const left = (el: Element) => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      return range.getBoundingClientRect().left;
+    };
+    return {
+      dx: box.left + box.width / 2 - innerWidth / 2,
+      dy: box.top + box.height / 2 - innerHeight / 2,
+      inside: box.left >= 0 && box.top >= 0 && box.right <= innerWidth && box.bottom <= innerHeight,
+      clipped: shown
+        .filter((e) => ownText(e) && e.scrollWidth > e.clientWidth + 1 && e.closest("[data-truncate]") === null)
+        .map((e) => `${e.className}: ${e.textContent}`),
+      sideways: [list, dialog.querySelector(".disk-rail")!].some((e) => e.scrollWidth > e.clientWidth),
+      icons: [...dialog.querySelectorAll(".disk-icon-button")].map((b) => {
+        const [a, i] = [middle(b), middle(b.querySelector("svg")!)];
+        return Math.max(Math.abs(a.x - i.x), Math.abs(a.y - i.y));
+      }),
+      // The date heading over the dates, whatever the scrollbar takes.
+      column: Math.abs(left(dialog.querySelector(".disk-column.disk-modified")!) - left(row.querySelector(".disk-modified")!)),
+    };
+  });
+
+describe.each(SCALES)("the picker at display scale %s", (scale) => {
+  let page: Page;
+
+  beforeAll(async () => {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: scale });
+    page = await context.newPage();
+    await page.goto(url);
+    await page.locator(".sidebar-row").first().waitFor();
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  });
+
+  afterAll(async () => {
+    await page.context().close();
+  });
+
+  it("sits_in_the_middle_with_nothing_cut_off", async () => {
+    for (const kind of ["files", "folder"] as const) {
+      await open(page, kind);
+      const found = await layout(page);
+      expect(Math.abs(found.dx)).toBeLessThanOrEqual(0.5);
+      expect(Math.abs(found.dy)).toBeLessThanOrEqual(0.5);
+      expect(found.inside).toBe(true);
+      expect(found.clipped).toEqual([]);
+      expect(found.sideways).toBe(false);
+      for (const off of found.icons) expect(off).toBeLessThanOrEqual(0.5);
+      expect(found.column).toBeLessThanOrEqual(1);
+      await page.screenshot({ path: join(shots, `picker-${kind}@${scale}x.png`) });
+      await page.keyboard.press("Escape");
+      expect(await page.locator(".disk-picker").count()).toBe(0);
+    }
+  });
+
+  it("no_click_makes_it_blink", async () => {
+    await open(page, "files");
+    const clicks: [string, string, string][] = [
+      ["a tick", ".disk-row", "brief.pdf"],
+      ["a place", ".disk-place", "Documents"],
+      ["a folder", ".disk-place", "D:"],
+      ["a folder of thousands", ".disk-row", "Many files"],
+      ["the way back", ".disk-crumb", "D:"],
+    ];
+    for (const [what, selector, text] of clicks) {
+      const frames = await framesAfter(page, selector, text);
+      expect(frames.length, what).toBeGreaterThan(10);
+      expect(frames.filter((f) => !f.same || !f.focus || f.rows === 0 || f.animations > 0 || f.opacity !== 1), what).toEqual([]);
+    }
+    await page.screenshot({ path: join(shots, `picker-ticked@${scale}x.png`) });
+    await page.keyboard.press("Escape");
+  });
+});
+
+it("fits_the_smallest_window", async () => {
+  const context = await browser.newContext({ viewport: { width: 960, height: 600 }, deviceScaleFactor: 1.5 });
+  const page = await context.newPage();
+  await page.goto(url);
+  await page.locator(".app-top").waitFor();
+  await open(page, "files");
+  const found = await layout(page);
+  expect(found.inside).toBe(true);
+  expect(found.clipped).toEqual([]);
+  expect(found.sideways).toBe(false);
+  await page.screenshot({ path: join(shots, "picker-small.png") });
+  await context.close();
+});
