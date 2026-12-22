@@ -167,7 +167,7 @@ export function DeleteWorktreeDialog(props: {
   const worktree = () => (check.state === "ready" ? check().worktree : undefined);
   const branch = () => worktree()?.branch ?? props.session.worktree?.branch ?? "";
   // A tick made before the check answered stays set once the branch turns out to be the owner's.
-  const deletesBranch = () => deleteBranch() && !worktree()?.branch_kept;
+  const deletesBranch = () => deleteBranch() && !worktree()?.branch_kept && branch() !== "";
   const wouldLose = () => {
     const w = worktree();
     if (w === undefined) return false;
@@ -222,20 +222,22 @@ export function DeleteWorktreeDialog(props: {
           </ul>
         )}
       </Show>
-      <Show
-        when={!worktree()?.branch_kept}
-        fallback={<p>Branch {branch()} stays: it was yours before this session.</p>}
-      >
-        <label class="dialog-tick" for={tickId}>
-          <input
-            id={tickId}
-            type="checkbox"
-            checked={deleteBranch()}
-            disabled={busy()}
-            onChange={(event) => setDeleteBranch(event.currentTarget.checked)}
-          />
-          Also delete branch {branch()}
-        </label>
+      <Show when={branch() !== ""}>
+        <Show
+          when={!worktree()?.branch_kept}
+          fallback={<p>Branch {branch()} stays: it was yours before this session.</p>}
+        >
+          <label class="dialog-tick" for={tickId}>
+            <input
+              id={tickId}
+              type="checkbox"
+              checked={deleteBranch()}
+              disabled={busy()}
+              onChange={(event) => setDeleteBranch(event.currentTarget.checked)}
+            />
+            Also delete branch {branch()}
+          </label>
+        </Show>
       </Show>
     </Dialog>
   );

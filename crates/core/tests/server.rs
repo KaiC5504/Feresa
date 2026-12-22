@@ -959,6 +959,37 @@ async fn deleting_refuses_uncommitted_work_unless_forced() {
 }
 
 #[tokio::test]
+async fn a_session_whose_branch_was_renamed_deletes() {
+    let core = TestCore::start().await;
+    let folders = tempfile::tempdir().unwrap();
+    let mut client = core.client().await;
+    let repo = repo_with_a_commit(folders.path(), "app").await;
+    let project = client.add_project(&repo).await.unwrap();
+    let session = worktree_session(&mut client, &project.id).await;
+    let workdir = PathBuf::from(&session.workdir);
+    git(&workdir, &["branch", "-m", "feat/renamed"]).await;
+
+    let check = delete_check(&mut client, &session.id).await;
+    assert_eq!(check.branch, "feat/renamed");
+    client
+        .call::<SessionDelete>(SessionDeleteParams {
+            session_id: session.id.clone(),
+            delete_branch: false,
+            force: false,
+        })
+        .await
+        .unwrap();
+    assert!(!workdir.exists());
+    assert!(git_says(&repo, &["show-ref", "--verify", "refs/heads/feat/renamed"]).is_some());
+    let left = client
+        .call::<SessionList>(SessionListParams { project_id: None })
+        .await
+        .unwrap();
+    assert!(left.iter().all(|s| s.id != session.id));
+    core.stop().await;
+}
+
+#[tokio::test]
 async fn deleting_a_folder_session_never_touches_files() {
     let core = TestCore::start().await;
     let folders = tempfile::tempdir().unwrap();

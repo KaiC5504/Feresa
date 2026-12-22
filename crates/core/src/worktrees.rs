@@ -12,7 +12,7 @@ use feresa_protocol::{
 };
 
 use crate::git;
-use crate::router::{conflict, internal};
+use crate::router::{conflict, unavailable};
 
 const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
 /// A pull request's head can be far from anything fetched before.
@@ -450,14 +450,57 @@ fn made_by_feresa(session: &Session) -> Option<&Worktree> {
         .filter(|worktree| worktree.made_by_feresa)
 }
 
+/// The branch deleting the session may delete: the one it was made with, or what `git branch -m`
+/// in the worktree made of it. `None` when it is gone; a branch the worktree only moved to is
+/// someone else's.
+async fn session_branch(
+    repo: &Path,
+    folder: &Path,
+    worktree: &Worktree,
+) -> anyhow::Result<Option<String>> {
+    if branch_exists(repo, &worktree.branch).await? {
+        return Ok(Some(worktree.branch.clone()));
+    }
+    let Some(now) = git::branch(folder).await else {
+        return Ok(None);
+    };
+    let reference = format!("refs/heads/{now}");
+    let log = git::run(repo, &["reflog", "show", "--format=%gs", &reference, "--"]).await?;
+    let renamed = format!("Branch: renamed refs/heads/{} to ", worktree.branch);
+    Ok(String::from_utf8_lossy(&log)
+        .lines()
+        .any(|line| line.starts_with(&renamed))
+        .then_some(now))
+}
+
 /// What deleting the session would lose; `None` unless it has a worktree Feresa made that is
 /// still there.
-pub async fn check(session: &Session) -> anyhow::Result<Option<WorktreeCheck>> {
+pub async fn check(session: &Session) -> Result<Option<WorktreeCheck>, RpcError> {
+    look(session)
+        .await
+        .map_err(|err| unreadable(&session.workdir, &err))
+}
+
+fn unreadable(folder: &str, err: &anyhow::Error) -> RpcError {
+    tracing::error!("checking the worktree {folder} failed: {err:#}");
+    unavailable(format!(
+        "Git could not read the worktree in {folder}, so Feresa cannot tell what deleting it would lose. The core log has the details."
+    ))
+}
+
+fn not_removed(folder: &str, err: &anyhow::Error) -> RpcError {
+    tracing::error!("removing the worktree {folder} failed: {err:#}");
+    unavailable(format!(
+        "The worktree folder {folder} could not be deleted. Close any program that is using it, then delete the session again."
+    ))
+}
+
+async fn look(session: &Session) -> anyhow::Result<Option<WorktreeCheck>> {
     let Some(worktree) = made_by_feresa(session) else {
         return Ok(None);
     };
     let folder = Path::new(&session.workdir);
-    let (repo, uncommitted) = match find(folder).await? {
+    let (repo, uncommitted, branch) = match find(folder).await? {
         Found::Gone => return Ok(None),
         Found::Listed(repo) => {
             let status = git::run(folder, &["status", "--porcelain"]).await?;
@@ -465,7 +508,8 @@ pub async fn check(session: &Session) -> anyhow::Result<Option<WorktreeCheck>> {
                 .lines()
                 .filter(|line| !line.is_empty())
                 .count();
-            (repo, uncommitted)
+            let branch = session_branch(&repo, folder, worktree).await?;
+            (repo, uncommitted, branch)
         }
         // What git left of the worktree is no longer tracked work; only the branch can lose
         // something.
@@ -473,7 +517,7 @@ pub async fn check(session: &Session) -> anyhow::Result<Option<WorktreeCheck>> {
             if !branch_exists(&repo, &worktree.branch).await? {
                 return Ok(None);
             }
-            (repo, 0)
+            (repo, 0, Some(worktree.branch.clone()))
         }
     };
     let has_base = commit_exists(&repo, &worktree.base).await?;
@@ -482,33 +526,41 @@ pub async fn check(session: &Session) -> anyhow::Result<Option<WorktreeCheck>> {
     if has_base {
         not.push(&worktree.base);
     }
-    let unpushed = git::run(
-        &repo,
-        &[&["rev-list", "--count", &worktree.branch][..], &not].concat(),
-    )
-    .await?;
+    // With the session's branch gone, only commits no branch has are lost with the folder.
+    let (from, tip) = match &branch {
+        Some(branch) => (repo.as_path(), branch.as_str()),
+        None => {
+            not.push("--branches");
+            (folder, "HEAD")
+        }
+    };
+    let unpushed = git::run(from, &[&["rev-list", "--count", tip][..], &not].concat()).await?;
     let unpushed = String::from_utf8_lossy(&unpushed)
         .trim()
         .parse()
         .context("git rev-list --count printed something other than a number")?;
-    let merged = has_base && {
-        let merged = git::run(
-            &repo,
-            &[
-                "branch",
-                "--merged",
-                &worktree.base,
-                "--format=%(refname:short)",
-            ],
-        )
-        .await?;
-        String::from_utf8_lossy(&merged)
-            .lines()
-            .any(|line| line.trim() == worktree.branch)
+    let merged = match &branch {
+        None => true,
+        Some(_) if !has_base => false,
+        Some(branch) => {
+            let merged = git::run(
+                &repo,
+                &[
+                    "branch",
+                    "--merged",
+                    &worktree.base,
+                    "--format=%(refname:short)",
+                ],
+            )
+            .await?;
+            String::from_utf8_lossy(&merged)
+                .lines()
+                .any(|line| line.trim() == branch)
+        }
     };
     Ok(Some(WorktreeCheck {
         path: session.workdir.clone(),
-        branch: worktree.branch.clone(),
+        branch: branch.unwrap_or_default(),
         uncommitted: u32::try_from(uncommitted).unwrap_or(u32::MAX),
         unpushed,
         merged,
@@ -525,7 +577,7 @@ pub async fn ensure_nothing_lost(
     if force {
         return Ok(());
     }
-    let Some(check) = check(session).await.map_err(internal)? else {
+    let Some(check) = check(session).await? else {
         return Ok(());
     };
     if check.uncommitted > 0 {
@@ -549,29 +601,41 @@ pub async fn remove(session: &Session, delete_branch: bool, force: bool) -> Resu
         return Ok(());
     };
     let folder = Path::new(&session.workdir);
-    let found = find(folder).await.map_err(internal)?;
+    let unread = |err| unreadable(&session.workdir, &err);
+    let kept = |err| not_removed(&session.workdir, &err);
+    let found = find(folder).await.map_err(unread)?;
     if matches!(found, Found::Gone) {
         return Ok(());
     }
     ensure_nothing_lost(session, delete_branch, force).await?;
-    let repo = match found {
+    let (repo, branch) = match found {
         Found::Gone => return Ok(()),
         Found::Listed(repo) => {
-            remove_worktree(&repo, folder, force)
+            // Read while the folder is there to say which branch it is on.
+            let branch = session_branch(&repo, folder, worktree)
                 .await
-                .map_err(internal)?;
-            repo
+                .map_err(unread)?;
+            remove_worktree(&repo, folder, force).await.map_err(kept)?;
+            (repo, branch)
         }
         Found::Leftover(repo) => {
-            delete_leftover(folder).await.map_err(internal)?;
-            repo
+            delete_leftover(folder).await.map_err(kept)?;
+            let branch = &worktree.branch;
+            let there = branch_exists(&repo, branch).await.map_err(unread)?;
+            (repo, there.then(|| branch.clone()))
         }
     };
-    if delete_branch {
-        let flag = if force { "-D" } else { "-d" };
-        git::run(&repo, &["branch", flag, &worktree.branch])
+    if let Some(branch) = branch.filter(|_| delete_branch) {
+        // `-d` measures against the project folder's HEAD, which can be behind the base the
+        // branch was just found merged into.
+        git::run(&repo, &["branch", "-D", &branch])
             .await
-            .map_err(internal)?;
+            .map_err(|err| {
+                tracing::error!("deleting the branch {branch} failed: {err:#}");
+                unavailable(format!(
+                    "The worktree folder is deleted, but git could not delete the branch {branch}. Delete the session again to keep the branch and remove the session."
+                ))
+            })?;
     }
     Ok(())
 }
@@ -1059,6 +1123,98 @@ mod tests {
         assert_eq!((ahead.unpushed, ahead.merged), (2, false));
     }
 
+    #[tokio::test]
+    async fn a_branch_renamed_in_the_worktree_is_still_the_sessions() {
+        let folders = tempfile::tempdir().unwrap();
+        let project = project_in(folders.path());
+        let repo = Path::new(&project.path);
+        let session = worktree_session(&project).await;
+        let workdir = Path::new(&session.workdir);
+        git_in(workdir, &["branch", "-m", "feat/first"]);
+        git_in(workdir, &["branch", "-m", "feat/second"]);
+        git_in(workdir, &["commit", "-q", "--allow-empty", "-m", "one"]);
+
+        let found = check(&session).await.unwrap().unwrap();
+        assert_eq!(found.branch, "feat/second");
+        assert_eq!((found.unpushed, found.merged), (1, false));
+        let refused = remove(&session, true, false).await.unwrap_err();
+        assert!(
+            refused.message.contains("feat/second"),
+            "{}",
+            refused.message
+        );
+
+        remove(&session, true, true).await.unwrap();
+        assert!(!workdir.exists());
+        assert!(!branch_exists(repo, "feat/second").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_worktree_moved_to_another_branch_never_takes_that_branch_with_it() {
+        let folders = tempfile::tempdir().unwrap();
+        let project = project_in(folders.path());
+        let repo = Path::new(&project.path);
+        git_in(repo, &["branch", "mine"]);
+        let session = worktree_session(&project).await;
+        let workdir = Path::new(&session.workdir);
+        let made = session.worktree.clone().unwrap().branch;
+        git_in(workdir, &["switch", "-q", "mine"]);
+        git_in(workdir, &["branch", "-D", &made]);
+        std::fs::write(workdir.join("notes.txt"), "new").unwrap();
+
+        let found = check(&session).await.unwrap().unwrap();
+        assert_eq!(found.branch, "");
+        assert_eq!(
+            (found.uncommitted, found.unpushed, found.merged),
+            (1, 0, true)
+        );
+        assert!(remove(&session, true, false).await.is_err());
+
+        remove(&session, true, true).await.unwrap();
+        assert!(!workdir.exists());
+        assert!(branch_exists(repo, "mine").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn commits_on_no_branch_are_counted_once_the_sessions_branch_is_gone() {
+        let folders = tempfile::tempdir().unwrap();
+        let project = project_in(folders.path());
+        let session = worktree_session(&project).await;
+        let workdir = Path::new(&session.workdir);
+        let made = session.worktree.clone().unwrap().branch;
+        git_in(workdir, &["switch", "-q", "--detach"]);
+        git_in(workdir, &["branch", "-D", &made]);
+        git_in(workdir, &["commit", "-q", "--allow-empty", "-m", "one"]);
+
+        let found = check(&session).await.unwrap().unwrap();
+        assert_eq!((found.branch.as_str(), found.unpushed), ("", 1));
+        remove(&session, true, false).await.unwrap();
+        assert!(!workdir.exists());
+    }
+
+    #[tokio::test]
+    async fn a_branch_merged_on_origin_goes_while_the_local_main_is_behind() {
+        let folders = tempfile::tempdir().unwrap();
+        let project = project_in(folders.path());
+        let repo = Path::new(&project.path);
+        let origin = folders.path().join("origin.git");
+        std::fs::create_dir_all(&origin).unwrap();
+        git_in(&origin, &["init", "-q", "--bare"]);
+        git_in(repo, &["remote", "add", "origin", origin.to_str().unwrap()]);
+        git_in(repo, &["push", "-q", "origin", "main"]);
+        git_in(repo, &["remote", "set-head", "origin", "main"]);
+        let session = worktree_session(&project).await;
+        let worktree = session.worktree.clone().unwrap();
+        assert_eq!(worktree.base, "origin/main");
+        let workdir = Path::new(&session.workdir);
+        git_in(workdir, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        git_in(workdir, &["push", "-q", "origin", "HEAD:main"]);
+
+        remove(&session, true, false).await.unwrap();
+        assert!(!workdir.exists());
+        assert!(!branch_exists(repo, &worktree.branch).await.unwrap());
+    }
+
     /// A process sitting in the folder, as an agent or shell that is still ending does.
     fn sit_in(folder: &Path) -> std::process::Child {
         use std::os::windows::process::CommandExt;
@@ -1092,7 +1248,13 @@ mod tests {
         let workdir = PathBuf::from(&held.workdir);
         let branch = held.worktree.clone().unwrap().branch;
         let mut sitter = sit_in(&workdir);
-        assert!(remove(&held, true, true).await.is_err());
+        let refused = remove(&held, true, true).await.unwrap_err();
+        assert_eq!(refused.code, feresa_protocol::ErrorCode::Unavailable);
+        assert!(
+            refused.message.contains(&held.workdir),
+            "{}",
+            refused.message
+        );
         assert!(workdir.exists());
         assert!(!listed(repo, &workdir).await.unwrap());
         // Asking again works, rather than failing in a folder that is no longer a repository.

@@ -246,8 +246,7 @@ pub(super) async fn delete_check(
         .await
         .map_err(internal)?;
     let worktree = worktrees::check(&session)
-        .await
-        .map_err(internal)?
+        .await?
         .map(|check| WorktreeCheck {
             branch_kept: kept,
             ..check

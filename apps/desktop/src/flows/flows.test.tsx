@@ -1059,6 +1059,23 @@ describe("deleting a worktree session", () => {
     dialog.getByText("Branch notify stays: it was yours before this session.");
   });
 
+  it("a_branch_that_is_gone_is_not_offered_and_a_tick_made_before_does_not_count", async () => {
+    const check = { path: "D:\\wt\\notify", branch: "", uncommitted: 0, unpushed: 0, merged: true, branch_kept: false };
+    const { conn, view } = show({ ...fixtures, deleteChecks: { toast: check } });
+    const release = hold(conn, "session.delete_check");
+    await settle();
+    const dialog = await ask(view, /Windows toast when done/);
+    fireEvent.click(dialog.getByRole("checkbox", { name: /Also delete branch/ }));
+    release();
+    await settle();
+    await settle();
+    expect(dialog.queryByRole("checkbox")).toBeNull();
+    expect(dialog.queryByText(/Branch .* stays/)).toBeNull();
+    fireEvent.click(dialog.getByRole("button", { name: "Delete session" }));
+    await settle();
+    expect(called(conn, "session.delete").map((c) => c.params)).toEqual([{ session_id: "toast" }]);
+  });
+
   it("a_tick_made_before_the_check_answers_does_not_delete_a_branch_that_stays", async () => {
     const check = { path: "D:\\wt\\notify", branch: "notify", uncommitted: 0, unpushed: 1, merged: false, branch_kept: true };
     const { conn, view } = show({ ...fixtures, deleteChecks: { toast: check } });

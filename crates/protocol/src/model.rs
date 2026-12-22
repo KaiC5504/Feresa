@@ -96,6 +96,7 @@ pub struct DeleteCheck {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct WorktreeCheck {
     pub path: String,
+    /// The session's branch under the name it has now; empty when it no longer exists.
     pub branch: String,
     /// Files changed and not committed.
     pub uncommitted: u32,
