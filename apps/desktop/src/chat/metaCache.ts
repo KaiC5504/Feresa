@@ -1,7 +1,9 @@
+import type { SlashCommand } from "../protocol/SlashCommand";
 import type { ThreadMeta } from "../protocol/ThreadMeta";
 
 const LATEST = "feresa.meta.latest";
 const PICKS = "feresa.meta.picks";
+const COMMANDS = "feresa.commands";
 // The core's rules for what a new chat starts on (crates/core/src/prefs.rs): the owner's own picks,
 // never Plan, and "auto" when no mode was ever picked.
 const PLAN_MODE = "plan";
@@ -93,4 +95,43 @@ export function rememberMeta(threadId: string, meta: ThreadMeta): void {
   } catch {
     // A full storage only costs the next new chat its first-frame pickers.
   }
+}
+
+const commandsKey = (projectId: string) => `${COMMANDS}.project.${projectId}`;
+const SHARED_COMMANDS = `${COMMANDS}.shared`;
+// Claude Code ends a command's description with where it comes from, such as "(user)" or "(project)".
+const OF_PROJECT = /\(project\b[^()]*\)$/;
+// The picker shows one line of a description, and some skills' run past a thousand characters.
+const DESCRIPTION_KEPT = 200;
+
+type Reported = { at: number; commands: SlashCommand[] };
+
+function storedCommands(key: string): Reported | undefined {
+  try {
+    return (JSON.parse(localStorage.getItem(key) ?? "null") as Reported | null) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The commands Claude Code reported in one of the project's chats, for its start page; a list from before the kept one is ignored. */
+export function rememberCommands(projectId: string, commands: SlashCommand[], at: number): void {
+  // A chat whose Claude has not started yet has none.
+  if (commands.length === 0) return;
+  const keep = (key: string, list: SlashCommand[]) => {
+    if (at < (storedCommands(key)?.at ?? 0)) return;
+    const short = list.map(({ name, description }) => ({ name, description: description.slice(0, DESCRIPTION_KEPT) }));
+    localStorage.setItem(key, JSON.stringify({ at, commands: short } satisfies Reported));
+  };
+  try {
+    keep(commandsKey(projectId), commands);
+    keep(SHARED_COMMANDS, commands.filter((c) => !OF_PROJECT.test(c.description)));
+  } catch {
+    // A full storage only costs the start page its commands.
+  }
+}
+
+/** The project's commands, or before any of its chats reported them, those that belong to no project. */
+export function rememberedCommands(projectId: string): SlashCommand[] {
+  return (storedCommands(commandsKey(projectId)) ?? storedCommands(SHARED_COMMANDS))?.commands ?? [];
 }

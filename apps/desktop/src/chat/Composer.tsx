@@ -507,7 +507,13 @@ export function Composer(props: {
           {(t) => (
             <Switch>
               <Match when={t().kind === "slash"}>
-                <SlashPicker items={suggestions()} active={active()} onPick={pick} onHover={setActive} />
+                <SlashPicker
+                  items={suggestions()}
+                  active={active()}
+                  known={store.meta().slash_commands.length > 0}
+                  onPick={pick}
+                  onHover={setActive}
+                />
               </Match>
               <Match when={t().kind === "mention"}>
                 <MentionPicker items={suggestions()} active={active()} onPick={pick} onHover={setActive} />
