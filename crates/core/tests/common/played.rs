@@ -114,7 +114,7 @@ impl Played {
         self.link.open_pairing(target).await
     }
 
-    /// Pairs with the core and answers its first Hello with `hello`.
+    /// Pairs with the core, answers its first Hello with `hello`, and has no session in common.
     pub async fn paired(network: &Network, core: &mut Device, hello: Value) -> Played {
         let mut played = Played::start(network, 7).await;
         core.client.call::<DevicePairStart>(Empty {}).await.unwrap();
@@ -131,6 +131,9 @@ impl Played {
         let (asked, mut stream) = played.asked().await;
         assert_eq!(asked["said"]["ask"]["hello"]["name"], "PC", "{asked}");
         reply(&mut stream, 1, json!({"answer": {"hello": hello}})).await;
+        let (asked, mut stream) = played.asked().await;
+        assert!(asked["said"]["ask"]["epochs"].is_array(), "{asked}");
+        reply(&mut stream, 1, json!({"answer": {"epochs": []}})).await;
         core.client.until_online(true).await;
         played
     }

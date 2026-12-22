@@ -297,7 +297,8 @@ async fn give_way(core: &Arc<Core>, to: &DeviceId, theirs: Vec<(SessionId, u64)>
 
 fn is_older(db: &Connection, id: &SessionId, there: u64, yields: bool) -> anyhow::Result<bool> {
     Ok(match sessions::place(db, id)? {
-        Some((SessionPlace::Here, here)) => here < there || (here == there && yields),
+        // Neither copy ever moved when both are at zero, as in a data folder copied by hand.
+        Some((SessionPlace::Here, here)) => here < there || (here == there && here > 0 && yields),
         _ => false,
     })
 }

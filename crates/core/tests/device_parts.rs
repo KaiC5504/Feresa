@@ -304,7 +304,6 @@ async fn a_move_is_refused_in_plain_words() {
         Ask::Prepare(Box::new(prepare(&move_id()))),
         Ask::Install { move_id: move_id() },
         Ask::Go { move_id: move_id() },
-        Ask::Epochs(vec![(SessionId("s".into()), 3)]),
     ] {
         let answer = pc.core().devices.ask(&to, ask).await.unwrap();
         assert!(
@@ -321,6 +320,10 @@ async fn a_move_is_refused_in_plain_words() {
         (
             Ask::WhatOf { move_id: move_id() },
             Answer::MoveIs(MoveState::Cancelled),
+        ),
+        (
+            Ask::Epochs(vec![(SessionId("s".into()), 3)]),
+            Answer::Epochs(Vec::new()),
         ),
     ] {
         assert_eq!(pc.core().devices.ask(&to, ask).await.unwrap(), wanted);
@@ -428,7 +431,7 @@ async fn garbage_from_a_paired_device_changes_nothing() {
     resume();
 
     let answer = laptop.ask(&pc, 1, json!({"ask": {"epochs": []}})).await;
-    assert!(answer["said"]["answer"]["refused"].is_string(), "{answer}");
+    assert_eq!(answer["said"]["answer"]["epochs"], json!([]), "{answer}");
 }
 
 #[tokio::test]
