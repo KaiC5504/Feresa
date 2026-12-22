@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 
 use super::refs::linked;
+use crate::moves::exchange::patiently;
 
 const MARK: &str = "feresa-landing";
 const LOCKED: &str = "locked";
@@ -105,9 +106,11 @@ pub(super) fn locked_by_others(git_dir: &Path, id: &str) -> anyhow::Result<bool>
 }
 
 /// Takes git's lock off a worktree, as `git worktree unlock` does.
-pub(super) fn unlock(git_dir: &Path) -> anyhow::Result<()> {
+pub(super) async fn unlock(git_dir: &Path) -> anyhow::Result<()> {
     let lock = git_dir.join(LOCKED);
-    std::fs::remove_file(&lock).with_context(|| format!("deleting {}", lock.display()))
+    patiently(|| Ok(()), || std::fs::remove_file(&lock))
+        .await
+        .with_context(|| format!("deleting {}", lock.display()))
 }
 
 /// Git's folder for the worktree this landing made.

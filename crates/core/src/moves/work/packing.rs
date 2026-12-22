@@ -13,14 +13,16 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::lineage;
+use super::refs::head_of;
 use super::refusals::{is_shallow, look};
 use super::settings::is_partial;
 use super::upstream::{Upstream, upstream_of};
 use super::{
-    Commit, Entry, LITERALLY, LONG, MOVE_REFS, Work, commits, common_dir, files_of, is_object_id,
-    nul_list, on_disk, output, paths, run, text, trimmed,
+    Commit, Entry, HEADS, LITERALLY, LONG, MOVE_REFS, Work, commits, common_dir, files_of,
+    is_object_id, nul_list, on_disk, output, paths, run, text, trimmed,
 };
 use crate::git;
+use crate::worktrees;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Trees {
@@ -107,12 +109,15 @@ async fn pack_up(
     git::run(folder, &["update-ref", &reference, &work]).await?;
 
     let out = std::path::absolute(out)?;
-    // The other device can know commits that are not here.
-    let ignore = "--ignore-missing";
-    let mut args = vec!["bundle", "create", "-q", text(&out)?, ignore, &reference];
+    let mut args = vec!["bundle", "create", "-q", text(&out)?];
     if whole {
         args.extend(["--branches", "--tags", "--remotes=origin"]);
+    } else {
+        // The other device can know commits that are not here. With `whole` this would also leave
+        // out a branch whose commit is lost, without a word.
+        args.push("--ignore-missing");
     }
+    args.push(&reference);
     args.push("--stdin");
     let known = known.iter().filter(|id| is_object_id(id));
     let not: String = known.map(|id| format!("^{id}\n")).collect();
@@ -157,8 +162,17 @@ pub(super) async fn commit(
 /// Whether the folder still holds exactly this work: the same branch at the same commit, the
 /// same staged and the same on the disk. Ignored files do not count.
 pub async fn saved_as(folder: &Path, work: &Work) -> anyhow::Result<bool> {
-    let holding = git::with_limit(LONG, holding(folder, work)).await?;
-    Ok(holding.is_some())
+    let still_holds = async {
+        let Some((bench, was)) = holding(folder, work).await? else {
+            return Ok(false);
+        };
+        // Looking through the files takes a while, and the owner can commit or stage meanwhile.
+        let on = head_of(&bench.git_dir).await;
+        Ok(on == Some(format!("{HEADS}{}", work.branch))
+            && worktrees::rev(folder, "HEAD").await? == work.head
+            && bench.staged().await? == was.staged)
+    };
+    git::with_limit(LONG, still_holds).await
 }
 
 /// The work's trees when the folder still holds exactly them, with the bench that told.

@@ -372,6 +372,28 @@ async fn files_marked_to_be_left_out_of_git_arrive_marked() {
 }
 
 #[tokio::test]
+async fn a_committed_empty_file_is_not_taken_for_an_announced_one() {
+    let devices = Devices::with(|repo| write(repo, "kept/.gitkeep", ""), "false", "false");
+    let pc = &devices.pc;
+    write(pc, "planned.txt", "");
+    git(pc, &["add", "-N", "planned.txt"]);
+    let (_, landed) = devices.move_new(pc, "main-from-pc").await;
+    assert_eq!(status(&landed.folder), ["", " A planned.txt"]);
+    same_state(pc, &landed.folder);
+}
+
+#[tokio::test]
+async fn a_whole_project_with_a_branch_whose_commit_is_lost_is_not_sent() {
+    let devices = Devices::new();
+    let pc = &devices.pc;
+    let lost = format!("{}\n", "1".repeat(40));
+    std::fs::write(pc.join(".git/refs/heads/lost"), lost).unwrap();
+    let session = SessionId(S1.into());
+    let sent = pack(pc, &session, &[], true, &devices.bundle()).await;
+    assert!(sent.is_err());
+}
+
+#[tokio::test]
 async fn a_sparse_checkout_and_a_link_kept_as_a_file_arrive_whole() {
     let devices = Devices::with(
         |repo| {

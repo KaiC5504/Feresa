@@ -25,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [rust-window, rust-github, rust-chats-1, rust-chats-2, rust-terminals, rust-server, rust-reattach, rust-moves, rust-carry-1, rust-carry-2, rust-core, rust-crates, lint-window, lint-rest]
+        part: [rust-window, rust-github, rust-chats-1, rust-chats-2, rust-terminals, rust-server, rust-reattach, rust-moves, rust-carry-1, rust-carry-2, rust-carry-3, rust-core, rust-crates, lint-window, lint-rest]
     steps:
       - name: Restore toolchain
         uses: actions/cache/restore@v6

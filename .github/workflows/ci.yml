@@ -27,7 +27,7 @@ jobs:
       fail-fast: false
       matrix:
         # The shards of tools/ci/rust-tests.mjs, which fails when one is missing here.
-        rust-shards: [window, github, chats-1, chats-2, terminals, server, reattach, moves, carry-1, carry-2, core, crates]
+        rust-shards: [window, github, chats-1, chats-2, terminals, server, reattach, moves, carry-1, carry-2, carry-3, core, crates]
     steps:
       - &image
         id: image

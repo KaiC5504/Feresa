@@ -513,7 +513,7 @@ async fn land_locked(
         let unmoved = async || on_its_branch(repo, place, &bench.git_dir).await;
         swap.run(bench, unmoved).await?;
     } else {
-        mark::unlock(&bench.git_dir)?;
+        mark::unlock(&bench.git_dir).await?;
         bench.write_all(&plan.lands.work).await?;
     }
     move_branch(plan, &bench.git_dir).await?;
