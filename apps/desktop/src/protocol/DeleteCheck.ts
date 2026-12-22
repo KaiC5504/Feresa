@@ -4,4 +4,8 @@ import type { WorktreeCheck } from "./WorktreeCheck";
 /**
  * What deleting a session would lose.
  */
-export type DeleteCheck = { worktree?: WorktreeCheck, };
+export type DeleteCheck = { worktree?: WorktreeCheck, 
+/**
+ * Another session works in the worktree, so deleting this one leaves it.
+ */
+shared?: boolean, };

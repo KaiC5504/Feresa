@@ -112,7 +112,8 @@ export interface AppState {
   /** Folds a project's sessions away under its folder row, or shows them again. */
   collapseProject(projectId: string, collapsed: boolean): Promise<void>;
   archiveSession(sessionId: string, archived?: boolean): Promise<void>;
-  deleteSession(sessionId: string, options?: { deleteBranch: boolean; force: boolean }): Promise<void>;
+  /** Answers why the branch that was to go is still there, if it is. */
+  deleteSession(sessionId: string, options?: { deleteBranch: boolean; force: boolean }): Promise<string | undefined>;
   /** What deleting the session would lose. */
   deleteCheck(sessionId: string): Promise<DeleteCheck>;
   newChat(sessionId: string, agent: AgentKind): Promise<void>;
@@ -1107,8 +1108,9 @@ export function createAppState(conn: Connection, covered: Accessor<boolean> = ()
       const params: SessionDeleteParams = { session_id: sessionId };
       if (options?.deleteBranch) params.delete_branch = true;
       if (options?.force) params.force = true;
-      await conn.request("session.delete", params);
+      const { branch_stays } = await conn.request("session.delete", params);
       forgetSession(sessionId);
+      return branch_stays;
     },
 
     deleteCheck(sessionId) {
