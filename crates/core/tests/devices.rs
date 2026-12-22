@@ -6,6 +6,7 @@ mod pair;
 mod played;
 
 use std::io;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -21,6 +22,8 @@ use feresa_link::{Link, Links, PeerId, PeerTarget, Started, Stream, frame};
 use feresa_protocol::*;
 use futures_util::future::BoxFuture;
 use serde_json::json;
+use tokio::io::{AsyncReadExt, DuplexStream, duplex, split};
+use tokio::sync::mpsc;
 use tokio::time::{Instant, advance, pause, resume, timeout};
 
 use pair::{Device, pair, show_digits};
@@ -291,12 +294,12 @@ async fn until_known_at(core: &Device, other: &mut Device) {
 async fn what_a_hello_says_is_cleaned_before_it_is_kept() {
     let network = Network::new();
     let mut pc = Device::start(network.clone(), "PC").await;
-    let mut said = hello(&format!("  Lap\u{0}top\n{}", "x".repeat(500)));
+    let mut said = hello(&format!("  Lap\u{2028}\u{0}top\n{}", "x".repeat(500)));
     said["addresses"] = json!(["8.8.8.8:53", "127.0.0.1:9", "[2001:db8::1]:1"]);
     let laptop = Played::paired(&network, &mut pc, said).await;
     let is_laptop = |it: &Devices| it.devices.iter().any(|it| it.kind == DeviceKind::Laptop);
     let seen = pc.client.until(is_laptop).await.devices.remove(0);
-    assert!(seen.name.starts_with("Laptopx"), "{}", seen.name);
+    assert!(seen.name.starts_with("Lap  top xx"), "{}", seen.name);
     assert_eq!(seen.name.chars().count(), 60);
     let id = seen.id.clone();
     let store = &pc.core().store;
@@ -511,6 +514,157 @@ async fn digits_that_show_are_the_only_ones_of_a_press() {
     let second = exchange(&mut own, Side::Asks, mine, id, "Laptop");
     assert!(timeout(TIMEOUT, second).await.unwrap().is_err());
     assert_eq!(pc.client.until_confirm().await.digits, digits);
+}
+
+/// A network on which a pairing stream the core opens carries next to nothing until its other
+/// end, which the test gets, is read.
+struct Narrow {
+    network: Arc<Network>,
+    ends: mpsc::UnboundedSender<DuplexStream>,
+}
+
+struct NarrowLink {
+    link: Arc<dyn Link>,
+    ends: mpsc::UnboundedSender<DuplexStream>,
+}
+
+impl Links for Narrow {
+    fn start(&self, key: [u8; 32], name: String) -> BoxFuture<'static, io::Result<Started>> {
+        let (starting, ends) = (self.network.start(key, name), self.ends.clone());
+        Box::pin(async move {
+            let (link, events) = starting.await?;
+            let link: Arc<dyn Link> = Arc::new(NarrowLink { link, ends });
+            Ok((link, events))
+        })
+    }
+}
+
+impl Link for NarrowLink {
+    fn id(&self) -> PeerId {
+        self.link.id()
+    }
+
+    fn addresses(&self) -> Vec<SocketAddr> {
+        self.link.addresses()
+    }
+
+    fn set_paired(&self, peers: Vec<(PeerId, Vec<SocketAddr>)>) {
+        self.link.set_paired(peers);
+    }
+
+    fn set_pairing(&self, open: bool) {
+        self.link.set_pairing(open);
+    }
+
+    fn open(&self, to: PeerId) -> BoxFuture<'static, io::Result<Stream>> {
+        self.link.open(to)
+    }
+
+    fn open_pairing(&self, to: PeerTarget) -> BoxFuture<'static, io::Result<(PeerId, Stream)>> {
+        let (opening, ends) = (self.link.open_pairing(to), self.ends.clone());
+        Box::pin(async move {
+            let (with, _) = opening.await?;
+            let (ours, theirs) = duplex(16);
+            ends.send(theirs).unwrap();
+            let (recv, send) = split(ours);
+            let stream = Stream {
+                send: Box::new(send),
+                recv: Box::new(recv),
+            };
+            Ok((with, stream))
+        })
+    }
+
+    fn close(&self) -> BoxFuture<'static, ()> {
+        self.link.close()
+    }
+}
+
+#[tokio::test]
+async fn a_held_back_number_gets_no_second_digits() {
+    let network = Network::new();
+    let (ends, mut held) = mpsc::unbounded_channel();
+    let links = Narrow {
+        network: network.clone(),
+        ends,
+    };
+    let mut pc = Device::start(Arc::new(links), "PC").await;
+    let (other, _, mut own) = both_ask(&mut pc, &network, true).await;
+    let mut stream = held.recv().await.unwrap();
+    let _: ([u8; 32], String) = frame::read(&mut stream).await.unwrap();
+    frame::write(&mut stream, &([1u8; 32], "Laptop"))
+        .await
+        .unwrap();
+    // With the length here the number is on its way, and the rest of it does not fit.
+    let len = stream.read_u32_le().await.unwrap();
+
+    let (id, mine) = (other.id_at(&pc), other.link.id());
+    let second = exchange(&mut own, Side::Asks, mine, id, "Laptop");
+    assert!(timeout(TIMEOUT, second).await.unwrap().is_err());
+    assert!(pc.client.devices().await.pairing.unwrap().confirm.is_none());
+
+    let mut number = vec![0; len as usize];
+    stream.read_exact(&mut number).await.unwrap();
+    pc.client.until_confirm().await;
+}
+
+#[tokio::test]
+async fn picking_a_device_twice_asks_it_once() {
+    let network = Network::new();
+    let mut pc = Device::start(network.clone(), "PC").await;
+    let mut other = Played::start(&network, 7).await;
+    other.link.set_pairing(true);
+    pc.client.call::<DevicePairStart>(Empty {}).await.unwrap();
+    let (id, mine) = (other.id_at(&pc), other.link.id());
+    network.stall(id, mine);
+    let address = other.link.addresses()[0].to_string();
+    let params = DevicePairAddressParams { address };
+    pc.client.ask::<DevicePairAddress>(params.clone()).await;
+    pc.client.ask::<DevicePairAddress>(params).await;
+    pc.client.devices().await;
+    network.heal(id, mine);
+    let mut stream = other.picked().await;
+    exchange(&mut stream, Side::Answers, mine, id, "Laptop")
+        .await
+        .unwrap();
+    pc.client.until_confirm().await;
+    let again = timeout(Duration::from_millis(300), other.picked()).await;
+    assert!(again.is_err(), "it was asked twice");
+}
+
+#[tokio::test]
+async fn two_that_pick_each_other_at_once_pair_over_the_real_link() {
+    for _ in 0..5 {
+        let links = || {
+            Arc::new(IrohLinks {
+                bind: Bind::Loopback,
+            })
+        };
+        let mut pc = Device::start(links(), "PC").await;
+        let mut laptop = Device::start(links(), "Laptop").await;
+        let mut addresses = Vec::new();
+        for device in [&mut pc, &mut laptop] {
+            let started = device.client.call::<DevicePairStart>(Empty {}).await;
+            let address = started.unwrap().addresses.remove(0);
+            addresses.push(DevicePairAddressParams { address });
+        }
+        let to_laptop = addresses.pop().unwrap();
+        let to_pc = addresses.pop().unwrap();
+        // The later one may hear that a device is pairing with it already, which is this one.
+        let _ = tokio::join!(
+            pc.client.call::<DevicePairAddress>(to_laptop),
+            laptop.client.call::<DevicePairAddress>(to_pc),
+        );
+        let digits = pc.client.until_confirm().await.digits;
+        assert_eq!(laptop.client.until_confirm().await.digits, digits);
+        for device in [&mut pc, &mut laptop] {
+            device.client.confirm(true).await.unwrap();
+        }
+        pc.client.until_online(true).await;
+        laptop.client.until_online(true).await;
+        pc.stop(Stop::Quit).await;
+        laptop.stop(Stop::Quit).await;
+    }
 }
 
 /// Makes every `change` of the devices fail in the database.

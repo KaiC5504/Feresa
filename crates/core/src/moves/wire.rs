@@ -242,9 +242,15 @@ pub(crate) async fn read_reply(stream: &mut Stream, device: &str) -> io::Result<
 }
 
 pub(crate) fn one_line(text: &str) -> String {
+    clean(text, MAX_LINE)
+}
+
+/// At most `max` characters of a text of another device, on one line.
+pub(crate) fn clean(text: &str, max: usize) -> String {
     let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
-    let line = text.trim().chars().take(MAX_LINE);
-    line.map(|c| if breaks(c) { ' ' } else { c }).collect()
+    let line = text.replace(breaks, " ");
+    let cut: String = line.trim().chars().take(max).collect();
+    cut.trim_end().to_owned()
 }
 
 /// Runs `work` to its end, saying on `stream` now and then that it is still going on.

@@ -1,16 +1,18 @@
 //! Pairing: one press of Pair a device looks for two minutes and is good for one try, in which
 //! both devices show the same digits and both owners say so.
 
-use std::io;
+use std::io::{self, ErrorKind};
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::pin::Pin;
+use std::sync::{Arc, Weak};
+use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use feresa_link::pairing::{Side, confirm, exchange};
 use feresa_link::{PeerId, PeerTarget, Stream, frame};
 use feresa_protocol::{DeviceId, Devices as DeviceList, FoundDevice, PairConfirm, RpcError};
 use rusqlite::Connection;
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, BufReader, ReadBuf};
 use tokio::sync::{oneshot, watch};
 use tokio::time::{sleep, timeout};
 
@@ -37,8 +39,8 @@ pub(super) struct Pairing {
     pub(super) until_ms: i64,
     /// Dropping it ends whatever still runs for this press; gone once the try has failed.
     open: Option<watch::Sender<()>>,
-    /// Shared by every device being dialed right now.
-    dialing: Arc<()>,
+    /// What is being dialed, each shared by its dial for as long as that runs.
+    dialing: Vec<Weak<PeerTarget>>,
     current: Option<Current>,
     pub(super) confirm: Option<PairConfirm>,
     /// Takes whether the owner sees the same digits.
@@ -53,7 +55,8 @@ struct Current {
     side: Side,
     /// The address it was reached at, where the owner typed one.
     at: Option<SocketAddr>,
-    /// The digits are known, so no other stream may take over: that would be a second try.
+    /// The other device has answered on this stream, so no other may take over. From here on it
+    /// can learn the digits, and one it did not like would give it a second try.
     settled: bool,
     /// The other device's own stream, where both asked. Dropping it before the try ends would
     /// tell that device that pairing stopped here.
@@ -137,6 +140,13 @@ impl State {
         })
     }
 
+    /// Keeps the try of that number to its stream; `false` when it is over already.
+    fn settle(&mut self, number: u64) -> bool {
+        let pairing = self.trying(number);
+        let current = pairing.and_then(|it| it.current.as_mut());
+        current.map(|it| it.settled = true).is_some()
+    }
+
     fn close_pairing(&mut self) {
         self.pairing = None;
         self.set_pairing(false);
@@ -176,7 +186,7 @@ pub(crate) async fn start_pairing(core: &Arc<Core>) -> Result<DeviceList, RpcErr
             press,
             until_ms: now_ms() + PAIRING.as_millis() as i64,
             open: Some(open),
-            dialing: Arc::default(),
+            dialing: Vec::new(),
             current: None,
             confirm: None,
             answer: None,
@@ -243,8 +253,9 @@ pub(crate) async fn pick_address(core: &Arc<Core>, address: &str) -> Result<(), 
     ask_to_pair(core, PeerTarget::Address(address), address.to_string()).await
 }
 
-/// Returns once the device `target` is reached, or cannot be, or the press is over. Only one that
-/// is reached costs the try, so another device can take it meanwhile.
+/// Returns once the device `target` is reached, or cannot be, or the press is over; at once when
+/// it is being dialed already. Only one that is reached costs the try, so another device can take
+/// it meanwhile.
 async fn ask_to_pair(core: &Arc<Core>, target: PeerTarget, name: String) -> Result<(), RpcError> {
     let taken = || conflict("Another device is pairing with this one already.");
     let is_target = |with| target == PeerTarget::Id(with);
@@ -258,7 +269,14 @@ async fn ask_to_pair(core: &Arc<Core>, target: PeerTarget, name: String) -> Resu
         }
         let open = pairing.open.as_ref().map(watch::Sender::subscribe);
         let open = open.ok_or_else(|| conflict(PRESS_FIRST))?;
-        (link, pairing.press, open, pairing.dialing.clone())
+        pairing.dialing.retain(|it| it.strong_count() > 0);
+        let is_dialed = |it: &Weak<_>| it.upgrade().is_some_and(|it| *it == target);
+        if pairing.dialing.iter().any(is_dialed) {
+            return Ok(());
+        }
+        let dialing = Arc::new(target);
+        pairing.dialing.push(Arc::downgrade(&dialing));
+        (link, pairing.press, open, dialing)
     };
     let opened = tokio::select! {
         opened = timeout(EXCHANGE, link.open_pairing(target)) => opened,
@@ -301,7 +319,7 @@ pub(super) fn asked_to_pair(core: &Arc<Core>, from: PeerId, stream: Stream) {
         return;
     };
     let press = pairing.press;
-    let dials = Arc::strong_count(&pairing.dialing) > 1;
+    let dials = pairing.dialing.iter().any(|it| it.strong_count() > 0);
     let trying = pairing.current.is_some();
     let open = pairing.open.as_ref().map(watch::Sender::subscribe);
     if !dials && !trying {
@@ -424,16 +442,16 @@ async fn agree(
         (state.link(), state.name.clone())
     };
     let mine = link.map_err(|_| left("This device"))?.id();
+    let settling = core.clone();
+    stream.recv = Box::new(Heard {
+        recv: stream.recv,
+        first: Some(move || settling.devices.state().settle(number)),
+    });
     let agreed = timeout(EXCHANGE, exchange(&mut stream, side, mine, with, &name)).await;
     let agreed = agreed.map_err(io::Error::from).flatten().map_err(|err| {
         tracing::warn!("pairing broke off: {}", one_line(&err.to_string()));
         left("The other device")
     })?;
-    if let Some(pairing) = core.devices.state().trying(number)
-        && let Some(current) = &mut pairing.current
-    {
-        current.settled = true;
-    }
 
     let name = name_or_id(&agreed.name, with);
     let (answer, answered) = oneshot::channel();
@@ -470,6 +488,30 @@ async fn agree(
         Ok(true) => Ok(name),
         Ok(false) => Err(DIFFERENT.into()),
         Err(_) => Err(left(&name)),
+    }
+}
+
+/// Calls `first` when the first bytes come, and passes them on only if that says to.
+struct Heard<R, F> {
+    recv: R,
+    first: Option<F>,
+}
+
+impl<R: AsyncRead + Unpin, F: FnOnce() -> bool + Unpin> AsyncRead for Heard<R, F> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let before = buf.filled().len();
+        ready!(Pin::new(&mut self.recv).poll_read(cx, buf))?;
+        if buf.filled().len() > before
+            && let Some(first) = self.first.take()
+            && !first()
+        {
+            return Poll::Ready(Err(ErrorKind::ConnectionAborted.into()));
+        }
+        Poll::Ready(Ok(()))
     }
 }
 

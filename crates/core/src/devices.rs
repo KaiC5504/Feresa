@@ -334,7 +334,8 @@ impl Devices {
     }
 
     /// Ends the pairing and the link, and lets what is being done for other devices finish for up
-    /// to ten seconds. Nothing of it runs once this returns.
+    /// to ten seconds. No task of it runs once this returns; a write to the database or to a file
+    /// that one had begun may still be finishing.
     pub(crate) async fn close(core: &Arc<Core>) {
         let (link, serving, minding) = {
             let mut state = core.devices.state();
@@ -407,10 +408,8 @@ fn device_id(peer: PeerId) -> DeviceId {
 
 /// A name as it is shown and kept; `None` when nothing is left of it.
 fn clean_name(name: &str) -> Option<String> {
-    let name: String = name.chars().filter(|c| !c.is_control()).collect();
-    let name: String = name.trim().chars().take(MAX_NAME).collect();
-    let name = name.trim_end();
-    (!name.is_empty()).then(|| name.to_owned())
+    let name = wire::clean(name, MAX_NAME);
+    (!name.is_empty()).then_some(name)
 }
 
 fn name_or_id(name: &str, id: PeerId) -> String {
