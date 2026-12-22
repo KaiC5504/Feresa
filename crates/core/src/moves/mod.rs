@@ -9,7 +9,9 @@ pub mod ignored;
 mod plan;
 mod receive;
 pub mod records;
+mod recover;
 mod send;
+mod undo;
 pub mod wire;
 pub mod work;
 
@@ -28,6 +30,7 @@ use tokio::time::Instant;
 pub use self::carried::{FilesUndo, FilesUndone, Hashes, Packed};
 pub(crate) use self::check::check;
 pub(crate) use self::receive::{arriving_in, expects};
+pub(crate) use self::recover::{meet, recover, take};
 pub(crate) use self::send::{call_off, cancel, forget_work, is_as_sent, start, turn_ended};
 use self::wire::{Answer, Ask};
 use crate::Core;
@@ -44,11 +47,10 @@ pub(crate) async fn answer(core: Arc<Core>, from: DeviceId, ask: Ask) -> Answer 
         Ask::Prepare(prepare) => receive::prepare(&core, from, prepare).await,
         Ask::Install { move_id } => receive::install(&core, &from, &move_id).await,
         Ask::Go { move_id } => receive::go(&core, &from, &move_id).await,
-        Ask::Cancel { move_id } => receive::cancel(&core, &from, &move_id).await,
+        Ask::Cancel { move_id } => undo::cancel(&core, &from, &move_id).await,
         Ask::WhatOf { move_id } => what_of(&core, &from, move_id).await,
-        Ask::Hello(_) | Ask::Epochs(_) => {
-            Answer::Refused("The other device cannot answer that.".into())
-        }
+        Ask::Epochs(theirs) => recover::compare(&core, &from, theirs).await,
+        Ask::Hello(_) => Answer::Refused("The other device cannot answer that.".into()),
     }
 }
 
@@ -81,15 +83,6 @@ pub(crate) async fn list(core: &Core) -> anyhow::Result<Vec<Move>> {
         }
     }
     Ok(moves)
-}
-
-/// Clears what moves that are over left in the data folder of a core that did not end by itself.
-/// Before anything moves again.
-pub(crate) async fn clean_up(core: &Arc<Core>) {
-    delete_folder(&core.config.data_dir.join(send::OUTGOING_DIR)).await;
-    if let Err(err) = receive::tidy(core).await {
-        tracing::error!("cannot clear what is left of earlier moves: {err:#}");
-    }
 }
 
 /// The moves this core has under way.
@@ -125,6 +118,8 @@ impl UnderWay {
 #[derive(Default)]
 struct Arriving {
     cancelled: AtomicBool,
+    /// Something repeats its undo until that worked.
+    undoing: AtomicBool,
     held: tokio::sync::Mutex<()>,
 }
 

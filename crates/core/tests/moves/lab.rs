@@ -1,9 +1,10 @@
 //! Two paired devices with the fake claude, a project on one or both, and a session on the PC.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -11,6 +12,7 @@ use feresa_agents::claude::folder_name;
 use feresa_agents::host::LocalHost;
 use feresa_agents::{AgentDriver, ClaudeDriver, Install, Running, ThreadStart, find_claude};
 use feresa_core::claude_home::{ClaudeHome, HomeStatus, SystemClaudeHome};
+use feresa_core::store::moves::{self, MoveState};
 use feresa_core::store::{sessions, threads};
 use feresa_link::PeerId;
 use feresa_link::memory::Network;
@@ -61,8 +63,18 @@ impl ClaudeHome for Home {
 /// The fake claude, which takes as long to start as the test says.
 struct Slow {
     claude: ClaudeDriver,
-    by_ms: Arc<AtomicU64>,
+    starting: Arc<Starting>,
 }
+
+/// How the agents of one device start.
+#[derive(Default)]
+pub struct Starting {
+    /// How long it takes, or `NEVER`.
+    pub after_ms: AtomicU64,
+    pub count: AtomicUsize,
+}
+
+pub const NEVER: u64 = u64::MAX;
 
 impl AgentDriver for Slow {
     fn kind(&self) -> AgentKind {
@@ -70,10 +82,14 @@ impl AgentDriver for Slow {
     }
 
     fn start(&self, spec: ThreadStart, id: &str) -> BoxFuture<'static, io::Result<Running>> {
-        let wait = Duration::from_millis(self.by_ms.load(Ordering::SeqCst));
+        self.starting.count.fetch_add(1, Ordering::SeqCst);
+        let after_ms = self.starting.after_ms.load(Ordering::SeqCst);
         let starting = self.claude.start(spec, id);
         Box::pin(async move {
-            tokio::time::sleep(wait).await;
+            if after_ms == NEVER {
+                return Err(io::Error::other("it does not start"));
+            }
+            tokio::time::sleep(Duration::from_millis(after_ms)).await;
             starting.await
         })
     }
@@ -83,15 +99,13 @@ impl AgentDriver for Slow {
     }
 }
 
-/// What is free on every drive of a device whose room the test sets.
-pub static ROOM: AtomicU64 = AtomicU64::new(u64::MAX);
+/// What is free for the folders below each of these; everywhere else there is plenty.
+static ROOM: Mutex<Vec<(PathBuf, u64)>> = Mutex::new(Vec::new());
 
-fn room(_: &Path) -> io::Result<u64> {
-    Ok(ROOM.load(Ordering::SeqCst))
-}
-
-fn plenty(_: &Path) -> io::Result<u64> {
-    Ok(u64::MAX)
+fn room(folder: &Path) -> io::Result<u64> {
+    let all = ROOM.lock().unwrap();
+    let known = all.iter().rev().find(|(it, _)| folder.starts_with(it));
+    Ok(known.map_or(u64::MAX, |(_, bytes)| *bytes))
 }
 
 pub struct Lab {
@@ -100,8 +114,8 @@ pub struct Lab {
     pub pc: Device,
     pub laptop: Device,
     pub laptop_home: Arc<Home>,
-    /// How long an agent takes to start on the PC, in milliseconds.
-    pub pc_starts_after: Arc<AtomicU64>,
+    pub pc_agents: Arc<Starting>,
+    pub laptop_agents: Arc<Starting>,
     /// Paired under these ids.
     pub pc_id: DeviceId,
     pub laptop_id: DeviceId,
@@ -117,14 +131,11 @@ pub struct Begin {
     pub worktree: bool,
     /// The laptop has the project too.
     pub on_both: bool,
-    /// The laptop has only the room of `ROOM`.
-    pub limited: bool,
 }
 
 pub const WORKTREE: Begin = Begin {
     worktree: true,
     on_both: true,
-    limited: false,
 };
 pub const FOLDER: Begin = Begin {
     worktree: false,
@@ -155,26 +166,26 @@ impl Lab {
                 change: Mutex::new(|_| ()),
             })
         };
-        let set_up = |home: Arc<Home>, limited: bool, slow: &Arc<AtomicU64>| -> Setup {
-            let (install, by_ms) = (install.clone(), slow.clone());
+        let set_up = |home: Arc<Home>, agents: &Arc<Starting>| -> Setup {
+            let (install, starting) = (install.clone(), agents.clone());
             Arc::new(move |config| {
                 config.drivers.register(Arc::new(Slow {
                     claude: ClaudeDriver {
                         install: install.clone(),
                         host: LocalHost::new(None),
                     },
-                    by_ms: by_ms.clone(),
+                    starting: starting.clone(),
                 }));
                 config.claude_home = home.clone();
-                config.free_space = if limited { room } else { plenty };
+                config.free_space = room;
                 config.backup_dir = Some(config.data_dir.with_file_name("backups"));
             })
         };
         let laptop_home = home();
-        let pc_starts_after = Arc::default();
+        let (pc_agents, laptop_agents) = (Arc::default(), Arc::default());
         let (at_pc, at_laptop) = (
-            set_up(home(), false, &pc_starts_after),
-            set_up(laptop_home.clone(), begin.limited, &Arc::default()),
+            set_up(home(), &pc_agents),
+            set_up(laptop_home.clone(), &laptop_agents),
         );
         let mut pc = Device::start_with(network.clone(), "PC", at_pc).await;
         let mut laptop = Device::start_with(network.clone(), "Laptop", at_laptop).await;
@@ -200,7 +211,8 @@ impl Lab {
             pc,
             laptop,
             laptop_home,
-            pc_starts_after,
+            pc_agents,
+            laptop_agents,
             pc_id,
             laptop_id,
             project,
@@ -223,6 +235,13 @@ impl Lab {
     pub fn peers(&self) -> (PeerId, PeerId) {
         let peer = |id: &DeviceId| id.0.parse().unwrap();
         (peer(&self.pc_id), peer(&self.laptop_id))
+    }
+
+    /// What is free on the drive of the laptop's data folder.
+    pub fn set_laptops_room(&self, bytes: u64) {
+        let folder = self.laptop.data_dir();
+        let folder = folder.parent().unwrap().to_owned();
+        ROOM.lock().unwrap().push((folder, bytes));
     }
 
     pub fn change_laptops_claude(&self, change: fn(&mut HomeStatus)) {
@@ -375,6 +394,116 @@ impl Way<'_> {
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+    }
+}
+
+/// What a device has of the session and around it, which a move that failed must not change.
+pub async fn picture(lab: &Lab, device: &Device, name: &str) -> BTreeMap<String, String> {
+    let mut all = files(lab, name);
+    let root = lab.root.join(name);
+    for args in [
+        &["for-each-ref"][..],
+        &["worktree", "list", "--porcelain"],
+        &["config", "--local", "--list"],
+        &["status", "--porcelain"],
+    ] {
+        all.insert(format!("git {args:?}"), git(&root.join("app"), args));
+    }
+    let ours = folder_name(&root);
+    for folder in std::fs::read_dir(conversations()).unwrap() {
+        let folder = folder.unwrap();
+        if folder.file_name().to_string_lossy().starts_with(&ours) {
+            note(conversations(), &folder.path(), &mut all);
+        }
+    }
+    let rows = device.core().store.call(|db| {
+        let mut rows = Vec::new();
+        for table in ["projects", "sessions", "threads", "items", "terminals"] {
+            let mut read = db.prepare(&format!("SELECT * FROM {table} ORDER BY id"))?;
+            let columns = read.column_count();
+            let found = read.query_map([], |row| {
+                let values = (0..columns).map(|at| row.get_ref(at).map(|it| format!("{it:?}")));
+                Ok(values.collect::<Result<Vec<_>, _>>()?.join(", "))
+            })?;
+            for (at, row) in found.enumerate() {
+                rows.push((format!("{table} {at}"), row?));
+            }
+        }
+        Ok(rows)
+    });
+    all.extend(rows.await.unwrap());
+    all
+}
+
+pub fn files(lab: &Lab, name: &str) -> BTreeMap<String, String> {
+    let mut all = BTreeMap::new();
+    let root = lab.root.join(name);
+    note(&root, &root, &mut all);
+    all
+}
+
+fn note(root: &Path, folder: &Path, all: &mut BTreeMap<String, String>) {
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.strip_prefix(root).unwrap().display().to_string();
+        if path.is_dir() {
+            all.insert(name.clone(), "a folder".into());
+            if !name.ends_with(".git") {
+                note(root, &path, all);
+            }
+        } else {
+            let text = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned();
+            all.insert(name, text);
+        }
+    }
+}
+
+/// What the two pictures do not have in common.
+pub fn changes(before: &BTreeMap<String, String>, now: &BTreeMap<String, String>) -> Vec<String> {
+    let mut changes = Vec::new();
+    for name in before.keys().chain(now.keys()) {
+        if before.get(name) != now.get(name) && !changes.iter().any(|it: &String| it == name) {
+            changes.push(name.clone());
+        }
+    }
+    changes
+}
+
+/// Waits until nothing of a move is left in the data folder.
+pub async fn until_clear(device: &Device) {
+    let deadline = Instant::now() + TIMEOUT;
+    let left = |folder: &str| match std::fs::read_dir(device.data_dir().join(folder)) {
+        Ok(inside) => inside.count(),
+        Err(_) => 0,
+    };
+    while left("incoming") + left("outgoing") > 0 {
+        assert!(Instant::now() < deadline, "something is still staged");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// The states of every move the device knows of, oldest first.
+pub async fn states(device: &Device) -> Vec<MoveState> {
+    let read = device.core().store.call(|db| {
+        let mut read = db.prepare("SELECT id FROM moves ORDER BY created_ms, rowid")?;
+        let ids = read.query_map([], |row| row.get::<_, String>(0))?;
+        let ids = ids.collect::<Result<Vec<_>, _>>()?;
+        let rows = ids.into_iter().map(|id| moves::get(db, &MoveId(id)));
+        let rows = rows.collect::<anyhow::Result<Vec<_>>>()?;
+        Ok(rows.into_iter().flatten().map(|row| row.state).collect())
+    });
+    read.await.unwrap()
+}
+
+pub async fn until_state(device: &Device, wanted: MoveState) {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let now = states(device).await;
+        if now.last() == Some(&wanted) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "never {wanted:?}: {now:?}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
 

@@ -1,6 +1,6 @@
 use feresa_protocol::{
-    Empty, Move, MoveCheck, RpcError, SessionMoveCancelParams, SessionMoveCheckParams,
-    SessionMoveParams,
+    Empty, Move, MoveCheck, RpcError, Session, SessionMoveCancelParams, SessionMoveCheckParams,
+    SessionMoveParams, SessionTakeParams,
 };
 
 use crate::moves;
@@ -21,6 +21,10 @@ pub(super) async fn start(ctx: Ctx, params: SessionMoveParams) -> Result<Move, R
 
 pub(super) async fn cancel(ctx: Ctx, params: SessionMoveCancelParams) -> Result<Empty, RpcError> {
     moves::cancel(&ctx.core, &params.session_id).await
+}
+
+pub(super) async fn take(ctx: Ctx, params: SessionTakeParams) -> Result<Session, RpcError> {
+    moves::take(&ctx.core, &params.session_id).await
 }
 
 pub(super) async fn list(ctx: Ctx, _: Empty) -> Result<Vec<Move>, RpcError> {

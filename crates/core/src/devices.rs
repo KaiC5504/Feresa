@@ -310,6 +310,12 @@ impl Devices {
         self.state().named(id).to_owned()
     }
 
+    /// `None` while the link is not open.
+    pub(crate) fn own_id(&self) -> Option<DeviceId> {
+        let link = self.state().link.clone()?;
+        Some(device_id(link.id()))
+    }
+
     fn is_paired(&self, id: &DeviceId) -> bool {
         self.state().paired.iter().any(|it| it.id == *id)
     }
@@ -614,7 +620,10 @@ async fn say_hello(core: Arc<Core>, to: DeviceId) {
         () = core.devices.closing() => return,
     };
     match answer {
-        Ok(Answer::Hello(theirs)) => hear(&core, to, theirs).await,
+        Ok(Answer::Hello(theirs)) => {
+            hear(&core, to.clone(), theirs).await;
+            moving::meet(&core, &to).await;
+        }
         Ok(_) => tracing::warn!("a device answered a Hello with something else"),
         Err(err) => tracing::warn!("a Hello was not answered: {err}"),
     }

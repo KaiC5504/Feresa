@@ -324,6 +324,23 @@ pub fn set_place(
     get(db, id)
 }
 
+/// Every session that runs on this device, with its epoch.
+pub fn running_here(db: &Connection) -> anyhow::Result<Vec<(SessionId, u64)>> {
+    let mut statement =
+        db.prepare_cached("SELECT id, epoch FROM sessions WHERE place_json IS NULL")?;
+    let rows = statement.query_map([], |row| {
+        Ok((SessionId(row.get(0)?), row.get::<_, i64>(1)?))
+    })?;
+    rows.map(|row| {
+        let (id, epoch) = row?;
+        Ok((
+            id,
+            u64::try_from(epoch).context("a stored epoch is negative")?,
+        ))
+    })
+    .collect()
+}
+
 /// Whether the session may run on this device; `false` when there is no such session.
 pub fn runs_here(db: &Connection, id: &SessionId) -> anyhow::Result<bool> {
     Ok(place(db, id)?.is_some_and(|(place, _)| place.is_here()))

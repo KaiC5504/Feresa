@@ -23,11 +23,11 @@ use feresa_protocol::{
     GithubStatusGet, GithubSummaryGet, GithubWriteIssue, GithubWriteIssueStop, Hello, ImageGet,
     MoveList, PlanAnswer, ProjectAdd, ProjectCommands, ProjectList, ProjectRemove, ProjectReorder,
     ProjectUpdate, QuestionAnswer, RpcError, SessionCreate, SessionDelete, SessionDeleteCheck,
-    SessionList, SessionMove, SessionMoveCancel, SessionMoveCheck, SessionReorder, SessionUpdate,
-    TerminalClose, TerminalCreate, TerminalDetach, TerminalInput, TerminalList, TerminalResize,
-    ThreadClose, ThreadContext, ThreadCreate, ThreadItems, ThreadList, ThreadMarkRead, ThreadOpen,
-    ThreadPrewarm, ThreadRemoteControl, ThreadRename, ThreadRetry, ThreadSend, ThreadSendNow,
-    ThreadSetMode, ThreadSetModel, ThreadStop, ThreadStopTask,
+    SessionList, SessionMove, SessionMoveCancel, SessionMoveCheck, SessionReorder, SessionTake,
+    SessionUpdate, TerminalClose, TerminalCreate, TerminalDetach, TerminalInput, TerminalList,
+    TerminalResize, ThreadClose, ThreadContext, ThreadCreate, ThreadItems, ThreadList,
+    ThreadMarkRead, ThreadOpen, ThreadPrewarm, ThreadRemoteControl, ThreadRename, ThreadRetry,
+    ThreadSend, ThreadSendNow, ThreadSetMode, ThreadSetModel, ThreadStop, ThreadStopTask,
 };
 
 use crate::router::{Router, bad_request};
@@ -114,6 +114,7 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<SessionMoveCheck, _, _>(moves::check);
     router.on::<SessionMove, _, _>(moves::start);
     router.on::<SessionMoveCancel, _, _>(moves::cancel);
+    router.on::<SessionTake, _, _>(moves::take);
     router.on::<MoveList, _, _>(moves::list);
 }
 

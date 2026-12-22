@@ -10,6 +10,9 @@ mod common;
 #[path = "../common/pair.rs"]
 mod pair;
 
+mod failing;
 mod lab;
+mod recovering;
+mod refused;
 mod there;
 mod waiting;

@@ -107,6 +107,17 @@ pub fn unfinished(db: &Connection) -> anyhow::Result<Vec<MoveRow>> {
     Ok(rows)
 }
 
+/// Those of the outgoing attempts that did not hand the session over, oldest first.
+pub fn cancelled(db: &Connection) -> anyhow::Result<Vec<MoveRow>> {
+    let mut statement = db.prepare_cached(&format!(
+        "SELECT {COLUMNS} FROM moves WHERE outgoing AND state = ?1 ORDER BY created_ms, rowid"
+    ))?;
+    let rows = statement
+        .query_map([sql_name(&MoveState::Cancelled)?], from_row)?
+        .collect::<Result<_, _>>()?;
+    Ok(rows)
+}
+
 /// The attempt that last gave the session away.
 pub fn last_handed_over(db: &Connection, session: &SessionId) -> anyhow::Result<Option<MoveRow>> {
     let mut statement = db.prepare_cached(&format!(
@@ -172,6 +183,22 @@ pub fn hand_over(db: &mut Connection, id: &MoveId) -> anyhow::Result<Session> {
         .context("the moving session is gone")?;
     tx.commit()?;
     Ok(session)
+}
+
+/// Ends an attempt that was handed over, but whose go was never answered, for the owner takes the
+/// session back. The caller unlocks the session in the same transaction.
+pub fn take_back(tx: &Connection, id: &MoveId) -> anyhow::Result<()> {
+    let changed = tx.execute(
+        "UPDATE moves SET state = ?2, updated_ms = ?3 WHERE id = ?1 AND outgoing AND state = ?4",
+        params![
+            id.0,
+            sql_name(&MoveState::Cancelled)?,
+            now_ms(),
+            sql_name(&MoveState::Moved)?
+        ],
+    )?;
+    ensure!(changed == 1, "move {} was not handed over", id.0);
+    Ok(())
 }
 
 fn names(states: &[MoveState]) -> anyhow::Result<Vec<String>> {

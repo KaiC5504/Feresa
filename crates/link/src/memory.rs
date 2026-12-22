@@ -33,6 +33,8 @@ struct State {
     found: BTreeSet<Pair>,
     connections: Vec<Connection>,
     replies_to_drop: HashMap<PeerId, Losses>,
+    /// How many more streams a device opens before it is cut from the one it opens then.
+    opens_left: HashMap<PeerId, usize>,
     /// Told of every change, for the opens that wait out a stall.
     settled: watch::Sender<()>,
     last_start: u16,
@@ -110,6 +112,11 @@ impl Network {
         self.state().replies_to_drop.insert(from, losses);
     }
 
+    /// Lets `from` open `after` more streams, and cuts it from the device it opens the next to.
+    pub fn cut_at_open(&self, from: PeerId, after: usize) {
+        self.state().opens_left.insert(from, after);
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         // A device's panic must not turn into a second one while its link is dropped.
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
@@ -163,6 +170,17 @@ impl Network {
         };
         if !accepted {
             return Err(refused());
+        }
+
+        match state.opens_left.get_mut(&from) {
+            Some(0) => {
+                state.opens_left.remove(&from);
+                state.cut.insert(between);
+                state.settle();
+                return Err(io::Error::new(ErrorKind::HostUnreachable, "cut"));
+            }
+            Some(left) => *left -= 1,
+            None => {}
         }
 
         state.last_connection += 1;

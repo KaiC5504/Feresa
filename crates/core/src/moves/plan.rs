@@ -47,6 +47,8 @@ pub(super) struct Incoming {
     pub prepare: Option<Prepare>,
     pub target: Option<Target>,
     pub installing: bool,
+    /// Nothing but its undo follows.
+    pub undoing: bool,
     pub landed: Option<Landed>,
     /// Ignored files changed here, which stayed as they were.
     pub stayed: Vec<String>,
