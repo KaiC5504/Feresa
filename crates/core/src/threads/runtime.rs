@@ -388,6 +388,7 @@ impl ThreadTask {
             link: running.link,
             version,
         });
+        self.restore_background().await;
         // Timers from the old core start again from zero.
         if !self.busy && !self.cut_off {
             self.set_idle(true);
@@ -1605,6 +1606,27 @@ impl ThreadTask {
             self.set_idle(false);
         } else if !self.busy && !self.cut_off && self.agent.is_some() {
             self.set_idle(true);
+        }
+    }
+
+    /// The count is kept only as long as a core runs, so one that takes an agent over sets it again.
+    async fn restore_background(&mut self) {
+        let agents = self.state.meta.background_agents;
+        if agents == 0 {
+            return;
+        }
+        let id = self.id.clone();
+        let saved = self
+            .core
+            .commit(move |db, out| {
+                if let Some(change) = threads::restore_background(db, &id, agents)? {
+                    change.announce(out);
+                }
+                Ok(())
+            })
+            .await;
+        if let Err(err) = saved {
+            tracing::error!(thread = %self.id.0, "restoring the chat's background agents failed: {err:#}");
         }
     }
 

@@ -1,3 +1,5 @@
+import type { Session } from "../protocol/Session";
+
 type Placed = { id: string; position: number };
 type Pinnable = Placed & { pinned?: boolean; pinned_position?: number };
 
@@ -8,6 +10,20 @@ function byId(a: Placed, b: Placed): number {
 /** The sidebar's order: by position, then by id, as the core lists them. */
 export function byPosition(a: Placed, b: Placed): number {
   return a.position - b.position || byId(a, b);
+}
+
+/** The groups a project's list shows its sessions in, first to last; the core lifts by the same ones. */
+const GROUPS = ["active", "done", "idle"] as const;
+export type SessionGroup = (typeof GROUPS)[number];
+
+/** Active while a turn is under way, waiting on the owner included; done once it ends, until it is seen. */
+export function groupOf(status: Session["status"], unread: boolean): SessionGroup {
+  if (status === "running" || status === "needs_you") return "active";
+  return unread ? "done" : "idle";
+}
+
+export function byGroup(a: SessionGroup, b: SessionGroup): number {
+  return GROUPS.indexOf(a) - GROUPS.indexOf(b);
 }
 
 /** Where a pinned session sits in the Pinned list; its project place when the core sent none. */
