@@ -70,6 +70,7 @@ fn write_app(folder: &Path, version: u32) {
         folder.join("part").join("src").join("lib.rs"),
         "pub fn one() -> u32 { 1 }\n",
     );
+    write(folder.join("part").join("build.rs"), "fn main() {}\n");
 }
 
 fn copies_of(target: &Path, package: &str) -> usize {
@@ -88,15 +89,16 @@ fn old_copies_go_and_the_next_build_has_nothing_to_do() {
     // Another output of the same crates, and older than the build after it.
     succeeded(cargo(&app, &["check"]));
     let incremental = || folders(&target.join("debug").join("incremental")).len();
-    assert_eq!((copies_of(&target, "app"), incremental()), (4, 8));
+    assert_eq!((copies_of(&target, "app"), incremental()), (4, 11));
 
     let Outcome::Done(Some(aside)) = clear_old(&app, &target).unwrap() else {
         panic!("nothing was cleared");
     };
     assert_eq!(aside, dir.path().join(".deleting-app"));
     assert_eq!(copies_of(&target, "app"), 2);
-    assert_eq!(copies_of(&target, "part"), 2);
-    assert_eq!(incremental(), 4);
+    // Both libraries, the build script and its run.
+    assert_eq!(copies_of(&target, "part"), 4);
+    assert_eq!(incremental(), 5);
     for command in ["build", "check"] {
         let said = succeeded(cargo(&app, &[command]));
         assert!(
@@ -119,6 +121,57 @@ fn old_copies_go_and_the_next_build_has_nothing_to_do() {
 }
 
 #[test]
+fn an_older_copy_that_a_newest_one_was_built_from_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path().join("app");
+    let target = app.join("target");
+    write_app(&app, 1);
+    let base = "base = { path = \"../base\" }\n";
+    let part = app.join("part").join("Cargo.toml");
+    let text = fs::read_to_string(&part).unwrap();
+    write(part, &format!("{text}[dependencies]\n{base}"));
+    let manifest = app.join("Cargo.toml");
+    let text = fs::read_to_string(&manifest).unwrap();
+    let with_feature = "base = { path = \"base\", features = [\"more\"] }\n";
+    write(manifest, &format!("{text}{with_feature}"));
+    write(
+        app.join("base").join("Cargo.toml"),
+        "[package]\nname = \"base\"\nversion = \"1.0.0\"\nedition = \"2024\"\n[features]\nmore = []\n",
+    );
+    write(app.join("base").join("src").join("lib.rs"), "");
+    succeeded(cargo(&app, &["build"]));
+    // `base` without the feature gives `part` a second, newer copy, which `app` does not use.
+    succeeded(cargo(&app, &["build", "-p", "part"]));
+    let copies = copies_of(&target, "part");
+
+    clear_old(&app, &target).unwrap();
+    assert_eq!(copies_of(&target, "part"), copies);
+    let said = succeeded(cargo(&app, &["build"]));
+    assert!(!said.contains("Compiling"), "{said}");
+}
+
+#[test]
+fn a_repository_put_into_cargos_folder_keeps_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path().join("app");
+    let target = app.join("target");
+    write_app(&app, 1);
+    succeeded(cargo(&app, &["build"]));
+    let cloned_by_script = target.join("debug").join("build").join("dep").join("out");
+    write(cloned_by_script.join(".git").join("HEAD"), "");
+    let compared = target.join("compare").join("base");
+    write(compared.join(".git"), "gitdir: elsewhere");
+    assert_eq!(clear_all(&app, &target).unwrap(), Outcome::Done(None));
+    assert!(target.join("debug").exists() && compared.join(".git").exists());
+
+    fs::remove_dir_all(target.join("compare")).unwrap();
+    assert!(matches!(
+        clear_all(&app, &target).unwrap(),
+        Outcome::Done(Some(_))
+    ));
+}
+
+#[test]
 fn a_running_build_is_left_alone_and_one_that_starts_meanwhile_waits() {
     let dir = tempfile::tempdir().unwrap();
     let app = dir.path().join("app");
@@ -137,7 +190,7 @@ fn a_running_build_is_left_alone_and_one_that_starts_meanwhile_waits() {
     write(app.join("go"), "");
     succeeded(build);
 
-    let locks = hold(&app, &target, &profiles(&target)).unwrap().unwrap();
+    let locks = lock(&profiles(&target)).unwrap().unwrap();
     assert_eq!(locks.len(), LOCKS.len());
     write(
         app.join("src").join("lib.rs"),

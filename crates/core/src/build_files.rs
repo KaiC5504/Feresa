@@ -45,7 +45,8 @@ const RULES: Rules = Rules {
 #[derive(Default)]
 struct Seen {
     due: Option<Instant>,
-    cleared: Option<Instant>,
+    /// When all of each of its Cargo folders went.
+    cleared: HashMap<PathBuf, Instant>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -152,6 +153,7 @@ async fn keep_worktree_small(
         }
         let lately = seen
             .cleared
+            .get(&target)
             .is_some_and(|at| at.elapsed() < CLEAR_ALL_EVERY);
         if lately || !is_over(&target, rules.limit).await {
             continue;
@@ -162,7 +164,7 @@ async fn keep_worktree_small(
             Outcome::Done(None) => {}
             Outcome::Done(Some(aside)) => {
                 tracing::info!("cleared all of {shown}");
-                seen.cleared = Some(Instant::now());
+                seen.cleared.insert(target.clone(), Instant::now());
                 delete(core, aside).await?;
             }
         }
@@ -234,12 +236,17 @@ async fn apart(
 /// waits for the few seconds this takes.
 fn clear_old(worktree: &Path, target: &Path) -> io::Result<Outcome> {
     let profiles = profiles(target);
-    let Some(_locks) = hold(worktree, target, &profiles)? else {
+    let Some(_locks) = lock(&profiles)? else {
         return Ok(Outcome::Busy);
     };
     let old: Vec<PathBuf> = profiles.iter().flat_map(|dir| old::copies(dir)).collect();
     if old.is_empty() {
         return Ok(Outcome::Done(None));
+    }
+    // Cargo lets go of its locks before it runs what it built, so they alone do not tell; and as
+    // late as this, since Windows moves a folder with a running program in it.
+    if programs::any_of(worktree, target)? {
+        return Ok(Outcome::Busy);
     }
     let aside = aside(worktree)?;
     fs::create_dir(&aside)?;
@@ -252,13 +259,21 @@ fn clear_old(worktree: &Path, target: &Path) -> io::Result<Outcome> {
 }
 
 fn clear_all(worktree: &Path, target: &Path) -> io::Result<Outcome> {
-    // Windows moves no folder with an open file in it, so the locks go first; a build that takes
-    // them right then keeps the folder where it is in the same way.
-    match hold(worktree, target, &profiles(target))? {
-        Some(locks) => drop(locks),
-        None => return Ok(Outcome::Busy),
+    let profiles = profiles(target);
+    if let Some(repo) = repository_in(target, &profiles)? {
+        tracing::info!("{} stays: {} is in it", target.display(), repo.display());
+        return Ok(Outcome::Done(None));
     }
     let aside = aside(worktree)?;
+    let Some(locks) = lock(&profiles)? else {
+        return Ok(Outcome::Busy);
+    };
+    if programs::any_of(worktree, target)? {
+        return Ok(Outcome::Busy);
+    }
+    // Windows moves no folder with an open file in it, so the locks go first; a build that takes
+    // them right then keeps the folder where it is in the same way.
+    drop(locks);
     match fs::rename(target, &aside) {
         Ok(()) => Ok(Outcome::Done(Some(aside))),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Outcome::Done(None)),
@@ -267,6 +282,25 @@ fn clear_all(worktree: &Path, target: &Path) -> io::Result<Outcome> {
             Ok(Outcome::Busy)
         }
     }
+}
+
+/// A clone or worktree someone put into Cargo's folder, whose work git here knows nothing of. What
+/// a build script cloned is build output.
+fn repository_in(target: &Path, profiles: &[PathBuf]) -> io::Result<Option<PathBuf>> {
+    let built: HashSet<PathBuf> = profiles.iter().map(|dir| dir.join("build")).collect();
+    let mut left = vec![target.to_path_buf()];
+    while let Some(dir) = left.pop() {
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            if entry.file_name() == ".git" {
+                return Ok(Some(dir));
+            }
+            if entry.file_type()?.is_dir() && !built.contains(&entry.path()) {
+                left.push(entry.path());
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// Beside the worktree, so on its drive and out of sight of its git.
@@ -297,8 +331,8 @@ fn folders(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Cargo's locks on all of `profiles`; `None` while something builds, tests or runs there.
-fn hold(worktree: &Path, target: &Path, profiles: &[PathBuf]) -> io::Result<Option<Vec<File>>> {
+/// Cargo's locks on all of `profiles`; `None` while something builds there.
+fn lock(profiles: &[PathBuf]) -> io::Result<Option<Vec<File>>> {
     let mut held = Vec::new();
     for path in profiles
         .iter()
@@ -315,9 +349,7 @@ fn hold(worktree: &Path, target: &Path, profiles: &[PathBuf]) -> io::Result<Opti
             Err(TryLockError::Error(err)) => return Err(err),
         }
     }
-    // Cargo lets go of its locks before it runs what it built, so they alone do not tell.
-    let busy = programs::any_of(worktree, target)?;
-    Ok((!busy).then_some(held))
+    Ok(Some(held))
 }
 
 #[cfg(test)]

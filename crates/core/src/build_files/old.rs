@@ -105,7 +105,15 @@ fn read(folder: PathBuf) -> Option<Copy> {
         .ok()?;
     let crate_name = files(&folder.join("out"))
         .iter()
-        .find_map(|file| file.strip_suffix(&format!("-{hash}.d")).map(str::to_owned));
+        .filter_map(|file| file.strip_suffix(".d"))
+        // Build scripts go without the hash.
+        .map(|file| {
+            file.strip_suffix(&format!("-{hash}"))
+                .unwrap_or(file)
+                .to_owned()
+        })
+        // What a build script made when it ran can be called anything.
+        .find(|_| !name.starts_with("run-"));
     Some(Copy {
         record: serde_json::from_slice(&record).ok()?,
         output: (package.to_owned(), name.to_owned()),
