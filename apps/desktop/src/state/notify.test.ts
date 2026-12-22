@@ -105,6 +105,16 @@ describe("notifications", () => {
     expect(shown).toHaveLength(1);
   });
 
+  it("a_chat_left_open_gets_no_toast_and_stays_unread_for_the_phone", async () => {
+    const { conn, shown } = start(true);
+    await settle();
+    conn.emit("thread.changed", { ...chat("front", "s1"), unread: true, updated_ms: 5 });
+    conn.emit("thread.alert", alert("front", "s1"));
+    await settle();
+    expect(shown).toEqual([]);
+    expect(conn.calls.filter((c) => c.method === "thread.mark_read")).toEqual([]);
+  });
+
   it("the_chat_in_front_is_not_seen_while_the_start_page_covers_it", async () => {
     const [covered, setCovered] = createSignal(true);
     const { conn, state, shown } = start(true, covered);
@@ -117,6 +127,7 @@ describe("notifications", () => {
     expect(conn.calls.filter((c) => c.method === "thread.mark_read")).toEqual([]);
 
     setCovered(false);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
     await settle();
     expect(conn.calls.filter((c) => c.method === "thread.mark_read")).toHaveLength(1);
   });

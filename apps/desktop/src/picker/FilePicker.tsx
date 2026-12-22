@@ -46,7 +46,8 @@ type RailItem = { label: string; path: string; icon: ChatIconName };
  */
 export function FilePicker(props: { disk: PickerShell; request: PickRequest; projects: Project[] }) {
   const files = props.request.kind === "files";
-  const title = files ? "Attach" : "Add project folder";
+  const one = props.request.one;
+  const title = one?.title ?? (files ? "Attach" : "Add project folder");
   const titleId = createUniqueId();
   const listId = createUniqueId();
   let filterBox: HTMLInputElement | undefined;
@@ -138,7 +139,7 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
       const here = new Set(entries.map((entry) => entry.path));
       const kept = [...ticks()].filter((tick) => here.has(tick) || !samePath(parentOf(tick) ?? "", found.path));
       if (found.file !== undefined) kept.push(found.file);
-      const next = new Set(kept);
+      const next = new Set(one === undefined ? kept : kept.slice(-1));
       if (next.size !== ticks().size || kept.some((tick) => !ticks().has(tick))) setTicks(next);
     });
     if (!again && list !== undefined) list.scrollTop = 0;
@@ -191,7 +192,7 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
       setOpened(answer);
       const newest = [...props.projects].sort((a, b) => b.created_ms - a.created_ms)[0];
       const starts = files
-        ? [localStorage.getItem(LAST_KEY) ?? undefined, place("downloads")]
+        ? [one === undefined ? (localStorage.getItem(LAST_KEY) ?? undefined) : undefined, place("downloads")]
         : [newest && parentOf(newest.path)];
       for (const to of [...starts, place("home"), answer.drives[0]]) {
         if (typing()) break;
@@ -211,8 +212,11 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
     if (parent !== undefined) void go(parent, path());
   };
 
+  const canTick = (entry: DiskEntry) => files && !(one !== undefined && entry.folder);
+
   function toggle(entry: DiskEntry) {
-    const next = new Set(ticks());
+    if (!canTick(entry)) return;
+    const next = new Set(one === undefined || isTicked(entry) ? ticks() : []);
     if (!next.delete(entry.path)) next.add(entry.path);
     setTicks(next);
   }
@@ -229,7 +233,7 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
       setActive(entry.path);
       setMoved(false);
     });
-    if (files && event.target instanceof Element && event.target.closest(".disk-tick") !== null) toggle(entry);
+    if (canTick(entry) && event.target instanceof Element && event.target.closest(".disk-tick") !== null) toggle(entry);
     else choose(entry);
   }
 
@@ -239,6 +243,7 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
     return at !== undefined && parentOf(at) !== undefined ? [at] : [];
   };
   const action = () => {
+    if (one !== undefined) return one.action;
     if (!files) return `Add ${crumbs(path()).at(-1)?.name ?? "folder"}`;
     return ticks().size > 1 ? `Attach ${ticks().size}` : "Attach";
   };
@@ -253,7 +258,7 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
     try {
       await props.disk.finishPicker(id, paths);
       const from = parentOf(paths.at(-1)!);
-      if (files && from !== undefined) localStorage.setItem(LAST_KEY, from);
+      if (files && one === undefined && from !== undefined) localStorage.setItem(LAST_KEY, from);
       props.request.answer(paths);
     } catch (error) {
       setRefused(messageOf(error));
@@ -493,7 +498,7 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
                   class="disk-list"
                   role="listbox"
                   aria-label="Files and folders"
-                  aria-multiselectable={files}
+                  aria-multiselectable={files && one === undefined}
                   aria-busy={waiting() !== undefined}
                   onScroll={(event) => setFirstRow(Math.floor(event.currentTarget.scrollTop / ROW_H))}
                   onMouseDown={(event) => event.preventDefault()}
@@ -516,7 +521,11 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
                             onClick={(event) => onRowClick(event, entry)}
                           >
                             <Show when={files}>
-                              <span class="disk-tick" data-on={isTicked(entry) ? "" : undefined}>
+                              <span
+                                class="disk-tick"
+                                data-on={isTicked(entry) ? "" : undefined}
+                                data-none={canTick(entry) ? undefined : ""}
+                              >
                                 <ChatIcon name="check" />
                               </span>
                             </Show>
@@ -556,7 +565,7 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
         </Show>
         <div class="disk-foot">
           <span class="disk-picked" data-truncate>
-            <Show when={waiting()} fallback={<Picked files={files} paths={picked()} />}>
+            <Show when={waiting()} fallback={<Picked files={files} one={one !== undefined} paths={picked()} />}>
               {(to) => `Opening ${fileName(to())}…`}
             </Show>
           </span>
@@ -591,9 +600,13 @@ function Name(props: { name: string; filter: string }) {
   );
 }
 
-function Picked(props: { files: boolean; paths: string[] }) {
+function Picked(props: { files: boolean; one: boolean; paths: string[] }) {
+  const ask = () => {
+    if (props.one) return "Tick a file";
+    return props.files ? "Tick files or folders to attach" : "Open the project's folder";
+  };
   return (
-    <Show when={props.paths.length > 0} fallback={props.files ? "Tick files or folders to attach" : "Open the project's folder"}>
+    <Show when={props.paths.length > 0} fallback={ask()}>
       <Show when={props.files} fallback={<code>{props.paths[0]}</code>}>
         <b>{props.paths.map(fileName).join(", ")}</b>
       </Show>
