@@ -19,7 +19,8 @@ vi.mock("../chat/ChatView", () => ({
 }));
 
 const SESSION = "issue-view";
-const AREA = { x: 288, y: 108, width: 900, height: 600 };
+const RADIUS = 13;
+const AREA = { x: 288, y: 108, width: 900, height: 600, radius: RADIUS };
 const pageState = (id: string, change: Partial<PageState> = {}): PageState => ({
   id,
   url: `https://example.com/${id}`,
@@ -79,13 +80,16 @@ async function show(browser: FakeBrowser = createFakeBrowser()) {
   };
 }
 
-let areas: { x: number; y: number; width: number; height: number };
+let areas: Omit<typeof AREA, "radius">;
+const style = document.createElement("style");
 
 beforeEach(() => {
   localStorage.clear();
   window.innerWidth = 1440;
   window.innerHeight = 900;
   areas = AREA;
+  style.textContent = `.page-area { border-radius: 0 0 ${RADIUS}px ${RADIUS}px; }`;
+  document.head.append(style);
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -159,7 +163,7 @@ describe("page tabs", () => {
     const app = await show();
     app.browser.emit.opened({ id: "pop", opener: "a", url: "https://example.com/pop", behind: false });
     app.browser.emit.state(pageState("pop"));
-    expect(app.tabs()).toEqual(["Claude Code", "https://example.com/a", "Page b", "Page pop", "Codex"]);
+    expect(app.tabs()).toEqual(["Claude Code", "https://example.com/a", "Page pop", "Page b", "Codex"]);
     expect(app.front()).toBe("Page pop");
     expect(app.lastCall("place")).toEqual(["place", "pop", AREA]);
     // The shell made it, and it closes itself: neither is asked of the shell again.
@@ -176,6 +180,40 @@ describe("page tabs", () => {
     expect(app.front()).toBe("https://example.com/a");
     expect(app.calls("close")).toEqual([["close", "behind"]]);
     expect(app.lastCall("focus")).toEqual(["focus", "a"]);
+  });
+
+  it("a_popup_or_ctrl_t_page_stands_right_after_its_page_with_more_pages_behind", async () => {
+    const app = await show();
+    for (const address of ["a.test", "b.test", "c.test"]) {
+      app.menu("Browser page");
+      fireEvent.submit(app.type(address).form!);
+      await settle();
+    }
+    expect(app.tabs()).toEqual(["Claude Code", "Codex", "a.test", "b.test", "c.test"]);
+    fireEvent.click(app.getByRole("tab", { name: "a.test" }));
+    const a = app.calls("go")[0]![1] as string;
+    app.browser.emit.opened({ id: "pop", opener: a, url: "https://pop.test/", behind: false });
+    expect(app.tabs()).toEqual(["Claude Code", "Codex", "a.test", "https://pop.test/", "b.test", "c.test"]);
+    app.browser.emit.closed("pop");
+    expect(app.front()).toBe("a.test");
+    app.pressInPage(a, "KeyT");
+    expect(app.tabs()).toEqual(["Claude Code", "Codex", "a.test", "New page", "b.test", "c.test"]);
+  });
+
+  it("a_popup_of_a_page_that_is_not_in_front_opens_behind", async () => {
+    remember("page:a", remembered("a"));
+    const app = await show();
+    fireEvent.click(app.getByRole("tab", { name: "Codex" }));
+    app.browser.emit.opened({ id: "pop", opener: "a", url: "https://example.com/pop", behind: false });
+    expect(app.front()).toBe("Codex");
+    app.getByRole("tab", { name: "https://example.com/pop" });
+
+    // The page behind the GitHub page is not in front either.
+    fireEvent.click(app.getByRole("tab", { name: "https://example.com/a" }));
+    fireEvent.click(app.getByRole("button", { name: "GitHub" }));
+    app.browser.emit.opened({ id: "other", opener: "a", url: "https://example.com/other", behind: false });
+    fireEvent.click(app.getByRole("option", { name: /Issue view for GitHub/ }));
+    expect(app.front()).toBe("https://example.com/a");
   });
 
   it("a_popup_of_a_page_that_is_gone_is_closed", async () => {
@@ -219,6 +257,33 @@ describe("page tabs", () => {
       ["place", "a", AREA],
       ["focus", "a"],
     ]);
+  });
+
+  it("a_page_still_loading_takes_no_keyboard_the_owner_has_moved_on_with", async () => {
+    remember("chat:issue-view-codex", remembered("a"), remembered("b"));
+    const browser = createFakeBrowser();
+    const done: (() => void)[] = [];
+    vi.spyOn(browser, "open").mockImplementation(() => new Promise((resolve) => done.push(resolve)));
+    const app = await show(browser);
+    const pick = (name: string) => {
+      const tab = app.getByRole("tab", { name });
+      tab.focus();
+      fireEvent.click(tab);
+      return tab;
+    };
+    pick("Page a");
+    app.getByRole("button", { name: "New tab" }).focus();
+    done[0]!();
+    await settle();
+    expect(app.lastCall("place")).toEqual(["place", "a", AREA]);
+    expect(app.calls("focus").filter((call) => call[1] === "a")).toEqual([]);
+
+    // The window coming back to the front puts the focus where it was, which is nobody moving on.
+    const tab = pick("Page b");
+    fireEvent.focusIn(tab);
+    done[1]!();
+    await settle();
+    expect(app.lastCall("focus")).toEqual(["focus", "b"]);
   });
 
   it("ctrl_l_selects_the_address", async () => {
@@ -271,6 +336,23 @@ describe("page tabs", () => {
     expect(app.address().value).toBe("https://github.com/");
   });
 
+  it("an_address_typed_and_not_sent_survives_switching_tabs", async () => {
+    remember("page:a", remembered("a"));
+    const app = await show();
+    app.type("github.c");
+    app.menu("Browser page");
+    expect(app.address().value).toBe("");
+    app.type("local");
+    fireEvent.click(app.getByRole("tab", { name: "https://example.com/a" }));
+    expect(app.address().value).toBe("github.c");
+    fireEvent.click(app.getByRole("tab", { name: "New page" }));
+    expect(app.address().value).toBe("local");
+    expect(document.activeElement).toBe(app.address());
+    fireEvent.click(app.getByRole("tab", { name: "https://example.com/a" }));
+    fireEvent.keyDown(app.address(), { key: "Escape" });
+    expect(app.address().value).toBe("https://example.com/a");
+  });
+
   it("the_row_goes_back_forward_reloads_and_stops", async () => {
     remember("page:a", remembered("a"));
     const app = await show();
@@ -312,10 +394,13 @@ describe("page tabs", () => {
     const browser = createFakeBrowser();
     const open = vi.spyOn(browser, "open").mockRejectedValueOnce(new Error("no browser"));
     const app = await show(browser);
-    app.getByRole("heading", { name: "This page stopped working" });
+    app.getByRole("heading", { name: "This page could not be opened" });
+    app.getByText("no browser");
+    expect(app.queryByRole("heading", { name: "This page stopped working" })).toBeNull();
     expect(app.browser.calls).toEqual([]);
     fireEvent.click(app.getAllByRole("button", { name: "Reload" }).at(-1)!);
     await settle();
+    expect(app.queryByText("no browser")).toBeNull();
     expect(open).toHaveBeenCalledTimes(2);
     expect(app.lastCall("place")).toEqual(["place", "a", AREA]);
   });
@@ -328,6 +413,7 @@ describe("page tabs", () => {
     fireEvent.submit(app.type("how to fly a kite").form!);
     expect(app.front()).toBe("how to fly a kite");
     await settle();
+    app.getByText("no browser");
     // Words are not an address: a restart before the page has one brings back a new page.
     expect(JSON.parse(localStorage.getItem("feresa.tabs")!)[SESSION].pages[0].url).toBe("");
     fireEvent.click(app.getAllByRole("button", { name: "Reload" }).at(-1)!);
@@ -347,6 +433,14 @@ describe("page tabs", () => {
     expect(app.lastCall("place")).toEqual(["place", null]);
     expect(app.calls("close")).toEqual([]);
     app.getByRole("region", { name: "Chat" });
+  });
+
+  it("covering_a_page_hides_it_also_while_the_next_sessions_chats_load", async () => {
+    remember("page:a", remembered("a"));
+    const app = await show();
+    fireEvent.click(app.getByRole("option", { name: /Worktree cleanup on delete/ }));
+    fireEvent.click(app.getByRole("button", { name: "GitHub" }));
+    expect(app.lastCall("place")).toEqual(["place", null]);
   });
 
   it("deleting_a_session_closes_its_pages", async () => {
@@ -401,14 +495,43 @@ describe("page tabs", () => {
     expect(app.calls("open")).toHaveLength(1);
   });
 
+  it("leaving_the_start_page_for_another_session_never_shows_the_page_before", async () => {
+    remember("page:a", remembered("a"));
+    const app = await show();
+    // Once with the other session's chats still to be read, once with them there.
+    for (const _ of [1, 2]) {
+      app.pressInPage("a", "KeyN");
+      const before = app.browser.calls.length;
+      fireEvent.click(app.getByRole("option", { name: /Worktree cleanup on delete/ }));
+      await settle();
+      app.getByRole("region", { name: "Chat" });
+      expect(app.browser.calls.slice(before)).toEqual([]);
+      fireEvent.click(app.getByRole("option", { name: /Issue view for GitHub/ }));
+    }
+  });
+
+  it("a_session_picked_on_the_github_page_loads_without_the_page_that_was_covered", async () => {
+    remember("page:a", remembered("a"));
+    const app = await show();
+    fireEvent.click(app.getByRole("button", { name: "GitHub" }));
+    const before = app.browser.calls.length;
+    fireEvent.click(app.getByRole("option", { name: /Worktree cleanup on delete/ }));
+    expect(document.querySelector(".app-chat [aria-busy=true]")).not.toBeNull();
+    expect(app.queryByRole("complementary", { name: "Session details" })).toBeNull();
+    expect(app.queryByRole("textbox", { name: "Address" })).toBeNull();
+    await settle();
+    app.getByRole("region", { name: "Chat" });
+    expect(app.browser.calls.slice(before)).toEqual([]);
+  });
+
   it("a_full_screen_page_takes_the_whole_window_until_it_ends", async () => {
     remember("page:a", remembered("a"));
     const app = await show();
     app.browser.emit.state(pageState("a", { full_screen: true }));
-    expect(app.lastCall("place")).toEqual(["place", "a", { x: 0, y: 0, width: 1440, height: 900 }]);
+    expect(app.lastCall("place")).toEqual(["place", "a", { x: 0, y: 0, width: 1440, height: 900, radius: 0 }]);
     window.innerWidth = 1600;
     fireEvent(window, new Event("resize"));
-    expect(app.lastCall("place")).toEqual(["place", "a", { x: 0, y: 0, width: 1600, height: 900 }]);
+    expect(app.lastCall("place")).toEqual(["place", "a", { x: 0, y: 0, width: 1600, height: 900, radius: 0 }]);
     app.browser.emit.state(pageState("a"));
     expect(app.lastCall("place")).toEqual(["place", "a", AREA]);
   });
@@ -422,7 +545,7 @@ describe("page tabs", () => {
       areas = { ...AREA, x };
       await frame();
       await frame();
-      expect(app.lastCall("place")).toEqual(["place", "a", areas]);
+      expect(app.lastCall("place")).toEqual(["place", "a", { ...AREA, x }]);
     }
     const placed = app.calls("place").length;
     await frame();

@@ -1,5 +1,7 @@
 /** CSS pixels from the window's top left. */
 export type Rect = { x: number; y: number; width: number; height: number };
+/** `radius` rounds the page's two bottom corners, which would cover the island's own. */
+export type Area = Rect & { radius: number };
 export type Hole = Rect & { radius: number };
 
 export type PageState = {
@@ -59,7 +61,7 @@ export interface BrowserShell {
    * The page in front and its area; null hides every page. Without an area it takes the last one
    * given, and nothing shows if there was none.
    */
-  place(id: string | null, area?: Rect): Promise<void>;
+  place(id: string | null, area?: Area): Promise<void>;
   /** Gives the keyboard to that page, or on null to the interface: a page is its own native window, which DOM focus cannot take it from. */
   focus(id: string | null): Promise<void>;
   holes(holes: Hole[]): Promise<void>;

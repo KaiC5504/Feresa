@@ -1,4 +1,4 @@
-import { createEffect, createSignal, on, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, Match, onCleanup, onMount, Switch } from "solid-js";
 import { EmptyState } from "../flows/EmptyState";
 import type { Attempt } from "../flows/Notice";
 import { Button } from "../ui/Button";
@@ -26,31 +26,21 @@ export function PageTab(props: {
   let box!: HTMLInputElement;
   let area!: HTMLDivElement;
   const page = () => props.pages.of(props.id);
-  /** What the box holds instead of the page's address: what is being typed, or was sent and has not loaded. */
-  const [typed, setTyped] = createSignal<string>();
-  let sentFrom: string | undefined;
-  createEffect(
-    on(page, (now) => {
-      if (now === undefined || sentFrom === undefined || (now.loading && now.url === sentFrom)) return;
-      sentFrom = undefined;
-      setTyped();
-    }),
-  );
+  const typed = () => props.pages.typed(props.id);
 
   const act = (action: PageAction) => props.attempt("That did not reach the page.", () => props.pages.act(props.id, action));
   function go(event: SubmitEvent) {
     event.preventDefault();
     const text = box.value.trim();
     if (text === "") return;
-    setTyped(text);
-    sentFrom = page()?.url ?? "";
     box.blur();
     void props.attempt("The page could not be opened.", () => props.pages.go(props.id, text));
   }
 
   const measure = () => {
     const { x, y, width, height } = area.getBoundingClientRect();
-    props.pages.setArea({ x, y, width, height });
+    const radius = Number.parseFloat(getComputedStyle(area).borderBottomLeftRadius) || 0;
+    props.pages.setArea({ x, y, width, height, radius });
   };
   createEffect(() => {
     measure();
@@ -68,7 +58,7 @@ export function PageTab(props: {
       observer.disconnect();
       props.pages.setArea(undefined);
     });
-    if (page() === undefined && box.value === "") box.focus();
+    if (page() === undefined && (box.value === "" || typed() !== undefined)) box.focus();
   });
 
   // A click into the address selects all of it, but one more places the caret.
@@ -102,10 +92,7 @@ export function PageTab(props: {
           autocomplete="off"
           spellcheck={false}
           value={typed() ?? page()?.url ?? ""}
-          onInput={() => {
-            sentFrom = undefined;
-            setTyped(box.value);
-          }}
+          onInput={() => props.pages.setTyped(props.id, box.value)}
           onFocus={() => props.pages.takeKeyboard()}
           onPointerDown={() => (clickedIn = document.activeElement !== box)}
           onClick={() => {
@@ -113,21 +100,36 @@ export function PageTab(props: {
           }}
           onKeyDown={(event) => {
             if (event.key !== "Escape" || event.isComposing) return;
-            setTyped();
+            props.pages.setTyped(props.id);
             box.select();
           }}
         />
       </form>
       <div class="page-area" ref={area}>
-        <Show when={page()?.gone}>
-          <EmptyState title="This page stopped working" text="Reload opens it again at its address.">
-            <Button kind="primary" onClick={() => void act("reload")}>
-              Reload
-            </Button>
-          </EmptyState>
-        </Show>
+        <Switch>
+          <Match when={props.pages.problem(props.id)}>
+            {(problem) => (
+              <EmptyState title="This page could not be opened" text={problem()}>
+                <ReloadPage onClick={() => act("reload")} />
+              </EmptyState>
+            )}
+          </Match>
+          <Match when={page()?.gone}>
+            <EmptyState title="This page stopped working" text="Reload opens it again at its address.">
+              <ReloadPage onClick={() => act("reload")} />
+            </EmptyState>
+          </Match>
+        </Switch>
       </div>
     </section>
+  );
+}
+
+function ReloadPage(props: { onClick(): void }) {
+  return (
+    <Button kind="primary" onClick={() => props.onClick()}>
+      Reload
+    </Button>
   );
 }
 

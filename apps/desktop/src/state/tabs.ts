@@ -37,6 +37,10 @@ type TabMemory = Record<string, TabEntry>;
 
 const TABS_KEY = "feresa.tabs";
 
+/** The core's limits for the same words: a page picks its own address and title. */
+const MAX_URL_BYTES = 4096;
+const MAX_TITLE_CHARS = 300;
+
 const isText = (value: unknown): value is string => typeof value === "string";
 /** Earlier builds kept bare chat ids. */
 const asKey = (value: string) => (parseTabKey(value) === undefined ? `chat:${value}` : value);
@@ -47,6 +51,13 @@ function asPage(value: unknown): PageEntry | undefined {
   if (!isText(id) || id === "" || !isText(url) || !isText(title)) return undefined;
   if (after !== undefined && !isText(after)) return undefined;
   return { id, url, title, ...(after === undefined ? {} : { after }) };
+}
+
+/** An address over the limit leads nowhere once cut, so its tab comes back as a new page. */
+function toSave(page: PageEntry): PageEntry {
+  if (new TextEncoder().encode(page.url).length > MAX_URL_BYTES) return { ...page, url: "", title: "" };
+  // Cut by whole characters, of which each is one or two units long.
+  return { ...page, title: [...page.title.slice(0, 2 * MAX_TITLE_CHARS)].slice(0, MAX_TITLE_CHARS).join("") };
 }
 
 /** Only well-formed entries are kept: a damaged one only costs which tabs were open, so it is dropped. */
@@ -128,7 +139,12 @@ export function createTabMemory() {
   const [memory, setMemory] = createSignal<TabMemory>(readTabMemory());
 
   function save(next: TabMemory) {
-    localStorage.setItem(TABS_KEY, JSON.stringify(next));
+    const saved = Object.entries(next).map(([id, entry]) => [id, { ...entry, pages: entry.pages.map(toSave) }]);
+    try {
+      localStorage.setItem(TABS_KEY, JSON.stringify(Object.fromEntries(saved)));
+    } catch {
+      // A full or blocked storage only forgets the tabs for the next start.
+    }
     return next;
   }
 
@@ -168,12 +184,17 @@ export function createTabMemory() {
       }
       return undefined;
     },
+    /** Adds a page right after the tab it stands behind, ahead of any page already there. */
     addPage(sessionId: string, page: PageEntry, inFront: boolean) {
-      remember(sessionId, (entry) => ({
-        ...entry,
-        front: inFront ? tabKey({ kind: "page", id: page.id }) : entry.front,
-        pages: [...entry.pages, page],
-      }));
+      remember(sessionId, (entry) => {
+        const next = entry.pages.findIndex((other) => other.after === page.after);
+        const at = next < 0 ? entry.pages.length : next;
+        return {
+          ...entry,
+          front: inFront ? tabKey({ kind: "page", id: page.id }) : entry.front,
+          pages: [...entry.pages.slice(0, at), page, ...entry.pages.slice(at)],
+        };
+      });
     },
     setPage(sessionId: string, id: string, change: { url?: string; title?: string }) {
       remember(sessionId, (entry) => ({

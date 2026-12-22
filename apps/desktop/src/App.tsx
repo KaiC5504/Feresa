@@ -225,8 +225,10 @@ export function App(props: {
       openLink(link.url);
       return;
     }
-    setStartIn();
-    state.showGithub({ projectId: owner, kind: link.kind, open: { kind: link.kind, number: link.number } });
+    batch(() => {
+      setStartIn();
+      state.showGithub({ projectId: owner, kind: link.kind, open: { kind: link.kind, number: link.number } });
+    });
   };
   const sessionNamed = (id: string) => state.sessions().find((s) => s.id === id);
   /** A link to an issue or pull request of the project in view opens on the GitHub page; any other, outside. */
@@ -239,6 +241,12 @@ export function App(props: {
     }
     openLink(href);
   };
+  /** Leaves the start page in the same step, so the session behind it is never in view between the two. */
+  const showSession = (sessionId: string) =>
+    batch(() => {
+      setStartIn();
+      state.selectSession(sessionId);
+    });
   const draftsEnv: DraftsEnv = {
     repoOf,
     openIssue: (link, projectId) => openGithubLink(link, projectId),
@@ -247,20 +255,18 @@ export function App(props: {
     startIssues: (projectId, issues, together) =>
       githubStore.startPicked(projectId, issues, together, (picked, both) => startIssues(projectId, picked, both)),
     startingIn: (projectId) => githubStore.starting(projectId),
-    showSession: (sessionId) => {
-      setStartIn();
-      state.selectSession(sessionId);
-    },
+    showSession,
   };
   createEffect(
     on(startIn, (projectId) => {
       if (projectId === undefined) state.setStartFrom();
     }),
   );
-  const showGithub = () => {
-    setStartIn();
-    state.showGithub();
-  };
+  const showGithub = () =>
+    batch(() => {
+      setStartIn();
+      state.showGithub();
+    });
   const addProject = async (path: string) => {
     await state.addProject(path);
     setStartIn();
@@ -447,19 +453,8 @@ export function App(props: {
         page: tab.kind === "page" ? { icon: pages.of(tab.id)?.icon } : undefined,
       };
     });
-  const frontKey = () => {
-    const front = state.frontTab();
-    return front === undefined ? undefined : tabKey(front);
-  };
-  // While a session first loads its chat list, the tab in view stays until the new one can be shown,
-  // so the message box is not swapped for a loading state for those frames.
-  const shownKey = createMemo<string | undefined>((before) => {
-    const key = frontKey();
-    if (key !== undefined) return key;
-    // Not asked for yet counts as loading: the selection changes a moment before the list is requested.
-    const tabs = state.tabsLoading();
-    return tabs === undefined || tabs.state === "loading" ? before : undefined;
-  });
+  const keyOf = (tab: TabRef | undefined) => (tab === undefined ? undefined : tabKey(tab));
+  const shownKey = createMemo(() => keyOf(state.shownTab()));
   const shownChat = createMemo(() => {
     const key = shownKey();
     const tab = key === undefined ? undefined : parseTabKey(key);
@@ -515,7 +510,7 @@ export function App(props: {
   function cycleTab(step: number) {
     const tabs = state.tabs();
     if (tabs.length === 0) return;
-    const at = tabs.findIndex((t) => tabKey(t) === frontKey());
+    const at = tabs.findIndex((t) => tabKey(t) === keyOf(state.frontTab()));
     selectTab(tabs[(at + step + tabs.length) % tabs.length]!);
   }
 
@@ -648,10 +643,7 @@ export function App(props: {
             unread={state.unreadSessions()}
             toggle={<PanelToggle panel="sidebar" hidden={sidebarHidden()} onToggle={toggleSidebar} ref={sidebarButton} />}
             github={{ selected: state.github() !== undefined && startProject() === undefined, onOpen: showGithub }}
-            onSelect={(sessionId) => {
-              setStartIn();
-              state.selectSession(sessionId);
-            }}
+            onSelect={showSession}
             onNewSession={openStart}
             onSessionMenu={sessionMenu}
             onProjectMenu={projectMenu}
@@ -761,10 +753,7 @@ export function App(props: {
                       onStartIssues={startIssues}
                       leftover={state.leftover}
                       drafts={(projectId) => <DraftList projectId={projectId} onOpenIssue={(link) => openGithubLink(link, projectId)} />}
-                      onGoToSession={(sessionId) => {
-                        setStartIn();
-                        state.selectSession(sessionId);
-                      }}
+                      onGoToSession={showSession}
                     />
                   )}
                 </Match>

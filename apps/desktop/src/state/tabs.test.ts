@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Terminal } from "../protocol/Terminal";
 import type { Thread } from "../protocol/Thread";
 import { createTabMemory, nextFront, orderTabs, type PageEntry, readTabMemory, type TabRef, tabKey } from "./tabs";
@@ -30,7 +30,10 @@ const page = (id: string, after?: string): PageEntry => ({
   ...(after === undefined ? {} : { after }),
 });
 
-afterEach(() => localStorage.clear());
+afterEach(() => {
+  vi.restoreAllMocks();
+  localStorage.clear();
+});
 
 describe("tabs", () => {
   it("old_tab_memory_reads_as_chat_tabs", () => {
@@ -75,22 +78,60 @@ describe("tabs", () => {
     for (const each of pages) memory.addPage("s", each, each.id === "p3");
     const strip = (chats = [chat("c1", 10), chat("c2", 30)]) => orderTabs(chats, [], readTabMemory().s).map(tabKey);
 
-    expect(readTabMemory().s).toEqual({ front: "page:p3", closed: [], diffs: ["a.ts"], pages });
-    expect(strip()).toEqual(["chat:c1", "page:p1", "page:p3", "page:p4", "chat:c2", "diff:a.ts", "page:p2"]);
+    const [p1, p2, p3, p4] = pages;
+    expect(readTabMemory().s).toEqual({ front: "page:p3", closed: [], diffs: ["a.ts"], pages: [p4, p1, p2, p3] });
+    expect(strip()).toEqual(["chat:c1", "page:p4", "page:p1", "page:p3", "chat:c2", "diff:a.ts", "page:p2"]);
 
     // What stood behind a tab that closes stays where it is.
     memory.hide("s", { kind: "page", id: "p1" }, undefined, { kind: "chat", id: "c1" });
-    expect(strip()).toEqual(["chat:c1", "page:p3", "page:p4", "chat:c2", "diff:a.ts", "page:p2"]);
+    expect(strip()).toEqual(["chat:c1", "page:p4", "page:p3", "chat:c2", "diff:a.ts", "page:p2"]);
     memory.hide("s", { kind: "diff", path: "a.ts" }, undefined, { kind: "chat", id: "c2" });
-    expect(strip()).toEqual(["chat:c1", "page:p3", "page:p4", "chat:c2", "page:p2"]);
+    expect(strip()).toEqual(["chat:c1", "page:p4", "page:p3", "chat:c2", "page:p2"]);
     memory.hide("s", { kind: "chat", id: "c1" }, undefined, undefined);
-    expect(strip()).toEqual(["page:p3", "page:p4", "chat:c2", "page:p2"]);
+    expect(strip()).toEqual(["page:p4", "page:p3", "chat:c2", "page:p2"]);
     memory.show("s", { kind: "chat", id: "c1" });
-    expect(strip()).toEqual(["chat:c1", "page:p3", "page:p4", "chat:c2", "page:p2"]);
+    expect(strip()).toEqual(["chat:c1", "page:p4", "page:p3", "chat:c2", "page:p2"]);
     // Behind a tab that is gone they come last, and pages behind each other are still all there.
-    expect(strip([chat("c2", 30)])).toEqual(["chat:c2", "page:p2", "page:p3", "page:p4"]);
+    expect(strip([chat("c2", 30)])).toEqual(["chat:c2", "page:p2", "page:p4", "page:p3"]);
     const ring = { closed: [], diffs: [], pages: [page("a", "page:b"), page("b", "page:a")] };
     expect(orderTabs([chat("c1", 10)], [], ring).map(tabKey)).toEqual(["chat:c1", "page:a", "page:b"]);
+  });
+
+  it("a_page_opened_from_a_tab_stands_right_after_it", () => {
+    const memory = createTabMemory();
+    memory.addPage("s", page("a", "chat:c1"), true);
+    memory.addPage("s", page("b", "page:a"), true);
+    memory.addPage("s", page("c", "page:b"), true);
+    memory.addPage("s", page("pop", "page:a"), true);
+    const strip = () => orderTabs([chat("c1", 10)], [], memory.entry("s")).map(tabKey);
+    expect(strip()).toEqual(["chat:c1", "page:a", "page:pop", "page:b", "page:c"]);
+    memory.hide("s", { kind: "page", id: "a" }, undefined, { kind: "chat", id: "c1" });
+    expect(strip()).toEqual(["chat:c1", "page:pop", "page:b", "page:c"]);
+  });
+
+  it("a_pages_own_words_are_kept_within_the_cores_limits", () => {
+    const memory = createTabMemory();
+    const wide = "\u00e9".repeat(2_100);
+    memory.addPage("s", { id: "a", url: "https://example.com/", title: "" }, true);
+    memory.setPage("s", "a", { title: "\u{1f600}".repeat(400) });
+    memory.addPage("s", { id: "b", url: `https://example.com/${wide}`, title: "Long", after: "page:a" }, true);
+    expect(memory.page("b")?.url).toContain(wide);
+    expect(readTabMemory().s!.pages).toEqual([
+      { id: "a", url: "https://example.com/", title: "\u{1f600}".repeat(300) },
+      { id: "b", url: "", title: "", after: "page:a" },
+    ]);
+  });
+
+  it("a_full_storage_only_forgets_the_tabs_for_the_next_start", () => {
+    const memory = createTabMemory();
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    memory.show("s", { kind: "diff", path: "a.ts" });
+    memory.addPage("s", page("a"), true);
+    expect(memory.entry("s")).toMatchObject({ front: "page:a", diffs: ["a.ts"] });
+    memory.dropSession("s");
+    expect(memory.entry("s")).toBeUndefined();
   });
 
   it("memory_from_before_pages_still_reads", () => {

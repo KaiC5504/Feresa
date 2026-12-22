@@ -56,7 +56,7 @@ describe("tauri host", () => {
   it("browser_calls_carry_their_arguments", async () => {
     invoke.mockResolvedValue(undefined);
     const { browser } = createTauriHost();
-    const area = { x: 240, y: 80, width: 900, height: 600 };
+    const area = { x: 240, y: 80, width: 900, height: 600, radius: 13 };
     const hole = { x: 300, y: 90, width: 200, height: 120, radius: 8 };
 
     await browser.open("p1", "localhost:5173", 340);

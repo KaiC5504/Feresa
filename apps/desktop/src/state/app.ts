@@ -56,6 +56,12 @@ export interface AppState {
   /** The selected session's chats that are not open as tabs, most recent first. */
   closedTabs: Accessor<Thread[]>;
   frontTab: Accessor<TabRef | undefined>;
+  /**
+   * The tab in view: the front one, or the one before it while the selected session's chats first
+   * load, so the message box is not swapped for a loading state for those frames. A page that is
+   * covered is not in view.
+   */
+  shownTab: Accessor<TabRef | undefined>;
   thread(threadId: string): Thread | undefined;
   terminal(terminalId: string): Terminal | undefined;
   /** Whether the owner has not seen the chat since an alert. */
@@ -139,6 +145,8 @@ export interface AppState {
   openPage(sessionId: string, address?: string, opts?: { id?: string; behind?: boolean; after?: string }): string;
   /** A page open as a tab in any session, as remembered. */
   page(id: string): { sessionId: string; url: string; title: string } | undefined;
+  /** Whether the page is still a tab of a session that is not archived. */
+  hasPage(id: string): boolean;
   setPage(id: string, change: { url?: string; title?: string }): void;
   /** Brings a closed chat back as a tab. */
   openTab(threadId: string): void;
@@ -817,6 +825,29 @@ export function createAppState(conn: Connection, covered: Accessor<boolean> = ()
       .finally(() => reading.delete(threadId));
   }
 
+  const frontTab = () => {
+    const id = selectedSessionId();
+    return id === undefined ? undefined : frontOf(id);
+  };
+  const hasPage = (id: string) => {
+    const sessionId = tabMemory.page(id)?.sessionId;
+    return shownSessions().some((s) => s.id === sessionId && !s.archived);
+  };
+  const shownTab = createMemo<TabRef | undefined>(
+    (before) => {
+      const front = frontTab();
+      if (front !== undefined) return front.kind === "page" && isCovered() ? undefined : front;
+      const id = selectedSessionId();
+      // Not asked for yet counts as loading: the selection changes a moment before the list is requested.
+      const loading = id === undefined ? undefined : threads.status(id);
+      if (loading !== undefined && loading.state !== "loading") return undefined;
+      if (before?.kind !== "page") return before;
+      return id !== undefined && !isCovered() && hasPage(before.id) ? before : undefined;
+    },
+    undefined,
+    { equals: (a, b) => a === b || sameTab(a, b) },
+  );
+
   /** The chat in front, while the window has focus and nothing covers it. */
   const watched = createMemo(() => {
     const sessionId = selectedSessionId();
@@ -841,7 +872,11 @@ export function createAppState(conn: Connection, covered: Accessor<boolean> = ()
   createEffect(
     on(selectedSessionId, (id) => {
       if (id === undefined) return;
-      if (!standInSessions.has(id)) localStorage.setItem(SESSION_KEY, id);
+      try {
+        if (!standInSessions.has(id)) localStorage.setItem(SESSION_KEY, id);
+      } catch {
+        // A full or blocked storage only forgets the session for the next start.
+      }
       void openSession(id);
     }),
   );
@@ -867,10 +902,8 @@ export function createAppState(conn: Connection, covered: Accessor<boolean> = ()
       const id = selectedSessionId();
       return id === undefined ? [] : closedOf(id);
     },
-    frontTab: () => {
-      const id = selectedSessionId();
-      return id === undefined ? undefined : frontOf(id);
-    },
+    frontTab,
+    shownTab,
     thread: threads.find,
     terminal: findTerminal,
     unreadChat,
@@ -1191,6 +1224,7 @@ export function createAppState(conn: Connection, covered: Accessor<boolean> = ()
     },
 
     page: tabMemory.page,
+    hasPage,
 
     setPage(id, { url, title }) {
       const page = tabMemory.page(id);

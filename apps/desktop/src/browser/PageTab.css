@@ -57,8 +57,10 @@
   outline-offset: 0;
 }
 
+/* The island's corners less its hairline; the shell cuts the page to them. */
 .page-area {
   display: flex;
   flex: 1;
   min-height: 0;
+  border-radius: 0 0 calc(var(--r-island) - 1px) calc(var(--r-island) - 1px);
 }
