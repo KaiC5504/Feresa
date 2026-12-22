@@ -107,7 +107,7 @@ export function ToolStep(props: ItemProps) {
       end={end()}
       title={body().detail !== undefined && PATH_KINDS.has(body().kind) ? body().detail : undefined}
       disabled={result() === undefined}
-      buttonName={page() === undefined ? undefined : `${body().title} ${detail()}`}
+      mayHoldLink={page() !== undefined}
     >
       <Switch>
         <Match when={resultOf("diff")}>{(out) => <DiffView files={out().files} workdir={props.store.workdir()} />}</Match>

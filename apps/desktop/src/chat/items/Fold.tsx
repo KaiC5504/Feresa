@@ -1,5 +1,5 @@
 import type { Accessor, JSX, Setter } from "solid-js";
-import { Show } from "solid-js";
+import { createUniqueId, Show } from "solid-js";
 import { ChatIcon } from "../icons";
 
 /** One quiet line that opens to what is under it; `open` is kept by the caller so it outlives the row. */
@@ -12,21 +12,23 @@ export function Fold(props: {
   /** The line's tooltip. */
   title?: string;
   disabled?: boolean;
-  /** For a label that may hold a link: the button gets this name and lies under the link instead of around it. */
-  buttonName?: string;
+  /** The label may hold a link, so the button lies under the line instead of around it. */
+  mayHoldLink?: boolean;
   children: JSX.Element;
 }) {
   const [open, setOpen] = props.open;
+  const labelId = createUniqueId();
+  const endId = createUniqueId();
   const toggle = () => setOpen((now) => !now);
   const expanded = () => (props.disabled ? undefined : open());
   const line = () => (
     <>
       {props.icon}
-      <span class="fold-label" data-truncate>
+      <span id={labelId} class="fold-label" data-truncate>
         {props.label}
       </span>
       <Show when={props.end}>
-        <span class="fold-end">{props.end}</span>
+        <span id={endId} class="fold-end">{props.end}</span>
       </Show>
       <Show when={!props.disabled}>
         <ChatIcon name="chevron" class="fold-chevron" />
@@ -36,7 +38,7 @@ export function Fold(props: {
   return (
     <div class={`fold ${props.class ?? ""}`} classList={{ "fold-open": open() }}>
       <Show
-        when={props.buttonName !== undefined}
+        when={props.mayHoldLink}
         fallback={
           <button
             type="button"
@@ -54,7 +56,8 @@ export function Fold(props: {
           <button
             type="button"
             class="fold-button"
-            aria-label={props.buttonName}
+            title={props.title}
+            aria-labelledby={`${labelId} ${endId}`}
             aria-expanded={expanded()}
             disabled={props.disabled}
             onClick={toggle}

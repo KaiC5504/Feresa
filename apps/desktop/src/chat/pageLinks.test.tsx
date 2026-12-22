@@ -48,6 +48,7 @@ async function show(bodies: ItemBody[], files: Record<string, string> = {}, chan
   let seq = 0;
   return {
     ...view,
+    conn,
     chat,
     browser,
     calls: (method: string) => browser.calls.filter(([name]) => name === method),
@@ -144,6 +145,29 @@ describe("local pages in a chat", () => {
     expect(app.chat.queryAllByRole("link")).toEqual([]);
   });
 
+  it("code_around_a_link_does_not_become_a_link_around_it", async () => {
+    const app = await show([said('<code><a href="https://example.com/">docs/report.html</a></code>')], {
+      "docs/report.html": REPORT,
+    });
+    expect(app.calls("localPages")).toEqual([]);
+    expect(app.chat.getByRole("link").getAttribute("href")).toBe("https://example.com/");
+  });
+
+  it("the_button_of_a_step_with_an_html_file_says_how_it_ended", async () => {
+    const path = `${WORKDIR}\\docs\\report.html`;
+    const step = { type: "tool_step", kind: "edit", title: "report.html", detail: path, input: {} } as const;
+    const file = { path, change: "modified", added: 12, removed: 3, truncated: false, hunks: [] } as const;
+    const app = await show([
+      { ...step, status: "failed", result: { type: "error", message: "No match." } },
+      said("Again."),
+      { ...step, status: "done", result: { type: "diff", files: [{ ...file, hunks: [] }] } },
+    ]);
+    const names = app.chat.getAllByRole("button", { name: /^report\.html docs\/report\.html/ });
+    expect(names).toHaveLength(2);
+    app.chat.getByRole("button", { name: "report.html docs/report.html Failed" });
+    app.chat.getByRole("button", { name: /^report\.html docs\/report\.html \+12\s?−3$/ });
+  });
+
   it("no_path_is_looked_up_while_the_message_streams", async () => {
     const app = await show([said("See `docs/rep", true)], { "docs/report.html": REPORT });
     await app.emit({ type: "text_delta", item_id: "i0", field: "text", text: "ort.html` and [it](docs/report.html)" });
@@ -200,7 +224,8 @@ describe("local pages in a chat", () => {
     expect(app.calls("localPages")).toEqual([["localPages", WORKDIR, [path]]]);
 
     const row = within(app.container.querySelector<HTMLElement>('[data-item-id="i0"]')!);
-    const line = row.getByRole("button", { name: "report.html docs/report.html" });
+    const line = row.getByRole("button", { name: /^report\.html docs\/report\.html 0\.\d\d s$/ });
+    expect(line.title).toBe(path);
     expect(line.contains(row.getByRole("link"))).toBe(false);
     fireEvent.click(line);
     row.getByText("Written.");
@@ -210,6 +235,48 @@ describe("local pages in a chat", () => {
     fireEvent.click(row.getByRole("link", { name: "docs/report.html" }));
     await settle();
     expect(app.front()).toBe(REPORT);
+  });
+});
+
+describe("a chat's own folder", () => {
+  const page = (id: string) => makeItem(id, said(`See \`${id}.html\`.`));
+
+  it("paths_start_at_the_worktree_and_a_chat_being_left_keeps_its_own", async () => {
+    const app = await show([said("See `docs/report.html`.")]);
+    expect(WORKDIR).toContain("\\.worktrees\\");
+    expect(app.calls("localPages")).toEqual([["localPages", WORKDIR, ["docs/report.html"]]]);
+
+    // The next chat never opens, so the one being left stays in view for a moment.
+    const request = app.conn.request.bind(app.conn);
+    app.conn.request = (method, params) => (method === "thread.open" ? new Promise(() => {}) : request(method, params));
+    fireEvent.click(app.getByRole("option", { name: /Worktree cleanup on delete/ }));
+    await settle();
+    expect(app.container.querySelector(".chat-going")).not.toBeNull();
+    await app.emit({ type: "upsert", item: page("late") });
+    expect(app.calls("localPages").slice(1)).toEqual([["localPages", WORKDIR, ["late.html"]]]);
+  });
+
+  it("an_answer_after_the_row_has_gone_does_nothing", async () => {
+    const answers: ((found: string[]) => void)[] = [];
+    const localPages = () => new Promise<string[]>((resolve) => answers.push(resolve));
+    const step: ItemBody = {
+      type: "tool_step",
+      kind: "write",
+      title: "report.html",
+      detail: `${WORKDIR}\\docs\\report.html`,
+      status: "done",
+      input: {},
+    };
+    const app = await show([said("See `docs/report.html`."), step], {}, { localPages });
+    const rows = [...app.container.querySelectorAll<HTMLElement>("[data-item-id]")];
+    expect(answers).toHaveLength(2);
+    fireEvent.click(app.getByRole("tab", { name: "Codex" }));
+    await waitFor(() => expect(rows.some((row) => row.isConnected)).toBe(false));
+
+    for (const answer of answers) answer([REPORT]);
+    await settle();
+    expect(rows.flatMap((row) => [...row.querySelectorAll("a")])).toEqual([]);
+    expect(app.queryByRole("link")).toBeNull();
   });
 });
 

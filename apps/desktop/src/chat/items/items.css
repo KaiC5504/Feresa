@@ -50,6 +50,17 @@ div.fold-line {
   color: inherit;
 }
 
+/* The label cuts off whatever reaches past it, a ring around the link included. */
+.fold-label a:focus-visible {
+  outline: none;
+}
+
+.fold-label:has(a:focus-visible) {
+  border-radius: 2px;
+  outline: 2px solid var(--text-2);
+  outline-offset: 2px;
+}
+
 .fold-end {
   flex: none;
   margin-left: auto;

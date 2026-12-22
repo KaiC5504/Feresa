@@ -1,6 +1,6 @@
 import createDOMPurify from "dompurify";
 import { Marked, Renderer, type Token, type Tokens, type TokensList } from "marked";
-import { createEffect, createMemo, For, Match, on, Switch } from "solid-js";
+import { createEffect, createMemo, For, Match, on, onCleanup, Switch } from "solid-js";
 import { CodeBlock, codeBlockHtml, copyText, finishCodeBlocks } from "./CodeBlock";
 import { leadsToFile, linkedPage, namedPage } from "./links";
 import { useLocalPages, useOpenUrl } from "./linksContext";
@@ -63,7 +63,7 @@ function HtmlBlock(props: { html: string }) {
 /** The links and inline code under `root` that name a local page and do not lead to one yet. */
 function pageNames(root: HTMLElement): { element: HTMLElement; path: string }[] {
   return [...root.querySelectorAll<HTMLElement>("a[data-page]:not([href]), code")].flatMap((element) => {
-    if (element.tagName === "CODE" && element.closest("a, pre") !== null) return [];
+    if (element.tagName === "CODE" && (element.closest("a, pre") ?? element.querySelector("a")) !== null) return [];
     const path = element.tagName === "A" ? linkedPage(element.dataset.page!) : namedPage(element.textContent ?? "");
     return path === undefined ? [] : [{ element, path }];
   });
@@ -106,6 +106,8 @@ export function Markdown(props: { text: string; done?: boolean }) {
   const findPages = useLocalPages();
   /** The address of each path asked about; null until it is known, and when there is no such page. */
   const found = new Map<string, string | null>();
+  let gone = false;
+  onCleanup(() => (gone = true));
   const linkFound = (names: ReturnType<typeof pageNames>) => {
     for (const { element, path } of names) {
       const address = found.get(path);
@@ -121,6 +123,7 @@ export function Markdown(props: { text: string; done?: boolean }) {
       if (asked.length === 0) return;
       for (const path of asked) found.set(path, null);
       void findPages(asked).then((addresses) => {
+        if (gone) return;
         asked.forEach((path, i) => found.set(path, addresses[i] ?? null));
         linkFound(pageNames(root));
       });
