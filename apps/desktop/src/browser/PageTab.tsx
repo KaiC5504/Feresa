@@ -164,6 +164,7 @@ export function PagePicture(props: { pages: Pages }) {
           src={picture().src}
           alt=""
           decoding="sync"
+          elementtiming="page-still"
           style={{
             left: `${picture().at.x}px`,
             top: `${picture().at.y}px`,

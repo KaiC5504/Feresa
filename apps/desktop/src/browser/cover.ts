@@ -7,8 +7,11 @@ const SURFACE = '[role="menu"], [role="listbox"]:not(.sidebar-rows), [role="tool
 /** Its own box, not what dims the rest; the image viewer is one element with its dimming. */
 const DIALOG_BOX = `${DIALOG}:not(.viewer)`;
 const KEYBOARD = `[role="menu"], ${DIALOG}`;
-/** How long a dialog waits for the page's picture; the shell itself gives up on one after 300 ms. */
-const PICTURE_MS = 400;
+/**
+ * How long a dialog waits for the page's picture: the shell itself gives up on one after 300 ms, and
+ * the first can take 200 more to reach the screen.
+ */
+const PICTURE_MS = 600;
 /** How long after the last change a hole is still checked on every frame. */
 const SETTLED_MS = 250;
 
@@ -39,7 +42,15 @@ const sameHoles = (a: Hole[], b: Hole[]) =>
     return (["x", "y", "width", "height", "radius"] as const).every((side) => hole[side] === other[side]);
   });
 
-const painted = () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+/** Once the picture (`elementtiming`) has reached the screen, which a count of frames runs ahead of. */
+const presented = () =>
+  new Promise<void>((resolve) => {
+    const observer = new PerformanceObserver(() => {
+      observer.disconnect();
+      resolve();
+    });
+    observer.observe({ type: "element" });
+  });
 
 /** Closes what a press outside closes; the release keeps the press from reading as a drag. */
 function pressOutside() {
@@ -80,9 +91,10 @@ export function createCover(shell: BrowserShell, area: () => Rect | undefined) {
       const image = new Image();
       image.src = src;
       await image.decode();
-      if (!waiting()) return;
+      if (!waiting() || still() === src) return;
+      const seen = presented();
       setStill(src);
-      await painted();
+      await seen;
     };
     await Promise.race([picture().catch(() => {}), new Promise((resolve) => setTimeout(resolve, PICTURE_MS))]);
     if (!waiting()) return;

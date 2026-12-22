@@ -36,6 +36,8 @@ const page = (id: string, change: Partial<PageState> = {}): PageState => ({
 type Box = { x: number; y: number; width: number; height: number };
 /** Where each selector's elements are laid out, which jsdom does not work out. */
 let boxes: Record<string, Box>;
+/** The picture in the interface has reached the screen. */
+let present: () => void;
 const style = document.createElement("style");
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -107,6 +109,22 @@ beforeEach(() => {
     .dialog { border-radius: 16px; }`;
   document.head.append(style);
   HTMLImageElement.prototype.decode = () => Promise.resolve();
+  const observers = new Set<() => void>();
+  present = () => {
+    if (document.querySelector("[elementtiming]") !== null) for (const seen of [...observers]) seen();
+  };
+  vi.stubGlobal(
+    "PerformanceObserver",
+    class {
+      constructor(private seen: () => void) {}
+      observe() {
+        observers.add(this.seen);
+      }
+      disconnect() {
+        observers.delete(this.seen);
+      }
+    },
+  );
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -239,11 +257,14 @@ describe("Feresa's interface over a page", () => {
     answer(PICTURE);
     await settle();
     expect(app.picture()?.src).toBe(PICTURE);
-    // Still in view: its picture has only just gone in under it.
+    // Still in view until the picture under it has reached the screen, which takes more than a frame.
+    for (let n = 0; n < 4; n++) await frame();
     expect(app.calls("place")).toHaveLength(1);
     expect(app.picture()!.style.left).toBe("288px");
     expect(app.picture()!.style.width).toBe("900px");
-    await waitFor(() => expect(app.lastCall("place")).toEqual(["place", null]));
+    present();
+    await settle();
+    expect(app.lastCall("place")).toEqual(["place", null]);
 
     let shown!: () => void;
     vi.spyOn(app.browser, "place").mockImplementation((...args) => {
