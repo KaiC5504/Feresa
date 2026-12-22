@@ -329,6 +329,18 @@ pub(crate) async fn free_branch(
     unreachable!("the numbered names never run out")
 }
 
+/// `free_branch` for a folder that is there already.
+pub(crate) async fn free_name(repo: &Path, name: &str) -> anyhow::Result<String> {
+    let name = outside_others(&branches(repo).await?, name);
+    for n in 1.. {
+        let branch = numbered(&name, n);
+        if !name_taken(repo, &branch).await? {
+            return Ok(branch);
+        }
+    }
+    unreachable!("the numbered names never run out")
+}
+
 /// `topic-a` for `topic/a` where there is a branch `topic`, which leaves no room for branches
 /// under it.
 fn outside_others(branches: &[String], name: &str) -> String {

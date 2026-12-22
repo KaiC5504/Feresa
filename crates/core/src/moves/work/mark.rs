@@ -1,21 +1,63 @@
 //! A landing's mark: a file in git's own folder for a worktree, saying which landing put its
-//! work there. Undo touches nothing that does not carry it.
+//! work there and how far it came. Undo touches nothing that does not carry it.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 
-use super::{line, settled};
-
 const MARK: &str = "feresa-landing";
 
-pub(super) fn write(git_dir: &Path, id: &str, branch: &str) -> anyhow::Result<()> {
-    std::fs::write(git_dir.join(MARK), format!("{id}\n{branch}\n"))
+/// Written just before what it names, for things that cannot say themselves who changed them.
+#[derive(Clone, Copy)]
+pub(super) enum Step {
+    LongPaths,
+    /// The place gets on another branch, or its branch another name.
+    Head,
+    Settings,
+    /// An undo that found everything in order has begun to change files.
+    Undoing,
+    /// Nothing is left of a new worktree but git's own folder for it.
+    Removing,
+}
+
+impl Step {
+    fn name(self) -> &'static str {
+        match self {
+            Step::LongPaths => "long paths",
+            Step::Head => "head",
+            Step::Settings => "settings",
+            Step::Undoing => "undoing",
+            Step::Removing => "removing",
+        }
+    }
+}
+
+pub(super) fn write(git_dir: &Path, id: &str) -> anyhow::Result<()> {
+    std::fs::write(git_dir.join(MARK), format!("{id}\n"))
         .with_context(|| format!("marking {}", git_dir.display()))
 }
 
 pub(super) fn read(git_dir: &Path) -> Option<String> {
     std::fs::read_to_string(git_dir.join(MARK)).ok()
+}
+
+pub(super) fn step(git_dir: &Path, id: &str, step: Step) -> anyhow::Result<()> {
+    if read(git_dir).is_none() {
+        write(git_dir, id)?;
+    }
+    std::fs::File::options()
+        .append(true)
+        .open(git_dir.join(MARK))
+        .and_then(|mut mark| writeln!(mark, "{}", step.name()))
+        .with_context(|| format!("marking {}", git_dir.display()))
+}
+
+pub(super) fn has(git_dir: &Path, id: &str, step: Step) -> bool {
+    read(git_dir).is_some_and(|mark| {
+        let mut lines = mark.lines();
+        lines.next() == Some(id) && lines.any(|line| line == step.name())
+    })
 }
 
 /// Takes the mark off, or puts back the one that was there before.
@@ -45,29 +87,25 @@ pub(super) fn find(common_dir: &Path, id: &str) -> Option<PathBuf> {
         .find(|git_dir| is_on(git_dir, id))
 }
 
-/// Whether the folder is still on the branch its session landed on, under that name or renamed;
-/// `None` when nothing landed there.
-pub(super) async fn on_landed_branch(folder: &Path, branch: &str) -> anyhow::Result<Option<bool>> {
-    let git_dir = PathBuf::from(line(folder, &["rev-parse", "--absolute-git-dir"]).await?);
-    let Some(mark) = read(&git_dir) else {
-        return Ok(None);
-    };
-    let Some(landed) = mark.lines().nth(1) else {
-        return Ok(None);
-    };
-    let reference = format!("refs/heads/{branch}");
-    let log = settled(folder, &["log", "-g", "--format=%gs", &reference, "--"]).await?;
-    let log = String::from_utf8_lossy(&log);
-    let mut name = format!("refs/heads/{landed}");
-    // A branch keeps its log when it is renamed, so a branch of its own never shows the name.
-    for entry in log.lines().rev() {
-        if let Some((from, to)) = entry
-            .strip_prefix("Branch: renamed ")
-            .and_then(|names| names.split_once(" to "))
-            && from == name
-        {
-            name = to.to_owned();
+/// Deletes git's folder for a worktree that is gone, the mark last so that this can be done
+/// again.
+pub(super) fn remove_with(git_dir: &Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(git_dir)? {
+        let entry = entry?;
+        if entry.file_name() == MARK {
+            continue;
+        }
+        if entry.file_type()?.is_dir() {
+            std::fs::remove_dir_all(entry.path())?;
+        } else {
+            std::fs::remove_file(entry.path())?;
         }
     }
-    Ok(Some(name == reference))
+    std::fs::remove_file(git_dir.join(MARK))?;
+    std::fs::remove_dir(git_dir)?;
+    // Git has no `worktrees` folder either once the last one is gone.
+    if let Some(all) = git_dir.parent() {
+        let _ = std::fs::remove_dir(all);
+    }
+    Ok(())
 }

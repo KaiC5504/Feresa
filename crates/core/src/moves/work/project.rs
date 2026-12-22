@@ -1,11 +1,16 @@
 //! Making a project the receiving device does not have.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use anyhow::Context;
+use uuid::Uuid;
 
-use super::{FETCH, settled, text};
+use super::packing::Bench;
+use super::swap::{Git, files_in};
+use super::{FETCH, files_of, settled, text};
 use crate::git;
+use crate::moves::exchange::patiently;
 use crate::worktrees;
 
 /// Makes a project from a bundle packed with `whole`, as a clone would: `origin` with this
@@ -25,15 +30,52 @@ pub async fn set_up_project(
         );
     }
     std::fs::create_dir_all(folder)?;
-    let made = fill_project(bundle, folder, origin, origin_head).await;
-    if made.is_err() {
-        std::fs::remove_dir_all(folder)
-            .with_context(|| format!("deleting {}", folder.display()))?;
-        if existed {
-            std::fs::create_dir(folder)?;
-        }
+    let Err(err) = fill_project(bundle, folder, origin, origin_head).await else {
+        return Ok(());
+    };
+    Err(match take_back(folder, existed).await {
+        Ok(()) => err,
+        Err(left) => err.context(format!("{left:#}")),
+    })
+}
+
+/// Deletes a project half made, unless something else has been put in it.
+async fn take_back(folder: &Path, existed: bool) -> anyhow::Result<()> {
+    let aside = folder.with_file_name(format!(".feresa-undo-{}", Uuid::now_v7()));
+    patiently(|| Ok(()), || std::fs::rename(folder, &aside))
+        .await
+        .with_context(|| format!("deleting {}", folder.display()))?;
+    if !only_the_project(&aside).await.unwrap_or(false) {
+        let back = std::fs::rename(&aside, folder);
+        let left = if back.is_ok() { folder } else { &aside };
+        anyhow::bail!(
+            "the project was not made, and {} holds other files too",
+            left.display()
+        );
     }
-    made
+    patiently(|| Ok(()), || std::fs::remove_dir_all(&aside))
+        .await
+        .with_context(|| format!("deleting {}", aside.display()))?;
+    if existed {
+        std::fs::create_dir(folder)?;
+    }
+    Ok(())
+}
+
+async fn only_the_project(folder: &Path) -> anyhow::Result<bool> {
+    let files = files_in(folder, Git::Folder)?;
+    if files.is_empty() {
+        return Ok(true);
+    }
+    let bench = Bench::new(folder).await?;
+    let made: HashSet<_> = files_of(folder, "HEAD").await?.into_iter().collect();
+    bench
+        .own_in(folder, "made", &["read-tree", "HEAD"], &[])
+        .await?;
+    let changed = bench.changed_in(folder, "made").await?;
+    Ok(files
+        .iter()
+        .all(|path| made.contains(path) && !changed.contains(path)))
 }
 
 async fn fill_project(
@@ -98,6 +140,68 @@ async fn fill_project(
         .context("the bundle holds no branch")?;
     let branch = format!("refs/heads/{checked_out}");
     git::run(folder, &["symbolic-ref", "HEAD", &branch]).await?;
-    settled(folder, &["reset", "-q", "--hard"]).await?;
+    settled(folder, &["read-tree", "HEAD"]).await?;
+    // Unlike a reset, it writes over nothing that has appeared here.
+    settled(folder, &["checkout-index", "-a", "-u"]).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_file_that_appears_while_a_project_is_made_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, folder) = (dir.path().join("from"), dir.path().join("app"));
+        project(&from).await;
+        let bundle = dir.path().join("it.bundle");
+        let args = [
+            "bundle",
+            "create",
+            "-q",
+            text(&bundle).unwrap(),
+            "--branches",
+        ];
+        git::run(&from, &args).await.unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("a.txt"), "the owner's\n").unwrap();
+        let made = fill_project(&bundle, &folder, None, None).await;
+        assert!(made.is_err());
+        let text = std::fs::read_to_string(folder.join("a.txt")).unwrap();
+        assert_eq!(text, "the owner's\n");
+    }
+
+    async fn project(folder: &Path) {
+        std::fs::create_dir(folder).unwrap();
+        std::fs::write(folder.join("a.txt"), "ours\n").unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["config", "core.autocrlf", "false"],
+            &["add", "a.txt"],
+            &["commit", "-q", "-m", "first"],
+        ] {
+            let who = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
+            git::run(folder, &[&who, args].concat()).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_project_half_made_goes_unless_it_holds_something_else() {
+        for (path, text, stays) in [
+            ("a.txt", "ours\n", false),
+            ("a.txt", "the owner's\n", true),
+            ("b.txt", "the owner's\n", true),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let folder = dir.path().join("app");
+            project(&folder).await;
+            std::fs::write(folder.join(path), text).unwrap();
+            assert_eq!(take_back(&folder, false).await.is_err(), stays);
+            assert_eq!(folder.exists(), stays);
+            if stays {
+                assert_eq!(std::fs::read_to_string(folder.join(path)).unwrap(), text);
+            }
+        }
+    }
 }

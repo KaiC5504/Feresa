@@ -6,6 +6,9 @@
     reason = "in a test, a pipe end one of these takes only delays a child's exit"
 )]
 
+mod meanwhile;
+mod owner;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -582,7 +585,11 @@ async fn an_unpushed_branch_gets_none() {
     let (_, landed) = devices.move_new(&session, "private").await;
     let set = git_output(
         &devices.laptop,
-        &["config", "--get-regexp", r"^branch\.private"],
+        &[
+            "config",
+            "--get-regexp",
+            r"^branch\.private\.(remote|merge)",
+        ],
     );
     assert_eq!(set.status.code(), Some(1));
     assert_eq!(standing(&landed.folder), "## private");
@@ -1129,7 +1136,10 @@ async fn undo_leaves_a_folder_the_owner_worked_in() {
     write(&landed.folder, "owner.txt", "the owner's\n");
     let before = files(&landed.folder);
     let undone = undo(&landed.undo).await.unwrap();
-    assert_eq!(undone.left, [the_folder(&landed.folder)]);
+    assert_eq!(
+        undone.left,
+        [the_folder(&landed.folder), "the branch topic".into()]
+    );
     assert_eq!(files(&landed.folder), before);
     git(&devices.laptop, &["rev-parse", "--verify", "topic"]);
 
@@ -1140,7 +1150,10 @@ async fn undo_leaves_a_folder_the_owner_worked_in() {
     write(&session, "owner.txt", "the owner's\n");
     let before = files(&session);
     let undone = undo(&home.undo).await.unwrap();
-    assert_eq!(undone.left, [the_folder(&session)]);
+    assert_eq!(
+        undone.left,
+        [the_folder(&session), "the branch topic".into()]
+    );
     assert_eq!(files(&session), before);
     assert_eq!(git(&session, &["rev-parse", "HEAD"]), work.head);
 }
@@ -1191,7 +1204,12 @@ async fn the_first_record_undoes_a_landing_cut_off_at_any_point() {
 /// mixtures of new and old.
 #[tokio::test]
 async fn a_landing_or_undo_cut_off_in_an_old_place_is_undone() {
-    for cut in ["one file", "the files", "the files and the branch"] {
+    for cut in [
+        "one file",
+        "between two files",
+        "the files",
+        "the files and the branch",
+    ] {
         let devices = Devices::new();
         let session = devices.worktree("topic");
         write(&session, "here.txt", "here\n");
@@ -1205,6 +1223,13 @@ async fn a_landing_or_undo_cut_off_in_an_old_place_is_undone() {
         let (landed, record) =
             land_recorded(&devices, &work, &devices.pc, back(&session, &last)).await;
         let there = files(&session);
+        let git_dir = index.parent().unwrap();
+        let mut mark = std::fs::read_to_string(git_dir.join("feresa-landing")).unwrap();
+        let id = mark.lines().next().unwrap().to_owned();
+        let scratch = format!("feresa-{id}-1");
+        if cut == "between two files" {
+            mark.push_str("undoing\n");
+        }
         for way_back in [&record, &landed.undo] {
             for (path, bytes) in &there {
                 write(&session, path, bytes);
@@ -1215,17 +1240,26 @@ async fn a_landing_or_undo_cut_off_in_an_old_place_is_undone() {
             } else {
                 &last.head
             };
-            git(&devices.pc, &["update-ref", "refs/heads/topic", head]);
+            let message = format!("feresa: move {id}");
+            git(
+                &devices.pc,
+                &["update-ref", "-m", &message, "refs/heads/topic", head],
+            );
             std::fs::write(&index, &staged).unwrap();
             if cut == "one file" {
                 write(&session, "readme.md", "hello\n");
                 write(&session, "here.txt", "here\n");
                 std::fs::remove_file(session.join("there.txt")).unwrap();
             }
-            let git_dir = index.parent().unwrap();
-            write(git_dir, "feresa-landing", marked(&landed.undo));
+            if cut == "between two files" {
+                let old = std::fs::read(session.join("readme.md")).unwrap();
+                write(git_dir, &format!("{scratch}/old"), old);
+                std::fs::remove_file(session.join("readme.md")).unwrap();
+            }
+            write(git_dir, "feresa-landing", &mark);
             assert_eq!(undo(way_back).await.unwrap(), Undone::default(), "{cut}");
             assert_eq!((files(&session), status(&session)), before, "{cut}");
+            assert!(!git_dir.join(&scratch).exists());
             assert_eq!(git(&session, &["rev-parse", "topic"]), last.head);
         }
     }
@@ -1267,13 +1301,6 @@ async fn a_file_another_program_holds_is_never_left_half_way() {
     drop(held);
     assert_eq!(undo(&home.undo).await.unwrap(), Undone::default());
     assert_eq!((files(&session), status(&session)), before);
-}
-
-/// The mark a landing leaves, which its undo takes away.
-fn marked(undo: &WorkUndo) -> String {
-    let undo = serde_json::to_value(undo).unwrap();
-    let part = |key: &str| undo[key].as_str().unwrap().to_owned();
-    format!("{}\n{}\n", part("id"), part("branch"))
 }
 
 /// The owner can be at work in the old place when the session comes back to it.
@@ -1918,15 +1945,15 @@ async fn a_branch_renamed_or_rewritten_there_is_still_the_sessions() {
         .unwrap();
     assert_eq!(
         (home.folder.as_path(), home.branch.as_str()),
-        (session.as_path(), "topic")
+        (session.as_path(), "better-name")
     );
-    assert_eq!(git(&devices.pc, &["rev-parse", "topic"]), work.head);
+    assert_eq!(git(&devices.pc, &["rev-parse", "better-name"]), work.head);
     let kept = ["for-each-ref", "--format=%(objectname)", "refs/feresa/kept"];
     assert_eq!(git(&devices.pc, &kept), last.head);
     let edited = files(&session)["a.txt"].clone();
     write(&session, "a.txt", "the owner's\n");
     let undone = undo(&home.undo).await.unwrap();
-    assert_eq!(undone.left, [the_folder(&session)]);
+    assert!(undone.left.contains(&the_folder(&session)));
     let names = ["for-each-ref", "--format=%(refname)", "refs/feresa/kept"];
     assert_eq!(undone.kept, [git(&devices.pc, &names)]);
     write(&session, "a.txt", edited);
@@ -1934,10 +1961,9 @@ async fn a_branch_renamed_or_rewritten_there_is_still_the_sessions() {
     assert_eq!(git(&devices.pc, &["for-each-ref"]), before);
 }
 
-/// The mark says which branch a session landed on, so an undone landing must not take the mark
-/// of the one before it along.
+/// An undone landing must not take along what the one before it left there.
 #[tokio::test]
-async fn an_undone_landing_leaves_the_mark_of_the_one_before() {
+async fn an_undone_landing_leaves_the_one_before() {
     let devices = Devices::new();
     let (pc, laptop) = (&devices.pc, &devices.laptop);
     let (first, there) = devices.move_new(pc, "main-from-pc").await;

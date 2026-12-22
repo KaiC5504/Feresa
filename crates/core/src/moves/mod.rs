@@ -2,6 +2,7 @@
 
 mod carried;
 pub mod conversations;
+mod exchange;
 pub mod ignored;
 pub mod records;
 pub mod work;

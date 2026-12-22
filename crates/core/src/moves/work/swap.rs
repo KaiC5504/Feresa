@@ -1,22 +1,23 @@
-//! Changing files in a folder the owner may be working in: each is replaced whole or not at
-//! all, and only while it is still as it was when it was checked.
+//! Changing files in a folder the owner may be working in. A file is first moved out of the way
+//! and looked at once more there, and nothing is ever written over one that is there.
 
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use anyhow::Context;
-use uuid::Uuid;
 
 use super::packing::Bench;
+use super::{line, text};
+use crate::git;
+use crate::moves::exchange::{has_links, hold, patiently, put, there};
 
-/// A virus scanner or an indexer opens a file for a moment after it is written.
-const ATTEMPTS: u32 = 10;
-const RETRY_PAUSE: Duration = Duration::from_millis(100);
+type Stamp = Option<(SystemTime, u64)>;
 
 /// When files were last written and how long they are; `None` for one that is not there.
-pub(super) struct Stamps(HashMap<String, Option<(SystemTime, u64)>>);
+pub(super) struct Stamps(HashMap<String, Stamp>);
 
 impl Stamps {
     /// Taken before the files are compared, so a change during that shows as well.
@@ -28,17 +29,20 @@ impl Stamps {
         )
     }
 
+    fn of(&self, path: &str) -> Stamp {
+        self.0.get(path).copied().flatten()
+    }
+
     fn check(&self, folder: &Path, path: &str) -> anyhow::Result<()> {
-        let now = stamp(&folder.join(path));
         anyhow::ensure!(
-            self.0.get(path) == Some(&now),
+            stamp(&folder.join(path)) == self.of(path),
             "{path} was changed at the same moment"
         );
         Ok(())
     }
 }
 
-fn stamp(file: &Path) -> Option<(SystemTime, u64)> {
+fn stamp(file: &Path) -> Stamp {
     let about = file.symlink_metadata().ok()?;
     Some((about.modified().ok()?, about.len()))
 }
@@ -47,96 +51,239 @@ fn stamp(file: &Path) -> Option<(SystemTime, u64)> {
 pub(super) async fn swap(
     bench: &Bench<'_>,
     folder: &Path,
+    id: &str,
     stamps: &Stamps,
     tree: &str,
     write: &[String],
     delete: &[String],
 ) -> anyhow::Result<()> {
-    // Beside the repository's own files, to be on the same drive as the folder.
-    let new = Temporary(bench.git_dir.join(format!("feresa-{}", Uuid::now_v7())));
-    std::fs::create_dir(&new.0)?;
-    bench.write_into(&new.0, tree, write).await?;
+    let mut scratch = Scratch::new(&bench.git_dir, folder, id).await?;
+    let new = scratch.dir.join("new");
+    std::fs::create_dir(&new)?;
+    bench.write_into(&new, tree, write).await?;
     for path in delete {
-        stamps.check(folder, path)?;
-        let file = folder.join(path);
-        if stamp(&file).is_some() {
-            patiently(|| std::fs::remove_file(&file))
-                .await
-                .with_context(|| format!("deleting {path}"))?;
-        }
+        exchange(&mut scratch, folder, stamps, path, None).await?;
         remove_empty_parents(folder, path);
     }
     for path in write {
-        stamps.check(folder, path)?;
-        let file = folder.join(path);
-        if let Some(parent) = file.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let from = new.0.join(path);
-        patiently(|| put(&from, &file))
-            .await
-            .with_context(|| format!("writing {path}"))?;
+        exchange(&mut scratch, folder, stamps, path, Some(&new.join(path))).await?;
     }
     Ok(())
 }
 
-fn put(from: &Path, to: &Path) -> std::io::Result<()> {
-    match std::fs::rename(from, to) {
-        // A worktree can be on another drive than its repository.
-        Err(err) if err.kind() == ErrorKind::CrossesDevices && !from.is_symlink() => {
-            let near = to.with_file_name(format!(".feresa-{}", Uuid::now_v7()));
-            let put = std::fs::copy(from, &near).and_then(|_| std::fs::rename(&near, to));
-            if put.is_err() {
-                let _ = std::fs::remove_file(&near);
-            }
-            put
+async fn exchange(
+    scratch: &mut Scratch,
+    folder: &Path,
+    stamps: &Stamps,
+    path: &str,
+    new: Option<&Path>,
+) -> anyhow::Result<()> {
+    let (file, old) = (folder.join(path), scratch.dir.join(OLD));
+    let was = stamps.of(path);
+    let unchanged = || stamps.check(folder, path);
+    unchanged()?;
+    // Until the file is deleted, so no program can still write to it by then.
+    let mut held = None;
+    if was.is_some() {
+        let set_aside = || {
+            // A handle from the last attempt would keep this one out as well.
+            held = None;
+            held = hold(&file)?;
+            std::fs::rename(&file, &old)
+        };
+        patiently(unchanged, set_aside)
+            .await
+            .with_context(|| format!("changing {path}"))?;
+        if stamp(&old) != was {
+            drop(held);
+            scratch.give_back(&file).await?;
+            anyhow::bail!("{path} was changed at the same moment");
         }
-        done => done,
+    }
+    if let Some(new) = new {
+        let write = || {
+            file.parent().map_or(Ok(()), std::fs::create_dir_all)?;
+            put(new, &file, scratch.links)
+        };
+        if let Err(err) = patiently(|| Ok(()), write).await {
+            drop(held);
+            if was.is_some() {
+                scratch.give_back(&file).await?;
+            }
+            return Err(err.context(format!("writing {path}")));
+        }
+    }
+    if was.is_some() {
+        patiently(|| Ok(()), || std::fs::remove_file(&old)).await?;
+    }
+    Ok(())
+}
+
+const OLD: &str = "old";
+
+/// A folder on the same drive as the one being changed.
+struct Scratch {
+    dir: PathBuf,
+    links: bool,
+    /// It holds the only copy of something.
+    keep: bool,
+}
+
+impl Scratch {
+    async fn new(git_dir: &Path, folder: &Path, id: &str) -> anyhow::Result<Self> {
+        // A worktree's `.git` is a file, and linking to it works only within one drive.
+        let dot_git = folder.join(".git");
+        for place in places(git_dir, folder) {
+            let Some(dir) = (1..)
+                .map(|n| place.join(format!("{}{n}", prefix(id))))
+                .find(|dir| !there(dir))
+            else {
+                continue;
+            };
+            std::fs::create_dir(&dir).with_context(|| format!("making {}", dir.display()))?;
+            let mut scratch = Self {
+                dir,
+                links: false,
+                keep: false,
+            };
+            scratch.links = has_links(&scratch.dir)?;
+            let probe = scratch.dir.join("near");
+            let link = || std::fs::hard_link(&dot_git, &probe);
+            if !scratch.links || !dot_git.is_file() || patiently(|| Ok(()), link).await.is_ok() {
+                let _ = std::fs::remove_file(probe);
+                return Ok(scratch);
+            }
+        }
+        anyhow::bail!("there is no room beside {} to work in", folder.display())
+    }
+
+    async fn give_back(&mut self, file: &Path) -> anyhow::Result<()> {
+        let old = self.dir.join(OLD);
+        let back = patiently(|| Ok(()), || put(&old, file, self.links)).await;
+        self.keep = back.is_err();
+        back.with_context(|| {
+            format!(
+                "{} was changed twice at the same moment; what it held first is in {}",
+                file.display(),
+                old.display()
+            )
+        })
     }
 }
 
-struct Temporary(PathBuf);
-
-impl Drop for Temporary {
+impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        if !self.keep {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
     }
 }
 
-/// Puts an index in place the way git does, which fails while git is at work there.
-pub(super) fn replace_index(git_dir: &Path, index: &Path) -> anyhow::Result<()> {
-    let lock = git_dir.join("index.lock");
-    let bytes = std::fs::read(index)?;
+fn prefix(id: &str) -> String {
+    format!("feresa-{id}-")
+}
+
+fn places<'p>(git_dir: &'p Path, folder: &'p Path) -> impl Iterator<Item = &'p Path> {
+    [Some(git_dir), folder.parent()].into_iter().flatten()
+}
+
+/// Deletes what a landing or undo that was cut off left of its scratch folders, and names a file
+/// that is nowhere else.
+pub(super) async fn clean_up(git_dir: &Path, folder: &Path, id: &str) -> Vec<String> {
+    let mut kept = Vec::new();
+    for place in places(git_dir, folder) {
+        for entry in std::fs::read_dir(place).into_iter().flatten().flatten() {
+            if !entry.file_name().to_string_lossy().starts_with(&prefix(id)) {
+                continue;
+            }
+            let old = entry.path().join(OLD);
+            if !there(&old) || known(folder, &old).await.unwrap_or(false) {
+                let _ = std::fs::remove_dir_all(entry.path());
+            } else {
+                kept.push(format!("the file {}", old.display()));
+            }
+        }
+    }
+    kept
+}
+
+/// Whether git has the file's content.
+async fn known(repo: &Path, file: &Path) -> anyhow::Result<bool> {
+    if file.is_symlink() {
+        return Ok(false);
+    }
+    let id = line(repo, &["hash-object", "--no-filters", text(file)?]).await?;
+    let there = git::output(repo, &["cat-file", "-e", &id]).await?;
+    Ok(there.status.success())
+}
+
+fn own_index(git_dir: &Path, id: &str) -> PathBuf {
+    git_dir.join(format!("feresa-index-{id}"))
+}
+
+/// Puts an index in place the way git does, which fails while git is at work there. `was` is
+/// what the one it replaces must still say.
+pub(super) async fn replace_index(
+    bench: &Bench<'_>,
+    id: &str,
+    index: &Path,
+    was: &[u8],
+) -> anyhow::Result<()> {
+    release_index(&bench.git_dir, id)?;
+    let (ours, lock) = (own_index(&bench.git_dir, id), index_lock(&bench.git_dir));
+    // Whole before it becomes the lock, so that a lock left behind can be told by its content.
+    std::fs::copy(index, &ours).context("writing the index")?;
+    let locked = match std::fs::hard_link(&ours, &lock) {
+        Err(err) if err.kind() != ErrorKind::AlreadyExists => create(&ours, &lock),
+        done => done,
+    };
+    let put = async {
+        locked.context("git is at work in the folder")?;
+        let replaced = async {
+            anyhow::ensure!(
+                bench.listing().await? == was,
+                "something was staged at the same moment"
+            );
+            let index = bench.git_dir.join("index");
+            patiently(|| Ok(()), || std::fs::rename(&lock, &index))
+                .await
+                .context("writing the index")
+        }
+        .await;
+        if replaced.is_err() {
+            let _ = std::fs::remove_file(&lock);
+        }
+        replaced
+    }
+    .await;
+    let _ = std::fs::remove_file(&ours);
+    put
+}
+
+fn create(from: &Path, to: &Path) -> std::io::Result<()> {
+    let bytes = std::fs::read(from)?;
     let mut file = std::fs::File::options()
         .write(true)
         .create_new(true)
-        .open(&lock)
-        .context("git is at work in the folder")?;
-    let put = file
-        .write_all(&bytes)
-        .and_then(|()| file.sync_all())
-        .and_then(|()| {
-            drop(file);
-            std::fs::rename(&lock, git_dir.join("index"))
-        });
-    if put.is_err() {
-        let _ = std::fs::remove_file(&lock);
-    }
-    put.context("writing the index")
+        .open(to)?;
+    file.write_all(&bytes)?;
+    file.sync_all()
 }
 
-pub(super) async fn patiently(
-    mut attempt: impl FnMut() -> std::io::Result<()>,
-) -> std::io::Result<()> {
-    for _ in 1..ATTEMPTS {
-        match attempt() {
-            Err(err) if err.kind() != ErrorKind::NotFound => {
-                tokio::time::sleep(RETRY_PAUSE).await;
-            }
-            done => return done,
-        }
+pub(super) fn index_lock(git_dir: &Path) -> PathBuf {
+    git_dir.join("index.lock")
+}
+
+/// Takes away the index lock this landing left when it was cut off, and nobody else's.
+pub(super) fn release_index(git_dir: &Path, id: &str) -> anyhow::Result<()> {
+    let (ours, lock) = (own_index(git_dir, id), index_lock(git_dir));
+    let Ok(bytes) = std::fs::read(&ours) else {
+        return Ok(());
+    };
+    if std::fs::read(&lock).is_ok_and(|lock| lock == bytes) {
+        std::fs::remove_file(&lock).context("unlocking the index")?;
     }
-    attempt()
+    std::fs::remove_file(&ours).context("unlocking the index")
 }
 
 pub(super) fn remove_empty_parents(folder: &Path, path: &str) {
@@ -145,6 +292,41 @@ pub(super) fn remove_empty_parents(folder: &Path, path: &str) {
             break;
         }
     }
+}
+
+/// Every file in the folder, ignored ones and other repositories' included. Only its own `.git`
+/// is left out, when `git` is what that is.
+pub(super) fn files_in(folder: &Path, git: Git) -> anyhow::Result<Vec<String>> {
+    fn walk(folder: &Path, above: &str, git: Git, into: &mut Vec<String>) -> anyhow::Result<()> {
+        for entry in std::fs::read_dir(folder)? {
+            let entry = entry?;
+            let is_dir = entry.file_type()?.is_dir();
+            let name = entry.file_name();
+            if above.is_empty() && name == OsStr::new(".git") && is_dir == (git == Git::Folder) {
+                continue;
+            }
+            let name = name.to_str().context("a file name is not valid text")?;
+            let path = format!("{above}{name}");
+            if is_dir {
+                walk(&entry.path(), &format!("{path}/"), git, into)?;
+            } else {
+                into.push(path);
+            }
+        }
+        Ok(())
+    }
+    let mut files = Vec::new();
+    if folder.exists() {
+        walk(folder, "", git, &mut files)?;
+    }
+    Ok(files)
+}
+
+/// What `.git` is: a folder in a project's own folder, a file in a worktree.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Git {
+    Folder,
+    File,
 }
 
 #[cfg(test)]
@@ -164,5 +346,26 @@ mod tests {
         assert!(stamps.check(folder.path(), "edited").is_err());
         assert!(stamps.check(folder.path(), "made").is_err());
         assert!(stamps.check(folder.path(), "same").is_ok());
+    }
+
+    #[tokio::test]
+    async fn an_index_that_changed_since_is_not_replaced() {
+        let folder = tempfile::tempdir().unwrap();
+        let git = async |args: &[&str]| git::run(folder.path(), args).await.unwrap();
+        git(&["init", "-q"]).await;
+        let bench = Bench::new(folder.path()).await.unwrap();
+        let before = bench.listing().await.unwrap();
+        std::fs::write(folder.path().join("a.txt"), "a").unwrap();
+        git(&["add", "a.txt"]).await;
+        let index = bench.git_dir.join("index");
+        let staged = std::fs::read(&index).unwrap();
+        let next = folder.path().join("next");
+        std::fs::write(&next, "ours").unwrap();
+        assert!(replace_index(&bench, "id", &next, &before).await.is_err());
+        assert_eq!(std::fs::read(&index).unwrap(), staged);
+        assert!(!index_lock(&bench.git_dir).exists());
+        let now = bench.listing().await.unwrap();
+        replace_index(&bench, "id", &next, &now).await.unwrap();
+        assert_eq!(std::fs::read(&index).unwrap(), b"ours");
     }
 }

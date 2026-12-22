@@ -3,33 +3,31 @@
 
 use std::path::Path;
 
-use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
-use super::{is_object_id, trimmed};
+use super::refs::{move_back, move_ref, moved_by, value_of};
+use super::settings::{self, Setting};
+use super::{HEADS, is_object_id, run, trimmed};
 use crate::git;
 use crate::worktrees;
 
+const MERGE: &str = "merge";
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct Upstream {
+    /// A fingerprint of `origin`'s address, which itself can hold a login.
+    #[serde(default)]
+    origin: String,
     /// Its name on `origin`.
     branch: String,
     /// Where it was when last fetched; `None` when it is gone from there.
     pub(super) tip: Option<String>,
 }
 
-/// What a landing changes for a branch to follow its upstream, and how it was.
+/// A landing's move of `origin/<upstream>`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(super) struct Follow {
-    upstream: String,
-    remote_was: Option<String>,
-    merge_was: Option<String>,
-    fetched: Option<Fetched>,
-}
-
-/// A move of `origin/<upstream>`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-struct Fetched {
+pub(super) struct Fetched {
+    reference: String,
     to: String,
     was: Option<String>,
 }
@@ -52,27 +50,57 @@ pub(super) async fn upstream_of(folder: &Path, branch: &str) -> anyhow::Result<O
     } else {
         None
     };
+    let Some(origin) = origin_of(folder).await? else {
+        return Ok(None);
+    };
     Ok(Some(Upstream {
+        origin,
         branch: name.to_owned(),
         tip,
     }))
 }
 
-/// Decides what has to change for `branch`, changing nothing. `None` where there is no `origin`
-/// to follow.
-pub(super) async fn plan(
-    repo: &Path,
-    branch: &str,
-    upstream: Option<Upstream>,
-) -> anyhow::Result<Option<Follow>> {
-    let Some(upstream) = upstream else {
-        return Ok(None);
-    };
-    let origin = git::output(repo, &["remote", "get-url", "origin"]).await?;
-    if !origin.status.success() {
+async fn origin_of(repo: &Path) -> anyhow::Result<Option<String>> {
+    let said = git::output(repo, &["remote", "get-url", "origin"]).await?;
+    if !said.status.success() {
         return Ok(None);
     }
-    let there = format!("refs/heads/{}", upstream.branch);
+    let address = trimmed(&said.stdout);
+    let place = without_login(&address);
+    let hashed = run(repo, &["hash-object", "--stdin"], place.as_bytes(), &[]).await?;
+    Ok(Some(trimmed(&hashed)))
+}
+
+/// An address by what it leads to: without a login, and without a `.git` or `/` at the end.
+fn without_login(address: &str) -> String {
+    let (scheme, rest) = match address.split_once("://") {
+        Some((scheme, rest)) => (format!("{scheme}://"), rest),
+        None => (String::new(), address),
+    };
+    let host = rest.find('/').unwrap_or(rest.len());
+    let rest = match rest[..host].rfind('@') {
+        Some(at) => &rest[at + 1..],
+        None => rest,
+    };
+    let rest = rest.trim_end_matches('/');
+    let rest = rest.strip_suffix(".git").unwrap_or(rest);
+    format!("{scheme}{}", rest.trim_end_matches('/'))
+}
+
+/// Decides what has to change for the branch now called `now`, changing nothing. Nothing where
+/// `origin` is another one, or there is none.
+pub(super) async fn plan(
+    repo: &Path,
+    now: &str,
+    upstream: Option<Upstream>,
+) -> anyhow::Result<(Vec<Setting>, Option<Fetched>)> {
+    let Some(upstream) = upstream else {
+        return Ok((Vec::new(), None));
+    };
+    if origin_of(repo).await?.as_ref() != Some(&upstream.origin) {
+        return Ok((Vec::new(), None));
+    }
+    let there = format!("{HEADS}{}", upstream.branch);
     let valid = git::output(repo, &["check-ref-format", &there]).await?;
     anyhow::ensure!(
         valid.status.success(),
@@ -83,12 +111,8 @@ pub(super) async fn plan(
         Some(tip) => fetched(repo, &upstream.branch, tip).await?,
         None => None,
     };
-    Ok(Some(Follow {
-        remote_was: setting(repo, branch, "remote").await?,
-        merge_was: setting(repo, branch, "merge").await?,
-        upstream: upstream.branch,
-        fetched,
-    }))
+    let wanted = [("remote", "origin"), (MERGE, &there)];
+    Ok((settings::plan(repo, now, &wanted).await?, fetched))
 }
 
 /// Only forward: the receiving device may have fetched more recently than the sending one.
@@ -105,77 +129,62 @@ async fn fetched(repo: &Path, name: &str, to: String) -> anyhow::Result<Option<F
             let known = format!("{}/", known.to_lowercase());
             known.starts_with(&wanted) || wanted.starts_with(&known)
         });
-        return Ok((!blocked).then_some(Fetched { to, was: None }));
+        return Ok((!blocked).then_some(Fetched {
+            reference,
+            to,
+            was: None,
+        }));
     }
     let was = worktrees::rev(repo, &reference).await?;
     let forward = was != to && worktrees::is_ancestor(repo, &was, &to).await?;
-    Ok(forward.then_some(Fetched { to, was: Some(was) }))
+    Ok(forward.then_some(Fetched {
+        reference,
+        to,
+        was: Some(was),
+    }))
 }
 
-pub(super) async fn follow(repo: &Path, branch: &str, follow: &Follow) -> anyhow::Result<()> {
-    if let Some(Fetched { to, was }) = &follow.fetched {
-        let reference = format!("refs/remotes/origin/{}", follow.upstream);
-        // An empty old value means there must be none yet.
-        let was = was.as_deref().unwrap_or_default();
-        git::run(repo, &["update-ref", &reference, to, was]).await?;
-    }
-    set(repo, branch, "remote", Some("origin")).await?;
-    set(repo, branch, "merge", Some(&follow.merge())).await
+pub(super) async fn fetch(repo: &Path, fetched: &Fetched, id: &str) -> anyhow::Result<()> {
+    let Fetched { reference, to, was } = fetched;
+    move_ref(repo, reference, to, was.as_deref(), id).await
 }
 
-/// Puts back what is still as `follow` left it.
-pub(super) async fn unfollow(repo: &Path, branch: &str, follow: &Follow) -> anyhow::Result<()> {
-    if let Some(Fetched { to, was }) = &follow.fetched {
-        let reference = format!("refs/remotes/origin/{}", follow.upstream);
-        if worktrees::commit_exists(repo, &reference).await?
-            && worktrees::rev(repo, &reference).await? == *to
-        {
-            let args = match was {
-                Some(was) => vec!["update-ref", &reference, was, to],
-                None => vec!["update-ref", "-d", &reference, to],
-            };
-            git::run(repo, &args).await?;
-        }
-    }
-    let merge = follow.merge();
-    for (key, ours, was) in [
-        ("remote", "origin", &follow.remote_was),
-        ("merge", merge.as_str(), &follow.merge_was),
-    ] {
-        if setting(repo, branch, key).await?.as_deref() == Some(ours) {
-            set(repo, branch, key, was.as_deref()).await?;
-        }
+pub(super) async fn unfetch(repo: &Path, fetched: &Fetched, id: &str) -> anyhow::Result<()> {
+    let Fetched { reference, to, was } = fetched;
+    if value_of(repo, reference).await?.as_ref() == Some(to) && moved_by(repo, reference, id).await
+    {
+        move_back(repo, reference, was.as_deref(), to).await?;
     }
     Ok(())
 }
 
-impl Follow {
-    fn merge(&self) -> String {
-        format!("refs/heads/{}", self.upstream)
-    }
+/// The branch on `origin` that settings make a branch follow, such as `origin/topic`.
+pub(super) fn followed(settings: &[Setting]) -> Option<String> {
+    let merge = settings.iter().find(|setting| setting.key == MERGE)?;
+    Some(format!("origin/{}", merge.to.strip_prefix(HEADS)?))
 }
 
-/// The repository's own setting for the branch.
-async fn setting(repo: &Path, branch: &str, key: &str) -> anyhow::Result<Option<String>> {
-    let key = format!("branch.{branch}.{key}");
-    let args = ["config", "--local", "--get-all", &key];
-    let said = git::output(repo, &args).await?;
-    // Exits 1 when it is not set.
-    if said.status.code() == Some(1) {
-        return Ok(None);
-    }
-    git::succeeded(repo, &args, said.status, &said.stderr)?;
-    let value = trimmed(&said.stdout);
-    anyhow::ensure!(value.lines().count() == 1, "{key} is set more than once");
-    Ok(Some(value))
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-async fn set(repo: &Path, branch: &str, key: &str, to: Option<&str>) -> anyhow::Result<()> {
-    let key = format!("branch.{branch}.{key}");
-    match to {
-        Some(value) => git::run(repo, &["config", "--local", &key, value]).await,
-        None => git::run(repo, &["config", "--local", "--unset", &key]).await,
+    #[test]
+    fn an_address_loses_its_login_and_its_ending() {
+        for (address, place) in [
+            (
+                "https://me:pass@example.com/a/b.git",
+                "https://example.com/a/b",
+            ),
+            ("https://token@example.com/a/b/", "https://example.com/a/b"),
+            (
+                "https://example.com/a@b/c.git/",
+                "https://example.com/a@b/c",
+            ),
+            ("git@example.com:a/b.git", "example.com:a/b"),
+            ("ssh://git@example.com:22/a/b", "ssh://example.com:22/a/b"),
+            ("D:/origin.git", "D:/origin"),
+        ] {
+            assert_eq!(without_login(address), place);
+        }
     }
-    .with_context(|| format!("setting {key}"))?;
-    Ok(())
 }
