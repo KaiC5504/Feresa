@@ -1,9 +1,11 @@
-import { batch, createEffect, createSignal, on, onCleanup } from "solid-js";
+import { createEffect, createSignal, on, onCleanup } from "solid-js";
 import type { BrowserShell, Hole, Rect } from "./shell";
 
 const DIALOG = '[role="dialog"]';
 /** What Feresa lays over a page. The sidebar's own lists are not: they pass under the island as it folds. */
 const SURFACE = '[role="menu"], [role="listbox"]:not(.sidebar-rows), [role="tooltip"], .popover, .banner';
+/** Its own box, not what dims the rest; the image viewer is one element with its dimming. */
+const DIALOG_BOX = `${DIALOG}:not(.viewer)`;
 const KEYBOARD = `[role="menu"], ${DIALOG}`;
 /** How long a dialog waits for the page's picture; the shell itself gives up on one after 300 ms. */
 const PICTURE_MS = 400;
@@ -21,8 +23,8 @@ const overlap = (a: Rect, b: Rect) =>
   a.y < b.y + b.height &&
   b.y < a.y + a.height;
 
-function holesIn(page: Rect): Hole[] {
-  return [...document.querySelectorAll(SURFACE)].flatMap((surface) => {
+function holesIn(page: Rect, selector: string): Hole[] {
+  return [...document.querySelectorAll(selector)].flatMap((surface) => {
     const { x, y, width, height } = surface.getBoundingClientRect();
     if (!overlap({ x, y, width, height }, page)) return [];
     const corner = Number.parseFloat(getComputedStyle(surface).borderTopLeftRadius) || 0;
@@ -45,17 +47,22 @@ function pressOutside() {
 }
 
 /**
- * A page is a native window on top of the interface, so what Feresa shows over the page `front`
- * gets a hole in it, and a dialog swaps it for its picture. Call inside a reactive root, and before
- * whatever places the pages: a hole has to go before its page does.
+ * A page is a native window on top of the interface, so what Feresa shows over the page in front
+ * gets a hole in it, and a dialog swaps it for its picture. `area` is where that page is. Call
+ * inside a reactive root.
  */
-export function createCover(shell: BrowserShell, front: () => string | undefined, area: () => Rect | undefined) {
+export function createCover(shell: BrowserShell, area: () => Rect | undefined) {
   const [still, setStill] = createSignal<string>();
   const [hides, setHides] = createSignal(false);
   const [keyboard, setKeyboard] = createSignal(false);
   let holes: Hole[] = [];
   /** The open dialogs, however many; a new one each time the first opens. */
   let dialogs: object | undefined;
+  /** The last call that puts the page in view, until it has answered. */
+  let placing: object | undefined;
+  let front: string | undefined;
+  let frame: number | undefined;
+  let changedAt = 0;
 
   function cut(next: Hole[]): boolean {
     if (sameHoles(holes, next)) return false;
@@ -78,18 +85,21 @@ export function createCover(shell: BrowserShell, front: () => string | undefined
       await painted();
     };
     await Promise.race([picture().catch(() => {}), new Promise((resolve) => setTimeout(resolve, PICTURE_MS))]);
-    if (waiting()) setHides(true);
+    if (!waiting()) return;
+    setHides(true);
+    // Only now: filled before the page goes, it would hide the dialog again for a moment.
+    cut([]);
   }
 
   /** Whether a hole changed. */
   function look(id: string): boolean {
     const dialog = document.querySelector(DIALOG) !== null;
     const page = area();
-    const changed = cut(dialog || page === undefined ? [] : holesIn(page));
+    const changed = cut((dialog && hides()) || page === undefined ? [] : holesIn(page, dialog ? DIALOG_BOX : SURFACE));
     if (!dialog && dialogs !== undefined) {
       dialogs = undefined;
-      // Closed before the page went, so nothing will say that the page is back.
-      if (!hides()) setStill(undefined);
+      // Otherwise the picture goes once the page is back.
+      if (!hides() && placing === undefined) setStill(undefined);
       setHides(false);
     }
     // Only a page back in view can take the keyboard, so this comes after `setHides`.
@@ -98,51 +108,60 @@ export function createCover(shell: BrowserShell, front: () => string | undefined
     return changed;
   }
 
-  createEffect(
-    on(front, (id) => {
-      if (id === undefined) return;
-      // Not in view yet, and a page out of view never answers with a picture.
-      if (document.querySelector(DIALOG) !== null) {
-        dialogs = {};
-        setHides(true);
-      }
+  function step() {
+    frame = undefined;
+    if (front === undefined) return;
+    if (look(front)) changedAt = performance.now();
+    if (performance.now() - changedAt < SETTLED_MS) frame = requestAnimationFrame(step);
+  }
+  function follow() {
+    changedAt = performance.now();
+    frame ??= requestAnimationFrame(step);
+  }
+  const observer = new MutationObserver(() => {
+    if (front === undefined) return;
+    look(front);
+    follow();
+  });
 
-      let frame: number | undefined;
-      let changedAt = 0;
-      const step = () => {
-        frame = undefined;
-        if (look(id)) changedAt = performance.now();
-        if (performance.now() - changedAt < SETTLED_MS) frame = requestAnimationFrame(step);
-      };
-      const follow = () => {
-        changedAt = performance.now();
-        frame ??= requestAnimationFrame(step);
-      };
-      const observer = new MutationObserver(() => {
-        look(id);
-        follow();
-      });
+  /**
+   * To be called with the page now in front before it is placed: the holes of the one before are
+   * filled first, and `hides` is right for the new one.
+   */
+  function turnTo(id: string | undefined) {
+    if (id === front) return;
+    const before = front;
+    front = id;
+    cut([]);
+    placing = undefined;
+    setStill(undefined);
+    // It is not in view yet, and a page out of view never answers with a picture.
+    dialogs = id !== undefined && document.querySelector(DIALOG) !== null ? {} : undefined;
+    setHides(dialogs !== undefined);
+    if (id === undefined) {
+      observer.disconnect();
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      frame = undefined;
+      setKeyboard(false);
+      return;
+    }
+    if (before === undefined)
       observer.observe(document.body, {
         subtree: true,
         childList: true,
         characterData: true,
         attributeFilter: ["class", "style", "hidden"],
       });
-      createEffect(on(area, follow));
-      onCleanup(shell.onPressed(pressOutside));
-      onCleanup(() => {
-        observer.disconnect();
-        if (frame !== undefined) cancelAnimationFrame(frame);
-        cut([]);
-        dialogs = undefined;
-        batch(() => {
-          setStill(undefined);
-          setHides(false);
-          setKeyboard(false);
-        });
-      });
+    follow();
+  }
+
+  createEffect(on(area, () => front !== undefined && follow()));
+  onCleanup(
+    shell.onPressed(() => {
+      if (front !== undefined) pressOutside();
     }),
   );
+  onCleanup(() => turnTo(undefined));
 
   return {
     /** The picture that stands in for the page, a data: URL. */
@@ -151,9 +170,15 @@ export function createCover(shell: BrowserShell, front: () => string | undefined
     hides,
     /** Whether a menu or dialog of Feresa's has the keyboard. */
     keyboard,
-    /** The page is in view again, so its picture can go. */
-    returned() {
-      if (dialogs === undefined) setStill(undefined);
+    turnTo,
+    /** For a call that puts the page in view; what it returns is for when that call has answered. */
+    placing() {
+      const mine = (placing = {});
+      return () => {
+        if (placing !== mine) return;
+        placing = undefined;
+        if (dialogs === undefined) setStill(undefined);
+      };
     },
   };
 }

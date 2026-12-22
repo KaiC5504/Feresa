@@ -92,6 +92,28 @@ describe.each([1, 1.5])("Feresa's interface over a page at display scale %s", (s
     expect(asked).not.toContain("holes");
   });
 
+  it("shows a dialog's own box from its first frame, while the picture is still to come", async () => {
+    await page.evaluate(() => {
+      (window as unknown as Shell).feresaBrowser.still = () => new Promise(() => {});
+    });
+    await page.locator(".sidebar-row").first().click({ button: "right" });
+    const seen = await page.evaluate(async () => {
+      const { calls } = (window as unknown as Shell).feresaBrowser;
+      [...document.querySelectorAll<HTMLElement>(".menu-item")].find((item) => item.textContent === "Rename")!.click();
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      const dialog = document.querySelector('[role="dialog"]')!;
+      const { x, y, width, height } = dialog.getBoundingClientRect();
+      const box = { x, y, width, height, radius: parseFloat(getComputedStyle(dialog).borderTopLeftRadius) };
+      return { box, holes: calls.findLast(([name]) => name === "holes")?.[1] };
+    });
+    expect(seen.holes).toEqual([seen.box]);
+    await page.waitForFunction(() => {
+      const [name, holes] = (window as unknown as Shell).feresaBrowser.calls.at(-1)!;
+      return name === "holes" && (holes as Hole[]).length === 0;
+    });
+    await page.keyboard.press("Escape");
+  });
+
   it("puts the page's picture exactly where the page was, under the dialog", async () => {
     await page.evaluate(() => {
       const { feresaBrowser } = window as unknown as Shell;

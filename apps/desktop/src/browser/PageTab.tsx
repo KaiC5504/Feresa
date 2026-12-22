@@ -93,7 +93,7 @@ export function PageTab(props: {
           spellcheck={false}
           value={typed() ?? page()?.url ?? ""}
           onInput={() => props.pages.setTyped(props.id, box.value)}
-          onFocus={() => props.pages.takeKeyboard()}
+          onFocus={() => props.pages.focused()}
           onPointerDown={() => (clickedIn = document.activeElement !== box)}
           onClick={() => {
             if (clickedIn && box.selectionStart === box.selectionEnd) box.select();

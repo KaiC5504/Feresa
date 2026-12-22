@@ -78,6 +78,10 @@ async function show(front = "page:a", browser: FakeBrowser = createFakeBrowser()
       quit();
       await view.findByRole("dialog");
     },
+    cancel: async () => {
+      fireEvent.click(view.getByRole("button", { name: "Cancel" }));
+      await settle();
+    },
     calls: (method: string) => browser.calls.filter(([name]) => name === method),
     lastCall: (method: string) => browser.calls.findLast(([name]) => name === method),
     since: () => {
@@ -97,7 +101,8 @@ beforeEach(() => {
     .page-area { border-radius: 0 0 13px 13px; }
     .menu { border-radius: 16px; }
     .tooltip { border-radius: 8px; }
-    .banner { border-radius: 999px; }`;
+    .banner { border-radius: 999px; }
+    .dialog { border-radius: 16px; }`;
   document.head.append(style);
   HTMLImageElement.prototype.decode = () => Promise.resolve();
   vi.stubGlobal(
@@ -243,8 +248,7 @@ describe("Feresa's interface over a page", () => {
       app.browser.calls.push(["place", ...args]);
       return new Promise((resolve) => (shown = resolve));
     });
-    fireEvent.click(app.getByRole("button", { name: "Cancel" }));
-    await settle();
+    await app.cancel();
     expect(app.lastCall("place")).toEqual(["place", "a", PLACED]);
     expect(app.picture()).not.toBeNull();
     shown();
@@ -260,8 +264,7 @@ describe("Feresa's interface over a page", () => {
     expect(app.calls("place")).toHaveLength(1);
     await waitFor(() => expect(app.lastCall("place")).toEqual(["place", null]));
     expect(app.picture()).toBeNull();
-    fireEvent.click(app.getByRole("button", { name: "Cancel" }));
-    await settle();
+    await app.cancel();
     expect(app.lastCall("place")).toEqual(["place", "a", PLACED]);
 
     // The shell's own word that there is none ends the wait.
@@ -277,8 +280,7 @@ describe("Feresa's interface over a page", () => {
     vi.spyOn(app.browser, "still").mockReturnValue(new Promise((resolve) => (answer = resolve)));
     await app.askToQuit();
     await settle();
-    fireEvent.click(app.getByRole("button", { name: "Cancel" }));
-    await settle();
+    await app.cancel();
     answer(PICTURE);
     await frame();
     await frame();
@@ -292,8 +294,7 @@ describe("Feresa's interface over a page", () => {
     answer(PICTURE);
     await settle();
     expect(app.picture()).not.toBeNull();
-    fireEvent.click(app.getByRole("button", { name: "Cancel" }));
-    await settle();
+    await app.cancel();
     expect(app.picture()).toBeNull();
     expect(app.calls("place")).toHaveLength(1);
   });
@@ -326,6 +327,165 @@ describe("Feresa's interface over a page", () => {
     dialog.remove();
     await settle();
     expect(app.lastCall("place")).toEqual(["place", "pop", PLACED]);
+  });
+
+  describe.each([0, 1, 2])("with a menu open, after %i dialogs", (dialogs) => {
+    async function withMenu() {
+      boxes[".menu"] = { x: 500, y: 200, width: 220, height: 100 };
+      const app = await show();
+      for (let i = 0; i < dialogs; i++) {
+        await app.askToQuit();
+        await waitFor(() => expect(app.lastCall("place")).toEqual(["place", null]));
+        await app.cancel();
+      }
+      fireEvent.click(app.getByRole("button", { name: "New tab" }));
+      await settle();
+      expect(app.lastCall("holes")).toEqual(["holes", [{ ...boxes[".menu"], radius: 16 }]]);
+      return { ...app, calls: app.since() };
+    }
+
+    it("switching_to_a_chat_fills_the_hole_before_the_page_goes", async () => {
+      const app = await withMenu();
+      fireEvent.click(app.getByRole("tab", { name: "Codex" }));
+      expect(app.calls().slice(0, 2)).toEqual([
+        ["holes", []],
+        ["place", null],
+      ]);
+    });
+
+    it("a_page_that_closes_itself_fills_its_hole_before_it_goes", async () => {
+      const app = await withMenu();
+      app.browser.emit.closed("a");
+      // The next page is asked to open as well.
+      expect(app.calls().filter(([name]) => name !== "open").slice(0, 2)).toEqual([
+        ["holes", []],
+        ["place", null],
+      ]);
+    });
+
+    it("another_page_is_placed_whole_and_cut_after", async () => {
+      const app = await withMenu();
+      app.browser.emit.opened({ id: "pop", opener: "a", url: "https://example.com/pop", behind: false });
+      await frame();
+      await frame();
+      expect(app.calls().filter(([name]) => name !== "focus")).toEqual([
+        ["holes", []],
+        ["place", "pop", PLACED],
+        ["holes", [{ ...boxes[".menu"], radius: 16 }]],
+      ]);
+    });
+  });
+
+  it("a_page_switched_to_under_a_dialog_is_never_placed_also_after_another_dialog", async () => {
+    boxes[".dialog"] = { x: 500, y: 300, width: 440, height: 200 };
+    const app = await show();
+    await app.askToQuit();
+    await waitFor(() => expect(app.lastCall("place")).toEqual(["place", null]));
+    await app.cancel();
+
+    vi.spyOn(app.browser, "still").mockReturnValue(new Promise(() => {}));
+    await app.askToQuit();
+    await settle();
+    const calls = app.since();
+    app.browser.emit.opened({ id: "pop", opener: "a", url: "https://example.com/pop", behind: false });
+    expect(calls().slice(0, 2)).toEqual([
+      ["holes", []],
+      ["place", null],
+    ]);
+    app.browser.emit.closed("pop");
+    await frame();
+    await frame();
+    expect(calls().filter(([name]) => name === "place")).toHaveLength(1);
+    await app.cancel();
+    expect(app.lastCall("place")).toEqual(["place", "a", PLACED]);
+  });
+
+  it("a_dialogs_own_box_shows_through_the_page_until_the_page_goes", async () => {
+    boxes[".dialog"] = { x: 500, y: 300, width: 440, height: 200 };
+    boxes[".menu"] = { x: 500, y: 60, width: 220, height: 180 };
+    const app = await show();
+    let answer!: (picture: string) => void;
+    vi.spyOn(app.browser, "still").mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    const calls = app.since();
+    await app.askToQuit();
+    await settle();
+    expect(app.calls("holes")).toEqual([["holes", [{ ...boxes[".dialog"], radius: 16 }]]]);
+    answer(PICTURE);
+    await waitFor(() => expect(app.lastCall("holes")).toEqual(["holes", []]));
+    await frame();
+    await frame();
+    // The page goes first, or it would cover the box again for a moment.
+    expect(calls().filter(([name]) => name !== "focus").slice(1)).toEqual([
+      ["place", null],
+      ["holes", []],
+    ]);
+    await app.cancel();
+    expect(app.calls("holes")).toHaveLength(2);
+
+    // One closed before its picture came takes its hole with it.
+    await app.askToQuit();
+    await settle();
+    expect(app.calls("holes")).toHaveLength(3);
+    await app.cancel();
+    expect(app.lastCall("holes")).toEqual(["holes", []]);
+  });
+
+  it("the_image_viewer_fills_the_window_so_it_cuts_no_hole", async () => {
+    boxes[".viewer"] = { x: 0, y: 0, width: 1440, height: 900 };
+    const app = await show();
+    vi.spyOn(app.browser, "still").mockReturnValue(new Promise(() => {}));
+    surface({ role: "dialog", class: "viewer" });
+    await settle();
+    expect(app.calls("holes")).toEqual([]);
+  });
+
+  it("the_picture_stays_until_the_last_place_under_way_has_answered", async () => {
+    const app = await show();
+    const still = vi.spyOn(app.browser, "still").mockResolvedValue(PICTURE);
+    const placed: (() => void)[] = [];
+    vi.spyOn(app.browser, "place").mockImplementation((...args) => {
+      app.browser.calls.push(["place", ...args]);
+      return args[0] === null ? Promise.resolve() : new Promise((resolve) => placed.push(resolve));
+    });
+    await app.askToQuit();
+    await waitFor(() => expect(app.lastCall("place")).toEqual(["place", null]));
+    await app.cancel();
+    // Opened and closed again before the page is back and before a new picture comes.
+    still.mockReturnValue(new Promise(() => {}));
+    await app.askToQuit();
+    await settle();
+    await app.cancel();
+    expect(app.picture()).not.toBeNull();
+
+    // Opened for long enough to hide the page a second time: the first place no longer counts.
+    still.mockResolvedValue(PICTURE);
+    await app.askToQuit();
+    await waitFor(() => expect(app.lastCall("place")).toEqual(["place", null]));
+    await app.cancel();
+    expect(placed).toHaveLength(2);
+    placed[0]!();
+    await settle();
+    expect(app.picture()).not.toBeNull();
+    placed[1]!();
+    await settle();
+    expect(app.picture()).toBeNull();
+  });
+
+  it("a_notice_gets_its_hole_in_a_full_screen_page_too", async () => {
+    // Where the tab's row is, outside the area the page has when it is not in full screen.
+    boxes[".banner"] = { x: 600, y: 66, width: 300, height: 32 };
+    const app = await show();
+    surface({ class: "banner" });
+    await settle();
+    expect(app.calls("holes")).toEqual([]);
+    app.browser.emit.state(page("a", { full_screen: true }));
+    await frame();
+    await frame();
+    expect(app.lastCall("holes")).toEqual(["holes", [{ x: 600, y: 66, width: 300, height: 32, radius: 16 }]]);
+    app.browser.emit.state(page("a"));
+    await frame();
+    await frame();
+    expect(app.lastCall("holes")).toEqual(["holes", []]);
   });
 
   it("a_dialog_over_a_full_screen_page_takes_a_picture_of_the_whole_window", async () => {
@@ -362,12 +522,39 @@ describe("Feresa's interface over a page", () => {
     await app.askToQuit();
     await waitFor(() => expect(app.lastCall("place")).toEqual(["place", null]));
     expect(calls()[0]).toEqual(["focus", null]);
-    fireEvent.click(app.getByRole("button", { name: "Cancel" }));
-    await settle();
+    await app.cancel();
     expect(calls().slice(-2)).toEqual([
       ["place", "a", PLACED],
       ["focus", "a"],
     ]);
+  });
+
+  it("the_address_box_handed_the_focus_by_a_closing_dialog_or_menu_does_not_take_the_keyboard", async () => {
+    const app = await show();
+    const address = app.getByRole("textbox", { name: "Address" });
+    address.focus();
+    app.browser.emit.pressed();
+    await app.askToQuit();
+    let calls = app.since();
+    await app.cancel();
+    expect(document.activeElement).toBe(address);
+    expect(calls().filter(([name]) => name === "focus")).toEqual([["focus", "a"]]);
+
+    const row = app.getByRole("option", { name: /Issue view for GitHub/ });
+    fireEvent.contextMenu(row);
+    await settle();
+    calls = app.since();
+    fireEvent.keyDown(app.getByRole("menu"), { key: "Escape" });
+    await settle();
+    expect(calls().filter(([name]) => name === "focus")).toEqual([["focus", "a"]]);
+
+    // The owner going back to the box does take it.
+    address.blur();
+    address.focus();
+    await app.askToQuit();
+    calls = app.since();
+    await app.cancel();
+    expect(calls().filter(([name]) => name === "focus")).not.toContainEqual(["focus", "a"]);
   });
 
   it("the_keyboard_stays_where_the_owner_took_it", async () => {
@@ -375,8 +562,7 @@ describe("Feresa's interface over a page", () => {
     // Never in the page.
     let calls = app.since();
     await app.askToQuit();
-    fireEvent.click(app.getByRole("button", { name: "Cancel" }));
-    await settle();
+    await app.cancel();
     expect(calls().filter(([name]) => name === "focus")).toEqual([["focus", null]]);
 
     // Taken by the button that opened the menu, which gets it back.

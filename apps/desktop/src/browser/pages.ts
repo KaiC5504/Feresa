@@ -106,7 +106,7 @@ export function createPages(shell: BrowserShell | undefined, state: AppState) {
     undefined,
     { equals: (a, b) => a?.id === b?.id && sameArea(a?.at, b?.at) },
   );
-  const cover = shell && createCover(shell, createMemo(() => target()?.id), area);
+  const cover = shell && createCover(shell, () => target()?.at);
 
   function open(shell: BrowserShell, id: string, address: string, typed: boolean): Promise<void> {
     asked.set(id, { address, typed });
@@ -165,6 +165,12 @@ export function createPages(shell: BrowserShell | undefined, state: AppState) {
     if (placed !== undefined) quietly(shell!.focus(null));
   }
 
+  /** One of Feresa's own controls got the focus. */
+  function focused() {
+    // From a menu or dialog that hands it back as it closes: the page may have had the keyboard before.
+    if (!cover?.keyboard()) takeKeyboard();
+  }
+
   async function go(id: string, typed: string) {
     setDraft(id, { text: typed, sentFrom: states()[id]?.url ?? "" });
     if (shell === undefined) return;
@@ -198,8 +204,9 @@ export function createPages(shell: BrowserShell | undefined, state: AppState) {
     createEffect(() => {
       const id = front();
       if (awaited?.id !== id) awaited = undefined;
-      const page = cover.hides() ? undefined : target();
-      if (page === undefined) {
+      const page = target();
+      cover.turnTo(page?.id);
+      if (page === undefined || cover.hides()) {
         if (placed === undefined) return;
         placed = undefined;
         quietly(shell.place(null));
@@ -210,13 +217,13 @@ export function createPages(shell: BrowserShell | undefined, state: AppState) {
       const { at } = page;
       if (at === undefined || (placed?.id === page.id && sameArea(placed.at, at))) return;
       placed = { id: page.id, at };
-      void shell.place(page.id, at).then(cover.returned, cover.returned);
+      const answered = cover.placing();
+      void shell.place(page.id, at).then(answered, answered);
       if (awaited?.id !== page.id) return;
       awaited = undefined;
       giveKeyboard(shell, page.id);
     });
 
-    // After the effect that places the page: one out of view cannot take the keyboard.
     createEffect(
       on(cover.keyboard, (borrowed, before) => {
         if (borrowed) quietly(shell.focus(null));
@@ -315,6 +322,7 @@ export function createPages(shell: BrowserShell | undefined, state: AppState) {
     act,
     focusFront,
     takeKeyboard,
+    focused,
   };
 }
 
