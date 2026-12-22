@@ -555,6 +555,19 @@ async fn attach_reaches_the_helper_again_after_a_lost_pipe() {
     );
 }
 
+/// `NotFound` would say that the child is gone.
+#[tokio::test]
+async fn attach_with_no_helper_to_reach_or_start_does_not_say_the_child_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut helper = Scripted::start(dir.path(), Vec::new());
+    let host = connect_or_start(options(dir.path())).await.unwrap();
+    let mut child = spawn(&host, &mut helper, KEY, 1).await;
+    helper.drop_pipe().await;
+    take(&mut child).await;
+    let err = host.attach(&ChildKey(KEY.into()), 1).await.err().unwrap();
+    assert_ne!(err.kind(), io::ErrorKind::NotFound, "{err}");
+}
+
 /// A program the test started itself; ended and reaped on drop, so a failing test leaves none
 /// running.
 struct Started(std::process::Child);

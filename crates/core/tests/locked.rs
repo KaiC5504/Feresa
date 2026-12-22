@@ -120,6 +120,19 @@ impl Agent {
         .expect("the agent was not told");
     }
 
+    /// The messages it is given until none comes for a while.
+    async fn messages(&mut self) -> Vec<ItemId> {
+        let mut messages = Vec::new();
+        while let Ok(input) =
+            tokio::time::timeout(Duration::from_millis(400), self.input.recv()).await
+        {
+            if let Input::Send { item_id, .. } = input.expect("the agent was let go") {
+                messages.push(item_id);
+            }
+        }
+        messages
+    }
+
     async fn until_let_go(&mut self) {
         tokio::time::timeout(TIMEOUT, async {
             while self.input.recv().await.is_some() {}
@@ -1285,6 +1298,159 @@ async fn queued_messages_stay_queued_through_a_freeze() {
     assert_eq!(queued(&items, &waiting), Some(true));
     let chat = client.open(&lab.thread).await;
     assert_eq!(chat.items, items);
+
+    lab.put(&running, SessionPlace::Here).await;
+    let chat = client.open(&lab.thread).await;
+    assert_eq!(queued(&chat.items, &waiting), Some(true));
+    let mut agent = script.agent().await;
+    assert!(agent.spec.continue_interrupted);
+    agent.turn_starts().await;
+    assert_eq!(agent.messages().await, std::slice::from_ref(&waiting));
+    agent.say(Output::Taken(waiting.clone())).await;
+    agent.turn_ends().await;
+    let chat = client
+        .chat_until(&lab.thread, "the turn ends", |chat| {
+            chat.thread.status == ThreadStatus::Idle
+        })
+        .await;
+    assert_eq!(queued(&chat.items, &waiting), Some(false));
+    agent.obey();
+    running.stop(Stop::Quit).await;
+}
+
+/// Claude Code forgets them when it is killed, so they are given to the next one, behind the turn
+/// it carries on.
+#[tokio::test]
+async fn messages_behind_a_cut_off_turn_are_sent_once_and_in_order_after_the_unlock() {
+    for restarted in [false, true] {
+        let (lab, mut script, mut running, mut client) = Lab::scripted().await;
+        client.send(&lab.thread, "Take your time").await;
+        let agent = script.agent().await;
+        agent.turn_starts().await;
+        let first = client.send(&lab.thread, "And then this").await;
+        let second = client.send(&lab.thread, "And this").await;
+        agent.obey();
+        lab.put(&running, moving()).await;
+        assert!(lab.freeze(&running).await.unwrap()[0].cut_off);
+        if restarted {
+            running.stop(Stop::Quit).await;
+            running = lab.start().await;
+            client = Client::connect(&running).await;
+        }
+        lab.put(&running, SessionPlace::Here).await;
+        client.open(&lab.thread).await;
+        let mut agent = script.agent().await;
+        assert!(agent.spec.continue_interrupted);
+        assert_eq!(agent.messages().await, [], "before the turn");
+        agent.turn_starts().await;
+        assert_eq!(agent.messages().await, [first, second], "{restarted}");
+        agent.obey();
+        running.stop(Stop::Quit).await;
+    }
+}
+
+/// As above, through the real driver.
+#[tokio::test]
+async fn a_resumed_claude_answers_the_messages_behind_its_turn() {
+    let (lab, running, mut client) = Lab::fake().await;
+    client.send(&lab.thread, "count to 500 slowly").await;
+    client
+        .chat_until(&lab.thread, "the turn runs", |chat| {
+            chat.thread.status == ThreadStatus::Running && chat.thread.agent_session_id.is_some()
+        })
+        .await;
+    client.send(&lab.thread, "And then this").await;
+    client.send(&lab.thread, "And this").await;
+    lab.put(&running, moving()).await;
+    assert!(lab.freeze(&running).await.unwrap()[0].cut_off);
+    lab.put(&running, SessionPlace::Here).await;
+    let oks = |chat: &ThreadSnapshot| {
+        let texts = chat.items.iter().filter(
+            |item| matches!(&item.body, ItemBody::AssistantText { text, .. } if text == "ok"),
+        );
+        texts.count()
+    };
+    // The turn carried on, then one answer to each.
+    client
+        .chat_until(&lab.thread, "all are answered", |chat| oks(chat) >= 3)
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let chat = client.open(&lab.thread).await;
+    assert_eq!(oks(&chat), 3);
+    assert_eq!(chat.thread.status, ThreadStatus::Idle);
+    assert!(none_queued(&chat.items));
+    running.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn a_stop_takes_back_the_messages_a_resumed_agent_was_not_given_yet() {
+    let (lab, mut script, running, mut client) = Lab::scripted().await;
+    client.send(&lab.thread, "Take your time").await;
+    let agent = script.agent().await;
+    agent.turn_starts().await;
+    let behind = client.send(&lab.thread, "And then this").await;
+    agent.obey();
+    lab.put(&running, moving()).await;
+    lab.freeze(&running).await.unwrap();
+    lab.put(&running, SessionPlace::Here).await;
+    client
+        .call::<ThreadStop>(ThreadStopParams {
+            thread_id: lab.thread.clone(),
+        })
+        .await
+        .unwrap();
+    let chat = client.open(&lab.thread).await;
+    assert_eq!(queued(&chat.items, &behind), Some(false));
+    let mut agent = script.agent().await;
+    agent.turn_starts().await;
+    assert_eq!(agent.messages().await, []);
+    agent.obey();
+    running.stop(Stop::Quit).await;
+}
+
+/// The turn it was sent behind went on after it, so it is not the last thing in the chat.
+#[tokio::test]
+async fn retry_sends_a_held_message_whose_start_failed() {
+    let (lab, mut script, running, mut client) = Lab::scripted().await;
+    client.send(&lab.thread, "Take your time").await;
+    let mut agent = script.agent().await;
+    agent.turn_starts().await;
+    let behind = client.send(&lab.thread, "And then this").await;
+    agent
+        .say(Output::Event(ThreadEvent::Upsert {
+            item: Item {
+                id: ItemId("a1".into()),
+                turn_id: None,
+                parent_id: None,
+                at_ms: 1,
+                body: ItemBody::AssistantText {
+                    text: "Done".into(),
+                    streaming: false,
+                },
+            },
+        }))
+        .await;
+    lab.put(&running, moving()).await;
+    let freezing = lab.freezing(&running);
+    agent.until_input(|input| *input == Input::Kill).await;
+    agent.turn_ends().await;
+    agent.exits().await;
+    freezing.await.unwrap().unwrap();
+
+    let away = lab.dir.path().join("away");
+    std::fs::rename(&lab.folder, &away).unwrap();
+    lab.put(&running, SessionPlace::Here).await;
+    let chat = client.open(&lab.thread).await;
+    assert_eq!(chat.thread.status, ThreadStatus::Failed);
+    assert_eq!(queued(&chat.items, &behind), Some(true));
+    std::fs::rename(&away, &lab.folder).unwrap();
+    client
+        .call::<ThreadRetry>(ThreadRetryParams {
+            thread_id: lab.thread.clone(),
+        })
+        .await
+        .unwrap();
+    agent_is_sent(&mut script, &behind).await;
     running.stop(Stop::Quit).await;
 }
 
@@ -1864,6 +2030,7 @@ async fn a_stop_takes_back_a_message_a_lock_held() {
 /// The owner is told to try again and gets the text back, so it is not sent behind their back.
 #[tokio::test]
 async fn a_message_refused_as_the_agent_dies_is_not_sent_later() {
+    // The turn it was sent behind is carried on all the same.
     let (lab, mut script, running, mut client) = Lab::scripted().await;
     client.send(&lab.thread, "Take your time").await;
     let Agent { input, output, .. } = {
@@ -1907,18 +2074,13 @@ async fn a_message_refused_as_the_agent_dies_is_not_sent_later() {
             stderr_tail: String::new(),
         }))
         .await;
-    let chat = client
-        .chat_until(&lab.thread, "the agent is gone", |chat| {
-            chat.thread.status == ThreadStatus::Idle
-        })
-        .await;
+    let mut next = script.agent().await;
+    assert!(next.spec.continue_interrupted);
+    next.turn_starts().await;
+    assert_eq!(next.messages().await, []);
+    let chat = client.open(&lab.thread).await;
     assert!(none_queued(&chat.items), "{:#?}", chat.items);
-    running.stop(Stop::Quit).await;
-
-    let running = lab.start().await;
-    Client::connect(&running).await.open(&lab.thread).await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    script.no_new_agent();
+    next.obey();
     running.stop(Stop::Quit).await;
 }
 

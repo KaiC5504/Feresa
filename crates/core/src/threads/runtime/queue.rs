@@ -3,9 +3,7 @@
 use std::sync::Arc;
 
 use feresa_agents::{AgentDriver, Input};
-use feresa_protocol::{
-    ImageRef, Item, ItemBody, ItemId, NoticeKind, RpcError, ThreadEvent, ThreadStatus,
-};
+use feresa_protocol::{ImageRef, Item, ItemBody, ItemId, NoticeKind, ThreadEvent, ThreadStatus};
 
 use super::{ThreadTask, images};
 use crate::threads::notices;
@@ -28,33 +26,21 @@ impl ThreadTask {
         &mut self,
         driver: &Arc<dyn AgentDriver>,
         messages: Vec<Message>,
-    ) -> Result<(), RpcError> {
+    ) {
         let ids: Vec<ItemId> = messages.iter().map(|(id, ..)| id.clone()).collect();
-        let mut waiting = Vec::new();
-        for (item_id, text, refs) in messages {
-            let loaded = images::load(&self.core.config.data_dir, &self.id, &refs).await?;
-            if loaded.len() < refs.len() {
-                self.notice(NoticeKind::Info, notices::image_missing())
-                    .await;
-            }
-            waiting.push(Input::Send {
-                item_id,
-                text,
-                images: loaded,
-                uuid: uuid::Uuid::now_v7().to_string(),
-            });
-        }
+        let waiting = self.inputs(messages).await;
         // The first starts the turn; the rest wait behind it, as when they were sent.
         for (place, id) in ids.iter().enumerate() {
             self.set_waiting(id, place > 0, false).await;
         }
-        if !self.launch(driver, false, &ids).await {
-            return Ok(());
+        self.answering = Some(ids);
+        if !self.launch(driver, false).await {
+            return;
         }
         if waiting.is_empty() {
             self.set_status(ThreadStatus::Idle).await;
             self.set_idle(true);
-            return Ok(());
+            return;
         }
         self.busy = true;
         for input in waiting {
@@ -65,24 +51,71 @@ impl ThreadTask {
                 break;
             }
         }
-        Ok(())
     }
 
-    /// The messages at the end of the chat, past any notices, that no agent took in, oldest
-    /// first. A turn that started is no answer: the Claude driver starts one the moment it is
-    /// given a message, before Claude Code has read it.
-    pub(super) fn waiting_messages(&self) -> Vec<Message> {
-        let mut last: Vec<_> = self.last_messages().collect();
-        if last.iter().any(|(_, queued)| *queued) {
-            last.retain(|(_, queued)| *queued);
-        } else {
-            // A chat stored as failed with none of them marked has only the last to go by.
-            last.truncate(1);
+    /// Gives a resumed agent, once, the messages queued behind the turn it carries on. Each stays
+    /// queued until the agent takes it in, so should this one end first, the next gets it.
+    pub(super) async fn send_behind(&mut self) {
+        if self.asleep || !std::mem::take(&mut self.resend) {
+            return;
         }
-        last.iter()
-            .rev()
-            .filter_map(|(item, _)| message(item))
+        let behind = self.queued();
+        for id in &behind {
+            self.set_waiting(id, true, false).await;
+        }
+        let messages = self.messages(&behind);
+        for input in self.inputs(messages).await {
+            if let Err(err) = self.pass(input) {
+                tracing::warn!(thread = %self.id.0, "the resumed agent did not take a queued message: {}", err.message);
+                break;
+            }
+        }
+    }
+
+    fn messages(&self, ids: &[ItemId]) -> Vec<Message> {
+        let items = self.state.items.iter();
+        items
+            .filter(|item| ids.contains(&item.id))
+            .filter_map(message)
             .collect()
+    }
+
+    async fn inputs(&mut self, messages: Vec<Message>) -> Vec<Input> {
+        let mut inputs = Vec::new();
+        for (item_id, text, refs) in messages {
+            let images = images::load(&self.core.config.data_dir, &self.id, &refs)
+                .await
+                .unwrap_or_else(|err| {
+                    tracing::warn!(thread = %self.id.0, "reading the images of a message failed: {}", err.message);
+                    Vec::new()
+                });
+            if images.len() < refs.len() {
+                self.notice(NoticeKind::Info, notices::image_missing())
+                    .await;
+            }
+            inputs.push(Input::Send {
+                item_id,
+                text,
+                images,
+                uuid: uuid::Uuid::now_v7().to_string(),
+            });
+        }
+        inputs
+    }
+
+    /// The messages no agent took in, oldest first. A turn that started is no answer: the Claude
+    /// driver starts one the moment it is given a message, before Claude Code has read it.
+    pub(super) fn waiting_messages(&self) -> Vec<Message> {
+        let queued = self.queued();
+        if queued.is_empty() && self.answering.is_none() {
+            // A chat stored as failed with none of them marked has only the last to go by.
+            let last = self.last_messages().next();
+            return last
+                .and_then(|(item, _)| message(item))
+                .into_iter()
+                .collect();
+        }
+        self.messages(&queued)
     }
 
     /// The owner's messages that only notices follow, newest first, and whether each is queued.
@@ -103,14 +136,15 @@ impl ThreadTask {
             })
     }
 
-    /// Marks the message whose turn has failed as queued again, when nothing answered it, so
-    /// Retry sends it with those still behind it.
+    /// Marks the messages whose turn has failed as queued again, when nothing answered them, so
+    /// Retry sends them with those still behind them.
     pub(super) async fn requeue(&mut self) {
-        let sent = self
-            .last_messages()
-            .find(|(_, queued)| !queued)
-            .map(|(item, _)| item.id.clone());
-        if let Some(id) = sent {
+        let sent = self.answering.clone().unwrap_or_else(|| {
+            let mut last = self.last_messages();
+            let sent = last.find(|(_, queued)| !queued);
+            sent.map(|(item, _)| item.id.clone()).into_iter().collect()
+        });
+        for id in sent {
             self.set_waiting(&id, true, false).await;
         }
     }

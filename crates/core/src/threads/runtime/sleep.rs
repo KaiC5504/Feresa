@@ -88,11 +88,13 @@ impl ThreadTask {
         }
     }
 
-    /// The lock kept `messages` from the agent: they are sent once the session runs here.
-    pub(super) async fn wait_for_session(&mut self, messages: &[ItemId]) {
+    /// The lock kept the messages to be answered from the agent: they are sent once the session
+    /// runs here.
+    pub(super) async fn wait_for_session(&mut self) {
         self.busy = false;
         self.asleep = true;
-        self.hold_back(messages).await;
+        let messages = self.answering.clone().unwrap_or_default();
+        self.hold_back(&messages).await;
         self.set_status(ThreadStatus::Idle).await;
         self.save().await;
     }
@@ -147,9 +149,7 @@ impl ThreadTask {
             return;
         };
         self.resumes = 0;
-        if let Err(err) = self.send_again(&driver, held).await {
-            tracing::warn!(thread = %self.id.0, "a message held back was not sent: {}", err.message);
-        }
+        self.send_again(&driver, held).await;
     }
 
     /// Leaves the cut-off turn, and the messages behind it, stored as under way.

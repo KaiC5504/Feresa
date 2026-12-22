@@ -170,6 +170,8 @@ pub struct Reattached {
     pub running: Running,
     /// What the saved chat already reflects: for the receiver's own state, not for its items.
     pub silent: Vec<Output>,
+    /// The agent was given a message at some time, which a crash can keep out of the save.
+    pub given_message: bool,
 }
 
 pub trait AgentDriver: Send + Sync + 'static {

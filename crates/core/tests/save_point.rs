@@ -5,13 +5,16 @@
 use std::collections::VecDeque;
 use std::io;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use feresa_agents::claude::{Position, ReplayFailure, SpawnTag};
 use feresa_agents::driver::Output;
 use feresa_agents::host::{Child, ChildKey, LocalHost, Mode, ProcessHost, SpawnSpec};
-use feresa_agents::{AgentDriver, ChildLink, Input, Reattach, Reattached, Running, ThreadStart};
+use feresa_agents::{
+    AgentDriver, ChildLink, Exit, Input, Reattach, Reattached, Running, ThreadStart,
+};
 use feresa_core::{CoreConfig, DB_FILE, RunningCore, Stop, TAPES_DIR, base_router};
 use feresa_protocol::*;
 use futures_util::future::BoxFuture;
@@ -34,6 +37,7 @@ struct MarkedDriver {
     agents: mpsc::UnboundedSender<Agent>,
     /// What the next reattach hands back as already shown.
     silent: Mutex<Vec<Output>>,
+    given_message: AtomicBool,
 }
 
 struct Agent {
@@ -82,8 +86,15 @@ impl AgentDriver for MarkedDriver {
 
     fn reattach(&self, r: Reattach) -> BoxFuture<'static, Result<Reattached, ReplayFailure>> {
         let silent = std::mem::take(&mut *self.silent.lock().unwrap());
+        let given_message = self.given_message.load(Ordering::SeqCst);
         let running = play(&self.agents, r.child, Some(r.saved));
-        Box::pin(async move { Ok(Reattached { running, silent }) })
+        Box::pin(async move {
+            Ok(Reattached {
+                running,
+                silent,
+                given_message,
+            })
+        })
     }
 }
 
@@ -212,6 +223,7 @@ impl Lab {
                 host: host.clone(),
                 agents: agents_tx,
                 silent: Mutex::new(Vec::new()),
+                given_message: AtomicBool::new(false),
             }),
             host,
             agents,
@@ -617,4 +629,48 @@ async fn outputs_a_reattach_replays_silently_stay_off_the_live_path() {
     assert_eq!(message.seq, saved.seq + 1);
     drop(agent);
     lab.finish(second).await;
+}
+
+/// An update between the start of a resumed agent and the turn it carries on: the next core gives
+/// it the messages behind that turn, unless the last one did and could not save that.
+#[tokio::test]
+async fn a_resumed_agent_taken_over_before_its_turn_gets_the_queued_message_once() {
+    for given in [false, true] {
+        let (mut lab, first, mut a) = Lab::new().await;
+        a.open(&lab.thread).await;
+        a.send(&lab.thread, "Build it").await;
+        let mut agent = lab.agent().await;
+        assert!(matches!(agent.input().await, Input::Send { .. }));
+        agent.send(Output::AgentSession("session-1".into())).await;
+        let started = |turn: &str| ThreadEvent::TurnStarted {
+            turn_id: TurnId(turn.into()),
+        };
+        agent.emit(started("t1")).await;
+        agent.mark(at(1)).await;
+        lab.saved_at(at(1)).await;
+        a.send(&lab.thread, "Then test it").await;
+        assert!(matches!(agent.input().await, Input::Send { .. }));
+        agent
+            .send(Output::Exited(Exit {
+                code: Some(1),
+                stderr_tail: String::new(),
+            }))
+            .await;
+        let resumed = lab.agent().await;
+        lab.hand_over(first, resumed).await;
+
+        lab.driver.given_message.store(given, Ordering::SeqCst);
+        let second = lab.start().await;
+        let mut taken_over = lab.agent().await;
+        assert!(taken_over.saved.is_some(), "a new agent was started");
+        taken_over.emit(started("t2")).await;
+        let input = tokio::time::timeout(Duration::from_millis(500), taken_over.input.recv()).await;
+        match input {
+            Ok(Some(Input::Send { text, .. })) if !given => assert_eq!(text, "Then test it"),
+            Err(_) if given => {}
+            other => panic!("given: {given}, got {other:?}"),
+        }
+        drop(taken_over);
+        lab.finish(second).await;
+    }
 }

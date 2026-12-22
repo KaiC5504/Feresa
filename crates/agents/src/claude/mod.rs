@@ -121,6 +121,7 @@ pub(crate) async fn reattach(
     let Replayed {
         feed,
         silent,
+        given_message,
         live,
         unsent,
         stdin_closed,
@@ -139,7 +140,11 @@ pub(crate) async fn reattach(
         }
         agent.run(inputs, stdin_closed || !going).await;
     });
-    Ok(Reattached { running, silent })
+    Ok(Reattached {
+        running,
+        silent,
+        given_message,
+    })
 }
 
 /// How the loop over inputs and records stopped.

@@ -7,7 +7,7 @@ use std::fmt;
 
 use feresa_helper_protocol::{Record, RecordBody};
 
-use super::feed::{Feed, InTag, Outgoing, Position, SpawnTag};
+use super::feed::{Feed, InTag, Outgoing, Position, SpawnTag, TaggedInput};
 use super::map::Effect;
 use crate::process::Exit;
 
@@ -17,6 +17,7 @@ pub struct Replayed {
     pub feed: Feed,
     /// Effects of the records the saved chat already reflects.
     pub silent: Vec<Effect>,
+    pub given_message: bool,
     /// Effects of the records after the save, in order.
     pub live: Vec<Effect>,
     /// Replies the child has not had, oldest first: to be written before anything else.
@@ -129,6 +130,7 @@ pub fn replay(
     Ok(Replayed {
         feed,
         silent,
+        given_message: book.echoes.iter().any(Echo::is_message),
         live: live_effects,
         unsent,
         stdin_closed: book.stdin_closed,
@@ -145,6 +147,13 @@ struct Echo<'a> {
 }
 
 impl Echo<'_> {
+    fn is_message(&self) -> bool {
+        let InTag::Input { input, .. } = &self.tag else {
+            return false;
+        };
+        matches!(input, TaggedInput::Send { .. })
+    }
+
     fn seq(&self) -> u64 {
         self.pieces[0].0
     }

@@ -153,7 +153,11 @@ impl ProcessHost for HelperHost {
     fn attach(&self, key: &ChildKey, from_seq: u64) -> BoxFuture<'_, io::Result<Child>> {
         let key = key.clone();
         Box::pin(async move {
-            let conn = self.connection().await?;
+            // Without its kind: `NotFound`, for a missing helper file, would say that the child is
+            // gone.
+            let conn = self.connection().await.map_err(|err| {
+                io::Error::other(format!("Feresa's helper cannot be reached: {err}"))
+            })?;
             conn.attach(key, from_seq, &self.opts.tapes)
         })
     }

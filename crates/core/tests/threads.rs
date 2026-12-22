@@ -2881,6 +2881,114 @@ async fn retry_carries_on_a_turn_that_gave_up() {
     h.stop().await;
 }
 
+/// The crash or the restart ends the agent that had them, which forgets them.
+#[tokio::test]
+async fn messages_behind_a_turn_cut_off_by_a_crash_or_a_restart_are_sent_again() {
+    for restarted in [false, true] {
+        let mut h = harness().await;
+        let mut a = h.client().await;
+        let thread_id = h.thread.id.clone();
+        a.open(&thread_id).await;
+        a.send(&thread_id, "Build it").await;
+        let mut agent = h.agent().await;
+        agent.message().await;
+        agent.session("s-1").await;
+        turn_starts(&agent, "t1").await;
+        a.thread_events_until(is_status(ThreadStatus::Running))
+            .await;
+        let first = a.send(&thread_id, "Then test it").await;
+        assert_eq!(agent.message().await.0, first);
+        if restarted {
+            h.restart().await;
+            drop(agent);
+            a = h.client().await;
+            a.open(&thread_id).await;
+        } else {
+            agent.die_closing("t1").await;
+            a.thread_events_until(is_status(ThreadStatus::Resuming))
+                .await;
+        }
+        let mut resumed = h.agent().await;
+        assert!(resumed.spec.continue_interrupted);
+        // Sent before the resumed turn runs, it still goes after the one before it.
+        let second = a.send(&thread_id, "Then ship it").await;
+        turn_starts(&resumed, "t2").await;
+        assert_eq!(resumed.message().await.0, first, "{restarted}");
+        assert_eq!(resumed.message().await.0, second);
+        let third = a.send(&thread_id, "Then rest").await;
+        assert_eq!(resumed.message().await.0, third);
+        h.stop().await;
+    }
+}
+
+/// A resumed agent that lists its commands with no turn under way has none to carry on.
+#[tokio::test]
+async fn messages_wait_no_longer_for_a_resumed_agent_without_a_turn() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    a.send(&thread_id, "Build it").await;
+    let mut agent = h.agent().await;
+    agent.message().await;
+    agent.session("s-1").await;
+    turn_starts(&agent, "t1").await;
+    a.thread_events_until(is_status(ThreadStatus::Running))
+        .await;
+    let behind = a.send(&thread_id, "Then test it").await;
+    agent.die_closing("t1").await;
+    let mut resumed = h.agent().await;
+    resumed
+        .output
+        .send(Output::Commands(Vec::new()))
+        .await
+        .unwrap();
+    assert_eq!(resumed.message().await.0, behind);
+    turn_starts(&resumed, "t2").await;
+    let next = a.send(&thread_id, "Then ship it").await;
+    assert_eq!(resumed.message().await.0, next, "the first came twice");
+    h.stop().await;
+}
+
+/// The agent died before it had a conversation, so Retry sends the message whose turn failed, and
+/// not the one the owner was given back.
+#[tokio::test]
+async fn retry_sends_the_message_whose_turn_failed_not_one_refused_since() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    let first = a.send(&thread_id, "Build it").await;
+    let mut agent = h.agent().await;
+    agent.message().await;
+    turn_starts(&agent, "t1").await;
+    a.thread_events_until(is_status(ThreadStatus::Running))
+        .await;
+    agent.input.close();
+    let refused = a
+        .call::<ThreadSend>(ThreadSendParams {
+            thread_id: thread_id.clone(),
+            text: "And this".into(),
+            images: vec![],
+            mentions: vec![],
+            attachments: vec![],
+        })
+        .await;
+    assert_code(refused, ErrorCode::AgentBusy);
+    agent.die_closing("t1").await;
+    a.thread_events_until(is_status(ThreadStatus::Failed)).await;
+    a.call::<ThreadRetry>(ThreadRetryParams {
+        thread_id: thread_id.clone(),
+    })
+    .await
+    .unwrap();
+    let mut agent = h.agent().await;
+    assert_eq!(agent.message().await.0, first);
+    let next = a.send(&thread_id, "Then test it").await;
+    assert_eq!(agent.message().await.0, next, "the refused one came too");
+    h.stop().await;
+}
+
 #[tokio::test]
 async fn retry_without_a_turn_to_carry_on_starts_the_agent_for_the_next_message() {
     let mut h = harness().await;
