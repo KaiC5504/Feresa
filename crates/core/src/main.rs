@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::Context;
 use feresa_agents::host::{HelperOptions, ProcessHost};
 use feresa_agents::{AgentDriver, ClaudeDriver, Install, find_claude};
+use feresa_core::claude_home::SystemClaudeHome;
 use feresa_core::claude_update::Releases;
 use feresa_core::issue_writer::ClaudeIssueWriter;
 use feresa_core::titles::ClaudeTitler;
@@ -129,6 +130,9 @@ async fn run(args: Args) -> ExitCode {
     config.backup_dir = Some(backup_dir);
     config.policy.remote_by_default = true;
     config.lock = Some(lock);
+    config.claude_home = Arc::new(SystemClaudeHome {
+        exe: stand_in_claude(),
+    });
     // Debug builds run the fake or a Claude Code picked for a check, and leave the install alone.
     if !cfg!(debug_assertions) {
         let log = data_dir.join("logs").join("claude-update.log");

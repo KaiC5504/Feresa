@@ -127,6 +127,48 @@ pub(super) fn remove_elsewhere(db: &Connection, session: &SessionId) -> anyhow::
     Ok(())
 }
 
+/// Every draft of the session's chats, posted and discarded ones included.
+pub(crate) fn of_session(db: &Connection, session: &SessionId) -> anyhow::Result<Vec<IssueDraft>> {
+    let mut statement = db.prepare_cached(
+        "SELECT json FROM drafts
+         WHERE thread_id IN (SELECT id FROM threads WHERE session_id = ?1)
+         ORDER BY created_ms, rowid",
+    )?;
+    let rows = statement
+        .query_map([&session.0], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    rows.iter()
+        .map(|json| Ok(serde_json::from_str(json)?))
+        .collect()
+}
+
+/// Removes every draft of the session's chats.
+pub(crate) fn remove_of_session(db: &Connection, session: &SessionId) -> anyhow::Result<()> {
+    db.execute(
+        "DELETE FROM drafts
+         WHERE thread_id IN (SELECT id FROM threads WHERE session_id = ?1)",
+        [&session.0],
+    )?;
+    Ok(())
+}
+
+/// Adds a draft that has its id already.
+pub(crate) fn insert(db: &Connection, draft: &IssueDraft) -> anyhow::Result<()> {
+    db.execute(
+        "INSERT INTO drafts (id, project_id, thread_id, json, created_ms, updated_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            draft.id,
+            draft.project_id.0,
+            draft.thread_id.as_ref().map(|id| &id.0),
+            serde_json::to_string(draft)?,
+            draft.created_ms,
+            draft.updated_ms
+        ],
+    )?;
+    Ok(())
+}
+
 /// Changes the fields that are `Some`.
 pub fn update(
     db: &Connection,

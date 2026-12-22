@@ -17,6 +17,10 @@
 //! label no project has. A description with `take your time` waits a minute first; one with
 //! `fail to write` fails as a signed-out Claude Code does. A first message or description with
 //! `bill an api key` says it runs on an API key and then waits a minute.
+//!
+//! `auth status` answers signed in, with a made-up account. With `FAKE_CLAUDE_PROJECTS_DIR` set,
+//! that is where it says conversations are, each is written there as Claude Code does, and one
+//! that is not there under the working folder's name cannot be resumed.
 
 #![expect(
     clippy::disallowed_methods,
@@ -24,11 +28,14 @@
 )]
 
 use std::collections::VecDeque;
+use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitCode, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+use feresa_agents::claude::folder_name;
 use feresa_protocol::{BATCH_TOOL, DRAFT_TOOL, MCP_SERVER};
 use serde_json::{Value, json};
 
@@ -60,6 +67,9 @@ fn main() -> ExitCode {
         println!("{VERSION} (Claude Code)");
         return ExitCode::SUCCESS;
     }
+    if args.starts_with(&["auth".into(), "status".into()]) {
+        return auth_status();
+    }
     if args.iter().any(|a| a == "-p") {
         // `-p` takes the whole prompt before it answers.
         let mut prompt = String::new();
@@ -84,6 +94,13 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let lines = read_lines();
+    if let Some(id) = arg(&args, "--resume")
+        && transcript(id).is_some_and(|file| !file.is_file())
+    {
+        // It says so once it is spoken to.
+        let _ = lines.recv();
+        return refuse_to_resume(id);
+    }
     let mut fake = Fake::new(&args);
     loop {
         let got = match fake.next_due() {
@@ -97,6 +114,55 @@ fn main() -> ExitCode {
         }
         fake.run_due(Instant::now());
     }
+}
+
+fn projects_dir() -> Option<PathBuf> {
+    std::env::var_os("FAKE_CLAUDE_PROJECTS_DIR")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Where the conversation is kept; `None` when none are.
+fn transcript(id: &str) -> Option<PathBuf> {
+    let cwd = std::env::current_dir().ok()?;
+    let folder = projects_dir()?.join(folder_name(&cwd));
+    Some(folder.join(format!("{id}.jsonl")))
+}
+
+fn auth_status() -> ExitCode {
+    let nowhere = || std::env::temp_dir().join("feresa-fake-claude-projects");
+    let status = json!({
+        "loggedIn": true,
+        "authMethod": "claude.ai",
+        "apiProvider": "firstParty",
+        "email": "fake@example.com",
+        "orgName": "Fake organization",
+        "subscriptionType": "max",
+        "projectsDirectory": projects_dir().unwrap_or_else(nowhere),
+    });
+    println!("{status:#}");
+    ExitCode::SUCCESS
+}
+
+fn refuse_to_resume(id: &str) -> ExitCode {
+    let why = format!("No conversation found with session ID: {id}");
+    emit(&json!({
+        "type": "result",
+        "subtype": "error_during_execution",
+        "duration_ms": 0,
+        "duration_api_ms": 0,
+        "is_error": true,
+        "num_turns": 0,
+        "stop_reason": null,
+        "session_id": id,
+        "total_cost_usd": 0,
+        "usage": usage(0),
+        "modelUsage": {},
+        "permission_denials": [],
+        "errors": [why],
+    }));
+    eprintln!("{why}");
+    ExitCode::from(1)
 }
 
 /// The rest of the issue writer's run as `--output-format stream-json --verbose` prints it: the
@@ -378,6 +444,29 @@ impl Fake {
         tick.into_iter().chain(task).chain(compact).min()
     }
 
+    /// Adds a line to the conversation's file.
+    fn remember(&self, role: &str, uuid: &str, text: &str) {
+        let Some(file) = transcript(&self.session) else {
+            return;
+        };
+        let line = json!({
+            "type": role,
+            "uuid": uuid,
+            "sessionId": self.session,
+            "cwd": std::env::current_dir().unwrap_or_default(),
+            "version": VERSION,
+            "message": {"role": role, "content": text},
+        });
+        let written = file
+            .parent()
+            .map_or(Ok(()), fs::create_dir_all)
+            .and_then(|()| File::options().create(true).append(true).open(&file))
+            .and_then(|mut file| writeln!(file, "{line}"));
+        if let Err(err) = written {
+            eprintln!("cannot write {}: {err}", file.display());
+        }
+    }
+
     fn line(&mut self, line: &str) {
         let Ok(line) = serde_json::from_str::<Value>(line) else {
             return;
@@ -499,6 +588,10 @@ impl Fake {
             "user_message_uuids": [message.uuid],
             "session_id": self.session,
         }));
+        // A turn carried on by itself has no message of its own.
+        if !message.text.is_empty() {
+            self.remember("user", &message.uuid, &message.text);
+        }
         let turn = Turn {
             uuid: message.uuid,
             message_id: self.id("msg"),
@@ -818,6 +911,7 @@ impl Fake {
     fn end_turn(&mut self, turn: &Turn, text: &str, stopped: bool) {
         let output_tokens = text.lines().count() as u64 + 1;
         if !text.is_empty() {
+            self.remember("assistant", &turn.message_id, text);
             emit(&json!({
                 "type": "assistant",
                 "message": {

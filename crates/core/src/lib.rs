@@ -2,6 +2,7 @@
 
 pub mod backup;
 mod changes;
+pub mod claude_home;
 pub mod claude_update;
 pub mod drafts;
 pub mod events;
@@ -42,6 +43,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::backup::Restored;
+use crate::claude_home::{ClaudeHome, NoClaudeHome};
 use crate::claude_update::{ClaudeReleases, ClaudeUpdates};
 use crate::events::{EventBus, Outbox};
 use crate::github::{GhRunner, SystemGh};
@@ -85,6 +87,8 @@ pub struct CoreConfig {
     pub gh: Arc<dyn GhRunner>,
     /// Keeps Claude Code on its newest release; `None` leaves it as it is.
     pub claude_releases: Option<Arc<dyn ClaudeReleases>>,
+    /// Whether Claude Code is signed in here, and where it keeps its conversations.
+    pub claude_home: Arc<dyn ClaudeHome>,
 }
 
 impl CoreConfig {
@@ -111,6 +115,7 @@ impl CoreConfig {
             lock: None,
             gh: Arc::new(SystemGh::new()),
             claude_releases: None,
+            claude_home: Arc::new(NoClaudeHome),
         }
     }
 

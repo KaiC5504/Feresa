@@ -1,0 +1,129 @@
+//! Carrying Claude Code's conversations: each chat's `<id>.jsonl` and the `<id>` folder beside
+//! it, which Claude Code looks for in a folder named after the one it works in.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::Context;
+pub use feresa_agents::claude::folder_name;
+
+use super::carried::{self, FilesUndo, Install, is_plain};
+
+const NAME: &str = "conversations";
+const TRANSCRIPT: &str = ".jsonl";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConversationFiles {
+    pub transcript: PathBuf,
+    /// What its subagents and tools wrote, when there is any.
+    pub side: Option<PathBuf>,
+}
+
+/// A conversation in whichever project folder has it: the last written one, when a session that
+/// moved back left an older copy in another.
+pub fn find(projects_dir: &Path, id: &str) -> Option<ConversationFiles> {
+    if !is_plain(id) {
+        return None;
+    }
+    let name = format!("{id}{TRANSCRIPT}");
+    let transcript = std::fs::read_dir(projects_dir)
+        .ok()?
+        .flatten()
+        .map(|project| project.path().join(&name))
+        .filter_map(|file| {
+            let about = file.metadata().ok().filter(|about| about.is_file())?;
+            Some((about.modified().ok()?, file))
+        })
+        .max()?
+        .1;
+    let side = transcript.with_extension("");
+    Some(ConversationFiles {
+        side: side.is_dir().then_some(side),
+        transcript,
+    })
+}
+
+/// Packs the conversations with these ids into a folder. One that is not there is left out: its
+/// chat starts a new one. Blocks.
+pub fn pack(projects_dir: &Path, ids: &[String], into: &Path) -> anyhow::Result<()> {
+    let mut files = Vec::new();
+    for id in ids {
+        let Some(found) = find(projects_dir, id) else {
+            continue;
+        };
+        files.push((format!("{id}{TRANSCRIPT}"), found.transcript));
+        if let Some(side) = found.side {
+            files_in(&side, id, &mut files)?;
+        }
+    }
+    let unread = carried::pack(&files, into, NAME)?;
+    anyhow::ensure!(
+        unread.is_empty(),
+        "part of a conversation could not be read: {}",
+        unread.join(", ")
+    );
+    Ok(())
+}
+
+/// Every file below a folder, links aside, with its path under `name`.
+pub(super) fn files_in(
+    folder: &Path,
+    name: &str,
+    into: &mut Vec<(String, PathBuf)>,
+) -> anyhow::Result<()> {
+    let entries =
+        std::fs::read_dir(folder).with_context(|| format!("reading {}", folder.display()))?;
+    for entry in entries {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let own = entry.file_name();
+        let own = own.to_str().context("a file's name is not valid text")?;
+        let name = format!("{name}/{own}");
+        if kind.is_dir() {
+            files_in(&entry.path(), &name, into)?;
+        } else if kind.is_file() {
+            into.push((name, entry.path()));
+        }
+    }
+    Ok(())
+}
+
+/// The ids of the packed conversations.
+pub fn packed(from: &Path) -> anyhow::Result<Vec<String>> {
+    Ok(carried::packed(from, NAME)?
+        .iter()
+        .filter_map(|path| path.strip_suffix(TRANSCRIPT))
+        .filter(|id| is_plain(id))
+        .map(str::to_owned)
+        .collect())
+}
+
+/// Puts packed conversations where Claude Code looks for them when it works in `cwd`. Only those
+/// with these ids may land, and what they replace is kept under `aside`. `record` gets the way
+/// back before the first change. Blocks.
+///
+/// Claude Code can write to a conversation it only opens, so after starting it to prove that
+/// they resume, take `FilesUndo::as_they_are_now` as the way back.
+pub fn install(
+    from: &Path,
+    projects_dir: &Path,
+    cwd: &Path,
+    ids: &[String],
+    aside: &Path,
+    record: impl FnOnce(&FilesUndo) -> anyhow::Result<()>,
+) -> anyhow::Result<FilesUndo> {
+    let install = Install {
+        from,
+        name: NAME,
+        root: projects_dir,
+        under: &folder_name(cwd),
+        aside,
+    };
+    let belongs = |path: &str| {
+        let id = match path.split_once('/') {
+            Some((id, _)) => Some(id),
+            None => path.strip_suffix(TRANSCRIPT),
+        };
+        id.is_some_and(|id| is_plain(id) && ids.iter().any(|known| known == id))
+    };
+    carried::install(&install, belongs, record)
+}

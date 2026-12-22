@@ -149,6 +149,67 @@ pub fn create(
     Ok(Some(session))
 }
 
+/// Adds a session that has its id already, to run on this device, in place of the older copy of
+/// it here, whose chats and terminals go. It keeps the older copy's place in the lists; a first
+/// arrival comes first. The session's own drafts must be gone before.
+pub(crate) fn replace(
+    db: &Connection,
+    session: &Session,
+    branch_reused: bool,
+    epoch: u64,
+) -> anyhow::Result<Session> {
+    let older = get(db, &session.id)?;
+    let (position, pinned_position) = older.map_or((None, None), |older| {
+        (Some(older.position), older.pinned_position)
+    });
+    let position = match position {
+        Some(position) => position,
+        None => first_position(db, Ordered::Sessions)?,
+    };
+    let pinned_position = match (session.pinned, pinned_position) {
+        (true, None) => Some(first_position(db, Ordered::Pinned)?),
+        (true, was) => was,
+        (false, _) => None,
+    };
+    db.execute("DELETE FROM sessions WHERE id = ?1", [&session.id.0])?;
+    let worktree = session.worktree.as_ref();
+    db.execute(
+        "INSERT INTO sessions (id, project_id, title, workdir, wt_branch, wt_base,
+             wt_made_by_feresa, wt_branch_reused, pinned, archived, created_ms, updated_ms,
+             position, pinned_position)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+        params![
+            session.id.0,
+            session.project_id.0,
+            session.title,
+            session.workdir,
+            worktree.map(|w| &w.branch),
+            worktree.map(|w| &w.base),
+            worktree.is_some_and(|w| w.made_by_feresa),
+            branch_reused,
+            session.pinned,
+            session.archived,
+            session.created_ms,
+            session.updated_ms,
+            position,
+            pinned_position
+        ],
+    )?;
+    let branch = match worktree {
+        Some(_) => None,
+        None => session.branch.as_deref(),
+    };
+    set_branch(db, &session.id, branch)?;
+    set_links(
+        db,
+        &session.id,
+        session.issue.as_ref(),
+        session.pull.as_ref(),
+    )?;
+    set_more_issues(db, &session.id, &session.more_issues)?;
+    set_place(db, &session.id, &SessionPlace::Here, epoch)?.context("a session just added vanished")
+}
+
 /// Whether the session's worktree is on a branch the owner had before the session, which is
 /// theirs to keep: deleting the session removes the worktree but never that branch.
 pub fn reuses_branch(db: &Connection, id: &SessionId) -> anyhow::Result<bool> {

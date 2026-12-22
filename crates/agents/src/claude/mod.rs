@@ -12,6 +12,7 @@ mod tasks;
 pub mod wire;
 
 use std::io;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -34,6 +35,7 @@ const GRACE: Duration = Duration::from_secs(3);
 const KILL_WAIT: Duration = Duration::from_secs(5);
 const INPUT_QUEUE: usize = 64;
 const OUTPUT_QUEUE: usize = 1024;
+const FOLDER_NAME_MAX: usize = 200;
 
 /// Whether Claude Code's words say the conversation it was asked to resume is gone. It says
 /// `No conversation found with session ID: <id>` on stderr and in its one result line, then
@@ -41,6 +43,21 @@ const OUTPUT_QUEUE: usize = 1024;
 pub fn is_conversation_gone(text: &str) -> bool {
     text.to_lowercase()
         .contains("no conversation found with session id")
+}
+
+/// The folder Claude Code keeps a working folder's conversations in, under its projects folder.
+pub fn folder_name(cwd: &Path) -> String {
+    let mut name = String::new();
+    for c in cwd.to_string_lossy().chars() {
+        if c.is_ascii_alphanumeric() {
+            name.push(c);
+        } else {
+            // It counts as JavaScript does, where an emoji is two.
+            name.extend(std::iter::repeat_n('-', c.len_utf16()));
+        }
+    }
+    name.truncate(FOLDER_NAME_MAX);
+    name
 }
 
 pub(crate) async fn start(

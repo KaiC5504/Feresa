@@ -17,8 +17,10 @@ const TYPES: &[(&str, &str)] = &[
     ("image/webp", "webp"),
 ];
 
+pub(crate) const IMAGES_DIR: &str = "images";
+
 fn folder(data_dir: &Path, thread: &ThreadId) -> PathBuf {
-    data_dir.join("images").join(&thread.0)
+    data_dir.join(IMAGES_DIR).join(&thread.0)
 }
 
 /// Stores the images of a message and returns what its item refers to them by.

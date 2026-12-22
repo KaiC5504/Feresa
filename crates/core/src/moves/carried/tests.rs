@@ -1,0 +1,457 @@
+use std::cell::Cell;
+use std::collections::BTreeMap;
+
+use super::*;
+
+thread_local! {
+    static STEPS_LEFT: Cell<Option<u32>> = const { Cell::new(None) };
+}
+
+pub(super) fn step() -> anyhow::Result<()> {
+    STEPS_LEFT.with(|left| match left.get() {
+        Some(0) => anyhow::bail!("cut off"),
+        Some(n) => {
+            left.set(Some(n - 1));
+            Ok(())
+        }
+        None => Ok(()),
+    })
+}
+
+/// Runs `work` up to its step `n`; `true` when it was cut off there.
+fn cut_off_at(n: u32, work: impl FnOnce() -> anyhow::Result<()>) -> bool {
+    STEPS_LEFT.set(Some(n));
+    let done = work();
+    STEPS_LEFT.set(None);
+    match done {
+        Ok(()) => false,
+        Err(err) => {
+            assert_eq!(err.root_cause().to_string(), "cut off", "{err:#}");
+            true
+        }
+    }
+}
+
+struct Place {
+    dir: tempfile::TempDir,
+}
+
+const SENT: [(&str, &str); 4] = [
+    (".env", "KEY=new"),
+    ("same.env", "same"),
+    ("config/local/.env", "deep"),
+    ("notes.txt", "new notes"),
+];
+
+impl Place {
+    /// Files on their way to a folder that has an older `.env` and notes of its own.
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let place = Self { dir };
+        for folder in ["pc", "sent", "root", "aside"] {
+            fs::create_dir(place.path(folder)).unwrap();
+        }
+        for (path, text) in SENT {
+            write(&place.path("pc"), path, text);
+        }
+        place.pack(&SENT.map(|(path, _)| path));
+        write(&place.root(), ".env", "KEY=old");
+        write(&place.root(), "same.env", "same");
+        write(&place.root(), "notes.txt", "old notes");
+        write(&place.root(), "mine.txt", "mine");
+        place
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    fn root(&self) -> PathBuf {
+        self.path("root")
+    }
+
+    fn pack(&self, paths: &[&str]) {
+        let files: Vec<_> = paths
+            .iter()
+            .map(|path| (path.to_string(), self.path("pc").join(path)))
+            .collect();
+        assert!(
+            pack(&files, &self.path("sent"), "files")
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    /// The way back, and whether the install came to its end, cut off at step `n`.
+    fn install_until(&self, n: u32) -> (FilesUndo, bool) {
+        let (from, root, aside) = (self.path("sent"), self.root(), self.path("aside"));
+        let install = Install {
+            from: &from,
+            name: "files",
+            root: &root,
+            under: "",
+            aside: &aside,
+        };
+        let entries = entries(&from, "files").unwrap();
+        let undo = plan(&install, &entries, |_| true).unwrap();
+        let cut_off = cut_off_at(n, || place(&install, &entries, &undo));
+        (undo, !cut_off)
+    }
+
+    fn install(&self) -> anyhow::Result<FilesUndo> {
+        let (from, root, aside) = (self.path("sent"), self.root(), self.path("aside"));
+        let install = Install {
+            from: &from,
+            name: "files",
+            root: &root,
+            under: "",
+            aside: &aside,
+        };
+        super::install(&install, |_| true, |_| Ok(()))
+    }
+
+    /// Sends one file under a path no honest device would send.
+    fn install_as(&self, path: &str) -> anyhow::Result<FilesUndo> {
+        let list = self.path("sent").join("files.json");
+        let entry = Entry {
+            path: path.into(),
+            bytes: 7,
+            sha256: hash("KEY=new"),
+        };
+        fs::write(list, serde_json::to_vec(&[entry]).unwrap()).unwrap();
+        fs::write(self.path("sent").join("files.data"), "KEY=new").unwrap();
+        self.install()
+    }
+}
+
+fn write(folder: &Path, path: &str, text: &str) {
+    let file = folder.join(path);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(file, text).unwrap();
+}
+
+fn hash(text: &str) -> String {
+    copy(&mut text.as_bytes(), &mut io::sink()).unwrap().1
+}
+
+/// Every file with its text, and every folder.
+fn snapshot(folder: &Path) -> BTreeMap<PathBuf, Option<String>> {
+    let mut found = BTreeMap::new();
+    let mut folders = vec![folder.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                found.insert(path.clone(), None);
+                folders.push(path);
+            } else {
+                let text = fs::read_to_string(&path).unwrap();
+                found.insert(path, Some(text));
+            }
+        }
+    }
+    found
+}
+
+fn read(place: &Place, path: &str) -> String {
+    fs::read_to_string(place.root().join(path)).unwrap()
+}
+
+#[test]
+fn files_land_and_undo_puts_everything_back() {
+    let place = Place::new();
+    let before = snapshot(&place.root());
+    let undo = place.install().unwrap();
+    for (path, text) in SENT {
+        assert_eq!(read(&place, path), text);
+    }
+    assert_eq!(read(&place, "mine.txt"), "mine");
+    assert_eq!(snapshot(&place.root()).len(), before.len() + 3);
+    assert_eq!(undo.undo().unwrap(), FilesUndone::default());
+    assert_eq!(snapshot(&place.root()), before);
+}
+
+#[test]
+fn an_install_cut_off_anywhere_is_undone_even_by_undos_cut_off_too() {
+    for cut in 0.. {
+        let mut done = false;
+        for undo_cut in 0.. {
+            let place = Place::new();
+            let before = snapshot(&place.root());
+            let (undo, whole) = place.install_until(cut);
+            done = whole;
+            let cut_off = cut_off_at(undo_cut, || undo.undo().map(drop));
+            let undone = undo.undo().unwrap();
+            assert_eq!(undone, FilesUndone::default(), "{cut} {undo_cut}");
+            assert_eq!(snapshot(&place.root()), before, "{cut} {undo_cut}");
+            if !cut_off {
+                break;
+            }
+        }
+        if done {
+            assert!(cut > 8, "only {cut} steps");
+            return;
+        }
+    }
+}
+
+/// The same bytes are no proof: the file has to have been put there by the install.
+#[test]
+fn a_file_made_where_a_cut_off_install_never_put_one_stays() {
+    for cut in 0.. {
+        let place = Place::new();
+        let (undo, whole) = place.install_until(cut);
+        if whole {
+            return;
+        }
+        let deep = place.root().join("config/local/.env");
+        if deep.exists() {
+            continue;
+        }
+        write(&place.root(), "config/local/.env", "deep");
+        undo.undo().unwrap();
+        assert_eq!(read(&place, "config/local/.env"), "deep", "cut at {cut}");
+        assert_eq!(read(&place, ".env"), "KEY=old");
+    }
+}
+
+#[test]
+fn what_was_changed_since_stays_and_is_named() {
+    let place = Place::new();
+    let undo = place.install().unwrap();
+    write(&place.root(), ".env", "KEY=mine");
+    write(&place.root(), "config/local/.env", "mine");
+    fs::remove_file(place.root().join("notes.txt")).unwrap();
+    let undone = undo.undo().unwrap();
+    assert_eq!(undone.left, [".env", "config/local/.env", "notes.txt"]);
+    assert_eq!(read(&place, ".env"), "KEY=mine");
+    assert_eq!(read(&place, "config/local/.env"), "mine");
+    assert!(!place.root().join("notes.txt").exists());
+    let kept: Vec<_> = undone
+        .kept
+        .iter()
+        .map(|file| fs::read_to_string(file).unwrap())
+        .collect();
+    assert_eq!(kept, ["KEY=old", "old notes"]);
+}
+
+#[test]
+fn a_second_undo_touches_nothing_made_since_the_first() {
+    let place = Place::new();
+    let undo = place.install().unwrap();
+    undo.undo().unwrap();
+    write(&place.root(), "config/local/.env", "deep");
+    write(&place.root(), ".env", "KEY=new");
+    let since = snapshot(&place.root());
+    assert_eq!(undo.undo().unwrap(), FilesUndone::default());
+    assert_eq!(snapshot(&place.root()), since);
+}
+
+#[test]
+fn an_undo_of_an_install_that_never_began_touches_nothing() {
+    let place = Place::new();
+    let (undo, _) = place.install_until(0);
+    fs::remove_file(undo.aside.join(BEGUN)).unwrap();
+    write(&place.root(), "config/local/.env", "deep");
+    let since = snapshot(&place.root());
+    assert_eq!(undo.undo().unwrap(), FilesUndone::default());
+    assert_eq!(snapshot(&place.root()), since);
+}
+
+#[test]
+fn a_failed_install_leaves_everything_as_it_was() {
+    let place = Place::new();
+    let before = snapshot(&place.root());
+    let data = place.path("sent").join("files.data");
+    let mut bytes = fs::read(&data).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    fs::write(&data, &bytes).unwrap();
+    let err = format!("{:#}", place.install().unwrap_err());
+    assert!(err.contains("notes.txt did not arrive whole"), "{err}");
+    assert_eq!(snapshot(&place.root()), before);
+
+    bytes.pop();
+    fs::write(&data, &bytes).unwrap();
+    let err = format!("{:#}", place.install().unwrap_err());
+    assert!(err.contains("did not arrive whole"), "{err}");
+    assert_eq!(snapshot(&place.root()), before);
+}
+
+#[test]
+fn a_path_that_leads_elsewhere_is_refused_before_anything_is_written() {
+    let place = Place::new();
+    let before = snapshot(place.dir.path());
+    for path in [
+        "../out.env",
+        "a/../../out.env",
+        "..",
+        ".",
+        "",
+        "a//b",
+        "/out.env",
+        "\\out.env",
+        "a\\..\\..\\out.env",
+        "C:/out.env",
+        "C:out.env",
+        "//server/share/out.env",
+        "nul",
+        "NUL.txt",
+        "a/Con",
+        "aux .env",
+        "com1",
+        "a/LPT9.log",
+        "com¹",
+        "file:stream",
+        "a?",
+        "a\n",
+        "dots...",
+        "space ",
+        ".git/hooks/pre-commit",
+        ".GIT/config",
+        "sub/.git",
+        "git~1/config",
+    ] {
+        let err = place.install_as(path).unwrap_err().to_string();
+        assert!(err.contains("is not a path"), "{path:?}: {err}");
+        let mut after = snapshot(place.dir.path());
+        for sent in ["sent/files.json", "sent/files.data"] {
+            let sent = place.path(sent);
+            after.insert(sent.clone(), before[&sent].clone());
+        }
+        assert_eq!(after, before, "{path:?}");
+    }
+    for path in [
+        "com.env",
+        "com10",
+        "console.log",
+        ".gitignore",
+        "a b/ü.env",
+        ".env.local",
+    ] {
+        place.install_as(path).unwrap().undo().unwrap();
+    }
+}
+
+fn junction(link: &Path, to: &Path) {
+    #[cfg(windows)]
+    {
+        let made = feresa_agents::spawn_alone_std(
+            std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .args([link, to])
+                .stdout(std::process::Stdio::null()),
+        )
+        .unwrap()
+        .wait()
+        .unwrap();
+        assert!(made.success());
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(to, link).unwrap();
+}
+
+#[test]
+fn neither_install_nor_undo_goes_through_a_link() {
+    let place = Place::new();
+    let elsewhere = place.path("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    junction(&place.root().join("config"), &elsewhere);
+    let before = snapshot(&elsewhere);
+    let err = place.install().unwrap_err().to_string();
+    assert!(err.contains("config is a link"), "{err}");
+    assert_eq!(snapshot(&elsewhere), before);
+    assert_eq!(read(&place, ".env"), "KEY=old");
+
+    fs::remove_dir(place.root().join("config")).unwrap();
+    let undo = place.install().unwrap();
+    fs::rename(place.root().join("config"), place.path("moved")).unwrap();
+    write(&elsewhere, "local/.env", "deep");
+    junction(&place.root().join("config"), &elsewhere);
+    assert_eq!(undo.undo().unwrap().left, ["config/local/.env"]);
+    let there = fs::read_to_string(elsewhere.join("local/.env")).unwrap();
+    assert_eq!(there, "deep");
+    assert_eq!(read(&place, ".env"), "KEY=old");
+}
+
+#[test]
+fn the_way_back_can_take_in_what_a_program_wrote_on_purpose() {
+    let place = Place::new();
+    let before = snapshot(&place.root());
+    let undo = place.install().unwrap();
+    write(&place.root(), ".env", "KEY=new, and more");
+    let undo = undo.as_they_are_now().unwrap();
+    assert_eq!(undo.undo().unwrap(), FilesUndone::default());
+    assert_eq!(snapshot(&place.root()), before);
+}
+
+#[cfg(windows)]
+#[test]
+fn an_undo_stopped_by_an_open_file_can_be_run_again() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let place = Place::new();
+    let before = snapshot(&place.root());
+    let undo = place.install().unwrap();
+    // Lets others read it, but not rename or delete it.
+    let held = File::options()
+        .read(true)
+        .share_mode(1)
+        .open(place.root().join("notes.txt"))
+        .unwrap();
+    assert!(undo.undo().is_err());
+    assert_eq!(read(&place, "notes.txt"), "new notes");
+    drop(held);
+    assert_eq!(undo.undo().unwrap(), FilesUndone::default());
+    assert_eq!(snapshot(&place.root()), before);
+}
+
+/// Holds a file so that it cannot be renamed, saves to it, and lets go.
+#[cfg(windows)]
+fn saved_while_held(file: PathBuf) -> std::thread::JoinHandle<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let mut held = File::options()
+        .write(true)
+        .share_mode(1)
+        .open(file)
+        .unwrap();
+    std::thread::spawn(move || {
+        std::thread::sleep(RETRY_PAUSE * 3);
+        held.set_len(0).unwrap();
+        held.write_all(b"saved").unwrap();
+    })
+}
+
+#[cfg(windows)]
+#[test]
+fn a_file_saved_between_two_tries_is_not_lost() {
+    let place = Place::new();
+    let before = snapshot(&place.root());
+    let saving = saved_while_held(place.root().join("notes.txt"));
+    let err = format!("{:#}", place.install().unwrap_err());
+    saving.join().unwrap();
+    assert!(err.contains("notes.txt was changed"), "{err}");
+    let mut expected = before;
+    expected.insert(place.root().join("notes.txt"), Some("saved".into()));
+    assert_eq!(snapshot(&place.root()), expected);
+
+    let place = Place::new();
+    let undo = place.install().unwrap();
+    let saving = saved_while_held(place.root().join("notes.txt"));
+    let undone = undo.undo().unwrap();
+    saving.join().unwrap();
+    assert_eq!(undone.left, ["notes.txt"]);
+    assert_eq!(read(&place, "notes.txt"), "saved");
+    assert_eq!(read(&place, ".env"), "KEY=old");
+}
+
+#[test]
+fn a_file_put_where_files_wait_is_not_deleted() {
+    let place = Place::new();
+    let (undo, _) = place.install_until(3);
+    write(&undo.waiting(), "mine.txt", "mine");
+    let undone = undo.undo().unwrap();
+    assert_eq!(undone.left, [undo.waiting().display().to_string()]);
+    assert_eq!(snapshot(&undo.waiting()).len(), 1);
+    assert_eq!(read(&place, ".env"), "KEY=old");
+}
