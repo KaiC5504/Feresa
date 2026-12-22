@@ -4,6 +4,7 @@ mod core_link;
 mod dropped;
 mod icons;
 mod links;
+mod picker;
 mod takeover;
 mod toast;
 mod tray;
@@ -347,9 +348,9 @@ fn main() {
     }
     builder
         .manage(Appearing(StdMutex::new(Some(taking_over))))
-        .plugin(tauri_plugin_dialog::init())
         .manage(link.clone())
         .manage(dropped::Dropped::default())
+        .manage(picker::Picker::default())
         .invoke_handler(tauri::generate_handler![
             core_endpoint,
             open_external,
@@ -360,7 +361,10 @@ fn main() {
             hides_pointer_while_typing,
             dropped::read_dropped_image,
             dropped::describe_dropped,
-            dropped::pick_files,
+            picker::picker_open,
+            picker::picker_list,
+            picker::picker_finish,
+            picker::picker_close,
             updater::update_status,
             updater::update_swap,
             updater::update_undo,

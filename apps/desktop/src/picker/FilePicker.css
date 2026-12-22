@@ -1,0 +1,400 @@
+.disk-picker {
+  --disk-row: 34px;
+  display: flex;
+  flex-direction: column;
+  width: min(860px, 100%);
+  height: min(560px, 100%);
+  overflow: hidden;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-card);
+  background: var(--surface);
+  box-shadow: var(--sh-focal);
+  animation: disk-rise 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.disk-scrim {
+  grid-template-rows: minmax(0, 1fr);
+  animation: disk-dim 200ms ease-out;
+}
+
+@keyframes disk-rise {
+  from {
+    opacity: 0;
+    transform: translateY(24px);
+  }
+}
+
+@keyframes disk-dim {
+  from {
+    background: transparent;
+  }
+}
+
+.disk-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: none;
+  padding: 12px 12px 12px 18px;
+  border-bottom: 1px solid var(--line);
+}
+
+.disk-icon-button {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--r-row);
+  color: var(--text-2);
+}
+
+.disk-icon-button:hover:enabled {
+  background: var(--tone);
+  color: var(--text);
+}
+
+.disk-icon-button:disabled {
+  opacity: 0.4;
+}
+
+.disk-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.disk-rail {
+  flex: none;
+  width: 200px;
+  overflow-y: auto;
+  padding: 0 0 8px 8px;
+  border-right: 1px solid var(--line);
+  background: var(--page);
+  scrollbar-gutter: stable;
+}
+
+.disk-group {
+  padding: 12px 10px 4px;
+  color: var(--text-3);
+  font-size: 11.5px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.disk-place {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--r-row);
+  color: var(--text-2);
+  text-align: left;
+}
+
+.disk-place:hover,
+.disk-place[aria-current] {
+  background: var(--tone);
+  color: var(--text);
+}
+
+.disk-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.disk-name mark {
+  background: none;
+  color: var(--accent-text);
+}
+
+.disk-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.disk-bar {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  padding: 10px 10px 6px;
+}
+
+.disk-path,
+.disk-filter {
+  display: flex;
+  align-items: center;
+  height: var(--btn-h);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-row);
+  background: var(--page);
+}
+
+/* A path too long for the box keeps its end in view, and a short one still starts on the left. */
+.disk-path {
+  flex: 1;
+  justify-content: flex-end;
+  min-width: 0;
+  overflow: hidden;
+  padding: 0 4px;
+  cursor: text;
+}
+
+.disk-path > :last-child {
+  margin-right: auto;
+}
+
+.disk-path:focus-within:has(.disk-typed),
+.disk-filter:focus-within {
+  border-color: var(--text-3);
+}
+
+.disk-crumb {
+  flex: none;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 7px;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.disk-crumb:last-child {
+  color: var(--text);
+}
+
+.disk-crumb:hover {
+  background: var(--tone);
+  color: var(--text);
+}
+
+.disk-crumb:focus-visible {
+  outline-offset: -2px;
+}
+
+.disk-chevron {
+  color: var(--text-3);
+}
+
+.disk-typed,
+.disk-filter input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: none;
+  color: var(--text);
+  font: inherit;
+}
+
+.disk-typed {
+  padding: 0 6px;
+  font-family: var(--font-code);
+  font-size: var(--fs-code);
+}
+
+.disk-filter {
+  flex: none;
+  gap: 8px;
+  width: 170px;
+  padding: 0 10px;
+  color: var(--text-3);
+}
+
+.disk-filter input::placeholder {
+  color: var(--text-3);
+}
+
+/* The list's own padding, a row's, and the strip kept for its scrollbar. */
+.disk-columns {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 10px;
+  padding: 0 calc(10px + var(--scroll-w)) 4px 18px;
+}
+
+.disk-column {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  color: var(--text-3);
+  font-size: 12.5px;
+}
+
+.disk-column:hover,
+.disk-column[aria-pressed="true"] {
+  color: var(--text-2);
+}
+
+.disk-column.disk-name {
+  flex: 1;
+}
+
+.disk-modified {
+  flex: none;
+  width: 112px;
+}
+
+.disk-size {
+  flex: none;
+  justify-content: flex-end;
+  width: 60px;
+  text-align: right;
+}
+
+.disk-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 0 8px 8px;
+  scrollbar-gutter: stable;
+}
+
+.disk-rows {
+  position: relative;
+}
+
+.disk-row {
+  position: absolute;
+  right: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: var(--disk-row);
+  padding: 0 10px;
+  border-radius: var(--r-row);
+  cursor: pointer;
+}
+
+.disk-row > .icon,
+.disk-repository {
+  color: var(--text-3);
+}
+
+.disk-row > .disk-modified,
+.disk-row > .disk-size {
+  color: var(--text-3);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.disk-row:hover,
+.disk-row[data-active] {
+  background: rgb(255 255 255 / 0.045);
+}
+
+.disk-row:has(> .disk-tick[data-on]) {
+  background: var(--tone);
+}
+
+.disk-row[aria-disabled="true"] {
+  background: none;
+  cursor: default;
+}
+
+.disk-row[aria-disabled="true"] > * {
+  opacity: 0.45;
+}
+
+.disk-repository {
+  display: grid;
+  flex: none;
+}
+
+.disk-tick {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border: 1.5px solid var(--text-3);
+  border-radius: 5px;
+}
+
+.disk-tick .icon {
+  width: 12px;
+  height: 12px;
+  color: var(--tab-on-text);
+  stroke-width: 3.4;
+  visibility: hidden;
+}
+
+.disk-tick[data-on] {
+  border-color: var(--tab-on);
+  background: var(--tab-on);
+}
+
+.disk-tick[data-on] .icon {
+  visibility: visible;
+}
+
+.disk-empty {
+  display: grid;
+  place-items: center;
+  height: 120px;
+  padding: 0 24px;
+  color: var(--text-3);
+  text-align: center;
+}
+
+.disk-problem {
+  flex: 1;
+  height: auto;
+  color: var(--del);
+  overflow-wrap: anywhere;
+}
+
+.disk-refused {
+  flex: none;
+  padding: 0 18px 10px;
+}
+
+.disk-foot {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  padding: 12px 12px 12px 18px;
+  border-top: 1px solid var(--line);
+}
+
+.disk-picked {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-3);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.disk-picked b {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.disk-action {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .disk-picker,
+  .disk-scrim {
+    animation: none;
+  }
+}

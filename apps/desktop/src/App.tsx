@@ -5,7 +5,6 @@ import { ChatView } from "./chat/ChatView";
 import { chatDraftKey, joinDrafts, returnDraft } from "./chat/drafts";
 import { openLink } from "./chat/links";
 import { LinksContext } from "./chat/linksContext";
-import { pickingFiles } from "./chat/fileDrop";
 import { latestMeta } from "./chat/metaCache";
 import { shownPath } from "./chat/paths";
 import type { ThreadStore } from "./chat/threadStore";
@@ -30,6 +29,8 @@ import { pickedAgent, type Start, StartPage, startDraftKey } from "./flows/Start
 import { ChangesCard } from "./panel/ChangesCard";
 import { createPanelTurns } from "./panel/GithubCards";
 import { keepLimits, PanelCards } from "./panel/PanelCards";
+import { FilePicker } from "./picker/FilePicker";
+import { pickRequest } from "./picker/request";
 import type { GithubLink } from "./protocol/GithubLink";
 import type { Project } from "./protocol/Project";
 import type { RateLimit } from "./protocol/RateLimit";
@@ -37,7 +38,7 @@ import type { Session } from "./protocol/Session";
 import type { Thread } from "./protocol/Thread";
 import type { ThreadStatus } from "./protocol/ThreadStatus";
 import { Frame } from "./shell/Frame";
-import type { AppShell, UpdateShell } from "./shell/host";
+import type { AppShell, PickerShell, UpdateShell } from "./shell/host";
 import { Island } from "./shell/Island";
 import { createPanelMotion, prefersReducedMotion, ToggleSlot } from "./shell/panelMotion";
 import { PanelToggle } from "./shell/PanelToggle";
@@ -92,6 +93,8 @@ const TerminalView = lazy(() => import("./terminal/TerminalView").then((m) => ({
 
 export function App(props: {
   pickFolder?(): Promise<string | undefined>;
+  /** Reads the disk for the picker. */
+  disk?: PickerShell;
   shell?: AppShell;
   updates?: UpdateShell;
 }) {
@@ -355,13 +358,10 @@ export function App(props: {
     if (state.tabsLoading()?.state !== "ready") return state.tabsLoading()?.state === "failed";
     return state.frontTab()?.kind !== "chat" || chatStore()?.phase() === "ready" || chatStore()?.phase() === "failed";
   };
-  // The folder and file pickers are Windows' own dialogs, so the page cannot see they are open.
-  const [picking, setPicking] = createSignal(0);
   const updater =
     props.updates === undefined
       ? undefined
       : createUpdater(chatConnection, state, props.updates, {
-          busy: () => picking() > 0 || pickingFiles(),
           keep: () => ({ sidebarHidden: sidebarHidden(), startIn: startIn() }),
           contentReady,
           attempt: notice.attempt,
@@ -405,14 +405,7 @@ export function App(props: {
     else void notice.attempt("Feresa could not stop its core.", () => quit(shell));
   }
 
-  async function pickFolder() {
-    setPicking((n) => n + 1);
-    try {
-      return await props.pickFolder?.();
-    } finally {
-      setPicking((n) => n - 1);
-    }
-  }
+  const pickFolder = async () => props.pickFolder?.();
   const listsFailed = () => {
     const lists = state.lists();
     return lists.state === "failed" ? lists.message : undefined;
@@ -571,7 +564,7 @@ export function App(props: {
   // `code` names the key's place, so the shortcuts stay put on any keyboard layout.
   const onKeyDown = (event: KeyboardEvent) => {
     if (!event.ctrlKey || event.altKey || event.metaKey || event.repeat) return;
-    if (asking() !== undefined) return;
+    if (asking() !== undefined || pickRequest() !== undefined) return;
     // The tabs are behind the start page or the GitHub page, so what acts on them waits until it closes.
     const covered = startProject() !== undefined || state.github() !== undefined;
     if (covered && ["Tab", "KeyT", "KeyW", "Backquote"].includes(event.code)) return;
@@ -837,6 +830,9 @@ export function App(props: {
       </Frame>
       <Show when={menu()} keyed>
         {(open) => <Menu at={open.at} label={open.label} entries={open.entries} onClose={() => setMenu()} />}
+      </Show>
+      <Show when={props.disk !== undefined && pickRequest()} keyed>
+        {(asked) => <FilePicker disk={props.disk!} request={asked} projects={state.projects()} />}
       </Show>
       <Show when={asking()} keyed>
         {(ask) => {

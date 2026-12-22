@@ -16,16 +16,22 @@ export function AddProject(props: {
   const [error, setError] = createSignal<string>();
   const label = () => props.label ?? "Add a project folder";
 
+  let picking = false;
+
   async function add() {
-    if (busy()) return;
-    setBusy(true);
+    if (picking || busy()) return;
+    // Not yet busy: a disabled button could not take the focus back from the picker.
+    picking = true;
     setError(undefined);
     try {
       const path = await props.pickFolder();
-      if (path !== undefined) await props.addProject(path);
+      if (path === undefined) return;
+      setBusy(true);
+      await props.addProject(path);
     } catch (failure) {
       setError(messageOf(failure));
     } finally {
+      picking = false;
       setBusy(false);
     }
   }

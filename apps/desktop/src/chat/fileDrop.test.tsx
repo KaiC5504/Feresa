@@ -4,7 +4,8 @@ import { StartPage, type Start } from "../flows/StartPage";
 import type { DroppedFile, DroppedImage, FileDrag } from "../shell/host";
 import { fullPath, middleTruncate, typedText, withAttachments } from "./attachments";
 import { forgetHeldImages } from "./draftImages";
-import { dropMention, isImagePath, pickingFiles } from "./fileDrop";
+import { pickRequest } from "../picker/request";
+import { dropMention, isImagePath } from "./fileDrop";
 import { mentionText } from "./pickers/MentionPicker";
 import { renderChat, settle, stubLayout } from "./testing";
 
@@ -14,7 +15,6 @@ const host = vi.hoisted(() => ({
   described: [] as string[],
   files: {} as Record<string, DroppedImage | Error>,
   kinds: {} as Record<string, DroppedFile | Error>,
-  picked: undefined as undefined | Promise<string[]>,
 }));
 vi.mock("../shell/host", () => ({
   detectHost: () => ({
@@ -34,7 +34,6 @@ vi.mock("../shell/host", () => ({
       if (kind instanceof Error) throw kind;
       return kind ?? { kind: "file" };
     },
-    pickFiles: () => host.picked ?? Promise.resolve([]),
   }),
 }));
 
@@ -53,7 +52,7 @@ afterEach(() => {
   host.described = [];
   host.files = {};
   host.kinds = {};
-  host.picked = undefined;
+  pickRequest()?.answer([]);
   under = null;
   vi.restoreAllMocks();
 });
@@ -316,16 +315,13 @@ describe("the attach button", () => {
   it("picks_any_file_and_adds_it_as_a_drop_would", async () => {
     const view = renderChat({ workdir: WORKDIR });
     await settle();
-    let pick!: (paths: string[]) => void;
-    host.picked = new Promise((resolve) => (pick = resolve));
     host.files = { [String.raw`C:\shots\one.png`]: PNG };
     fireEvent.click(view.getByRole("button", { name: "Attach" }));
-    // A window update waits while Windows' picker is open.
-    expect(pickingFiles()).toBe(true);
-    pick([String.raw`C:\Downloads\slip.pdf`, String.raw`C:\shots\one.png`]);
+    expect(pickRequest()?.kind).toBe("files");
+    pickRequest()!.answer([String.raw`C:\Downloads\slip.pdf`, String.raw`C:\shots\one.png`]);
     await settle();
     await settle();
-    expect(pickingFiles()).toBe(false);
+    expect(pickRequest()).toBeUndefined();
     view.getByRole("button", { name: "Remove slip.pdf" });
     view.getByRole("button", { name: "Remove one.png" });
   });

@@ -94,8 +94,6 @@ export function createUpdater(
   state: AppState,
   shell: UpdateShell,
   options: {
-    /** Something outside the page holds the owner, such as the folder picker. */
-    busy?: () => boolean;
     keep?: () => Handover;
     /** The page shows what it is for, with the lists and the chat in front loaded. */
     contentReady?: () => boolean;
@@ -185,8 +183,7 @@ export function createUpdater(
   createEffect(() => {
     if (!waiting()) return;
     const timer = setInterval(() => {
-      const moment = activity.moment();
-      if (applying || !quiet({ ...moment, open: moment.open || (options.busy?.() ?? false) })) return;
+      if (applying || !quiet(activity.moment())) return;
       const built = ready()?.built_ms;
       // Once relaunched this window is on its way out, so it never tries again.
       applying = true;

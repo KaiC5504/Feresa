@@ -74,6 +74,10 @@
   background: var(--scrim);
 }
 
+.dialog-scrim > [role="dialog"] {
+  outline: none;
+}
+
 .dialog {
   display: flex;
   flex-direction: column;
