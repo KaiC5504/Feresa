@@ -1,6 +1,7 @@
 //! A stand-in for `feresa-helper` in the host tests: it serves a data folder's helper pipe well
 //! enough to be found, greeted, replaced and shut down. `--build <b>` makes it claim another
-//! build; `--squat` makes it a stranger that holds the pipe's name, reports how many bytes its
+//! build; `--mute <n>` holds `helper.lock` and leaves its first n clients without an answer;
+//! `--squat` makes it a stranger that holds the pipe's name, reports how many bytes its
 //! one client sent it, and exits. `--serve <core>` runs the real helper's server for that one core
 //! program; `--wait` does nothing for a while, as a child for it.
 
@@ -12,8 +13,8 @@ use feresa_agents::host::helper_build;
 use feresa_helper::engine::Limits;
 use feresa_helper::server::{self, RestartRule, ServerConfig, Trust};
 use feresa_helper_protocol::{
-    FromHelper, HelperFile, PROTOCOL, ToHelper, Welcome, codes, pipe_name, read_frame_async,
-    write_frame_async,
+    FromHelper, HELPER_LOCK, HelperFile, PROTOCOL, ToHelper, Welcome, codes, pipe_name,
+    read_frame_async, write_frame_async,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
@@ -43,7 +44,13 @@ async fn main() {
     let build = value("--build").unwrap_or_else(|| {
         helper_build(&std::env::current_exe().expect("own path")).expect("own build")
     });
-    serve(&dir, &build).await;
+    let mute = value("--mute").map(|n| n.parse().expect("--mute <n>"));
+    let _lock = mute.map(|_| {
+        let lock = fs::File::create(dir.join(HELPER_LOCK)).expect("make helper.lock");
+        lock.try_lock().expect("helper.lock is free");
+        lock
+    });
+    serve(&dir, &build, mute.unwrap_or(0)).await;
 }
 
 async fn serve_for_real(data_dir: PathBuf, core_exe: PathBuf) {
@@ -63,7 +70,7 @@ async fn serve_for_real(data_dir: PathBuf, core_exe: PathBuf) {
     .expect("serve the data folder");
 }
 
-async fn serve(dir: &Path, build: &str) {
+async fn serve(dir: &Path, build: &str, mut mute: u32) {
     let name = pipe_name(dir);
     let mut server = ServerOptions::new()
         .first_pipe_instance(true)
@@ -82,7 +89,12 @@ async fn serve(dir: &Path, build: &str) {
         let next = ServerOptions::new()
             .create(&name)
             .expect("another instance");
-        let connection = std::mem::replace(&mut server, next);
+        let mut connection = std::mem::replace(&mut server, next);
+        if mute > 0 {
+            mute -= 1;
+            while read_frame_async(&mut connection).await.is_ok() {}
+            continue;
+        }
         if talk(connection, build).await {
             break;
         }

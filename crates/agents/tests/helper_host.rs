@@ -834,3 +834,41 @@ async fn a_live_helper_out_of_reach_is_ended_with_its_children() {
     host.shutdown().await;
     assert!(new_helper.exited_within(WAIT));
 }
+
+/// The helper that was running, and the one the next core has after the first left `mute`
+/// connections without an answer.
+async fn take_over_a_mute_helper(mute: &str) -> (u32, u32) {
+    let dir = tempfile::tempdir().unwrap();
+    let old = Started::new(
+        Command::new(STAND_IN)
+            .arg("--data-dir")
+            .arg(dir.path())
+            .args(["--mute", mute]),
+    );
+    helper_file_of(dir.path(), old.id()).await;
+    let host = take_over(HelperOptions {
+        helper_exe: PathBuf::from(STAND_IN),
+        trust_this_process: false,
+        ..options(dir.path())
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    let pids = (old.id(), host.helper_pid());
+    let running = Process::open(pids.1);
+    host.shutdown().await;
+    assert!(running.exited_within(WAIT));
+    pids
+}
+
+#[tokio::test]
+async fn a_helper_that_answers_late_is_kept() {
+    let (old, now) = take_over_a_mute_helper("1").await;
+    assert_eq!(now, old);
+}
+
+#[tokio::test]
+async fn a_helper_that_never_answers_is_replaced() {
+    let (old, now) = take_over_a_mute_helper("9").await;
+    assert_ne!(now, old);
+}

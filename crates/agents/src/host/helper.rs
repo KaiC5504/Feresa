@@ -44,7 +44,8 @@ const POLL: Duration = Duration::from_millis(25);
 /// How long a busy pipe, or one served by the wrong process, is tried again.
 const CONNECT_WAIT: Duration = Duration::from_secs(2);
 const START_WAIT: Duration = Duration::from_secs(5);
-const WELCOME_WAIT: Duration = Duration::from_secs(5);
+/// `take_over` waits this long twice, and the window waits 10 s for the core.
+const WELCOME_WAIT: Duration = Duration::from_secs(4);
 /// The helper gives each tree up to this long to end on Shutdown.
 const SHUTDOWN_PER_TREE: Duration = Duration::from_secs(5);
 const SHUTDOWN_SLACK: Duration = Duration::from_secs(5);
@@ -96,16 +97,28 @@ pub async fn connect_or_start(opts: HelperOptions) -> io::Result<Arc<HelperHost>
 /// have two agents. `None` when no helper can be started and none runs; an error when one still
 /// runs, so nothing may be resumed.
 pub async fn take_over(opts: HelperOptions) -> io::Result<Option<Arc<HelperHost>>> {
-    for _ in 0..2 {
-        match connect_or_start(opts.clone()).await {
+    let mut tried_again = false;
+    let mut ended = false;
+    loop {
+        let err = match connect_or_start(opts.clone()).await {
             Ok(host) => return Ok(Some(host)),
-            Err(err) => tracing::error!("cannot reach the helper: {err}"),
+            Err(err) => err,
+        };
+        tracing::error!("cannot reach the helper: {err}");
+        let refused = matches!(
+            err.kind(),
+            io::ErrorKind::PermissionDenied | io::ErrorKind::Unsupported
+        );
+        // On an overloaded PC a healthy helper can answer late.
+        if !refused && !tried_again && helper_runs(&opts.data_dir)? {
+            tried_again = true;
+            continue;
         }
-        if !end_unreachable(&opts).await? {
-            break;
+        if !end_unreachable(&opts).await? || ended {
+            return Ok(None);
         }
+        ended = true;
     }
-    Ok(None)
 }
 
 /// Ends the data folder's helper without its pipe. False when none runs.
