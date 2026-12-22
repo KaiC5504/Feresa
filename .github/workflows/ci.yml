@@ -28,12 +28,18 @@ jobs:
       fail-fast: false
       matrix:
         # The shards of tools/ci/rust-tests.mjs, which fails when one is missing here.
-        rust-shards: [window, github, chats, terminals, server, reattach, core, crates]
+        rust-shards: [window, github, chats-1, chats-2, terminals, server, reattach, core, crates]
     steps:
       - &image
         id: image
         shell: cmd
         run: echo version=%ImageVersion%>>"%GITHUB_OUTPUT%"
+      # The first start of anything from the runner's C: drive takes seconds, and Setup starts this.
+      - &warm-node
+        name: Warm Node
+        background: true
+        shell: cmd
+        run: node --version
       # actions/checkout takes 6 to 8 s on Windows, nearly all of it git commands this repo needs none of.
       - &checkout-rust
         name: Checkout
@@ -64,7 +70,6 @@ jobs:
           path: ${{ runner.temp }}/toolchain
           key: toolchain-
           restore-keys: toolchain-
-      # The first start of anything from the runner's C: drive is slow, and tests start this one.
       - name: Warm PowerShell
         if: matrix.rust-shards == 'terminals'
         background: true
@@ -98,6 +103,7 @@ jobs:
             packages: --workspace --exclude feresa-desktop
     steps:
       - *image
+      - *warm-node
       - *checkout-rust
       - name: Restore cache
         background: true
@@ -129,6 +135,9 @@ jobs:
     steps:
       - &web-ready
         parallel:
+          - name: Warm Node
+            shell: cmd
+            run: for /d %%d in (C:\hostedtoolcache\windows\node\24.*) do %%d\x64\node --version
           - name: Checkout and setup
             id: setup
             shell: cmd
@@ -160,7 +169,7 @@ jobs:
       - name: Interface tests
         shell: cmd
         working-directory: apps/desktop
-        run: npm test -- --shard=${{ matrix.part }}
+        run: node --run test -- --shard=${{ matrix.part }}
 
   typecheck:
     runs-on: windows-latest
@@ -172,7 +181,7 @@ jobs:
       - name: Typecheck
         shell: cmd
         working-directory: apps/desktop
-        run: npm run typecheck
+        run: node --run typecheck
 
   # Starts with the others and watches them: a job that `needs` them waits for a runner only once
   # they are done. It passes only when every one of JOBS has succeeded.
@@ -184,7 +193,7 @@ jobs:
       - name: Every job succeeded
         env:
           GH_TOKEN: ${{ github.token }}
-          JOBS: 14
+          JOBS: 15
         run: |
           short=0
           while sleep $((SECONDS < 90 ? 1 : 4)); do

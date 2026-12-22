@@ -8,16 +8,18 @@ import path from "node:path";
 
 // `threads` is for tests that mostly wait: more of them at once than the runner has cores. The
 // tests that write databases wait on one disk, so their programs are spread over the shards.
-// `config` is for tests that mostly compute; overflow checks and debug assertions stay on.
+// Shards with the same claims share its tests out, each taking the `part` it names.
+// `optimised` are the packages some tests mostly compute in; overflow checks and debug assertions stay on.
 const SHARDS = {
   window: { claims: ["feresa-desktop:*"], threads: 8 },
   github: { claims: ["feresa-core:github"], fakeClaude: true, threads: 8 },
-  chats: { claims: ["feresa-core:threads"], fakeClaude: true, threads: 8 },
+  "chats-1": { claims: ["feresa-core:threads"], part: "1/2", fakeClaude: true, threads: 8 },
+  "chats-2": { claims: ["feresa-core:threads"], part: "2/2", fakeClaude: true, threads: 8 },
   terminals: { claims: ["feresa-core:terminals"], threads: 16 },
   server: { claims: ["feresa-core:server", "feresa-core:mcp", "feresa-core:drafts", "feresa-core:order", "feresa-core:save_point"], threads: 8 },
   reattach: { claims: ["feresa-core:reattach", "feresa-core:backups", "feresa-core:changes"], fakeClaude: true, threads: 8 },
   core: { claims: ["feresa-core:*"], threads: 8 },
-  crates: { claims: ["*"], threads: 8, config: ["profile.dev.opt-level=1"] },
+  crates: { claims: ["*"], threads: 8, optimised: ["feresa-agents", "memchr", "serde_core", "serde_json"] },
 };
 // The longest programs start first, or one of them runs on alone at the end.
 const SLOW = ["feresa-agents:replay", "feresa-helper:server", "feresa-agents:claude_driver", "feresa-helper:engine", "feresa-agents:process"];
@@ -44,7 +46,7 @@ const targets = packages.flatMap((pkg) =>
 );
 checkWorkflow();
 const late = (t) => (SLOW.indexOf(`${t.pkg}:${t.name}`) + SLOW.length + 1) % (SLOW.length + 1);
-const mine = targets.filter((t) => ownerOf(t) === name).sort((a, b) => late(a) - late(b));
+const mine = targets.filter((t) => ownersOf(t).includes(name)).sort((a, b) => late(a) - late(b));
 if (!mine.length) fail(`shard ${name} has no tests`);
 
 const built = await build(buildArgs());
@@ -84,10 +86,14 @@ function kindOf(target) {
   return ["bin", "test", "example", "bench"].find((k) => target.kind.includes(k)) ?? "lib";
 }
 
-function ownerOf(target) {
+function ownersOf(target) {
   for (const claim of [`${target.pkg}:${target.kind === "test" ? target.name : "*"}`, `${target.pkg}:*`, "*"]) {
-    const owner = Object.keys(SHARDS).find((s) => SHARDS[s].claims.includes(claim));
-    if (owner) return owner;
+    const owners = Object.keys(SHARDS).filter((s) => SHARDS[s].claims.includes(claim));
+    if (!owners.length) continue;
+    const parts = owners.map((s) => SHARDS[s].part ?? "1/1").sort();
+    const whole = owners.map((_, i) => `${i + 1}/${owners.length}`);
+    if (parts.join() !== whole.join()) fail(`${owners.join(", ")} do not add up to all of ${claim}`);
+    return owners;
   }
   return fail(`no shard takes ${target.pkg} ${target.name}`);
 }
@@ -147,12 +153,13 @@ function build(args) {
 }
 
 function config() {
-  return (shard.config ?? []).flatMap((c) => ["--config", c]);
+  return (shard.optimised ?? []).flatMap((p) => ["--config", `profile.dev.package.${p}.opt-level=1`]);
 }
 
 function runTest(test) {
   const pkg = packages.find((p) => p.name === test.pkg);
   const args = shuffle ? ["-Z", "unstable-options", "--shuffle"] : [];
+  if (shard.part) args.push("--exact", ...partOf(test));
   return run(`${test.pkg} ${test.kind} ${test.name}`, test.exe, args, test.dir, {
     ...env,
     ...(shuffle && { RUSTC_BOOTSTRAP: "1" }),
@@ -161,6 +168,16 @@ function runTest(test) {
     CARGO_PKG_NAME: pkg.name,
     CARGO_PKG_VERSION: pkg.version,
   });
+}
+
+/** This shard's share of the tests one program lists. */
+function partOf(test) {
+  const [part, parts] = shard.part.split("/").map(Number);
+  const listed = execFileSync(test.exe, ["--list", "--format=terse"], { cwd: test.dir, encoding: "utf8" });
+  const names = [...listed.matchAll(/^(.+): test$/gm)].map((m) => m[1]).sort();
+  const share = names.filter((_, i) => i % parts === part - 1);
+  if (!share.length) fail(`${test.name} has nothing for part ${shard.part}`);
+  return share;
 }
 
 /** All at once: packages asked for one by one can need their dependencies built another way. */
