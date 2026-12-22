@@ -15,7 +15,9 @@ concurrency:
 permissions:
   contents: read
 
-# These jobs only read caches. ci-cache.yml makes them, from main alone.
+# These jobs only read caches. ci-cache.yml makes them, from main alone. A cache is taken by age,
+# not by what is in it: tools/ci/sources.mjs then compares it with the checkout, so the download
+# need not wait for the checkout.
 jobs:
   rust:
     name: rust (${{ matrix.rust-shards }})
@@ -27,29 +29,39 @@ jobs:
         # The shards of tools/ci/rust-tests.mjs, which fails when one is missing here.
         rust-shards: [window, github, chats, core, crates]
     steps:
-      # actions/checkout takes 6 to 8 s on Windows, nearly all of it git commands this repo needs none of.
-      - &checkout
-        name: Checkout
+      - &image
+        id: image
         shell: cmd
-        env:
-          TOKEN: ${{ github.token }}
-        run: |
-          git init -q . || exit /b 1
-          git -c protocol.version=2 fetch -q --no-tags --depth=1 https://x-access-token:%TOKEN%@github.com/%GITHUB_REPOSITORY% %GITHUB_SHA% || exit /b 1
-          git -c advice.detachedHead=false checkout -q FETCH_HEAD || exit /b 1
-      - name: Setup
-        id: setup
-        shell: cmd
-        run: node tools/ci/setup.mjs rust ${{ matrix.rust-shards }}
-      - &restore-rust
-        name: Restore cache
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            target
-            ${{ runner.temp }}/cargo/registry
-          key: ${{ steps.setup.outputs.key }}
-          restore-keys: ${{ steps.setup.outputs.restore-keys }}
+        run: echo version=%ImageVersion%>>"%GITHUB_OUTPUT%"
+      - parallel:
+          # actions/checkout takes 6 to 8 s on Windows, nearly all of it git commands this repo needs none of.
+          - &checkout-rust
+            name: Checkout and setup
+            shell: cmd
+            env:
+              TOKEN: ${{ github.token }}
+            run: |
+              git init -q . || exit /b 1
+              git -c protocol.version=2 fetch -q --no-tags --depth=1 https://x-access-token:%TOKEN%@github.com/%GITHUB_REPOSITORY% %GITHUB_SHA% || exit /b 1
+              git -c advice.detachedHead=false checkout -q FETCH_HEAD || exit /b 1
+              node tools/ci/setup.mjs rust
+          - name: Restore cache
+            uses: actions/cache/restore@v6
+            with:
+              path: &built |
+                target
+                ${{ runner.temp }}/cargo/registry
+              key: rust-${{ matrix.rust-shards }}-${{ steps.image.outputs.version }}-
+              restore-keys: rust-${{ matrix.rust-shards }}-
+          # The first read of anything on the runner's C: drive is slow, so the compiler and linker
+          # are read while the job is still downloading.
+          - &warm
+            name: Warm the compiler
+            shell: cmd
+            run: |
+              echo fn main() {} > "%RUNNER_TEMP%\warm.rs"
+              rustc +stable -C linker=rust-lld --out-dir "%RUNNER_TEMP%" "%RUNNER_TEMP%\warm.rs"
+              exit /b 0
       - name: Rust tests
         shell: cmd
         run: node tools/ci/sources.mjs restore && node tools/ci/rust-tests.mjs ${{ matrix.rust-shards }}
@@ -58,18 +70,23 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - *checkout
-      - name: Setup
-        id: setup
-        shell: cmd
-        run: node tools/ci/setup.mjs lint
-      - name: cargo fmt
-        shell: cmd
-        run: cargo fmt --check
-      - *restore-rust
-      - name: Clippy
-        shell: cmd
-        run: node tools/ci/sources.mjs restore && cargo clippy --locked --workspace --all-targets -- -D warnings
+      - *image
+      - parallel:
+          - *checkout-rust
+          - name: Restore cache
+            uses: actions/cache/restore@v6
+            with:
+              path: *built
+              key: lint-${{ steps.image.outputs.version }}-
+              restore-keys: lint-
+          - *warm
+      - parallel:
+          - name: cargo fmt
+            shell: cmd
+            run: cargo fmt --check
+          - name: Clippy
+            shell: cmd
+            run: node tools/ci/sources.mjs restore && cargo clippy --locked --workspace --all-targets -- -D warnings
 
   web:
     name: web (${{ matrix.part }})
@@ -80,37 +97,43 @@ jobs:
       matrix:
         part: [1/3, 2/3, 3/3]
     steps:
-      - *checkout
-      - name: Setup
-        id: setup
-        shell: cmd
-        run: node tools/ci/setup.mjs web
-      - &node
-        uses: actions/setup-node@v7
+      - parallel:
+          - name: Checkout and setup
+            id: setup
+            shell: cmd
+            env:
+              TOKEN: ${{ github.token }}
+            run: |
+              git init -q . || exit /b 1
+              git -c protocol.version=2 fetch -q --no-tags --depth=1 https://x-access-token:%TOKEN%@github.com/%GITHUB_REPOSITORY% %GITHUB_SHA% || exit /b 1
+              git -c advice.detachedHead=false checkout -q FETCH_HEAD || exit /b 1
+              node tools/ci/setup.mjs web
+          - name: Restore node_modules
+            uses: actions/cache/restore@v6
+            with:
+              path: apps/desktop/node_modules
+              key: web-
+              restore-keys: web-
+      - uses: actions/setup-node@v7
         if: steps.setup.outputs.install-node
         with:
           node-version: ${{ steps.setup.outputs.install-node }}
-      - &restore-web
-        name: Restore node_modules
-        id: modules
-        uses: actions/cache/restore@v6
-        with:
-          path: apps/desktop/node_modules
-          key: ${{ steps.setup.outputs.key }}
-      - name: npm ci
-        if: steps.modules.outputs.cache-hit != 'true'
+      - name: npm ci, unless the cache is of this lockfile
         shell: cmd
         working-directory: apps/desktop
-        run: npm ci --no-audit --no-fund
-      - name: Typecheck
-        if: matrix.part == '1/3'
-        shell: cmd
-        working-directory: apps/desktop
-        run: npm run typecheck
-      - name: Interface tests
-        shell: cmd
-        working-directory: apps/desktop
-        run: npm test -- --shard=${{ matrix.part }}
+        env:
+          MODULES: ${{ steps.setup.outputs.modules }}
+        run: if not exist "node_modules\.ci-%MODULES%" npm ci --no-audit --no-fund
+      - parallel:
+          - name: Typecheck
+            if: matrix.part == '1/3'
+            shell: cmd
+            working-directory: apps/desktop
+            run: npm run typecheck
+          - name: Interface tests
+            shell: cmd
+            working-directory: apps/desktop
+            run: npm test -- --shard=${{ matrix.part }}
 
   passed:
     name: CI passed

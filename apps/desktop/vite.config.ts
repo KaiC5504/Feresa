@@ -9,7 +9,7 @@ export default defineConfig({
     projects: [
       {
         extends: true,
-        test: { name: "unit", environment: "jsdom", include: ["src/**/*.test.{ts,tsx}"] },
+        test: { name: "unit", environment: "jsdom", pool: "vmThreads", include: ["src/**/*.test.{ts,tsx}"] },
       },
       {
         test: {

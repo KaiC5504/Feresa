@@ -23,8 +23,12 @@ const buildOnly = flags.includes("--build-only");
 const shuffle = flags.includes("--shuffle");
 
 const started = Date.now();
+// setup.mjs asks cargo ahead of time, while the cache is still on its way.
+const asked = path.join(process.env.RUNNER_TEMP ?? "", "cargo-metadata.json");
 const packages = JSON.parse(
-  execFileSync("cargo", ["metadata", "--no-deps", "--locked", "--format-version", "1"], { maxBuffer: 1 << 28 }),
+  process.env.CI_BUILD_DIGEST
+    ? readFileSync(asked, "utf8")
+    : execFileSync("cargo", ["metadata", "--no-deps", "--locked", "--format-version", "1"], { maxBuffer: 1 << 28 }),
 ).packages;
 const targets = packages.flatMap((pkg) =>
   pkg.targets.filter((t) => t.test).map((t) => ({ pkg: pkg.name, name: t.name, kind: kindOf(t), doctest: t.doctest })),

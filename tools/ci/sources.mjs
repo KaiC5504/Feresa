@@ -26,15 +26,16 @@ if (mode === "stamp") {
   for (const file of Object.keys(now)) utimesSync(file, LONG_AGO, LONG_AGO);
   stampFolders(Object.keys(now));
   mkdirSync("target", { recursive: true });
-  writeFileSync(RECORD, JSON.stringify(now));
+  writeFileSync(RECORD, JSON.stringify({ digest: process.env.CI_BUILD_DIGEST, files: now }));
   console.log(`sources: stamped ${Object.keys(now).length} files`);
 } else if (mode === "restore") {
-  if (!existsSync(RECORD)) {
+  const { digest, files: before } = existsSync(RECORD) ? JSON.parse(readFileSync(RECORD, "utf8")) : {};
+  if (!digest || digest !== process.env.CI_BUILD_DIGEST) {
     rmSync("target", { recursive: true, force: true });
-    console.log("sources: nothing restored, building from scratch");
+    rmSync(path.join(process.env.CARGO_HOME, "registry"), { recursive: true, force: true });
+    console.log(`sources: ${digest ? "the cache is from other tools" : "nothing restored"}, building from scratch`);
     process.exit(0);
   }
-  const before = JSON.parse(readFileSync(RECORD, "utf8"));
   const changed = new Set([...Object.keys(now), ...Object.keys(before)].filter((f) => now[f] !== before[f]));
   // Line endings on disk follow .gitattributes, so git's ids stop telling files apart.
   const attributes = [...changed].some((f) => path.posix.basename(f) === ".gitattributes");
