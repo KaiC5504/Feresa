@@ -33,7 +33,7 @@ The owner's own words for each are in §2.
 
 Island (§6), dark only, plain greys, colour only for meaning, blue always means working.
 
-- Accent **Frost** `#c2e4ff`; on the light selected tab the running mark is `#2e7ab8`. Finished marks are grey `#8e8e8e`; GitHub "done" is violet `#b9a7ff`.
+- Accent **Frost** `#c2e4ff`; on the light selected tab the running mark is `#2e7ab8`. Finished plan and panel marks are grey `#8e8e8e`; GitHub "done" is violet `#b9a7ff`.
 - **Geist** 14 px and **Geist Mono** 12.5 px, as hinted static copies made by `tools/fit-fonts.py`; Fraunces for page titles. No `backdrop-filter` anywhere: it turns ClearType off. The composer is solid `#262626`.
 - Chat column up to 1000 px, centred in the room the resizable right panel leaves. The composer is T3 Code's one-line layout with Feresa's pickers; the agent is picked inside the model chip (§10).
 - Right panel cards, in order: Issues, Plan, Running, Context, Usage, Changes. Issues are one line each and the line opens it; Changes is the totals line, or the session's pull request alone once there is one (§9). A session's pull request also shows as a mark after its branch in the sidebar (§8).

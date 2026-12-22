@@ -19,7 +19,7 @@
   --accent-on-light: #2e7ab8;
   --warn-on-light: #946800;
   --del-on-light: #c4382f;
-  /* Finished marks are grey, so blue only ever means working. */
+  /* Finished plan and panel marks are grey, so blue only ever means working. */
   --done: var(--text-3);
   /* Only "done on GitHub": an issue closed as completed, a merged pull request. */
   --done-gh: #b9a7ff;

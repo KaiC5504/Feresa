@@ -103,7 +103,7 @@ What Feresa adds to what Claude is sent (not a rule against it, the owner said: 
 | selected tab | `#eeeeee` pill, `#151515` text |
 | scrim behind a dialog | black at 55 % |
 
-- **Frost** was the owner's pick from the accent samples. Finished marks are grey, not blue: "with the Frost accent, running and finished dots look almost the same." Diff colours and Claude's orange stay.
+- **Frost** was the owner's pick from the accent samples. Finished plan and panel marks are grey, and an unseen finished session white, never blue: "with the Frost accent, running and finished dots look almost the same." Diff colours and Claude's orange stay.
 - **Shape**: the sidebar sits on the frame with no divider; the content is a rounded island (14 px, hairline) inset 8 px. Sidebar rows 38 px, 10 px corners; section headers 11.5 px, weight 650, uppercase, 0.08em, with a count pill; tabs 34 px pills; buttons and chips pills of 34 and 30 px; cards 16 px corners, hairline, soft shadow; the composer 20 px corners, white 10 % edge, deep shadow, with the chat fading out over 24 px above it.
 - **The chat column** is up to 1000 px wide (the owner's pick), centred in the room the right panel leaves; the panel gives way before the chat gets narrower than 320 px.
 - **Type**: Geist 14 px and Geist Mono 12.5 px ("I prefer Geist for both"), as hinted static copies made by `tools/fit-fonts.py`. Fraunces 600 for page titles. The Latin cuts of Geist and Fraunces load before the first paint (waiting at most 300 ms), so a title does not swap its font when it first shows. No `backdrop-filter` anywhere: one turns ClearType off for the whole window (`src/styles/sharpText.test.ts` keeps it out).
