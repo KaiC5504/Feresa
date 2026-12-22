@@ -61,8 +61,9 @@ type Asking =
   | { kind: "rename"; session: Session }
   | { kind: "renameChat"; thread: Thread }
   | { kind: "remove"; project: Project }
-  | { kind: "quit"; working: number }
-  | { kind: "update"; running: string };
+  | { kind: "quit"; working: number; downloads: string[] }
+  | { kind: "update"; running: string }
+  | { kind: "updatePages"; withCore: boolean };
 
 const tabStatus: Record<ThreadStatus, TabStatus | undefined> = {
   idle: undefined,
@@ -87,6 +88,7 @@ const PANEL_MIN_W = 1180;
 const UPDATED_FOR_MS = 5_000;
 const UPDATED_TICK_MS = 250;
 const RESTART_STOPS = "Agents and terminals stop and carry on after the restart.";
+const PAGES_LOSE = "These pages will load again and lose what is in them:";
 const ROLLED_BACK = "The update did not work, so Feresa went back to the version before. Nothing was stopped.";
 /** How long a failed first send waits to learn which chips the worktree has before giving them back as they were. */
 const EXIST_WAIT_MS = 1_000;
@@ -111,7 +113,9 @@ export function App(props: {
   // closes only when the owner leaves it: the selection behind it can change on its own.
   const [startIn, setStartIn] = createSignal<string>();
   const state = createAppState(conn, () => startIn() !== undefined);
-  const pages = createPages(props.browser, state);
+  // Only a window an update started gets one: what the window before it showed, and a word that it updated.
+  const handover = takeHandover();
+  const pages = createPages(props.browser, state, handover?.scroll);
   const chatConnection = holdSends(conn);
   // What the GitHub page read stays for the window, so it shows at once each time the page opens again.
   const githubStore = createGithubStore(conn);
@@ -122,8 +126,6 @@ export function App(props: {
   const restored = createRestoredNotice(() => hello?.());
   const newChat = createNewChat(state, notice.attempt);
   const newTerminal = createNewTerminal(state, notice.attempt);
-  // Only a window an update started gets one: what the window before it showed, and a word that it updated.
-  const handover = takeHandover();
   const [updated, setUpdated] = createSignal(handover !== undefined);
   if (handover !== undefined) {
     let seen = 0;
@@ -400,16 +402,19 @@ export function App(props: {
     props.updates === undefined
       ? undefined
       : createUpdater(chatConnection, state, props.updates, {
-          keep: () => ({ sidebarHidden: sidebarHidden(), startIn: startIn() }),
+          keep: () => ({ sidebarHidden: sidebarHidden(), startIn: startIn(), scroll: pages.scroll() }),
           contentReady,
           attempt: notice.attempt,
+          pages: { front: () => pages.front() !== undefined, holding: pages.holding, settle: pages.settle },
         });
   if (props.updates !== undefined) onCleanup(props.updates.onUpdateAsked(() => void askToUpdate()));
 
   async function askToUpdate() {
     const ready = updater?.ready();
     if (updater === undefined || ready === undefined) return;
-    if (!ready.with_core || ready.seamless)
+    const restarts = ready.with_core && !ready.seamless;
+    if (!restarts && pages.holding().length > 0) return void setAsking({ kind: "updatePages", withCore: ready.with_core });
+    if (!restarts)
       return void notice.attempt("Feresa could not update.", () => updater.apply(ready.with_core));
     const running = await updater.running();
     setAsking({ kind: "update", running });
@@ -423,10 +428,11 @@ export function App(props: {
       return shown;
     };
     createNotifier(chatConnection, { ...state, showChat }, shell);
-    onCleanup(shell.onQuit(() => askToQuit(shell)));
+    onCleanup(shell.onQuit(() => void askToQuit(shell)));
   }
 
   async function quit(shell: AppShell) {
+    if (conn.state() !== "open") return shell.exit();
     try {
       await conn.request("core.shutdown", {});
     } catch (error) {
@@ -436,10 +442,12 @@ export function App(props: {
     await shell.exit();
   }
 
-  function askToQuit(shell: AppShell) {
-    if (conn.state() !== "open") return void shell.exit();
-    const working = state.sessions().filter((s) => s.status === "running" || s.status === "needs_you").length;
-    if (working > 0) setAsking({ kind: "quit", working });
+  async function askToQuit(shell: AppShell) {
+    const downloads = props.browser === undefined ? [] : await pages.downloading();
+    const connected = conn.state() === "open";
+    const working = connected ? state.sessions().filter((s) => s.status === "running" || s.status === "needs_you").length : 0;
+    if (working > 0 || downloads.length > 0) setAsking({ kind: "quit", working, downloads });
+    else if (!connected) void shell.exit();
     else void notice.attempt("Feresa could not stop its core.", () => quit(shell));
   }
 
@@ -455,10 +463,7 @@ export function App(props: {
   const tabLabel = (tab: TabRef) => {
     if (tab.kind === "chat") return state.thread(tab.id)?.title ?? "";
     if (tab.kind === "terminal") return state.terminal(tab.id)?.title ?? "Terminal";
-    if (tab.kind === "page") {
-      const page = state.page(tab.id);
-      return page?.title || page?.url || pages.of(tab.id)?.url || "New page";
-    }
+    if (tab.kind === "page") return pages.nameOf(tab.id);
     if (tab.path === "*") return "All changes";
     return tab.path.split(/[\\/]/).pop() ?? tab.path;
   };
@@ -731,7 +736,7 @@ export function App(props: {
                     <Button kind="primary" onClick={() => void askToUpdate()}>Update now</Button>
                   </div>
                 </Show>
-                <Show when={!updater?.waiting() && !updater?.waitingForQuiet() && updater?.ready()}>
+                <Show when={(!updater?.waiting() || updater.heldByPages()) && !updater?.waitingForQuiet() && updater?.ready()}>
                   {(ready) => (
                     <div class="banner app-update" role="status">
                       <span>Update ready</span>
@@ -946,6 +951,7 @@ export function App(props: {
               <ConfirmDialog
                 title="Update and restart Feresa?"
                 body={`${ask.running === "" ? "Nothing is running now." : `Running now: ${ask.running}.`} ${RESTART_STOPS}`}
+                losses={{ lead: PAGES_LOSE, names: pages.holding().map((page) => page.title) }}
                 action="Update and restart"
                 onConfirm={() => updater!.apply(true)}
                 onClose={close}
@@ -962,11 +968,34 @@ export function App(props: {
                 }
               />
             );
+          if (ask.kind === "updatePages")
+            return (
+              <ConfirmDialog
+                title="Update Feresa?"
+                body={pages.holding().length === 0 ? "No page would lose anything now." : undefined}
+                losses={{ lead: PAGES_LOSE, names: pages.holding().map((page) => page.title) }}
+                action="Update"
+                cancel="Not now"
+                onConfirm={() => updater!.apply(ask.withCore)}
+                onClose={close}
+              />
+            );
           if (ask.kind === "quit")
             return (
               <ConfirmDialog
                 title="Quit Feresa?"
-                body={`${ask.working === 1 ? "1 agent is" : `${ask.working} agents are`} still working. Quit stops them; they carry on next time Feresa starts.`}
+                body={
+                  ask.working === 0
+                    ? undefined
+                    : `${ask.working === 1 ? "1 agent is" : `${ask.working} agents are`} still working. Quit stops them; they carry on next time Feresa starts.`
+                }
+                losses={{
+                  lead:
+                    ask.downloads.length === 1
+                      ? "This download is not finished, and Quit stops it:"
+                      : "These downloads are not finished, and Quit stops them:",
+                  names: ask.downloads,
+                }}
                 action="Quit"
                 onConfirm={() => quit(shell!)}
                 onClose={close}

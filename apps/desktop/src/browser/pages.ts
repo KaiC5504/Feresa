@@ -1,8 +1,9 @@
 import { batch, createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js";
 import { type AppState, messageOf } from "../state/app";
 import { tabKey } from "../state/tabs";
+import { within } from "../state/within";
 import { borrowsKeyboard, createCover } from "./cover";
-import type { Area, BrowserShell, PageAction, PageKey, PageState } from "./shell";
+import type { Area, BrowserShell, Download, PageAction, PageKey, PageState } from "./shell";
 
 /** What a key asks of the page in front; the rest are Feresa's own shortcuts. */
 export function pageKey({ code, ctrl, shift, alt }: Omit<PageKey, "page">): PageAction | "address" | undefined {
@@ -47,22 +48,31 @@ const opened = (id: string, url: string): PageState => ({
   gone: false,
 });
 
+/** How long Quit waits to hear which downloads run. */
+const DOWNLOADS_MS = 1_000;
+const fileName = ({ path }: Download) => path.split(/[\\/]/).pop() ?? path;
+
 /** A page that closed meanwhile refuses these calls, which leaves nothing to say to the owner. */
 const quietly = (call: Promise<void>) => void call.catch(() => {});
 
 /**
  * Keeps the shell's pages in step with the tabs: one is opened when its tab is first shown, shown
- * while it is in front, and closed with its tab. Call inside a reactive root.
+ * while it is in front, and closed with its tab. `handedOver` is how far down each page was in the
+ * window before this one. Call inside a reactive root.
  */
-export function createPages(shell: BrowserShell | undefined, state: AppState) {
+export function createPages(shell: BrowserShell | undefined, state: AppState, handedOver: Record<string, number> = {}) {
   const [states, setStates] = createSignal<Record<string, PageState>>({});
   const [made, setMade] = createSignal<ReadonlyMap<string, Life>>(new Map());
   const [drafts, setDrafts] = createSignal<ReadonlyMap<string, Draft>>(new Map());
+  const [running, setRunning] = createSignal<ReadonlyMap<string, Download>>(new Map());
   const [area, setArea] = createSignal<Area | undefined>(undefined, { equals: sameArea });
   const [screen, setScreen] = createSignal(wholeWindow(), { equals: sameArea });
   const opening = new Map<string, Promise<void>>();
   /** What each page was first asked for, to ask again when that failed. */
   const asked = new Map<string, { address: string; typed: boolean }>();
+  /** Where the pages not opened again yet go back to. */
+  const comesBackTo = new Map(Object.entries(handedOver));
+  let settled: Record<string, number> = {};
   let placed: { id: string; at: Area } | undefined;
   /** The page that takes the keyboard once it shows, and what had the focus when it was picked. */
   let awaited: { id: string; from: Element | null } | undefined;
@@ -110,12 +120,16 @@ export function createPages(shell: BrowserShell | undefined, state: AppState) {
 
   function open(shell: BrowserShell, id: string, address: string, typed: boolean): Promise<void> {
     asked.set(id, { address, typed });
+    if (typed) comesBackTo.delete(id);
+    const at = comesBackTo.get(id);
     batch(() => {
       setLife(id, "opening");
       setState(opened(id, address));
     });
-    const done = (typed ? shell.go(id, address) : shell.open(id, address)).then(
+    const asking = typed ? shell.go(id, address) : at === undefined ? shell.open(id, address) : shell.open(id, address, at);
+    const done = asking.then(
       () => {
+        comesBackTo.delete(id);
         if (made().has(id)) setLife(id, "open");
         else quietly(shell.close(id));
       },
@@ -134,6 +148,33 @@ export function createPages(shell: BrowserShell | undefined, state: AppState) {
   function problem(id: string): string | undefined {
     const life = made().get(id);
     return typeof life === "object" ? life.problem : undefined;
+  }
+
+  const nameOf = (id: string) => {
+    const page = state.page(id);
+    return page?.title || page?.url || states()[id]?.url || "New page";
+  };
+
+  /** Something typed for the address stands nowhere but in this window. */
+  function unsent(id: string): boolean {
+    const text = drafts().get(id)?.text.trim();
+    if (text) return text !== states()[id]?.url;
+    return made().get(id) !== "open" && asked.get(id)?.typed === true;
+  }
+
+  /** What an update would take something from, a download whose page is closed included. */
+  function holding(): { title: string; why: NonNullable<PageState["holds"]> }[] {
+    const why = new Map<string, NonNullable<PageState["holds"]>>();
+    for (const id of new Set([...Object.keys(states()), ...drafts().keys()])) {
+      const holds = states()[id]?.holds ?? (unsent(id) ? "typed" : undefined);
+      if (holds !== undefined) why.set(id, holds);
+    }
+    return [
+      ...[...why].map(([id, why]) => ({ title: nameOf(id), why })),
+      ...[...running().values()]
+        .filter((download) => !why.has(download.page))
+        .map((download) => ({ title: `Download: ${fileName(download)}`, why: "downloading" as const })),
+    ];
   }
 
   /** Resolves true once the page can take a call, or false when it closed or never opened. */
@@ -276,11 +317,19 @@ export function createPages(shell: BrowserShell | undefined, state: AppState) {
         const inView = front() === opener;
         batch(() => {
           setLife(id, "open");
-          setState(opened(id, url));
+          // Until the shell says otherwise: it may be a sign-in, and an update would end it.
+          setState({ ...opened(id, url), holds: "popup" });
           state.openPage(from.sessionId, url, { id, behind: behind || !inView, after: tabKey({ kind: "page", id: opener }) });
         });
         if (front() === id) passKeyboard();
       }),
+    );
+    onCleanup(
+      shell.onDownload((download) =>
+        setRunning((all) =>
+          download.state === "running" ? new Map(all).set(download.id, download) : without(all, download.id),
+        ),
+      ),
     );
     onCleanup(
       shell.onClosed((id) => {
@@ -304,11 +353,24 @@ export function createPages(shell: BrowserShell | undefined, state: AppState) {
     /** What stands in the address box in place of the page's address. */
     typed: (id: string): string | undefined => drafts().get(id)?.text,
     setTyped: (id: string, text?: string) => setDraft(id, text === undefined ? undefined : { text }),
-    /** The pages an update would take something from. */
-    holding: () =>
-      Object.values(states()).flatMap((page) =>
-        page.holds === undefined ? [] : [{ title: page.title || page.url, why: page.holds }],
-      ),
+    /** The name its tab goes by. */
+    nameOf,
+    holding,
+    /** Has the shell save the sign-ins and say how far down each page is, for `scroll`. */
+    async settle() {
+      settled = {};
+      if (shell !== undefined && made().size > 0) settled = await shell.settle();
+    },
+    /** How far down each page is, or was in the window before this one if it has not been opened since. */
+    scroll(): Record<string, number> | undefined {
+      const all = Object.entries({ ...Object.fromEntries(comesBackTo), ...settled }).filter(([id]) => state.hasPage(id));
+      return all.length === 0 ? undefined : Object.fromEntries(all);
+    },
+    /** The files still coming down. A paused one is not: it can go on after a restart. */
+    async downloading(): Promise<string[]> {
+      const answered = shell && (await within(shell.downloads(), DOWNLOADS_MS));
+      return (answered ?? [...running().values()]).filter((download) => download.state === "running").map(fileName);
+    },
     /** Where the page in front goes, as `PageTab` lays it out. */
     area,
     setArea,

@@ -77,6 +77,8 @@ async function show(front = "page:a", browser: FakeBrowser = createFakeBrowser()
     askToQuit: async () => {
       quit();
       await view.findByRole("dialog");
+      // Quit's own question for the shell, which has nothing to do with what lies over the page.
+      browser.calls.splice(browser.calls.findLastIndex(([name]) => name === "downloads"), 1);
     },
     cancel: async () => {
       fireEvent.click(view.getByRole("button", { name: "Cancel" }));

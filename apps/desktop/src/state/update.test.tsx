@@ -1,11 +1,14 @@
 import { cleanup, fireEvent, render, within } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
+import { createFakeBrowser, type FakeBrowser } from "../browser/fake";
+import type { Download, PageState } from "../browser/shell";
 import { ConnectionContext } from "../client/connection";
 import { RpcFailure } from "../client/connection";
 import { createFakeConnection } from "../client/fake";
 import type { Session } from "../protocol/Session";
-import type { UpdateReady, UpdateShell } from "../shell/host";
+import type { Thread } from "../protocol/Thread";
+import type { AppShell, UpdateReady, UpdateShell } from "../shell/host";
 import { runningSummary, takeHandover } from "./update";
 
 // The chat has its own tests; here it only takes the space.
@@ -47,12 +50,14 @@ function show(
     sessions = [session("s1", "running"), session("s2", "idle")],
     olderCore = false,
     rolledBack = false,
+    browser = undefined as FakeBrowser | undefined,
+    threads = [] as Thread[],
   } = {},
 ) {
   const conn = createFakeConnection({
     projects: [{ id: "p1", name: "Feresa", path: "D:\\Repos\\Apps\\Feresa", is_git: true, position: 0, collapsed: false, created_ms: 0 }],
     sessions,
-    threads: [],
+    threads,
     snapshots: {},
     terminals: [
       { id: "term1", session_id: "s2", title: "pwsh", shell: "pwsh", status: "running", created_ms: 0 },
@@ -93,23 +98,93 @@ function show(
     updateSettled: async () => void steps.push("settled"),
     pageReady,
   };
+  let quit = () => {};
+  const shell: AppShell = {
+    notify: async () => {},
+    exit: async () => void steps.push("exit"),
+    onToast: () => () => {},
+    onQuit: (handler) => {
+      quit = handler;
+      return () => {};
+    },
+  };
   const view = render(() => (
     <ConnectionContext.Provider value={conn}>
-      <App updates={updates} />
+      <App updates={updates} shell={shell} browser={browser} />
     </ConnectionContext.Provider>
   ));
-  return { view, steps, conn, trayAsks: () => asked(), pageReady };
+  return { view, steps, conn, trayAsks: () => asked(), quit: () => quit(), pageReady };
+}
+
+const chat: Thread = {
+  id: "t1",
+  session_id: "s1",
+  title: "Chat",
+  agent: "claude",
+  status: "idle",
+  unread: false,
+  created_ms: 0,
+  updated_ms: 0,
+};
+
+const pageState = (id: string, change: Partial<PageState> = {}): PageState => ({
+  id,
+  url: `https://${id}.test/`,
+  title: `Page ${id}`,
+  loading: false,
+  can_go_back: false,
+  can_go_forward: false,
+  zoom: 1,
+  full_screen: false,
+  gone: false,
+  ...change,
+});
+
+const download = (id: string, change: Partial<Download> = {}): Download => ({
+  id,
+  page: "a",
+  url: `https://a.test/${id}`,
+  path: `D:\\Downloads\\${id}`,
+  received: 1,
+  total: 10,
+  state: "running",
+  ...change,
+});
+
+/** Session s1 with its chat, and pages a and b open; the tab named `front` is in front. */
+async function showPages(front: "Chat" | "Page a" | "Page b", ready: UpdateReady | null, options: Parameters<typeof show>[1] = {}) {
+  const pages = ["a", "b"].map((id) => ({ id, url: `https://${id}.test/`, title: `Page ${id}` }));
+  localStorage.setItem("feresa.session", "s1");
+  localStorage.setItem("feresa.tabs", JSON.stringify({ s1: { front: "page:a", closed: [], diffs: [], pages } }));
+  const browser = createFakeBrowser();
+  const app = show(ready, { threads: [chat], ...options, browser });
+  await settle();
+  fireEvent.click(app.view.getByRole("tab", { name: "Page b" }));
+  await settle();
+  for (const id of ["a", "b"]) browser.emit.state(pageState(id));
+  const goTo = (tab: string) => fireEvent.click(app.view.getByRole("tab", { name: tab }));
+  goTo(front);
+  await settle();
+  return { ...app, browser, goTo, settled: () => browser.calls.filter(([name]) => name === "settle").length };
 }
 
 beforeEach(() => {
   localStorage.clear();
   vi.useFakeTimers();
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
 });
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe("update", () => {
@@ -396,5 +471,392 @@ describe("update", () => {
     view.getByText(words);
     fireEvent.click(alert.getByRole("button", { name: "Dismiss" }));
     expect(view.queryByText(words)).toBeNull();
+  });
+});
+
+const WENT_IN = ["settled", "swap window", "take over"];
+const MINUTE = 60_000;
+const LOSE = "These pages will load again and lose what is in them:";
+const listed = (dialog: ReturnType<typeof within>) => dialog.queryAllByRole("listitem").map((item: HTMLElement) => item.textContent);
+
+describe("an update with pages open", () => {
+  it("an_update_waits_while_a_page_is_in_front", async () => {
+    const { steps, view, goTo } = await showPages("Page a", windowOnly);
+    vi.mocked(document.hasFocus).mockReturnValue(false);
+    await vi.advanceTimersByTimeAsync(5 * MINUTE);
+    expect(steps).toEqual(["settled"]);
+    expect(view.queryByText("Update ready")).toBeNull();
+
+    // A new page has nothing yet, and is in front all the same.
+    fireEvent.click(view.getByRole("button", { name: "New tab" }));
+    fireEvent.click(view.getByRole("menuitem", { name: "Browser page" }));
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(steps).toEqual(["settled"]);
+
+    goTo("Chat");
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(steps).toEqual(WENT_IN);
+  });
+
+  it("an_update_waits_for_a_page_with_typed_text_behind_a_chat", async () => {
+    const { steps, browser } = await showPages("Chat", windowOnly);
+    for (const holds of ["typed", "playing", "downloading", "popup"] as const) {
+      browser.emit.state(pageState("b", { holds }));
+      await vi.advanceTimersByTimeAsync(MINUTE);
+      expect(steps, holds).toEqual(["settled"]);
+    }
+    browser.emit.state(pageState("b"));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(steps).toEqual(WENT_IN);
+  });
+
+  it("an_address_typed_and_not_sent_holds_it_from_behind_a_chat", async () => {
+    const { steps, view, goTo } = await showPages("Page a", windowOnly);
+    const type = (text: string) => fireEvent.input(view.getByRole("textbox", { name: "Address" }), { target: { value: text } });
+    type("half an addr");
+    goTo("Chat");
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(steps).toEqual(["settled"]);
+
+    // The page's own address says nothing that would be lost.
+    goTo("Page a");
+    type("https://a.test/");
+    goTo("Chat");
+    await vi.advanceTimersByTimeAsync(5_500);
+    expect(steps).toEqual(WENT_IN);
+  });
+
+  it("an_address_the_page_could_not_open_holds_it_too", async () => {
+    const { steps, view, browser, goTo } = await showPages("Page a", windowOnly);
+    browser.go = async () => {
+      throw new Error("The browser did not start.");
+    };
+    fireEvent.click(view.getByRole("button", { name: "New tab" }));
+    fireEvent.click(view.getByRole("menuitem", { name: "Browser page" }));
+    const box = view.getByRole("textbox", { name: "Address" }) as HTMLInputElement;
+    fireEvent.input(box, { target: { value: "localhost:5173" } });
+    fireEvent.submit(box.form!);
+    await settle();
+    goTo("Chat");
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(steps).toEqual(["settled"]);
+  });
+
+  it("a_download_goes_on_holding_it_once_its_page_is_closed", async () => {
+    const { steps, view, browser, trayAsks } = await showPages("Chat", windowOnly);
+    browser.emit.download(download("big.zip"));
+    fireEvent.click(view.getByRole("button", { name: "Close Page a" }));
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(steps).toEqual(["settled"]);
+    trayAsks();
+    await settle();
+    expect(listed(within(view.getByRole("dialog")))).toEqual(["Download: big.zip"]);
+    fireEvent.click(view.getByRole("button", { name: "Not now" }));
+
+    browser.emit.download(download("big.zip", { state: "paused" }));
+    await vi.advanceTimersByTimeAsync(5_500);
+    expect(steps).toEqual(WENT_IN);
+  });
+
+  it("a_popup_holds_it_before_its_first_word", async () => {
+    const { steps, browser } = await showPages("Chat", windowOnly);
+    browser.emit.opened({ id: "pop", opener: "a", url: "https://sign-in.test/", behind: false });
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(steps).toEqual(["settled"]);
+  });
+
+  it("after_10_minutes_of_waiting_update_ready_shows", async () => {
+    const { steps, view, browser, goTo } = await showPages("Page a", windowOnly);
+    await vi.advanceTimersByTimeAsync(8 * MINUTE);
+    // A look at the chat in between starts nothing over.
+    goTo("Chat");
+    window.dispatchEvent(new MouseEvent("pointerup"));
+    await vi.advanceTimersByTimeAsync(3_000);
+    goTo("Page b");
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(view.queryByText("Update ready")).toBeNull();
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    within(view.getByRole("status")).getByText("Update ready");
+    expect(steps).toEqual(["settled"]);
+
+    // Nothing is lost by it, so the button asks nothing.
+    fireEvent.click(within(view.getByRole("status")).getByRole("button", { name: "Update" }));
+    await settle();
+    expect(view.queryByRole("dialog")).toBeNull();
+    expect(steps).toEqual(WENT_IN);
+    expect(browser.calls.at(-1)).toEqual(["settle"]);
+  });
+
+  it("update_ready_goes_again_when_no_page_holds_it_and_it_puts_itself_in", async () => {
+    const { steps, view, goTo } = await showPages("Page a", windowOnly);
+    await vi.advanceTimersByTimeAsync(11 * MINUTE);
+    view.getByText("Update ready");
+    goTo("Chat");
+    expect(view.queryByText("Update ready")).toBeNull();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(steps).toEqual(WENT_IN);
+  });
+
+  it("pressing_update_lists_the_pages_that_lose_something", async () => {
+    const { steps, view, browser } = await showPages("Page a", windowOnly);
+    browser.emit.state(pageState("b", { holds: "typed" }));
+    await vi.advanceTimersByTimeAsync(11 * MINUTE);
+    const press = () => fireEvent.click(within(view.getByRole("status")).getByRole("button", { name: "Update" }));
+    press();
+    await settle();
+    let dialog = within(view.getByRole("dialog", { name: "Update Feresa?" }));
+    dialog.getByText(LOSE);
+    expect(listed(dialog)).toEqual(["Page b"]);
+    // One that starts something while the owner reads is listed too.
+    browser.emit.state(pageState("a", { holds: "playing" }));
+    expect(listed(dialog)).toEqual(["Page a", "Page b"]);
+
+    fireEvent.click(dialog.getByRole("button", { name: "Not now" }));
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(view.queryByRole("dialog")).toBeNull();
+    expect(steps).toEqual(["settled"]);
+
+    press();
+    await settle();
+    dialog = within(view.getByRole("dialog", { name: "Update Feresa?" }));
+    fireEvent.click(dialog.getByRole("button", { name: "Update" }));
+    await settle();
+    expect(steps).toEqual(WENT_IN);
+  });
+
+  it("a_core_update_lists_the_pages_the_same_way", async () => {
+    const restart = await showPages("Chat", withCore);
+    restart.browser.emit.state(pageState("a", { holds: "downloading" }));
+    fireEvent.click(within(restart.view.getByRole("status")).getByRole("button", { name: "Update" }));
+    await settle();
+    const dialog = within(restart.view.getByRole("dialog", { name: "Update and restart Feresa?" }));
+    dialog.getByText(`Running now: 1 agent working, 1 terminal. ${RESTART_BODY}`);
+    dialog.getByText(LOSE);
+    expect(listed(dialog)).toEqual(["Page a"]);
+    cleanup();
+    localStorage.clear();
+
+    const handedOver = await showPages("Chat", seamless);
+    handedOver.browser.emit.state(pageState("a", { holds: "downloading" }));
+    fireEvent.click(within(handedOver.view.getByRole("status")).getByRole("button", { name: "Update" }));
+    await settle();
+    expect(handedOver.steps).toEqual(["settled"]);
+    const asked = within(handedOver.view.getByRole("dialog", { name: "Update Feresa?" }));
+    expect(listed(asked)).toEqual(["Page a"]);
+    fireEvent.click(asked.getByRole("button", { name: "Update" }));
+    await settle();
+    expect(handedOver.steps).toEqual(["settled", "swap with core", "handover", "take over"]);
+  });
+
+  it("an_update_waiting_until_nothing_runs_waits_for_a_page_too", async () => {
+    const { view, steps, conn, browser, goTo } = await showPages("Page a", withCore);
+    fireEvent.click(within(view.getByRole("status")).getByRole("button", { name: "Update" }));
+    await settle();
+    fireEvent.click(view.getByRole("button", { name: "Update when nothing is running" }));
+    conn.emit("session.changed", session("s1", "idle"));
+    await conn.request("terminal.close", { terminal_id: "term1" });
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    goTo("Chat");
+    browser.emit.state(pageState("a", { holds: "typed" }));
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(steps).toEqual(["settled"]);
+
+    browser.emit.state(pageState("a"));
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(steps).toEqual(["settled", "swap with core", "shutdown", "take over"]);
+  });
+
+  it("with_no_page_nothing_changes", async () => {
+    const browser = createFakeBrowser();
+    const { view, steps } = show(windowOnly, { browser, threads: [chat] });
+    await vi.advanceTimersByTimeAsync(4_500);
+    expect(steps).toEqual(["settled"]);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(steps).toEqual(WENT_IN);
+    expect(view.queryByRole("dialog")).toBeNull();
+    expect(browser.calls).toEqual([]);
+    expect(JSON.parse(localStorage.getItem("feresa.handover")!)).not.toHaveProperty("scroll");
+  });
+
+  it("sign_ins_are_saved_before_the_new_window_starts", async () => {
+    const { steps, browser } = await showPages("Chat", windowOnly);
+    browser.settle = async () => {
+      steps.push("saving");
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      steps.push("saved");
+      return {};
+    };
+    await vi.advanceTimersByTimeAsync(7_000);
+    expect(steps).toEqual(["settled", "saving", "saved", "swap window", "take over"]);
+  });
+
+  it("the_update_goes_on_when_the_pages_do_not_settle", async () => {
+    const hangs = await showPages("Chat", windowOnly);
+    hangs.browser.settle = () => new Promise(() => {});
+    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.advanceTimersByTimeAsync(2_900);
+    expect(hangs.steps).toEqual(["settled"]);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(hangs.steps).toEqual(WENT_IN);
+    cleanup();
+    localStorage.clear();
+
+    const fails = await showPages("Chat", windowOnly);
+    fails.browser.settle = async () => {
+      throw new Error("The browser is gone.");
+    };
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(fails.steps).toEqual(WENT_IN);
+    expect(fails.view.queryByRole("alert")).toBeNull();
+  });
+
+  it("what_the_owner_starts_while_the_pages_settle_puts_it_off", async () => {
+    const { steps, view, browser, goTo } = await showPages("Chat", windowOnly);
+    let answer = () => {};
+    browser.settle = () => new Promise((resolve) => (answer = () => resolve({})));
+    await vi.advanceTimersByTimeAsync(5_000);
+    goTo("Page a");
+    answer();
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(steps).toEqual(["settled"]);
+
+    goTo("Chat");
+    await vi.advanceTimersByTimeAsync(500);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
+    answer();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(steps).toEqual(["settled"]);
+    await vi.advanceTimersByTimeAsync(2_500);
+    answer();
+    await settle();
+    expect(steps).toEqual(WENT_IN);
+    expect(view.queryByRole("alert")).toBeNull();
+  });
+
+  it("a_press_while_the_pages_settle_puts_it_in_once", async () => {
+    const { steps, browser, trayAsks } = await showPages("Chat", windowOnly);
+    const answers: (() => void)[] = [];
+    browser.settle = () => new Promise((resolve) => answers.push(() => resolve({})));
+    await vi.advanceTimersByTimeAsync(5_000);
+    trayAsks();
+    await settle();
+    answers.forEach((answer) => answer());
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(steps).toEqual(WENT_IN);
+  });
+
+  it("one_pressed_for_a_page_that_fails_is_offered_again_the_plain_way", async () => {
+    const { steps, view } = await showPages("Page a", windowOnly, { relaunchFails: 1 });
+    await vi.advanceTimersByTimeAsync(11 * MINUTE);
+    fireEvent.click(view.getByRole("button", { name: "Update" }));
+    await settle();
+    within(view.getByRole("alert")).getByText(/Feresa could not update\./);
+    fireEvent.click(view.getByRole("button", { name: "Update" }));
+    await settle();
+    expect(steps).toEqual([...WENT_IN, "swap window", "relaunch"]);
+  });
+
+  it("pages_come_back_at_their_scroll", async () => {
+    const first = await showPages("Chat", windowOnly);
+    first.browser.settle = async () => ({ a: 1200, b: 40, gone: 7 });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(first.steps).toEqual(WENT_IN);
+    cleanup();
+
+    // The chat is still in front, so this window opens no page before the next update.
+    const second = createFakeBrowser();
+    show(windowOnly, { browser: second, threads: [chat] });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(second.calls).toEqual([]);
+    cleanup();
+
+    const third = createFakeBrowser();
+    const { view } = show(null, { browser: third, threads: [chat] });
+    await settle();
+    const opened = () => third.calls.filter(([name]) => name === "open");
+    fireEvent.click(view.getByRole("tab", { name: "Page a" }));
+    await settle();
+    fireEvent.click(view.getByRole("tab", { name: "Page b" }));
+    await settle();
+    expect(opened()).toEqual([
+      ["open", "a", "https://a.test/", 1200],
+      ["open", "b", "https://b.test/", 40],
+    ]);
+    expect(takeHandover()).toBeUndefined();
+  });
+
+  it("a_scroll_that_is_no_number_is_left_out", () => {
+    localStorage.setItem("feresa.handover", JSON.stringify({ scroll: { a: 12, b: "far", c: null }, at: 1_000 }));
+    expect(takeHandover(2_000)?.scroll).toEqual({ a: 12 });
+    localStorage.setItem("feresa.handover", JSON.stringify({ scroll: "all", at: 1_000 }));
+    expect(takeHandover(2_000)?.scroll).toBeUndefined();
+  });
+});
+
+describe("quit", () => {
+  const STOPS_ONE = "This download is not finished, and Quit stops it:";
+  const idle = { sessions: [session("s1", "idle")] };
+
+  it("quit_names_a_running_download", async () => {
+    const { view, steps, browser, quit } = await showPages("Chat", null, idle);
+    browser.downloads = async () => [
+      download("big.zip"),
+      download("later.zip", { state: "paused" }),
+      download("done.zip", { state: "done" }),
+    ];
+    quit();
+    await settle();
+    let dialog = within(view.getByRole("dialog", { name: "Quit Feresa?" }));
+    dialog.getByText(STOPS_ONE);
+    expect(listed(dialog)).toEqual(["big.zip"]);
+    expect(dialog.queryByText(/still working/)).toBeNull();
+    expect(steps).toEqual(["settled"]);
+    fireEvent.click(dialog.getByRole("button", { name: "Quit" }));
+    await settle();
+    expect(steps).toEqual(["settled", "shutdown", "exit"]);
+    cleanup();
+
+    const busy = await showPages("Chat", null);
+    busy.browser.downloads = async () => [download("big.zip"), download("second.zip")];
+    busy.quit();
+    await settle();
+    dialog = within(busy.view.getByRole("dialog", { name: "Quit Feresa?" }));
+    dialog.getByText("1 agent is still working. Quit stops them; they carry on next time Feresa starts.");
+    dialog.getByText("These downloads are not finished, and Quit stops them:");
+    expect(listed(dialog)).toEqual(["big.zip", "second.zip"]);
+  });
+
+  it("nothing_else_about_pages_is_asked", async () => {
+    const { steps, view, browser, quit } = await showPages("Page a", null, idle);
+    browser.emit.state(pageState("b", { holds: "typed" }));
+    browser.downloads = async () => [download("later.zip", { state: "paused" })];
+    quit();
+    await settle();
+    expect(view.queryByRole("dialog")).toBeNull();
+    expect(steps).toEqual(["settled", "shutdown", "exit"]);
+  });
+
+  it("a_download_heard_of_is_named_when_the_shell_does_not_answer", async () => {
+    const { view, browser, quit } = await showPages("Chat", null, idle);
+    browser.emit.download(download("done.zip"));
+    browser.emit.download(download("done.zip", { state: "done" }));
+    browser.emit.download(download("big.zip"));
+    browser.downloads = () => new Promise(() => {});
+    quit();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(listed(within(view.getByRole("dialog", { name: "Quit Feresa?" })))).toEqual(["big.zip"]);
+  });
+
+  it("a_download_is_named_with_the_core_gone_too", async () => {
+    const { view, steps, conn, browser, quit } = await showPages("Chat", null);
+    browser.downloads = async () => [download("big.zip")];
+    conn.setState("closed");
+    quit();
+    await settle();
+    const dialog = within(view.getByRole("dialog", { name: "Quit Feresa?" }));
+    expect(dialog.queryByText(/still working/)).toBeNull();
+    fireEvent.click(dialog.getByRole("button", { name: "Quit" }));
+    await settle();
+    expect(steps).toEqual(["settled", "exit"]);
   });
 });
