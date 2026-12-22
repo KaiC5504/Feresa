@@ -11,6 +11,11 @@ import { messageOf } from "./app";
 import { createJournal } from "./journal";
 
 const GONE_ON_KEY = "feresa.moves.done";
+/** The first wait before asking for the moves again after a failure; it doubles up to the longest. */
+const AGAIN_MS = 1_000;
+const AGAIN_MOST_MS = 60_000;
+
+export type Reach = "on" | "off" | "unpaired";
 
 export type DevicesState = {
   /** This device, the paired ones and any pairing under way; undefined until the core has listed them. */
@@ -21,10 +26,14 @@ export type DevicesState = {
   kindOf(deviceId: string): DeviceKind;
   /** The paired device; undefined when it is not paired (any more). */
   device(deviceId: string): Device | undefined;
+  /** Whether the device can be reached; `unpaired` when it cannot be again. */
+  reachOf(deviceId: string): Reach;
   /** The session's latest move, finished ones included. */
   moveOf(sessionId: string): Move | undefined;
   /** The moves bringing a session to this device. */
   arrivals: Accessor<Move[]>;
+  /** The moves taking a session from this device that are not over, those still waiting included. */
+  departures: Accessor<Move[]>;
   /** How much of the work has gone over, from 0 to 1; a move that ended early keeps the part it reached. */
   reached(move: Move): number;
   /** The owner wrote in the session, which leaves a failed or cancelled move behind. */
@@ -130,13 +139,27 @@ export function createDevices(conn: Connection): DevicesState {
     for (const move of Object.values(moves())) notePart(move);
   }
 
+  let again: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => clearTimeout(again));
+  /** Without its moves a session could look gone or free when it is not, so they are asked for until they come. */
+  async function listMoves(wait = AGAIN_MS) {
+    clearTimeout(again);
+    try {
+      await reloadMoves();
+    } catch {
+      clearTimeout(again);
+      // A lost connection lists them itself once it is back.
+      if (conn.state() === "open") again = setTimeout(() => void listMoves(Math.min(wait * 2, AGAIN_MOST_MS)), wait);
+    }
+  }
+
   async function reload() {
     await Promise.all([
       whole(() => conn.request("device.list", {})).catch((error: unknown) => {
         // What is already shown stays: the next reconnect lists them again.
         if (devices() === undefined) setProblem(messageOf(error));
       }),
-      reloadMoves().catch(() => {}),
+      listMoves(),
     ]);
   }
 
@@ -146,6 +169,7 @@ export function createDevices(conn: Connection): DevicesState {
     }),
   );
 
+  const current = createMemo(() => Object.values(moves()).filter(underWay));
   const device = (deviceId: string) => devices()?.devices.find((d) => d.id === deviceId);
   const startPairing = () => whole(() => conn.request("device.pair_start", {}));
 
@@ -155,7 +179,14 @@ export function createDevices(conn: Connection): DevicesState {
     kindOf: (deviceId) => device(deviceId)?.kind ?? "desktop",
     device,
     moveOf: (sessionId) => moves()[sessionId],
-    arrivals: createMemo(() => Object.values(moves()).filter((m) => m.arriving !== undefined && underWay(m))),
+    reachOf(deviceId) {
+      // Until the devices are listed nothing is known to be wrong.
+      if (devices() === undefined) return "on";
+      const found = device(deviceId);
+      return found === undefined ? "unpaired" : found.online ? "on" : "off";
+    },
+    arrivals: createMemo(() => current().filter((m) => m.arriving !== undefined)),
+    departures: createMemo(() => current().filter((m) => m.arriving === undefined)),
     reached: (move) => partOf(move.phase) ?? lastPart.get(move.id) ?? 0,
 
     wroteIn(sessionId) {

@@ -32,9 +32,17 @@ export function statusHere(session: Session): SessionStatus {
   return session.place === undefined ? session.status : "idle";
 }
 
-/** How many sessions have an agent at work here, or waiting on the owner. */
-export const countWorking = (sessions: Session[]) =>
-  sessions.map(statusHere).filter((status) => status === "running" || status === "needs_you").length;
+const worksHere = ({ place, status }: Session) => place === undefined && (status === "running" || status === "needs_you");
+
+/** How many sessions have an agent at work here, or waiting on the owner; those on the move are not among them. */
+export const countWorking = (sessions: Session[]) => sessions.filter(worksHere).length;
+
+/** How many sessions besides `sessionId` still need this device: at work on it, or in one of the `moves` under way. */
+export function countStillHere(sessions: Session[], moves: Move[], sessionId: string): number {
+  const ids = new Set([...sessions.filter(worksHere).map((s) => s.id), ...moves.map((m) => m.session_id)]);
+  ids.delete(sessionId);
+  return ids.size;
+}
 
 /** The session the sidebar shows first for a project, or overall; one still arriving is never picked for the owner. */
 export function firstSession(groups: SessionGroups, projectId?: string): Session | undefined {

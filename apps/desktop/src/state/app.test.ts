@@ -1091,7 +1091,7 @@ describe("app state", () => {
     const { conn, state } = start();
     await settle();
     const entries = newTabEntries(state, () => {}, () => void state.openTerminal("issue-view"));
-    expect(entries.map((e) => ("label" in e ? e.label : e.heading)).slice(0, 2)).toEqual(["Claude Code", "Terminal"]);
+    expect(entries.map((e) => ("label" in e ? e.label : undefined)).slice(0, 2)).toEqual(["Claude Code", "Terminal"]);
     const item = entries[1]!;
     if ("onSelect" in item) item.onSelect();
     await settle();

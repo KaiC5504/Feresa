@@ -278,11 +278,11 @@ export function holdSends(conn: Connection): Connection {
   };
 }
 
-/** `arrivals` are the moves bringing sessions to this device. */
+/** `moves` are those under way: `arrivals` bring sessions to this device, `departures` take them from it. */
 export function createAppState(
   conn: Connection,
   covered: Accessor<boolean> = () => false,
-  arrivals: Accessor<Move[]> = () => [],
+  moves: { arrivals: Accessor<Move[]>; departures: Accessor<Move[]> } = { arrivals: () => [], departures: () => [] },
 ): AppState {
   const sends = holdSends(conn);
   const projects = createProjects();
@@ -351,12 +351,23 @@ export function createAppState(
       else next.set(standInId, what);
       return next;
     });
-  const coming = createMemo(() => comingRows(arrivals(), projects.list(), sessions.list()));
+  const coming = createMemo(() => comingRows(moves.arrivals(), projects.list(), sessions.list()));
   const listedProjects = createMemo(() =>
     coming().projects.length === 0 ? projects.list() : [...projects.list(), ...coming().projects],
   );
+  // By session, the device it is leaving for. One whose move only waits is still itself, and can call it off.
+  const leaving = createMemo(
+    () => new Map(moves.departures().flatMap((m) => (m.phase.type === "waiting" ? [] : [[m.session_id, m.device]]))),
+    undefined,
+    { equals: (a, b) => a.size === b.size && [...a].every(([id, device]) => b.get(id) === device) },
+  );
+  /** The core writes "moved" before the other device has answered; until it has, the session is on its way. */
+  const onItsWay = (session: Session): Session => {
+    const device = leaving().get(session.id);
+    return device === undefined ? session : { ...session, place: { type: "moving", device } };
+  };
   const shownSessions = createMemo(() => {
-    const here = heldBack();
+    const here = leaving().size === 0 ? heldBack() : heldBack().map(onItsWay);
     return coming().sessions.length === 0 ? here : [...here, ...coming().sessions];
   });
   function heldBack() {

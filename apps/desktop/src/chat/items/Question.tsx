@@ -1,7 +1,8 @@
 import { For, Index, Show } from "solid-js";
+import { useIsHere } from "../../devices/context";
 import { Button } from "../../ui/Button";
 import { Card } from "../../ui/Card";
-import { bodyOf, type ItemProps, NOT_SENT } from "./shared";
+import { bodyOf, type ItemProps, NOT_ANSWERED, NOT_SENT } from "./shared";
 
 export function Question(props: ItemProps) {
   const body = bodyOf(props.item, "question");
@@ -10,7 +11,10 @@ export function Question(props: ItemProps) {
   const [free, setFree] = props.store.local<string[]>(id, "free", []);
   const [sent, setSent] = props.store.local(id, "sent", false);
   const [failed, setFailed] = props.store.local(id, "failed", false);
-  const open = () => body().state === "pending" && !sent();
+  const here = useIsHere(props.store);
+  const unanswered = () => body().state === "pending" && !sent();
+  const open = () => unanswered() && here();
+  const outcome = () => (unanswered() ? NOT_ANSWERED : body().state === "expired" ? "No longer needed" : "Answered");
 
   const isPicked = (prompt: number, label: string) => picked()[prompt]?.includes(label) ?? false;
   const toggle = (prompt: number, label: string, multi: boolean) =>
@@ -119,7 +123,7 @@ export function Question(props: ItemProps) {
         </Index>
         <Show
           when={open()}
-          fallback={<p class="ask-outcome">{body().state === "expired" ? "No longer needed" : "Answered"}</p>}
+          fallback={<p class="ask-outcome">{outcome()}</p>}
         >
           <Show when={failed()}>
             <p class="ask-failed">{NOT_SENT}</p>

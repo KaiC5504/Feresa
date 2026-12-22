@@ -1,9 +1,11 @@
-import { type Context, createContext, useContext } from "solid-js";
+import { type Accessor, type Context, createContext, useContext } from "solid-js";
+import type { ThreadStore } from "../chat/threadStore";
 import type { DeviceKind } from "../protocol/DeviceKind";
 import type { Move } from "../protocol/Move";
 import type { SessionPlace } from "../protocol/SessionPlace";
 import type { AppState } from "../state/app";
-import { type DevicesState, underWay } from "../state/devices";
+import { type DevicesState, type Reach, underWay } from "../state/devices";
+import { countStillHere } from "../state/sessions";
 
 /** What a chat needs to know of its session's moves. */
 export type MovesEnv = {
@@ -13,11 +15,17 @@ export type MovesEnv = {
   moveIn(threadId: string): Move | undefined;
   /** When the chat's session left, when that is known. */
   movedAt(threadId: string): number | undefined;
+  /** What this device is. */
+  thisKind(): DeviceKind;
   kindOf(deviceId: string): DeviceKind;
+  reachOf(deviceId: string): Reach;
   reached(move: Move): number;
+  /** How many other sessions still need this device. */
+  stillHere(move: Move): number;
   /** Asks, then makes the session run here again. */
   useHere(threadId: string): void;
-  tryAgain(threadId: string): void;
+  /** Rejects with the reason when the move is refused. */
+  tryAgain(threadId: string): Promise<void>;
   /** The owner wrote in the chat. */
   wroteIn(threadId: string): void;
 };
@@ -26,10 +34,13 @@ export const MovesContext: Context<MovesEnv> = createContext<MovesEnv>({
   placeOf: () => undefined,
   moveIn: () => undefined,
   movedAt: () => undefined,
+  thisKind: (): DeviceKind => "desktop",
   kindOf: (): DeviceKind => "desktop",
+  reachOf: (): Reach => "on",
   reached: () => 0,
+  stillHere: () => 0,
   useHere: () => {},
-  tryAgain: () => {},
+  tryAgain: () => Promise.resolve(),
   wroteIn: () => {},
 });
 
@@ -37,10 +48,16 @@ export function useMoves(): MovesEnv {
   return useContext(MovesContext);
 }
 
+/** Whether the chat's session is on this device and staying: only then can anything in the chat be answered. */
+export function useIsHere(store: Pick<ThreadStore, "thread">): Accessor<boolean> {
+  const moves = useMoves();
+  return () => moves.placeOf(store.thread()?.id ?? "") === undefined;
+}
+
 export function createMovesEnv(
   state: Pick<AppState, "thread" | "sessions" | "tabs">,
   devices: DevicesState,
-  ask: { useHere(sessionId: string): void; tryAgain(move: Move): void },
+  ask: { useHere(sessionId: string): void; tryAgain(move: Move): Promise<void> },
 ): MovesEnv {
   const sessionOf = (threadId: string) => {
     const id = state.thread(threadId)?.session_id;
@@ -70,15 +87,18 @@ export function createMovesEnv(
       const move = moveOf(threadId);
       return move?.phase.type === "done" && move.arriving === undefined ? move.updated_ms : undefined;
     },
+    thisKind: () => devices.devices()?.kind ?? "desktop",
     kindOf: devices.kindOf,
+    reachOf: devices.reachOf,
     reached: devices.reached,
+    stillHere: (move) => countStillHere(state.sessions(), [...devices.departures(), ...devices.arrivals()], move.session_id),
     useHere(threadId) {
       const session = sessionOf(threadId);
       if (session !== undefined) ask.useHere(session.id);
     },
-    tryAgain(threadId) {
+    async tryAgain(threadId) {
       const move = moveOf(threadId);
-      if (move !== undefined) ask.tryAgain(move);
+      if (move !== undefined) await ask.tryAgain(move);
     },
     wroteIn(threadId) {
       const session = sessionOf(threadId);

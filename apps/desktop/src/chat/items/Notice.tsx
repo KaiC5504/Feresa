@@ -1,5 +1,5 @@
 import { createMemo, For, Show } from "solid-js";
-import { useMoves } from "../../devices/context";
+import { useIsHere } from "../../devices/context";
 import { messageOf } from "../../state/app";
 import { Button } from "../../ui/Button";
 import { CompactLine, landedState } from "../CompactCard";
@@ -31,8 +31,7 @@ export function Notice(props: ItemProps) {
 function TextNotice(props: ItemProps) {
   const body = bodyOf(props.item, "notice");
   const openUrl = useOpenUrl();
-  const moves = useMoves();
-  const here = () => moves.placeOf(props.store.thread()?.id ?? "") === undefined;
+  const here = useIsHere(props.store);
   const offersRetry = createMemo(
     () => here() && props.store.status() === "failed" && lastNotice(props.store) === props.item().id,
   );

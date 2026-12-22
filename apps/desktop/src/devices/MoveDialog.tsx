@@ -1,4 +1,16 @@
-import { createEffect, createMemo, createSignal, createUniqueId, For, type JSX, Match, on, onCleanup, Show, Switch } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  For,
+  type JSX,
+  Match,
+  on,
+  onCleanup,
+  Show,
+  Switch,
+} from "solid-js";
 import { ChatIcon, type ChatIconName } from "../chat/icons";
 import { Dialog } from "../flows/Dialog";
 import type { Device } from "../protocol/Device";
@@ -39,21 +51,25 @@ export function MoveDialog(props: {
   const [check, setCheck] = createSignal<MoveCheck>();
   const [running, setRunning] = createSignal<MoveRunning>();
   const [folder, setFolder] = createSignal<string>();
+  /** Why the device could not be asked. */
+  const [unanswered, setUnanswered] = createSignal<string>();
   const [error, setError] = createSignal<string>();
   const [busy, setBusy] = createSignal(false);
   const folderId = createUniqueId();
   const device = createMemo(() => props.devices.find((d) => d.id === picked()));
 
+  let options!: HTMLDivElement;
   let asked = 0;
   async function ask() {
     const deviceId = picked();
     const mine = ++asked;
     if (deviceId === undefined) return;
+    setUnanswered();
     try {
       const found = await props.check(deviceId);
       if (mine === asked) setCheck(found);
     } catch (failure) {
-      if (mine === asked) setError(messageOf(failure));
+      if (mine === asked) setUnanswered(messageOf(failure));
     }
   }
   onCleanup(() => (asked += 1));
@@ -66,6 +82,14 @@ export function MoveDialog(props: {
     }),
   );
 
+  const trouble = () => unanswered() ?? check()?.problem;
+  function askAgain() {
+    // The button goes while the answer is awaited; the device asked keeps the keyboard in the dialog.
+    options.querySelector<HTMLElement>('[aria-pressed="true"]')?.focus();
+    setCheck();
+    void ask();
+  }
+
   const wait = () => waitWords(check()?.running ?? []);
   const stop = () => stopWords(check()?.running ?? []);
   /** A choice the list no longer allows is no choice. */
@@ -77,7 +101,7 @@ export function MoveDialog(props: {
   const folderShown = () => folder() ?? check()?.missing_project?.folder ?? "";
   const ready = () => {
     const found = check();
-    if (busy() || !device()?.online || found === undefined || found.problem !== undefined) return false;
+    if (busy() || !device()?.online || found === undefined || trouble() !== undefined) return false;
     if (found.running.length > 0 && choice() === undefined) return false;
     return found.missing_project === undefined || folderShown().trim() !== "";
   };
@@ -135,43 +159,52 @@ export function MoveDialog(props: {
       }
     >
       <div class="move-part">
-        <div class="move-options" role="group" aria-label="Move to">
-          <For each={props.devices}>
-            {(option) => (
-              <button
-                type="button"
-                class="ask-option"
-                aria-pressed={option.id === picked()}
-                disabled={!option.online || busy()}
-                onClick={() => setPicked(option.id)}
-              >
-                <span class="ask-option-label">
-                  <Icon name={option.kind} />
-                  {option.name}
-                </span>
-                <span class="ask-option-desc">
-                  <DevicePoint on={option.online} />
-                </span>
-              </button>
-            )}
+        <div ref={options} class="move-options" role="group" aria-label="Move to">
+          {/* By id: the whole list comes anew each time, and a rebuilt button would drop the focus. */}
+          <For each={props.devices.map((d) => d.id)}>
+            {(id) => {
+              const option = createMemo<Device>((last) => props.devices.find((d) => d.id === id) ?? last!);
+              return (
+                <button
+                  type="button"
+                  class="ask-option"
+                  aria-pressed={id === picked()}
+                  disabled={!option().online || busy()}
+                  onClick={() => setPicked(id)}
+                >
+                  <span class="ask-option-label">
+                    <Icon name={option().kind} />
+                    {option().name}
+                  </span>
+                  <span class="ask-option-desc">
+                    <DevicePoint on={option().online} />
+                  </span>
+                </button>
+              );
+            }}
           </For>
         </div>
         <Switch>
-          <Match when={picked() !== undefined && check() === undefined && error() === undefined}>
+          <Match when={picked() !== undefined && check() === undefined && unanswered() === undefined}>
             <p class="move-part-note" role="status">
               Checking {device()?.name}…
             </p>
           </Match>
-          <Match when={check()?.problem}>
-            {(problem) => (
-              <p class="flow-error" role="alert">
-                {problem()}
-              </p>
+          <Match when={trouble()}>
+            {(why) => (
+              <div class="move-trouble">
+                <p class="flow-error" role="alert">
+                  {why()}
+                </p>
+                <Button size="sm" disabled={busy() || !device()?.online} onClick={askAgain}>
+                  Try again
+                </Button>
+              </div>
             )}
           </Match>
         </Switch>
       </div>
-      <Show when={check()?.problem === undefined && check()}>
+      <Show when={trouble() === undefined && check()}>
         {(found) => (
           <>
             <Show when={found().running.length > 0}>

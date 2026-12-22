@@ -96,6 +96,11 @@
   text-wrap: balance;
 }
 
+.path-words .path-refused {
+  margin-top: 6px;
+  color: var(--warn);
+}
+
 .path-words .btn {
   margin-top: 10px;
 }
@@ -266,6 +271,17 @@
 .move-part-note {
   color: var(--text-3);
   font-size: 13px;
+}
+
+.move-trouble {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.move-trouble > .flow-error {
+  flex: 1;
+  min-width: 0;
 }
 
 .move-options {

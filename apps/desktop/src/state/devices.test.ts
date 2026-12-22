@@ -77,6 +77,26 @@ describe("devices", () => {
     expect(devices.devices()?.name).toBe("PC");
   });
 
+  it("asks for the moves again until they are listed", async () => {
+    vi.useFakeTimers();
+    const conn = createFakeConnection({ ...fixtures, moves: [moveOf("toast")] });
+    const request = conn.request.bind(conn);
+    let refused = 0;
+    conn.request = async (method, params) => {
+      if (method === "move.list" && refused++ < 2) throw new Error("The database is busy.");
+      return request(method, params);
+    };
+    const devices = createRoot((done) => {
+      dispose = done;
+      return createDevices(conn);
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(devices.moveOf("toast")).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(devices.moveOf("toast")?.phase.type).toBe("waiting");
+    expect(called(conn, "move.list")).toHaveLength(1);
+  });
+
   it("keeps what an event said over a list read before it", async () => {
     const conn = createFakeConnection({ ...fixtures, moves: [moveOf("toast"), moveOf("resume")] });
     const request = conn.request.bind(conn);

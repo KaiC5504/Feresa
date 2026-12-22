@@ -55,6 +55,13 @@
   outline: none;
 }
 
+.menu-line {
+  flex: none;
+  height: 1px;
+  margin: 6px 4px;
+  background: var(--line);
+}
+
 .menu-heading {
   padding: 10px 10px 4px;
   color: var(--text-3);

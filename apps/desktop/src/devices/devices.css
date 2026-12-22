@@ -35,6 +35,10 @@
   pointer-events: none;
 }
 
+.devices-page :is(h1, h2):focus {
+  outline: none;
+}
+
 .devices-title {
   font: 600 var(--fs-title) / 1.15 var(--font-title);
   letter-spacing: -0.02em;

@@ -4,12 +4,12 @@ import { App } from "../App";
 import { settle, stubLayout } from "../chat/testing";
 import { chatDraftKey } from "../chat/drafts";
 import { ConnectionContext } from "../client/connection";
-import { createFakeConnection, type FakeConnection } from "../client/fake";
+import { createFakeConnection } from "../client/fake";
 import { fixtures } from "../dev/fixtures";
 import type { Move } from "../protocol/Move";
 import type { MovePhase } from "../protocol/MovePhase";
-import type { Session } from "../protocol/Session";
 import type { SessionPlace } from "../protocol/SessionPlace";
+import { box, called, card, CHAT, LAPTOP, menuOf, moved, moveOf, open, placed, resting, row, sessionAt, SHUT_DOWN } from "./testing";
 
 // The panel's cards have their own tests and take no part here.
 beforeAll(stubLayout);
@@ -22,56 +22,9 @@ afterEach(() => {
   cleanup();
 });
 
-type Seed = Parameters<typeof createFakeConnection>[0];
-
-const LAPTOP = "5f0c".repeat(16);
-const CHAT = "toast-claude";
-
-async function open(seed: Partial<Seed> = {}, selected = "toast") {
-  localStorage.setItem("feresa.session", selected);
-  const conn = createFakeConnection({ ...fixtures, ...seed });
-  const view = render(() => (
-    <ConnectionContext.Provider value={conn}>
-      <App />
-    </ConnectionContext.Provider>
-  ));
-  await settle();
-  await settle();
-  return { conn, view };
-}
-
-const called = (conn: FakeConnection, method: string) => conn.calls.filter((c) => c.method === method);
-
-const moveOf = (phase: MovePhase, extra: Partial<Move> = {}): Move => ({
-  id: "m1",
-  session_id: "toast",
-  device_id: LAPTOP,
-  device: "Laptop",
-  phase,
-  updated_ms: Date.now(),
-  left_out: [],
-  ...extra,
-});
-
-const placed = (place: SessionPlace | undefined, id = "toast"): Session[] =>
-  fixtures.sessions.map((s) => (s.id === id && place !== undefined ? { ...s, place } : s));
-const sessionAt = (place: SessionPlace | undefined, id = "toast") => placed(place, id).find((s) => s.id === id)!;
-
-const moved: SessionPlace = { type: "moved", device_id: LAPTOP, device: "Laptop" };
-const card = () => document.querySelector(".path-card");
-const box = () => document.querySelector<HTMLTextAreaElement>(".composer-input");
-const row = (view: ReturnType<typeof render>, name: RegExp) => view.getByRole("option", { name });
-const SHUT_DOWN = /You can shut this PC down/;
-
-async function menuOf(view: ReturnType<typeof render>, name: RegExp) {
-  fireEvent.contextMenu(row(view, name), { clientX: 5, clientY: 5 });
-  await settle();
-  return view.getByRole("menu");
-}
-
 describe("devices", () => {
   it("the_card_follows_the_phases", async () => {
-    const { conn } = await open();
+    const { conn } = await open({ sessions: resting() });
     expect(card()).toBeNull();
     const at = async (phase: MovePhase, extra: Partial<Move> = {}) => {
       conn.emit("move.changed", moveOf(phase, extra));
@@ -79,7 +32,7 @@ describe("devices", () => {
       const track = card()!.querySelector<HTMLElement>(".path")!;
       return `${track.style.getPropertyValue("--p")} ${card()!.querySelector(".path-words")!.textContent}`;
     };
-    expect(await at({ type: "waiting" })).toBe("0 Moves when nothing here is running any moreSend a message to cancel");
+    expect(await at({ type: "waiting" })).toBe("0 Moves once the running work is doneSend a message to cancel");
     expect(await at({ type: "closing" })).toBe("0 Closing the chatsLeave this PC on");
     expect(await at({ type: "sending", sent: 84_000_000, total: 120_000_000 })).toBe(
       "0.7 Sending the work84 of 120 MB. Leave this PC on",
@@ -98,17 +51,6 @@ describe("devices", () => {
     );
   });
 
-  it("says a waiting move ends with the turn of the chat that asked", async () => {
-    const snapshot = fixtures.snapshots[CHAT]!;
-    const running = { ...snapshot.thread, status: "running" as const };
-    await open({
-      threads: fixtures.threads.map((t) => (t.id === CHAT ? running : t)),
-      snapshots: { ...fixtures.snapshots, [CHAT]: { ...snapshot, thread: running } },
-      moves: [moveOf({ type: "waiting" }, { thread_id: CHAT })],
-    });
-    expect(card()!.textContent).toContain("Moves when this turn ends");
-  });
-
   it("shows the card in the chat that asked while it is open", async () => {
     const { conn, view } = await open({}, "issue-view");
     const chat = (id: string) => fireEvent.click(view.getByRole("tab", { name: id }));
@@ -124,7 +66,7 @@ describe("devices", () => {
   });
 
   it("done_is_the_only_phase_that_says_shut_down", async () => {
-    const { conn } = await open();
+    const { conn } = await open({ sessions: resting() });
     const phases: MovePhase[] = [
       { type: "waiting" },
       { type: "closing" },
@@ -485,7 +427,7 @@ describe("devices", () => {
       device_id: LAPTOP,
       running: "stop",
     });
-    expect(card()!.textContent).toContain("Moves when nothing here is running any more");
+    expect(card()!.textContent).toContain("Moves once the running work is done");
     // Until it starts, the same menu takes it back.
     const again = await menuOf(view, /Windows toast when done/);
     expect(within(again).queryByRole("menuitem", { name: "Move to…" })).toBeNull();

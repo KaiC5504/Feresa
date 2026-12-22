@@ -17,6 +17,7 @@ import { ArrivingCard } from "./devices/ArrivingCard";
 import { createMovesEnv, MovesContext } from "./devices/context";
 import { DevicesPage } from "./devices/DevicesPage";
 import { MoveDialog } from "./devices/MoveDialog";
+import { whenStopped } from "./devices/words";
 import { AddProject } from "./flows/AddProject";
 import { ConnectionBanner } from "./flows/ConnectionBanner";
 import { ConfirmDialog, DeleteWorktreeDialog, RenameDialog } from "./flows/Dialog";
@@ -65,9 +66,10 @@ type Asking =
   | { kind: "rename"; session: Session }
   | { kind: "renameChat"; thread: Thread }
   | { kind: "remove"; project: Project }
-  | { kind: "quit"; working: number }
+  | { kind: "quit" }
   | { kind: "move"; session: Session; device?: string }
-  | { kind: "take"; sessionId: string; device: string; arriving: boolean }
+  /** `from` is where the session is: on its way here, gone, or being handed over to a device that went off. */
+  | { kind: "take"; sessionId: string; device: string; from: "arriving" | "moved" | "handing_over" }
   | { kind: "update"; running: string };
 
 const tabStatus: Record<ThreadStatus, TabStatus | undefined> = {
@@ -120,7 +122,7 @@ export function App(props: {
   });
   const leavePage = () => setPage();
   const devices = createDevices(conn);
-  const state = createAppState(conn, () => page() !== undefined, devices.arrivals);
+  const state = createAppState(conn, () => page() !== undefined, devices);
   const chatConnection = holdSends(conn);
   // What the GitHub page read stays for the window, so it shows at once each time the page opens again.
   const githubStore = createGithubStore(conn);
@@ -384,6 +386,7 @@ export function App(props: {
           keep: () => ({ sidebarHidden: sidebarHidden(), startIn: startIn() }),
           contentReady,
           attempt: notice.attempt,
+          departures: () => devices.departures().length,
         });
   if (props.updates !== undefined) onCleanup(props.updates.onUpdateAsked(() => void askToUpdate()));
 
@@ -417,10 +420,17 @@ export function App(props: {
     await shell.exit();
   }
 
+  const stopsMove = (move: Move) => whenStopped(move, sessionNamed(move.session_id)?.title ?? "the session");
+  /** What Quit would stop, a sentence each. */
+  const quitStops = () => {
+    const working = countWorking(state.sessions());
+    const agents = `${working === 1 ? "1 agent is" : `${working} agents are`} still working. Quit stops them; they carry on next time Feresa starts.`;
+    return [...(working === 0 ? [] : [agents]), ...devices.departures().map(stopsMove)];
+  };
+
   function askToQuit(shell: AppShell) {
     if (conn.state() !== "open") return void shell.exit();
-    const working = countWorking(state.sessions());
-    if (working > 0) setAsking({ kind: "quit", working });
+    if (quitStops().length > 0) setAsking({ kind: "quit" });
     else void notice.attempt("Feresa could not stop its core.", () => quit(shell));
   }
 
@@ -542,38 +552,44 @@ export function App(props: {
           label: "Cancel the move",
           onSelect: () => void notice.attempt("Could not cancel the move.", () => devices.cancel(session.id)),
         },
+        { line: true },
       ];
     const moving = move !== undefined && underWay(move);
     if (session.place !== undefined || moving || !devices.devices()?.devices.length) return [];
-    return [{ label: "Move to…", onSelect: () => setAsking({ kind: "move", session }) }];
+    return [{ label: "Move to…", onSelect: () => setAsking({ kind: "move", session }) }, { line: true }];
   }
 
-  /** Moves again with nothing more to ask; whatever does need an answer opens the dialog on the same device. */
+  /** Moves again; what needs an answer first opens the dialog on the same device. Rejects with why it cannot move. */
   async function tryMoveAgain(move: Move) {
     const { session_id, device_id } = move;
-    const check = await devices.check(session_id, device_id).catch(() => undefined);
-    const clear = check !== undefined && check.problem === undefined && check.running.length === 0 && !check.missing_project;
-    const moved = clear && (await devices.move({ session_id, device_id }).then(() => true, () => false));
+    /** Claude can have started it again meanwhile. */
+    const started = () => {
+      const now = devices.moveOf(session_id);
+      return now !== undefined && underWay(now);
+    };
+    const check = await devices.check(session_id, device_id);
     const session = sessionNamed(session_id);
-    if (!moved && session !== undefined) setAsking({ kind: "move", session, device: device_id });
+    if (started() || session === undefined) return;
+    if (check.problem !== undefined) throw new Error(check.problem);
+    if (check.running.length > 0 || check.missing_project !== undefined)
+      return void setAsking({ kind: "move", session, device: device_id });
+    await devices.move({ session_id, device_id }).catch((error: unknown) => {
+      if (!started()) throw error;
+    });
   }
 
   const movesEnv = createMovesEnv(state, devices, {
     useHere(sessionId) {
       const place = sessionNamed(sessionId)?.place;
-      if (place?.type === "moved") setAsking({ kind: "take", sessionId, device: place.device, arriving: false });
+      if (place?.type !== "moved" && place?.type !== "moving") return;
+      const from = place.type === "moved" ? "moved" : "handing_over";
+      setAsking({ kind: "take", sessionId, device: place.device, from });
     },
-    tryAgain: (move) => void tryMoveAgain(move),
+    tryAgain: tryMoveAgain,
   });
   const arriving = () => {
     const session = state.selectedSession();
     return session?.place?.type === "arriving" ? { sessionId: session.id, ...session.place } : undefined;
-  };
-  const reachOf = (deviceId: string) => {
-    // Until the devices are listed nothing is known to be wrong.
-    if (devices.devices() === undefined) return "on";
-    const device = devices.device(deviceId);
-    return device === undefined ? "unpaired" : device.online ? "on" : "off";
   };
 
   function sessionMenu(sessionId: string, at: Point) {
@@ -829,8 +845,8 @@ export function App(props: {
                           device={place().device}
                           kind={devices.kindOf(place().device_id)}
                           move={devices.arrivals().find((m) => m.session_id === sessionId)}
-                          from={reachOf(place().device_id)}
-                          onTake={() => setAsking({ kind: "take", sessionId, device: place().device, arriving: true })}
+                          from={devices.reachOf(place().device_id)}
+                          onTake={() => setAsking({ kind: "take", sessionId, device: place().device, from: "arriving" })}
                         />
                       )}
                     </Show>
@@ -981,7 +997,11 @@ export function App(props: {
             return (
               <ConfirmDialog
                 title="Update and restart Feresa?"
-                body={`${ask.running === "" ? "Nothing is running now." : `Running now: ${ask.running}.`} ${RESTART_STOPS}`}
+                body={[
+                  `${ask.running === "" ? "Nothing is running now." : `Running now: ${ask.running}.`} ${RESTART_STOPS}`,
+                  // One being handed over carries on by itself after the restart.
+                  ...devices.departures().filter((move) => move.phase.type !== "handing_over").map(stopsMove),
+                ]}
                 action="Update and restart"
                 onConfirm={() => updater!.apply(true)}
                 onClose={close}
@@ -1011,7 +1031,7 @@ export function App(props: {
               />
             );
           if (ask.kind === "take")
-            return ask.arriving ? (
+            return ask.from === "arriving" ? (
               <ConfirmDialog
                 title={`Carry on here without ${ask.device}?`}
                 body={[
@@ -1026,8 +1046,10 @@ export function App(props: {
               <ConfirmDialog
                 title="Use this session here again?"
                 body={[
-                  `${ask.device} has it now, maybe with newer work. This copy does not have that work.`,
-                  `If you go on here, ${ask.device}’s copy locks the next time the two meet. Its files are left alone. If ${ask.device} is on, moving the session back from there brings everything along.`,
+                  ask.from === "moved"
+                    ? `${ask.device} has it now, maybe with newer work. This copy does not have that work.`
+                    : `${ask.device} may already have it, and has not answered since it went off.`,
+                  `If you go on here, ${ask.device}’s copy locks the next time the two meet. Its files are left alone.${ask.from === "moved" ? ` If ${ask.device} is on, moving the session back from there brings everything along.` : ""}`,
                 ]}
                 action="Use here again"
                 onConfirm={() => devices.take(ask.sessionId)}
@@ -1038,7 +1060,7 @@ export function App(props: {
             return (
               <ConfirmDialog
                 title="Quit Feresa?"
-                body={`${ask.working === 1 ? "1 agent is" : `${ask.working} agents are`} still working. Quit stops them; they carry on next time Feresa starts.`}
+                body={quitStops().length > 0 ? quitStops() : "Nothing is running any more."}
                 action="Quit"
                 onConfirm={() => quit(shell!)}
                 onClose={close}

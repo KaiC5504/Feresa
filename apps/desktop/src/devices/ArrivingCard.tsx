@@ -3,6 +3,7 @@ import { ChatIcon } from "../chat/icons";
 import type { DeviceKind } from "../protocol/DeviceKind";
 import type { Move } from "../protocol/Move";
 import type { TodoStatus } from "../protocol/TodoStatus";
+import type { Reach } from "../state/devices";
 import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 import { PlanMark } from "../ui/PlanMark";
@@ -24,8 +25,8 @@ export function ArrivingCard(props: {
   device: string;
   kind: DeviceKind;
   move?: Move;
-  /** Whether the device it comes from can be reached; `unpaired` when it cannot be again. */
-  from: "on" | "off" | "unpaired";
+  /** Whether the device it comes from can be reached. */
+  from: Reach;
   onTake(): void;
 }) {
   const [asked, setAsked] = createSignal(false);
@@ -49,7 +50,7 @@ export function ArrivingCard(props: {
   ];
   const stuck = () => step() === HAND_OVER && props.from !== "on";
   const foot = () => {
-    if (!stuck()) return "It starts by itself.";
+    if (props.from === "on") return "It starts by itself.";
     if (props.from === "off") return `${props.device} is off. This starts by itself once ${props.device} is back on.`;
     return `${props.device} is not paired with this device any more, so this cannot start by itself.`;
   };

@@ -572,6 +572,8 @@ export function Composer(props: {
             </p>
           )}
         </Show>
+        {/* Typed text hides the placeholder that would say it. */}
+        <Show when={draft() !== "" && props.locked}>{(why) => <p class="composer-locked">{why()}</p>}</Show>
         <textarea
           ref={box}
           class="composer-input"

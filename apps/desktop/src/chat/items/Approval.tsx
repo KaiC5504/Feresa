@@ -1,8 +1,9 @@
 import { Show } from "solid-js";
+import { useIsHere } from "../../devices/context";
 import type { Decision } from "../../protocol/Decision";
 import { Button } from "../../ui/Button";
 import { Card } from "../../ui/Card";
-import { bodyOf, type ItemProps, NOT_SENT } from "./shared";
+import { bodyOf, type ItemProps, NOT_ANSWERED, NOT_SENT } from "./shared";
 
 const outcome: Record<Decision, string> = {
   pending: "",
@@ -17,7 +18,13 @@ export function Approval(props: ItemProps) {
   const id = props.item().id;
   const [sent, setSent] = props.store.local<Decision | undefined>(id, "sent", undefined);
   const [failed, setFailed] = props.store.local(id, "failed", false);
+  const here = useIsHere(props.store);
   const decision = () => (body().state === "pending" ? sent() : body().state);
+  const settled = () => {
+    const made = decision();
+    if (made !== undefined) return outcome[made];
+    return here() ? undefined : NOT_ANSWERED;
+  };
 
   const answer = (choice: Decision) => {
     setSent(choice);
@@ -40,7 +47,7 @@ export function Approval(props: ItemProps) {
           )}
         </Show>
         <Show
-          when={decision()}
+          when={settled()}
           fallback={
             <>
               <Show when={failed()}>
@@ -58,7 +65,7 @@ export function Approval(props: ItemProps) {
             </>
           }
         >
-          {(done) => <p class="ask-outcome">{outcome[done()]}</p>}
+          {(done) => <p class="ask-outcome">{done()}</p>}
         </Show>
       </div>
     </Card>

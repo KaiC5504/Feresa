@@ -1,8 +1,9 @@
-import { createEffect, createMemo, Match, on, Show, Switch } from "solid-js";
+import { createEffect, createMemo, createSignal, Match, on, Show, Switch } from "solid-js";
 import type { DeviceKind } from "../protocol/DeviceKind";
 import type { Move } from "../protocol/Move";
 import type { MovePhase } from "../protocol/MovePhase";
 import { prefersReducedMotion } from "../shell/panelMotion";
+import { messageOf } from "../state/app";
 import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 import { PlanMark } from "../ui/PlanMark";
@@ -27,14 +28,17 @@ const shownAs: Record<MovePhase["type"], Shown> = {
   cancelled: "cancelled",
 };
 
-function words(move: Move, turnRunning: boolean): { title: string; sub?: string } {
+function doneWords(device: string, stillHere: number): string {
+  if (stillHere === 0) return `Running on ${device}. You can shut this PC down.`;
+  const others = stillHere === 1 ? "1 other session is" : `${stillHere} other sessions are`;
+  return `Running on ${device}. ${others} still working on this PC.`;
+}
+
+function words(move: Move, stillHere: number, off: boolean): { title: string; sub?: string } {
   const { phase, device } = move;
   switch (phase.type) {
     case "waiting":
-      return {
-        title: turnRunning ? "Moves when this turn ends" : "Moves when nothing here is running any more",
-        sub: "Send a message to cancel",
-      };
+      return { title: "Moves once the running work is done", sub: "Send a message to cancel" };
     case "closing":
       return { title: "Closing the chats", sub: KEEP_ON };
     case "sending":
@@ -43,11 +47,15 @@ function words(move: Move, turnRunning: boolean): { title: string; sub?: string 
         sub: phase.total === 0 ? KEEP_ON : `${megabytes(phase.sent)} of ${megabytes(phase.total)} MB. ${KEEP_ON}`,
       };
     case "starting":
-    case "handing_over":
       return { title: `Starting on ${device}`, sub: KEEP_ON };
+    case "handing_over":
+      return {
+        title: `Starting on ${device}`,
+        sub: off ? `${device} is off. It starts there once ${device} is back on. ${KEEP_ON}` : KEEP_ON,
+      };
     case "done":
       return {
-        title: `Running on ${device}. You can shut this PC down.`,
+        title: doneWords(device, stillHere),
         sub: move.left_out.length === 0 ? undefined : `Not sent: ${move.left_out.join(", ")}`,
       };
     case "failed":
@@ -60,30 +68,57 @@ function words(move: Move, turnRunning: boolean): { title: string; sub?: string 
 /** A session's way from this device to another: the star stands where the work has got to. */
 export function MoveCard(props: {
   move: Move;
+  /** What this device is, and the one it moves to. */
+  thisKind: DeviceKind;
   kind: DeviceKind;
   /** How much of the work has gone over, from 0 to 1. */
   reached: number;
-  /** Whether the chat it is shown in is mid-answer, which a waiting move then waits for. */
-  turnRunning: boolean;
-  onTryAgain(): void;
+  /** Whether the other device cannot be reached. */
+  off: boolean;
+  /** How many other sessions still need this device. */
+  stillHere: number;
+  onTryAgain(): Promise<void>;
+  onUseHere(): void;
 }) {
   let card!: HTMLDivElement;
   let star!: HTMLSpanElement;
   let text!: HTMLDivElement;
   const phase = createMemo(() => props.move.phase.type);
   const shown = () => shownAs[phase()];
-  const said = createMemo(() => words(props.move, props.turnRunning));
+  const said = createMemo(() => words(props.move, props.stillHere, props.off));
+
+  /** Nobody can say whether the other device has it, so the owner may take it back. */
+  const inDoubt = () => phase() === "handing_over" && props.off;
+
+  const [trying, setTrying] = createSignal(false);
+  const [refused, setRefused] = createSignal<string>();
+  async function tryAgain() {
+    setTrying(true);
+    setRefused();
+    try {
+      await props.onTryAgain();
+    } catch (error) {
+      setRefused(messageOf(error));
+    }
+    setTrying(false);
+  }
 
   let height = 0;
   let growing: Animation | undefined;
   createEffect(
-    on(phase, (_, before) => {
+    on([phase, said, inDoubt, refused], ([now], before) => {
+      const was = before?.[0];
+      if (was === now) {
+        // Words that change within a phase change the height the next one starts from.
+        if (growing?.playState !== "running") height = card.offsetHeight;
+        return;
+      }
       growing?.cancel();
       const from = height;
       height = card.offsetHeight;
-      if (before === undefined || prefersReducedMotion() || card.animate === undefined) return;
+      if (was === undefined || prefersReducedMotion() || card.animate === undefined) return;
       text.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200, easing: "ease" });
-      if (shownAs[before] !== shown())
+      if (shownAs[was] !== shown())
         star.animate([{ opacity: 0, scale: 0.6 }, { opacity: 1, scale: 1 }], { duration: 200, easing: EASE });
       if (from !== height)
         growing = card.animate([{ height: `${from}px` }, { height: `${height}px` }], { duration: 420, easing: EASE });
@@ -94,7 +129,7 @@ export function MoveCard(props: {
     <div ref={card} class="card path-card" data-s={shown()}>
       <div class="path" style={{ "--p": props.reached }}>
         <span class="path-end" data-lit={shown() === "done" ? undefined : ""}>
-          <Icon name="desktop" />
+          <Icon name={props.thisKind} />
           This PC
         </span>
         <span class="path-track">
@@ -129,9 +164,21 @@ export function MoveCard(props: {
       <div ref={text} class="path-words">
         <b role="status">{said().title}</b>
         <Show when={said().sub}>{(sub) => <p>{sub()}</p>}</Show>
+        <Show when={shown() === "failed" && refused()}>
+          {(why) => (
+            <p class="path-refused" role="alert">
+              {why()}
+            </p>
+          )}
+        </Show>
         <Show when={shown() === "failed"}>
-          <Button size="sm" onClick={props.onTryAgain}>
-            Try again
+          <Button size="sm" disabled={trying()} onClick={() => void tryAgain()}>
+            {trying() ? "Trying again…" : "Try again"}
+          </Button>
+        </Show>
+        <Show when={inDoubt()}>
+          <Button size="sm" onClick={props.onUseHere}>
+            Use here again
           </Button>
         </Show>
       </div>

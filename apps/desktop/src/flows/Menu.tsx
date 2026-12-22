@@ -2,8 +2,11 @@ import { For, Match, onCleanup, onMount, Show, Switch } from "solid-js";
 import "./flows.css";
 
 export type Point = { x: number; y: number };
-/** `checked` makes the entry one of a set of choices, ticked when true; `detail` is said quietly after the label. */
-export type MenuEntry = { label: string; detail?: string; checked?: boolean; onSelect(): void } | { heading: string };
+/**
+ * `checked` makes the entry one of a set of choices, ticked when true; `detail` is said quietly after the label;
+ * `line` parts the entries above it from those below.
+ */
+export type MenuEntry = { label: string; detail?: string; checked?: boolean; onSelect(): void } | { heading: string } | { line: true };
 
 const EDGE = 8;
 
@@ -68,6 +71,9 @@ export function Menu(props: { at: Point; label: string; entries: MenuEntry[]; ma
                   {heading().heading}
                 </p>
               )}
+            </Match>
+            <Match when={"line" in entry}>
+              <div class="menu-line" role="separator" />
             </Match>
             <Match when={"label" in entry && entry}>
               {(item) => (

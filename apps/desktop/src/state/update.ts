@@ -6,10 +6,11 @@ import type { AppState } from "./app";
 import { type Activity, createActivity, quiet } from "./idle";
 import { countWorking } from "./sessions";
 
-/** "2 agents working, 1 terminal", for the confirm before the core restarts. */
-export function runningSummary(agents: number, terminals: number): string {
+/** "2 agents working, 1 session moving, 1 terminal", for the confirm before the core restarts. */
+export function runningSummary(agents: number, terminals: number, moves = 0): string {
   const parts: string[] = [];
   if (agents > 0) parts.push(`${agents} ${agents === 1 ? "agent" : "agents"} working`);
+  if (moves > 0) parts.push(`${moves} ${moves === 1 ? "session" : "sessions"} moving`);
   if (terminals > 0) parts.push(`${terminals} ${terminals === 1 ? "terminal" : "terminals"}`);
   return parts.join(", ");
 }
@@ -101,6 +102,8 @@ export function createUpdater(
     /** Reports a window-only update that failed to put itself in. */
     attempt?: Attempt;
     activity?: Activity;
+    /** How many sessions are on their way to another device. */
+    departures?: () => number;
   } = {},
 ): Updater {
   const [ready, setReady] = createSignal<UpdateReady>();
@@ -208,7 +211,7 @@ export function createUpdater(
       sessions.map((s) => conn.request("terminal.list", { session_id: s.id }).catch(() => [])),
     );
     const terminals = lists.flat().filter((t) => t.status === "running").length;
-    return runningSummary(agents, terminals);
+    return runningSummary(agents, terminals, options.departures?.() ?? 0);
   }
 
   const [waitingForQuiet, setWaitingForQuiet] = createSignal(false);

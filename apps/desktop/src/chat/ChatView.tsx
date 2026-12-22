@@ -188,6 +188,7 @@ function OneChat(props: {
           store={store}
           move={moves.moveIn(props.threadId)}
           onTryMoveAgain={() => moves.tryAgain(props.threadId)}
+          onUseHere={() => moves.useHere(props.threadId)}
         />
       </Show>
       <div class="chat-dock" ref={dock}>

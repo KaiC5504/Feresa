@@ -1,9 +1,23 @@
-import { createEffect, createSignal, createUniqueId, For, type JSX, Match, on, onCleanup, onMount, Show, Switch } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  For,
+  type JSX,
+  Match,
+  on,
+  onCleanup,
+  onMount,
+  Show,
+  Switch,
+} from "solid-js";
 import { ChatIcon } from "../chat/icons";
 import { ConfirmDialog } from "../flows/Dialog";
 import type { Device } from "../protocol/Device";
 import type { DeviceKind } from "../protocol/DeviceKind";
 import type { Devices } from "../protocol/Devices";
+import type { FoundDevice } from "../protocol/FoundDevice";
 import type { PairConfirm } from "../protocol/PairConfirm";
 import type { Pairing } from "../protocol/Pairing";
 import { messageOf } from "../state/app";
@@ -28,6 +42,7 @@ export function DevicesPage(props: { state: DevicesState; devices: Devices; onLe
   const [help, setHelp] = createSignal(false);
   const [unpairing, setUnpairing] = createSignal<Device>();
   let page!: HTMLElement;
+  let title!: HTMLHeadingElement;
   onMount(() => page.focus({ preventScroll: true }));
 
   const pairing = () => {
@@ -48,7 +63,8 @@ export function DevicesPage(props: { state: DevicesState; devices: Devices; onLe
       () => props.devices.pairing,
       (now, before) => {
         if (now === undefined) {
-          if (before !== undefined && before.failed === undefined && before.found.length === 0 && !stopped) setHelp(true);
+          const nobody = before?.failed === undefined && before?.confirm === undefined && before?.found.length === 0;
+          if (nobody && !stopped) setHelp(true);
           stopped = false;
         } else if (now.confirm !== undefined || now.found.length > (before?.found.length ?? 0)) setHelp(false);
       },
@@ -92,6 +108,20 @@ export function DevicesPage(props: { state: DevicesState; devices: Devices; onLe
   };
 
   const trouble = () => problem() ?? props.devices.pairing?.failed;
+
+  // A press often removes its own button, and with it the focus the page hears Escape through.
+  createEffect(
+    on(
+      () => [step(), pairing()?.confirm?.confirmed_here, trouble(), unpairing()],
+      () =>
+        queueMicrotask(() => {
+          if (document.activeElement !== document.body) return;
+          (page.querySelector("h2") ?? title).focus({ preventScroll: true });
+        }),
+      { defer: true },
+    ),
+  );
+
   const Trouble = () => (
     <Show when={trouble()}>
       {(text) => (
@@ -129,7 +159,9 @@ export function DevicesPage(props: { state: DevicesState; devices: Devices; onLe
             points={[[14, 46], [48, 14], [92, 30], [328, 14], [368, 36], [408, 12]]}
             links={[[0, 1], [1, 2], [3, 4], [4, 5]]}
           />
-          <h1 class="devices-title">Devices</h1>
+          <h1 ref={title} class="devices-title" tabindex="-1">
+            Devices
+          </h1>
           <p role="status">{said()}</p>
         </div>
         <Switch>
@@ -355,23 +387,27 @@ function FoundCard(props: { pairing: Pairing; onPick(deviceId: string): void; on
   onCleanup(() => clearInterval(timer));
   return (
     <DeviceCard>
-      <For each={props.pairing.found}>
-        {(device) => (
-          <div class="device-row">
-            <Icon name="devices" />
-            <div class="device-who">
-              <span class="device-name" data-truncate>
-                {device.name}
-              </span>
-              <span class="device-sub">Wants to pair</span>
+      {/* By id: the whole list comes anew each time, and a rebuilt row would drop the focus. */}
+      <For each={props.pairing.found.map((d) => d.id)}>
+        {(id) => {
+          const device = createMemo<FoundDevice>((last) => props.pairing.found.find((d) => d.id === id) ?? last!);
+          return (
+            <div class="device-row">
+              <Icon name="devices" />
+              <div class="device-who">
+                <span class="device-name" data-truncate>
+                  {device().name}
+                </span>
+                <span class="device-sub">Wants to pair</span>
+              </div>
+              <div class="device-acts device-acts-tone">
+                <Button size="sm" onClick={() => props.onPick(id)}>
+                  Pair
+                </Button>
+              </div>
             </div>
-            <div class="device-acts device-acts-tone">
-              <Button size="sm" onClick={() => props.onPick(device.id)}>
-                Pair
-              </Button>
-            </div>
-          </div>
-        )}
+          );
+        }}
       </For>
       <div class="device-row">
         <StatusMark status="running" label="Looking" />
@@ -397,7 +433,7 @@ function CodeCard(props: { confirm: PairConfirm; onAnswer(same: boolean): void }
   return (
     <Card>
       <div class="code">
-        <h2>Does {props.confirm.device.name} show the same code?</h2>
+        <h2 tabindex="-1">Does {props.confirm.device.name} show the same code?</h2>
         <div class="code-digits" role="img" aria-label={[...props.confirm.digits].join(" ")}>
           <For each={[...props.confirm.digits]}>{(digit) => <i>{digit}</i>}</For>
         </div>
@@ -434,7 +470,7 @@ function HelpCard(props: { addresses: string[]; onConnect(address: string): Prom
   return (
     <Card>
       <div class="pair-help">
-        <h2>The other device is not showing up</h2>
+        <h2 tabindex="-1">The other device is not showing up</h2>
         <ul>
           <li>
             <Icon name="devices" />

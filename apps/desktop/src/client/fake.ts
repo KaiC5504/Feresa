@@ -330,7 +330,7 @@ export function createFakeConnection(seed: {
       if (move === undefined || !movingNow(move)) return;
       const { session_id, device_id, device } = move;
       if (phase.type === "closing") setPlace(session_id, { type: "moving", device });
-      if (phase.type === "done") setPlace(session_id, { type: "moved", device_id, device });
+      if (phase.type === "handing_over") setPlace(session_id, { type: "moved", device_id, device });
       saveMove({ ...move, phase });
       stepMove(id, rest);
     }, STEP_MS);
@@ -854,6 +854,8 @@ export function createFakeConnection(seed: {
       const place = sessionNamed(session_id).place?.type;
       if (place !== "moved" && place !== "arriving")
         throw new RpcFailure("conflict", "That session is already on this device.");
+      const leaving = moves.find((m) => m.session_id === session_id && movingNow(m));
+      if (leaving !== undefined) saveMove({ ...leaving, phase: { type: "cancelled" } });
       return setPlace(session_id, { type: "here" });
     },
     "move.list": () => moves,

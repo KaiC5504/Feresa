@@ -11,7 +11,7 @@ import {
   Show,
   untrack,
 } from "solid-js";
-import { useMoves } from "../devices/context";
+import { useIsHere, useMoves } from "../devices/context";
 import { MoveCard } from "../devices/MoveCard";
 import type { Move } from "../protocol/Move";
 import { Skeleton } from "../ui/Skeleton";
@@ -45,12 +45,16 @@ function sameIds(a: string[], b: string[]) {
  * Heights are measured as items render and estimated until then; a change above the viewport is
  * offset in the scroll position so nothing on screen moves.
  */
-export function MessageList(props: { store: ThreadStore; move?: Move; onTryMoveAgain?(): void }) {
+export function MessageList(props: {
+  store: ThreadStore;
+  move?: Move;
+  onTryMoveAgain?(): Promise<void>;
+  onUseHere?(): void;
+}) {
   const store = props.store;
   const moves = useMoves();
   const move = createMemo(() => (store.phase() === "ready" ? props.move : undefined));
-  /** A turn the move cut off keeps its status, but nothing works on it here. */
-  const away = () => moves.placeOf(store.thread()?.id ?? "") !== undefined;
+  const here = useIsHere(store);
   let scroller!: HTMLDivElement;
   let space!: HTMLDivElement;
   let rowsEl!: HTMLDivElement;
@@ -69,7 +73,8 @@ export function MessageList(props: { store: ThreadStore; move?: Move; onTryMoveA
   const waiting = createWaiting(store, compacting);
   const keys = createMemo(
     () => {
-      const live = compacting() ? [COMPACTING_ROW] : waiting() === undefined || away() ? [] : [WAITING_ROW];
+      // A turn the move cut off keeps its status, but nothing works on it here.
+      const live = compacting() ? [COMPACTING_ROW] : waiting() === undefined || !here() ? [] : [WAITING_ROW];
       if (move() !== undefined) live.push(MOVE_ROW);
       return live.length === 0 ? rows().keys : [...rows().keys, ...live];
     },
@@ -328,10 +333,13 @@ export function MessageList(props: { store: ThreadStore; move?: Move; onTryMoveA
                         {(now) => (
                           <MoveCard
                             move={now()}
+                            thisKind={moves.thisKind()}
                             kind={moves.kindOf(now().device_id)}
                             reached={moves.reached(now())}
-                            turnRunning={store.running() && now().thread_id === store.thread()?.id}
-                            onTryAgain={() => props.onTryMoveAgain?.()}
+                            off={moves.reachOf(now().device_id) !== "on"}
+                            stillHere={moves.stillHere(now())}
+                            onTryAgain={async () => props.onTryMoveAgain?.()}
+                            onUseHere={() => props.onUseHere?.()}
                           />
                         )}
                       </Show>

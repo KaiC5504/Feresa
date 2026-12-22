@@ -1,3 +1,4 @@
+import type { Move } from "../protocol/Move";
 import type { RunningThing } from "../protocol/RunningThing";
 
 const MINUTE = 60_000;
@@ -21,6 +22,13 @@ export function megabytes(bytes: number): number {
 export function minutesLeft(until: number, now: number): string {
   const seconds = Math.max(0, Math.ceil((until - now) / 1000));
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+/** What stopping Feresa does to a move under way from this device. */
+export function whenStopped(move: Move, title: string): string {
+  return move.phase.type === "handing_over"
+    ? `${move.device} is taking over “${title}” and cannot start it until Feresa runs on this PC again.`
+    : `The move of “${title}” to ${move.device} is called off, and the session stays here.`;
 }
 
 function runningFor(ms: number): string {

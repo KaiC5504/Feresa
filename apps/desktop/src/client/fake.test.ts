@@ -214,6 +214,20 @@ describe("fake connection", () => {
       expect((await conn.request("move.list", {}))[0]?.updated_ms).toBe(Date.now());
     });
 
+    it("says moved once it hands over, and takes the session back from there", async () => {
+      const { conn, laptop } = await open();
+      const seen: string[] = [];
+      const place = async () => (await conn.request("session.list", {})).find((s) => s.id === "toast")?.place?.type ?? "here";
+      conn.on("move.changed", (move) => void place().then((at) => seen.push(`${move.phase.type} ${at}`)));
+      await conn.request("session.move", { session_id: "toast", device_id: laptop.id });
+      while (!seen.some((s) => s.startsWith("handing_over"))) await vi.advanceTimersByTimeAsync(50);
+      expect(seen.at(-1)).toBe("handing_over moved");
+      expect((await conn.request("session.take", { session_id: "toast" })).place).toBeUndefined();
+      await vi.runAllTimersAsync();
+      expect(await conn.request("move.list", {})).toMatchObject([{ phase: { type: "cancelled" } }]);
+      expect(await place()).toBe("here");
+    });
+
     it("takes a session still on its way here", async () => {
       const conn = createFakeConnection({
         ...fixtures,
