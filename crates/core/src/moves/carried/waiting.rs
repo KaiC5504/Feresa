@@ -1,17 +1,14 @@
 //! The folder where files are while they are exchanged. It lies in the project, so git is told to
 //! see nothing in it for as long as it holds anything: it can have what is in a `.env`.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 
-use super::disk::{
-    There, check_path, delete, gone, is, is_real_folder, is_same, link_on_the_way, look, names_in,
-    patiently, read_list, state,
-};
+use super::disk::{There, delete, gone, is, is_real_folder, look, names_in, patiently, read_list};
 use super::{FilesUndo, LONGEST_LIST, Placed, step};
 use crate::moves::exchange::there;
 use crate::store::is_id;
@@ -78,7 +75,10 @@ pub(super) fn close(folder: &Path) -> anyhow::Result<bool> {
         return Ok(false);
     }
     let ignore = folder.join(IGNORE);
-    let text = fs::read_to_string(&ignore).unwrap_or_default();
+    let text = fs::read_to_string(&ignore)
+        .ok()
+        .filter(|text| text.starts_with(EVERYTHING))
+        .unwrap_or_else(|| EVERYTHING.to_owned());
     delete(&ignore)?;
     step()?;
     match patiently(|| gone(fs::remove_dir(folder))) {
@@ -105,7 +105,7 @@ pub(super) fn clear_leftovers(root: &Path) -> anyhow::Result<Vec<PathBuf>> {
         let Some(files) = files_of_one_over(&folder) else {
             continue;
         };
-        let cleared = clear_leftover(root, &folder, &files).unwrap_or_else(|err| {
+        let cleared = clear_leftover(&folder, &files).unwrap_or_else(|err| {
             tracing::warn!("cannot clear {}: {err:#}", folder.display());
             false
         });
@@ -122,17 +122,24 @@ fn files_of_one_over(folder: &Path) -> Option<Vec<Placed>> {
     serde_json::from_str(files).ok()
 }
 
-fn clear_leftover(root: &Path, folder: &Path, files: &[Placed]) -> anyhow::Result<bool> {
-    let known: HashSet<_> = files
-        .iter()
-        .flat_map(|placed| [Some(&placed.sha256), placed.was.as_ref()])
-        .flatten()
-        .collect();
+fn clear_leftover(folder: &Path, files: &[Placed]) -> anyhow::Result<bool> {
+    // By name what each file here has to be a copy of. The same bytes under another name can be
+    // the owner's.
+    let mut ours = HashMap::new();
+    for (n, placed) in files.iter().enumerate() {
+        ours.insert(n.to_string(), Some(&placed.sha256));
+        for older in ["was", "older"] {
+            ours.insert(format!("{n}.{older}"), placed.was.as_ref());
+        }
+    }
     let mut copies = Vec::new();
     for name in names_in(folder)? {
         if name == IGNORE {
             continue;
         }
+        let Some(expected) = name.to_str().and_then(|name| ours.get(name)) else {
+            return Ok(false);
+        };
         let file = folder.join(&name);
         let Some(held) = look(&file)? else {
             return Ok(false);
@@ -140,13 +147,7 @@ fn clear_leftover(root: &Path, folder: &Path, files: &[Placed]) -> anyhow::Resul
         let There::File(hash) = &held.there else {
             return Ok(false);
         };
-        let number = name.to_str().and_then(|name| name.split('.').next());
-        let placed = number
-            .and_then(|n| n.parse::<usize>().ok())
-            .and_then(|n| files.get(n));
-        if !known.contains(hash)
-            && !placed.is_some_and(|placed| is_in_place(root, placed, &file, hash))
-        {
+        if *expected != Some(hash) {
             return Ok(false);
         }
         copies.push(held);
@@ -155,14 +156,4 @@ fn clear_leftover(root: &Path, folder: &Path, files: &[Placed]) -> anyhow::Resul
         copy.delete()?;
     }
     close(folder)
-}
-
-/// Whether what a file holds is also where it belongs.
-fn is_in_place(root: &Path, placed: &Placed, file: &Path, hash: &str) -> bool {
-    let place = root.join(&placed.path);
-    // The list lies in the project, where anyone can have written it.
-    check_path(&placed.path).is_ok()
-        && matches!(link_on_the_way(root, &placed.path), Ok(None))
-        && (is_same(file, &place).unwrap_or(false)
-            || matches!(state(&place), Ok(There::File(there)) if there == hash))
 }

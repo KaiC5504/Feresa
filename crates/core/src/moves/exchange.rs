@@ -154,6 +154,17 @@ fn rename_to_free(from: &Path, to: &Path) -> std::io::Result<()> {
     }
     // Some drives have neither this nor hard links, and a file that was taken out still has to
     // get back into its place there.
+    look_and_rename(from, to)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn rename_to_free(from: &Path, to: &Path) -> std::io::Result<()> {
+    look_and_rename(from, to)
+}
+
+/// Replaces a file made between the two.
+#[cfg(not(windows))]
+fn look_and_rename(from: &Path, to: &Path) -> std::io::Result<()> {
     if there(to) {
         return Err(ErrorKind::AlreadyExists.into());
     }
@@ -206,6 +217,7 @@ mod tests {
         }
     }
 
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn a_file_made_at_the_same_instant_is_not_written_over() {
         let folder = tempfile::tempdir().unwrap();

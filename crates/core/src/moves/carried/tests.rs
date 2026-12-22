@@ -940,6 +940,22 @@ fn a_kept_version_is_named_also_without_the_one_before_it() {
     assert_eq!(undo.finish(&data, &id).unwrap(), kept[1..]);
 }
 
+#[test]
+fn a_folder_that_stays_after_all_is_hidden_from_git_again() {
+    // The second is cut off while it was written, the third no text.
+    for ignore in [&b"*\n"[..], b"", b"*\n\xff"] {
+        let folder = tempfile::tempdir().unwrap();
+        let (hides, mine) = (
+            folder.path().join(".gitignore"),
+            folder.path().join("mine.txt"),
+        );
+        fs::write(&hides, ignore).unwrap();
+        let put = move |_| fs::write(&mine, "mine").unwrap();
+        assert!(!at_each_step(put, || close(folder.path())).unwrap());
+        assert_eq!(fs::read_to_string(&hides).unwrap(), "*\n");
+    }
+}
+
 /// Runs `work` with `act` called at each of its steps, with the number of the step.
 fn at_each_step<T>(mut act: impl FnMut(u32) + 'static, work: impl FnOnce() -> T) -> T {
     let mut n = 0;
@@ -1260,7 +1276,11 @@ fn a_folder_left_over_is_cleared_also_by_runs_that_are_cut_off() {
 #[cfg(windows)]
 #[test]
 fn a_folder_left_over_with_anything_else_in_it_stays_and_is_named() {
-    let changes: [fn(&Path); 3] = [
+    let changes: [fn(&Path); 6] = [
+        // With the bytes of an exchanged file, but not under the name that one has here.
+        |folder| write(folder, "mine.txt", "new notes"),
+        |folder| write(folder, "0", "new notes"),
+        |folder| write(folder, "2.was", "new notes"),
         |folder| write(folder, "2", "written late"),
         |folder| write(folder, "mine.txt", "mine"),
         |folder| write(folder, "mine/deep.txt", "mine"),
