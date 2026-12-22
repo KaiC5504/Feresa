@@ -1,0 +1,18 @@
+{
+  "method": "browser.use",
+  "params": {
+    "thread_id": "t1",
+    "task": {
+      "tool": "act",
+      "action": "click",
+      "at": "e3"
+    }
+  },
+  "result": {
+    "text": "Nothing new shows.",
+    "image": {
+      "media_type": "image/jpeg",
+      "data_base64": "/9j/"
+    }
+  }
+}

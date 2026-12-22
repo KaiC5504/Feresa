@@ -21,8 +21,8 @@ use feresa_core::store::sessions::{self, Place};
 use feresa_core::store::threads;
 use feresa_core::{Core, CoreConfig, RunningCore, Stop, base_router, drafts, start};
 use feresa_protocol::*;
-use futures_util::SinkExt;
 use futures_util::future::BoxFuture;
+use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio_tungstenite::connect_async;
@@ -33,7 +33,7 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use crate::tools::Server;
 
 const TIMEOUT: Duration = Duration::from_secs(20);
-const INSTRUCTIONS: &str = "When the owner asks for GitHub issues to be written, draft each one with draft_issue; it shows as a card they can edit. Post with post_issue only when they ask. Never use gh to create issues. When the owner asks which issues can be worked on together, call propose_issue_batch once per batch; each shows as a card they start one session and worktree from. When the work a session was started for is finished, or the owner asks whether it can be removed, call finish_session. When Feresa stopped you from deleting a folder the owner wants gone, call ask_to_delete. When the owner asks to move this session to another device, call move_session.";
+const INSTRUCTIONS: &str = "When the owner asks for GitHub issues to be written, draft each one with draft_issue; it shows as a card they can edit. Post with post_issue only when they ask. Never use gh to create issues. When the owner asks which issues can be worked on together, call propose_issue_batch once per batch; each shows as a card they start one session and worktree from. When the work a session was started for is finished, or the owner asks whether it can be removed, call finish_session. When Feresa stopped you from deleting a folder the owner wants gone, call ask_to_delete. When the owner asks to move this session to another device, call move_session. For web pages and dev servers use the browser_ tools: Feresa's own browser, which the owner watches. It holds the owner's sign-ins; use a signed-in site only as far as the task needs, and never look for cookies, tokens or passwords.";
 const MOVE_LINE: &str =
     "When the owner asks to move this session to another device, call move_session.";
 
@@ -82,7 +82,7 @@ async fn initialize_lists_the_tools_with_instructions() {
     assert_eq!(result["protocolVersion"], "2025-06-18");
     assert_eq!(result["serverInfo"]["name"], "feresa");
     assert_eq!(result["instructions"], INSTRUCTIONS);
-    assert!(INSTRUCTIONS.ends_with(MOVE_LINE));
+    assert!(INSTRUCTIONS.contains(MOVE_LINE));
     assert!(result["capabilities"]["tools"].is_object(), "{reply}");
 
     let reply = server.request("tools/list", json!({})).await;
@@ -97,7 +97,13 @@ async fn initialize_lists_the_tools_with_instructions() {
             "propose_issue_batch",
             "finish_session",
             "ask_to_delete",
-            "move_session"
+            "move_session",
+            "browser_open",
+            "browser_read",
+            "browser_act",
+            "browser_screenshot",
+            "browser_script",
+            "browser_log"
         ]
     );
     let required = |tool: &Value| -> Vec<String> {
@@ -115,6 +121,14 @@ async fn initialize_lists_the_tools_with_instructions() {
         assert!(!tool["description"].as_str().unwrap().is_empty());
         assert_eq!(tool["inputSchema"]["type"], "object");
     }
+    let line = INSTRUCTIONS.split_once(MOVE_LINE).unwrap().1.len();
+    let whole: usize = tools[7..].iter().map(|tool| tool.to_string().len()).sum();
+    let deferred: usize = names[7..].iter().map(|name| name.len() + 13).sum();
+    println!(
+        "tokens of the browser's tools: {} whole, {} deferred",
+        (whole + line).div_ceil(4),
+        (deferred + line).div_ceil(4)
+    );
     let draft = &tools[0]["inputSchema"]["properties"];
     assert_eq!(draft["labels"]["type"], "array");
     assert_eq!(draft["assignees"]["items"]["type"], "string");
@@ -138,7 +152,7 @@ async fn initialize_lists_the_tools_with_instructions() {
     assert_eq!(garbled["id"], Value::Null);
     // Still answering after the bad line.
     let again = server.request("tools/list", json!({})).await;
-    assert_eq!(again["result"]["tools"].as_array().unwrap().len(), 7);
+    assert_eq!(again["result"]["tools"].as_array().unwrap().len(), 13);
 }
 
 #[tokio::test]
@@ -533,5 +547,100 @@ async fn claude_chats_start_with_feresas_mcp_server() {
         })
     );
     drop(ws);
+    running.stop(Stop::Quit).await;
+}
+
+type Window =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// A window that says hello, sends `frames` and has read its answers to them.
+async fn window(running: &RunningCore, frames: &[Value]) -> Window {
+    let mut request = format!("ws://127.0.0.1:{}/", running.port)
+        .into_client_request()
+        .unwrap();
+    let protocols = format!("feresa.v1, feresa.token.{}", running.token);
+    request.headers_mut().insert(
+        "Sec-WebSocket-Protocol",
+        HeaderValue::from_str(&protocols).unwrap(),
+    );
+    let (mut ws, _) = connect_async(request).await.unwrap();
+    let hello = json!({"id": 1, "method": Hello::NAME, "params": HelloParams {
+        protocol_version: PROTOCOL_VERSION,
+        client: "mcp tests".into(),
+    }});
+    for frame in [&hello].into_iter().chain(frames) {
+        ws.send(Message::text(frame.to_string())).await.unwrap();
+        let reply = next(&mut ws).await;
+        assert!(reply["result"].is_object(), "{reply}");
+    }
+    ws
+}
+
+async fn next(ws: &mut Window) -> Value {
+    let message = tokio::time::timeout(TIMEOUT, ws.next())
+        .await
+        .expect("timed out waiting for a frame")
+        .unwrap()
+        .unwrap();
+    serde_json::from_str(message.to_text().unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn a_browser_tool_is_answered_by_the_window_with_the_browser() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let running = start_in(dir.path(), |_| {}).await;
+    let (_, thread) = seed(&running.core, folder.path()).await;
+    let mut server = Server::start(dir.path(), &thread);
+    server.initialize().await;
+
+    let click = json!({"action": "click", "at": "e3"});
+    let (text, is_error) = server.call_tool("browser_act", click.clone()).await;
+    assert!(is_error && text.contains("window is closed"), "{text}");
+    let (text, is_error) = server
+        .call_tool("browser_act", json!({"action": "dance"}))
+        .await;
+    assert!(is_error && text.contains("Wrong arguments"), "{text}");
+
+    let serve = json!({"id": 2, "method": BrowserServe::NAME, "params": {}});
+    let mut ws = window(&running, &[serve]).await;
+    let call = json!({"name": "browser_act", "arguments": click});
+    let asking = tokio::spawn(async move {
+        let reply = server.request("tools/call", call.clone()).await;
+        let cut_off = server.request("tools/call", call).await;
+        (reply, cut_off)
+    });
+    let asked = next(&mut ws).await;
+    assert_eq!(asked["event"], OnBrowserAsked::NAME);
+    assert_eq!(asked["data"]["thread_id"], thread.0);
+    assert_eq!(
+        asked["data"]["task"],
+        json!({"tool": "act", "action": "click", "at": "e3"})
+    );
+    let answer = |text: &str| {
+        json!({"id": 3, "method": BrowserAnswer::NAME, "params": {
+            "id": asked["data"]["id"],
+            "answer": {"text": text, "image": {"media_type": "image/jpeg", "data_base64": "/9j/"}},
+        }})
+    };
+    // Another connection cannot answer for the window.
+    window(&running, &[answer("forged")]).await;
+    ws.send(Message::text(answer("seen").to_string()))
+        .await
+        .unwrap();
+    assert_eq!(next(&mut ws).await["id"], 3);
+    assert_eq!(next(&mut ws).await["event"], OnBrowserAsked::NAME);
+    drop(ws);
+
+    let (reply, cut_off) = asking.await.unwrap();
+    assert_eq!(
+        reply["result"]["content"],
+        json!([
+            {"type": "text", "text": "seen"},
+            {"type": "image", "data": "/9j/", "mimeType": "image/jpeg"},
+        ])
+    );
+    let text = cut_off["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("window closed"), "{text}");
     running.stop(Stop::Quit).await;
 }

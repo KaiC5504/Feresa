@@ -12,7 +12,9 @@
 //! server of `--mcp-config`, as Claude Code would, and shows the call and its answer;
 //! `propose a batch` calls `propose_issue_batch` there with issues 1 and 2, and
 //! `move to <device> [wait|stop]` calls `move_session` there, `finish the session` calls
-//! `finish_session`, and `ask to delete <folder>` calls `ask_to_delete`. `say` and a text is answered with that text. Any other message is answered
+//! `finish_session`, and `ask to delete <folder>` calls `ask_to_delete`. Lines `use <tool> <JSON arguments>` at the start
+//! of a message call that tool there one after the other; the rest of the message is then answered as
+//! always, or the last call's answer is repeated when there is no rest. `say` and a text is answered with that text. Any other message is answered
 //! `ok`, as is the turn a resumed process carries on by itself, which starts before the answer to
 //! `initialize`. Messages sent during a turn wait for it, and are lost when the process is killed.
 //!
@@ -315,6 +317,14 @@ fn exchange(
     let mut line = String::new();
     stdout.read_line(&mut line)?;
     serde_json::from_str(&line).map_err(io::Error::other)
+}
+
+/// The tool and arguments of a leading `use browser_log {}`, and the lines after it.
+fn tool_use(text: &str) -> Option<(String, Value, String)> {
+    let (line, rest) = text.trim().split_once('\n').unwrap_or((text.trim(), ""));
+    let (tool, arguments) = line.strip_prefix("use ")?.trim().split_once(' ')?;
+    let arguments = serde_json::from_str(arguments).ok()?;
+    Some((tool.into(), arguments, rest.trim().into()))
 }
 
 /// How many intervals `compact slowly` takes.
@@ -631,7 +641,7 @@ impl Fake {
         }
     }
 
-    fn begin(&mut self, message: Message) {
+    fn begin(&mut self, mut message: Message) {
         emit(&self.lifecycle(&message.uuid, "started"));
         let cwd = std::env::current_dir().unwrap_or_default();
         let servers: Vec<Value> = self
@@ -683,6 +693,16 @@ impl Fake {
             "index": 0,
             "content_block": {"type": "text", "text": ""},
         })));
+        let mut last = None;
+        while let Some((tool, input, rest)) = tool_use(&message.text) {
+            last = Some(self.call_feresa(&format!("mcp__{MCP_SERVER}__{tool}"), input));
+            message.text = rest;
+        }
+        if let Some(last) = last.filter(|_| message.text.is_empty()) {
+            self.delta(&last);
+            self.end_turn(&turn, &last, false);
+            return;
+        }
         if let Some(ticks) = compaction(&message.text) {
             emit(&json!({
                 "type": "system",
@@ -742,8 +762,8 @@ impl Fake {
         }
     }
 
-    /// Calls one of the `feresa` server's tools, named as Claude Code names it.
-    fn call_feresa(&mut self, name: &str, input: Value) {
+    /// Calls one of the `feresa` server's tools, named as Claude Code names it, and gives its answer.
+    fn call_feresa(&mut self, name: &str, input: Value) -> String {
         let tool_use_id = self.id("toolu");
         let message_id = self.id("msg");
         emit(&json!({
@@ -779,6 +799,7 @@ impl Fake {
             "parent_tool_use_id": null,
             "session_id": self.session,
         }));
+        text
     }
 
     fn delta(&self, text: &str) {

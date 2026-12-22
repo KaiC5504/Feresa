@@ -657,6 +657,9 @@ fn method_names_are_unique_and_match_the_table() {
         "browser.set_bookmark",
         "browser.downloads",
         "browser.add_download",
+        "browser.serve",
+        "browser.use",
+        "browser.answer",
         "phone.status",
         "phone.pair_start",
         "phone.pair_stop",
@@ -691,6 +694,7 @@ fn event_names_are_unique_and_match_the_table() {
         "move.changed",
         "phone.changed",
         "load.changed",
+        "browser.asked",
     ]);
     assert_eq!(unique, table);
 }
@@ -987,6 +991,24 @@ fn method_browser_downloads() {
 fn method_browser_add_download() {
     let (download, Empty {}) = method::<BrowserAddDownload>("method_browser_add_download.json");
     assert_eq!(download.state, DownloadState::Done);
+}
+
+#[test]
+fn claudes_use_of_the_browser() {
+    let (Empty {}, Empty {}) = method::<BrowserServe>("method_browser_serve.json");
+    let (asked, answer) = method::<BrowserUse>("method_browser_use.json");
+    assert!(matches!(
+        asked.task,
+        PageTask::Act {
+            action: PageDeed::Click,
+            ..
+        }
+    ));
+    assert!(answer.image.is_some() && !answer.failed);
+    let (told, Empty {}) = method::<BrowserAnswer>("method_browser_answer.json");
+    assert!(told.answer.failed);
+    let asked = event::<OnBrowserAsked>("event_browser_asked.json");
+    assert!(matches!(asked.task, PageTask::Open { page: None, .. }));
 }
 
 #[test]

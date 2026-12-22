@@ -1,9 +1,10 @@
 use feresa_protocol::{
-    Bookmark, BrowserForgetParams, BrowserHistoryParams, BrowserSetBookmarkParams,
-    BrowserSuggestParams, BrowserVisitParams, DownloadRecord, Empty, PageSuggestion, PageVisit,
-    RpcError,
+    Bookmark, BrowserAnswerParams, BrowserForgetParams, BrowserHistoryParams,
+    BrowserSetBookmarkParams, BrowserSuggestParams, BrowserUseParams, BrowserVisitParams,
+    DownloadRecord, Empty, PageAnswer, PageSuggestion, PageVisit, RpcError,
 };
 
+use crate::browser_use;
 use crate::router::{Ctx, internal};
 use crate::store::browser as store;
 
@@ -96,5 +97,20 @@ pub(super) async fn add_download(ctx: Ctx, download: DownloadRecord) -> Result<E
         .call(move |db| store::add_download(db, &download))
         .await
         .map_err(internal)?;
+    Ok(Empty {})
+}
+
+pub(super) async fn serve(ctx: Ctx, _: Empty) -> Result<Empty, RpcError> {
+    ctx.core.browser.serve(ctx.conn);
+    Ok(Empty {})
+}
+
+pub(super) async fn run(ctx: Ctx, params: BrowserUseParams) -> Result<PageAnswer, RpcError> {
+    browser_use::run(&ctx.core, params).await
+}
+
+pub(super) async fn answer(ctx: Ctx, params: BrowserAnswerParams) -> Result<Empty, RpcError> {
+    let BrowserAnswerParams { id, answer } = params;
+    ctx.core.browser.answer(ctx.conn.id(), id, answer);
     Ok(Empty {})
 }

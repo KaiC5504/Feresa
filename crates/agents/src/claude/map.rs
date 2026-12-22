@@ -14,7 +14,8 @@ use feresa_protocol::{
     ASK_DELETE_TOOL, AccountKind, Approval, BATCH_TOOL, Choice, Compacted, Compacting,
     ContextReport, ContextUse, DRAFT_TOOL, Decision, DeltaField, DiffLine, FINISH_TOOL, FileChange,
     FileDiff, Hunk, Item, ItemBody, ItemId, LineKind, MOVE_TOOL, McpServer, ModelEfforts,
-    NoticeKind, POST_TOOL, Question, QuestionOption, QuestionPrompt, RateLimit, RemoteControl,
+    NoticeKind, PAGE_ACT_TOOL, PAGE_LOG_TOOL, PAGE_LOOK_TOOL, PAGE_OPEN_TOOL, PAGE_READ_TOOL,
+    PAGE_RUN_TOOL, POST_TOOL, Question, QuestionOption, QuestionPrompt, RateLimit, RemoteControl,
     SlashCommand, StepStatus, TaskKind, ThreadEvent, ThreadMeta, ThreadStatus, TodoEntry,
     TodoStatus, ToolKind, ToolResult, ToolStep, TurnId, TurnOutcome, UPDATE_TOOL, Usage,
     asked_folders_in, draft_id_in, finish_facts_in, finish_still_here_in,
@@ -2139,6 +2140,9 @@ fn capitalised(word: &str) -> String {
     }
 }
 
+/// How every use of Feresa's own browser is titled; the chat counts them by it.
+const PAGE_STEP: &str = "Browser";
+
 /// The kind of a tool call, the title it is shown with and the detail under it.
 fn describe(name: &str, input: &Value) -> (ToolKind, String, Option<String>) {
     let field = |key: &str| text_field(input, key);
@@ -2184,6 +2188,21 @@ fn describe(name: &str, input: &Value) -> (ToolKind, String, Option<String>) {
         UPDATE_TOOL => (ToolKind::Mcp, "Changed a draft".into(), None),
         POST_TOOL => (ToolKind::Mcp, "Posted issue".into(), None),
         MOVE_TOOL => (ToolKind::Mcp, "Move this session".into(), field("device")),
+        PAGE_OPEN_TOOL => (ToolKind::Mcp, PAGE_STEP.into(), field("url")),
+        PAGE_READ_TOOL => (ToolKind::Mcp, PAGE_STEP.into(), Some("Read".into())),
+        PAGE_LOOK_TOOL => (ToolKind::Mcp, PAGE_STEP.into(), Some("Screenshot".into())),
+        PAGE_LOG_TOOL => (
+            ToolKind::Mcp,
+            PAGE_STEP.into(),
+            Some("Console and network".into()),
+        ),
+        PAGE_RUN_TOOL => (ToolKind::Mcp, PAGE_STEP.into(), field("script")),
+        PAGE_ACT_TOOL => {
+            let said = [field("action"), field("at"), field("text")];
+            let said: Vec<_> = said.into_iter().flatten().collect();
+            let said = capitalised(&said.join(" "));
+            (ToolKind::Mcp, PAGE_STEP.into(), Some(said))
+        }
         _ => match name
             .strip_prefix("mcp__")
             .and_then(|rest| rest.split_once("__"))

@@ -1,6 +1,7 @@
 //! The background program every Feresa client talks to.
 
 pub mod backup;
+mod browser_use;
 mod build_files;
 mod changes;
 pub mod claude_home;
@@ -58,6 +59,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::backup::Restored;
+use crate::browser_use::BrowserUse;
 use crate::claude_home::{ClaudeHome, NoClaudeHome};
 use crate::claude_update::{ClaudeReleases, ClaudeUpdates};
 use crate::devices::Devices;
@@ -224,6 +226,7 @@ pub struct Core {
     pub(crate) moving: Moving,
     pub(crate) phones: Phones,
     pub(crate) load: Arc<LoadMonitor>,
+    pub(crate) browser: BrowserUse,
     pub(crate) commands: made::Commands,
     /// Woken by `core.shutdown`; whoever runs the core stops it with `Stop::Quit`.
     pub shutdown: Notify,
@@ -493,6 +496,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         moving: Moving::default(),
         phones,
         load,
+        browser: BrowserUse::default(),
         commands: made::Commands::default(),
         shutdown: Notify::new(),
         handover: Notify::new(),
@@ -539,6 +543,12 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
     let leftovers = tokio::spawn(leftovers::keep_sweeping(core.clone()));
     let build_files = tokio::spawn(build_files::keep_small(core.clone()));
     let load = core.load.start(&core);
+    let of_browser = Arc::downgrade(&core);
+    core.events.on_disconnect(move |conn| {
+        if let Some(core) = of_browser.upgrade() {
+            core.browser.left(conn);
+        }
+    });
     // Last, so a start that fails leaves no agent running; and in the background, so the
     // socket answers while the cut-off turns are resumed.
     core.phones.open(&core);

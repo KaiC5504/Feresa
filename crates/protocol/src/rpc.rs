@@ -2,16 +2,17 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use ts_rs::TS;
 
 use crate::{
-    AgentKind, Bookmark, BrowserForgetParams, BrowserHistoryParams, BrowserSetBookmarkParams,
-    BrowserSuggestParams, BrowserVisitParams, Changes, ContextReport, Decision, DeleteCheck,
-    DevicePairAddressParams, DevicePairConfirmParams, DevicePairPickParams, DeviceRenameParams,
-    DeviceUnpairParams, Devices, DownloadRecord, DraftCreateParams, DraftIdParams,
-    DraftUpdateParams, FileAttachment, FileDiff, FolderChecks, GithubComment, GithubCommentParams,
-    GithubCounts, GithubCreateIssueParams, GithubCreatePrParams, GithubImageParams, GithubIssue,
-    GithubItemParams, GithubLink, GithubListParams, GithubMeta, GithubPage, GithubPrPreviewParams,
-    GithubProjectParams, GithubPull, GithubSetStateParams, GithubStatus, GithubSummary,
-    GithubSummaryParams, GithubWriteIssueParams, GithubWriteIssueStopParams, IssueDraft, Item,
-    ItemId, Load, MadeSize, Move, MoveCheck, PageSuggestion, PageVisit, PhoneRemoveParams,
+    AgentKind, Bookmark, BrowserAnswerParams, BrowserAsked, BrowserForgetParams,
+    BrowserHistoryParams, BrowserSetBookmarkParams, BrowserSuggestParams, BrowserUseParams,
+    BrowserVisitParams, Changes, ContextReport, Decision, DeleteCheck, DevicePairAddressParams,
+    DevicePairConfirmParams, DevicePairPickParams, DeviceRenameParams, DeviceUnpairParams, Devices,
+    DownloadRecord, DraftCreateParams, DraftIdParams, DraftUpdateParams, FileAttachment, FileDiff,
+    FolderChecks, GithubComment, GithubCommentParams, GithubCounts, GithubCreateIssueParams,
+    GithubCreatePrParams, GithubImageParams, GithubIssue, GithubItemParams, GithubLink,
+    GithubListParams, GithubMeta, GithubPage, GithubPrPreviewParams, GithubProjectParams,
+    GithubPull, GithubSetStateParams, GithubStatus, GithubSummary, GithubSummaryParams,
+    GithubWriteIssueParams, GithubWriteIssueStopParams, IssueDraft, Item, ItemId, Load, MadeSize,
+    Move, MoveCheck, PageAnswer, PageSuggestion, PageVisit, PhoneRemoveParams,
     PhoneSetPushKeyParams, PhoneStatus, PrPreview, Project, ProjectId, Session, SessionId,
     SessionMoveCancelParams, SessionMoveCheckParams, SessionMoveParams, SessionTakeParams,
     SlashCommand, Terminal, TerminalAttach, TerminalId, TerminalOutput, TerminalRemoved, Thread,
@@ -812,6 +813,13 @@ methods! {
     BrowserDownloads = "browser.downloads": Empty => Vec<DownloadRecord>;
     /// Always kept; a `data:` address or one over 4096 bytes is kept as only its scheme.
     BrowserAddDownload = "browser.add_download": DownloadRecord => Empty;
+    /// This connection's window has a browser, and takes `browser.asked` from here on. The last one
+    /// to say so gets them.
+    BrowserServe = "browser.serve": Empty => Empty;
+    /// Waits for the window's answer; `unavailable` while no window has a browser.
+    BrowserUse = "browser.use": BrowserUseParams => PageAnswer;
+    /// An answer nobody waits for any more is dropped.
+    BrowserAnswer = "browser.answer": BrowserAnswerParams => Empty;
     PhoneStatusGet = "phone.status": Empty => PhoneStatus;
     /// Shows a new code for one phone, in place of any before it.
     PhonePairStart = "phone.pair_start": Empty => PhoneStatus;
@@ -872,4 +880,6 @@ events! {
     OnPhoneChanged = "phone.changed": PhoneStatus;
     /// Only to the connections that asked with `load.watch`.
     OnLoad = "load.changed": Load;
+    /// Only to the last connection that sent `browser.serve`, which owes a `browser.answer`.
+    OnBrowserAsked = "browser.asked": BrowserAsked;
 }

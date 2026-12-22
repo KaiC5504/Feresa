@@ -1,7 +1,7 @@
 //! Feresa's MCP server, which each Claude chat starts as `feresa-core mcp --data-dir <dir>
 //! --thread <id>`: MCP's stdio transport (one JSON-RPC 2.0 message per line) spoken by hand, with
 //! three tools for draft issues, one that proposes issues to work on together, one that finishes
-//! the session and one that moves it to another device. Each call to the core reads `core.json`
+//! the session, one that moves it to another device and six for the window's web pages. Each call to the core reads `core.json`
 //! and opens a connection of its own, so the server outlives a core restart. Stdout carries
 //! nothing but JSON-RPC.
 
@@ -10,12 +10,12 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use feresa_protocol::{
-    ClientFrame, Device, DeviceList, DraftCreate, DraftCreateParams, DraftGet, DraftIdParams,
-    DraftPost, DraftUpdate, DraftUpdateParams, Empty, FolderAsk, FoldersParams, Hello, HelloParams,
-    MCP_SERVER, Method, MoveCheck, MoveRunning, PROTOCOL_VERSION, RunningKind, RunningThing,
-    ServerFrame, SessionFinish, SessionFinishParams, SessionMove, SessionMoveCheck,
-    SessionMoveCheckParams, SessionMoveParams, ThreadGet, ThreadGetParams, ThreadId,
-    draft_result_text,
+    BrowserUse, BrowserUseParams, ClientFrame, Device, DeviceList, DraftCreate, DraftCreateParams,
+    DraftGet, DraftIdParams, DraftPost, DraftUpdate, DraftUpdateParams, Empty, FolderAsk,
+    FoldersParams, Hello, HelloParams, MCP_SERVER, Method, MoveCheck, MoveRunning,
+    PROTOCOL_VERSION, PageAnswer, RunningKind, RunningThing, ServerFrame, SessionFinish,
+    SessionFinishParams, SessionMove, SessionMoveCheck, SessionMoveCheckParams, SessionMoveParams,
+    ThreadGet, ThreadGetParams, ThreadId, draft_result_text,
 };
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
@@ -30,7 +30,7 @@ use crate::instance::{INSTANCE_FILE, InstanceFile};
 
 /// How this server names itself to the core.
 pub(crate) const HELLO_CLIENT: &str = "feresa-mcp";
-const INSTRUCTIONS: &str = "When the owner asks for GitHub issues to be written, draft each one with draft_issue; it shows as a card they can edit. Post with post_issue only when they ask. Never use gh to create issues. When the owner asks which issues can be worked on together, call propose_issue_batch once per batch; each shows as a card they start one session and worktree from. When the work a session was started for is finished, or the owner asks whether it can be removed, call finish_session. When Feresa stopped you from deleting a folder the owner wants gone, call ask_to_delete. When the owner asks to move this session to another device, call move_session.";
+const INSTRUCTIONS: &str = "When the owner asks for GitHub issues to be written, draft each one with draft_issue; it shows as a card they can edit. Post with post_issue only when they ask. Never use gh to create issues. When the owner asks which issues can be worked on together, call propose_issue_batch once per batch; each shows as a card they start one session and worktree from. When the work a session was started for is finished, or the owner asks whether it can be removed, call finish_session. When Feresa stopped you from deleting a folder the owner wants gone, call ask_to_delete. When the owner asks to move this session to another device, call move_session. For web pages and dev servers use the browser_ tools: Feresa's own browser, which the owner watches. It holds the owner's sign-ins; use a signed-in site only as far as the task needs, and never look for cookies, tokens or passwords.";
 const BATCH_SHOWN: &str = "Shown to the owner as a card in this chat. They can untick issues and start one session and worktree for the rest, or a session each. Nothing has started yet.";
 const NO_ANSWER: &str = "Feresa did not answer in time.";
 const MOVE_ACCEPTED: &str = "The move starts when this turn ends. End your turn now.";
@@ -118,6 +118,12 @@ impl Server {
             Value::Null => json!({}),
             arguments => arguments.clone(),
         };
+        if let Some(answer) = self.browse(name, &arguments) {
+            return Ok(match answer {
+                Ok(answer) => shown(answer),
+                Err(text) => said(text, true),
+            });
+        }
         let answer = match name {
             "draft_issue" => self.draft(arguments),
             "update_draft_issue" => self.update(arguments),
@@ -128,11 +134,33 @@ impl Server {
             "move_session" => self.move_session(arguments),
             _ => return Err((INVALID_PARAMS, format!("Unknown tool {name}."))),
         };
-        let (text, is_error) = match answer {
-            Ok(text) => (text, false),
-            Err(text) => (text, true),
+        Ok(match answer {
+            Ok(text) => said(text, false),
+            Err(text) => said(text, true),
+        })
+    }
+
+    /// `None` for a tool that is not one of the browser's.
+    fn browse(&self, name: &str, arguments: &Value) -> Option<Result<PageAnswer, String>> {
+        let task = match name {
+            "browser_open" => "open",
+            "browser_read" => "read",
+            "browser_act" => "act",
+            "browser_screenshot" => "screenshot",
+            "browser_script" => "script",
+            "browser_log" => "log",
+            _ => return None,
         };
-        Ok(json!({"content": [{"type": "text", "text": text}], "isError": is_error}))
+        let mut arguments = arguments.clone();
+        if let Some(arguments) = arguments.as_object_mut() {
+            arguments.insert("tool".into(), task.into());
+        }
+        Some(parse(name, arguments).and_then(|task| {
+            self.call::<BrowserUse>(BrowserUseParams {
+                thread_id: self.thread_id.clone(),
+                task,
+            })
+        }))
     }
 
     fn draft(&self, arguments: Value) -> Result<String, String> {
@@ -292,6 +320,22 @@ impl Server {
     }
 }
 
+fn said(text: String, is_error: bool) -> Value {
+    json!({"content": [{"type": "text", "text": text}], "isError": is_error})
+}
+
+fn shown(answer: PageAnswer) -> Value {
+    let mut reply = said(answer.text, answer.failed);
+    if let (Some(image), Some(content)) = (answer.image, reply["content"].as_array_mut()) {
+        content.push(json!({
+            "type": "image",
+            "data": image.data_base64,
+            "mimeType": image.media_type,
+        }));
+    }
+    reply
+}
+
 #[derive(Deserialize)]
 struct DraftArgs {
     title: String,
@@ -439,6 +483,18 @@ fn tools() -> Value {
         "type": "string",
         "description": "The draft's id, as draft_issue answered it (d-…).",
     });
+    let page = json!({"type": "string", "description": "A page's id; default the last one used."});
+    let paged = |name: &str, description: &str| {
+        json!({
+            "name": name,
+            "description": description,
+            "inputSchema": {
+                "type": "object",
+                "properties": {"page": page},
+                "additionalProperties": false,
+            },
+        })
+    };
     json!([
         {
             "name": "draft_issue",
@@ -549,6 +605,61 @@ fn tools() -> Value {
                 "additionalProperties": false,
             },
         },
+        {
+            "name": "browser_open",
+            "description": "Open a web address, dev server or local HTML file in a new tab of Feresa's browser, or in page. Answers with the page's id and content, with refs like e12 on what can be used.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"url": {"type": "string"}, "page": page},
+                "required": ["url"],
+                "additionalProperties": false,
+            },
+        },
+        {
+            "name": "browser_read",
+            "description": "Read a page's content again.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "page": page,
+                    "from": {"type": "integer", "minimum": 0, "description": "The line to go on from."},
+                },
+                "additionalProperties": false,
+            },
+        },
+        {
+            "name": "browser_act",
+            "description": "Do one thing on a page. Answers with what is new on it.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["click", "hover", "type", "press", "select", "scroll", "wait", "back", "forward", "reload", "close"],
+                    },
+                    "at": {"type": "string", "description": "A ref, or x,y in a screenshot."},
+                    "text": {
+                        "type": "string",
+                        "description": "type: replaces the field's text. press: a key, like Enter or Ctrl+A. select: the option. scroll: up, down, or nothing to bring at into view. wait: text to wait for.",
+                    },
+                    "page": page,
+                },
+                "required": ["action"],
+                "additionalProperties": false,
+            },
+        },
+        paged("browser_screenshot", "See a page as a picture."),
+        {
+            "name": "browser_script",
+            "description": "Run JavaScript in a page and get what it returns; await works. It sees the page's DOM, not its variables or cookies.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"script": {"type": "string"}, "page": page},
+                "required": ["script"],
+                "additionalProperties": false,
+            },
+        },
+        paged("browser_log", "A page's console messages and network requests since you first used it."),
     ])
 }
 

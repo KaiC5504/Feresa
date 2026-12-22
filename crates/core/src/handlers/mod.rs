@@ -18,12 +18,13 @@ mod thread_live;
 mod threads;
 
 use feresa_protocol::{
-    ApprovalAnswer, AttachTerminal, BrowserAddDownload, BrowserBookmarks, BrowserDownloads,
-    BrowserForget, BrowserHistory, BrowserSetBookmark, BrowserSuggest, BrowserVisit, ChangesDiff,
-    ChangesDiscard, ChangesList, CoreHandover, CoreShutdown, DeviceList, DevicePairAddress,
-    DevicePairConfirm, DevicePairPick, DevicePairStart, DevicePairStop, DeviceRename, DeviceUnpair,
-    DraftCreate, DraftDiscard, DraftGet, DraftList, DraftPost, DraftUpdate, FileSearch, FilesExist,
-    FolderAsk, FolderChecksGet, FolderDelete, FolderSizes, GithubCommentAdd, GithubCountsGet,
+    ApprovalAnswer, AttachTerminal, BrowserAddDownload, BrowserAnswer, BrowserBookmarks,
+    BrowserDownloads, BrowserForget, BrowserHistory, BrowserServe, BrowserSetBookmark,
+    BrowserSuggest, BrowserUse, BrowserVisit, ChangesDiff, ChangesDiscard, ChangesList,
+    CoreHandover, CoreShutdown, DeviceList, DevicePairAddress, DevicePairConfirm, DevicePairPick,
+    DevicePairStart, DevicePairStop, DeviceRename, DeviceUnpair, DraftCreate, DraftDiscard,
+    DraftGet, DraftList, DraftPost, DraftUpdate, FileSearch, FilesExist, FolderAsk,
+    FolderChecksGet, FolderDelete, FolderSizes, GithubCommentAdd, GithubCountsGet,
     GithubCreateIssue, GithubCreatePr, GithubImage, GithubIssueGet, GithubList, GithubMetaGet,
     GithubPrPreview, GithubPullFiles, GithubPullGet, GithubSetState, GithubStatusGet,
     GithubSummaryGet, GithubWriteIssue, GithubWriteIssueStop, Hello, ImageGet, LoadWatch, MoveList,
@@ -141,6 +142,9 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<BrowserSetBookmark, _, _>(browser::set_bookmark);
     router.on::<BrowserDownloads, _, _>(browser::downloads);
     router.on::<BrowserAddDownload, _, _>(browser::add_download);
+    router.on::<BrowserServe, _, _>(browser::serve);
+    router.on::<BrowserUse, _, _>(browser::run);
+    router.on::<BrowserAnswer, _, _>(browser::answer);
     router.on::<PhoneStatusGet, _, _>(phone::status);
     router.on::<PhonePairStart, _, _>(phone::pair_start);
     router.on::<PhonePairStop, _, _>(phone::pair_stop);
