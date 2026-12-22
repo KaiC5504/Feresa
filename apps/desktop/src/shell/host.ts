@@ -52,8 +52,8 @@ export interface UpdateShell {
   onUpdateReady(handler: (ready: UpdateReady | null) => void): () => void;
   /** "Update Feresa" in the tray menu. */
   onUpdateAsked(handler: () => void): () => void;
-  /** Refused when the staged build no longer matches what was offered, `withCore` included. */
-  swapUpdate(withCore: boolean): Promise<void>;
+  /** Refused when the staged build is no longer the kind that was offered. */
+  swapUpdate(offered: Pick<UpdateReady, "with_core" | "seamless">): Promise<void>;
   undoUpdate(): Promise<void>;
   /**
    * Starts the new window and exits this one. Taking over, the new window paints while this one

@@ -175,6 +175,14 @@ pub struct Ready {
     pub manifest: Manifest,
 }
 
+impl Ready {
+    /// Whether it still is what the page offered: a core that hands over stops nothing, one that
+    /// restarts does.
+    pub fn is_kind(&self, with_core: bool, seamless: bool) -> bool {
+        self.with_core == with_core && self.seamless == seamless
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Verdict {
     Nothing,
@@ -839,6 +847,20 @@ mod tests {
             Some(None)
         );
         assert_eq!(parse_version_line("something else"), None);
+    }
+
+    #[test]
+    fn a_core_that_restarts_is_not_the_handover_the_page_offered() {
+        let staged = helper_build("c", [1, 2]);
+        let hands_over = ready(compare(&staged, &helper_installed(), false, true, false));
+        assert!(hands_over.is_kind(true, true));
+        assert!(!hands_over.is_kind(true, false) && !hands_over.is_kind(false, false));
+        let no_helper = Installed {
+            running_helper_protocol: None,
+            ..helper_installed()
+        };
+        let restarts = ready(compare(&staged, &no_helper, false, true, false));
+        assert!(restarts.is_kind(true, false) && !restarts.is_kind(true, true));
     }
 
     #[test]

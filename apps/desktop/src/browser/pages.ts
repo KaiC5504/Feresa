@@ -50,6 +50,8 @@ const opened = (id: string, url: string): PageState => ({
 
 /** How long Quit waits to hear which downloads run. */
 const DOWNLOADS_MS = 1_000;
+/** What a restart ends: a paused one may stay as it is, to go on after it. */
+const unfinished = ({ state, resumes }: Download) => state === "running" || (state === "paused" && !resumes);
 const fileName = ({ path }: Download) => path.split(/[\\/]/).pop() ?? path;
 
 /** A page that closed meanwhile refuses these calls, which leaves nothing to say to the owner. */
@@ -64,15 +66,14 @@ export function createPages(shell: BrowserShell | undefined, state: AppState, ha
   const [states, setStates] = createSignal<Record<string, PageState>>({});
   const [made, setMade] = createSignal<ReadonlyMap<string, Life>>(new Map());
   const [drafts, setDrafts] = createSignal<ReadonlyMap<string, Draft>>(new Map());
-  const [running, setRunning] = createSignal<ReadonlyMap<string, Download>>(new Map());
+  const [downloads, setDownloads] = createSignal<ReadonlyMap<string, Download>>(new Map());
   const [area, setArea] = createSignal<Area | undefined>(undefined, { equals: sameArea });
   const [screen, setScreen] = createSignal(wholeWindow(), { equals: sameArea });
   const opening = new Map<string, Promise<void>>();
   /** What each page was first asked for, to ask again when that failed. */
   const asked = new Map<string, { address: string; typed: boolean }>();
-  /** Where the pages not opened again yet go back to. */
-  const comesBackTo = new Map(Object.entries(handedOver));
-  let settled: Record<string, number> = {};
+  /** How far down each page was when last asked, while it stays at that address. */
+  const scrolls = new Map(Object.entries(handedOver));
   let placed: { id: string; at: Area } | undefined;
   /** The page that takes the keyboard once it shows, and what had the focus when it was picked. */
   let awaited: { id: string; from: Element | null } | undefined;
@@ -120,8 +121,8 @@ export function createPages(shell: BrowserShell | undefined, state: AppState, ha
 
   function open(shell: BrowserShell, id: string, address: string, typed: boolean): Promise<void> {
     asked.set(id, { address, typed });
-    if (typed) comesBackTo.delete(id);
-    const at = comesBackTo.get(id);
+    if (typed) scrolls.delete(id);
+    const at = scrolls.get(id);
     batch(() => {
       setLife(id, "opening");
       setState(opened(id, address));
@@ -129,7 +130,6 @@ export function createPages(shell: BrowserShell | undefined, state: AppState, ha
     const asking = typed ? shell.go(id, address) : at === undefined ? shell.open(id, address) : shell.open(id, address, at);
     const done = asking.then(
       () => {
-        comesBackTo.delete(id);
         if (made().has(id)) setLife(id, "open");
         else quietly(shell.close(id));
       },
@@ -171,7 +171,7 @@ export function createPages(shell: BrowserShell | undefined, state: AppState, ha
     }
     return [
       ...[...why].map(([id, why]) => ({ title: nameOf(id), why })),
-      ...[...running().values()]
+      ...[...downloads().values()]
         .filter((download) => !why.has(download.page))
         .map((download) => ({ title: `Download: ${fileName(download)}`, why: "downloading" as const })),
     ];
@@ -304,6 +304,7 @@ export function createPages(shell: BrowserShell | undefined, state: AppState, ha
     onCleanup(
       shell.onState((page) => {
         if (!made().has(page.id)) return;
+        if (page.url !== "" && page.url !== states()[page.id]?.url) scrolls.delete(page.id);
         batch(() => {
           setState(page);
           state.setPage(page.id, page.url === "" ? { title: page.title } : { url: page.url, title: page.title });
@@ -326,8 +327,8 @@ export function createPages(shell: BrowserShell | undefined, state: AppState, ha
     );
     onCleanup(
       shell.onDownload((download) =>
-        setRunning((all) =>
-          download.state === "running" ? new Map(all).set(download.id, download) : without(all, download.id),
+        setDownloads((all) =>
+          unfinished(download) ? new Map(all).set(download.id, download) : without(all, download.id),
         ),
       ),
     );
@@ -358,18 +359,18 @@ export function createPages(shell: BrowserShell | undefined, state: AppState, ha
     holding,
     /** Has the shell save the sign-ins and say how far down each page is, for `scroll`. */
     async settle() {
-      settled = {};
-      if (shell !== undefined && made().size > 0) settled = await shell.settle();
+      if (shell === undefined || made().size === 0) return;
+      for (const [id, at] of Object.entries(await shell.settle())) scrolls.set(id, at);
     },
-    /** How far down each page is, or was in the window before this one if it has not been opened since. */
+    /** How far down each page is, as last heard, also from the window before this one. */
     scroll(): Record<string, number> | undefined {
-      const all = Object.entries({ ...Object.fromEntries(comesBackTo), ...settled }).filter(([id]) => state.hasPage(id));
+      const all = [...scrolls].filter(([id]) => state.hasPage(id));
       return all.length === 0 ? undefined : Object.fromEntries(all);
     },
-    /** The files still coming down. A paused one is not: it can go on after a restart. */
-    async downloading(): Promise<string[]> {
+    /** The files Quit would end. */
+    async unfinishedDownloads(): Promise<string[]> {
       const answered = shell && (await within(shell.downloads(), DOWNLOADS_MS));
-      return (answered ?? [...running().values()]).filter((download) => download.state === "running").map(fileName);
+      return (answered ?? [...downloads().values()]).filter(unfinished).map(fileName);
     },
     /** Where the page in front goes, as `PageTab` lays it out. */
     area,

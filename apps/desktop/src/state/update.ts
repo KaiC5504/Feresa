@@ -88,16 +88,23 @@ export interface Updater {
   ready: Accessor<UpdateReady | undefined>;
   /** A window-only update waiting for a quiet moment to put itself in; nothing is shown for it. */
   waiting: Accessor<boolean>;
-  /** A window-only update a page has kept waiting long enough to offer its button, while a page still does. */
+  /** A page alone has kept the update waiting long enough to offer its button, and still does. */
   heldByPages: Accessor<boolean>;
   /** An update that restarts the core, held until nothing runs. */
   waitingForQuiet: Accessor<boolean>;
   waitForQuiet(): void;
   /** What a core restart would interrupt; empty when nothing runs. */
   running(): Promise<string>;
-  /** With the core, a seamless update hands its agents and terminals over; any other restarts it. */
-  apply(withCore: boolean): Promise<void>;
+  /**
+   * Puts in what the owner agreed to. With the core, a seamless update hands its agents and terminals
+   * over; any other restarts it. False when nothing was done, as the build ready by now is of another
+   * kind and has its own question.
+   */
+  apply(offered: UpdateReady): Promise<boolean>;
 }
+
+/** Whether both ask the same of the owner: a change of the window, a core that hands over, or one that restarts. */
+const sameKind = (a: UpdateReady, b: UpdateReady) => a.with_core === b.with_core && a.seamless === b.seamless;
 
 /** What a core from before protocol 4 answers to `core.handover`. */
 function unknownMethod(error: unknown): boolean {
@@ -160,28 +167,36 @@ export function createUpdater(
   /** Before any program is swapped, so an update put off after it has changed nothing. */
   const settlePages = async () => void (pages && (await within(pages.settle(), SETTLE_MS)));
 
-  const waits = createMemo(waiting);
+  const [waitingForQuiet, setWaitingForQuiet] = createSignal(false);
+  const [nothingRuns, setNothingRuns] = createSignal(false);
+  const waits = createMemo(() => waiting() || waitingForQuiet());
+  const heldByPageAlone = createMemo(() => held() && (waiting() || nothingRuns()));
   const [overdue, setOverdue] = createSignal(false);
   createEffect(() => {
     if (!waits()) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     // Runs on once started: an owner who keeps going back to a page would never see the button.
     createEffect(() => {
-      if (held()) timer ??= setTimeout(() => setOverdue(true), PAGE_WAIT_MS);
+      if (heldByPageAlone()) timer ??= setTimeout(() => setOverdue(true), PAGE_WAIT_MS);
     });
     onCleanup(() => {
       clearTimeout(timer);
       setOverdue(false);
     });
   });
-  const heldByPages = () => waits() && held() && overdue();
+  const heldByPages = () => overdue() && heldByPageAlone();
 
-  async function apply(withCore: boolean, takeOver: boolean) {
+  /** `calledOff` is asked once the programs are swapped; false when it was. */
+  async function apply(offered: UpdateReady, takeOver: boolean, calledOff = () => false): Promise<boolean> {
+    const { with_core: withCore, seamless } = offered;
     // A core that cannot be asked to stop would still hold the data folder when the new one starts.
     if (withCore && conn.state() !== "open")
       throw new Error("Feresa's core is not answering. Update once it is back.");
-    const seamless = withCore && ready()?.seamless === true;
-    await shell.swapUpdate(withCore);
+    await shell.swapUpdate(offered);
+    if (calledOff()) {
+      await shell.undoUpdate();
+      return false;
+    }
     let handedOver = false;
     if (withCore) {
       try {
@@ -199,6 +214,7 @@ export function createUpdater(
       dropHandover();
       throw error;
     }
+    return true;
   }
 
   /** False when the core is too old to hand over, so it has to be stopped. */
@@ -221,12 +237,12 @@ export function createUpdater(
   const disturbsNothing = () => !held() && quiet(activity.moment());
   let settling = false;
   let applying = false;
-  /** Once relaunched this window is on its way out, so only a failure lets another try. */
-  async function once(update: () => Promise<void>) {
-    if (applying) return;
+  /** Once relaunched this window is on its way out, so only one that failed or was put off lets another try. */
+  async function once(update: () => Promise<boolean>): Promise<boolean> {
+    if (applying) return true;
     applying = true;
     try {
-      await update();
+      return (applying = await update());
     } catch (error) {
       applying = false;
       throw error;
@@ -240,62 +256,68 @@ export function createUpdater(
       settling = true;
       await settlePages();
       settling = false;
-      if (applying || !waiting() || !disturbsNothing()) return;
-      const built = ready()?.built_ms;
-      void attempt("Feresa could not update itself.", () =>
-        once(() =>
-          apply(false, true).catch((error: unknown) => {
-            setFailedBuild(built);
-            throw error;
-          }),
-        ),
-      );
+      const offered = ready();
+      if (applying || offered === undefined || !waiting() || !disturbsNothing()) return;
+      void attempt("Feresa could not update itself.", async () => {
+        try {
+          await once(() => apply(offered, true, held));
+        } catch (error) {
+          setFailedBuild(offered.built_ms);
+          throw error;
+        }
+      });
     }, LOOK_EVERY_MS);
     onCleanup(() => clearInterval(timer));
   });
 
-  const applyByHand = (withCore: boolean) =>
+  const applyByHand = (offered: UpdateReady) =>
     once(async () => {
-      const built = ready()?.built_ms;
-      const offered = heldByPages();
+      await settlePages();
+      const now = ready();
+      if (now !== undefined && !sameKind(now, offered)) return false;
       try {
-        await settlePages();
-        await apply(withCore, failedBuild() === undefined);
+        return await apply(offered, failedBuild() === undefined);
       } catch (error) {
-        // Its button would try the same way for as long as a page holds it.
-        if (offered) setFailedBuild(built);
+        // While a page holds it no automatic try follows, whose failure would lead to the plain relaunch.
+        if (!offered.with_core && held()) setFailedBuild((now ?? offered).built_ms);
         throw error;
       }
     });
 
-  const agentsWorking = () =>
-    state.sessions().filter((s) => !s.archived && (s.status === "running" || s.status === "needs_you")).length;
-
   async function running() {
     const sessions = state.sessions().filter((s) => !s.archived);
+    const agents = sessions.filter((s) => s.status === "running" || s.status === "needs_you").length;
     const lists = await Promise.all(
       sessions.map((s) => conn.request("terminal.list", { session_id: s.id }).catch(() => [])),
     );
     const terminals = lists.flat().filter((t) => t.status === "running").length;
-    return runningSummary(agentsWorking(), terminals);
+    return runningSummary(agents, terminals);
   }
 
-  const [waitingForQuiet, setWaitingForQuiet] = createSignal(false);
+  async function updateIfQuiet() {
+    const quietNow = async () => (await running()) === "";
+    setNothingRuns(await quietNow());
+    if (!nothingRuns() || held()) return;
+    await settlePages();
+    if (!(await quietNow())) return;
+    const offered = ready();
+    if (applying || held() || !waitingForQuiet() || offered?.with_core !== true) return;
+    await attempt("Feresa could not update.", async () => {
+      try {
+        if (await once(() => apply(offered, failedBuild() === undefined, held))) setWaitingForQuiet(false);
+      } catch (error) {
+        setWaitingForQuiet(false);
+        throw error;
+      }
+    });
+  }
   createEffect(() => {
     if (!waitingForQuiet() || ready()?.with_core !== true) return;
     let looking = false;
     const timer = setInterval(() => {
       if (looking) return;
       looking = true;
-      void running()
-        .then(async (now) => {
-          if (now !== "" || held()) return;
-          await settlePages();
-          if (applying || held() || agentsWorking() > 0 || !waitingForQuiet()) return;
-          setWaitingForQuiet(false);
-          return attempt("Feresa could not update.", () => once(() => apply(true, failedBuild() === undefined)));
-        })
-        .finally(() => (looking = false));
+      void updateIfQuiet().finally(() => (looking = false));
     }, QUIET_EVERY_MS);
     onCleanup(() => clearInterval(timer));
   });
@@ -305,7 +327,10 @@ export function createUpdater(
     waiting,
     heldByPages,
     waitingForQuiet,
-    waitForQuiet: () => setWaitingForQuiet(true),
+    waitForQuiet() {
+      setNothingRuns(false);
+      setWaitingForQuiet(true);
+    },
     running,
     apply: applyByHand,
   };

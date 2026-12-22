@@ -46,6 +46,12 @@ describe("tauri host", () => {
     ]);
   });
 
+  it("a_swap_names_the_kind_of_update_that_was_offered", async () => {
+    invoke.mockResolvedValue(undefined);
+    await createTauriHost().swapUpdate({ with_core: true, seamless: false });
+    expect(invoke).toHaveBeenCalledExactlyOnceWith("update_swap", { withCore: true, seamless: false });
+  });
+
   it("open_external_fails_when_the_app_refuses_the_link", async () => {
     invoke.mockRejectedValue("Only web and email links open outside Feresa.");
     const host = createTauriHost();

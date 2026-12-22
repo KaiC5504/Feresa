@@ -41,7 +41,7 @@ import type { Session } from "./protocol/Session";
 import type { Thread } from "./protocol/Thread";
 import type { ThreadStatus } from "./protocol/ThreadStatus";
 import { Frame } from "./shell/Frame";
-import type { AppShell, PickerShell, UpdateShell } from "./shell/host";
+import type { AppShell, PickerShell, UpdateReady, UpdateShell } from "./shell/host";
 import { Island } from "./shell/Island";
 import { createPanelMotion, prefersReducedMotion, ToggleSlot } from "./shell/panelMotion";
 import { PanelToggle } from "./shell/PanelToggle";
@@ -62,8 +62,8 @@ type Asking =
   | { kind: "renameChat"; thread: Thread }
   | { kind: "remove"; project: Project }
   | { kind: "quit"; working: number; downloads: string[] }
-  | { kind: "update"; running: string }
-  | { kind: "updatePages"; withCore: boolean };
+  | { kind: "update"; offered: UpdateReady; running: string }
+  | { kind: "updatePages"; offered: UpdateReady };
 
 const tabStatus: Record<ThreadStatus, TabStatus | undefined> = {
   idle: undefined,
@@ -413,11 +413,14 @@ export function App(props: {
     const ready = updater?.ready();
     if (updater === undefined || ready === undefined) return;
     const restarts = ready.with_core && !ready.seamless;
-    if (!restarts && pages.holding().length > 0) return void setAsking({ kind: "updatePages", withCore: ready.with_core });
-    if (!restarts)
-      return void notice.attempt("Feresa could not update.", () => updater.apply(ready.with_core));
+    if (!restarts && pages.holding().length > 0) return void setAsking({ kind: "updatePages", offered: ready });
+    if (!restarts) return void notice.attempt("Feresa could not update.", () => update(ready));
     const running = await updater.running();
-    setAsking({ kind: "update", running });
+    setAsking({ kind: "update", offered: ready, running });
+  }
+
+  async function update(offered: UpdateReady) {
+    if (!(await updater!.apply(offered))) await askToUpdate();
   }
 
   const shell = props.shell;
@@ -443,7 +446,7 @@ export function App(props: {
   }
 
   async function askToQuit(shell: AppShell) {
-    const downloads = props.browser === undefined ? [] : await pages.downloading();
+    const downloads = props.browser === undefined ? [] : await pages.unfinishedDownloads();
     const connected = conn.state() === "open";
     const working = connected ? state.sessions().filter((s) => s.status === "running" || s.status === "needs_you").length : 0;
     if (working > 0 || downloads.length > 0) setAsking({ kind: "quit", working, downloads });
@@ -730,13 +733,13 @@ export function App(props: {
                     {handover?.nothingStopped ? "Updated, nothing was stopped" : "Feresa updated."}
                   </div>
                 </Show>
-                <Show when={updater?.waitingForQuiet() && updater.ready()}>
+                <Show when={updater?.waitingForQuiet() && !updater.heldByPages() && updater.ready()}>
                   <div class="banner app-update" role="status">
                     <span>Update waits until nothing is running</span>
                     <Button kind="primary" onClick={() => void askToUpdate()}>Update now</Button>
                   </div>
                 </Show>
-                <Show when={(!updater?.waiting() || updater.heldByPages()) && !updater?.waitingForQuiet() && updater?.ready()}>
+                <Show when={(updater?.heldByPages() || !(updater?.waiting() || updater?.waitingForQuiet())) && updater?.ready()}>
                   {(ready) => (
                     <div class="banner app-update" role="status">
                       <span>Update ready</span>
@@ -916,7 +919,8 @@ export function App(props: {
       </Show>
       <Show when={asking()} keyed>
         {(ask) => {
-          const close = () => setAsking();
+          // What it asked for may have opened the next one.
+          const close = () => setAsking((now) => (now === ask ? undefined : now));
           if (ask.kind === "rename")
             return (
               <RenameDialog
@@ -953,7 +957,7 @@ export function App(props: {
                 body={`${ask.running === "" ? "Nothing is running now." : `Running now: ${ask.running}.`} ${RESTART_STOPS}`}
                 losses={{ lead: PAGES_LOSE, names: pages.holding().map((page) => page.title) }}
                 action="Update and restart"
-                onConfirm={() => updater!.apply(true)}
+                onConfirm={() => update(ask.offered)}
                 onClose={close}
                 secondary={
                   ask.running === ""
@@ -976,7 +980,7 @@ export function App(props: {
                 losses={{ lead: PAGES_LOSE, names: pages.holding().map((page) => page.title) }}
                 action="Update"
                 cancel="Not now"
-                onConfirm={() => updater!.apply(ask.withCore)}
+                onConfirm={() => update(ask.offered)}
                 onClose={close}
               />
             );
