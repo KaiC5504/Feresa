@@ -24,6 +24,7 @@ use tauri::Url;
 
 use ask::Check;
 use files::{Files, Side};
+pub use files::{Mark, Marked, PATIENCE, held, mark, move_into_place, numbered, patiently};
 use run::{Event, Job};
 
 /// Smaller files are over before more connections help.
@@ -40,8 +41,12 @@ pub struct Request {
 /// Asked for every address, redirects included, from the downloader's own threads. The value signs
 /// the owner in: it only ever goes into the request.
 pub trait Cookies: Send + Sync {
-    fn header(&self, url: &Url) -> Option<String>;
+    /// `Err` when they cannot be had now: the address is asked again later, never without them.
+    fn header(&self, url: &Url) -> Result<Option<String>, Unanswered>;
 }
+
+#[derive(Debug)]
+pub struct Unanswered;
 
 /// A download the server has proved it sends in parts.
 #[derive(Debug)]
@@ -56,14 +61,17 @@ pub struct Progress {
     pub received: u64,
     pub total: u64,
     pub bytes_per_second: u64,
+    /// The server has turned a connection of it away since it was started.
+    pub refused: bool,
     pub state: State,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum State {
     Running,
-    /// Its files wait for `resume`, found through `unfinished`.
-    Paused,
+    /// Its files wait for `resume`, found through `unfinished`. With a reason for the owner to read
+    /// when nobody asked for it.
+    Paused(Option<String>),
     /// Where the file is: another number than asked for when its name was taken meanwhile.
     Done(PathBuf),
     /// Why, for the owner to read. What was received may still be there for another try with
@@ -167,6 +175,7 @@ pub struct Fetch {
 
 struct Standing {
     stage: Stage,
+    target: PathBuf,
     cancelled: bool,
 }
 
@@ -177,6 +186,12 @@ enum Stage {
 }
 
 impl Fetch {
+    /// Where the file will be: another number than asked for when the name was taken. Settled
+    /// before the first byte is reported.
+    pub fn target(&self) -> PathBuf {
+        lock(&self.standing).target.clone()
+    }
+
     /// `Paused` is reported once nothing touches the files any more. A download that has every byte
     /// finishes instead.
     pub fn pause(&self) {

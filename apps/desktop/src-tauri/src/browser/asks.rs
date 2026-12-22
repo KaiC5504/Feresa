@@ -1,6 +1,8 @@
 //! What pages ask the owner for: the camera and its like, or to start another program. An ask that
 //! ends in any other way than his answer is a no.
 
+use std::time::{Duration, Instant};
+
 use serde::{Deserialize, Serialize};
 use tauri::Url;
 
@@ -10,6 +12,9 @@ use crate::links;
 const MOST_OPEN: usize = 5;
 /// The most Windows passes on to a program.
 const LONGEST_ADDRESS: usize = 2048;
+/// A script can load its page again and ask again without end.
+const NO_LASTS: Duration = Duration::from_secs(10 * 60);
+const LOCAL: &str = "file://";
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -44,7 +49,23 @@ type Answer = Box<dyn FnOnce(bool)>;
 pub struct Asks {
     last: u64,
     open: Vec<(PageAsk, Vec<Answer>)>,
-    refused: Vec<(String, String, Wish)>,
+    refused: Vec<Refused>,
+}
+
+/// The owner's no, for every page of the site.
+struct Refused {
+    /// Only for this page, as local files are not one site.
+    page: Option<String>,
+    site: String,
+    wish: Wish,
+    at: Instant,
+}
+
+impl Refused {
+    fn is_for(&self, page: &str, site: &str, wish: &Wish) -> bool {
+        let of_page = self.page.as_deref().is_none_or(|of| of == page);
+        of_page && self.site == site && self.wish == *wish
+    }
 }
 
 impl Asks {
@@ -66,16 +87,16 @@ impl Asks {
             }
             return None;
         }
-        let refused = (page.to_string(), site, wish);
-        let is_refused = !by_owner && self.refused.contains(&refused);
+        self.refused.retain(|no| no.at.elapsed() < NO_LASTS);
+        let mut refused = self.refused.iter();
+        let is_refused = !by_owner && refused.any(|no| no.is_for(page, &site, &wish));
         if is_refused || self.open.iter().filter(|(ask, _)| of_page(ask)).count() >= MOST_OPEN {
             return None;
         }
         self.last += 1;
-        let (page, site, wish) = refused;
         let ask = PageAsk {
             id: self.last,
-            page,
+            page: page.into(),
             site,
             wish,
         };
@@ -88,10 +109,17 @@ impl Asks {
             return;
         };
         let (ask, answers) = self.open.remove(at);
-        let asked = (ask.page, ask.site, ask.wish);
-        self.refused.retain(|refused| *refused != asked);
+        let PageAsk {
+            page, site, wish, ..
+        } = ask;
+        self.refused.retain(|no| !no.is_for(&page, &site, &wish));
         if !allow {
-            self.refused.push(asked);
+            self.refused.push(Refused {
+                page: (site == LOCAL).then_some(page),
+                site,
+                wish,
+                at: Instant::now(),
+            });
         }
         for answer in answers {
             answer(allow);
@@ -100,7 +128,6 @@ impl Asks {
 
     /// The page shows another document, or none: the asks that ended with it.
     pub fn end(&mut self, page: &str) -> Vec<u64> {
-        self.refused.retain(|(of, ..)| of != page);
         let ended = self.open.extract_if(.., |(ask, _)| ask.page == page);
         ended.map(|(ask, _)| ask.id).collect()
     }
@@ -111,7 +138,7 @@ pub fn site(address: &str) -> Option<String> {
     let url = Url::parse(address).ok()?;
     match url.scheme() {
         "http" | "https" => Some(url.origin().ascii_serialization()),
-        "file" => Some("file://".into()),
+        "file" => Some(LOCAL.into()),
         _ => None,
     }
 }
@@ -274,8 +301,26 @@ mod tests {
         assert!(asked.add("p", CAMERA, false).is_some(), "something else");
         assert!(asked.add("p", mail(), true).is_some(), "a click");
         asked.asks.end("p");
-        assert!(asked.add("p", mail(), false).is_some(), "loaded anew");
+        assert_eq!(asked.add("p", mail(), false), None, "loaded anew");
+        assert_eq!(asked.add("q", mail(), false), None, "another page of it");
+        for no in &mut asked.asks.refused {
+            no.at = Instant::now().checked_sub(NO_LASTS).unwrap();
+        }
+        assert!(asked.add("p", mail(), false).is_some(), "long ago");
         assert!(!asked.told.borrow().contains(&true));
+    }
+
+    #[test]
+    fn a_no_to_one_local_page_is_not_for_another() {
+        let mut asks = Asks::default();
+        let add = |asks: &mut Asks, page: &str| {
+            asks.add(page, LOCAL.into(), mail(), false, Box::new(|_| ()))
+        };
+        let ask = add(&mut asks, "p").unwrap();
+        asks.answer(ask.id, false);
+        asks.end("p");
+        assert_eq!(add(&mut asks, "p"), None);
+        assert!(add(&mut asks, "q").is_some());
     }
 
     #[test]

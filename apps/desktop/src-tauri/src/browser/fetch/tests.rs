@@ -37,8 +37,8 @@ fn noise(len: usize) -> Vec<u8> {
 struct NoCookies;
 
 impl Cookies for NoCookies {
-    fn header(&self, _: &Url) -> Option<String> {
-        None
+    fn header(&self, _: &Url) -> Result<Option<String>, Unanswered> {
+        Ok(None)
     }
 }
 
@@ -53,7 +53,7 @@ fn request(server: &Server) -> Request {
 }
 
 /// The owner's Windows does not need to scan every file the tests make.
-fn unscanned(_: &Path, _: &str, _: &str) -> Marked {
+fn unscanned(_: &Path, _: &str, _: &[String]) -> Marked {
     Marked::Fine
 }
 
@@ -119,7 +119,7 @@ impl Watched {
     fn pause(&self) -> Progress {
         self.fetch.pause();
         let paused = self.end();
-        assert_eq!(paused.state, State::Paused);
+        assert_eq!(paused.state, State::Paused(None));
         paused
     }
 
@@ -245,6 +245,7 @@ fn a_server_that_refuses_more_than_two_still_finishes() {
     assert_eq!(server.site.peak.load(SeqCst), 2);
     let refused = server.site.refused.load(SeqCst);
     assert!((1..12).contains(&refused), "refused {refused} times");
+    download.until(|progress| progress.refused && progress.state == State::Running);
 }
 
 #[test]
@@ -562,7 +563,10 @@ fn a_wait_without_end_pauses_and_can_be_cancelled() {
         ..pace(2)
     };
     let download = watched(new_job(ready, &folder), Arc::new(NoCookies), impatient);
-    assert_eq!(download.end().state, State::Paused);
+    let end = download.end();
+    let why = "The server asks to come back later, so it is paused.";
+    assert_eq!(end.state, State::Paused(Some(why.into())));
+    assert!(end.refused);
     download.fetch.cancel();
     emptied(&folder);
 }
@@ -607,6 +611,7 @@ fn a_side_file_without_a_name_is_no_download() {
         check: None,
         kind: None,
         left: Vec::new(),
+        sources: Vec::new(),
     };
     fs::write(folder.path().join(".part"), b"x").unwrap();
     let text = serde_json::to_vec(&side).unwrap();
@@ -664,7 +669,7 @@ fn a_path_windows_cannot_scan_is_not_a_blocked_file() {
     let part = folder.join("setup.zip.part");
     let part = part.with_file_name(format!("{}.part", "n".repeat(60)));
     fs::write(&part, b"x").unwrap();
-    let marked = files::mark(&part, "setup.zip", "http://example.com/setup.zip");
+    let marked = files::mark(&part, "setup.zip", &["http://example.com/setup.zip".into()]);
     assert_eq!(marked, Marked::Unchecked);
 }
 
@@ -842,7 +847,8 @@ fn a_lost_server_pauses_the_download_by_itself() {
     let download = begun(&server, &folder, impatient);
     download.until(|progress| progress.received > MB as u64);
     drop(server);
-    assert_eq!(download.end().state, State::Paused);
+    let why = "Nothing came from the server for a while, so it is paused.";
+    assert_eq!(download.end().state, State::Paused(Some(why.into())));
     assert!(unfinished(folder.path())[0].received > MB as u64);
 }
 
@@ -853,9 +859,9 @@ struct Jar {
 }
 
 impl Cookies for Jar {
-    fn header(&self, url: &Url) -> Option<String> {
+    fn header(&self, url: &Url) -> Result<Option<String>, Unanswered> {
         lock(&self.asked).push(url.to_string());
-        Some(format!("sign-in=for-{}", url.port()?))
+        Ok(url.port().map(|port| format!("sign-in=for-{port}")))
     }
 }
 
@@ -987,6 +993,96 @@ fn a_finished_file_is_marked_as_downloaded() {
     assert_eq!(attributes & SPARSE, 0, "an ordinary file again");
 }
 
+/// A server for the file at an address Windows trusts, and what Windows wrote on the file.
+fn mark_after_a_redirect_from(host: &str) -> Option<String> {
+    let bytes = noise(5 * MB);
+    let files = Server::start(Served::new(bytes.clone(), &[ETAG]), Habits::default());
+    let site = Server::start(
+        Served::new(bytes, &[]),
+        Habits {
+            moved_to: Some(files.url().to_string()),
+            ..Habits::default()
+        },
+    );
+    let mut request = request(&site);
+    request.url.set_host(Some(host)).unwrap();
+    let folder = TempDir::new().unwrap();
+    let job = new_job(probe(&request, &NoCookies).unwrap(), &folder);
+    let scanned = Pace {
+        mark: files::mark,
+        ..pace(2)
+    };
+    watched(job, Arc::new(NoCookies), scanned).done();
+    fs::read_to_string(folder.path().join("setup.zip:Zone.Identifier")).ok()
+}
+
+#[test]
+fn the_address_that_sent_the_file_marks_it() {
+    let mark = mark_after_a_redirect_from("localhost").unwrap();
+    assert!(mark.contains("ZoneId=3"), "{mark}");
+}
+
+#[test]
+fn a_download_that_is_resumed_remembers_who_sent_its_first_part() {
+    let bytes = noise(6 * MB);
+    let habits = || Habits {
+        each: Some(MB as u64),
+        ..Habits::default()
+    };
+    let outside = Server::start(Served::new(bytes.clone(), &[ETAG]), habits());
+    let folder = TempDir::new().unwrap();
+    let first = begun(&outside, &folder, pace(2));
+    first.until(|progress| progress.received > 0);
+    first.pause();
+    let side = fs::read_to_string(folder.path().join("setup.zip.part.json")).unwrap();
+    let mut side: Side = serde_json::from_str(&side).unwrap();
+    assert_eq!(side.sources, [outside.url().to_string()]);
+
+    // The rest comes from this PC, where Windows warns about nothing.
+    side.url = outside.url().to_string().replace("127.0.0.1", "localhost");
+    let left = serde_json::to_vec(&side).unwrap();
+    fs::write(folder.path().join("setup.zip.part.json"), left).unwrap();
+    let scanned = Pace {
+        mark: files::mark,
+        ..pace(2)
+    };
+    assert_same(&resumed(&folder, scanned).done(), &bytes);
+    let mark = fs::read_to_string(folder.path().join("setup.zip:Zone.Identifier")).unwrap();
+    assert!(mark.contains("ZoneId=3"), "{mark}");
+}
+
+/// Cookies that cannot be had at first.
+struct Late(AtomicUsize);
+
+impl Cookies for Late {
+    fn header(&self, _: &Url) -> Result<Option<String>, Unanswered> {
+        let late = self
+            .0
+            .try_update(SeqCst, SeqCst, |left| left.checked_sub(1));
+        late.map_or(Ok(Some("sign-in=yes".into())), |_| Err(Unanswered))
+    }
+}
+
+#[test]
+fn nothing_is_asked_without_the_cookies() {
+    let bytes = noise(6 * MB);
+    let server = Server::start(Served::new(bytes.clone(), &[ETAG]), Habits::default());
+    assert!(probe(&request(&server), &Late(AtomicUsize::new(1))).is_none());
+    let folder = TempDir::new().unwrap();
+    let ready = probe(&request(&server), &Late(AtomicUsize::new(0))).unwrap();
+    let late = Arc::new(Late(AtomicUsize::new(3)));
+    assert_same(
+        &watched(new_job(ready, &folder), late, pace(2)).done(),
+        &bytes,
+    );
+    let asked = server.asked();
+    assert!(
+        asked
+            .iter()
+            .all(|asked| asked.headers["cookie"] == "sign-in=yes")
+    );
+}
+
 #[test]
 fn a_file_that_took_the_name_meanwhile_is_kept() {
     let bytes = noise(6 * MB);
@@ -1002,6 +1098,8 @@ fn a_file_that_took_the_name_meanwhile_is_kept() {
     first.until(|progress| progress.received > 0);
     let second = begun(&server, &folder, pace(2));
     fs::write(folder.path().join("setup.zip"), b"mine").unwrap();
+    second.until(|progress| progress.received > 0);
+    assert_eq!(second.fetch.target(), folder.path().join("setup (1).zip"));
     assert_same(&first.done(), &bytes);
     assert_same(&second.done(), &bytes);
     assert_eq!(fs::read(folder.path().join("setup.zip")).unwrap(), b"mine");

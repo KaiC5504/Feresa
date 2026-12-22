@@ -3,14 +3,18 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
-use std::{fs, io};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::{fs, io, process};
 
 use serde::{Deserialize, Serialize};
+
+use crate::browser::fetch::patiently;
 
 /// As long as the list itself is kept.
 const KEEP_SECONDS: u64 = 90 * 24 * 60 * 60;
 const MOST: usize = 1000;
+/// Someone who only looks at the file is soon done.
+const PATIENCE: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Known {
@@ -20,13 +24,21 @@ pub struct Known {
     /// The site it was started from, only until it is finished.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
+    /// It was the page itself that went there, and no frame in it.
+    #[serde(default)]
+    pub is_top: bool,
     pub finished: bool,
     #[serde(default)]
     pub at: u64,
 }
 
-/// `None` forgets it.
-type Change = (String, Option<Known>);
+#[derive(Debug, PartialEq)]
+pub enum Change {
+    Keep(Known),
+    Forget(String),
+    /// Every finished one.
+    ForgetEnded,
+}
 
 /// The file, and what is still to be written to it in the order it happened.
 pub struct Record {
@@ -44,23 +56,25 @@ impl Record {
         }
     }
 
-    pub fn add(&self, id: String, known: Option<Known>) {
-        lock(&self.changes).push((id, known));
+    pub fn add(&self, change: Change) {
+        lock(&self.changes).push(change);
     }
 
     pub fn save(&self) {
         let _one = lock(&self.saving);
         let changes = std::mem::take(&mut *lock(&self.changes));
-        if !changes.is_empty()
-            && let Err(err) = write(&self.file, changes)
-        {
+        if changes.is_empty() {
+            return;
+        }
+        if let Err(err) = write(&self.file, &changes) {
             eprintln!("the list of downloads could not be saved: {err}");
+            lock(&self.changes).splice(0..0, changes);
         }
     }
 
     pub fn read(&self) -> Vec<Known> {
         self.save();
-        read(&self.file)
+        read(&self.file).unwrap_or_default()
     }
 }
 
@@ -68,63 +82,105 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn read(file: &Path) -> Vec<Known> {
-    let text = fs::read(file).unwrap_or_default();
-    serde_json::from_slice(&text).unwrap_or_default()
+/// An error is not an empty list: the next write would make it one.
+fn read(file: &Path) -> io::Result<Vec<Known>> {
+    match patiently(PATIENCE, || fs::read(file)) {
+        Ok(text) => Ok(serde_json::from_slice(&text).unwrap_or_default()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(err) => Err(err),
+    }
 }
 
-fn write(file: &Path, changes: Vec<Change>) -> io::Result<()> {
+fn write(file: &Path, changes: &[Change]) -> io::Result<()> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     let now = now.map_or(0, |since| since.as_secs());
-    let mut all = read(file);
+    let mut all = read(file)?;
     let before = all.clone();
     all.retain(|other| now.saturating_sub(other.at) < KEEP_SECONDS);
-    for (id, known) in changes {
-        all.retain(|other| other.id != id);
-        all.extend(known.map(|known| Known { at: now, ..known }));
+    for change in changes {
+        match change {
+            Change::Keep(known) => {
+                all.retain(|other| other.id != known.id);
+                let mut known = known.clone();
+                known.at = now;
+                all.push(known);
+            }
+            Change::Forget(id) => all.retain(|other| other.id != *id),
+            Change::ForgetEnded => all.retain(|other| !other.finished),
+        }
     }
     if all == before {
         return Ok(());
     }
     let extra = all.len().saturating_sub(MOST);
     all.drain(..extra);
-    let temp = file.with_extension("tmp");
+    // During an update two of them write.
+    let temp = file.with_extension(format!("{}.tmp", process::id()));
     fs::write(&temp, serde_json::to_vec(&all)?)?;
-    fs::rename(&temp, file)
+    patiently(PATIENCE, || fs::rename(&temp, file)).inspect_err(|_| {
+        let _ = fs::remove_file(&temp);
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    use std::os::windows::fs::OpenOptionsExt;
+
     use super::*;
+
+    fn known(id: &str, finished: bool) -> Known {
+        Known {
+            id: id.into(),
+            page: "p".into(),
+            path: format!(r"C:\{id}.zip").into(),
+            from: None,
+            is_top: false,
+            finished,
+            at: 0,
+        }
+    }
+
+    fn ids(record: &Record) -> Vec<(String, bool)> {
+        let all = record.read().into_iter();
+        all.map(|it| (it.id, it.finished)).collect()
+    }
 
     #[test]
     fn a_download_is_known_until_it_is_forgotten() {
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("downloads.json");
-        let known = |id: &str, finished| Known {
-            id: id.into(),
-            page: "p".into(),
-            path: format!(r"C:\{id}.zip").into(),
-            from: None,
-            finished,
-            at: 0,
-        };
         let record = Record::new(file.clone());
-        let add = |id: &str, known| record.add(id.into(), known);
         assert_eq!(record.read(), []);
-        add("a", Some(known("a", false)));
-        add("b", Some(known("b", false)));
-        add("a", Some(known("a", true)));
-        let ids = |all: &[Known]| -> Vec<(String, bool)> {
-            all.iter().map(|it| (it.id.clone(), it.finished)).collect()
-        };
-        assert_eq!(
-            ids(&record.read()),
-            [("b".into(), false), ("a".into(), true)]
-        );
-        add("b", None);
-        assert_eq!(ids(&record.read()), [("a".into(), true)]);
+        record.add(Change::Keep(known("a", false)));
+        record.add(Change::Keep(known("b", false)));
+        record.add(Change::Keep(known("a", true)));
+        assert_eq!(ids(&record), [("b".into(), false), ("a".into(), true)]);
+        record.add(Change::ForgetEnded);
+        assert_eq!(ids(&record), [("b".into(), false)]);
+        record.add(Change::Forget("b".into()));
+        assert_eq!(record.read(), []);
+        record.add(Change::Keep(known("c", true)));
+        record.save();
         fs::write(&file, "damaged").unwrap();
         assert_eq!(record.read(), []);
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_list_that_cannot_be_read_is_not_written_over() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("downloads.json");
+        let record = Record::new(file.clone());
+        record.add(Change::Keep(known("a", true)));
+        record.save();
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&file)
+            .unwrap();
+        record.add(Change::Keep(known("b", true)));
+        record.save();
+        drop(held);
+        assert_eq!(ids(&record), [("a".into(), true), ("b".into(), true)]);
     }
 }

@@ -3,11 +3,27 @@ use std::rc::Rc;
 
 use super::*;
 
-#[derive(Clone, Default)]
-struct Heard {
+#[derive(Clone)]
+pub struct Heard {
     said: Rc<RefCell<Vec<&'static str>>>,
-    finished: Rc<Cell<bool>>,
-    received: Rc<Cell<u64>>,
+    pub finished: Rc<Cell<bool>>,
+    pub received: Rc<Cell<u64>>,
+    pub total: Rc<Cell<Option<u64>>>,
+    can_resume: Rc<Cell<bool>>,
+    fast_target: Rc<RefCell<PathBuf>>,
+}
+
+impl Default for Heard {
+    fn default() -> Self {
+        Heard {
+            said: Rc::default(),
+            finished: Rc::default(),
+            received: Rc::default(),
+            total: Rc::new(Cell::new(Some(SIZE))),
+            can_resume: Rc::new(Cell::new(true)),
+            fast_target: Rc::new(RefCell::new(target())),
+        }
+    }
 }
 
 struct Own(Heard);
@@ -18,7 +34,7 @@ impl Heard {
         self.said.borrow_mut().push(what);
     }
 
-    fn take(&self) -> Vec<&'static str> {
+    pub fn take(&self) -> Vec<&'static str> {
         std::mem::take(&mut *self.said.borrow_mut())
     }
 }
@@ -28,8 +44,9 @@ impl Browsers for Own {
         self.0.hear("browser's paused");
     }
 
-    fn resume(&self) {
+    fn resume(&self) -> bool {
         self.0.hear("browser's resumed");
+        self.0.can_resume.get()
     }
 
     fn cancel(&self) {
@@ -38,6 +55,10 @@ impl Browsers for Own {
 
     fn received(&self) -> u64 {
         self.0.received.get()
+    }
+
+    fn total(&self) -> Option<u64> {
+        self.0.total.get()
     }
 
     fn has_finished(&self) -> bool {
@@ -53,9 +74,13 @@ impl Fast for Ours {
     fn cancel(&self) {
         self.0.hear("fast cancelled");
     }
+
+    fn target(&self) -> PathBuf {
+        self.0.fast_target.borrow().clone()
+    }
 }
 
-const SIZE: u64 = 8_000_000;
+pub const SIZE: u64 = 8_000_000;
 
 fn from_page(host: &str) -> Start {
     Start {
@@ -63,13 +88,14 @@ fn from_page(host: &str) -> Start {
         host: host.into(),
         url: "https://a.com/a.zip".into(),
         addresses: vec![Url::parse("https://a.com/a.zip").unwrap()],
-        from: Some("https://a.com".into()),
+        from: Some("https://a.com/list?of=files".into()),
+        is_top: true,
         total: Some(SIZE),
     }
 }
 
 /// A download that WebView2 has, as `a.zip`.
-fn begun() -> (Downloads, Heard) {
+pub fn begun() -> (Downloads, Heard) {
     let (mut downloads, heard) = (Downloads::default(), Heard::default());
     assert!(downloads.start("d", from_page("p")));
     downloads.begin("d", target(), work(), Box::new(Own(heard.clone())));
@@ -89,10 +115,17 @@ fn on_trial() -> (Downloads, Heard) {
 /// The same with the fast one in charge.
 fn taken_over() -> (Downloads, Heard) {
     let (mut downloads, heard) = on_trial();
+    has_tried_for(&mut downloads, 1);
     downloads.fast_report("d", 1, at(1_000_000, State::Running));
     downloads.take_next();
     heard.take();
     (downloads, heard)
+}
+
+fn has_tried_for(downloads: &mut Downloads, seconds: u64) {
+    if let Engine::Browser(_, Some(trial)) = &mut downloads.all.get_mut("d").unwrap().engine {
+        trial.has_run(Duration::from_secs(seconds));
+    }
 }
 
 fn target() -> PathBuf {
@@ -108,6 +141,7 @@ fn at(received: u64, state: State) -> Progress {
         received,
         total: SIZE,
         bytes_per_second: 7,
+        refused: false,
         state,
     }
 }
@@ -142,6 +176,7 @@ fn a_download_the_probe_refuses_stays_with_webview2() {
         id: "d".into(),
         work: work(),
         path: target(),
+        again: false,
     };
     assert_eq!(next.last(), Some(&moves));
     downloads.moved("d", Ok(target()));
@@ -152,8 +187,9 @@ fn a_download_the_probe_refuses_stays_with_webview2() {
 #[test]
 fn taking_over_shows_one_download_not_two() {
     let (mut downloads, heard) = on_trial();
-    downloads.fast_report("d", 1, at(0, State::Running));
-    assert_eq!(heard.take(), [""; 0], "it has shown nothing yet");
+    downloads.fast_report("d", 1, at(500_000, State::Running));
+    assert_eq!(heard.take(), [""; 0], "it is not clear yet");
+    has_tried_for(&mut downloads, 1);
     downloads.fast_report("d", 1, at(1_000_000, State::Running));
     assert_eq!(heard.take(), ["browser's cancelled"]);
     // WebView2 still says how its own ended.
@@ -197,13 +233,9 @@ fn only_webview2s_own_download_ends_when_it_is_cancelled_there() {
 fn whichever_finishes_first_leaves_one_file() {
     let (mut downloads, heard) = on_trial();
     heard.finished.set(true);
-    downloads.fast_report("d", 1, at(1_000_000, State::Running));
-    assert_eq!(
-        heard.take(),
-        ["fast cancelled"],
-        "WebView2's is whole already"
-    );
+    heard.received.set(SIZE);
     downloads.browser_state("d", BrowserState::Finished);
+    assert_eq!(heard.take(), ["fast cancelled"]);
     downloads.moved("d", Ok(target()));
     downloads.take_next();
     let second = PathBuf::from(r"C:\down\a (1).zip");
@@ -212,17 +244,125 @@ fn whichever_finishes_first_leaves_one_file() {
 }
 
 #[test]
-fn one_that_is_more_than_half_done_is_not_started_over() {
+fn a_fast_one_that_is_not_faster_or_is_turned_away_leaves_and_is_not_tried_again() {
+    for (seconds, refused) in [(6, false), (0, true)] {
+        let (mut downloads, heard) = on_trial();
+        *heard.fast_target.borrow_mut() = r"C:\down\a (1).zip".into();
+        has_tried_for(&mut downloads, seconds);
+        heard.received.set(SIZE / 2);
+        let progress = at(1_000_000, State::Running);
+        downloads.fast_report(
+            "d",
+            1,
+            Progress {
+                refused,
+                ..progress
+            },
+        );
+        assert_eq!(heard.take(), ["fast cancelled"]);
+        let gone = Next::AwaitGone(r"C:\down\a (1).zip".into());
+        assert_eq!(downloads.take_next(), [gone]);
+        assert!(!downloads.unfinished()[0].resumes);
+        downloads.browser_state("d", BrowserState::Paused);
+        downloads.browser_state("d", BrowserState::Running);
+        let next = downloads.take_next();
+        assert!(!next.iter().any(|it| matches!(it, Next::Probe { .. })));
+    }
+}
+
+#[test]
+fn a_fast_one_with_another_number_is_found_again_after_a_pause() {
     let (mut downloads, heard) = on_trial();
-    heard.received.set(SIZE / 2 + 1);
+    let other = PathBuf::from(r"C:\down\a (1).zip");
+    *heard.fast_target.borrow_mut() = other.clone();
+    has_tried_for(&mut downloads, 1);
     downloads.fast_report("d", 1, at(1_000_000, State::Running));
-    assert_eq!(heard.take(), ["fast cancelled"]);
-    assert!(!downloads.unfinished()[0].resumes);
+    assert_eq!(downloads.path("d"), Some(other.clone()));
+    let next = downloads.take_next();
+    let kept = next.iter().find_map(|next| match next {
+        Next::Record(Change::Keep(known)) => Some(known),
+        _ => None,
+    });
+    let kept = kept.unwrap();
+    assert_eq!((&kept.path, kept.is_top), (&other, true));
+    assert_eq!(kept.from.as_deref(), Some("https://a.com"));
+}
+
+#[test]
+fn one_that_takes_over_before_it_has_its_name_tells_it_later() {
+    let (mut downloads, heard) = on_trial();
+    downloads.browser_state("d", BrowserState::Interrupted("lost".into()));
+    let other = PathBuf::from(r"C:\down\a (1).zip");
+    *heard.fast_target.borrow_mut() = other.clone();
+    downloads.fast_report("d", 1, at(5, State::Running));
+    assert_eq!(downloads.path("d"), Some(other));
+}
+
+#[test]
+fn a_pause_nobody_asked_for_says_why() {
+    let (mut downloads, _) = taken_over();
+    downloads.fast_report("d", 1, at(5, State::Paused(Some("Too busy.".into()))));
+    let next = downloads.take_next();
+    assert_eq!(next.last(), Some(&Next::Say("a.zip: Too busy.".into())));
+    assert_eq!(downloads.state("d"), Some(Shown::Paused));
+}
+
+#[test]
+fn a_whole_file_somebody_holds_is_moved_later_and_never_given_up() {
+    let (mut downloads, _) = begun();
+    downloads.browser_state("d", BrowserState::Finished);
+    downloads.take_next();
+    let not_moved = |is_held| {
+        Err(NotMoved {
+            why: "Try later.".into(),
+            is_held,
+        })
+    };
+    assert!(!downloads.is_at_rest());
+    downloads.moved("d", not_moved(true));
+    let next = downloads.take_next();
+    assert!(matches!(
+        next[..],
+        [Next::Say(_), Next::Move { again: true, .. }]
+    ));
+    assert!(downloads.is_at_rest(), "the next start can do it");
+    downloads.moved("d", not_moved(true));
+    assert!(matches!(
+        downloads.take_next()[..],
+        [Next::Move { again: true, .. }]
+    ));
+    assert!(downloads.cancel("d").is_err());
+    downloads.moved("d", not_moved(false));
+    let next = downloads.take_next();
+    assert!(matches!(&next[..], [Next::Tell(it), Next::Say(_)] if it.state == Shown::Failed));
+}
+
+#[test]
+fn a_download_that_cannot_go_on_says_so() {
+    let (mut downloads, heard) = begun();
+    downloads.browser_state("d", BrowserState::Paused);
+    heard.can_resume.set(false);
+    assert!(downloads.resume("d").is_err());
+    heard.can_resume.set(true);
+    assert_eq!(downloads.resume("d"), Ok(()));
+}
+
+#[test]
+fn only_what_has_ended_is_forgotten() {
+    let (mut downloads, _) = begun();
+    for (id, state) in [("done", Shown::Done), ("failed", Shown::Failed)] {
+        let entry = Entry::new("u".into(), "p".into(), Engine::Over, state);
+        downloads.all.insert(id.into(), entry);
+    }
+    downloads.take_next();
+    downloads.forget_ended();
+    assert_eq!(downloads.take_next(), [Next::Record(Change::ForgetEnded)]);
+    assert_eq!(downloads.all.keys().collect::<Vec<_>>(), ["d"]);
 }
 
 #[test]
 fn one_on_trial_that_gives_up_changes_nothing() {
-    for state in [State::Paused, State::Failed("no".into())] {
+    for state in [State::Paused(None), State::Failed("no".into())] {
         let (mut downloads, heard) = on_trial();
         downloads.fast_report("d", 1, at(0, state));
         assert_eq!(heard.take(), ["fast cancelled"]);
@@ -259,10 +399,10 @@ fn a_browser_that_dies_ends_its_downloads_and_leaves_the_fast_ones() {
 #[test]
 fn after_a_cancel_only_a_finished_file_is_told() {
     let (mut downloads, heard) = taken_over();
-    downloads.cancel("d");
+    downloads.cancel("d").unwrap();
     assert_eq!(heard.take(), ["fast cancelled"]);
     assert_eq!(states(&mut downloads), [Shown::Cancelled]);
-    downloads.fast_report("d", 1, at(5, State::Paused));
+    downloads.fast_report("d", 1, at(5, State::Paused(None)));
     downloads.fast_report("d", 1, at(5, State::Failed("no".into())));
     assert_eq!(downloads.take_next(), []);
     downloads.fast_report("d", 1, at(SIZE, State::Done(target())));
@@ -272,7 +412,7 @@ fn after_a_cancel_only_a_finished_file_is_told() {
 #[test]
 fn a_pause_while_the_server_is_asked_keeps_it_with_webview2_until_it_goes_on() {
     let (mut downloads, heard) = begun();
-    downloads.pause("d");
+    downloads.pause("d").unwrap();
     downloads.browser_state("d", BrowserState::Paused);
     let paused = downloads.unfinished();
     assert_eq!((paused[0].state, paused[0].resumes), (Shown::Paused, false));
@@ -280,7 +420,7 @@ fn a_pause_while_the_server_is_asked_keeps_it_with_webview2_until_it_goes_on() {
     downloads.try_fast("d", 1, Box::new(Ours(heard.clone())));
     assert_eq!(heard.take(), ["browser's paused", "fast cancelled"]);
     downloads.take_next();
-    downloads.resume("d");
+    downloads.resume("d").unwrap();
     downloads.browser_state("d", BrowserState::Running);
     let next = downloads.take_next();
     assert!(matches!(next.last(), Some(Next::Probe { run: 3, .. })));
@@ -289,18 +429,18 @@ fn a_pause_while_the_server_is_asked_keeps_it_with_webview2_until_it_goes_on() {
 #[test]
 fn a_paused_fast_one_goes_on_once_however_often_it_is_asked() {
     let (mut downloads, heard) = taken_over();
-    downloads.pause("d");
-    downloads.fast_report("d", 1, at(2_000_000, State::Paused));
+    downloads.pause("d").unwrap();
+    downloads.fast_report("d", 1, at(2_000_000, State::Paused(None)));
     assert_eq!(states(&mut downloads), [Shown::Paused]);
     assert!(!downloads.holds("p") && downloads.is_at_rest());
-    downloads.resume("d");
-    downloads.resume("d");
+    downloads.resume("d").unwrap();
+    downloads.resume("d").unwrap();
     let next = downloads.take_next();
     let ups = next.iter().filter(|it| matches!(it, Next::TakeUp(_)));
     assert_eq!(ups.count(), 1);
     assert_eq!(downloads.takes_up("d"), Some(2));
     downloads.took_up("d", target(), Box::new(Ours(heard)));
-    downloads.fast_report("d", 1, at(5, State::Paused));
+    downloads.fast_report("d", 1, at(5, State::Paused(None)));
     assert_eq!(downloads.take_next(), [], "from before the pause");
     downloads.fast_report("d", 2, at(SIZE, State::Done(target())));
     assert_eq!(states(&mut downloads), [Shown::Done]);
@@ -309,11 +449,11 @@ fn a_paused_fast_one_goes_on_once_however_often_it_is_asked() {
 #[test]
 fn one_cancelled_while_it_is_taken_up_is_not_started_again() {
     let (mut downloads, _) = taken_over();
-    downloads.pause("d");
-    downloads.fast_report("d", 1, at(2_000_000, State::Paused));
-    downloads.resume("d");
+    downloads.pause("d").unwrap();
+    downloads.fast_report("d", 1, at(2_000_000, State::Paused(None)));
+    downloads.resume("d").unwrap();
     downloads.take_next();
-    downloads.cancel("d");
+    downloads.cancel("d").unwrap();
     let next = downloads.take_next();
     assert!(next.contains(&Next::RemoveLeft(target())));
     assert_eq!(downloads.takes_up("d"), None);
@@ -381,6 +521,7 @@ fn what_an_earlier_feresa_left_keeps_its_id_and_shows_once() {
         page: "gone".into(),
         path: target(),
         from: None,
+        is_top: false,
         finished: false,
         at: 0,
     }];
@@ -433,37 +574,7 @@ fn one_without_an_address_to_ask_again_or_a_size_is_not_probed() {
         let mut downloads = Downloads::default();
         downloads.start("d", start);
         downloads.begin("d", target(), work(), Box::new(Own(Heard::default())));
-        assert!(matches!(downloads.take_next()[..], [Next::Tell(_)]));
+        let next = downloads.take_next();
+        assert!(!next.iter().any(|it| matches!(it, Next::Probe { .. })));
     }
-}
-
-#[test]
-fn a_program_windows_does_not_know_is_asked_about_on_its_page() {
-    let (mut downloads, heard) = begun();
-    downloads.take_next();
-    let mut look = |waited: Duration, front: Option<&str>, is_open: bool| {
-        for entry in downloads.all.values_mut() {
-            if let Some(since) = &mut entry.whole_since {
-                *since = Instant::now().checked_sub(waited).unwrap();
-            }
-        }
-        downloads.look_for_held(front, |_| is_open);
-        downloads.take_next()
-    };
-    let asks = [Next::AskAboutHeld("p".into())];
-    assert_eq!(look(HELD_AFTER, Some("p"), true), [], "not whole yet");
-    heard.received.set(SIZE);
-    assert_eq!(look(HELD_AFTER, Some("p"), true), [], "just whole");
-    let first = look(HELD_AFTER, Some("p"), true);
-    assert!(matches!(first[0], Next::Say(_)));
-    assert_eq!(first[1..], asks);
-    assert_eq!(look(HELD_AFTER, Some("p"), true), []);
-    assert_eq!(look(HELD_AFTER, Some("q"), true), []);
-    assert_eq!(look(HELD_AFTER, Some("p"), true), asks, "back at the page");
-    assert_eq!(look(HELD_AFTER, None, false), []);
-    let last = look(LOST_AFTER, None, false);
-    assert!(
-        matches!(&last[..], [Next::Clear(_), Next::Forget(_), Next::Tell(it), Next::Say(_)]
-        if it.state == Shown::Failed)
-    );
 }

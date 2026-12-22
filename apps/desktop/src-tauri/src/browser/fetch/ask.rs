@@ -94,6 +94,8 @@ pub struct Found {
 
 /// The whole file on its way in one answer.
 pub struct Whole {
+    /// The address that sends it.
+    pub source: Url,
     pub size: u64,
     pub check: Check,
     pub kind: Option<String>,
@@ -114,6 +116,8 @@ pub enum Trouble {
     NoPart,
     /// Too many connections or requests, and how long to stay away.
     Busy(Option<Duration>),
+    /// Nobody could say which cookies to send, and without them another answer can come.
+    NoCookies,
     /// Any other status than the file.
     Answered(u16),
     /// Not one that sends this file in parts and says which version it is.
@@ -171,7 +175,7 @@ pub fn look(request: &Request, cookies: &dyn Cookies, pace: &Pace) -> Result<Fou
 pub fn whole(request: &Request, cookies: &dyn Cookies, pace: &Pace) -> Result<Whole, Trouble> {
     let agent = agent(pace);
     let direct = |url: &Url| !proxy::applies(url);
-    let (_, body) = follow(&agent, request, cookies, &request.url, None, None, &direct)?;
+    let (source, body) = follow(&agent, request, cookies, &request.url, None, None, &direct)?;
     if let Some(trouble) = turned_away(&body) {
         return Err(trouble);
     }
@@ -186,6 +190,7 @@ pub fn whole(request: &Request, cookies: &dyn Cookies, pace: &Pace) -> Result<Wh
     }
     let kind = kind(headers);
     Ok(Whole {
+        source,
         size,
         check,
         kind,
@@ -247,7 +252,7 @@ fn follow(
         {
             asked = asked.header(REFERER, referer);
         }
-        if let Some(cookie) = cookies.header(&url) {
+        if let Some(cookie) = cookies.header(&url).map_err(|_| Trouble::NoCookies)? {
             let mut cookie = HeaderValue::from_str(&cookie).map_err(|_| Trouble::Unusable)?;
             cookie.set_sensitive(true);
             asked = asked.header(COOKIE, cookie);

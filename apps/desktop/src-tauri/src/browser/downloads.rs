@@ -1,8 +1,12 @@
 //! The downloads, and which of two downloaders has each: WebView2's own, or Feresa's once it has
 //! proved itself beside it. Whoever has it, the interface sees one download under one id.
 
+mod entry;
+mod held;
 pub mod kept;
 pub mod names;
+mod trial;
+pub mod work;
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -12,15 +16,13 @@ use serde::{Deserialize, Serialize};
 use tauri::Url;
 
 use super::fetch::{Fetch, Progress, State};
-use kept::Known;
+use entry::{Engine, Entry};
+use kept::{Change, Known};
+pub use trial::MEASURED_OVER;
+use trial::{Trial, Verdict};
 
 /// How often the interface hears how far one is.
 pub const TOLD_EVERY: Duration = Duration::from_millis(250);
-const SPEED_OVER: Duration = Duration::from_secs(3);
-/// WebView2 keeps a program Windows does not know until the owner decides, and says nothing. A virus
-/// scanner can hold up any file for a while too.
-const HELD_AFTER: Duration = Duration::from_secs(5);
-const LOST_AFTER: Duration = Duration::from_secs(60);
 
 /// A page can start them in a loop.
 const MOST_AT_ONCE: usize = 10;
@@ -65,9 +67,12 @@ pub enum DownloadAction {
 /// WebView2's download.
 pub trait Browsers {
     fn pause(&self);
-    fn resume(&self);
+    /// False when it cannot go on.
+    fn resume(&self) -> bool;
     fn cancel(&self);
     fn received(&self) -> u64;
+    /// Some servers do not say, and then it is known only at the end.
+    fn total(&self) -> Option<u64>;
     fn has_finished(&self) -> bool;
 }
 
@@ -75,6 +80,8 @@ pub trait Browsers {
 pub trait Fast {
     fn pause(&self);
     fn cancel(&self);
+    /// It can take another number of the name than it was given.
+    fn target(&self) -> PathBuf;
 }
 
 impl Fast for Fetch {
@@ -84,6 +91,10 @@ impl Fast for Fetch {
 
     fn cancel(&self) {
         Fetch::cancel(self);
+    }
+
+    fn target(&self) -> PathBuf {
+        Fetch::target(self)
     }
 }
 
@@ -98,59 +109,28 @@ pub enum BrowserState {
     Failed(String),
 }
 
-enum Engine {
-    /// It has no name yet.
-    Starting,
-    Browser(Box<dyn Browsers>, Option<Box<dyn Fast>>),
-    Fast(Box<dyn Fast>),
-    /// Its files wait in the folder, and nothing works on them.
-    Left,
-    /// WebView2 is done with the file, which moves to its name.
-    Moving,
-    Over,
-}
-
-struct Entry {
-    page: String,
-    /// The page whose window WebView2 downloads it for.
-    host: String,
-    url: String,
-    /// Where the fast downloader could ask for it, the best first.
-    addresses: Vec<Url>,
-    /// The page that started it.
-    from: Option<String>,
-    path: PathBuf,
-    /// The folder WebView2 writes it in.
-    work: PathBuf,
-    engine: Engine,
-    /// Reports of any other try are old.
-    run: u64,
-    state: Shown,
-    received: u64,
-    total: Option<u64>,
-    /// What WebView2 had when the other took over, so that the interface sees no step back.
-    had: u64,
-    /// What the fast one said last.
-    fast: u64,
-    seen: VecDeque<(Instant, u64)>,
-    told: Option<Instant>,
-    whole_since: Option<Instant>,
-    said_held: bool,
-    /// WebView2's own question is open on its page.
-    asking: bool,
-}
-
 /// What has to be done outside of here, in this order.
 #[derive(Debug, PartialEq)]
 pub enum Next {
     Tell(Download),
     Say(String),
-    /// Moves WebView2's finished file.
+    /// Moves WebView2's finished file, after a moment if somebody held it just now.
     Move {
         id: String,
         work: PathBuf,
         path: PathBuf,
+        again: bool,
     },
+    /// The size of the one in this folder is known now.
+    NoteTotal(PathBuf, u64),
+    /// WebView2 told no size, and no more bytes come.
+    LookWhetherWhole {
+        id: String,
+        work: PathBuf,
+        path: PathBuf,
+    },
+    /// The one in this folder is whole, but still WebView2's.
+    KeepWhole(PathBuf, PathBuf),
     /// WebView2 needs its folder no more.
     Clear(PathBuf),
     /// A second copy of a finished file.
@@ -170,10 +150,21 @@ pub enum Next {
     RemoveLeft(PathBuf),
     /// The fast downloader is taking its files away.
     AwaitGone(PathBuf),
-    Keep(Known),
-    Forget(String),
+    Record(Change),
     /// Only WebView2 itself can ask the owner about it.
     AskAboutHeld(String),
+    /// Makes the kept window a page again, beside the one that started its download.
+    OpenAgain {
+        host: String,
+        beside: String,
+    },
+}
+
+/// Why a whole file is not at its name yet.
+pub struct NotMoved {
+    pub why: String,
+    /// Somebody else has it open, which ends.
+    pub is_held: bool,
 }
 
 #[derive(Default)]
@@ -189,6 +180,7 @@ pub struct Start {
     pub url: String,
     pub addresses: Vec<Url>,
     pub from: Option<String>,
+    pub is_top: bool,
     pub total: Option<u64>,
 }
 
@@ -224,6 +216,7 @@ impl Downloads {
             host: start.host,
             addresses: start.addresses,
             from: start.from,
+            is_top: start.is_top,
             total: start.total,
             ..Entry::new(start.url, PathBuf::new(), Engine::Starting, Shown::Running)
         };
@@ -244,6 +237,8 @@ impl Downloads {
         entry.path = path;
         entry.work = work;
         entry.engine = Engine::Browser(own, None);
+        let known = entry.known(id, false);
+        self.next.push(Next::Record(Change::Keep(known)));
         self.tell(id);
         self.probe(id);
     }
@@ -260,6 +255,7 @@ impl Downloads {
         if let Some(entry) = self.all.get_mut(id)
             && entry.total.is_some()
             && !entry.addresses.is_empty()
+            && !entry.tried
         {
             entry.run += 1;
             let (id, run) = (id.to_string(), entry.run);
@@ -275,15 +271,41 @@ impl Downloads {
         wants.then(|| entry.path.clone())
     }
 
-    /// Lets the fast one run beside WebView2's until its first bytes are in.
+    /// Lets the fast one run beside WebView2's until it is clear which is over first.
     pub fn try_fast(&mut self, id: &str, run: u64, fast: Box<dyn Fast>) {
         let wanted = self.wants_fast(id, run).is_some();
         match self.all.get_mut(id) {
             Some(Entry {
-                engine: Engine::Browser(_, trial),
+                engine: Engine::Browser(own, trial),
+                first,
                 ..
-            }) if wanted => *trial = Some(fast),
+            }) if wanted => {
+                let had = own.received();
+                let alone = first.map_or(0.0, |(since, before)| {
+                    let time = since.elapsed().max(MEASURED_OVER / 2);
+                    had.saturating_sub(before) as f64 / time.as_secs_f64()
+                });
+                *trial = Some(Trial::new(fast, had, alone));
+            }
             _ => fast.cancel(),
+        }
+    }
+
+    /// Ends a trial whose outcome is clear.
+    fn judge(&mut self, id: &str) {
+        let Some(entry) = self.all.get_mut(id) else {
+            return;
+        };
+        let (Engine::Browser(own, Some(trial)), Some(total)) = (&entry.engine, entry.total) else {
+            return;
+        };
+        match trial.verdict(own.received(), total) {
+            Verdict::Wait => {}
+            Verdict::Wins => self.take_over(id),
+            Verdict::Loses => {
+                entry.tried = true;
+                self.end_trial(id);
+            }
         }
     }
 
@@ -295,7 +317,13 @@ impl Downloads {
             return;
         }
         entry.received = received;
+        if received > 0 {
+            entry.first.get_or_insert((Instant::now(), received));
+        }
+        let note = entry.read_total();
+        self.next.extend(note);
         self.tell_now_and_then(id);
+        self.judge(id);
     }
 
     pub fn browser_state(&mut self, id: &str, state: BrowserState) {
@@ -306,10 +334,13 @@ impl Downloads {
             return;
         };
         match state {
-            BrowserState::Cancelled => self.cancel(id),
+            BrowserState::Cancelled => {
+                let _ = self.cancel(id);
+            }
             BrowserState::Running => {
                 let was = std::mem::replace(&mut entry.state, Shown::Running);
                 if was != Shown::Running {
+                    entry.first = None;
                     self.tell(id);
                     self.probe(id);
                 }
@@ -320,14 +351,7 @@ impl Downloads {
             }
             BrowserState::Finished => {
                 self.end_trial(id);
-                if let Some(entry) = self.all.get_mut(id) {
-                    entry.engine = Engine::Moving;
-                    self.next.push(Next::Move {
-                        id: id.into(),
-                        work: entry.work.clone(),
-                        path: entry.path.clone(),
-                    });
-                }
+                self.move_into_place(id, false);
             }
             // The one on trial has every chance WebView2's had, and may do better.
             BrowserState::Interrupted(_) | BrowserState::Failed(_) if trial.is_some() => {
@@ -350,19 +374,49 @@ impl Downloads {
         if let Some(entry) = self.all.get_mut(id) {
             entry.run += 1;
             if let Engine::Browser(_, trial) = &mut entry.engine
-                && let Some(trial) = trial.take()
+                && let Some(Trial { fast, .. }) = trial.take()
             {
-                trial.cancel();
-                self.next.push(Next::AwaitGone(entry.path.clone()));
+                fast.cancel();
+                self.next.push(Next::AwaitGone(fast.target()));
             }
         }
     }
 
-    /// WebView2's file is at its name, or could not be moved there.
-    pub fn moved(&mut self, id: &str, to: Result<PathBuf, String>) {
+    fn move_into_place(&mut self, id: &str, again: bool) {
+        if let Some(entry) = self.all.get_mut(id) {
+            entry.engine = Engine::Moving(again);
+            self.next.push(Next::Move {
+                id: id.into(),
+                work: entry.work.clone(),
+                path: entry.path.clone(),
+                again,
+            });
+        }
+    }
+
+    /// WebView2's file is at its name, or could not be moved there yet.
+    pub fn moved(&mut self, id: &str, to: Result<PathBuf, NotMoved>) {
+        let Some(entry) = self.all.get_mut(id) else {
+            return;
+        };
         match to {
             Ok(path) => self.finish(id, path),
-            Err(why) => self.fail(id, &why),
+            Err(NotMoved { is_held: true, .. }) => {
+                if !matches!(entry.engine, Engine::Moving(true)) {
+                    self.say(
+                        id,
+                        "It is whole, but another program holds it. Feresa keeps trying.",
+                    );
+                }
+                self.move_into_place(id, true);
+            }
+            Err(NotMoved { why, .. }) => {
+                // It stays in the record, so the next start looks for it.
+                entry.engine = Engine::Over;
+                entry.state = Shown::Failed;
+                self.tell(id);
+                self.say(id, &why);
+            }
         }
     }
 
@@ -372,9 +426,11 @@ impl Downloads {
             return;
         };
         match std::mem::replace(&mut entry.engine, Engine::Over) {
-            Engine::Browser(own, Some(fast)) => {
+            Engine::Browser(own, Some(Trial { fast, received, .. })) => {
                 own.cancel();
+                entry.path = fast.target();
                 entry.engine = Engine::Fast(fast);
+                entry.fast = received;
             }
             other => {
                 entry.engine = other;
@@ -383,10 +439,9 @@ impl Downloads {
         }
         entry.state = Shown::Running;
         entry.had = entry.received;
-        entry.fast = 0;
         let (known, work) = (entry.known(id, false), entry.work.clone());
         self.next.push(Next::Clear(work));
-        self.next.push(Next::Keep(known));
+        self.next.push(Next::Record(Change::Keep(known)));
         self.tell(id);
     }
 
@@ -405,25 +460,36 @@ impl Downloads {
             }
             return;
         }
-        if let Engine::Browser(own, _) = &entry.engine {
-            let gives_up = matches!(progress.state, State::Paused | State::Failed(_));
-            // The fast one starts from nothing, so past the middle it seldom wins.
-            let too_late = progress.state == State::Running && own.received() > progress.total / 2;
-            if gives_up || too_late || own.has_finished() {
-                self.end_trial(id);
-                if let State::Done(path) = progress.state {
-                    self.next.push(Next::Remove(path));
+        if let Engine::Browser(own, Some(trial)) = &mut entry.engine {
+            trial.received = progress.received;
+            trial.refused |= progress.refused;
+            match &progress.state {
+                State::Running => {
+                    self.judge(id);
+                    let taken = self.all.get(id).map(|it| &it.engine);
+                    if !matches!(taken, Some(Engine::Fast(_))) {
+                        return;
+                    }
                 }
-                return;
+                State::Done(_) if !own.has_finished() => self.take_over(id),
+                State::Done(path) => {
+                    self.next.push(Next::Remove(path.clone()));
+                    return self.end_trial(id);
+                }
+                State::Paused(_) | State::Failed(_) => return self.end_trial(id),
             }
-            if progress.received == 0 {
-                return;
-            }
-            self.take_over(id);
         }
         let Some(entry) = self.all.get_mut(id) else {
             return;
         };
+        if let Engine::Fast(fast) = &entry.engine
+            && entry.path != fast.target()
+        {
+            // It had not taken its name yet when it took over from a WebView2 that failed.
+            entry.path = fast.target();
+            let known = entry.known(id, false);
+            self.next.push(Next::Record(Change::Keep(known)));
+        }
         // It started over: the file on the server is another one now.
         if entry.total != Some(progress.total) || progress.received < entry.fast {
             entry.had = 0;
@@ -436,9 +502,12 @@ impl Downloads {
         };
         match progress.state {
             State::Running => self.tell_with(id, Some(progress.bytes_per_second)),
-            State::Paused => {
+            State::Paused(why) => {
                 entry.state = Shown::Paused;
                 self.tell(id);
+                if let Some(why) = why {
+                    self.say(id, &why);
+                }
             }
             State::Done(path) => self.finish(id, path),
             State::Failed(why) => self.next.push(Next::LookAtLeft { id: id.into(), why }),
@@ -462,12 +531,15 @@ impl Downloads {
         }
     }
 
-    pub fn pause(&mut self, id: &str) {
+    pub fn pause(&mut self, id: &str) -> Result<(), String> {
+        if self.ask_again(id) {
+            return Err("Every byte of it is here. Its page asks whether to keep it.".into());
+        }
         let Some(entry) = self.all.get(id) else {
-            return;
+            return Ok(());
         };
         if entry.state != Shown::Running {
-            return;
+            return Ok(());
         }
         match &entry.engine {
             Engine::Browser(own, _) => {
@@ -475,19 +547,24 @@ impl Downloads {
                 self.end_trial(id);
             }
             Engine::Fast(fast) => fast.pause(),
-            Engine::Starting | Engine::Left | Engine::Moving | Engine::Over => {}
+            Engine::Starting | Engine::Left | Engine::Moving(_) | Engine::Over => {}
         }
+        Ok(())
     }
 
-    pub fn resume(&mut self, id: &str) {
+    pub fn resume(&mut self, id: &str) -> Result<(), String> {
         let Some(entry) = self.all.get_mut(id) else {
-            return;
+            return Ok(());
         };
         if entry.state != Shown::Paused {
-            return;
+            return Ok(());
         }
         match &entry.engine {
-            Engine::Browser(own, _) => own.resume(),
+            Engine::Browser(own, _) => {
+                if !own.resume() {
+                    return Err("It cannot go on. Start it again from its page.".into());
+                }
+            }
             Engine::Fast(_) | Engine::Left => {
                 entry.engine = Engine::Left;
                 entry.state = Shown::Running;
@@ -495,8 +572,9 @@ impl Downloads {
                 self.next.push(Next::TakeUp(id.into()));
                 self.tell(id);
             }
-            Engine::Starting | Engine::Moving | Engine::Over => {}
+            Engine::Starting | Engine::Moving(_) | Engine::Over => {}
         }
+        Ok(())
     }
 
     /// The number its reports must carry, or `None` when it was cancelled meanwhile.
@@ -514,12 +592,12 @@ impl Downloads {
         }
     }
 
-    pub fn cancel(&mut self, id: &str) {
+    pub fn cancel(&mut self, id: &str) -> Result<(), String> {
         let Some(entry) = self.all.get(id) else {
-            return;
+            return Ok(());
         };
         if !entry.is_unfinished() {
-            return;
+            return Ok(());
         }
         match &entry.engine {
             Engine::Browser(own, _) => {
@@ -529,18 +607,19 @@ impl Downloads {
             }
             Engine::Fast(fast) => {
                 fast.cancel();
-                self.next.push(Next::AwaitGone(entry.path.clone()));
+                self.next.push(Next::AwaitGone(fast.target()));
             }
             Engine::Left => self.next.push(Next::RemoveLeft(entry.path.clone())),
-            // The file is whole and about to have its name.
-            Engine::Starting | Engine::Moving | Engine::Over => return,
+            Engine::Moving(_) => return Err("It is whole and is getting its name.".into()),
+            Engine::Starting | Engine::Over => return Ok(()),
         }
         if let Some(entry) = self.all.get_mut(id) {
             entry.engine = Engine::Over;
             entry.state = Shown::Cancelled;
         }
-        self.next.push(Next::Forget(id.into()));
+        self.next.push(Next::Record(Change::Forget(id.into())));
         self.tell(id);
+        Ok(())
     }
 
     fn finish(&mut self, id: &str, path: PathBuf) {
@@ -552,7 +631,7 @@ impl Downloads {
         entry.state = Shown::Done;
         entry.received = entry.total.unwrap_or(entry.received);
         let known = entry.known(id, true);
-        self.next.push(Next::Keep(known));
+        self.next.push(Next::Record(Change::Keep(known)));
         self.tell(id);
     }
 
@@ -562,9 +641,15 @@ impl Downloads {
         };
         entry.engine = Engine::Over;
         entry.state = Shown::Failed;
-        self.next.push(Next::Forget(id.into()));
+        self.next.push(Next::Record(Change::Forget(id.into())));
         self.tell(id);
         self.say(id, why);
+    }
+
+    /// The finished, failed and cancelled ones, here and in the record. No file goes.
+    pub fn forget_ended(&mut self) {
+        self.all.retain(|_, it| it.is_unfinished());
+        self.next.push(Next::Record(Change::ForgetEnded));
     }
 
     /// WebView2 says nothing more about any of its downloads.
@@ -573,7 +658,11 @@ impl Downloads {
         let ids: Vec<String> = self.all.keys().cloned().collect();
         for id in ids {
             match self.all[&id].engine {
-                Engine::Browser(..) => self.browser_state(&id, BrowserState::Failed(WHY.into())),
+                Engine::Browser(..) => {
+                    if !self.leave_held(&id) {
+                        self.browser_state(&id, BrowserState::Failed(WHY.into()));
+                    }
+                }
                 // Nobody was told of it yet.
                 Engine::Starting => {
                     self.all.remove(&id);
@@ -597,7 +686,8 @@ impl Downloads {
     /// Whether Feresa could exit now without losing a finished file or a place to go on from.
     pub fn is_at_rest(&self) -> bool {
         !self.all.values().any(|it| {
-            it.state == Shown::Running && matches!(it.engine, Engine::Fast(_) | Engine::Moving)
+            let works = matches!(it.engine, Engine::Fast(_) | Engine::Moving(false));
+            it.state == Shown::Running && works
         })
     }
 
@@ -617,6 +707,7 @@ impl Downloads {
             let entry = Entry {
                 page: known.map(|it| it.page.clone()).unwrap_or_default(),
                 from: known.and_then(|it| it.from.clone()),
+                is_top: known.is_some_and(|it| it.is_top),
                 received: found.received,
                 total: Some(found.total),
                 ..Entry::new(found.url, found.path, Engine::Left, Shown::Paused)
@@ -625,6 +716,35 @@ impl Downloads {
             self.all.insert(id, entry);
         }
         new
+    }
+
+    /// A whole file that an ended Feresa had not moved to its name.
+    pub fn take_left(&mut self, left: work::Left) {
+        let work::Note {
+            id,
+            page,
+            url,
+            path,
+            total,
+            ..
+        } = left.note;
+        if self.all.get(&id).is_some_and(Entry::is_unfinished) {
+            return;
+        }
+        let entry = Entry {
+            page,
+            received: total.unwrap_or_default(),
+            total,
+            ..Entry::new(url, path, Engine::Over, Shown::Failed)
+        };
+        self.all.insert(id.clone(), entry);
+        match left.path {
+            Ok(path) => self.finish(&id, path),
+            Err(why) => {
+                self.tell(&id);
+                self.say(&id, &why);
+            }
+        }
     }
 
     /// The running and the paused ones.
@@ -656,15 +776,39 @@ impl Downloads {
         Url::parse(self.all.get(id)?.from.as_deref()?).ok()
     }
 
+    pub fn is_top(&self, id: &str) -> bool {
+        self.all.get(id).is_some_and(|it| it.is_top)
+    }
+
+    /// The window of this page is another's now.
+    pub fn rehost(&mut self, from: &str, to: &str) {
+        let hosted = self.all.values_mut().filter(|it| it.host == from);
+        hosted.for_each(|it| it.host = to.into());
+    }
+
     pub fn total(&self, id: &str) -> Option<u64> {
         self.all.get(id)?.total
+    }
+
+    /// What its folder says about it, but for its place.
+    pub fn note(&self, id: &str) -> Option<work::Note> {
+        self.all.get(id).map(|it| work::Note {
+            id: id.into(),
+            page: it.page.clone(),
+            url: it.url.clone(),
+            path: PathBuf::new(),
+            total: it.total,
+            whole: false,
+        })
     }
 
     /// Whether an update would lose one that this page started.
     pub fn holds(&self, page: &str) -> bool {
         let mut all = self.all.values().filter(|it| it.page == page);
-        all.any(|it| {
-            it.state == Shown::Running || (it.state == Shown::Paused && !it.outlives_feresa())
+        all.any(|it| match it.state {
+            Shown::Running => !matches!(it.engine, Engine::Moving(true)),
+            Shown::Paused => !it.outlives_feresa(),
+            _ => false,
         })
     }
 
@@ -678,52 +822,6 @@ impl Downloads {
     pub fn needs_browser(&self) -> bool {
         let mut all = self.all.values().filter(|it| it.is_unfinished());
         all.any(|it| it.is_browsers() || it.state == Shown::Running)
-    }
-
-    /// Looks for those that are whole and still not finished.
-    pub fn look_for_held(&mut self, front: Option<&str>, is_open: impl Fn(&str) -> bool) {
-        let mut lost = Vec::new();
-        for (id, entry) in &mut self.all {
-            let is_whole = match &entry.engine {
-                Engine::Browser(own, None) => {
-                    entry.total == Some(own.received()) && !own.has_finished()
-                }
-                _ => false,
-            };
-            if !is_whole || entry.state != Shown::Running {
-                entry.whole_since = None;
-                entry.asking = false;
-                continue;
-            }
-            let since = entry.whole_since.get_or_insert_with(Instant::now).elapsed();
-            if !is_open(&entry.host) {
-                if since >= LOST_AFTER {
-                    lost.push(id.clone());
-                }
-                continue;
-            }
-            if since < HELD_AFTER {
-                continue;
-            }
-            if !std::mem::replace(&mut entry.said_held, true) {
-                let name = entry.name();
-                self.next.push(Next::Say(format!(
-                    "Windows does not know {name}. Its page asks whether to keep it."
-                )));
-            }
-            let in_front = front == Some(entry.host.as_str());
-            if in_front && !entry.asking {
-                self.next.push(Next::AskAboutHeld(entry.host.clone()));
-            }
-            entry.asking = in_front;
-        }
-        for id in lost {
-            if let Engine::Browser(own, _) = &self.all[&id].engine {
-                own.cancel();
-            }
-            let why = "Windows does not know it, and the page that could ask about it is closed.";
-            self.browser_state(&id, BrowserState::Failed(why.into()));
-        }
     }
 
     fn say(&mut self, id: &str, why: &str) {
@@ -754,89 +852,6 @@ impl Downloads {
             }
             self.next.push(Next::Tell(entry.shown(id, speed)));
         }
-    }
-}
-
-impl Entry {
-    fn new(url: String, path: PathBuf, engine: Engine, state: Shown) -> Self {
-        Self {
-            page: String::new(),
-            host: String::new(),
-            url,
-            addresses: Vec::new(),
-            from: None,
-            path,
-            work: PathBuf::new(),
-            engine,
-            run: 0,
-            state,
-            received: 0,
-            total: None,
-            had: 0,
-            fast: 0,
-            seen: VecDeque::new(),
-            told: None,
-            whole_since: None,
-            said_held: false,
-            asking: false,
-        }
-    }
-
-    fn is_unfinished(&self) -> bool {
-        matches!(self.state, Shown::Running | Shown::Paused)
-    }
-
-    fn is_browsers(&self) -> bool {
-        matches!(self.engine, Engine::Starting | Engine::Browser(..))
-    }
-
-    fn outlives_feresa(&self) -> bool {
-        matches!(self.engine, Engine::Fast(_) | Engine::Left)
-    }
-
-    fn name(&self) -> String {
-        let name = self.path.file_name().unwrap_or_default();
-        name.to_string_lossy().into()
-    }
-
-    fn known(&self, id: &str, finished: bool) -> Known {
-        Known {
-            id: id.into(),
-            page: self.page.clone(),
-            path: self.path.clone(),
-            from: self.from.clone().filter(|_| !finished),
-            finished,
-            at: 0,
-        }
-    }
-
-    fn shown(&self, id: &str, speed: Option<u64>) -> Download {
-        Download {
-            id: id.into(),
-            page: self.page.clone(),
-            url: self.url.clone(),
-            path: self.path.to_string_lossy().into(),
-            received: self.received,
-            total: self.total,
-            speed: speed.filter(|_| self.state == Shown::Running),
-            state: self.state,
-            resumes: self.is_unfinished() && self.outlives_feresa(),
-        }
-    }
-
-    /// Bytes a second over the last few seconds.
-    fn measure(&mut self) -> u64 {
-        let now = Instant::now();
-        self.seen.push_back((now, self.received));
-        while self.seen.len() > 2 && now - self.seen[1].0 >= SPEED_OVER {
-            self.seen.pop_front();
-        }
-        let (since, before) = self.seen[0];
-        let seconds = (now - since).as_secs_f64();
-        if seconds < 0.1 {
-            return 0;
-        }
-        (self.received.saturating_sub(before) as f64 / seconds) as u64
     }
 }
 

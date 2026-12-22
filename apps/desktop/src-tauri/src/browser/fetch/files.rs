@@ -13,6 +13,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use tauri::Url;
+use windows::Win32::System::Com::Urlmon::{CoInternetCreateSecurityManager, URLZONE_INTERNET};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
     CoUninitialize,
@@ -53,6 +55,10 @@ pub const TRY_EVERY: Duration = Duration::from_millis(250);
 
 /// The longest address Windows takes as a file's source.
 const LONGEST_SOURCE: usize = 2083;
+/// A server that sends every part from another site would grow the side file without end.
+const MOST_SOURCES: usize = 32;
+/// Stands for any address out there.
+const ANYWHERE: &str = "about:internet";
 
 /// What another Feresa needs to go on with a download.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -66,6 +72,9 @@ pub struct Side {
     pub kind: Option<String>,
     /// The bytes still to fetch, from and to. Never one that is not on the disk yet.
     pub left: Vec<(u64, u64)>,
+    /// The addresses that sent what is here, one for each site.
+    #[serde(default)]
+    pub sources: Vec<String>,
 }
 
 impl Side {
@@ -78,7 +87,12 @@ impl Side {
             check,
             kind,
             left: vec![(0, request.size)],
+            sources: Vec::new(),
         }
+    }
+
+    pub fn comes_from(&mut self, address: &Url) {
+        add_source(&mut self.sources, address);
     }
 
     pub fn received(&self) -> u64 {
@@ -90,6 +104,20 @@ impl Side {
     pub fn void(&mut self) {
         self.check = None;
         self.left = vec![(0, self.size)];
+        self.sources.clear();
+    }
+}
+
+pub fn add_source(sources: &mut Vec<String>, address: &Url) {
+    let site = address.origin();
+    let is_its = |known: &String| Url::parse(known).is_ok_and(|known| known.origin() == site);
+    if sources.iter().any(is_its) {
+        return;
+    }
+    if sources.len() < MOST_SOURCES {
+        sources.push(address.to_string());
+    } else if sources.len() == MOST_SOURCES {
+        sources.push(ANYWHERE.into());
     }
 }
 
@@ -226,29 +254,6 @@ impl Files {
         let _ = patiently(SHORT_PATIENCE, || fs::remove_file(self.side()));
     }
 
-    /// Gives the data its real name, or the next free number of it.
-    pub fn take_name(&self) -> io::Result<PathBuf> {
-        let part = wide(self.part());
-        patiently(PATIENCE, || {
-            for number in 0.. {
-                let path = numbered(&self.target, number);
-                // SAFETY: both paths end with a zero and outlive the call.
-                let moved = unsafe {
-                    MoveFileExW(part.as_ptr(), wide(&path).as_ptr(), MOVEFILE_WRITE_THROUGH)
-                };
-                if moved != 0 {
-                    return Ok(path);
-                }
-                let err = io::Error::last_os_error();
-                let taken = [ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS];
-                if !taken.contains(&(err.raw_os_error().unwrap_or_default() as u32)) {
-                    return Err(err);
-                }
-            }
-            unreachable!("some number is free")
-        })
-    }
-
     /// Whether the disk has room for this many more bytes. A disk that does not say has.
     pub fn have_room_for(target: &Path, bytes: u64) -> bool {
         let Some(folder) = target.parent() else {
@@ -266,6 +271,28 @@ impl Files {
         };
         known == 0 || free >= bytes
     }
+}
+
+/// Moves a finished file to its name, or the next free number of it. Never over another file.
+pub fn move_into_place(file: &Path, target: &Path) -> io::Result<PathBuf> {
+    let from = wide(file);
+    patiently(PATIENCE, || {
+        for number in 0.. {
+            let path = numbered(target, number);
+            // SAFETY: both paths end with a zero and outlive the call.
+            let moved =
+                unsafe { MoveFileExW(from.as_ptr(), wide(&path).as_ptr(), MOVEFILE_WRITE_THROUGH) };
+            if moved != 0 {
+                return Ok(path);
+            }
+            let err = io::Error::last_os_error();
+            let taken = [ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS];
+            if !taken.contains(&(err.raw_os_error().unwrap_or_default() as u32)) {
+                return Err(err);
+            }
+        }
+        unreachable!("some number is free")
+    })
 }
 
 /// Locks one byte that no file reaches, which holds up nobody who reads or writes the data. Windows
@@ -348,7 +375,7 @@ pub fn left_in(folder: &Path) -> Vec<(Files, Side)> {
 }
 
 /// Scans the file and marks it as downloaded.
-pub type Mark = fn(part: &Path, name: &str, source: &str) -> Marked;
+pub type Mark = fn(part: &Path, name: &str, sources: &[String]) -> Marked;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Marked {
@@ -358,15 +385,11 @@ pub enum Marked {
     Unchecked,
 }
 
-pub fn mark(part: &Path, name: &str, source: &str) -> Marked {
-    let source = if source.len() > LONGEST_SOURCE {
-        "about:internet"
-    } else {
-        source
-    };
+pub fn mark(part: &Path, name: &str, sources: &[String]) -> Marked {
     // SAFETY: COM is set up on this thread for exactly as long as it is used.
     unsafe {
         let ready = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+        let source = least_trusted(sources);
         let mut marked = mark_once(part, name, source);
         for _ in 0..3 {
             if marked == Marked::Fine {
@@ -380,6 +403,38 @@ pub fn mark(part: &Path, name: &str, source: &str) -> Marked {
         }
         marked
     }
+}
+
+/// Windows warns about a file by the zone of its address, and only one address can be told.
+///
+/// # Safety
+/// COM has to be set up on this thread.
+unsafe fn least_trusted(sources: &[String]) -> &str {
+    let mut manager = None;
+    // SAFETY: the caller set up COM, and `manager` is a valid place for the answer.
+    let _ = unsafe { CoInternetCreateSecurityManager(None, &mut manager, 0) };
+    let zone = |source: &str| {
+        let mut zone = URLZONE_INTERNET.0 as u32;
+        if let Some(manager) = &manager {
+            let source = wide(source);
+            // SAFETY: the text ends with a zero, and both outlive the call.
+            let known = unsafe { manager.MapUrlToZone(PCWSTR(source.as_ptr()), &mut zone, 0) };
+            if known.is_err() {
+                return URLZONE_INTERNET.0 as u32;
+            }
+        }
+        zone
+    };
+    let sources = sources.iter().map(|source| {
+        if source.len() > LONGEST_SOURCE {
+            ANYWHERE
+        } else {
+            source
+        }
+    });
+    sources
+        .max_by_key(|source| zone(source))
+        .unwrap_or(ANYWHERE)
 }
 
 /// # Safety
@@ -439,7 +494,7 @@ fn with_ending(path: &Path, ending: &str) -> PathBuf {
 }
 
 /// `setup.zip`, `setup (1).zip`, `setup (2).zip`.
-fn numbered(path: &Path, number: u32) -> PathBuf {
+pub fn numbered(path: &Path, number: u32) -> PathBuf {
     if number == 0 {
         return path.to_owned();
     }

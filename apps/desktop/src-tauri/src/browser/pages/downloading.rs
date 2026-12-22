@@ -17,20 +17,22 @@ use webview2_com::{
 };
 use windows::core::{HSTRING, Interface, Result};
 
-use super::{Pages, here, with};
-use crate::browser::downloads::kept::Record;
+use super::{KeptWindow, Pages, here, with};
+use crate::browser::downloads::kept::{Change, Record};
+use crate::browser::downloads::work;
 use crate::browser::downloads::{
-    BrowserState, Browsers, Download, DownloadAction, Downloads, Found, Next, Shown, Start,
-    TOLD_EVERY, names,
+    BrowserState, Browsers, Download, DownloadAction, Downloads, Found, MEASURED_OVER, Next,
+    NotMoved, Shown, Start, TOLD_EVERY, names,
 };
-use crate::browser::fetch::{self, Cookies, Progress, Unfinished};
+use crate::browser::fetch::{self, Cookies, Progress, Unanswered, Unfinished};
 use crate::browser::main_thread::{Last, Reply, after, aside, soon};
-use crate::browser::view::text;
+use crate::browser::view::{Name, text};
 use crate::browser::{DOWNLOAD_EVENT, cdp, cookies, shell, tell, tell_notice};
 
 /// The browser may have to start first.
 const COOKIES_WITHIN: Duration = Duration::from_secs(10);
 const REST_EVERY: Duration = Duration::from_millis(50);
+const MOVE_AGAIN_AFTER: Duration = Duration::from_secs(5);
 
 const TOO_MANY: &str = "This page started too many downloads, so Feresa stopped the last ones.";
 const GONE: &str = "What was downloaded so far is gone.";
@@ -58,8 +60,8 @@ impl Browsers for Own {
         let _ = unsafe { self.0.Pause() };
     }
 
-    fn resume(&self) {
-        let _ = unsafe { self.0.Resume() };
+    fn resume(&self) -> bool {
+        unsafe { self.0.Resume() }.is_ok()
     }
 
     fn cancel(&self) {
@@ -72,6 +74,12 @@ impl Browsers for Own {
         received.max(0) as u64
     }
 
+    fn total(&self) -> Option<u64> {
+        let mut total = -1;
+        let _ = unsafe { self.0.TotalBytesToReceive(&mut total) };
+        u64::try_from(total).ok().filter(|total| *total > 0)
+    }
+
     fn has_finished(&self) -> bool {
         self.state() == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED
     }
@@ -82,12 +90,6 @@ impl Own {
         let mut state = COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
         let _ = unsafe { self.0.State(&mut state) };
         state
-    }
-
-    fn total(&self) -> Option<u64> {
-        let mut total = -1;
-        let _ = unsafe { self.0.TotalBytesToReceive(&mut total) };
-        u64::try_from(total).ok().filter(|total| *total > 0)
     }
 
     fn told(&self) -> BrowserState {
@@ -139,24 +141,26 @@ fn why(reason: COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON) -> &'static str {
 /// those, so waiting for it here cannot hang either.
 struct Jar {
     app: AppHandle,
-    from: Option<Url>,
+    sender: cookies::Sender,
 }
 
 impl Cookies for Jar {
-    fn header(&self, url: &Url) -> Option<String> {
+    fn header(&self, url: &Url) -> std::result::Result<Option<String>, Unanswered> {
         let (answer, answered) = channel();
-        let (url, from) = (url.clone(), self.from.clone());
+        let (url, sender) = (url.clone(), self.sender.clone());
         with(&self.app, move |pages| {
-            pages.send_cookies(url, from, answer);
+            pages.send_cookies(url, sender, answer);
         });
-        answered.recv_timeout(COOKIES_WITHIN).ok().flatten()
+        answered
+            .recv_timeout(COOKIES_WITHIN)
+            .map_err(|_| Unanswered)
     }
 }
 
 /// # Safety
 /// `page` must be live, and this the main thread.
-pub unsafe fn listen(page: &ICoreWebView2, id: &str) -> Result<()> {
-    let own = id.to_string();
+pub unsafe fn listen(page: &ICoreWebView2, name: &Name) -> Result<()> {
+    let name = name.clone();
     let starting = DownloadStartingEventHandler::create(Box::new(move |_, args| {
         let Some(args) = args else { return Ok(()) };
         // SAFETY: the arguments of a running event.
@@ -169,7 +173,7 @@ pub unsafe fn listen(page: &ICoreWebView2, id: &str) -> Result<()> {
                 args,
             }
         };
-        let id = own.clone();
+        let id = name.now();
         here(move |pages| pages.download_starting(&id, starting));
         Ok(())
     }));
@@ -195,7 +199,8 @@ impl Pages {
             .clone()
             .filter(|opener| is_empty && self.pages.contains_key(opener));
         let shows = opener.as_deref().unwrap_or(host);
-        let from = self.pages.get(shows).map(|page| page.source());
+        let from = self.pages.get(shows).and_then(|page| page.sender());
+        let way = page.way_to(&asked);
         let id = uuid::Uuid::now_v7().to_string();
         let start = Start {
             page: shows.into(),
@@ -206,8 +211,9 @@ impl Pages {
             } else {
                 asked.clone()
             },
-            addresses: page.addresses_of(&asked),
-            from: from.filter(|from| from.starts_with("http")),
+            addresses: way.addresses,
+            from,
+            is_top: way.is_top,
             total: starting.own.total(),
         };
         if self.downloads.start(&id, start) {
@@ -233,21 +239,24 @@ impl Pages {
     }
 
     fn name_download(&mut self, id: String, folder: PathBuf, name: String, starting: Starting) {
+        let Some(mut note) = self.downloads.note(&id) else {
+            return;
+        };
         let taken = self.downloads.paths();
         let (into, called) = (folder.clone(), name.clone());
         aside(
             &self.app,
             move || {
                 fs::create_dir_all(&into)?;
-                names::clear_left_behind(&into);
-                let work = names::make_work_folder(&into)?;
-                Ok((names::free_name(&into, &called, &taken), work))
+                note.path = names::free_name(&into, &called, &taken);
+                let work = work::make(&into, &note)?;
+                Ok((note.path, work))
             },
             move |named: std::io::Result<_>| {
                 here(move |pages| match named {
                     Ok((path, work)) => {
                         if names::is_among(&path, &pages.downloads.paths()) {
-                            thread::spawn(move || names::remove_work_folder(&work));
+                            thread::spawn(move || work::remove(&work));
                             pages.name_download(id, folder, name, starting);
                         } else {
                             pages.download_named(&id, path, work, &starting);
@@ -265,10 +274,10 @@ impl Pages {
 
     fn download_named(&mut self, id: &str, path: PathBuf, work: PathBuf, starting: &Starting) {
         if self.downloads.state(id) != Some(Shown::Running) {
-            thread::spawn(move || names::remove_work_folder(&work));
+            thread::spawn(move || work::remove(&work));
             return;
         }
-        let file = work.join(path.file_name().unwrap_or_default());
+        let file = work::file_in(&work, &path);
         // SAFETY: the arguments of a deferred event, on the main thread.
         let taken = unsafe {
             watch(&starting.own, id).and_then(|()| {
@@ -295,8 +304,8 @@ impl Pages {
     }
 
     /// Changes the downloads and does what follows from it.
-    pub(super) fn with_downloads(&mut self, change: impl FnOnce(&mut Downloads)) {
-        change(&mut self.downloads);
+    pub fn with_downloads<T>(&mut self, change: impl FnOnce(&mut Downloads) -> T) -> T {
+        let changed = change(&mut self.downloads);
         loop {
             let next = self.downloads.take_next();
             if next.is_empty() {
@@ -307,6 +316,7 @@ impl Pages {
             }
         }
         self.let_windows_go();
+        changed
     }
 
     fn follow(&mut self, next: Next) {
@@ -317,27 +327,47 @@ impl Pages {
                 self.refresh(&page);
             }
             Next::Say(text) => tell_notice(&self.app, text),
-            Next::Move { id, work, path } => aside(
+            Next::Move {
+                id,
+                work,
+                path,
+                again,
+            } => aside(
                 &self.app,
                 move || {
-                    let file = work.join(path.file_name().unwrap_or_default());
-                    let moved = names::move_into_place(&file, &path);
-                    if moved.is_ok() {
-                        names::remove_work_folder(&work);
+                    if again {
+                        thread::sleep(MOVE_AGAIN_AFTER);
                     }
-                    moved.map_err(|err| {
-                        format!(
-                            "It is whole, but could not be moved out of {}: {err}",
-                            work.display()
-                        )
+                    work::finish(&work, &path).map_err(|err| NotMoved {
+                        why: if work::file_in(&work, &path).exists() {
+                            work::still_whole(&work, &err.to_string())
+                        } else {
+                            "Another program took the file away.".into()
+                        },
+                        is_held: fetch::held(&err),
                     })
                 },
                 move |moved| {
                     here(move |pages| pages.with_downloads(|all| all.moved(&id, moved)));
                 },
             ),
+            Next::NoteTotal(work, total) => {
+                thread::spawn(move || work::write_total(&work, total));
+            }
+            Next::LookWhetherWhole { id, work, path } => aside(
+                &self.app,
+                move || work::size_if_closed(&work, &path).ok(),
+                move |size| {
+                    let Some(size) = size else { return };
+                    here(move |pages| pages.with_downloads(|all| all.is_closed(&id, size)));
+                },
+            ),
+            Next::KeepWhole(work, path) => {
+                // A disk without links has no other way.
+                thread::spawn(move || work::keep_whole(&work, &path));
+            }
             Next::Clear(work) => {
-                thread::spawn(move || names::remove_work_folder(&work));
+                thread::spawn(move || work::remove(&work));
             }
             Next::Remove(path) => {
                 thread::spawn(move || fs::remove_file(path));
@@ -361,8 +391,8 @@ impl Pages {
                 thread::spawn(move || left_at(&path).map(Unfinished::remove));
             }
             Next::AwaitGone(path) => self.going.push(path),
-            Next::Keep(known) => self.record(known.id.clone(), Some(known)),
-            Next::Forget(id) => self.record(id, None),
+            Next::Record(change) => self.record(change),
+            Next::OpenAgain { host, beside } => self.open_again(&host, beside),
             Next::AskAboutHeld(host) => {
                 if let Some(page) = self.core(&host) {
                     shell::ask_about_held(&page);
@@ -371,15 +401,19 @@ impl Pages {
         }
     }
 
-    fn record(&self, id: String, known: Option<super::Known>) {
-        self.record.add(id, known);
+    fn record(&self, change: Change) {
+        self.record.add(change);
         let record = self.record.clone();
         thread::spawn(move || record.save());
     }
 
     fn jar(&self, id: &str) -> Arc<Jar> {
-        let (app, from) = (self.app.clone(), self.downloads.from(id));
-        Arc::new(Jar { app, from })
+        let sender = cookies::Sender {
+            from: self.downloads.from(id),
+            is_top: self.downloads.is_top(id),
+        };
+        let app = self.app.clone();
+        Arc::new(Jar { app, sender })
     }
 
     fn reports(&self, id: &str, run: u64) -> impl Fn(Progress) + Send + 'static {
@@ -414,7 +448,13 @@ impl Pages {
         let asks = jar.clone();
         aside(
             &self.app,
-            move || requests.iter().find_map(|it| fetch::probe(it, &*asks)),
+            move || {
+                let begun = Instant::now();
+                let ready = requests.iter().find_map(|it| fetch::probe(it, &*asks))?;
+                // Until then WebView2's is alone, which shows how fast it is by itself.
+                thread::sleep(MEASURED_OVER.saturating_sub(begun.elapsed()));
+                Some(ready)
+            },
             move |ready| {
                 here(move |pages| {
                     let Some(ready) = ready else { return };
@@ -466,7 +506,8 @@ impl Pages {
         );
     }
 
-    fn send_cookies(&mut self, url: Url, from: Option<Url>, answer: Sender<Option<String>>) {
+    /// Drops `answer` when they cannot be had.
+    fn send_cookies(&mut self, url: Url, sender: cookies::Sender, answer: Sender<Option<String>>) {
         if self.exiting {
             return;
         }
@@ -474,9 +515,11 @@ impl Pages {
             let Some(keeper) = pages.keeper() else { return };
             let ask = json!({ "urls": [url.as_str()] });
             cdp::call(&keeper, "Network.getCookies", ask, move |listed| {
-                let header = listed.ok();
-                let header = header.and_then(|it| cookies::header(&it, &url, from.as_ref()));
-                let _ = answer.send(header);
+                let listed = listed.map_err(|_| cookies::Unreadable);
+                let header = listed.and_then(|it| cookies::header(&it, &url, &sender));
+                if let Ok(header) = header {
+                    let _ = answer.send(header);
+                }
             });
         });
     }
@@ -506,10 +549,7 @@ impl Pages {
                 let folders: HashSet<PathBuf> = folders.chain([crate::downloads_dir()]).collect();
                 let found: Vec<Found> = folders
                     .iter()
-                    .flat_map(|folder| {
-                        names::clear_left_behind(folder);
-                        fetch::unfinished(folder)
-                    })
+                    .flat_map(|folder| fetch::unfinished(folder))
                     .map(|left| Found {
                         path: left.target,
                         url: left.url,
@@ -517,12 +557,31 @@ impl Pages {
                         total: left.total,
                     })
                     .collect();
-                (found, known)
+                (found, known, folders)
             },
-            |(found, known)| {
+            |(found, known, folders)| {
                 here(move |pages| {
                     let new = pages.downloads.found(found, &known);
                     then(pages, new);
+                    pages.take_left(folders);
+                });
+            },
+        );
+    }
+
+    /// Nobody waits for this: a scan of a big file takes a while.
+    fn take_left(&mut self, folders: HashSet<PathBuf>) {
+        if std::mem::replace(&mut self.taking_left, true) {
+            return;
+        }
+        let take = |folder: &PathBuf| work::take_left(folder, fetch::mark);
+        aside(
+            &self.app,
+            move || folders.iter().flat_map(take).collect::<Vec<_>>(),
+            |left| {
+                here(move |pages| {
+                    pages.taking_left = false;
+                    pages.with_downloads(|all| left.into_iter().for_each(|it| all.take_left(it)));
                 });
             },
         );
@@ -564,22 +623,51 @@ impl Pages {
             });
             return;
         }
-        self.with_downloads(|all| match action {
+        reply.send(self.with_downloads(|all| match action {
             Pause => all.pause(&id),
             Resume => all.resume(&id),
             Cancel | Open | Show => all.cancel(&id),
-        });
-        reply.send(Ok(()));
+        }));
     }
 
     /// Its window goes on without its page while WebView2 downloads something for it.
     pub(super) fn keep_window(&mut self, id: &str) {
         if self.downloads.needs_window(id)
-            && let Some(view) = self.pages.get_mut(id).and_then(|page| page.view.take())
+            && let Some(page) = self.pages.get_mut(id)
+            && let Some(view) = page.view.take()
         {
+            let kept = uuid::Uuid::now_v7().to_string();
+            page.name.change(&kept);
+            self.downloads.rehost(id, &kept);
             let _ = view.set_visible(false);
             let _ = view.load_url("about:blank");
-            self.windows.push((id.into(), view));
+            self.windows.push(KeptWindow {
+                name: page.name.clone(),
+                view,
+                servers: page.servers.clone(),
+            });
+        }
+    }
+
+    /// Only a page can show WebView2's question.
+    fn open_again(&mut self, host: &str, beside: String) {
+        let pages = &self.pages;
+        let opener = [Some(beside), self.front.clone()].into_iter().flatten();
+        let opener = opener.chain(pages.keys().cloned());
+        let Some(opener) = opener.into_iter().find(|id| pages.contains_key(id)) else {
+            return;
+        };
+        let Some(at) = self.windows.iter().position(|it| it.name.now() == host) else {
+            return;
+        };
+        let KeptWindow {
+            name,
+            view,
+            servers,
+        } = self.windows.remove(at);
+        self.opened_by(opener, name, "about:blank".into(), true, view, servers);
+        if let Some(page) = self.pages.get_mut(host) {
+            page.is_for_held = true;
         }
     }
 
@@ -588,15 +676,43 @@ impl Pages {
         self.windows.len()
     }
 
+    /// Every kept window says that its page hangs, as WebView2 can.
+    #[cfg(test)]
+    pub fn windows_hang(&mut self) {
+        for name in self
+            .windows
+            .iter()
+            .map(|it| it.name.now())
+            .collect::<Vec<_>>()
+        {
+            self.page_failed(&name, true);
+        }
+    }
+
     fn let_windows_go(&mut self) {
-        let needs = |(id, _): &(String, wry::WebView)| self.downloads.needs_window(id);
-        if self.windows.iter().all(needs) {
+        let is_over = |id: &str| !self.downloads.needs_window(id);
+        let mut asking = self.pages.iter().filter(|(_, page)| page.is_for_held);
+        let any = asking.any(|(id, _)| is_over(id));
+        if !any && !self.windows.iter().any(|it| is_over(&it.name.now())) {
             return;
         }
         soon(&self.app, || {
             here(|pages| {
                 let downloads = &pages.downloads;
-                pages.windows.retain(|(id, _)| downloads.needs_window(id));
+                pages
+                    .windows
+                    .retain(|it| downloads.needs_window(&it.name.now()));
+                let mut done = Vec::new();
+                for (id, page) in &mut pages.pages {
+                    if page.is_for_held && !downloads.needs_window(id) {
+                        page.is_for_held = false;
+                        // The owner may have gone somewhere in it.
+                        done.extend(page.is_blank().then(|| id.clone()));
+                    }
+                }
+                for id in done {
+                    pages.closed_itself(&id);
+                }
             });
         });
     }

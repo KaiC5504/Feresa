@@ -410,7 +410,8 @@ fn main() {
             browser::browser_permissions,
             browser::browser_set_permission,
             browser::browser_downloads,
-            browser::browser_download_act
+            browser::browser_download_act,
+            browser::browser_forget_downloads
         ])
         // The shell lives on in the tray so it can show notifications; Quit is in the tray menu.
         .on_window_event(|window, event| match event {

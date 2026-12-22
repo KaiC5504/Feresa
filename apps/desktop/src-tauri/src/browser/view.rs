@@ -26,15 +26,35 @@ use wry::{
 };
 
 use super::files::{self, Servers};
-use super::main_thread::soon;
+use super::main_thread::{before_soon, soon};
 use super::pages::{Pages, asking, downloading, here};
 use super::{PageAction, PageKey, cdp, keys, tell_notice, tell_pressed, watch};
 
-/// Left to itself wry turns SmartScreen off. The two others hide Edge's own floating menus.
-const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI";
+/// Left to itself wry turns SmartScreen off. The first two hide Edge's own floating menus. Without
+/// the last a file can have its full length before it is whole.
+const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,ParallelDownloading";
 /// A click opens its page within this time.
 const CLICK_OPENS_WITHIN: Duration = Duration::from_secs(1);
 const NOTICE_AGAIN_AFTER: Duration = Duration::from_secs(5);
+
+/// Which page a window's events are about. They are set up once, and a window that goes on without
+/// its page gets another name, for the page can be made again under its own.
+#[derive(Clone, Default)]
+pub struct Name(Rc<RefCell<String>>);
+
+impl Name {
+    pub fn new(id: &str) -> Self {
+        Self(Rc::new(RefCell::new(id.into())))
+    }
+
+    pub fn now(&self) -> String {
+        self.0.borrow().clone()
+    }
+
+    pub fn change(&self, id: &str) {
+        *self.0.borrow_mut() = id.into();
+    }
+}
 
 /// The page that starts the browser and answers for its cookies. Nobody sees it, and it stays while
 /// the others come and go.
@@ -58,17 +78,17 @@ pub fn keeper(app: &AppHandle, folder: PathBuf) -> std::result::Result<WebView, 
 pub fn page(
     app: &AppHandle,
     env: &ICoreWebView2Environment,
-    id: &str,
+    name: &Name,
     servers: Servers,
 ) -> std::result::Result<WebView, String> {
     let asked = Rc::new(RefCell::new(VecDeque::new()));
     let builder = WebViewBuilder::new()
         .with_environment(env.clone())
-        .with_new_window_req_handler(new_windows(app, id, asked.clone()));
+        .with_new_window_req_handler(new_windows(app, name, asked.clone()));
     let view = build(app, builder)?;
     let press = Rc::new(Cell::new(None));
     watch_presses(app, view.hwnd(), press.clone());
-    attach(app, &view, id, servers, asked, press).map_err(readable)?;
+    attach(app, &view, name, servers, asked, press).map_err(readable)?;
     Ok(view)
 }
 
@@ -111,12 +131,12 @@ fn failure(args: Option<ICoreWebView2ProcessFailedEventArgs>) -> COREWEBVIEW2_PR
     kind
 }
 
-/// `refreshes!(view, id; add_X with XEventHandler, …)`: events after which the page is read again.
+/// `refreshes!(view, name; add_X with XEventHandler, …)`: events after which the page is read again.
 macro_rules! refreshes {
-    ($view:expr, $id:expr; $($add:ident with $handler:ident),+ $(,)?) => {$({
-        let id = $id.to_string();
+    ($view:expr, $name:expr; $($add:ident with $handler:ident),+ $(,)?) => {$({
+        let name = $name.clone();
         $view.$add(&$handler::create(Box::new(move |_, _| {
-            let id = id.clone();
+            let id = name.now();
             here(move |pages| pages.refresh(&id));
             Ok(())
         })), &mut 0)?;
@@ -126,7 +146,7 @@ macro_rules! refreshes {
 fn attach(
     app: &AppHandle,
     view: &WebView,
-    id: &str,
+    name: &Name,
     servers: Servers,
     asked: Rc<RefCell<VecDeque<NewWindow>>>,
     press: Rc<Cell<Option<Press>>>,
@@ -147,23 +167,23 @@ fn attach(
         settings
             .cast::<ICoreWebView2Settings9>()?
             .SetIsNonClientRegionSupportEnabled(false)?;
-        files::guard(app, &page, &view.environment(), id, servers)?;
-        asking::listen(&page, id)?;
-        downloading::listen(&page, id)?;
+        files::guard(app, &page, &view.environment(), name, servers)?;
+        asking::listen(&page, name)?;
+        downloading::listen(&page, name)?;
 
-        refreshes!(page, id;
+        refreshes!(page, name;
             add_SourceChanged with SourceChangedEventHandler,
             add_HistoryChanged with HistoryChangedEventHandler,
             add_DocumentTitleChanged with DocumentTitleChangedEventHandler,
             add_ContainsFullScreenElementChanged with ContainsFullScreenElementChangedEventHandler,
         );
         let page_8 = page.cast::<ICoreWebView2_8>()?;
-        refreshes!(page_8, id;
+        refreshes!(page_8, name;
             add_IsDocumentPlayingAudioChanged with IsDocumentPlayingAudioChangedEventHandler,
         );
 
         for is_frame in [false, true] {
-            let own = id.to_string();
+            let own = name.clone();
             let starting = NavigationStartingEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else { return Ok(()) };
                 let mut navigation = 0;
@@ -172,9 +192,9 @@ fn attach(
                 let headers = args.RequestHeaders()?;
                 // Only a form that is sent has one.
                 let posted = flag(|to| headers.Contains(&HSTRING::from("Content-Type"), to));
-                let id = own.clone();
+                let id = own.now();
                 here(move |pages| {
-                    pages.went(&id, navigation, &address, posted);
+                    pages.went(&id, navigation, &address, posted, is_frame);
                     if !is_frame {
                         pages.navigation_started(&id, navigation);
                     }
@@ -187,45 +207,45 @@ fn attach(
                 page.add_NavigationStarting(&starting, &mut 0)?;
             }
         }
-        let own = id.to_string();
+        let own = name.clone();
         let completed = NavigationCompletedEventHandler::create(Box::new(move |_, args| {
             let mut navigation = 0;
             if let Some(args) = args {
                 args.NavigationId(&mut navigation)?;
             }
-            let id = own.clone();
+            let id = own.now();
             here(move |pages| pages.navigation_ended(&id, navigation));
             Ok(())
         }));
         page.add_NavigationCompleted(&completed, &mut 0)?;
-        let own = id.to_string();
+        let own = name.clone();
         let content = ContentLoadingEventHandler::create(Box::new(move |_, args| {
             let is_error_page = args.is_some_and(|args| flag(|to| args.IsErrorPage(to)));
-            let id = own.clone();
+            let id = own.now();
             here(move |pages| pages.content_loading(&id, is_error_page));
             Ok(())
         }));
         page.add_ContentLoading(&content, &mut 0)?;
-        let own = id.to_string();
+        let own = name.clone();
         let zoomed = ZoomFactorChangedEventHandler::create(Box::new(move |_, _| {
-            let id = own.clone();
+            let id = own.now();
             here(move |pages| pages.zoomed_by_owner(&id));
             Ok(())
         }));
         controller.add_ZoomFactorChanged(&zoomed, &mut 0)?;
 
-        let own = id.to_string();
+        let own = name.clone();
         let icons = page.cast::<ICoreWebView2_15>()?;
         let icon = FaviconChangedEventHandler::create(Box::new(move |_, _| {
-            let id = own.clone();
+            let id = own.now();
             here(move |pages| pages.fetch_icon(&id));
             Ok(())
         }));
         icons.add_FaviconChanged(&icon, &mut 0)?;
 
-        let (own, handle) = (id.to_string(), app.clone());
+        let (own, handle) = (name.clone(), app.clone());
         let failed = ProcessFailedEventHandler::create(Box::new(move |_, args| {
-            let (id, kind) = (own.clone(), failure(args));
+            let (id, kind) = (own.now(), failure(args));
             soon(&handle, move || {
                 here(move |pages| match kind {
                     COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED => pages.browser_died(),
@@ -242,18 +262,18 @@ fn attach(
         }));
         page.add_ProcessFailed(&failed, &mut 0)?;
 
-        let (own, handle) = (id.to_string(), app.clone());
+        let (own, handle) = (name.clone(), app.clone());
         let closed = WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
-            let id = own.clone();
+            let id = own.now();
             soon(&handle, move || here(move |pages| pages.closed_itself(&id)));
             Ok(())
         }));
         page.add_WindowCloseRequested(&closed, &mut 0)?;
 
         for got in [true, false] {
-            let own = id.to_string();
+            let own = name.clone();
             let focus = FocusChangedEventHandler::create(Box::new(move |_, _| {
-                let id = own.clone();
+                let id = own.now();
                 here(move |pages| pages.keyboard_moved(&id, got));
                 Ok(())
             }));
@@ -263,7 +283,7 @@ fn attach(
                 controller.add_LostFocus(&focus, &mut 0)?;
             }
         }
-        controller.add_AcceleratorKeyPressed(&pressed_keys(id), &mut 0)?;
+        controller.add_AcceleratorKeyPressed(&pressed_keys(name), &mut 0)?;
 
         let window = NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
             let by_owner = args
@@ -281,7 +301,7 @@ fn attach(
         }));
         page.add_NewWindowRequested(&window, &mut 0)?;
     }
-    watch_frames(&page, id)
+    watch_frames(&page, name)
 }
 
 fn is_down(key: VIRTUAL_KEY) -> bool {
@@ -289,8 +309,8 @@ fn is_down(key: VIRTUAL_KEY) -> bool {
     unsafe { GetKeyState(i32::from(key.0)) < 0 }
 }
 
-fn pressed_keys(id: &str) -> ICoreWebView2AcceleratorKeyPressedEventHandler {
-    let own = id.to_string();
+fn pressed_keys(name: &Name) -> ICoreWebView2AcceleratorKeyPressedEventHandler {
+    let own = name.clone();
     AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
         let Some(args) = args else { return Ok(()) };
         let (mut kind, mut key) = (COREWEBVIEW2_KEY_EVENT_KIND::default(), 0);
@@ -306,7 +326,7 @@ fn pressed_keys(id: &str) -> ICoreWebView2AcceleratorKeyPressedEventHandler {
         }
         let (ctrl, shift, alt) = (is_down(VK_CONTROL), is_down(VK_SHIFT), is_down(VK_MENU));
         let first = !status.WasKeyDown.as_bool();
-        let page = own.clone();
+        let page = own.now();
         if let Some(code) = keys::feresas(status.ScanCode, ctrl, shift, alt) {
             unsafe { args.SetHandled(true)? };
             if first {
@@ -348,10 +368,10 @@ fn source_of(args: &ICoreWebView2NewWindowRequestedEventArgs) -> Option<String> 
 /// The answer to each new window: a page of its own that keeps its link to this one.
 fn new_windows(
     app: &AppHandle,
-    opener: &str,
+    opener: &Name,
     asked: Rc<RefCell<VecDeque<NewWindow>>>,
 ) -> impl Fn(String, wry::NewWindowFeatures) -> NewWindowResponse + 'static {
-    let (app, opener) = (app.clone(), opener.to_string());
+    let (app, opener) = (app.clone(), opener.clone());
     let told = Cell::new(None::<Instant>);
     move |url, features| {
         let Some(ask) = asked.borrow_mut().pop_front() else {
@@ -370,17 +390,18 @@ fn new_windows(
             return NewWindowResponse::Deny;
         }
         if !is_a_page(&url) {
-            let opener = opener.clone();
+            let opener = opener.now();
             here(move |pages| pages.asks_program(&opener, &url, &ask.from, true));
             return NewWindowResponse::Deny;
         }
-        let id = uuid::Uuid::now_v7().to_string();
+        let name = Name::new(&uuid::Uuid::now_v7().to_string());
         let servers = Servers::default();
-        match page(&app, &features.opener.environment, &id, servers.clone()) {
+        let env = &features.opener.environment;
+        match before_soon(|| page(&app, env, &name, servers.clone())) {
             Ok(view) => {
                 let webview = view.webview();
-                let opener = opener.clone();
-                here(move |pages| pages.opened_by(opener, id, url, ask.behind, view, servers));
+                let opener = opener.now();
+                here(move |pages| pages.opened_by(opener, name, url, ask.behind, view, servers));
                 NewWindowResponse::Create { webview }
             }
             Err(err) => {
@@ -469,12 +490,12 @@ unsafe extern "system" fn presses_proc(
 }
 
 /// Keeps the sessions of the frames that run in processes of their own, for `watch::look`.
-fn watch_frames(page: &ICoreWebView2, id: &str) -> Result<()> {
+fn watch_frames(page: &ICoreWebView2, name: &Name) -> Result<()> {
     for (event, there) in [
         ("Target.attachedToTarget", true),
         ("Target.detachedFromTarget", false),
     ] {
-        let (own, view) = (id.to_string(), page.clone());
+        let (own, view) = (name.clone(), page.clone());
         let handler =
             DevToolsProtocolEventReceivedEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else { return Ok(()) };
@@ -485,7 +506,7 @@ fn watch_frames(page: &ICoreWebView2, id: &str) -> Result<()> {
                     if there {
                         attach_frames(&view, session);
                     }
-                    let (id, session) = (own.clone(), session.to_string());
+                    let (id, session) = (own.now(), session.to_string());
                     here(move |pages| pages.frame_moved(&id, session, there));
                 }
                 Ok(())

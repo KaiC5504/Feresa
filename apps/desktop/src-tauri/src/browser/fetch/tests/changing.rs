@@ -154,7 +154,9 @@ fn a_server_that_always_cuts_the_one_answer_is_not_asked_for_ever() {
         ..pace(1)
     };
     let end = begun(&server, &folder, patient).end();
-    assert_eq!((end.state, end.received), (State::Paused, 0));
+    let why = "The server breaks off every time, so it is paused.";
+    let paused = State::Paused(Some(why.into()));
+    assert_eq!((end.state, end.received), (paused, 0));
     // The one that got furthest, and five that got no further.
     assert_eq!(times_asked_for_the_whole(&server), 6);
 }
@@ -308,7 +310,7 @@ fn a_wait_longer_than_the_patience_left_is_not_cut_short() {
         ..pace(1)
     };
     let end = resumed(&folder, impatient).end();
-    assert_eq!(end.state, State::Paused);
+    assert!(matches!(end.state, State::Paused(Some(_))));
     assert_eq!(server.site.refused.load(SeqCst), 1);
     assert!(asked.elapsed() < Duration::from_secs(3));
 }

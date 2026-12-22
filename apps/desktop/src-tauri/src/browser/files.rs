@@ -18,7 +18,7 @@ use windows::core::{HSTRING, Interface, Result};
 use super::address;
 use super::main_thread::aside;
 use super::pages::here;
-use super::view::text;
+use super::view::{Name, text};
 
 const REFUSED: &[u8] = b"<!doctype html><meta charset=utf-8><title>Not opened</title>\
 <style>:root{color-scheme:light dark}body{font:15px system-ui;margin:20vh auto;max-width:28em}</style>\
@@ -33,17 +33,17 @@ pub fn guard(
     app: &AppHandle,
     view: &ICoreWebView2,
     env: &ICoreWebView2Environment,
-    id: &str,
+    name: &Name,
     servers: Servers,
 ) -> Result<()> {
     let app = app.clone();
-    let (own, env) = (id.to_string(), env.clone());
+    let (own, env) = (name.clone(), env.clone());
     let refuse = move |args: &ICoreWebView2WebResourceRequestedEventArgs, url: Option<Url>| {
         refuse(&env, args);
         if let Some(url) = url
             && is_document(args)
         {
-            let id = own.clone();
+            let id = own.now();
             here(move |pages| pages.file_refused(&id, url));
         }
     };

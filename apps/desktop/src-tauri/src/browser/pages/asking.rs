@@ -16,7 +16,7 @@ use windows::core::{HSTRING, Interface, Result};
 use super::{Pages, here};
 use crate::browser::asks::{self, Permission, Wish};
 use crate::browser::main_thread::Reply;
-use crate::browser::view::{flag, text};
+use crate::browser::view::{Name, flag, text};
 use crate::browser::{ASK_EVENT, ASK_GONE_EVENT, SitePermission, shell, tell, tell_notice};
 
 /// A script can cause a hundred a second.
@@ -82,8 +82,8 @@ fn set(args: &ICoreWebView2PermissionRequestedEventArgs, allow: bool, keep: bool
 ///
 /// # Safety
 /// `page` must be live, and this the main thread.
-pub unsafe fn listen(page: &ICoreWebView2, id: &str) -> Result<()> {
-    let own = id.to_string();
+pub unsafe fn listen(page: &ICoreWebView2, name: &Name) -> Result<()> {
+    let own = name.clone();
     let permission = PermissionRequestedEventHandler::create(Box::new(move |_, args| {
         let Some(args) = args else { return Ok(()) };
         set(&args, false, false)?;
@@ -105,14 +105,14 @@ pub unsafe fn listen(page: &ICoreWebView2, id: &str) -> Result<()> {
         let by_owner = flag(|to| unsafe { args.IsUserInitiated(to) });
         let deferral = unsafe { args.GetDeferral()? };
         let held = Held { args, deferral };
-        let (id, permission) = (own.clone(), *permission);
+        let (id, permission) = (own.now(), *permission);
         here(move |pages| pages.asks_permission(&id, site, permission, by_owner, held));
         Ok(())
     }));
     let screen = ScreenCaptureStartingEventHandler::create(Box::new(|_, args| {
         args.map_or(Ok(()), |args| unsafe { args.SetCancel(true) })
     }));
-    let own = id.to_string();
+    let own = name.clone();
     let program = LaunchingExternalUriSchemeEventHandler::create(Box::new(move |_, args| {
         let Some(args) = args else { return Ok(()) };
         // Feresa starts it itself, after the owner's yes.
@@ -120,7 +120,7 @@ pub unsafe fn listen(page: &ICoreWebView2, id: &str) -> Result<()> {
         let address = text(|to| unsafe { args.Uri(to) });
         let from = text(|to| unsafe { args.InitiatingOrigin(to) });
         let by_owner = flag(|to| unsafe { args.IsUserInitiated(to) });
-        let id = own.clone();
+        let id = own.now();
         here(move |pages| pages.asks_program(&id, &address, &from, by_owner));
         Ok(())
     }));

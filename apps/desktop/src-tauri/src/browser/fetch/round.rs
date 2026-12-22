@@ -13,7 +13,7 @@ use tauri::Url;
 use ureq::Agent;
 
 use super::ask::{self, Check, Trouble};
-use super::files::{Files, Side, patiently};
+use super::files::{self, Files, Side, patiently};
 use super::plan::{Plan, SMALLEST};
 use super::run::Event;
 use super::{Cookies, Request, lock};
@@ -51,6 +51,8 @@ pub struct Round {
     size: u64,
     files: Files,
     pub sheet: Mutex<Sheet>,
+    /// Never without one whose bytes are counted.
+    sources: Mutex<Vec<String>>,
     /// Gone once the round is stopped, and nothing is written after that.
     data: RwLock<Option<File>>,
     saved: Mutex<Saved>,
@@ -86,6 +88,7 @@ impl Round {
         files: Files,
         data: File,
         plan: Plan,
+        sources: Vec<String>,
     ) -> Round {
         let saved = Saved {
             left: plan.left(),
@@ -100,12 +103,17 @@ impl Round {
             check,
             files,
             sheet: Mutex::new(Sheet { plan, open: 0 }),
+            sources: Mutex::new(sources),
             data: RwLock::new(Some(data)),
         }
     }
 
     pub fn received(&self) -> u64 {
         self.size - lock(&self.sheet).plan.bytes_left()
+    }
+
+    pub fn sources(&self) -> Vec<String> {
+        lock(&self.sources).clone()
     }
 
     pub fn work(&self, worker: u64, place: u64, agent: &Agent, events: &Sender<Event>) -> Outcome {
@@ -120,6 +128,7 @@ impl Round {
             Ok(right) => right,
             Err(Trouble::Refused) => return Outcome::Refused,
             Err(Trouble::Busy(wait)) => return Outcome::Busy(wait),
+            Err(Trouble::NoCookies) => return Outcome::Lost,
             Err(Trouble::Lost | Trouble::Unusable) => {
                 return self.not_from(&address, Outcome::Lost);
             }
@@ -136,6 +145,7 @@ impl Round {
         };
         let _open = Open(self);
         let _ = events.send(Event::Opened(worker, open));
+        files::add_source(&mut lock(&self.sources), &reached);
         *lock(&self.address) = reached;
         self.receive(worker, place, response.into_body().into_reader())
             .unwrap_or_else(Outcome::Disk)
@@ -191,8 +201,11 @@ impl Round {
     /// Writes down what is left. The places are read before the data is flushed, so the side file
     /// never counts bytes a power cut could take.
     pub fn save(&self, side: &Side, patience: Duration) -> io::Result<()> {
+        let left = lock(&self.sheet).plan.left();
         let side = Side {
-            left: lock(&self.sheet).plan.left(),
+            left,
+            // Read after the places, so that every byte counted has its source here.
+            sources: self.sources(),
             ..side.clone()
         };
         self.files.open()?.sync_data()?;

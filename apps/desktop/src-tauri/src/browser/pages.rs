@@ -29,12 +29,13 @@ use super::area::Rounded;
 use super::asks::Asks;
 use super::cookies::{self, Kept};
 use super::downloads::Downloads;
-use super::downloads::kept::{Known, Record};
+use super::downloads::kept::Record;
 use super::files::Servers;
 use super::find::Finder;
 use super::main_thread::{Last, Reply, after, aside, soon};
 use super::page::Page;
 use super::sign_ins::{self, SignIns};
+use super::view::Name;
 use super::zoom::{self, Zooms};
 use super::{
     CLOSED_EVENT, KEY_EVENT, Matches, OPENED_EVENT, OpenedPage, PageAction, PageKey, STATE_EVENT,
@@ -150,8 +151,16 @@ pub struct Pages {
     record: Arc<Record>,
     /// Cancelled downloads whose files are still being removed.
     going: Vec<PathBuf>,
-    /// The windows of closed pages that WebView2 still downloads for.
-    windows: Vec<(String, WebView)>,
+    windows: Vec<KeptWindow>,
+    /// The files of an ended Feresa are being moved to their names.
+    taking_left: bool,
+}
+
+/// The window of a closed page that WebView2 still downloads for.
+struct KeptWindow {
+    name: Name,
+    view: WebView,
+    servers: Servers,
 }
 
 impl Pages {
@@ -183,6 +192,7 @@ impl Pages {
             downloads: Downloads::default(),
             going: Vec::new(),
             windows: Vec::new(),
+            taking_left: false,
         }
     }
 
@@ -321,14 +331,12 @@ impl Pages {
             return Ok(());
         }
         let servers = page.map(|page| page.servers.clone()).unwrap_or_default();
-        let view = view::page(&self.app, env, id, servers.clone())?;
-        match self.pages.get_mut(id) {
-            Some(page) => page.view = Some(view),
-            None => {
-                let page = Page::new(Some(view), servers, None);
-                self.pages.insert(id.into(), page);
-            }
-        }
+        let name = Name::new(id);
+        let view = view::page(&self.app, env, &name, servers.clone())?;
+        let new = || Page::new(None, servers, None);
+        let page = self.pages.entry(id.into()).or_insert_with(new);
+        page.view = Some(view);
+        page.name = name;
         Ok(())
     }
 
@@ -389,13 +397,15 @@ impl Pages {
     pub fn opened_by(
         &mut self,
         opener: String,
-        id: String,
+        name: Name,
         url: String,
         behind: bool,
         view: WebView,
         servers: Servers,
     ) {
         let mut page = Page::new(Some(view), servers, Some(opener.clone()));
+        let id = name.now();
+        page.name = name;
         if matches!(url.as_str(), "" | "about:blank") {
             page.stay_blank(false);
         } else {
@@ -439,9 +449,16 @@ impl Pages {
         self.refresh(id);
     }
 
-    pub fn went(&mut self, id: &str, navigation: u64, address: &str, posted: bool) {
+    pub fn went(
+        &mut self,
+        id: &str,
+        navigation: u64,
+        address: &str,
+        posted: bool,
+        is_frames: bool,
+    ) {
         if let Some(page) = self.pages.get_mut(id) {
-            page.went(navigation, address, posted);
+            page.went(navigation, address, posted, is_frames);
         }
     }
 
@@ -712,6 +729,8 @@ impl Pages {
         if let Some(page) = self.pages.get_mut(id) {
             page.frames.retain(|frame| *frame != session);
             if there {
+                // Only one of another site gets a process of its own.
+                page.has_guest();
                 page.frames.push(session);
             }
         }

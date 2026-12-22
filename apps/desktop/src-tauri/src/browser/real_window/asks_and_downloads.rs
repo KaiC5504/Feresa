@@ -2,7 +2,8 @@
 //! `$env:FERESA_NO_FOCUS=1; cargo test -p feresa-desktop asks_and_downloads -- --ignored --nocapture`
 
 use std::io::BufRead;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::time::Instant;
 
 use super::*;
 use crate::browser::downloads::names;
@@ -10,6 +11,7 @@ use crate::browser::shell;
 
 /// Large enough for the fast downloader, and at `PACE` slow enough to be caught in the middle.
 const BIG: usize = 24_000_000;
+const WORK: &str = ".feresa-downloads";
 const PART: usize = 60_000;
 const AREA: Rounded = Rounded {
     x: 0.0,
@@ -35,13 +37,17 @@ impl Server {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let asked = Arc::new(Mutex::new(Vec::new()));
-        let log = asked.clone();
-        thread::spawn(move || {
-            for stream in listener.incoming().flatten() {
-                let log = log.clone();
-                thread::spawn(move || serve_one(stream, &log));
-            }
-        });
+        // Windows tries the longer address of `localhost` first, for two seconds when nobody is there.
+        let longer = TcpListener::bind(("::1", port)).ok();
+        for listener in [Some(listener), longer].into_iter().flatten() {
+            let log = asked.clone();
+            thread::spawn(move || {
+                for stream in listener.incoming().flatten() {
+                    let log = log.clone();
+                    thread::spawn(move || serve_one(stream, &log));
+                }
+            });
+        }
         Self { port, asked }
     }
 
@@ -49,6 +55,11 @@ impl Server {
     /// mark of the web.
     fn at(&self, path: &str) -> String {
         format!("http://127.0.0.1:{}{path}", self.port)
+    }
+
+    /// The same server by a name that is another site, and that Windows trusts.
+    fn near(&self, path: &str) -> String {
+        format!("http://localhost:{}{path}", self.port)
     }
 
     fn times_asked(&self, path: &str) -> usize {
@@ -63,6 +74,23 @@ fn whole(name: &str) -> Vec<u8> {
     let byte = |at: u32| (at.wrapping_add(salt).wrapping_mul(2_654_435_761) >> 24) as u8;
     (0..BIG as u32).map(byte).collect()
 }
+
+/// Counts the connections that send something of `/few`.
+struct Sending;
+
+impl Sending {
+    fn now() -> (Self, usize) {
+        (Self, FEW.fetch_add(1, Ordering::SeqCst) + 1)
+    }
+}
+
+impl Drop for Sending {
+    fn drop(&mut self) {
+        FEW.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+static FEW: AtomicUsize = AtomicUsize::new(0);
 
 fn serve_one(mut stream: std::net::TcpStream, log: &Mutex<Vec<Asked>>) -> Option<()> {
     let mut lines = std::io::BufReader::new(stream.try_clone().ok()?).lines();
@@ -97,8 +125,28 @@ fn serve_one(mut stream: std::net::TcpStream, log: &Mutex<Vec<Asked>>) -> Option
     if let Some(to) = path.strip_prefix("/sent-on") {
         return say("302 Found", &format!("Location: {to}?signature=1\r\n"), "");
     }
+    if let Some(to) = path.strip_prefix("/elsewhere") {
+        let host = header("Host").replace("localhost", "127.0.0.1");
+        return say("302 Found", &format!("Location: http://{host}{to}\r\n"), "");
+    }
     if path.starts_with("/private") && !header("Cookie").contains("signed=in") {
         return say("403 Forbidden", "", "");
+    }
+    let sending = path.starts_with("/few").then(Sending::now);
+    if sending.as_ref().is_some_and(|(_, now)| *now > 2) {
+        return say("503 Service Unavailable", "Retry-After: 30\r\n", "");
+    }
+    if name.ends_with(".exe") {
+        // Windows has never seen these bytes, so it does not know the program.
+        let body = format!("MZ{name}{:?}", std::time::SystemTime::now());
+        let length = body.len();
+        let length = match path.starts_with("/unsized") {
+            true => String::new(),
+            false => format!("Content-Length: {length}\r\n"),
+        };
+        let more = "Content-Type: application/octet-stream\r\nContent-Disposition: attachment";
+        let head = format!("HTTP/1.1 200 OK\r\n{more}\r\n{length}Connection: close\r\n\r\n");
+        return stream.write_all((head + &body).as_bytes()).ok();
     }
     let mut body = whole(&name);
     if path.starts_with("/small") {
@@ -127,9 +175,11 @@ fn serve_one(mut stream: std::net::TcpStream, log: &Mutex<Vec<Asked>>) -> Option
         body.len()
     )
     .ok()?;
-    for part in body.chunks(PART) {
-        stream.write_all(part).ok()?;
+    let mut parts = body.chunks(PART);
+    stream.write_all(parts.next()?).ok()?;
+    for part in parts {
         thread::sleep(Duration::from_millis(PACE.load(Ordering::Relaxed)));
+        stream.write_all(part).ok()?;
     }
     Some(())
 }
@@ -300,6 +350,8 @@ fn asks_and_downloads_in_a_real_window() {
         programs(real, &server);
         kept_by_webview2(real, &server, &down);
         taken_over(real, &server, &down);
+        left_with_webview2(real, &server, &down);
+        held(real, &server, &down);
         ends(real, &server, &down);
     });
 }
@@ -556,7 +608,145 @@ fn taken_over(real: &Real, server: &Server, down: &Path) {
     assert_eq!(real.listed(), [] as [Value; 0]);
 }
 
+fn mark_of(file: &Path) -> String {
+    let mut stream = file.as_os_str().to_owned();
+    stream.push(":Zone.Identifier");
+    fs::read_to_string(stream).unwrap_or_default()
+}
+
+fn left_with_webview2(real: &Real, server: &Server, down: &Path) {
+    step("a file is marked by the address that sent it, whoever downloads it");
+    real.click_link("p", &server.near("/elsewhere/small/k.zip"), "");
+    real.until_state("k.zip", "done");
+    println!("WebView2's own mark: {:?}", mark_of(&down.join("k.zip")));
+    real.click_link("p", &server.near("/elsewhere/get/l.zip"), "");
+    real.until_taken("l.zip");
+    real.until_state("l.zip", "done");
+    let mark = mark_of(&down.join("l.zip"));
+    assert!(mark.contains("ZoneId=3"), "{mark}");
+
+    step("a server that allows two connections is never slower than with WebView2 alone");
+    PACE.store(15, Ordering::Relaxed);
+    // Side by side, for a busy computer makes both slower.
+    real.click_link("p", "/whole-only/m.zip", "");
+    real.click_link("p", "/few/n.zip", "");
+    let begun = Instant::now();
+    let mut took = [None; 2];
+    real.wait("both", || {
+        for (took, name) in took.iter_mut().zip(["m.zip", "n.zip"]) {
+            if took.is_none() && real.download(name).is_some_and(|it| it["state"] == "done") {
+                *took = Some(begun.elapsed());
+                assert_eq!(fs::read(down.join(name)).unwrap(), whole(name));
+            }
+        }
+        took[0].zip(took[1])
+    });
+    let [alone, beside] = took.map(Option::unwrap);
+    println!("alone {alone:?}, with a trial {beside:?}");
+    let asked = || server.times_asked("/few/n.zip");
+    assert!(beside < alone + Duration::from_secs(1));
+    assert!(asked() > 3, "it was not tried: asked {} times", asked());
+    real.wait("its files to go", || {
+        (!names::has_parts(&down.join("n.zip"))).then_some(())
+    });
+
+    step("with a frame of another site in the page no cookie of its own goes along");
+    PACE.store(2, Ordering::Relaxed);
+    let frame = format!(
+        "document.body.insertAdjacentHTML('beforeend', `<iframe src='{}'></iframe>`); 1",
+        server.near("/page-in-a-frame")
+    );
+    real.run("p", &frame, false);
+    real.wait("the frame", || {
+        (server.times_asked("/page-in-a-frame") > 0).then_some(())
+    });
+    real.click_link("p", "/private/o.zip", "");
+    assert!(real.until_state("o.zip", "done")["resumes"].is_null());
+    let asked = server.asked.lock().unwrap();
+    let its = asked
+        .iter()
+        .filter(|(first, _)| first.contains("/private/o.zip"));
+    let has_cookie = |lines: &Vec<String>| lines.iter().any(|line| line.contains("signed=in"));
+    let sent: Vec<bool> = its.map(|(_, lines)| has_cookie(lines)).collect();
+    assert_eq!(sent.iter().filter(|sent| **sent).count(), 1, "{sent:?}");
+    assert!(sent.len() > 1, "the fast one asked without it");
+    drop(asked);
+
+    step("a window that goes on for a download leaves the page that hung alone");
+    PACE.store(5, Ordering::Relaxed);
+    real.open("hung", &server.at("/page"));
+    real.place(Some("hung"), AREA);
+    real.click_link("hung", "/whole-only/q.zip", "");
+    real.until_download("q.zip", "running", |it| {
+        it["received"].as_u64() > Some(100_000)
+    });
+    real.on_main(|pages| pages.page_failed("hung", true));
+    block_on(browser_act(
+        real.app.clone(),
+        "hung".into(),
+        PageAction::Reload,
+    ));
+    real.until("hung", "back", |it| {
+        it["gone"] == false && it["loading"] == false && it["title"] == "page"
+    });
+    assert_eq!(real.on_main(|pages| pages.windows_kept()), 1);
+    real.on_main(|pages| pages.windows_hang());
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(real.state("hung")["gone"], false);
+    real.until_state("q.zip", "done");
+    assert_eq!(fs::read(down.join("q.zip")).unwrap(), whole("q.zip"));
+    real.close("hung");
+}
+
+fn held(real: &Real, server: &Server, down: &Path) {
+    real.open("p", &server.at("/page"));
+    real.place(Some("p"), AREA);
+    step("a program Windows does not know waits for the owner, also when its page was its own");
+    for (path, name) in [
+        ("/tools/new.exe", "new.exe"),
+        ("/unsized/bare.exe", "bare.exe"),
+    ] {
+        shell::take();
+        let opened = real.told(OPENED_EVENT).len();
+        real.click_link("p", path, "target=_blank");
+        let held = real.until_state(name, "running");
+        let own = real.told(OPENED_EVENT)[opened]["id"].clone();
+        real.wait("its page to close", || {
+            real.told(CLOSED_EVENT).contains(&own).then_some(())
+        });
+        let again = real.wait("a page for the question", || {
+            real.told(OPENED_EVENT).get(opened + 1).cloned()
+        });
+        assert_eq!(
+            (&again["opener"], &again["behind"]),
+            (&"p".into(), &true.into())
+        );
+        assert_ne!(again["id"], own);
+        let page = again["id"].as_str().unwrap();
+        real.until_download(name, "whole", |it| it["received"] == it["total"]);
+        assert_eq!(shell::take(), []);
+        real.place(Some(page), AREA);
+        real.wait("the question", || {
+            shell::take()
+                .contains(&("ask", String::new()))
+                .then_some(())
+        });
+        assert!(real.act_on(&held, DownloadAction::Pause).is_err());
+        assert_eq!(real.download(name).unwrap()["state"], "running");
+        real.act_on(&held, DownloadAction::Cancel).unwrap();
+        real.until_state(name, "cancelled");
+        real.wait("the page to close", || {
+            real.told(CLOSED_EVENT).contains(&page.into()).then_some(())
+        });
+        real.place(Some("p"), AREA);
+    }
+    real.wait("nothing hidden to be left", || {
+        (!down.join(WORK).exists()).then_some(())
+    });
+}
+
 fn ends(real: &Real, server: &Server, down: &Path) {
+    PACE.store(60, Ordering::Relaxed);
     step("a link that opens a new page for its file leaves no empty page");
     let opened = real.told(OPENED_EVENT).len();
     real.click_link("p", "/small/f.zip", "target=_blank");
@@ -603,7 +793,21 @@ fn ends(real: &Real, server: &Server, down: &Path) {
     real.act_on(&running, DownloadAction::Pause).unwrap();
     real.until_state("j.zip", "paused");
     let done = real.download("h.zip").unwrap();
+    real.click_link("p", "/tools/last.exe", "");
+    real.wait("it to be held", || {
+        let notices = real.told(NOTICE_EVENT).into_iter();
+        let mut its = notices.filter(|it| it.as_str().unwrap().starts_with("last.exe is all"));
+        its.next()
+    });
+    let spare = real.wait("its spare name", || {
+        let all = fs::read_dir(down.join(WORK)).ok()?.flatten();
+        let mut all = all.map(|it| it.path());
+        all.find(|it| it.extension().is_some_and(|it| it == "spare"))
+    });
+    assert_eq!(shell::take(), [("ask", String::new())]);
     real.end_browser(true);
+    assert!(fs::read(&spare).unwrap().starts_with(b"MZlast.exe"));
+    assert!(mark_of(&spare).contains("ZoneId=3"));
     let listed = real.listed();
     assert_eq!(listed.len(), 1, "{listed:?}");
     assert_eq!(
@@ -618,6 +822,21 @@ fn ends(real: &Real, server: &Server, down: &Path) {
     real.act_on(&running, DownloadAction::Resume).unwrap();
     real.until_state("j.zip", "done");
     assert_eq!(fs::read(down.join("j.zip")).unwrap(), whole("j.zip"));
+
+    step("a whole file that was held at the exit gets its name at the next start");
+    for left in fs::read_dir(down.join(WORK)).unwrap().flatten() {
+        // As if another process had ended with it. Their numbers are multiples of four.
+        let ended = left.path().with_file_name("4294967291-0");
+        let ending = left.path().extension().map(ToOwned::to_owned);
+        fs::rename(
+            left.path(),
+            ended.with_extension(ending.unwrap_or_default()),
+        )
+        .unwrap();
+    }
+    real.listed();
+    real.until_state("last.exe", "done");
+    assert!(mark_of(&down.join("last.exe")).contains("ZoneId=3"));
     let all = [
         "a (1).zip",
         "a.zip",
@@ -628,6 +847,19 @@ fn ends(real: &Real, server: &Server, down: &Path) {
         "g.zip",
         "h.zip",
         "j.zip",
+        "k.zip",
+        "l.zip",
+        "last.exe",
+        "m.zip",
+        "n.zip",
+        "o.zip",
+        "q.zip",
     ];
+    real.until_files(down, &all);
+
+    step("a cleared list opens nothing any more and leaves the files");
+    block_on(browser_forget_downloads(real.app.clone())).unwrap();
+    assert!(real.act_on(&done, DownloadAction::Open).is_err());
+    assert_eq!(shell::take(), []);
     real.until_files(down, &all);
 }

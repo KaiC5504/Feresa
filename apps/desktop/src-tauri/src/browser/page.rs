@@ -16,9 +16,10 @@ use wry::dpi::{PhysicalPosition, PhysicalSize};
 use wry::{Rect, WebView, WebViewExtWindows};
 
 use super::area::{Cut, Rounded};
+use super::cookies::is_same_site;
 use super::files::Servers;
 use super::find::Finder;
-use super::view::{flag, text};
+use super::view::{Name, flag, text};
 use super::watch::Watched;
 use super::{Holds, PageState};
 
@@ -31,7 +32,7 @@ const ANSWERS_WITHIN: Duration = Duration::from_secs(10);
 const ASKED: u64 = 0;
 
 /// Enough to know the one that became a download, among those of its frames.
-const TRIPS: usize = 8;
+const TRIPS: usize = 32;
 
 /// The way of a navigation, of the page or a frame.
 struct Trip {
@@ -40,6 +41,16 @@ struct Trip {
     last: Url,
     /// Asking again would send its form again.
     posted: bool,
+    is_frames: bool,
+}
+
+/// How a download was asked for.
+#[derive(Debug, Default, PartialEq)]
+pub struct Way {
+    /// Where it can be asked for again, the best first.
+    pub addresses: Vec<Url>,
+    /// The page itself went there, and no frame in it.
+    pub is_top: bool,
 }
 
 #[derive(Default)]
@@ -65,6 +76,14 @@ pub struct Page {
     /// Whether it ever had a document.
     has_shown: bool,
     trips: VecDeque<Trip>,
+    /// A form that was sent is no longer among the trips.
+    lost_form: bool,
+    /// Its document has or had a frame of another site, which can start things in its place.
+    has_guests: bool,
+    /// What its window calls itself in its events.
+    pub name: Name,
+    /// It was opened only for WebView2's question about a file, and closes with it.
+    pub is_for_held: bool,
     pub watched: Watched,
     looking: Option<Instant>,
     /// The sessions of its frames that run in processes of their own.
@@ -169,6 +188,7 @@ impl Page {
                 shown == *refused
             })
         });
+        self.has_guests = false;
         self.has_shown |= !self.is_blank();
         self.failed = if self.is_blank() {
             self.left_blank
@@ -188,11 +208,25 @@ impl Page {
         !self.has_shown && self.is_blank() && !matches!(self.url().as_str(), "" | BLANK)
     }
 
+    /// The page's address, when it is certain that no other site in it started something.
+    pub fn sender(&self) -> Option<String> {
+        let source = self.source();
+        (!self.has_guests && source.starts_with("http")).then_some(source)
+    }
+
+    pub fn has_guest(&mut self) {
+        self.has_guests = true;
+    }
+
     /// Told of every navigation, and again for each address it is sent on to.
-    pub fn went(&mut self, id: u64, address: &str, posted: bool) {
-        let Ok(mut url) = Url::parse(address) else {
-            return;
-        };
+    pub fn went(&mut self, id: u64, address: &str, posted: bool, is_frames: bool) {
+        let url = Url::parse(address).ok();
+        if is_frames && !address.starts_with("about:") {
+            let own = Url::parse(&self.source()).ok();
+            let both = own.as_ref().zip(url.as_ref());
+            self.has_guests |= !both.is_some_and(|(own, url)| is_same_site(own, url));
+        }
+        let Some(mut url) = url else { return };
         url.set_fragment(None);
         if let Some(trip) = self.trips.iter_mut().find(|trip| trip.id == id) {
             trip.last = url;
@@ -200,30 +234,37 @@ impl Page {
             return;
         }
         if self.trips.len() == TRIPS {
-            self.trips.pop_front();
+            let harmless = self.trips.iter().position(|trip| !trip.posted);
+            self.lost_form |= harmless.is_none();
+            self.trips.remove(harmless.unwrap_or(0));
         }
         self.trips.push_back(Trip {
             id,
             first: url.clone(),
             last: url,
             posted,
+            is_frames,
         });
     }
 
-    /// Where a download that ended up at `address` can be asked for again. The first address comes
-    /// first: the last can be signed for a short time.
-    pub fn addresses_of(&self, address: &str) -> Vec<Url> {
+    /// How a download that ended up at `address` was asked for. The first address comes first: the
+    /// last can be signed for a short time. None when a form may have led there.
+    pub fn way_to(&self, address: &str) -> Way {
         let Ok(mut url) = Url::parse(address) else {
-            return Vec::new();
+            return Way::default();
         };
         url.set_fragment(None);
-        let mut all = match self.trips.iter().rfind(|trip| trip.last == url) {
-            Some(trip) if trip.posted => Vec::new(),
+        let there = || self.trips.iter().filter(|trip| trip.last == url);
+        let last = there().next_back();
+        let is_top = last.is_some_and(|trip| !trip.is_frames);
+        let mut addresses = match last {
+            _ if there().any(|trip| trip.posted) => Vec::new(),
+            None if self.lost_form => Vec::new(),
             Some(trip) if trip.first != url => vec![trip.first.clone(), url],
             _ => vec![url],
         };
-        all.retain(|url| matches!(url.scheme(), "http" | "https"));
-        all
+        addresses.retain(|url| matches!(url.scheme(), "http" | "https"));
+        Way { addresses, is_top }
     }
 
     pub fn file_refused(&mut self, mut url: Url) {
@@ -443,12 +484,12 @@ mod tests {
     #[test]
     fn a_download_is_asked_for_where_its_link_led_and_never_with_a_form() {
         let mut page = Page::default();
-        page.went(1, "https://a.com/get#x", false);
-        page.went(1, "https://cdn.com/f?signed", false);
-        page.went(2, "https://a.com/form", true);
-        page.went(2, "https://a.com/made.zip", false);
+        page.went(1, "https://a.com/get#x", false, false);
+        page.went(1, "https://cdn.com/f?signed", false, false);
+        page.went(2, "https://a.com/form", true, false);
+        page.went(2, "https://a.com/made.zip", false, false);
         let addresses = |page: &Page, last: &str| -> Vec<String> {
-            let all = page.addresses_of(last).into_iter();
+            let all = page.way_to(last).addresses.into_iter();
             all.map(String::from).collect()
         };
         assert_eq!(
@@ -460,9 +501,31 @@ mod tests {
         assert_eq!(addresses(&page, unknown), [unknown]);
         assert_eq!(addresses(&page, "blob:https://a.com/x"), [""; 0]);
         for id in 3..100 {
-            page.went(id, "https://a.com/", false);
+            page.went(id, "https://a.com/", false, true);
         }
         assert_eq!(page.trips.len(), TRIPS);
+        assert_eq!(addresses(&page, "https://a.com/made.zip"), [""; 0]);
+        page.went(100, "https://a.com/made.zip", false, false);
+        assert_eq!(addresses(&page, "https://a.com/made.zip"), [""; 0]);
+        for id in 101..200 {
+            page.went(id, "https://a.com/sent", true, true);
+        }
+        assert_eq!(addresses(&page, unknown), [""; 0], "a form went missing");
+        assert_eq!(addresses(&page, "https://a.com/"), [""; 0]);
+    }
+
+    #[test]
+    fn who_sent_a_download_is_known_only_without_frames_of_others() {
+        let mut page = Page::default();
+        assert!(!page.has_guests);
+        page.went(1, "about:srcdoc", false, true);
+        assert!(!page.has_guests);
+        page.went(2, "https://b.com/", false, false);
+        assert!(!page.has_guests && page.way_to("https://b.com/").is_top);
+        page.went(3, "https://b.com/frame", false, true);
+        assert!(page.has_guests && !page.way_to("https://b.com/frame").is_top);
+        page.content_loading(false);
+        assert!(!page.has_guests);
     }
 
     #[test]

@@ -38,6 +38,9 @@ const NOT_READ: &str = "The download's files could not be read.";
 const NOT_THE_FILE: &str =
     "The server no longer sends this file as it did. Start it again from its page.";
 const UNEXPECTED: &str = "The download stopped unexpectedly.";
+const SILENT: &str = "Nothing came from the server for a while, so it is paused.";
+const CUT_SHORT: &str = "The server breaks off every time, so it is paused.";
+const BUSY: &str = "The server asks to come back later, so it is paused.";
 
 pub enum Event {
     Pause,
@@ -54,7 +57,8 @@ pub enum Job {
 
 /// Why a download stops short of its final name.
 enum Stop {
-    Pause,
+    /// With the reason when nobody asked for it.
+    Pause(Option<&'static str>),
     Cancel,
     Fail(String),
     /// Nothing of it is worth keeping.
@@ -88,8 +92,13 @@ pub fn begin(
     report: impl Fn(Progress) + Send + 'static,
 ) -> Fetch {
     let (sender, events) = channel();
+    let target = match &job {
+        Job::New { target, .. } => target.clone(),
+        Job::Left { files, .. } => files.target.clone(),
+    };
     let standing = Arc::new(Mutex::new(Standing {
         stage: Stage::Running,
+        target: target.clone(),
         cancelled: false,
     }));
     let fetch = Fetch {
@@ -97,9 +106,9 @@ pub fn begin(
         standing: standing.clone(),
     };
     thread::spawn(move || {
-        let (side, target, files) = match job {
-            Job::New { side, target } => (side, target, None),
-            Job::Left { side, files } => (side, files.target.clone(), Some(files)),
+        let (side, files) = match job {
+            Job::New { side, .. } => (side, None),
+            Job::Left { side, files } => (side, Some(files)),
         };
         let mut run = Run {
             side,
@@ -111,6 +120,8 @@ pub fn begin(
             sender,
             standing,
             next_worker: 0,
+            refused: false,
+            busy: false,
             report: Box::new(report),
         };
         // The caller's own `report` runs in here too, and `cancel` has to work after any panic.
@@ -135,6 +146,9 @@ struct Run {
     sender: Sender<Event>,
     standing: Arc<Mutex<Standing>>,
     next_worker: u64,
+    refused: bool,
+    /// The server turned the last connection away because it has too much to do.
+    busy: bool,
     report: Box<dyn Fn(Progress) + Send>,
 }
 
@@ -147,8 +161,18 @@ impl Run {
             received,
             total: self.side.size,
             bytes_per_second,
+            refused: self.refused,
             state,
         });
+    }
+
+    fn turned_away(&mut self, busy: bool) {
+        self.refused = true;
+        self.busy = busy;
+    }
+
+    fn why_nothing_comes(&self) -> &'static str {
+        if self.busy { BUSY } else { SILENT }
     }
 
     fn cancelled(&self) -> bool {
@@ -172,6 +196,7 @@ impl Run {
         }
         let files = Files::reserve(&self.target).map_err(|err| Stop::disk(&err))?;
         self.files = Some(files.clone());
+        lock(&self.standing).target = files.target.clone();
         let laid_out = files.claim().and_then(|part| {
             files::patiently(files::PATIENCE, || files.save(&self.side))?;
             files::lay_out(&part, self.side.size)?;
@@ -288,6 +313,7 @@ impl Run {
             let mut side = self.side.clone();
             side.size = size;
             side.void();
+            side.comes_from(&whole.source);
             self.empty(files, part, side)?;
             let received = self.receive_whole(files, whole, &mut pulse)?;
             if received == size {
@@ -299,7 +325,7 @@ impl Run {
                 in_vain += 1;
             }
             if in_vain == MOST_IN_VAIN || pulse.arrived.elapsed() >= self.pace.lost {
-                return Err(Stop::Pause);
+                return Err(Stop::Pause(Some(CUT_SHORT)));
             }
             self.wait(backoff(got_further))?;
         }
@@ -327,7 +353,7 @@ impl Run {
         let end = guarded(|| {
             loop {
                 match self.events.recv_timeout(pulse.next(&self.pace)) {
-                    Ok(Event::Pause) => return Err(Stop::Pause),
+                    Ok(Event::Pause) => return Err(Stop::Pause(None)),
                     Ok(Event::Cancel) => return Err(Stop::Cancel),
                     Ok(Event::Ended(ended, outcome)) if ended == worker => {
                         return match outcome {
@@ -338,7 +364,7 @@ impl Run {
                     _ => {}
                 }
                 let received = round.received();
-                if let Some(per_second) = pulse.tick(&self.pace, received)? {
+                if let Some(per_second) = pulse.tick(&self.pace, received, SILENT)? {
                     self.report(received, per_second, State::Running);
                 }
             }
@@ -360,22 +386,29 @@ impl Run {
             let (request, cookies) = (request.clone(), self.cookies.clone());
             let pace = self.pace.clone();
             let wait = match self.aside(move || ask(&request, &*cookies, &pace))? {
-                Ok(found) => return Ok(Some(found)),
+                Ok(found) => {
+                    self.busy = false;
+                    return Ok(Some(found));
+                }
                 Err(Trouble::Changed | Trouble::NoPart) => return Ok(None),
                 Err(Trouble::Unusable) => return Err(Stop::fail(NOT_THE_FILE)),
                 Err(Trouble::Answered(status)) if (400..500).contains(&status) => {
+                    self.turned_away(false);
                     errors += 1;
                     if errors >= MOST_ERRORS {
                         return Err(Stop::answered(status));
                     }
                     Duration::ZERO
                 }
-                Err(Trouble::Busy(wait)) => wait.unwrap_or_default(),
+                Err(Trouble::Busy(wait)) => {
+                    self.turned_away(true);
+                    wait.unwrap_or_default()
+                }
                 Err(_) => Duration::ZERO,
             };
             let left = self.pace.lost.saturating_sub(since.elapsed());
             if left.is_zero() || wait > left {
-                return Err(Stop::Pause);
+                return Err(Stop::Pause(Some(self.why_nothing_comes())));
             }
             self.wait(wait.max(backoff(since)).min(left))?;
         }
@@ -401,7 +434,7 @@ impl Run {
         while begun.elapsed() < files::PATIENCE {
             match files.save(side) {
                 Err(err) if files::held(&err) => match self.wait(files::TRY_EVERY) {
-                    Err(Stop::Pause) if finishing => {}
+                    Err(Stop::Pause(_)) if finishing => {}
                     waited => waited?,
                 },
                 saved => return saved.map_err(|err| Stop::disk(&err)),
@@ -427,7 +460,7 @@ impl Run {
         loop {
             let left = until.saturating_duration_since(Instant::now());
             match self.events.recv_timeout(left) {
-                Ok(Event::Pause) => return Err(Stop::Pause),
+                Ok(Event::Pause) => return Err(Stop::Pause(None)),
                 Ok(Event::Cancel) => return Err(Stop::Cancel),
                 // From a connection to the version before.
                 Ok(Event::Opened(..) | Event::Ended(..)) => {}
@@ -456,6 +489,7 @@ impl Run {
             round.end_saving();
         } else {
             self.side.left = round.save_last(&self.side, saving);
+            self.side.sources = round.sources();
         }
         end
     }
@@ -468,6 +502,7 @@ impl Run {
             files.clone(),
             files.open().map_err(|err| Stop::disk(&err))?,
             plan,
+            self.side.sources.clone(),
         )))
     }
 
@@ -503,9 +538,10 @@ impl Run {
             }
 
             match self.events.recv_timeout(pulse.next(&self.pace)) {
-                Ok(Event::Pause) => return Err(Stop::Pause),
+                Ok(Event::Pause) => return Err(Stop::Pause(None)),
                 Ok(Event::Cancel) => return Err(Stop::Cancel),
                 Ok(Event::Opened(worker, open)) => {
+                    self.busy = false;
                     #[cfg(test)]
                     self.pace.peak.fetch_max(open, SeqCst);
                     crew.opened(worker, open);
@@ -519,15 +555,23 @@ impl Run {
                         Outcome::Finished | Outcome::Moved => {}
                         Outcome::Changed => return Ok(false),
                         Outcome::NoPart => {
+                            self.turned_away(false);
                             if crew.sent_no_part() {
                                 return Ok(false);
                             }
                         }
                         Outcome::Disk(err) => return Err(Stop::disk(&err)),
-                        Outcome::Busy(wait) => crew.refused(wait),
-                        Outcome::Refused if others > 0 => crew.refused(None),
+                        Outcome::Busy(wait) => {
+                            self.turned_away(true);
+                            crew.refused(wait);
+                        }
+                        Outcome::Refused if others > 0 => {
+                            self.turned_away(false);
+                            crew.refused(None);
+                        }
                         Outcome::Refused | Outcome::Lost => crew.lost(),
                         Outcome::Error(status) => {
+                            self.turned_away(false);
                             if crew.answered_with_error(status) {
                                 return Err(Stop::answered(status));
                             }
@@ -538,7 +582,8 @@ impl Run {
             }
 
             let received = round.received();
-            let Some(per_second) = pulse.tick(&self.pace, received)? else {
+            let why = self.why_nothing_comes();
+            let Some(per_second) = pulse.tick(&self.pace, received, why)? else {
                 continue;
             };
             self.report(received, per_second, State::Running);
@@ -569,8 +614,8 @@ impl Run {
         drop(part);
         let watching = files.claim_unwritten().map_err(|err| Stop::disk(&err))?;
         let name = files.target.file_name().unwrap_or_default();
-        let source = &self.side.url;
-        let marked = (self.pace.mark)(&files.part(), &name.to_string_lossy(), source);
+        let sources = &self.side.sources;
+        let marked = (self.pace.mark)(&files.part(), &name.to_string_lossy(), sources);
         // A scanner may have taken the file away and said nothing.
         if marked == Marked::Refused || !files.part().exists() {
             return Err(Stop::Refuse("Windows blocked this file.".to_string()));
@@ -583,7 +628,8 @@ impl Run {
         if self.cancelled() {
             return Err(Stop::Cancel);
         }
-        let path = files.take_name().map_err(|err| Stop::disk(&err))?;
+        let path = files::move_into_place(&files.part(), &files.target);
+        let path = path.map_err(|err| Stop::disk(&err))?;
         drop(watching);
         files.remove_side();
         Ok(path)
@@ -598,9 +644,9 @@ impl Run {
                 self.report(received, 0, State::Done(path));
                 return;
             }
-            Err(Stop::Pause) => (true, State::Paused),
+            Err(Stop::Pause(why)) => (true, State::Paused(why.map(String::from))),
             // Not reported: `report` leaves out everything after a cancel.
-            Err(Stop::Cancel) => (false, State::Paused),
+            Err(Stop::Cancel) => (false, State::Paused(None)),
             Err(Stop::Fail(reason)) => (true, State::Failed(reason)),
             Err(Stop::Refuse(reason)) => (false, State::Failed(reason)),
             Err(Stop::Gone) => {
@@ -656,7 +702,7 @@ impl Pulse {
     }
 
     /// The speed, when it is time for a report. Pauses when nothing has come for too long.
-    fn tick(&mut self, pace: &Pace, received: u64) -> Result<Option<u64>, Stop> {
+    fn tick(&mut self, pace: &Pace, received: u64, why: &'static str) -> Result<Option<u64>, Stop> {
         let now = Instant::now();
         if now < self.ticked + pace.tick {
             return Ok(None);
@@ -669,7 +715,7 @@ impl Pulse {
             self.received = received;
             self.arrived = now;
         } else if now - self.arrived >= pace.lost {
-            return Err(Stop::Pause);
+            return Err(Stop::Pause(Some(why)));
         }
         Ok(Some(self.speed.at(now, received)))
     }

@@ -76,14 +76,29 @@ pub fn is_sent_to(cookie: &Cookie, host: &str) -> bool {
     }
 }
 
-/// The cookies in an answer of `Network.getCookies` as one request's header. `from` is the page that
-/// started it: what a site keeps for its own pages goes only where that page may send it.
-pub fn header(answer: &Value, url: &Url, from: Option<&Url>) -> Option<String> {
-    let mut cookies = listed(answer).ok()?;
+/// Who sends a request, as far as a site limits its cookies by that.
+#[derive(Clone, Debug, Default)]
+pub struct Sender {
+    /// `None` when nobody knows, and then no cookie goes that only some may send.
+    pub from: Option<Url>,
+    /// A page itself goes there, and no frame in it.
+    pub is_top: bool,
+}
+
+/// The cookies in an answer of `Network.getCookies` as one request's header.
+pub fn header(answer: &Value, url: &Url, sender: &Sender) -> Result<Option<String>, Unreadable> {
+    let mut cookies = listed(answer)?;
+    let from = sender.from.as_ref();
     let is_own = from.is_some_and(|from| is_same_site(from, url));
     cookies.retain(|Cookie(cookie)| {
+        let may_go = match cookie["sameSite"].as_str() {
+            Some("None") => true,
+            Some("Strict") => is_own,
+            // One that says nothing counts as `Lax`.
+            _ => is_own || sender.is_top,
+        };
         // Kept apart for one site inside another, and the page has no way to name which.
-        cookie.get("partitionKey").is_none() && (is_own || cookie["sameSite"] != "Strict")
+        cookie.get("partitionKey").is_none() && may_go
     });
     // The order a browser sends them in, which some sites count on.
     let length = |Cookie(cookie): &Cookie| cookie["path"].as_str().map_or(0, str::len);
@@ -97,11 +112,11 @@ pub fn header(answer: &Value, url: &Url, from: Option<&Url>) -> Option<String> {
         })
     });
     let all = pairs.collect::<Vec<_>>().join("; ");
-    (!all.is_empty()).then_some(all)
+    Ok((!all.is_empty()).then_some(all))
 }
 
 /// Stricter than a browser, which also takes two names under one domain for the same site.
-fn is_same_site(one: &Url, other: &Url) -> bool {
+pub fn is_same_site(one: &Url, other: &Url) -> bool {
     let (Some(a), Some(b)) = (one.host_str(), other.host_str()) else {
         return false;
     };
@@ -675,19 +690,22 @@ mod tests {
             { "name": "c", "value": "3", "path": "/", "sameSite": "Strict" },
             { "name": "d", "value": "4", "path": "/", "partitionKey": { "topLevelSite": "https://a.com" } },
             { "name": "e", "value": "5", "path": "/", "partitionKeyOpaque": true },
-            { "name": "", "value": "6", "path": "/" },
+            { "name": "", "value": "6", "path": "/", "sameSite": "None" },
         ] });
         let url = |text: &str| Url::parse(text).unwrap();
-        let sent = |from: Option<&str>| {
+        let sent = |answer: &Value, from: Option<&str>, is_top| {
+            let from = from.map(url);
             header(
-                &answer,
+                answer,
                 &url("https://a.com/deep/x.zip"),
-                from.map(url).as_ref(),
+                &Sender { from, is_top },
             )
-            .unwrap()
         };
+        let all = |from, is_top| sent(&answer, from, is_top).unwrap().unwrap();
         for own in ["https://a.com/", "https://www.a.com/x"] {
-            assert_eq!(sent(Some(own)), "b=2; a=1; c=3; 6", "{own}");
+            for is_top in [true, false] {
+                assert_eq!(all(Some(own), is_top), "b=2; a=1; c=3; 6", "{own}");
+            }
         }
         for other in [
             Some("https://b.com/"),
@@ -695,12 +713,10 @@ mod tests {
             Some("https://ba.com/"),
             None,
         ] {
-            assert_eq!(sent(other), "b=2; a=1; 6", "{other:?}");
+            assert_eq!(all(other, true), "b=2; a=1; 6", "{other:?}");
+            assert_eq!(all(other, false), "6", "{other:?}, from a frame");
         }
-        assert_eq!(
-            header(&json!({ "cookies": [] }), &url("https://a.com/"), None),
-            None
-        );
-        assert_eq!(header(&json!({}), &url("https://a.com/"), None), None);
+        assert_eq!(sent(&json!({ "cookies": [] }), None, true), Ok(None));
+        assert_eq!(sent(&json!({}), None, true), Err(Unreadable));
     }
 }
