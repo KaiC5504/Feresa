@@ -504,11 +504,15 @@ impl Page {
             .is_some_and(|core| flag(|to| unsafe { core.IsSuspended(to) }))
     }
 
-    pub fn suspend_if_forgotten(&self) {
+    fn may_sleep(&self) -> bool {
         let long_hidden = self
             .hidden_since
             .is_some_and(|since| since.elapsed() >= SUSPEND_AFTER);
-        if !long_hidden || self.watched.playing || self.is_playing_sound() || self.is_suspended() {
+        long_hidden && !self.watched.playing && !self.downloading
+    }
+
+    pub fn suspend_if_forgotten(&self) {
+        if !self.may_sleep() || self.is_playing_sound() || self.is_suspended() {
             return;
         }
         if let Some(core) = self.core()
@@ -783,6 +787,20 @@ mod tests {
         there.navigation_ended(ASKED);
         assert!(there.browser_died().is_none(), "it waits for a reload");
         assert!(there.gone);
+    }
+
+    #[test]
+    fn a_hidden_page_sleeps_only_once_its_download_has_ended() {
+        let mut page = Page {
+            hidden_since: Instant::now().checked_sub(SUSPEND_AFTER),
+            downloading: true,
+            ..Page::default()
+        };
+        assert!(!page.may_sleep());
+        page.downloading = false;
+        assert!(page.may_sleep());
+        page.hidden_since = Some(Instant::now());
+        assert!(!page.may_sleep());
     }
 
     #[test]
