@@ -36,7 +36,7 @@ use tauri::{AppHandle, Emitter, Url};
 use answer::Answer;
 use area::Rounded;
 use asks::Permission;
-use downloads::{Download, DownloadAction, Downloads};
+use downloads::{Download, DownloadAction};
 use main_thread::Reply;
 pub use pages::{shut, waits_before_exit, window_changed, window_in_front, window_moved};
 
@@ -320,10 +320,8 @@ pub fn browser_download_act(app: AppHandle, id: String, action: DownloadAction) 
 /// Every download that has ended goes from the list. Their files stay.
 #[tauri::command]
 pub fn browser_forget_downloads(app: AppHandle) -> Answer<()> {
-    ask(&app, |pages, reply| {
-        pages.with_downloads(Downloads::forget_ended);
-        reply.send(());
-    })
+    let forgotten = ask(&app, pages::Pages::forget_downloads);
+    Answer::new(async { forgotten.await? })
 }
 
 /// Once the window this one replaced has ended, its paused downloads are this one's.

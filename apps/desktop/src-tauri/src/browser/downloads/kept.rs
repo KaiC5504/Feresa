@@ -63,20 +63,21 @@ impl Record {
         lock(&self.changes).push(change);
     }
 
-    pub fn save(&self) {
+    /// What could not be written is tried again with the next one.
+    pub fn save(&self) -> io::Result<()> {
         let _one = lock(&self.saving);
         let changes = std::mem::take(&mut *lock(&self.changes));
         if changes.is_empty() {
-            return;
+            return Ok(());
         }
-        if let Err(err) = write(&self.file, &changes) {
+        write(&self.file, &changes).inspect_err(|err| {
             eprintln!("the list of downloads could not be saved: {err}");
             lock(&self.changes).splice(0..0, changes);
-        }
+        })
     }
 
     pub fn read(&self) -> Vec<Known> {
-        self.save();
+        let _ = self.save();
         read(&self.file).unwrap_or_default()
     }
 }
@@ -166,7 +167,7 @@ mod tests {
         record.add(Change::Forget("b".into()));
         assert_eq!(record.read(), []);
         record.add(Change::Keep(known("c", true)));
-        record.save();
+        record.save().unwrap();
         fs::write(&file, "damaged").unwrap();
         assert_eq!(record.read(), []);
         assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
@@ -192,14 +193,14 @@ mod tests {
         let file = folder.path().join("downloads.json");
         let record = Record::new(file.clone());
         record.add(Change::Keep(known("a", true)));
-        record.save();
+        record.save().unwrap();
         let held = fs::OpenOptions::new()
             .read(true)
             .share_mode(0)
             .open(&file)
             .unwrap();
         record.add(Change::Keep(known("b", true)));
-        record.save();
+        assert!(record.save().is_err(), "whoever cleared it must hear");
         drop(held);
         assert_eq!(ids(&record), [("a".into(), true), ("b".into(), true)]);
     }

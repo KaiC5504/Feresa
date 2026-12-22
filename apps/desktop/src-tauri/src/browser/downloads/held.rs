@@ -222,7 +222,13 @@ mod tests {
         heard.received.set(SIZE);
         assert_eq!(look(HELD_AFTER, Some("p"), true), [], "just whole");
         let first = look(HELD_AFTER, Some("p"), true);
-        let [Next::Tell(told), Next::KeepWhole { .. }, Next::Say(_), asked] = &first[..] else {
+        let [
+            Next::Tell(told),
+            Next::KeepWhole { .. },
+            Next::Say(_),
+            asked,
+        ] = &first[..]
+        else {
             panic!("{first:?}");
         };
         assert_eq!((told.received, asked), (SIZE, &asks[0]));
@@ -303,7 +309,10 @@ mod tests {
         let mut next = downloads.take_next();
         assert_eq!(downloads.state("d"), Some(Shown::Failed));
         if !is_known {
-            assert!(!next.iter().any(|it| matches!(it, Next::Say(_))), "{next:?}");
+            assert!(
+                !next.iter().any(|it| matches!(it, Next::Say(_))),
+                "{next:?}"
+            );
             downloads.is_kept("d", is_kept);
             next.extend(downloads.take_next());
         }

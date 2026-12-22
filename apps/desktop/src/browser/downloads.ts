@@ -60,7 +60,9 @@ export function createDownloads(shell: BrowserShell, records: Records) {
         });
       });
     },
-    forgetEnded() {
+    /** The shell keeps a record of its own; while it still has one, the list stays too. */
+    async forgetEnded() {
+      await shell.forgetDownloads();
       batch(() => {
         setEnded([]);
         setLive((all) => new Map([...all].filter(([, download]) => goesOn(download))));

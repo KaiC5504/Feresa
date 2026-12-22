@@ -2,6 +2,7 @@
 //! `$env:FERESA_NO_FOCUS=1; cargo test -p feresa-desktop asks_and_downloads -- --ignored --nocapture`
 
 use std::io::BufRead;
+use std::os::windows::fs::OpenOptionsExt;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
 
@@ -817,7 +818,24 @@ fn ends(real: &Real, server: &Server, down: &Path) {
     real.until_files(down, &all);
 
     step("a cleared list opens nothing any more and leaves the files");
+    let list = crate::data_dir().join("browser").join("downloads.json");
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&list)
+        .unwrap();
+    let refused = block_on(browser_forget_downloads(real.app.clone()));
+    assert!(refused.is_err(), "it is still on the disk");
+    drop(held);
     block_on(browser_forget_downloads(real.app.clone())).unwrap();
+    let left: Value = serde_json::from_slice(&std::fs::read(&list).unwrap()).unwrap();
+    assert!(
+        left.as_array()
+            .unwrap()
+            .iter()
+            .all(|it| it["finished"] == false),
+        "{left}"
+    );
     assert!(real.act_on(&done, DownloadAction::Open).is_err());
     assert_eq!(shell::take(), []);
     real.until_files(down, &all);

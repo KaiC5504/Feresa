@@ -424,6 +424,31 @@ describe("the menu and its lists", () => {
     expect(rows(await app.open("Bookmarks"))).toHaveLength(2);
   });
 
+  it("clearing_says_so_when_the_shell_could_not_forget_the_downloads", async () => {
+    const browser = createFakeBrowser();
+    const forget = browser.forgetDownloads;
+    browser.forgetDownloads = () => Promise.reject(new Error("The list of downloads could not be cleared."));
+    const app = await show({ browser });
+    const downloads = async () =>
+      (await app.open("Downloads")).queryAllByRole("group").map((el) => el.getAttribute("aria-label"));
+    expect(await downloads()).toEqual(["old.pdf"]);
+    const list = await app.open("History");
+    fireEvent.click(list.getByRole("button", { name: "Clear" }));
+    const dialog = within(app.getByRole("dialog"));
+    fireEvent.click(dialog.getByRole("button", { name: "Clear" }));
+    await settle();
+    expect(dialog.getByRole("alert").textContent).toBe("The list of downloads could not be cleared.");
+    expect(app.asked("browser.forget")).toEqual([]);
+
+    browser.forgetDownloads = forget;
+    fireEvent.click(dialog.getByRole("button", { name: "Clear" }));
+    await settle();
+    expect(app.queryByRole("dialog")).toBeNull();
+    expect(app.calls("forgetDownloads")).toEqual([["forgetDownloads"]]);
+    expect(app.asked("browser.forget")).toEqual([{}]);
+    expect(await downloads()).toEqual([]);
+  });
+
   it("clearing_all_cookies_asks_first", async () => {
     const app = await show();
     app.menu("Clear cookies");

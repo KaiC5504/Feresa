@@ -732,7 +732,10 @@ impl Downloads {
             match self.all[&id].engine {
                 Engine::Browser(..) => {
                     if !self.leave_held(&id) {
-                        self.browser_state(&id, BrowserState::Failed(Cause::Connection, WHY.into()));
+                        self.browser_state(
+                            &id,
+                            BrowserState::Failed(Cause::Connection, WHY.into()),
+                        );
                     }
                 }
                 // Nobody was told of it yet.

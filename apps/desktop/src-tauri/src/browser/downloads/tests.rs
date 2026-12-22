@@ -425,7 +425,11 @@ fn one_that_has_every_byte_is_webview2s_alone() {
     assert_eq!(heard.take(), ["fast cancelled"]);
     let (mut downloads, heard) = whole();
     downloads.look_for_held(None, |_| true);
-    assert_eq!(heard.take(), ["fast cancelled"], "its last bytes were not told");
+    assert_eq!(
+        heard.take(),
+        ["fast cancelled"],
+        "its last bytes were not told"
+    );
     let (mut downloads, heard) = whole();
     downloads.browser_died();
     assert_eq!(heard.take(), ["fast cancelled"]);
@@ -481,7 +485,12 @@ fn a_whole_file_somebody_holds_is_moved_later_and_never_given_up() {
     assert!(downloads.cancel("d").is_err());
     downloads.moved("d", not_moved(false));
     let next = downloads.take_next();
-    let [Next::Record(Change::Keep(kept)), Next::Tell(it), Next::Say(_)] = &next[..] else {
+    let [
+        Next::Record(Change::Keep(kept)),
+        Next::Tell(it),
+        Next::Say(_),
+    ] = &next[..]
+    else {
         panic!("{next:?}");
     };
     assert_eq!((kept.goes_on, it.state), (true, Shown::Failed));

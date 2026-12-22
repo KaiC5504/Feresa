@@ -111,9 +111,9 @@ export function createBrowsing(
       await pictures.stills.forget((key) => key === pageOf(url));
     },
     async forgetAll() {
+      await downloads.forgetEnded();
       await records.forgetAll();
       setForgotten({});
-      downloads.forgetEnded();
       const starred = new Set(records.bookmarks().map((bookmark) => siteOf(bookmark.url)));
       await Promise.all([pictures.stills.forget(() => true), pictures.icons.forget((site) => !starred.has(site))]);
     },

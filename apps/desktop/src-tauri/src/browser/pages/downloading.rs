@@ -459,7 +459,23 @@ impl Pages {
     fn record(&self, change: Change) {
         self.record.add(change);
         let record = self.record.clone();
-        thread::spawn(move || record.save());
+        thread::spawn(move || {
+            let _ = record.save();
+        });
+    }
+
+    /// Answers once the file no longer names them.
+    pub fn forget_downloads(&mut self, reply: Reply<std::result::Result<(), String>>) {
+        self.with_downloads(Downloads::forget_ended);
+        let record = self.record.clone();
+        aside(
+            &self.app,
+            move || record.save(),
+            move |saved| {
+                let why = |err| format!("The list of downloads could not be cleared: {err}");
+                reply.send(saved.map_err(why));
+            },
+        );
     }
 
     fn jar(&self, id: &str) -> Arc<Jar> {
@@ -791,7 +807,7 @@ impl Pages {
         aside(
             &self.app,
             move || {
-                record.save();
+                let _ = record.save();
                 going.iter().any(|path| names::has_parts(path))
             },
             move |any| {
