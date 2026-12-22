@@ -18,9 +18,14 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use self::disk::{
-    Stuck, There, check_path, copy, copy_file, make_folders, mark, patiently, rename_while, state,
+    Stuck, There, check_path, copy, copy_file, make_folders, mark, no_link_on_the_way, patiently,
+    rename_while, state,
 };
-pub(super) use self::disk::{is_plain, no_link_on_the_way};
+pub(super) use self::disk::{is_plain, link_on_the_way, read_list};
+
+/// Far more than a session has, and little enough to hold in memory.
+const MOST_FILES: usize = 50_000;
+const LONGEST_LIST: u64 = 32 * 1024 * 1024;
 
 /// In the folder set aside: the install has changed something and is not undone.
 const BEGUN: &str = "begun";
@@ -28,6 +33,8 @@ const BEGUN: &str = "begun";
 const PLACING: &str = "placing";
 /// What `PLACING` becomes once an undo has taken every file out again.
 const TAKEN_OUT: &str = "taken-out";
+/// What an undo did not put back, for its later runs to answer too.
+const OUTCOME: &str = "outcome.json";
 
 #[derive(Serialize, Deserialize)]
 struct Entry {
@@ -58,12 +65,22 @@ struct Placed {
 }
 
 /// What an undo did not put back, for the owner to know.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FilesUndone {
     /// Files changed since the install, which stay as they are.
     pub left: Vec<String>,
     /// The older versions of those, in the folder set aside, which must then not be deleted.
     pub kept: Vec<PathBuf>,
+}
+
+impl std::fmt::Display for FilesUndone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the files were taken out again, except for {}",
+            self.left.join(", ")
+        )
+    }
 }
 
 pub(super) struct Install<'a> {
@@ -84,6 +101,10 @@ pub(super) fn pack(
     into: &Path,
     name: &str,
 ) -> anyhow::Result<Vec<String>> {
+    anyhow::ensure!(
+        files.len() <= MOST_FILES,
+        "there are too many files to send"
+    );
     let mut data = File::create(into.join(format!("{name}.data")))?;
     let mut entries = Vec::new();
     let mut unread = Vec::new();
@@ -110,10 +131,12 @@ pub(super) fn pack(
         }
     }
     data.sync_all()?;
-    fs::write(
-        into.join(format!("{name}.json")),
-        serde_json::to_vec(&entries)?,
-    )?;
+    let list = serde_json::to_vec(&entries)?;
+    anyhow::ensure!(
+        list.len() as u64 <= LONGEST_LIST,
+        "there are too many files to send"
+    );
+    fs::write(into.join(format!("{name}.json")), list)?;
     Ok(unread)
 }
 
@@ -126,13 +149,16 @@ pub(super) fn packed(from: &Path, name: &str) -> anyhow::Result<Vec<String>> {
 }
 
 fn entries(from: &Path, name: &str) -> anyhow::Result<Vec<Entry>> {
-    let list = from.join(format!("{name}.json"));
-    let list = fs::read(&list).with_context(|| format!("reading {}", list.display()))?;
-    serde_json::from_slice(&list).context("the list of files cannot be read")
+    let list = read_list(&from.join(format!("{name}.json")), LONGEST_LIST)?;
+    let entries: Vec<_> =
+        serde_json::from_slice(&list).context("the list of files cannot be read")?;
+    anyhow::ensure!(entries.len() <= MOST_FILES, "too many files were sent");
+    Ok(entries)
 }
 
-/// Puts packed files in place, or everything back as it was if that fails. `may_land` is asked
-/// for each path; `record` gets the way back before the first change.
+/// Puts packed files in place, or everything back as it was if that fails; the error then has a
+/// `FilesUndone` in it when something could not be put back. `may_land` is asked for each path;
+/// `record` gets the way back before the first change.
 pub(super) fn install(
     install: &Install<'_>,
     may_land: impl Fn(&str) -> bool,
@@ -145,11 +171,8 @@ pub(super) fn install(
         return Ok(way_back);
     };
     Err(match way_back.undo() {
-        Ok(undone) if undone.left.is_empty() => err,
-        Ok(undone) => err.context(format!(
-            "the files were taken out again, except for {}",
-            undone.left.join(", ")
-        )),
+        Ok(undone) if undone == FilesUndone::default() => err,
+        Ok(undone) => err.context(undone),
         Err(left) => err.context(format!("the files could not be taken out again ({left:#})")),
     })
 }
@@ -205,6 +228,10 @@ fn plan(
             There::Other => anyhow::bail!("{path} is a folder or a link here"),
         };
         if let Some(was) = &was {
+            anyhow::ensure!(
+                !cfg!(windows) || !file.metadata()?.permissions().readonly(),
+                "{path} is read-only here, so it cannot be replaced"
+            );
             let copied = copy_file(&file, &undo.older(undo.files.len()))
                 .with_context(|| format!("setting {path} aside"))?;
             anyhow::ensure!(copied == *was, "{path} was changed at the same moment");

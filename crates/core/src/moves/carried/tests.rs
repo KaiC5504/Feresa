@@ -1,8 +1,9 @@
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::io::Write;
+use std::time::Duration;
 
-use super::disk::RETRY_PAUSE;
+use super::disk::{ATTEMPTS, RETRY_PAUSE};
 use super::*;
 
 thread_local! {
@@ -368,11 +369,27 @@ fn neither_install_nor_undo_goes_through_a_link() {
     let undo = place.install().unwrap();
     fs::rename(place.root().join("config"), place.path("moved")).unwrap();
     write(&elsewhere, "local/.env", "deep");
-    junction(&place.root().join("config"), &elsewhere);
+    let link = place.root().join("config");
+    junction(&link, &elsewhere);
     assert_eq!(undo.undo().unwrap().left, ["config/local/.env"]);
     let there = fs::read_to_string(elsewhere.join("local/.env")).unwrap();
     assert_eq!(there, "deep");
     assert_eq!(read(&place, ".env"), "KEY=old");
+    assert!(link.is_symlink(), "the owner's junction is gone");
+}
+
+#[test]
+fn an_empty_folder_behind_a_link_is_not_the_installs() {
+    let place = Place::new();
+    let elsewhere = place.path("elsewhere");
+    fs::create_dir_all(elsewhere.join("local")).unwrap();
+    let undo = place.install().unwrap();
+    let link = place.root().join("config");
+    fs::rename(&link, place.path("moved")).unwrap();
+    junction(&link, &elsewhere);
+    undo.undo().unwrap();
+    assert!(elsewhere.join("local").is_dir());
+    assert!(link.is_symlink());
 }
 
 #[test]
@@ -407,17 +424,22 @@ fn an_undo_stopped_by_an_open_file_can_be_run_again() {
     assert_eq!(snapshot(&place.root()), before);
 }
 
-/// Holds a file so that it cannot be renamed, saves to it, and lets go.
+/// Holds the notes so that they cannot be renamed, saves to them a little after the `.env`
+/// before them has come to be `env`, and lets go.
 #[cfg(windows)]
-fn saved_while_held(file: PathBuf) -> std::thread::JoinHandle<()> {
+fn saved_while_held(root: &Path, env: &'static str) -> std::thread::JoinHandle<()> {
     use std::os::windows::fs::OpenOptionsExt;
 
     let mut held = File::options()
         .write(true)
         .share_mode(1)
-        .open(file)
+        .open(root.join("notes.txt"))
         .unwrap();
+    let first = root.join(".env");
     std::thread::spawn(move || {
+        while !fs::read_to_string(&first).is_ok_and(|text| text == env) {
+            std::thread::sleep(RETRY_PAUSE / 10);
+        }
         std::thread::sleep(RETRY_PAUSE * 3);
         held.set_len(0).unwrap();
         held.write_all(b"saved").unwrap();
@@ -429,7 +451,7 @@ fn saved_while_held(file: PathBuf) -> std::thread::JoinHandle<()> {
 fn a_file_saved_between_two_tries_is_not_lost() {
     let place = Place::new();
     let before = snapshot(&place.root());
-    let saving = saved_while_held(place.root().join("notes.txt"));
+    let saving = saved_while_held(&place.root(), "KEY=new");
     let err = format!("{:#}", place.install().unwrap_err());
     saving.join().unwrap();
     assert!(err.contains("notes.txt was changed"), "{err}");
@@ -439,7 +461,7 @@ fn a_file_saved_between_two_tries_is_not_lost() {
 
     let place = Place::new();
     let undo = place.install().unwrap();
-    let saving = saved_while_held(place.root().join("notes.txt"));
+    let saving = saved_while_held(&place.root(), "KEY=old");
     let undone = undo.undo().unwrap();
     saving.join().unwrap();
     assert_eq!(undone.left, ["notes.txt"]);
@@ -456,4 +478,201 @@ fn a_file_put_where_files_wait_is_not_deleted() {
     assert_eq!(undone.left, [undo.waiting().display().to_string()]);
     assert_eq!(snapshot(&undo.waiting()).len(), 1);
     assert_eq!(read(&place, ".env"), "KEY=old");
+}
+
+/// The files named, each once, with the texts of the versions kept.
+fn told(undone: &FilesUndone) -> (Vec<String>, Vec<String>) {
+    let mut left = undone.left.clone();
+    left.sort();
+    let all = left.len();
+    left.dedup();
+    assert_eq!(left.len(), all, "named twice: {undone:?}");
+    let mut kept: Vec<_> = undone
+        .kept
+        .iter()
+        .map(|file| fs::read_to_string(file).unwrap())
+        .collect();
+    assert_eq!(
+        undone.kept.iter().collect::<HashSet<_>>().len(),
+        kept.len(),
+        "kept twice: {undone:?}"
+    );
+    kept.sort();
+    (left, kept)
+}
+
+#[test]
+fn what_undo_kept_is_answered_by_every_later_run() {
+    for cut in 0.. {
+        let place = Place::new();
+        let undo = place.install().unwrap();
+        write(&place.root(), ".env", "KEY=mine");
+        write(&place.root(), "config/local/.env", "mine");
+        let cut_off = cut_off_at(cut, || undo.undo().map(drop));
+        for _ in 0..2 {
+            let (left, kept) = told(&undo.undo().unwrap());
+            assert_eq!(left, [".env", "config/local/.env"], "{cut}");
+            assert_eq!(kept, ["KEY=old"], "{cut}");
+        }
+        if !cut_off {
+            return;
+        }
+    }
+}
+
+/// An undo stopped while it holds a file, which its program then still writes to.
+#[test]
+fn a_file_changed_while_it_was_taken_out_is_never_lost() {
+    let at = SENT.len() - 2;
+    for first in 0.. {
+        for second in 0.. {
+            let place = Place::new();
+            let undo = place.install().unwrap();
+            if !cut_off_at(first, || undo.undo().map(drop)) {
+                return;
+            }
+            let held = undo.waiting().join(at.to_string());
+            if !held.exists() || !undo.aside.join(BEGUN).exists() {
+                break;
+            }
+            fs::write(&held, "written late").unwrap();
+            write(&place.root(), "notes.txt", "in its place");
+            let cut_off = cut_off_at(second, || undo.undo().map(drop));
+            for _ in 0..2 {
+                let (left, kept) = told(&undo.undo().unwrap());
+                assert_eq!(left, ["notes.txt"], "{first} {second}");
+                assert_eq!(kept, ["old notes", "written late"], "{first} {second}");
+            }
+            assert_eq!(read(&place, "notes.txt"), "in its place");
+            if !cut_off {
+                break;
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_failed_install_says_what_its_undo_kept() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let place = Place::new();
+    let held = File::options()
+        .read(true)
+        .share_mode(1)
+        .open(place.root().join("notes.txt"))
+        .unwrap();
+    let env = place.root().join(".env");
+    let owner = std::thread::spawn(move || {
+        while !fs::read_to_string(&env).is_ok_and(|text| text == "KEY=new") {
+            std::thread::sleep(RETRY_PAUSE / 10);
+        }
+        fs::write(&env, "KEY=mine").unwrap();
+        // Past the last try.
+        std::thread::sleep(RETRY_PAUSE * (ATTEMPTS + 5));
+        drop(held);
+    });
+    let err = place.install().unwrap_err();
+    owner.join().unwrap();
+    let undone = err.downcast_ref::<FilesUndone>().expect("what was kept");
+    assert_eq!(told(undone), (vec![".env".into()], vec!["KEY=old".into()]));
+    assert_eq!(read(&place, ".env"), "KEY=mine");
+}
+
+#[test]
+fn undo_goes_on_when_the_folder_of_a_file_is_gone() {
+    for cut in 0.. {
+        let place = Place::new();
+        write(&place.root(), "config/local/.env", "older");
+        let undo = place.install().unwrap();
+        let cut_off = cut_off_at(cut, || undo.undo().map(drop));
+        let env = place.root().join("config/local/.env");
+        let was_back = fs::read_to_string(&env).is_ok_and(|text| text == "older");
+        fs::remove_dir_all(place.root().join("config")).unwrap();
+        let undone = undo.undo().unwrap_or_else(|err| panic!("{cut}: {err:#}"));
+        if !was_back {
+            assert_eq!(
+                told(&undone),
+                (vec!["config/local/.env".into()], vec!["older".into()]),
+                "{cut}"
+            );
+        }
+        assert_eq!(read(&place, ".env"), "KEY=old");
+        if !cut_off {
+            return;
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_folder_that_cannot_be_looked_at_is_not_taken_for_a_change() {
+    let place = Place::new();
+    let mut undo = place.install().unwrap();
+    undo.files[2].path = "no|such/.env".into();
+    let err = format!("{:#}", undo.undo().unwrap_err());
+    assert!(err.contains("no|such"), "{err}");
+}
+
+#[test]
+fn undo_puts_the_modified_time_back() {
+    let place = Place::new();
+    let env = place.root().join(".env");
+    let then = std::time::SystemTime::now() - Duration::from_secs(86_400);
+    let file = File::options().write(true).open(&env).unwrap();
+    file.set_modified(then).unwrap();
+    drop(file);
+    let then = fs::metadata(&env).unwrap().modified().unwrap();
+    let undo = place.install().unwrap();
+    assert_ne!(fs::metadata(&env).unwrap().modified().unwrap(), then);
+    undo.undo().unwrap();
+    assert_eq!(read(&place, ".env"), "KEY=old");
+    assert_eq!(fs::metadata(&env).unwrap().modified().unwrap(), then);
+}
+
+#[cfg(windows)]
+fn set_read_only(file: &Path, on: bool) {
+    let mut allowed = fs::metadata(file).unwrap().permissions();
+    allowed.set_readonly(on);
+    fs::set_permissions(file, allowed).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn a_read_only_file_is_named_in_plain_words() {
+    let place = Place::new();
+    let before = snapshot(&place.root());
+    let notes = place.root().join("notes.txt");
+    set_read_only(&notes, true);
+    let err = format!("{:#}", place.install().unwrap_err());
+    assert_eq!(err, "notes.txt is read-only here, so it cannot be replaced");
+    assert_eq!(snapshot(&place.root()), before);
+    set_read_only(&notes, false);
+
+    let undo = place.install().unwrap();
+    set_read_only(&notes, true);
+    assert_eq!(undo.undo().unwrap(), FilesUndone::default());
+    assert_eq!(snapshot(&place.root()), before);
+}
+
+#[test]
+fn a_list_too_long_to_be_one_is_refused() {
+    let place = Place::new();
+    let list = place.path("sent").join("files.json");
+    let entries: Vec<_> = (0..50_001)
+        .map(|n| Entry {
+            path: n.to_string(),
+            bytes: 0,
+            sha256: hash(""),
+        })
+        .collect();
+    fs::write(&list, serde_json::to_vec(&entries).unwrap()).unwrap();
+    fs::write(place.path("sent").join("files.data"), "").unwrap();
+    let err = format!("{:#}", place.install().unwrap_err());
+    assert!(err.contains("too many files"), "{err}");
+
+    let file = File::create(&list).unwrap();
+    file.set_len(33 * 1024 * 1024).unwrap();
+    let err = format!("{:#}", place.install().unwrap_err());
+    assert!(err.contains("too long"), "{err}");
 }

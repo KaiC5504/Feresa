@@ -1,21 +1,23 @@
 //! Taking installed files out again.
 
-use std::fs;
-use std::io::ErrorKind;
+use std::fs::{self, File};
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 
 use super::disk::{
-    There, copy_file, gone, no_link_on_the_way, patiently, rename_while, retrying, state,
+    There, copy_file, gone, is_real_folder, link_on_the_way, no_link_on_the_way, patiently,
+    remove_while, rename_while, state,
 };
-use super::{BEGUN, Entry, FilesUndo, FilesUndone, PLACING, Placed, TAKEN_OUT, step};
+use super::{BEGUN, Entry, FilesUndo, FilesUndone, OUTCOME, PLACING, Placed, TAKEN_OUT, step};
 
 impl FilesUndo {
     /// Puts everything back as it was, except for what was changed since. After an install that
-    /// never began, or a second time, it does nothing; after an error it can be run again.
+    /// never began it does nothing, and a second time it only answers the same again; after an
+    /// error it can be run again.
     pub fn undo(&self) -> anyhow::Result<FilesUndone> {
-        let mut undone = FilesUndone::default();
+        let mut undone = self.outcome()?;
         let begun = self.aside.join(BEGUN);
         if !begun.exists() {
             return Ok(undone);
@@ -32,11 +34,13 @@ impl FilesUndo {
         self.clear_waiting(taken_out.exists(), &mut undone)?;
         step()?;
         for folder in self.new_folders.iter().rev() {
-            // One that holds something by now stays.
-            let _ = fs::remove_dir(folder);
+            if self.is_real_below_root(folder) {
+                // One that holds something by now stays.
+                let _ = fs::remove_dir(folder);
+            }
         }
         step()?;
-        patiently(|| fs::remove_file(&begun))?;
+        patiently(|| gone(fs::remove_file(&begun)))?;
         if !undone.left.is_empty() {
             tracing::warn!("undoing an install left {}", undone.left.join(", "));
         }
@@ -76,6 +80,45 @@ impl FilesUndo {
         }
     }
 
+    /// Whether neither the folder nor one above it below the root is a link by now.
+    fn is_real_below_root(&self, folder: &Path) -> bool {
+        is_real_folder(folder)
+            && folder
+                .ancestors()
+                .take_while(|above| *above != self.root && above.starts_with(&self.root))
+                .all(is_real_folder)
+    }
+
+    /// What earlier runs did not put back.
+    fn outcome(&self) -> anyhow::Result<FilesUndone> {
+        let saved = self.aside.join(OUTCOME);
+        let mut undone = match fs::read(&saved) {
+            Ok(found) => serde_json::from_slice(&found)
+                .with_context(|| format!("reading {}", saved.display()))?,
+            Err(err) if err.kind() == ErrorKind::NotFound => FilesUndone::default(),
+            Err(err) => return Err(err).with_context(|| format!("reading {}", saved.display())),
+        };
+        // One kept just before a crash is there without having been written down.
+        for at in 0..self.files.len() {
+            for kept in self.changed(at) {
+                add(&mut undone.left, self.files[at].path.clone());
+                add(&mut undone.kept, kept);
+            }
+        }
+        Ok(undone)
+    }
+
+    /// Written before anything is changed on account of it.
+    fn save(&self, undone: &FilesUndone) -> anyhow::Result<()> {
+        let new = self.aside.join(format!("{OUTCOME}.new"));
+        let mut file = File::create(&new)?;
+        file.write_all(&serde_json::to_vec(undone)?)?;
+        file.sync_all()?;
+        drop(file);
+        patiently(|| fs::rename(&new, self.aside.join(OUTCOME)))?;
+        step()
+    }
+
     /// Deletes the files that are not in place, and nothing else that may be in their folder.
     /// Those of an install cut off while writing them need not be whole.
     fn clear_waiting(&self, whole: bool, undone: &mut FilesUndone) -> anyhow::Result<()> {
@@ -83,22 +126,19 @@ impl FilesUndo {
         if !waiting.exists() {
             return Ok(());
         }
-        for (at, placed) in self.files.iter().enumerate() {
+        for at in 0..self.files.len() {
             let ours = waiting.join(at.to_string());
-            let mut changed = false;
-            retrying(|| {
-                // A program that had it open while it was taken out can still write to it.
-                changed = whole
-                    && !matches!(state(&ours)?, There::File(hash) if hash == placed.sha256)
-                    && ours.exists();
-                Ok(if changed {
-                    Ok(())
-                } else {
-                    gone(fs::remove_file(&ours))
-                })
-            })
-            .with_context(|| format!("deleting {}", ours.display()))?;
-            if changed {
+            // A program that had it open while it was taken out can still write to it.
+            let as_expected = || {
+                Ok(!whole
+                    || match state(&ours)? {
+                        There::Nothing => true,
+                        there => self.is_ours(at, &there),
+                    })
+            };
+            if !remove_while(&ours, as_expected)
+                .with_context(|| format!("deleting {}", ours.display()))?
+            {
                 self.keep_changed(at, &ours, undone)?;
             }
             // A copy of what is set aside.
@@ -107,8 +147,8 @@ impl FilesUndo {
         }
         match patiently(|| gone(fs::remove_dir(&waiting))) {
             Err(err) if err.kind() == ErrorKind::DirectoryNotEmpty => {
-                undone.left.push(waiting.display().to_string());
-                Ok(())
+                add(&mut undone.left, waiting.display().to_string());
+                self.save(undone)
             }
             done => done.with_context(|| format!("deleting {}", waiting.display())),
         }
@@ -120,29 +160,24 @@ impl FilesUndo {
         let waiting = self.waiting();
         let ours = waiting.join(at.to_string());
         let older = waiting.join(format!("{at}.older"));
-        let is_ours = |there: &There| matches!(there, There::File(hash) if *hash == placed.sha256);
-        if no_link_on_the_way(&self.root, &placed.path).is_err() {
-            self.leave(at, undone);
-            return Ok(());
+        if link_on_the_way(&self.root, &placed.path)?.is_some() {
+            return self.leave(at, undone);
         }
         if ours.exists() {
             // Not in place. An older file still waiting was on its way back.
             if older.exists() {
                 self.put_back(at, &older, &file, undone)?;
             }
-            if !is_ours(&state(&ours)?) {
+            if !self.is_ours(at, &state(&ours)?) {
                 self.keep_changed(at, &ours, undone)?;
             }
             return Ok(());
         }
         match (state(&file)?, &placed.was) {
-            (there, _) if is_ours(&there) => {}
+            (there, _) if self.is_ours(at, &there) => {}
             (There::File(hash), Some(was)) if hash == *was => return Ok(()),
             (There::Nothing, None) => return Ok(()),
-            _ => {
-                self.leave(at, undone);
-                return Ok(());
-            }
+            _ => return self.leave(at, undone),
         }
         fs::create_dir_all(&waiting)?;
         if let Some(was) = &placed.was {
@@ -152,13 +187,16 @@ impl FilesUndo {
             );
         }
         step()?;
-        if !rename_while(&file, &ours, || Ok(is_ours(&state(&file)?)))? {
-            self.leave(at, undone);
-            return Ok(());
+        let still_ours = || {
+            Ok(link_on_the_way(&self.root, &placed.path)?.is_none()
+                && self.is_ours(at, &state(&file)?))
+        };
+        if !rename_while(&file, &ours, still_ours)? {
+            return self.leave(at, undone);
         }
         step()?;
         // Looked at once more where nobody else can change it.
-        if !is_ours(&state(&ours)?) {
+        if !self.is_ours(at, &state(&ours)?) {
             self.keep_changed(at, &ours, undone)?;
         } else if placed.was.is_some() {
             self.put_back(at, &older, &file, undone)?;
@@ -167,17 +205,32 @@ impl FilesUndo {
         Ok(())
     }
 
-    fn is_free(&self, at: usize) -> anyhow::Result<bool> {
-        let path = &self.files[at].path;
-        Ok(no_link_on_the_way(&self.root, path).is_ok()
-            && matches!(state(&self.root.join(path))?, There::Nothing))
+    fn is_ours(&self, at: usize, there: &There) -> bool {
+        matches!(there, There::File(hash) if *hash == self.files[at].sha256)
     }
 
-    fn leave(&self, at: usize, undone: &mut FilesUndone) {
-        undone.left.push(self.files[at].path.clone());
-        if self.files[at].was.is_some() {
-            undone.kept.push(self.older(at));
+    /// Whether a file can go back to its place: the folder is still there, and nothing in it has
+    /// the name.
+    fn is_free(&self, at: usize) -> anyhow::Result<bool> {
+        let path = &self.files[at].path;
+        let file = self.root.join(path);
+        Ok(link_on_the_way(&self.root, path)?.is_none()
+            && file.parent().is_some_and(is_real_folder)
+            && matches!(state(&file)?, There::Nothing))
+    }
+
+    fn leave(&self, at: usize, undone: &mut FilesUndone) -> anyhow::Result<()> {
+        let placed = &self.files[at];
+        add(&mut undone.left, placed.path.clone());
+        let is_back = link_on_the_way(&self.root, &placed.path)?.is_none()
+            && matches!(
+                (state(&self.root.join(&placed.path))?, &placed.was),
+                (There::File(hash), Some(was)) if hash == *was
+            );
+        if placed.was.is_some() && !is_back {
+            add(&mut undone.kept, self.older(at));
         }
+        self.save(undone)
     }
 
     fn put_back(
@@ -188,7 +241,7 @@ impl FilesUndo {
         undone: &mut FilesUndone,
     ) -> anyhow::Result<()> {
         if !rename_while(older, file, || self.is_free(at))? {
-            self.leave(at, undone);
+            self.leave(at, undone)?;
         }
         Ok(())
     }
@@ -196,14 +249,56 @@ impl FilesUndo {
     /// Puts back a file that was changed at the very moment it was taken out, or keeps it aside
     /// when its place is taken by now.
     fn keep_changed(&self, at: usize, ours: &Path, undone: &mut FilesUndone) -> anyhow::Result<()> {
-        let file = self.root.join(&self.files[at].path);
-        if !rename_while(ours, &file, || self.is_free(at))? {
-            let kept = self.aside.join(format!("{at}.changed"));
-            copy_file(ours, &kept)?;
-            patiently(|| gone(fs::remove_file(ours)))?;
-            undone.kept.push(kept);
+        let path = &self.files[at].path;
+        if !rename_while(ours, &self.root.join(path), || self.is_free(at))? {
+            let copy = self.aside.join(format!("{at}.copying"));
+            let hash = copy_file(ours, &copy)?;
+            let is_copy = |there: There| matches!(there, There::File(now) if now == hash);
+            // A run cut off right here has copied it before.
+            let mut kept = None;
+            for changed in self.changed(at) {
+                if is_copy(state(&changed)?) {
+                    kept = Some(changed);
+                }
+            }
+            let kept = match kept {
+                Some(kept) => kept,
+                None => {
+                    let n = self.changed(at).count() + 1;
+                    let kept = self.aside.join(format!("{at}.changed-{n}"));
+                    patiently(|| fs::rename(&copy, &kept))?;
+                    kept
+                }
+            };
+            step()?;
+            add(&mut undone.kept, kept);
+            self.leave(at, undone)?;
+            let as_copied = || {
+                Ok(match state(ours)? {
+                    There::Nothing => true,
+                    there => is_copy(there),
+                })
+            };
+            anyhow::ensure!(
+                remove_while(ours, as_copied)?,
+                "{path} is still being written to"
+            );
+            return Ok(());
         }
-        self.leave(at, undone);
-        Ok(())
+        self.leave(at, undone)
+    }
+
+    /// The versions of a file kept because they were changed while it was taken out.
+    fn changed(&self, at: usize) -> impl Iterator<Item = PathBuf> {
+        (1..)
+            .map(move |n| self.aside.join(format!("{at}.changed-{n}")))
+            .take_while(|kept| kept.exists())
+    }
+}
+
+/// Lists what a run cut off before finds again only once.
+fn add<T: PartialEq>(list: &mut Vec<T>, one: T) {
+    if !list.contains(&one) {
+        list.push(one);
     }
 }

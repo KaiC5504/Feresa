@@ -36,12 +36,29 @@ pub(super) fn state(file: &Path) -> anyhow::Result<There> {
     Ok(There::File(hash))
 }
 
-/// The hash of what was copied.
+/// The hash of what was copied. The copy keeps the modified time, by which the newest of several
+/// copies of a conversation is told.
 pub(super) fn copy_file(from: &Path, to: &Path) -> anyhow::Result<String> {
+    let mut from = File::open(from)?;
     let mut to = File::create(to)?;
-    let (_, hash) = copy(&mut File::open(from)?, &mut to)?;
+    let (_, hash) = copy(&mut from, &mut to)?;
+    to.set_modified(from.metadata()?.modified()?)?;
     to.sync_all()?;
     Ok(hash)
+}
+
+/// Reads a list another device sent, which could be of any length.
+pub(in crate::moves) fn read_list(file: &Path, longest: u64) -> anyhow::Result<Vec<u8>> {
+    let mut list = Vec::new();
+    File::open(file)
+        .and_then(|file| file.take(longest + 1).read_to_end(&mut list))
+        .with_context(|| format!("reading {}", file.display()))?;
+    anyhow::ensure!(
+        list.len() as u64 <= longest,
+        "{} is too long",
+        file.display()
+    );
+    Ok(list)
 }
 
 #[derive(Debug)]
@@ -103,10 +120,26 @@ pub(super) fn rename_while(
     to: &Path,
     still: impl Fn() -> anyhow::Result<bool>,
 ) -> anyhow::Result<bool> {
+    change_while(still, || fs::rename(from, to))
+}
+
+/// Deletes a file while `still` holds, which is asked again before every try. `false` when it
+/// no longer does.
+pub(super) fn remove_while(
+    file: &Path,
+    still: impl Fn() -> anyhow::Result<bool>,
+) -> anyhow::Result<bool> {
+    change_while(still, || gone(fs::remove_file(file)))
+}
+
+fn change_while(
+    still: impl Fn() -> anyhow::Result<bool>,
+    change: impl Fn() -> io::Result<()>,
+) -> anyhow::Result<bool> {
     let mut holds = true;
     retrying(|| {
         holds = still()?;
-        Ok(if holds { fs::rename(from, to) } else { Ok(()) })
+        Ok(if holds { change() } else { Ok(()) })
     })?;
     Ok(holds)
 }
@@ -122,9 +155,7 @@ pub(super) fn patiently(mut attempt: impl FnMut() -> io::Result<()>) -> io::Resu
 }
 
 /// `patiently` for a try that first looks again whether it still should; that failing ends it.
-pub(super) fn retrying(
-    mut attempt: impl FnMut() -> anyhow::Result<io::Result<()>>,
-) -> anyhow::Result<()> {
+fn retrying(mut attempt: impl FnMut() -> anyhow::Result<io::Result<()>>) -> anyhow::Result<()> {
     let mut stopped = None;
     let done = patiently(|| {
         attempt().unwrap_or_else(|err| {
@@ -142,17 +173,33 @@ fn folders_above(path: &str) -> impl Iterator<Item = &str> {
     path.match_indices('/').map(|(end, _)| &path[..end])
 }
 
-/// Fails when a folder between the root and the file is a link or a junction, which would lead
+/// The first folder between the root and the file that is a link or a junction, which would lead
 /// out of the root, or no folder at all.
-pub(in crate::moves) fn no_link_on_the_way(root: &Path, path: &str) -> anyhow::Result<()> {
+pub(in crate::moves) fn link_on_the_way<'a>(
+    root: &Path,
+    path: &'a str,
+) -> anyhow::Result<Option<&'a str>> {
     for folder in folders_above(path) {
         match root.join(folder).symlink_metadata() {
-            Ok(about) => anyhow::ensure!(about.is_dir(), "{folder} is a link or a file here"),
+            Ok(about) if about.is_dir() => {}
+            Ok(_) => return Ok(Some(folder)),
             Err(err) if err.kind() == ErrorKind::NotFound => break,
             Err(err) => return Err(err).with_context(|| format!("reading {folder}")),
         }
     }
-    Ok(())
+    Ok(None)
+}
+
+pub(super) fn no_link_on_the_way(root: &Path, path: &str) -> anyhow::Result<()> {
+    match link_on_the_way(root, path)? {
+        Some(folder) => anyhow::bail!("{folder} is a link or a file here"),
+        None => Ok(()),
+    }
+}
+
+/// Whether this is a folder itself and not a link to one.
+pub(super) fn is_real_folder(folder: &Path) -> bool {
+    folder.symlink_metadata().is_ok_and(|about| about.is_dir())
 }
 
 pub(super) fn make_folders(root: &Path, path: &str) -> anyhow::Result<()> {

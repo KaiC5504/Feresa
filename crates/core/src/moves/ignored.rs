@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 
-use super::carried::{self, FilesUndo, Install, no_link_on_the_way};
+use super::carried::{self, FilesUndo, Install, link_on_the_way};
 use super::is_signing_key;
 use crate::git;
 
@@ -75,7 +75,7 @@ pub async fn pick(folder: &Path) -> anyhow::Result<Picked> {
                 continue;
             }
         };
-        let why_not = if about.is_symlink() || no_link_on_the_way(folder, path).is_err() {
+        let why_not = if about.is_symlink() || link_on_the_way(folder, path)?.is_some() {
             "a link".to_owned()
         } else if !about.is_file() {
             continue;
