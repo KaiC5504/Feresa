@@ -202,7 +202,7 @@ pub(super) mod tests {
     use std::process::{Child, Command, Stdio};
     use std::time::Duration;
 
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, NORMAL_PRIORITY_CLASS};
 
     pub const WAIT: &str = "ping -n 30 127.0.0.1";
     /// Runs a command alone for some seconds, then one whose own parent ends at once.
@@ -216,7 +216,8 @@ pub(super) mod tests {
         pub fn run(script: &str) -> Agent {
             let child = Command::new("cmd")
                 .raw_arg(format!("/d /s /c \"{script}\""))
-                .creation_flags(CREATE_NO_WINDOW)
+                // CI runs the tests below normal, which the agent would take over.
+                .creation_flags(CREATE_NO_WINDOW | NORMAL_PRIORITY_CLASS)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -243,7 +244,7 @@ pub(super) mod tests {
     }
 
     pub fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
-        for _ in 0..200 {
+        for _ in 0..600 {
             if done() {
                 return;
             }

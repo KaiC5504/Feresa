@@ -196,6 +196,24 @@ mod tests {
     }
 
     #[test]
+    fn a_command_started_low_during_the_overload_stays_low() {
+        let low = format!("start /b /belownormal {WAIT} & {WAIT}");
+        let agent = Agent::run(&format!("ping -n 4 127.0.0.1 & cmd /d /s /c \"{low}\""));
+        let family = family(&agent);
+        wait_until("the first command runs", || under(&family).len() == 2);
+        let mut priority = Lowered::default();
+        priority.lower(std::slice::from_ref(&family));
+        // The console host is lowered already; the new shell and what it waits for are not.
+        wait_until("a new shell starts a low command", || {
+            under(&family) == [NORMAL, NORMAL, LOW, LOW]
+        });
+        priority.lower(std::slice::from_ref(&family));
+        assert_eq!(under(&family), [LOW; 4]);
+        priority.restore();
+        assert_eq!(under(&family), [NORMAL, NORMAL, NORMAL, LOW]);
+    }
+
+    #[test]
     fn an_orphan_born_lowered_goes_back_too() {
         let agent = Agent::run(ORPHAN);
         let family = family(&agent);
