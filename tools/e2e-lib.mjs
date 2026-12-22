@@ -86,10 +86,17 @@ export function scratchLayout(prefix) {
   };
 }
 
+/** What a debug build holds while it runs, named after its identifier (`toast::app_id`); a release has another. */
+const DEV_LOCK = "dev.feresa.desktop-sim";
+
+export const feresaDevRuns = () =>
+  ps(`$lock = $null; [Threading.Mutex]::TryOpenExisting('${DEV_LOCK}', [ref]$lock)`) === "True";
+
 /** Refuses to run beside another Feresa Dev, which a new window would hand itself over to. */
 export function refuseBesideFeresaDev() {
-  const others = processes(DESKTOP).filter((p) => !p.path.toLowerCase().includes("\\release\\"));
-  if (others.length > 0) throw new Error(`close the running Feresa Dev first (pids ${others.map((p) => p.pid).join(", ")})`);
+  if (!feresaDevRuns()) return;
+  const open = processes(DESKTOP).map((p) => `${p.pid} ${p.path}`);
+  throw new Error(`close the running Feresa Dev first; the windows open now: ${open.join(", ")}`);
 }
 
 /** Builds the debug app into target\next with tools/update.ps1 -Dev; returns the folder it staged it in. */
