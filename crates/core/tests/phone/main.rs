@@ -17,7 +17,7 @@ use feresa_phone_protocol::{
     CLOSE_NOT_PAIRED, Failure, PairCode, PushSetup, Reply, Request, VERSION,
 };
 use feresa_protocol::*;
-use lab::{Lab, Phone, Window, app, close_code, within};
+use lab::{Lab, Phone, Window, app, within};
 
 const NOT_PAIRED: u64 = CLOSE_NOT_PAIRED as u64;
 const KEYS_FILE: &str = "phone.keys";
@@ -116,12 +116,10 @@ async fn a_stranger_is_refused() {
     let mut lab = Lab::new().await;
     let code = lab.code().await;
     let stranger = Phone::new(&code).await;
-    let conn = stranger.connect().await.unwrap();
-    assert_eq!(close_code(&conn).await, NOT_PAIRED);
+    assert_eq!(stranger.turned_away().await, NOT_PAIRED);
 
     let (_phone, mut link) = lab.phone().await;
-    let conn = stranger.connect().await.unwrap();
-    assert_eq!(close_code(&conn).await, NOT_PAIRED);
+    assert_eq!(stranger.turned_away().await, NOT_PAIRED);
     link.watch_home().await;
     assert_eq!(lab.status().await.phones.len(), 1);
     lab.stop().await;
@@ -141,8 +139,7 @@ async fn a_removed_phone_is_cut_off_at_once() {
         .unwrap();
     assert_eq!(status.phones.len(), 1);
     assert_eq!(link.closed().await, NOT_PAIRED);
-    let again = removed.connect().await.unwrap();
-    assert_eq!(close_code(&again).await, NOT_PAIRED);
+    assert_eq!(removed.turned_away().await, NOT_PAIRED);
     let gone = lab.window.call::<PhoneRemove>(params).await.unwrap_err();
     assert_eq!(gone.code, ErrorCode::NotFound);
     kept.watch_home().await;

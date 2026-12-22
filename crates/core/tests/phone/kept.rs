@@ -9,7 +9,7 @@ use feresa_core::{Core, DB_FILE, backup};
 use feresa_phone_protocol::{Failure, PushSetup, Request, VERSION};
 use feresa_protocol::*;
 
-use super::lab::{Lab, Phone, app, close_code, within};
+use super::lab::{Lab, Phone, app, within};
 use super::{KEYS_FILE, NOT_PAIRED, is_let_go, keys};
 
 /// How long a request that did get there may take to show.
@@ -22,8 +22,7 @@ async fn remove(lab: &mut Lab, phone: &Phone) -> Result<PhoneStatus, RpcError> {
 }
 
 async fn is_a_stranger(phone: &Phone) {
-    let conn = phone.connect().await.expect("the PC is not there");
-    assert_eq!(close_code(&conn).await, NOT_PAIRED);
+    assert_eq!(phone.turned_away().await, NOT_PAIRED);
 }
 
 async fn sql(core: &Core, sql: &'static str) {
@@ -168,8 +167,10 @@ async fn a_phone_that_unpairs_and_goes_leaves_nothing_open() {
         tokio::time::sleep(Duration::from_micros(300)).await;
         link.conn.close(0u32.into(), b"");
         tokio::time::sleep(HEARD).await;
-        if !lab.status().await.phones.is_empty() {
-            remove(&mut lab, &phone).await.unwrap();
+        if !lab.status().await.phones.is_empty()
+            && let Err(err) = remove(&mut lab, &phone).await
+        {
+            assert_eq!(err.code, ErrorCode::NotFound, "{err:?}");
         }
         is_let_go(&code).await;
     }

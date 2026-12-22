@@ -13,6 +13,7 @@ use feresa_phone_protocol::{
     Request, Row, RowBody,
 };
 use feresa_protocol::*;
+use tokio::sync::Semaphore;
 
 use super::common::fake_claude;
 use super::keys::{NAMED, new_key, set};
@@ -517,14 +518,16 @@ async fn an_answer_the_agent_does_not_take_is_given_once() {
             other => break other,
         }
     };
+    // Asked while the chat is being deleted, what it waited for is over but still there.
+    let not_found = matches!(
+        gone,
+        Reply::Failed {
+            code: Failure::NotFound,
+            ..
+        }
+    );
     assert!(
-        matches!(
-            gone,
-            Reply::Failed {
-                code: Failure::NotFound,
-                ..
-            }
-        ),
+        not_found || gone == answered(AskState::Expired, false),
         "{gone:?}"
     );
     lab.stop().await;
@@ -579,21 +582,25 @@ impl Hosted {
         }
     }
 
-    /// `slow` is how long the core takes to find the agent's program, and so to read a chat.
-    async fn core(&self, slow: Duration) -> (RunningCore, Window) {
+    async fn core(&self) -> (RunningCore, Window) {
+        self.core_that_reads_once(Arc::new(Semaphore::new(1))).await
+    }
+
+    /// The core finds the agent's program, and so reads a chat, once `found` has a permit.
+    async fn core_that_reads_once(&self, found: Arc<Semaphore>) -> (RunningCore, Window) {
         let mut config = CoreConfig::new(self.dir.path().to_path_buf(), true);
         config.phone_net = PhoneNet::Local;
         config.apple_push = Some(self.apple.base.clone());
-        config.phone_waits.first_home = slow / 4;
+        config.phone_waits.first_home = Duration::from_millis(200);
         config.host = Some(self.host.clone());
         let driver: Arc<dyn AgentDriver> = Arc::new(ClaudeDriver {
             install: self.install.clone(),
             host: self.host.clone(),
         });
         config.drivers.find_with(move |_| {
-            let driver = driver.clone();
+            let (driver, found) = (driver.clone(), found.clone());
             Box::pin(async move {
-                tokio::time::sleep(slow).await;
+                let _found = found.acquire().await.unwrap();
                 Some(driver)
             })
         });
@@ -629,7 +636,7 @@ async fn link_again(phone: &mut Phone, window: &mut Window) -> Link {
 #[tokio::test]
 async fn asks_survive_a_restart_of_the_core() {
     let mut hosted = Hosted::new().await;
-    let (first, mut window) = hosted.core(Duration::ZERO).await;
+    let (first, mut window) = hosted.core().await;
     let (mut phone, mut link, thread) = hosted.asking(&mut window, notes_only()).await;
     let mut home = link.watch_home().await;
     link.home_until(&mut home, |home| !waiting(home).is_empty())
@@ -641,10 +648,12 @@ async fn asks_survive_a_restart_of_the_core() {
     assert_ne!(link.closed().await, super::NOT_PAIRED);
 
     // The next core shows Home before it has read the chat.
-    let (second, mut window) = hosted.core(Duration::from_millis(800)).await;
+    let found = Arc::new(Semaphore::new(0));
+    let (second, mut window) = hosted.core_that_reads_once(found.clone()).await;
     let mut link = link_again(&mut phone, &mut window).await;
     let mut home = link.watch_home().await;
     assert!(waiting(&home).is_empty(), "{home:?}");
+    found.add_permits(1);
     link.home_until(&mut home, |home| waiting(home) == [ask.as_str()])
         .await;
     hosted.apple.is_quiet().await;
@@ -658,14 +667,14 @@ async fn asks_survive_a_restart_of_the_core() {
 #[tokio::test]
 async fn a_push_on_its_way_as_the_core_stops_is_not_sent_again() {
     let mut hosted = Hosted::new().await;
-    let (first, mut window) = hosted.core(Duration::ZERO).await;
+    let (first, mut window) = hosted.core().await;
     hosted.apple.answers_after(Duration::from_millis(600));
     let (mut phone, link, _) = hosted.asking(&mut window, notes_only()).await;
     assert_eq!(hosted.apple.next().await.token, DEVICE);
     first.stop(Stop::Handover).await;
     link.closed().await;
 
-    let (second, mut window) = hosted.core(Duration::ZERO).await;
+    let (second, mut window) = hosted.core().await;
     let mut link = link_again(&mut phone, &mut window).await;
     let mut home = link.watch_home().await;
     link.home_until(&mut home, |home| !waiting(home).is_empty())

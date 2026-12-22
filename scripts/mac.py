@@ -122,7 +122,8 @@ xcrun simctl ui "$udid" content_size __TEXT_SIZE__
 xcrun simctl status_bar "$udid" override --time 9:41 --batteryLevel 100 --batteryState charged \
   --cellularBars 4 --wifiBars 3 > /dev/null 2>&1 || true
 xbuild Debug "id=$udid" CODE_SIGNING_ALLOWED=NO
-xcrun simctl terminate "$udid" __APP_ID__ > /dev/null 2>&1 || true
+# What an earlier run paired with would show up among the made-up screens.
+xcrun simctl uninstall "$udid" __APP_ID__ > /dev/null 2>&1 || true
 xcrun simctl install "$udid" "$HERE/DerivedData/Build/Products/Debug-iphonesimulator/Feresa.app"
 rm -rf "$HERE/shots"
 mkdir -p "$HERE/shots"

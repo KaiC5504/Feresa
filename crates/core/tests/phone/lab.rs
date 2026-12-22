@@ -21,7 +21,10 @@ use feresa_phone_protocol::{
 use feresa_protocol::*;
 use futures_util::future::BoxFuture;
 use futures_util::{SinkExt, StreamExt};
-use iroh::endpoint::{Connection, ConnectionError, PortmapperConfig, RecvStream, SendStream};
+use iroh::endpoint::{
+    ConnectError, ConnectingError, Connection, ConnectionError, PortmapperConfig, RecvStream,
+    SendStream,
+};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, endpoint::presets};
 use serde_json::Value;
 use tokio::net::TcpStream;
@@ -306,9 +309,32 @@ impl Phone {
         }
     }
 
-    pub async fn connect(&self) -> Option<Connection> {
+    pub async fn connect(&self) -> Result<Connection, ConnectError> {
         let connecting = self.endpoint.connect(self.pc.clone(), PHONE_ALPN);
-        tokio::time::timeout(SOON, connecting).await.ok()?.ok()
+        within("the PC is not there", connecting).await
+    }
+
+    /// The code the PC turns this phone away with.
+    pub async fn turned_away(&self) -> u64 {
+        let refused = async {
+            loop {
+                let ended = match self.connect().await {
+                    Ok(conn) => conn.closed().await,
+                    // The refusal can come before the phone has finished connecting.
+                    Err(ConnectError::Connecting {
+                        source: ConnectingError::ConnectionError { source, .. },
+                        ..
+                    }) => source,
+                    Err(err) => panic!("the PC is not there: {err}"),
+                };
+                if let ConnectionError::ApplicationClosed(close) = ended {
+                    return close.error_code.into_inner();
+                }
+                // A core that has just stopped can still answer at its old address.
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        within("the PC does not turn the phone away", refused).await
     }
 
     /// Connected and greeted.

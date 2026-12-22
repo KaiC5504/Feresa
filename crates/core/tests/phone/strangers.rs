@@ -22,7 +22,11 @@ async fn knock_and_run(phone: &Phone) -> UdpSocket {
     let pc = *phone.pc.ip_addrs().next().unwrap();
     let endpoint = phone.endpoint.clone();
     let connecting = tokio::spawn(async move {
-        let all = (0..MANY).map(|_| endpoint.connect(here.clone(), PHONE_ALPN));
+        // All at once would be more than the socket holds until it is read.
+        let all = (0..MANY).map(async |n| {
+            tokio::time::sleep(Duration::from_millis(5) * n as u32).await;
+            endpoint.connect(here.clone(), PHONE_ALPN).await
+        });
         futures_util::future::join_all(all).await;
     });
     let mut knocked = HashSet::new();
