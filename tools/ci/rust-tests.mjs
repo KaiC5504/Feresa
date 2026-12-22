@@ -8,19 +8,19 @@ import path from "node:path";
 
 // `threads` is for tests that mostly wait: more of them at once than the runner has cores. The
 // tests that write databases wait on one disk, so their programs are spread over the shards.
-// `config` is for tests that only compute; overflow checks and debug assertions stay on.
+// `config` is for tests that mostly compute; overflow checks and debug assertions stay on.
 const SHARDS = {
   window: { claims: ["feresa-desktop:*"], threads: 8 },
   github: { claims: ["feresa-core:github"], fakeClaude: true, threads: 8 },
   chats: { claims: ["feresa-core:threads"], fakeClaude: true, threads: 8 },
-  terminals: { claims: ["feresa-core:terminals", "feresa-core:server"], threads: 16 },
+  terminals: { claims: ["feresa-core:terminals"], threads: 16 },
+  server: { claims: ["feresa-core:server", "feresa-core:mcp", "feresa-core:drafts", "feresa-core:order", "feresa-core:save_point"], threads: 8 },
   reattach: { claims: ["feresa-core:reattach", "feresa-core:backups", "feresa-core:changes"], fakeClaude: true, threads: 8 },
   core: { claims: ["feresa-core:*"], threads: 8 },
-  replay: { claims: ["feresa-agents:replay"], config: ["profile.dev.opt-level=1"] },
-  crates: { claims: ["*"], threads: 8 },
+  crates: { claims: ["*"], threads: 8, config: ["profile.dev.opt-level=1"] },
 };
 // The longest programs start first, or one of them runs on alone at the end.
-const SLOW = ["feresa-helper:server", "feresa-agents:claude_driver", "feresa-helper:engine", "feresa-agents:process"];
+const SLOW = ["feresa-agents:replay", "feresa-helper:server", "feresa-agents:claude_driver", "feresa-helper:engine", "feresa-agents:process"];
 // The program of feresa-agents some core tests start. Cargo builds a package's programs only for
 // its own integration tests, so a shard that needs it also builds this small one.
 const FAKE_CLAUDE = { pkg: "feresa-agents", bin: "feresa-fake-claude", via: "fake_claude_draft" };
