@@ -70,7 +70,7 @@ Measured numbers from the last runs, at 100 to 175 % display scale:
 | Switching between long and short chats (sessions and tabs) | the chat left, then the next one at its end, no frame between; snapshot to painted < 60 ms | passes; 3 to 12 ms, and 33 to 37 ms for the first long-to-short switch in a fresh browser |
 | The start page and the GitHub page opened from a chat with the right panel, and the chat after | nothing moves from the first frame to 600 ms later; the panel open on the first frame back | passes |
 
-The files run one at a time, and a second `npm run measure` on the PC waits for the first to end (`tests/measure/lock.ts`; decisions §5). A run on a busy PC missed two: the 200 KB paste (218 ms against 200) and the first long-to-short switch (107 ms against 60) missed, and the build before the change missed both too, plus the 2,000-item chat. A run beside a debug build, with every core at 100 % for its first 12 seconds, missed one: the paste's key median at 100 % scale, 17 ms against 16.
+The files run one at a time, and a second `npm run measure` on the PC waits for the first to end (`tests/measure/lock.ts`; decisions §5). A run on a busy PC missed two: the 200 KB paste (218 ms against 200) and the first long-to-short switch (107 ms against 60); the build before the change missed both too, plus the 2,000-item chat. A run beside a debug build, with every core at 100 % for its first 12 seconds, missed one: the paste's key median at 100 % scale, 17 ms against 16.
 
 ## Updating
 
