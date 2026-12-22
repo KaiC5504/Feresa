@@ -6,6 +6,7 @@ mod files;
 mod github;
 mod hello;
 pub(crate) mod images;
+mod load;
 mod projects;
 pub(crate) mod sessions;
 mod terminals;
@@ -19,14 +20,14 @@ use feresa_protocol::{
     DraftList, DraftPost, DraftUpdate, FileSearch, FilesExist, GithubCommentAdd, GithubCountsGet,
     GithubCreateIssue, GithubCreatePr, GithubImage, GithubIssueGet, GithubList, GithubMetaGet,
     GithubPrPreview, GithubPullFiles, GithubPullGet, GithubSetState, GithubStatusGet,
-    GithubSummaryGet, GithubWriteIssue, GithubWriteIssueStop, Hello, ImageGet, PlanAnswer,
-    ProjectAdd, ProjectCommands, ProjectList, ProjectRemove, ProjectReorder, ProjectUpdate,
-    QuestionAnswer, RpcError, SessionCreate, SessionDelete, SessionDeleteCheck, SessionList,
-    SessionReorder, SessionUpdate, TerminalClose, TerminalCreate, TerminalDetach, TerminalInput,
-    TerminalList, TerminalResize, ThreadClose, ThreadContext, ThreadCreate, ThreadItems,
-    ThreadList, ThreadMarkRead, ThreadOpen, ThreadPrewarm, ThreadRemoteControl, ThreadRename,
-    ThreadRetry, ThreadSend, ThreadSendNow, ThreadSetMode, ThreadSetModel, ThreadStop,
-    ThreadStopTask,
+    GithubSummaryGet, GithubWriteIssue, GithubWriteIssueStop, Hello, ImageGet, LoadWatch,
+    PlanAnswer, ProjectAdd, ProjectCommands, ProjectList, ProjectRemove, ProjectReorder,
+    ProjectUpdate, QuestionAnswer, RpcError, SessionCreate, SessionDelete, SessionDeleteCheck,
+    SessionList, SessionReorder, SessionUpdate, TerminalClose, TerminalCreate, TerminalDetach,
+    TerminalInput, TerminalList, TerminalResize, ThreadClose, ThreadContext, ThreadCreate,
+    ThreadItems, ThreadList, ThreadMarkRead, ThreadOpen, ThreadPrewarm, ThreadRemoteControl,
+    ThreadRename, ThreadRetry, ThreadSend, ThreadSendNow, ThreadSetMode, ThreadSetModel,
+    ThreadStop, ThreadStopTask,
 };
 
 use crate::router::{Router, bad_request};
@@ -35,6 +36,7 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<Hello, _, _>(hello::hello);
     router.on::<CoreShutdown, _, _>(core::shutdown);
     router.on::<CoreHandover, _, _>(core::handover);
+    router.on::<LoadWatch, _, _>(load::watch);
     router.on::<ProjectList, _, _>(projects::list);
     router.on::<ProjectAdd, _, _>(projects::add);
     router.on::<ProjectRemove, _, _>(projects::remove);

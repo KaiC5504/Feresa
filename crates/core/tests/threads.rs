@@ -3315,7 +3315,8 @@ impl AgentDriver for GoneDriver {
                 Effect::Write(_)
                 | Effect::Context(_)
                 | Effect::Program(_)
-                | Effect::Commands(_) => continue,
+                | Effect::Commands(_)
+                | Effect::Hook(_) => continue,
             };
             output.try_send(sent).unwrap();
         }

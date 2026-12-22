@@ -26,6 +26,10 @@ pub struct Policy {
     /// An agent whose tape holds more stdout than this is let go at its next quiet moment, so
     /// a later core never has to replay more; the next message resumes it.
     pub max_tape_bytes: u64,
+    /// How often the PC's load is read while a chat works or a window shows it.
+    pub load_every: Duration,
+    /// How long CPU or RAM stays at the limit before it counts as too high.
+    pub load_hold: Duration,
 }
 
 impl Default for Policy {
@@ -36,6 +40,8 @@ impl Default for Policy {
             remote_by_default: false,
             context_timeout: Duration::from_secs(5),
             max_tape_bytes: 1 << 30,
+            load_every: Duration::from_secs(2),
+            load_hold: Duration::from_secs(30),
         }
     }
 }

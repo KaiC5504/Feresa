@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use super::control;
 use super::map::{Effect, Mapper};
-use crate::driver::{Input, ThreadStart};
+use crate::driver::{HookAnswer, HookAsk, Input, ThreadStart};
 use crate::lines::LineSplitter;
 
 /// How far a chat's saved state reaches into its child's records (decision 1 of the helper
@@ -142,6 +142,10 @@ pub enum TaggedInput {
         enabled: bool,
     },
     ContextUsage,
+    /// The answer is read back from what was written.
+    Hook {
+        id: String,
+    },
 }
 
 impl TaggedInput {
@@ -167,6 +171,7 @@ impl TaggedInput {
             Input::SetMode { mode } => TaggedInput::SetMode { mode },
             Input::RemoteControl { enabled } => TaggedInput::RemoteControl { enabled },
             Input::ContextUsage => TaggedInput::ContextUsage,
+            Input::Hook { id, .. } => TaggedInput::Hook { id },
             Input::Kill | Input::Detach => return None,
         })
     }
@@ -213,6 +218,15 @@ impl TaggedInput {
             TaggedInput::SetMode { mode } => Input::SetMode { mode },
             TaggedInput::RemoteControl { enabled } => Input::RemoteControl { enabled },
             TaggedInput::ContextUsage => Input::ContextUsage,
+            // An answer that came too late wrote nothing, whatever it said.
+            TaggedInput::Hook { id } => Input::Hook {
+                id,
+                answer: if written.is_empty() {
+                    HookAnswer::Nothing
+                } else {
+                    control::hook_answer(&answer(written)?)
+                },
+            },
         })
     }
 }
@@ -377,5 +391,10 @@ impl Feed {
     /// The items waiting for the user's answer, oldest first.
     pub fn awaiting_answer(&self) -> Vec<ItemId> {
         self.mapper.awaiting_answer()
+    }
+
+    /// The hook requests waiting for an answer, oldest first.
+    pub fn open_hooks(&self) -> &[HookAsk] {
+        self.mapper.open_hooks()
     }
 }

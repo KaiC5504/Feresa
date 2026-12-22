@@ -9,10 +9,10 @@ use crate::{
     GithubCreatePrParams, GithubImageParams, GithubIssue, GithubItemParams, GithubLink,
     GithubListParams, GithubMeta, GithubPage, GithubPrPreviewParams, GithubProjectParams,
     GithubPull, GithubSetStateParams, GithubStatus, GithubSummary, GithubSummaryParams,
-    GithubWriteIssueParams, GithubWriteIssueStopParams, IssueDraft, Item, ItemId, PageSuggestion,
-    PageVisit, PrPreview, Project, ProjectId, Session, SessionId, SlashCommand, Terminal,
-    TerminalAttach, TerminalId, TerminalOutput, TerminalRemoved, Thread, ThreadAlert, ThreadEvent,
-    ThreadId, ThreadMeta, WrittenIssue,
+    GithubWriteIssueParams, GithubWriteIssueStopParams, IssueDraft, Item, ItemId, Load,
+    PageSuggestion, PageVisit, PrPreview, Project, ProjectId, Session, SessionId, SlashCommand,
+    Terminal, TerminalAttach, TerminalId, TerminalOutput, TerminalRemoved, Thread, ThreadAlert,
+    ThreadEvent, ThreadId, ThreadMeta, WrittenIssue,
 };
 
 pub trait Method {
@@ -448,6 +448,11 @@ pub struct ChangesDiscardParams {
     pub path: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct LoadWatchParams {
+    pub on: bool,
+}
+
 pub(crate) fn is_false(value: &bool) -> bool {
     !value
 }
@@ -558,6 +563,9 @@ methods! {
     ChangesList = "changes.list": ChangesListParams => Changes;
     ChangesDiff = "changes.diff": ChangesDiffParams => FileDiff;
     ChangesDiscard = "changes.discard": ChangesDiscardParams => Empty;
+    /// Starts or stops this connection's `load.changed`. Answers the latest reading; without
+    /// one, the first comes as an event.
+    LoadWatch = "load.watch": LoadWatchParams => Option<Load>;
     CoreShutdown = "core.shutdown": Empty => Empty;
     /// Answers, then saves every chat and terminal and exits, leaving the agents and shells
     /// running in the helper for the next core. Requests after it answer `unavailable`.
@@ -657,4 +665,6 @@ events! {
     OnTerminalRemoved = "terminal.removed": TerminalRemoved;
     OnThreadAlert = "thread.alert": ThreadAlert;
     OnDraftChanged = "draft.changed": IssueDraft;
+    /// Only to the connections that asked with `load.watch`.
+    OnLoad = "load.changed": Load;
 }

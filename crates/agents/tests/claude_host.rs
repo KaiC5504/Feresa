@@ -8,7 +8,7 @@ use feresa_agents::claude::{Position, SpawnTag, control, replay};
 use feresa_agents::driver::Output;
 use feresa_agents::host::{LocalHost, ProcessHost, RecordBody, tape_path};
 use feresa_agents::{
-    AgentDriver, ClaudeDriver, Input, Reattach, Running, ThreadStart, find_claude,
+    AgentDriver, ClaudeDriver, HookAnswer, Input, Reattach, Running, ThreadStart, find_claude,
 };
 use feresa_helper_protocol::read_tape;
 use feresa_protocol::{
@@ -108,6 +108,15 @@ impl Seen {
     }
 }
 
+/// Lets a command through its hooks, as a core with nothing to say does.
+async fn pass_hook(input: &mpsc::Sender<Input>, output: &Output) {
+    if let Output::Hook(ask) = output {
+        let answer = HookAnswer::Nothing;
+        let id = ask.id.clone();
+        input.send(Input::Hook { id, answer }).await.unwrap();
+    }
+}
+
 /// Answers every approval with allow, until `done` says so or the output ends.
 async fn run_until(running: &mut Running, seen: &mut Seen, done: impl Fn(&Seen) -> bool) -> bool {
     while !done(seen) {
@@ -116,6 +125,7 @@ async fn run_until(running: &mut Running, seen: &mut Seen, done: impl Fn(&Seen) 
         };
         let asked = seen.approvals.len();
         seen.take(&output);
+        pass_hook(&running.input, &output).await;
         if seen.approvals.len() > asked {
             let item_id = seen.approvals.last().unwrap().clone();
             running
@@ -396,6 +406,7 @@ async fn reattach_mid_permission(saved_before_card: bool) {
         let output = next(&mut running.output)
             .await
             .expect("the turn ends once the answer reaches claude");
+        pass_hook(&running.input, &output).await;
         shown_again |= card_shown(&output);
         ran |= matches!(&output, Output::Event(ThreadEvent::Upsert { item })
             if matches!(&item.body, ItemBody::ToolStep(step) if step.status == StepStatus::Done));

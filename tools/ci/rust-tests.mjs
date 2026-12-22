@@ -3,7 +3,7 @@
 // `*` shard or to `*`, so a new test file or crate can't be left out.
 import { execFileSync, spawn } from "node:child_process";
 import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { constants, getPriority, setPriority, tmpdir } from "node:os";
 import path from "node:path";
 
 // `threads` is for tests that mostly wait: more of them at once than the runner has cores. The
@@ -46,7 +46,7 @@ const packages = JSON.parse(
 const targets = packages.flatMap((pkg) =>
   pkg.targets
     .filter((t) => t.test || t.doctest)
-    .map((t) => ({ pkg: pkg.name, name: t.name, kind: kindOf(t), test: t.test, doctest: t.doctest })),
+    .map((t) => ({ pkg: pkg.name, name: t.name, kind: kindOf(t), test: t.test, doctest: t.doctest, needs: t["required-features"] ?? [] })),
 );
 checkWorkflow();
 const late = (t) => (SLOW.indexOf(`${t.pkg}:${t.name}`) + SLOW.length + 1) % (SLOW.length + 1);
@@ -54,10 +54,17 @@ const mine = targets.filter((t) => ownersOf(t).includes(name)).sort((a, b) => la
 if (!mine.length) fail(`shard ${name} has no tests`);
 
 const built = await build(buildArgs());
-const tests = mine.filter((t) => t.test).map((t) => {
+const tests = mine.filter((t) => t.test).flatMap((t) => {
   const exe = built.find((b) => b.test && b.pkg === t.pkg && b.kind === t.kind && b.name === t.name);
-  if (!exe) fail(`cargo built nothing for ${t.pkg} ${t.kind} ${t.name}`);
-  return { ...t, ...exe };
+  if (exe) return [{ ...t, ...exe }];
+  const what = `${t.pkg} ${t.kind} ${t.name}`;
+  // Cargo leaves out, without a word, what requires a feature that is off. A program's author asked
+  // for that; a test file would never run anywhere.
+  if (!t.needs.length || t.kind === "test") {
+    fail(`cargo built nothing for ${what}${t.needs.length ? `, which requires ${t.needs.join(", ")}` : ""}`);
+  }
+  console.log(`rust-tests: ${what} is left out, it requires ${t.needs.join(", ")}`);
+  return [];
 });
 console.log(`rust-tests: ${name} built ${tests.length} test programs in ${seconds(started)}`);
 if (buildOnly) process.exit(0);
@@ -68,6 +75,10 @@ if (shard.fakeClaude) {
   env.FERESA_TEST_FAKE_CLAUDE = built.find((b) => !b.test && b.name === FAKE_CLAUDE.bin).exe;
 }
 if (shard.threads) env.RUST_TEST_THREADS = String(shard.threads);
+// GitHub starts a job's steps below normal priority, and whatever a test starts would take that over.
+const given = getPriority();
+setPriority(constants.priority.PRIORITY_NORMAL);
+console.log(`rust-tests: priority ${given}, now ${getPriority()}`);
 const running = Date.now();
 const documented = [...new Set(mine.filter((t) => t.doctest).map((t) => t.pkg))];
 const alone = (t) => ALONE.includes(`${t.pkg}:${t.name}`);
@@ -122,7 +133,11 @@ function checkWorkflow() {
 function buildArgs() {
   const names = [...new Set(mine.map((t) => t.pkg))];
   const whole = targets.every((t) => !names.includes(t.pkg) || mine.includes(t));
-  const flags = mine.filter((t) => t.test).map((t) => (t.kind === "lib" ? "--lib" : `--${t.kind}=${t.name}`));
+  const flags = mine.filter((t) => t.test).map((t) => {
+    if (t.kind === "lib") return "--lib";
+    // Asked for by name, a program whose features are off is an error.
+    return t.needs.length && t.kind !== "test" ? `--${t.kind}s` : `--${t.kind}=${t.name}`;
+  });
   if (shard.fakeClaude) {
     names.push(FAKE_CLAUDE.pkg);
     flags.push(`--test=${FAKE_CLAUDE.via}`);

@@ -5,7 +5,9 @@
 //! `count to N slowly` streams `1` to `N`, one line every `FAKE_CLAUDE_INTERVAL_MS` (100). After
 //! 10 it asks to run `echo hi` and counts on while the answer is out; once answered it runs the
 //! command and starts a background agent that ends `FAKE_CLAUDE_TASK_MS` (20,000) after it
-//! started. The turn ends at `N` once the answer has come. `compact slowly` compacts the
+//! started. The turn ends at `N` once the answer has come. The command goes through the hooks the
+//! host registered in `initialize`: a refusal is its failed result, and text a hook adds shows in
+//! the answer as `told: <text>`. `compact slowly` compacts the
 //! conversation, which takes 40 intervals. `draft an issue` calls `draft_issue` on the `feresa`
 //! server of `--mcp-config`, as Claude Code would, and shows the call and its answer;
 //! `propose a batch` calls `propose_issue_batch` there with issues 1 and 2. `say` and a text is
@@ -288,6 +290,8 @@ struct Fake {
     /// Background tasks still running, with when each ends.
     tasks: Vec<(String, Instant)>,
     mcp: Option<(String, Vec<String>)>,
+    /// The hooks registered in `initialize`.
+    hooks: Value,
 }
 
 struct Message {
@@ -316,7 +320,35 @@ enum Ask {
         request_id: String,
         tool_use_id: String,
     },
+    BeforeCommand {
+        request_id: String,
+        tool_use_id: String,
+        input: Value,
+        until: Instant,
+    },
+    AfterCommand {
+        request_id: String,
+        until: Instant,
+    },
     Answered,
+}
+
+impl Ask {
+    fn request_id(&self) -> Option<&str> {
+        match self {
+            Ask::Open { request_id, .. }
+            | Ask::BeforeCommand { request_id, .. }
+            | Ask::AfterCommand { request_id, .. } => Some(request_id),
+            Ask::NotYet | Ask::Answered => None,
+        }
+    }
+
+    fn until(&self) -> Option<Instant> {
+        match self {
+            Ask::BeforeCommand { until, .. } | Ask::AfterCommand { until, .. } => Some(*until),
+            _ => None,
+        }
+    }
 }
 
 impl Fake {
@@ -341,6 +373,7 @@ impl Fake {
             queued: VecDeque::new(),
             tasks: Vec::new(),
             mcp: feresa_server(args),
+            hooks: Value::Null,
         }
     }
 
@@ -375,7 +408,9 @@ impl Fake {
             .map(|c| c.next_at);
         let task = self.tasks.iter().map(|(_, ends)| *ends).min();
         let compact = self.compact.as_ref().map(|(_, ends)| *ends);
-        tick.into_iter().chain(task).chain(compact).min()
+        let hook = self.count.as_ref().and_then(|c| c.ask.until());
+        let times = tick.into_iter().chain(task).chain(compact).chain(hook);
+        times.min()
     }
 
     fn line(&mut self, line: &str) {
@@ -406,6 +441,9 @@ impl Fake {
         let request = &line["request"];
         let subtype = request["subtype"].as_str().unwrap_or_default();
         let field = |name: &str| request[name].as_str().unwrap_or_default().to_string();
+        if subtype == "initialize" {
+            self.hooks = request["hooks"].clone();
+        }
         let response = match subtype {
             "initialize" => json!({
                 "commands": [
@@ -645,6 +683,10 @@ impl Fake {
             }));
             self.tasks_changed();
         }
+        let waited = self.count.as_ref().and_then(|c| c.ask.until());
+        if waited.is_some_and(|until| until <= now) {
+            self.hook_answered(None);
+        }
         loop {
             let Some(count) = self.count.as_mut() else {
                 return;
@@ -694,25 +736,24 @@ impl Fake {
         }
     }
 
-    /// The host's answer to the open permission request: the command runs, or is refused, and
-    /// the background agent starts either way.
     fn answered(&mut self, response: &Value) {
-        let Some(count) = self.count.as_mut() else {
+        let Some(ask) = self.count.as_ref().map(|c| &c.ask) else {
             return;
         };
-        let Ask::Open {
-            request_id,
-            tool_use_id,
-        } = &count.ask
-        else {
-            return;
-        };
-        if response["request_id"].as_str() != Some(request_id) {
+        if ask.request_id().is_none() || response["request_id"].as_str() != ask.request_id() {
             return;
         }
-        let tool_use_id = tool_use_id.clone();
-        count.ask = Ask::Answered;
         let answer = &response["response"];
+        if let Ask::Open { tool_use_id, .. } = ask {
+            self.permitted(tool_use_id.clone(), answer);
+        } else {
+            self.hook_answered(Some(answer));
+        }
+    }
+
+    /// The host's answer to the permission request: the command goes on to its hooks, or is
+    /// refused.
+    fn permitted(&mut self, tool_use_id: String, answer: &Value) {
         let input = match answer.get("updatedInput") {
             Some(input) if input.is_object() => input.clone(),
             _ => json!({"command": "echo hi"}),
@@ -730,19 +771,117 @@ impl Fake {
             "parent_tool_use_id": null,
             "session_id": self.session,
         }));
-        let (content, is_error, structured) = if answer["behavior"] == "allow" {
-            let ran = json!({
-                "stdout": "hi",
-                "stderr": "",
-                "interrupted": false,
-                "isImage": false,
-                "noOutputExpected": false,
-            });
-            ("hi".to_string(), false, ran)
-        } else {
+        if answer["behavior"] != "allow" {
             let message = answer["message"].as_str().unwrap_or("Denied.");
-            let error = format!("Error: {message}");
-            (message.to_string(), true, Value::String(error))
+            self.command_result(&tool_use_id, Err(message));
+            self.command_over();
+        } else if let Some((request_id, until)) = self.run_hook("PreToolUse", &tool_use_id, &input)
+        {
+            self.set_ask(Ask::BeforeCommand {
+                request_id,
+                tool_use_id,
+                input,
+                until,
+            });
+        } else {
+            self.run_command(&tool_use_id, &input);
+        }
+    }
+
+    fn set_ask(&mut self, ask: Ask) {
+        if let Some(count) = self.count.as_mut() {
+            count.ask = ask;
+        }
+    }
+
+    /// Asks the host for the event's hook on `Bash`, when it registered one; the request's id
+    /// and when the wait for it ends.
+    fn run_hook(
+        &mut self,
+        event: &str,
+        tool_use_id: &str,
+        input: &Value,
+    ) -> Option<(String, Instant)> {
+        let hook = self.hooks[event].as_array()?.iter().find(|hook| {
+            let matcher = hook["matcher"].as_str().unwrap_or_default();
+            matcher.split('|').any(|tool| tool == "Bash")
+        })?;
+        let limit = Duration::from_secs(hook["timeout"].as_u64().unwrap_or(60));
+        let callback_id = hook["hookCallbackIds"][0].clone();
+        let request_id = self.id("hook");
+        emit(&json!({
+            "type": "control_request",
+            "request_id": request_id,
+            "request": {
+                "subtype": "hook_callback",
+                "callback_id": callback_id,
+                "tool_use_id": tool_use_id,
+                "input": {
+                    "hook_event_name": event,
+                    "session_id": self.session,
+                    "cwd": std::env::current_dir().unwrap_or_default(),
+                    "tool_name": "Bash",
+                    "tool_input": input,
+                    "tool_use_id": tool_use_id,
+                },
+            },
+        }));
+        Some((request_id, Instant::now() + limit))
+    }
+
+    /// The host's answer to the open hook request, or `None` when none came in time.
+    fn hook_answered(&mut self, answer: Option<&Value>) {
+        let Some(count) = self.count.as_mut() else {
+            return;
+        };
+        let output = answer.map(|answer| &answer["hookSpecificOutput"]);
+        match std::mem::replace(&mut count.ask, Ask::Answered) {
+            Ask::BeforeCommand {
+                tool_use_id, input, ..
+            } => match output {
+                Some(output) if output["permissionDecision"] != "deny" => {
+                    self.run_command(&tool_use_id, &input);
+                }
+                _ => {
+                    let reason = output.and_then(|o| o["permissionDecisionReason"].as_str());
+                    let message = reason.unwrap_or("A hook gave no answer in time.");
+                    self.command_result(&tool_use_id, Err(message));
+                    self.command_over();
+                }
+            },
+            Ask::AfterCommand { .. } => {
+                if let Some(text) = output.and_then(|o| o["additionalContext"].as_str()) {
+                    let told = format!("told: {text}\n");
+                    count.text.push_str(&told);
+                    self.delta(&told);
+                }
+                self.command_over();
+            }
+            ask => count.ask = ask,
+        }
+    }
+
+    fn run_command(&mut self, tool_use_id: &str, input: &Value) {
+        self.command_result(tool_use_id, Ok("hi"));
+        match self.run_hook("PostToolUse", tool_use_id, input) {
+            Some((request_id, until)) => self.set_ask(Ask::AfterCommand { request_id, until }),
+            None => self.command_over(),
+        }
+    }
+
+    fn command_result(&self, tool_use_id: &str, result: Result<&str, &str>) {
+        let (content, structured) = match result {
+            Ok(stdout) => {
+                let ran = json!({
+                    "stdout": stdout,
+                    "stderr": "",
+                    "interrupted": false,
+                    "isImage": false,
+                    "noOutputExpected": false,
+                });
+                (stdout, ran)
+            }
+            Err(message) => (message, Value::String(format!("Error: {message}"))),
         };
         emit(&json!({
             "type": "user",
@@ -752,13 +891,18 @@ impl Fake {
                     "type": "tool_result",
                     "tool_use_id": tool_use_id,
                     "content": content,
-                    "is_error": is_error,
+                    "is_error": result.is_err(),
                 }],
             },
             "parent_tool_use_id": null,
             "session_id": self.session,
             "tool_use_result": structured,
         }));
+    }
+
+    /// The background agent starts whether the command ran or was refused.
+    fn command_over(&mut self) {
+        self.set_ask(Ask::Answered);
         let task_id = self.id("task");
         emit(&json!({
             "type": "system",
@@ -800,7 +944,7 @@ impl Fake {
         let done = self
             .count
             .as_ref()
-            .is_some_and(|c| c.next > c.to && !matches!(c.ask, Ask::Open { .. }));
+            .is_some_and(|c| c.next > c.to && c.ask.request_id().is_none());
         if done && let Some(count) = self.count.take() {
             self.end_turn(&count.turn, &count.text, false);
         }
@@ -810,7 +954,7 @@ impl Fake {
         let Some(count) = self.count.take() else {
             return;
         };
-        if let Ask::Open { request_id, .. } = &count.ask {
+        if let Some(request_id) = count.ask.request_id() {
             emit(&json!({"type": "control_cancel_request", "request_id": request_id}));
         }
         self.end_turn(&count.turn, &count.text, true);

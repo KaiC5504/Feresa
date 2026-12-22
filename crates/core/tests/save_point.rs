@@ -92,6 +92,7 @@ fn play(agents: &mpsc::UnboundedSender<Agent>, child: Child, saved: Option<Posit
     let (output, output_rx) = mpsc::channel(64);
     let link = ChildLink {
         key: child.key.clone(),
+        pid: child.pid,
         control: child.control.clone(),
     };
     let _ = agents.send(Agent {

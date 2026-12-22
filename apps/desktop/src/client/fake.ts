@@ -14,6 +14,7 @@ import type { GithubStatus } from "../protocol/GithubStatus";
 import type { GithubSummary } from "../protocol/GithubSummary";
 import type { ImageInput } from "../protocol/ImageInput";
 import type { IssueDraft } from "../protocol/IssueDraft";
+import type { Load } from "../protocol/Load";
 import type { Events, Methods } from "../protocol/methods";
 import { PROTOCOL_VERSION } from "../protocol/methods";
 import type { PageVisit } from "../protocol/PageVisit";
@@ -82,6 +83,8 @@ export function createFakeConnection(seed: {
   drafts?: IssueDraft[];
   /** What the core kept of the browser's pages; `visits` counts as one unless given. */
   browser?: { history?: (PageVisit & { visits?: number })[]; bookmarks?: Bookmark[]; downloads?: DownloadRecord[] };
+  /** What `load.watch` answers; nothing read yet unless given. */
+  load?: Load;
 }): FakeConnection {
   const changes = { ...seed.changes };
   let projects = [...seed.projects];
@@ -413,6 +416,7 @@ export function createFakeConnection(seed: {
       threads = threads.map((t) => (t.id === thread_id ? renamed : t));
       return changed("thread.changed", renamed);
     },
+    "load.watch": ({ on }) => (on ? (seed.load ?? null) : null),
     "core.shutdown": () => ({}),
     "core.handover": () => ({}),
     "thread.mark_read": ({ thread_id }) => {

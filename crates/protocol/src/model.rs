@@ -397,3 +397,29 @@ pub struct Usage {
     pub cost_usd: Option<f64>,
     pub duration_ms: u64,
 }
+
+/// How busy the PC is. Sizes are in bytes, rounded so that only a change worth showing is one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Load {
+    /// In percent, over all threads.
+    pub cpu: u8,
+    pub threads: u32,
+    pub ram_used: u64,
+    pub ram_total: u64,
+    /// Every fixed drive.
+    pub drives: Vec<Drive>,
+    /// The letter of the drive temporary files go to.
+    pub temp_drive: String,
+    /// Past the limit at which working Claudes are told.
+    pub cpu_high: bool,
+    pub ram_high: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Drive {
+    pub letter: String,
+    pub free: u64,
+    pub total: u64,
+    /// So little space is left that it needs attention.
+    pub low: bool,
+}

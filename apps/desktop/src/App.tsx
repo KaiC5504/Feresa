@@ -33,6 +33,7 @@ import { createRestoredNotice } from "./flows/restored";
 import { pickedAgent, type Start, StartPage, startDraftKey } from "./flows/StartPage";
 import { ChangesCard } from "./panel/ChangesCard";
 import { createPanelTurns } from "./panel/GithubCards";
+import { LoadRings } from "./panel/LoadRings";
 import { keepLimits, PanelCards } from "./panel/PanelCards";
 import { FilePicker } from "./picker/FilePicker";
 import { pickRequest } from "./picker/request";
@@ -888,6 +889,7 @@ export function App(props: {
                 session={panelShown()}
                 head={<PanelToggle panel="right" hidden={panelHidden()} onToggle={togglePanel} ref={panelButton} />}
                 toggle={() => (panelRowShown() ? panelRowButton : undefined)}
+                foot={<LoadRings workdir={state.sessions().find((s) => s.id === panelShown())?.workdir} />}
               >
                 {(sessionId) => {
                   const turns = createPanelTurns(sessionId, () => sessionNamed(sessionId));
