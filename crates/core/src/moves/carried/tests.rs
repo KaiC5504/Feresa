@@ -1,6 +1,8 @@
 use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::io::Write;
 
+use super::disk::RETRY_PAUSE;
 use super::*;
 
 thread_local! {

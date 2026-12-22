@@ -535,6 +535,7 @@ async fn full_session(store: &Store, project: &ProjectId, data_dir: &Path) -> Ch
                 mentions: Vec::new(),
                 attachments: Vec::new(),
                 queued: false,
+                held_back: false,
             };
             save_items(db, &first, 42, &[item("b", asked), says("a", "Looking")])?;
             prefs::set(db, &format!("remote.{}", first.0), &false)?;
