@@ -65,6 +65,11 @@ import UserNotifications
     }
 
     private func watch(_ activity: Activity<FeresaCard>) {
+        // One a PC started that was never told of the unpairing.
+        if Model.shared.isUnpaired {
+            Task { await activity.end(nil, dismissalPolicy: .immediate) }
+            return
+        }
         guard watched.insert(activity.id).inserted else { return }
         let card = activity.attributes.id
         let started = cardToken?.cardId == card ? cardToken!.startedMs : Int64(Date().timeIntervalSince1970 * 1000)
@@ -107,7 +112,7 @@ import UserNotifications
 
     /// With the app open the card follows Home at once; otherwise the PC's pushes change it.
     func homeChanged() {
-        guard showCard, case .connected = Model.shared.home.link else { return }
+        guard showCard, Model.shared.home.current else { return }
         let card = Model.shared.card
         guard card != shown else { return }
         guard let card else { return endAll() }
@@ -115,9 +120,11 @@ import UserNotifications
     }
 
     func show(_ card: Card) {
-        guard ActivityAuthorizationInfo().areActivitiesEnabled, let state = card.state else { return }
+        guard ActivityAuthorizationInfo().areActivitiesEnabled, var state = card.state else { return }
+        state.answer = Model.shared.cardAnswer(card.itemId)
         let content = ActivityContent(state: state, staleDate: nil)
-        let live = Activity<FeresaCard>.activities.contains { $0.isLive }
+        if Model.shared.isInFront, isOld { endAll() }
+        let live = !(Model.shared.isInFront && isOld) && Activity<FeresaCard>.activities.contains { $0.isLive }
         if !live {
             // iOS lets only an app in front start one.
             guard Model.shared.isInFront else { return }
@@ -131,14 +138,27 @@ import UserNotifications
                 attributes: FeresaCard(id: UUID().uuidString), content: content, pushType: push)) != nil else { return }
         }
         shown = card
+        if !live { cardToken = nil }
         if live { Task { for activity in Activity<FeresaCard>.activities { await activity.update(content) } } }
+    }
+
+    /// iOS ends a card after 8 hours, so one near that is replaced while the app can start another.
+    private var isOld: Bool {
+        guard let cardToken else { return false }
+        return Date().timeIntervalSince1970 - Double(cardToken.startedMs) / 1000 > 7.75 * 3600
     }
 
     func endAll() {
         shown = nil
-        Task {
-            for activity in Activity<FeresaCard>.activities { await activity.end(nil, dismissalPolicy: .immediate) }
-        }
+        let now = Activity<FeresaCard>.activities
+        Task { for activity in now { await activity.end(nil, dismissalPolicy: .immediate) } }
+    }
+
+    /// The tokens belonged to the PC that is gone. iOS does not repeat the one that starts cards, so it stays.
+    func forget() {
+        deviceToken = nil
+        cardToken = nil
+        endAll()
     }
 
     fileprivate func say(_ answer: CardAnswer, about item: String) async {
@@ -156,8 +176,8 @@ import UserNotifications
 func answerFromCard(thread: String, item: String, allow: Bool) async {
     let cards = Model.shared.cards
     await cards.say(allow ? .allowing : .denying, about: item)
-    let answered = await Model.shared.answer(thread: thread, item: item, allow ? .allow : .deny)
-    await cards.say(CardAnswer(answered, allow: allow), about: item)
+    let outcome = await Model.shared.answer(thread: thread, item: item, allow ? .allow : .deny)
+    await cards.say(CardAnswer(outcome), about: item)
 }
 
 private extension Activity {
@@ -165,12 +185,17 @@ private extension Activity {
 }
 
 private extension CardAnswer {
-    init(_ answered: Answered?, allow: Bool) {
-        self = switch answered?.state {
-        case nil: .unsent
+    init(_ outcome: Model.Outcome) {
+        guard case .answered(let answered) = outcome else {
+            self = .unsent
+            return
+        }
+        self = switch answered.state {
+        case .pending: .unsent
         case .expired: .gone
-        case _ where answered?.yours == false: .elsewhere
-        case .pending, .allowed, .allowedForSession, .denied: allow ? .allowed : .denied
+        case _ where !answered.yours: .elsewhere
+        case .allowed, .allowedForSession: .allowed
+        case .denied: .denied
         }
     }
 }

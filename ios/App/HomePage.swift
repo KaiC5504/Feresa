@@ -194,7 +194,7 @@ private struct HomeAsk: View {
                 .lineLimit(4)
                 .padding(.top, 8)
             switch ask.kind {
-            case .permission(_, let detail, _):
+            case .permission(_, let detail, _, _):
                 if let detail { CommandText(text: detail).padding(.top, 12) }
                 PermissionButtons(ask: ask, withSession: false).padding(.top, 14)
             case .question, .plan:
@@ -211,7 +211,7 @@ private struct HomeAsk: View {
 
     private var words: String {
         switch ask.kind {
-        case .permission(let title, _, _): title
+        case .permission(let title, _, _, _): title
         case .question(let prompts, _): prompts.first?.question ?? "Has a question"
         case .plan: "Has a plan for you to review"
         case .unknown: "Needs an answer on your PC"

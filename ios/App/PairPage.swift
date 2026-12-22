@@ -7,8 +7,10 @@ struct PairPage: View {
     @Environment(\.openURL) private var openURL
     @State private var stage = Stage.scanning
     @State private var camera: Bool?
-    /// The code that failed, so the camera does not try it again and again.
+    /// The camera reads a code many times a second: one that will never work is not tried again, and any other
+    /// only after a pause.
     @State private var refused: String?
+    @State private var pauseEnds = Date.distantPast
 
     enum Stage: Equatable {
         case scanning, joining, joined(String), failed(String)
@@ -92,7 +94,7 @@ struct PairPage: View {
     }
 
     private func found(_ code: String) {
-        guard stage != .joining, pc == nil, code != refused else { return }
+        guard stage != .joining, pc == nil, code != refused, Date() > pauseEnds else { return }
         stage = .joining
         Task {
             do {
@@ -100,7 +102,10 @@ struct PairPage: View {
                 try? await Task.sleep(for: .seconds(2.2))
                 await model.finishPairing()
             } catch {
-                refused = code
+                switch error {
+                case PhoneError.NotACode, PhoneError.CodeRefused: refused = code
+                default: pauseEnds = Date().addingTimeInterval(3)
+                }
                 stage = .failed(error.localizedDescription)
             }
         }

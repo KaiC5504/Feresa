@@ -25,7 +25,7 @@ struct PermissionButtons: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if model.unsent.contains(ask.itemId) { UnsentLine() }
+            UnsentLine(item: ask.itemId)
             if let answer = model.answering[ask.itemId] {
                 AskOutcome(answer == .deny ? "Denying…" : "Allowing…").frame(minHeight: 48)
             } else {
@@ -44,12 +44,23 @@ struct PermissionButtons: View {
     private func send(_ answer: Answer) { Task { await model.answer(ask, answer) } }
 }
 
+/// Why an answer is not there; nothing when none is missing.
 struct UnsentLine: View {
+    let item: String
+    @Environment(Model.self) private var model
+
     var body: some View {
-        Text("Your answer has not reached your PC. It goes again by itself.")
-            .type(14.5)
-            .foregroundStyle(Color.failed)
-            .padding(.bottom, 4)
+        if let words {
+            Text(words)
+                .type(14.5)
+                .foregroundStyle(Color.failed)
+                .padding(.bottom, 4)
+        }
+    }
+
+    private var words: String? {
+        if model.unsent.contains(item) { return "Your answer has not reached your PC. It goes again by itself." }
+        return model.refusals[item].map { "Your PC did not take your answer. \($0)" }
     }
 }
 
@@ -69,7 +80,7 @@ struct AskCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             switch ask.kind {
-            case .permission(let title, let detail, let canAllowForSession):
+            case .permission(let title, let detail, _, let canAllowForSession):
                 heading(title)
                 if let detail { CommandText(text: detail).padding(.top, 12) }
                 if ask.state == .pending {
@@ -113,8 +124,8 @@ private struct QuestionForm: View {
     let prompts: [Prompt]
     let given: [[String]]?
     @Environment(Model.self) private var model
-    @State private var picked: [Int: [String]] = [:]
-    @State private var typed: [Int: String] = [:]
+    private var picked: [Int: [String]] { model.drafts[ask.itemId]?.picked ?? [:] }
+    private var typed: [Int: String] { model.drafts[ask.itemId]?.typed ?? [:] }
 
     private var open: Bool { ask.state == .pending && model.answering[ask.itemId] == nil }
 
@@ -130,7 +141,7 @@ private struct QuestionForm: View {
             ForEach(prompts.indices, id: \.self) { i in prompt(i) }
             if open {
                 VStack(alignment: .leading, spacing: 6) {
-                    if model.unsent.contains(ask.itemId) { UnsentLine() }
+                    UnsentLine(item: ask.itemId)
                     Button(prompts.count > 1 ? "Send answers" : "Send answer") {
                         Task { await model.answer(ask, .question(answers: answers)) }
                     }
@@ -162,7 +173,7 @@ private struct QuestionForm: View {
                     .accessibilityAddTraits(isOn(option.label, in: i) ? .isSelected : [])
             }
             if open {
-                Field(prompt: "Type your answer", text: Binding { typed[i] ?? "" } set: { typed[i] = $0 })
+                Field(prompt: "Type your answer", text: Binding { typed[i] ?? "" } set: { model.drafts[ask.itemId, default: .init()].typed[i] = $0 })
             } else if let own = own(i) {
                 Text(own).foregroundStyle(Color.text1)
             }
@@ -183,11 +194,8 @@ private struct QuestionForm: View {
 
     private func pick(_ label: String, in i: Int) {
         let now = picked[i] ?? []
-        if now.contains(label) {
-            picked[i] = now.filter { $0 != label }
-        } else {
-            picked[i] = prompts[i].multiSelect ? now + [label] : [label]
-        }
+        let next = now.contains(label) ? now.filter { $0 != label } : prompts[i].multiSelect ? now + [label] : [label]
+        model.drafts[ask.itemId, default: .init()].picked[i] = next
     }
 }
 
@@ -235,7 +243,7 @@ private struct PlanForm: View {
     let ask: Ask
     let markdown: String
     @Environment(Model.self) private var model
-    @State private var feedback = ""
+    private var feedback: String { model.drafts[ask.itemId]?.feedback ?? "" }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -250,9 +258,9 @@ private struct PlanForm: View {
             } else if let answer = model.answering[ask.itemId] {
                 AskOutcome(answer == .plan(approve: true, feedback: nil) ? "Approving…" : "Sending…")
             } else {
-                Field(prompt: "What should change?", text: $feedback)
+                Field(prompt: "What should change?", text: Binding { feedback } set: { model.drafts[ask.itemId, default: .init()].feedback = $0 })
                 VStack(alignment: .leading, spacing: 6) {
-                    if model.unsent.contains(ask.itemId) { UnsentLine() }
+                    UnsentLine(item: ask.itemId)
                     HStack(spacing: 10) {
                         Button("Keep planning") {
                             let words = feedback.trimmingCharacters(in: .whitespacesAndNewlines)

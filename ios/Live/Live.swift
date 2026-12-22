@@ -55,8 +55,15 @@ struct Shown {
 
     /// Nothing is allowed unseen: only a permission whose whole text is on the card.
     var canAnswer: Bool { state.kind == .permission && !state.cut && words != nil }
-    /// The island has room for one line.
-    var fitsOneLine: Bool { words.map { $0.detail.count <= 40 && !$0.detail.contains("\n") } ?? false }
+    /// The island has room for one line; wide characters take two columns, as `card.rs` counts them.
+    var fitsOneLine: Bool {
+        guard let detail = words?.detail, !detail.contains(where: \.isWhitespaceButSpace) else { return false }
+        return detail.unicodeScalars.reduce(0) { $0 + ($1.value >= 0x1100 ? 2 : 1) } <= 38
+    }
+}
+
+private extension Character {
+    var isWhitespaceButSpace: Bool { isWhitespace && self != " " }
 }
 
 private struct CardTitle: View {

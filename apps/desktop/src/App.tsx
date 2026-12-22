@@ -110,7 +110,7 @@ export function App(props: {
   const chatConnection = holdSends(conn);
   // What the GitHub page read stays for the window, so it shows at once each time the page opens again.
   const githubStore = createGithubStore(conn);
-  const phoneStore = createPhoneStore(conn);
+  const phoneStore = createPhoneStore(conn, activity.here);
   // Only the WebSocket connection keeps its last failure, the core's hello and its endpoint's word; the fake one has none.
   const { lastError, hello, rolledBack } = conn as Partial<Pick<WsConnection, "lastError" | "hello" | "rolledBack">>;
   const [rollbackDismissed, setRollbackDismissed] = createSignal(false);

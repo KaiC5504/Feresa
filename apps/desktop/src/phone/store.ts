@@ -32,7 +32,7 @@ export interface PhoneStore {
 }
 
 /** Call inside a reactive root that outlives the page, so the page shows what is known at once. */
-export function createPhoneStore(conn: Connection): PhoneStore {
+export function createPhoneStore(conn: Connection, here: Accessor<boolean> = () => true): PhoneStore {
   const [status, setStatus] = createSignal<PhoneStatus>();
   // Until this connection has said how things are, what is known is from the one before it.
   const [fresh, setFresh] = createSignal(false);
@@ -45,6 +45,8 @@ export function createPhoneStore(conn: Connection): PhoneStore {
   const [now, setNow] = createSignal(Date.now());
   let news = 0;
   let starting = false;
+  // Asked for by hand, which counts as being there.
+  let wanted = false;
 
   const pairing = createMemo(() => {
     const known = status();
@@ -89,6 +91,7 @@ export function createPhoneStore(conn: Connection): PhoneStore {
   async function startCode() {
     if (starting) return;
     starting = true;
+    wanted = false;
     let next: PhoneStatus | undefined;
     try {
       next = await conn.request("phone.pair_start", {});
@@ -122,11 +125,13 @@ export function createPhoneStore(conn: Connection): PhoneStore {
     }),
   );
 
-  // Keeps the core's code in step with the page: one while it belongs on screen, none otherwise.
+  // Keeps the core's code in step with the page: one while it belongs on screen, none otherwise. One that ends with
+  // the owner away is not followed by another until they are back: a page left open would keep pairing possible, and
+  // a code on screen holds updates back.
   createEffect(() => {
     if (!fresh()) return;
     if (pairing()) {
-      if (code() === undefined && codeProblem() === undefined) untrack(startCode);
+      if (code() === undefined && codeProblem() === undefined && (here() || wanted)) untrack(startCode);
     } else if (code() !== undefined) {
       // One that could not be stopped ends by itself when its time is up.
       untrack(() => conn.request("phone.pair_stop", {}).then(apply, () => {}));
@@ -161,21 +166,27 @@ export function createPhoneStore(conn: Connection): PhoneStore {
     codeProblem,
     secondsLeft: () => Math.max(0, Math.ceil(((code()?.expires_ms ?? 0) - now()) / 1000)),
     joined: () => status()?.phones.find((p) => p.id === joinedId()),
-    open: () => void setOpened(true),
+    open() {
+      wanted = true;
+      setOpened(true);
+    },
     close: () =>
       batch(() => {
         setOpened(false);
         setAdding(false);
         setJoinedId();
       }),
-    addAnother: () =>
+    addAnother() {
+      wanted = true;
       batch(() => {
         setCodeProblem();
         setJoinedId();
         setAdding(true);
-      }),
+      });
+    },
     cancelAdding: () => void setAdding(false),
     retry() {
+      wanted = true;
       const reload = problem() !== undefined;
       batch(() => {
         setProblem();

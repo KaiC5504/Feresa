@@ -82,33 +82,56 @@ final class Delegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterD
 
     /// The notification is gone once its button is pressed, so one that failed must say so again.
     private func answer(_ thread: String, _ item: String, allow: Bool) async {
-        guard await Model.shared.answer(thread: thread, item: item, allow ? .allow : .deny) == nil else { return }
-        let note = UNMutableNotificationContent()
-        note.title = "Your answer has not reached your PC"
-        note.body = "Open Feresa to send it."
-        note.userInfo = ["thread": thread, "item": item]
-        try? await UNUserNotificationCenter.current().add(
-            UNNotificationRequest(identifier: "unsent-\(item)", content: note, trigger: nil))
+        let model = Model.shared
+        switch await model.answer(thread: thread, item: item, allow ? .allow : .deny) {
+        case .answered: break
+        case .kept:
+            await model.note(
+                "Your answer has not reached your PC", "Open Feresa to send it.", thread: thread, item: item)
+        case .refused(let why):
+            await model.note("Your PC did not take your answer", why, thread: thread, item: item)
+        }
     }
 
     func userNotificationCenter(
         _ center: UNUserNotificationCenter, willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
-        guard let thread = notification.request.content.userInfo["thread"] as? String else { return [.banner, .sound] }
-        // Home and the chat itself already show what it says.
-        let shown = Model.shared.path.last.map { $0.isAbout(thread) } ?? true
-        return shown ? [] : [.banner, .sound]
+        let info = notification.request.content.userInfo
+        if let thread = info["thread"] as? String, let item = info["item"] as? String,
+           Model.shared.isShown(thread: thread, item: item) { return [] }
+        return [.banner, .list, .sound]
     }
 }
 
 struct Root: View {
     @Environment(Model.self) private var model
     @Environment(\.scenePhase) private var phase
-    @State private var lock = Lock()
+    private var lock: Lock { model.lock }
 
     var body: some View {
         @Bindable var model = model
         ZStack {
+            pages
+                // Under the cover, but still within reach of VoiceOver and a keyboard.
+                .disabled(lock.covers)
+                .accessibilityHidden(lock.covers)
+            if lock.covers { LockCover(lock: lock) }
+        }
+        .foregroundStyle(Color.text1)
+        .alert("Remove this iPhone on your PC too", isPresented: $model.pcNotTold) {
+            Button("OK") {}
+        } message: {
+            Text("Your PC could not be reached, so it still lists this iPhone. In Feresa on the PC, open Phone and remove it.")
+        }
+        #if DEBUG
+        .task { DemoScreen.asked?.show(model) }
+        #endif
+        .onChange(of: phase, initial: true) { _, now in lock.phaseChanged(now) }
+    }
+
+    private var pages: some View {
+        @Bindable var model = model
+        return ZStack {
             Color.page.ignoresSafeArea()
             if let trouble = model.trouble {
                 Text(trouble).foregroundStyle(Color.text2).multilineTextAlignment(.center).padding(40)
@@ -130,13 +153,7 @@ struct Root: View {
                 PairPage()
                 #endif
             }
-            if lock.covers { LockCover(lock: lock) }
         }
-        .foregroundStyle(Color.text1)
-        #if DEBUG
-        .task { DemoScreen.asked?.show(model) }
-        #endif
-        .onChange(of: phase, initial: true) { _, now in lock.phaseChanged(now) }
     }
 }
 

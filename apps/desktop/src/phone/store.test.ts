@@ -1,4 +1,4 @@
-import { createRoot } from "solid-js";
+import { createRoot, createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RpcFailure } from "../client/connection";
 import { createFakeConnection } from "../client/fake";
@@ -17,12 +17,12 @@ const phone = (id: string, extra: Partial<PairedPhone> = {}): PairedPhone => ({
 
 let dispose: () => void = () => {};
 
-function start(status: Partial<PhoneStatus> = {}) {
+function start(status: Partial<PhoneStatus> = {}, here?: () => boolean) {
   const conn = createFakeConnection({ projects: [], sessions: [], threads: [], snapshots: {}, phone: status });
   let store!: PhoneStore;
   createRoot((end) => {
     dispose = end;
-    store = createPhoneStore(conn);
+    store = createPhoneStore(conn, here);
   });
   const asked = (method: string) => conn.calls.filter((c) => c.method === method).length;
   return { conn, store, asked };
@@ -107,6 +107,20 @@ describe("phone store", () => {
     await settle();
     await vi.advanceTimersByTimeAsync(10 * MINUTE);
     expect(asked("phone.pair_start")).toBe(2);
+  });
+
+  it("a_code_that_ends_with_the_owner_away_is_renewed_when_they_are_back", async () => {
+    const [here, setHere] = createSignal(true);
+    const { store, asked } = start({}, here);
+    store.open();
+    await settle();
+    setHere(false);
+    await vi.advanceTimersByTimeAsync(20 * MINUTE);
+    expect([asked("phone.pair_start"), store.code()]).toEqual([1, undefined]);
+    setHere(true);
+    await settle();
+    expect(asked("phone.pair_start")).toBe(2);
+    expect(store.code()).toBeDefined();
   });
 
   it("a_phone_that_scans_the_code_is_joined_and_ends_it", async () => {

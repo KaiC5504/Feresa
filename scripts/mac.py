@@ -28,6 +28,8 @@ REMOTE = f"mac:{HOME}/Feresa.git"
 APP_ID = "com.kaichuan.feresa.dev"
 SIMULATOR = "Feresa iPhone"
 DEVICE = "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max"
+# Its pictures are worth having all the same.
+CHECK_FAILED = 9
 SCREENS = ["home", "working", "quiet", "away", "chat", "question", "plan", "settings", "pair", "joined"]
 
 BUILD = r"""
@@ -135,6 +137,7 @@ if ! TEST_RUNNER_PAIR_CODE=__CODE__ TEST_RUNNER_SHOTS="$HERE/shots" nice -n 10 x
     COMPILER_INDEX_STORE_ENABLE=NO test > "$LOGS/check.log" 2>&1; then
   grep -E "error:" "$LOGS/check.log" | sort -u | sed "s|$PWD/||" | head -20 || true
   echo "the check failed"
+  exit __CHECK_FAILED__
 else
   echo "paired, allowed and followed"
 fi
@@ -162,13 +165,17 @@ def push() -> None:
     subprocess.run(["git", "push", "-q", "--force", REMOTE, f"{commit}:refs/heads/build"], cwd=ROOT, check=True)
 
 
-def on_mac(kind: str, script: str) -> None:
+def on_mac(kind: str, script: str) -> int:
     for name, value in {"__APP_ID__": APP_ID, "__SIMULATOR__": SIMULATOR, "__DEVICE__": DEVICE}.items():
         script = script.replace(name, value)
     # Bytes, not text: on Windows a text pipe sends \r\n, and bash then reads `set -e\r`.
-    run = subprocess.run(["ssh", "-o", "BatchMode=yes", "mac", "~/.mac-dev/bin/mac-run", kind], input=script.encode())
-    if run.returncode:
-        sys.exit(run.returncode)
+    ssh = ["ssh", "-o", "BatchMode=yes", "mac", "~/.mac-dev/bin/mac-run", kind]
+    return subprocess.run(ssh, input=script.encode()).returncode
+
+
+def must_on_mac(kind: str, script: str) -> None:
+    if code := on_mac(kind, script):
+        sys.exit(code)
 
 
 def main() -> None:
@@ -184,28 +191,32 @@ def main() -> None:
     args = parser.parse_args()
 
     if args.command == "stop":
-        on_mac("sim", STOP)
+        must_on_mac("sim", STOP)
         return
     if args.command in ("phone", "build"):
         push()
         install = INSTALL if args.command == "phone" else ""
-        on_mac("build", "RUST_TARGET=aarch64-apple-ios\n" + BUILD + PHONE + install)
+        must_on_mac("build", "RUST_TARGET=aarch64-apple-ios\n" + BUILD + PHONE + install)
         return
     unknown = set(args.screens) - set(SCREENS)
     if unknown:
         parser.error(f"no such screen: {', '.join(sorted(unknown))}")
     # Asked before anything is sent, since a Mac may have the simulator switched off.
-    on_mac("sim", "true")
+    must_on_mac("sim", "true")
     push()
     if args.pair:
-        steps = PAIR.replace("__CODE__", shlex.quote(args.pair))
+        steps = PAIR.replace("__CODE__", shlex.quote(args.pair)).replace("__CHECK_FAILED__", str(CHECK_FAILED))
     else:
         steps = "".join(f"open_app -Screen {name}\nsleep 3\nshot {name}\n" for name in args.screens or SCREENS)
-    on_mac("sim", "RUST_TARGET=aarch64-apple-ios-sim\n" + BUILD + SIM.replace("__TEXT_SIZE__", args.text_size) + steps)
+    script = BUILD + SIM.replace("__TEXT_SIZE__", args.text_size) + steps
+    code = on_mac("sim", "RUST_TARGET=aarch64-apple-ios-sim\n" + script)
+    if code not in (0, CHECK_FAILED):
+        sys.exit(code)
     shots = ROOT / "ios" / "build"
     shots.mkdir(exist_ok=True)
     subprocess.run(["scp", "-q", "-o", "BatchMode=yes", f"mac:{HOME}/shots/*.png", str(shots)], check=True)
     print(f"pictures in {shots}")
+    sys.exit(code)
 
 
 main()

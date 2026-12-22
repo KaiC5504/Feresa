@@ -50,7 +50,7 @@ struct SettingsPage: View {
                 group {
                     row {
                         Toggle(isOn: Binding { faceID } set: { on in Task { await setFaceID(on) } }) {
-                            words("Face ID to open Feresa", "Allow and Deny on a locked phone always ask")
+                            words("Face ID to open Feresa", "A locked phone always asks before Allow")
                         }
                     }
                 }
@@ -83,6 +83,7 @@ struct SettingsPage: View {
         } message: {
             Text("To connect again, scan a new code on your PC.")
         }
+        .onChange(of: model.lock.covers) { _, covers in if covers { asksToUnpair = false } }
         .task { await model.sendPush() }
     }
 

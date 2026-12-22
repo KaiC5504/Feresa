@@ -5,7 +5,6 @@ struct ChatScreen: View {
     let thread: String
     @Environment(Model.self) private var model
     @State private var trouble: String?
-    @State private var loadingOlder = false
 
     var body: some View {
         let page = model.chat(thread)
@@ -13,7 +12,8 @@ struct ChatScreen: View {
             if let page {
                 LazyVStack(alignment: .leading, spacing: 16) {
                     if page.firstItem > 0 {
-                        ProgressView().frame(maxWidth: .infinity).onAppear(perform: older).id("older")
+                        ProgressView().frame(maxWidth: .infinity).id("older")
+                            .task(id: Older(from: page.firstItem, current: model.home.current)) { await model.older(thread) }
                     }
                     ForEach(page.rows, id: \.id) { RowView(row: $0) }
                     if page.mark == .running {
@@ -49,13 +49,10 @@ struct ChatScreen: View {
         }
     }
 
-    private func older() {
-        guard !loadingOlder else { return }
-        loadingOlder = true
-        Task {
-            await model.older(thread)
-            loadingOlder = false
-        }
+    /// Asked for once for each place the page starts at, and again when the PC is back.
+    private struct Older: Equatable {
+        let from: UInt32
+        let current: Bool
     }
 }
 
