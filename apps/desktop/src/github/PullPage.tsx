@@ -64,7 +64,7 @@ export function PullPage(props: {
   );
 
   return (
-    <div class="gh-scroll" aria-busy={load()?.state === "loading"}>
+    <div class="gh-scroll" classList={{ "gh-on-files": tab() === "files" }} aria-busy={load()?.state === "loading"}>
       <div class="gh-in">
         <Crumb kind="pull" project={props.project.name} onBack={props.onBack} />
         <ItemHead
@@ -169,14 +169,14 @@ export function PullPage(props: {
                     <p class="gh-hint">A check's log opens on GitHub.</p>
                   </Show>
                 </Match>
-                <Match when={tab() === "files"}>
-                  <PullFiles store={props.store} projectId={projectId()} number={props.number} />
-                </Match>
               </Switch>
             </>
           )}
         </Show>
       </div>
+      <Show when={tab() === "files"}>
+        <PullFiles store={props.store} projectId={projectId()} number={props.number} />
+      </Show>
     </div>
   );
 }

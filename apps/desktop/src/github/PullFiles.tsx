@@ -11,7 +11,10 @@ function noPreview(file: FileDiff): string | undefined {
   return file.change === "renamed" ? "Renamed, no changes" : "Binary file, no preview";
 }
 
-/** The changed files on the left, the picked one's diff on the right, in the diff tab's style. */
+/**
+ * The changed files on the left, the picked one's diff on the right, in the diff tab's style. It
+ * goes under the page's column, not in it, and uses the whole window.
+ */
 export function PullFiles(props: { store: GithubStore; projectId: string; number: number }) {
   const load = () => props.store.files(props.projectId, props.number);
   const [picked, setPicked] = createSignal(0);
@@ -20,11 +23,31 @@ export function PullFiles(props: { store: GithubStore; projectId: string; number
   return (
     <>
       <Show when={load()?.state === "failed" && load()?.message}>
-        {(message) => <Problem message={message()} onRetry={() => props.store.loadFiles(props.projectId, props.number)} />}
+        {(message) => (
+          <div class="gh-in">
+            <Problem message={message()} onRetry={() => props.store.loadFiles(props.projectId, props.number)} />
+          </div>
+        )}
       </Show>
-      <Show when={load()?.value} fallback={<Show when={load()?.state !== "failed"}><SkeletonRows count={3} /></Show>}>
+      <Show
+        when={load()?.value}
+        fallback={
+          <Show when={load()?.state !== "failed"}>
+            <div class="gh-in">
+              <SkeletonRows count={3} />
+            </div>
+          </Show>
+        }
+      >
         {(files) => (
-          <Show when={files().length > 0} fallback={<p class="gh-note">No files changed.</p>}>
+          <Show
+            when={files().length > 0}
+            fallback={
+              <div class="gh-in">
+                <p class="gh-note">No files changed.</p>
+              </div>
+            }
+          >
             <div class="gh-files">
               <div class="gh-file-list" role="tablist" aria-label="Files" aria-orientation="vertical">
                 <For each={files()}>
