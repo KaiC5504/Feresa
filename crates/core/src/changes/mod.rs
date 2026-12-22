@@ -129,10 +129,14 @@ pub(crate) async fn discard(session: &Session, path: &str) -> Result<(), RpcErro
     }
     let (mut restore, mut remove) = (Vec::new(), Vec::new());
     for path in &entry.uncommitted {
-        if in_head(&dir, path).await? {
-            restore.push(path.as_str());
-        } else {
-            remove.push(path.as_str());
+        match in_head(&dir, path).await? {
+            Some(InHead::File) => restore.push(path.as_str()),
+            Some(InHead::Submodule) => {
+                return Err(bad_request(format!(
+                    "{path} is a submodule. Discard its changes in its own folder."
+                )));
+            }
+            None => remove.push(path.as_str()),
         }
     }
     let leaving: HashSet<PathBuf> = remove.iter().map(|path| in_folder(&dir, path)).collect();
@@ -193,27 +197,40 @@ pub(crate) async fn discard(session: &Session, path: &str) -> Result<(), RpcErro
     Ok(())
 }
 
-/// Whether `HEAD` has a file by that name, a folder being none.
-async fn in_head(dir: &Path, path: &str) -> Result<bool, RpcError> {
+enum InHead {
+    File,
+    Submodule,
+}
+
+/// What `HEAD` has by that name; a folder is nothing.
+async fn in_head(dir: &Path, path: &str) -> Result<Option<InHead>, RpcError> {
     let found = git::output(
         dir,
         &["--literal-pathspecs", "ls-tree", "-z", "HEAD", "--", path],
     )
     .await
     .map_err(internal)?;
-    let mode = found.stdout.split(|byte| *byte == b' ').next();
-    Ok(found.status.success() && mode.is_some_and(|mode| !mode.is_empty() && mode != b"040000"))
+    if !found.status.success() {
+        return Ok(None);
+    }
+    Ok(match found.stdout.split(|byte| *byte == b' ').next() {
+        None | Some(b"" | b"040000") => None,
+        Some(b"160000") => Some(InHead::Submodule),
+        Some(_) => Some(InHead::File),
+    })
 }
 
 /// Whether putting a file back at `place` would destroy something git does not know it by: a
 /// folder there, or a file where one of its folders was. `leaving` is on its way out already.
+/// Git takes a junction for the folder it leads to, and would empty that one.
 fn in_the_way(root: &Path, place: &Path, leaving: &HashSet<PathBuf>) -> bool {
-    let is_dir = |path: &Path| fs::symlink_metadata(path).map(|found| found.is_dir());
+    let is_dir = |path: &Path| fs::metadata(path).map(|found| found.is_dir());
+    let is_link = fs::symlink_metadata(place).is_ok_and(|found| found.is_symlink());
     let folders = place.ancestors().skip(1);
     folders
         .take_while(|folder| *folder != root)
         .any(|folder| is_dir(folder).is_ok_and(|dir| !dir) && !leaving.contains(folder))
-        || (is_dir(place).unwrap_or(false) && holds_other(place, leaving))
+        || (is_dir(place).unwrap_or(false) && (is_link || holds_other(place, leaving)))
 }
 
 /// Whether `folder` holds a file not in `leaving`; one that cannot be read may.

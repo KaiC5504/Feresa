@@ -905,6 +905,93 @@ async fn discard_leaves_a_folder_made_where_a_renamed_file_went() {
     core.stop().await;
 }
 
+#[cfg(windows)]
+fn junction(link: &Path, target: &Path) {
+    let made = std::process::Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .args([link, target])
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn discard_never_empties_the_folder_a_junction_leads_to() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = git_repo(temp.path(), "repo").await;
+    write(&repo, "link", "a\nb\n");
+    commit_all(&repo, "first").await;
+    let outside = temp.path().join("outside");
+    write(&outside, "deep/kept.txt", "mine\n");
+    std::fs::remove_file(repo.join("link")).unwrap();
+    junction(&repo.join("link"), &outside);
+
+    let mut core = TestCore::start().await;
+    let session = core.session_in(&repo).await;
+    assert_bad_request(core.discard(&session, "link").await);
+    assert_eq!(read(&outside, "deep/kept.txt"), "mine\n");
+    core.stop().await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn discard_works_on_a_file_under_a_junction() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = git_repo(temp.path(), "repo").await;
+    write(&repo, "docs/x", "one\n");
+    write(&repo, "docs/y", "kept\n");
+    commit_all(&repo, "first").await;
+    let outside = temp.path().join("outside");
+    std::fs::rename(repo.join("docs"), &outside).unwrap();
+    junction(&repo.join("docs"), &outside);
+    write(&repo, "docs/x", "two\n");
+
+    let mut core = TestCore::start().await;
+    let session = core.session_in(&repo).await;
+    core.discard(&session, "docs/x").await.unwrap();
+    assert_eq!(read(&outside, "x"), "one\n");
+    assert_eq!(read(&outside, "y"), "kept\n");
+    core.stop().await;
+}
+
+#[tokio::test]
+async fn discard_leaves_a_submodule_to_its_own_folder() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = git_repo(temp.path(), "repo").await;
+    let sub = git_repo(&repo, "sub").await;
+    write(&sub, "a.txt", "one\n");
+    commit_all(&sub, "first").await;
+    commit_all(&repo, "with a repository inside").await;
+    write(&sub, "a.txt", "two\n");
+    commit_all(&sub, "second").await;
+
+    let mut core = TestCore::start().await;
+    let session = core.session_in(&repo).await;
+    assert!(file(&core.list(&session).await, "sub").uncommitted);
+    let err = core.discard(&session, "sub").await.unwrap_err();
+    assert!(err.message.contains("submodule"), "{}", err.message);
+    assert_eq!(read(&sub, "a.txt"), "two\n");
+    core.stop().await;
+}
+
+#[tokio::test]
+async fn discard_of_a_new_file_named_as_a_folder_was_goes_to_the_recycle_bin() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = git_repo(temp.path(), "repo").await;
+    write(&repo, "a/x", "1\n2\n3\n");
+    commit_all(&repo, "first").await;
+    std::fs::remove_dir_all(repo.join("a")).unwrap();
+    write(&repo, "a", "feresa discard test, unlike the rest\n");
+    git(&repo, &["add", "-A"]).await;
+
+    let mut core = TestCore::start().await;
+    let session = core.session_in(&repo).await;
+    core.discard(&session, "a").await.unwrap();
+    assert_eq!(take_from_recycle_bin(&repo), ["a"]);
+    core.stop().await;
+}
+
 /// Making a symbolic link takes a right that CI has and a PC may not.
 #[tokio::test]
 async fn an_untracked_symlink_is_not_followed() {
