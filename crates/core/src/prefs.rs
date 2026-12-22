@@ -60,6 +60,16 @@ pub fn pick_model(db: &Connection, model: String, effort: Option<String>) -> any
     prefs::set(db, PICKS, &picks)
 }
 
+/// The owner's pick goes along when a chat on it is moved to a newer model of its family.
+pub fn follow_model(db: &Connection, from: &str, to: String) -> anyhow::Result<()> {
+    let mut picks: Picks = prefs::get(db, PICKS)?.unwrap_or_default();
+    if picks.model.as_deref() != Some(from) {
+        return Ok(());
+    }
+    picks.model = Some(to);
+    prefs::set(db, PICKS, &picks)
+}
+
 pub fn pick_mode(db: &Connection, mode: String) -> anyhow::Result<()> {
     if mode == PLAN_MODE {
         return Ok(());

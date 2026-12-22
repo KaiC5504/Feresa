@@ -3706,6 +3706,46 @@ async fn catalog_saved(dir: &Path) {
     .expect("the models list was never saved");
 }
 
+/// A chat its agent moves to the newest model of the family takes the owner's pick along; a
+/// change to another family, which no move makes, leaves the pick alone.
+#[tokio::test]
+async fn the_last_pick_follows_a_chat_moved_to_the_newest_of_its_family() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let first = h.thread.id.clone();
+    a.open(&first).await;
+    set_model(&mut a, &first, "claude-opus-5-5", Some("xhigh")).await;
+    a.call::<ThreadPrewarm>(ThreadPrewarmParams {
+        thread_id: first.clone(),
+    })
+    .await
+    .unwrap();
+    let agent = h.agent().await;
+    assert_eq!(agent.spec.model.as_deref(), Some("claude-opus-5-5"));
+    let model = |model: &str| ThreadEvent::Meta {
+        meta: ThreadMeta {
+            model: Some(model.into()),
+            ..ThreadMeta::default()
+        },
+    };
+    agent.emit(model("opus")).await;
+    a.thread_events_until(
+        |e| matches!(e, ThreadEvent::Meta { meta } if meta.model.as_deref() == Some("opus")),
+    )
+    .await;
+    let second = h.new_thread(&mut a, AgentKind::Claude).await;
+    assert_eq!(a.open(&second.id).await.meta.model.as_deref(), Some("opus"));
+
+    agent.emit(model("sonnet")).await;
+    a.thread_events_until(
+        |e| matches!(e, ThreadEvent::Meta { meta } if meta.model.as_deref() == Some("sonnet")),
+    )
+    .await;
+    let third = h.new_thread(&mut a, AgentKind::Claude).await;
+    assert_eq!(a.open(&third.id).await.meta.model.as_deref(), Some("opus"));
+    h.stop().await;
+}
+
 #[tokio::test]
 async fn a_new_chat_starts_on_the_last_picked_model_and_mode() {
     let mut h = harness().await;

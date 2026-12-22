@@ -29,6 +29,10 @@ pub struct ThreadStart {
     pub continue_interrupted: bool,
     /// Feresa's own MCP server, which the agent starts for itself.
     pub mcp: Option<McpLaunch>,
+    /// Once Claude Code lists its models, a chat on an older model of a family moves to the
+    /// family's newest. Off in the tags of children started without it, whose records lack the
+    /// move, so a later core replays them as they were.
+    pub newest_of_family: bool,
 }
 
 /// The command line of a stdio MCP server.

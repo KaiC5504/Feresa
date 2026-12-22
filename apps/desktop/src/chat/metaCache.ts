@@ -73,7 +73,29 @@ export function latestMeta(): ThreadMeta {
   };
 }
 
+// The families Claude Code names by alias, as the core's mapper knows them.
+const MODEL_FAMILIES = ["opus", "sonnet", "fable", "haiku"];
+
+function modelFamily(model: string): string | undefined {
+  return MODEL_FAMILIES.find((family) => model === family || model.startsWith(`claude-${family}-`));
+}
+
+/** The core moves a chat to the newest model of its family as its agent starts; the pick goes along. */
+function followModelMove(from: string | undefined, to: string | undefined): void {
+  if (from === undefined || to === undefined || from === to) return;
+  const family = modelFamily(from);
+  if (family === undefined || family !== modelFamily(to)) return;
+  const own = picks();
+  if (own.model !== from) return;
+  try {
+    localStorage.setItem(PICKS, JSON.stringify({ ...own, model: to }));
+  } catch {
+    // A full storage only costs the start page the owner's last picks.
+  }
+}
+
 export function rememberMeta(threadId: string, meta: ThreadMeta): void {
+  followModelMove(byThread.get(threadId)?.model, meta.model);
   byThread.set(threadId, meta);
   const { model, effort, mode, models, efforts, model_efforts, modes } = meta;
   try {
