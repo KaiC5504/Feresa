@@ -347,6 +347,37 @@ describe("sessions grouped by status", () => {
     expect(titles("Feresa")).toEqual(["Session s5", "Session s3", "Session s4", "Session s2", "Session s1"]);
   });
 
+  it("leaves a session that joined another group during the drag first in it", () => {
+    const { row, calls, titles, setSessions } = renderSidebar({
+      sessions: [session("r1", "p1", -3, { status: "running" }), session("a", "p1", 0), session("b", "p1", 1), session("c", "p1", 2)],
+    });
+    press(row("a"), 60);
+    vi.advanceTimersByTime(LONG_PRESS_MS);
+    setSessions(patch("c", { status: "running", position: -4 }));
+    moveTo(60 + PITCH);
+    release(row("a"), 60 + PITCH);
+    expect(calls.sessions).toHaveBeenCalledExactlyOnceWith(["b", "a"]);
+    expect(titles("Feresa")).toEqual(["Session c", "Session r1", "Session b", "Session a"]);
+  });
+
+  it("puts a held row that joined another group first in it, wherever it is dropped", () => {
+    const { row, calls, titles, announced, setSessions } = renderSidebar({
+      sessions: [
+        session("x", "p1", -3, { status: "running" }),
+        session("y", "p1", -2, { status: "running" }),
+        session("d", "p1", -1, { status: "failed" }),
+      ],
+    });
+    press(row("x"), 20);
+    vi.advanceTimersByTime(LONG_PRESS_MS);
+    setSessions(patch("x", { status: "idle", position: -4 }));
+    moveTo(20 + PITCH);
+    release(row("x"), 20 + PITCH);
+    expect(calls.sessions).not.toHaveBeenCalled();
+    expect(titles("Feresa")).toEqual(["Session y", "Session x", "Session d"]);
+    expect(announced()).toBe("Session x put back.");
+  });
+
   it("sorts after a drag that is put back", () => {
     const { row, titles, setSessions } = renderSidebar({ sessions: mixed() });
     press(row("s1"), 100);

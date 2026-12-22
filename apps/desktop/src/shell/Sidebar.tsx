@@ -427,7 +427,7 @@ function Section(props: {
                     unread={props.unread?.has(id) ?? false}
                     now={props.now}
                     movable={props.movable}
-                    group={props.grouped && groupOf(session().status, props.unread?.has(id) ?? false)}
+                    group={props.grouped ? groupOf(session().status, props.unread?.has(id) ?? false) : undefined}
                     onSelect={props.onSelect}
                     onMenu={props.onMenu}
                     onMoveKeys={props.onMoveKeys}

@@ -269,6 +269,14 @@ impl Client {
         }
     }
 
+    /// The lab's one session, as the core lists it.
+    async fn session(&mut self) -> Session {
+        self.call::<SessionList>(SessionListParams { project_id: None })
+            .await
+            .unwrap()
+            .remove(0)
+    }
+
     async fn read_frame(&mut self) -> ServerFrame {
         loop {
             let message = tokio::time::timeout(TIMEOUT, self.ws.next())
@@ -496,11 +504,19 @@ async fn reattach_keeps_remote_control_and_the_background_task() {
     .unwrap();
     let running_task = |s: &ThreadState| s.meta.background_tasks.iter().any(|t| t.ended.is_none());
     a.until(&mut chat, |s| idle(s) && running_task(s)).await;
+    let before = a.session().await;
+    assert_eq!(before.status, SessionStatus::Running);
     lab.hand_over(first).await;
 
     let second = lab.start().await;
     let mut b = Client::connect(&second).await;
     let mut chat = b.open(&lab.thread).await;
+    let after = b.session().await;
+    assert_eq!(
+        (after.status, after.position),
+        (SessionStatus::Running, before.position),
+        "its session still works, in the same place"
+    );
     assert!(
         chat.meta.remote_control.is_some(),
         "Remote Control stays on"
@@ -518,6 +534,12 @@ async fn reattach_keeps_remote_control_and_the_background_task() {
         completed,
     )
     .await;
+    let ended = b.session().await;
+    assert_eq!(ended.status, SessionStatus::Idle);
+    assert!(
+        ended.position < before.position,
+        "it goes first once it ends"
+    );
     lab.finish(second).await;
 }
 

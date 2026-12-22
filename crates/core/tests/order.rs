@@ -674,6 +674,27 @@ async fn a_session_goes_first_when_its_group_changes_and_only_then() {
     assert_eq!(titles(&store).await, ["a", "b", "c"]);
 }
 
+/// The agent goes idle for a moment before it starts on a queued message.
+#[tokio::test]
+async fn a_session_between_two_turns_keeps_its_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, [a, b, _]) = three_chats(dir.path()).await;
+    status(&store, &a, ThreadStatus::Running).await;
+    status(&store, &b, ThreadStatus::Running).await;
+
+    unread(&store, &a, true).await;
+    status(&store, &a, ThreadStatus::Idle).await;
+    assert_eq!(titles(&store).await, ["a", "b", "c"]);
+    status(&store, &a, ThreadStatus::Running).await;
+    assert_eq!(titles(&store).await, ["b", "a", "c"]);
+
+    // A new turn after a rest starts at the top.
+    status(&store, &a, ThreadStatus::Idle).await;
+    tokio::time::sleep(Duration::from_millis(2_100)).await;
+    status(&store, &a, ThreadStatus::Running).await;
+    assert_eq!(titles(&store).await, ["a", "b", "c"]);
+}
+
 #[tokio::test]
 async fn background_agents_keep_a_session_active() {
     let dir = tempfile::tempdir().unwrap();

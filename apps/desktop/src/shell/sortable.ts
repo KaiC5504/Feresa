@@ -57,6 +57,11 @@ export function moved<T>(list: readonly T[], from: number, to: number): T[] {
 
 const SLIDE = "sort-slide";
 
+/** Ends the slides under way, which would count as part of where their items sit. */
+function stopSlides(items: readonly HTMLElement[]) {
+  for (const el of items) for (const a of el.getAnimations?.() ?? []) if (a.id === SLIDE) a.cancel();
+}
+
 /**
  * Notes where `items` show now; the function it returns, called once they have moved in the page,
  * slides each one from there to where it now sits. Transform only, so the compositor runs it and
@@ -66,8 +71,7 @@ export function slideFrom(items: readonly HTMLElement[], reduced: boolean): () =
   if (reduced) return () => [];
   const before = items.map((el) => el.getBoundingClientRect().top);
   return () => {
-    // A slide still under way would count as part of where its item now sits.
-    for (const el of items) for (const a of el.getAnimations?.() ?? []) if (a.id === SLIDE) a.cancel();
+    stopSlides(items);
     const animations: Animation[] = [];
     items.forEach((el, i) => {
       if (!el.isConnected || typeof el.animate !== "function") return;
@@ -111,7 +115,7 @@ function listOf(item: HTMLElement) {
   const kind = list?.dataset.sortList;
   if (list === null || kind === undefined) return undefined;
   const items = sortables(list).filter((el) => el.dataset.sortGroup === item.dataset.sortGroup);
-  return { list, kind, items, ids: items.map((el) => el.dataset.sortId!) };
+  return { list, kind, group: item.dataset.sortGroup, items, ids: items.map((el) => el.dataset.sortId!) };
 }
 
 export type Reorder = (kind: string, ids: string[], moved: string) => void;
@@ -137,6 +141,7 @@ type Drag = {
   item: HTMLElement;
   list: HTMLElement;
   kind: string;
+  group: string | undefined;
   items: HTMLElement[];
   ids: string[];
   slots: Slot[];
@@ -207,6 +212,7 @@ export function createSortable(options: {
     const found = item === null ? undefined : listOf(item);
     if (item === null || found === undefined) return end();
     g.lifted = true;
+    stopSlides(sortables(found.list));
     const scroll = scroller.scrollTop;
     const box = scroller.getBoundingClientRect();
     const slots = found.items.map((el) => {
@@ -271,14 +277,20 @@ export function createSortable(options: {
     });
   }
 
-  /** Lands the held item: in its new place on a drop, back where it was on a cancel. */
+  /**
+   * Lands the held item: in its new place on a drop, back where it was on a cancel. An item that
+   * joined another group meanwhile has its place there already, so it is left out of the order.
+   */
   function settle(drop: boolean) {
     const d = drag;
     if (d === undefined) return;
     drag = undefined;
     cancelAnimationFrame(d.frame);
     window.removeEventListener("keydown", onKeyDown, true);
-    const order = drop && d.to !== d.from ? moved(d.ids, d.from, d.to) : undefined;
+    const left = new Set(d.ids.filter((_, i) => d.items[i]!.dataset.sortGroup !== d.group));
+    const dropped = drop && !left.has(d.ids[d.from]!);
+    const order =
+      dropped && d.to !== d.from ? moved(d.ids, d.from, d.to).filter((id) => !left.has(id)) : undefined;
     delete d.item.dataset.held;
     d.item.dataset.settling = "";
     const landed = slideInto(
@@ -297,7 +309,7 @@ export function createSortable(options: {
     };
     if (landed.length === 0) done();
     else void Promise.all(landed.map((a) => a.finished)).then(done, done);
-    if (!drop) options.onCancel?.(d.kind, d.ids[d.from]!);
+    if (!dropped) options.onCancel?.(d.kind, d.ids[d.from]!);
   }
 
   function end() {
