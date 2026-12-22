@@ -1119,6 +1119,8 @@ mod tests {
     fn git_in(folder: &Path, args: &[&str]) -> String {
         let output = std::process::Command::new("git")
             .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+            // Its check for upkeep after each commit starts two more programs.
+            .args(["-c", "maintenance.auto=false"])
             .args(args)
             .current_dir(folder)
             .env("GIT_CONFIG_NOSYSTEM", "1")

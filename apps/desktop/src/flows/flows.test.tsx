@@ -7,7 +7,7 @@ import { createFakeConnection, type FakeConnection } from "../client/fake";
 import { createFakeDisk } from "../dev/fakeDisk";
 import { fixtures } from "../dev/fixtures";
 import { pick } from "../picker/request";
-import { keepFiles } from "../chat/draftImages";
+import { forgetHeldImages, keepFiles } from "../chat/draftImages";
 import { chatDraftKey, returnedTo } from "../chat/drafts";
 import type { Notification, ToastAction } from "../shell/host";
 
@@ -77,7 +77,10 @@ const press = (code: string, extra: Partial<KeyboardEventInit> = {}) =>
   fireEvent.keyDown(window, { code, key: code.replace(/^Key/, "").toLowerCase(), ctrlKey: true, ...extra });
 
 beforeEach(() => localStorage.clear());
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  forgetHeldImages();
+});
 
 describe("flows", () => {
   it("add_project_conflict_selects_the_existing_one", async () => {
