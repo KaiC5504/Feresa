@@ -3,7 +3,9 @@ import { App } from "./App";
 import { type Connection, ConnectionContext } from "./client/connection";
 import { createFakeConnection } from "./client/fake";
 import { createWsConnection } from "./client/ws";
+import { createFakeDisk } from "./dev/fakeDisk";
 import { fixtures } from "./dev/fixtures";
+import { pick } from "./picker/request";
 import { detectHost } from "./shell/host";
 import { hidePointerWhileTyping } from "./shell/typing";
 import { WindowContext } from "./shell/window";
@@ -21,22 +23,18 @@ let connection: Connection;
 if (host === undefined) {
   const fake = createFakeConnection(fixtures);
   // The measured checks change what the fake core holds from the page, without mouse or keyboard.
-  Object.assign(window, { feresaFake: fake });
+  Object.assign(window, { feresaFake: fake, feresaPick: pick });
   connection = fake;
 } else {
   connection = createWsConnection(() => host.coreEndpoint(), "desktop");
   hidePointerWhileTyping(() => host.hidesPointerWhileTyping());
 }
 
-/** In a plain browser there is no folder picker, so the path is typed. */
-async function typeFolder(): Promise<string | undefined> {
-  const path = window.prompt("Full path of the project folder")?.trim();
-  return path === undefined || path === "" ? undefined : path;
-}
+const pickFolder = async () => (await pick("folder"))[0];
 
 const app = () => (
   <ConnectionContext.Provider value={connection}>
-    <App pickFolder={host === undefined ? typeFolder : () => host.pickFolder()} shell={host} updates={host} />
+    <App pickFolder={pickFolder} disk={host ?? createFakeDisk()} shell={host} updates={host} />
   </ConnectionContext.Provider>
 );
 

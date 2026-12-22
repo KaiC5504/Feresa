@@ -1,10 +1,13 @@
+use std::io;
 use std::path::Path;
-use std::process::{Output, Stdio};
+use std::process::{ExitStatus, Output, Stdio};
 use std::time::Duration;
 
 use anyhow::Context;
 use feresa_agents::spawn_alone;
 use feresa_protocol::GithubRepo;
+use tokio::io::AsyncReadExt;
+use tokio::process::Child;
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -99,6 +102,14 @@ pub(crate) async fn output_within(
     args: &[&str],
     limit: Duration,
 ) -> anyhow::Result<Output> {
+    let git = start(folder, args)?;
+    match tokio::time::timeout(limit, git.wait_with_output()).await {
+        Ok(output) => output.context("cannot run git"),
+        Err(_) => Err(too_slow(args, limit)),
+    }
+}
+
+fn start(folder: &Path, args: &[&str]) -> anyhow::Result<Child> {
     let mut git = tokio::process::Command::new("git");
     git.arg("-C")
         .arg(folder)
@@ -115,24 +126,73 @@ pub(crate) async fn output_within(
         .kill_on_drop(true);
     #[cfg(windows)]
     git.creation_flags(CREATE_NO_WINDOW);
-    let git = spawn_alone(&mut git).context("cannot run git")?;
-    match tokio::time::timeout(limit, git.wait_with_output()).await {
-        Ok(output) => output.context("cannot run git"),
-        Err(_) => anyhow::bail!("git {} took longer than {limit:?}", args.join(" ")),
-    }
+    spawn_alone(&mut git).context("cannot run git")
+}
+
+fn too_slow(args: &[&str], limit: Duration) -> anyhow::Error {
+    anyhow::anyhow!("git {} took longer than {limit:?}", args.join(" "))
 }
 
 /// What git printed; fails when git does.
 pub(crate) async fn run(folder: &Path, args: &[&str]) -> anyhow::Result<Vec<u8>> {
     let output = output(folder, args).await?;
+    succeeded(folder, args, output.status, &output.stderr)?;
+    Ok(output.stdout)
+}
+
+/// The first `max` bytes of what git printed, and whether there was more. Git is ended as soon
+/// as it has printed more, so output of any size takes no more memory than that.
+pub(crate) async fn run_up_to(
+    folder: &Path,
+    args: &[&str],
+    max: usize,
+) -> anyhow::Result<(Vec<u8>, bool)> {
+    let mut git = start(folder, args)?;
+    let stdout = git.stdout.take().context("git has no output")?;
+    let mut stderr = git.stderr.take().context("git has no error output")?;
+    let read = async {
+        let (mut printed, mut said) = (Vec::new(), Vec::new());
+        let print = async {
+            stdout
+                .take(max as u64 + 1)
+                .read_to_end(&mut printed)
+                .await?;
+            let more = printed.len() > max;
+            if more {
+                git.start_kill()?;
+            }
+            io::Result::Ok(more)
+        };
+        let (more, _) = tokio::try_join!(print, stderr.read_to_end(&mut said))?;
+        let status = git.wait().await?;
+        io::Result::Ok((printed, more, status, said))
+    };
+    let (mut printed, more, status, said) = tokio::time::timeout(GIT_TIMEOUT, read)
+        .await
+        .map_err(|_| too_slow(args, GIT_TIMEOUT))?
+        .context("cannot run git")?;
+    if more {
+        printed.truncate(max);
+    } else {
+        succeeded(folder, args, status, &said)?;
+    }
+    Ok((printed, more))
+}
+
+fn succeeded(
+    folder: &Path,
+    args: &[&str],
+    status: ExitStatus,
+    stderr: &[u8],
+) -> anyhow::Result<()> {
     anyhow::ensure!(
-        output.status.success(),
+        status.success(),
         "git {} failed in {}: {}",
         args.join(" "),
         folder.display(),
-        String::from_utf8_lossy(&output.stderr).trim()
+        String::from_utf8_lossy(stderr).trim()
     );
-    Ok(output.stdout)
+    Ok(())
 }
 
 fn parse_github_url(url: &str) -> Option<GithubRepo> {

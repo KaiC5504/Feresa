@@ -1,4 +1,4 @@
-import { createSignal } from "solid-js";
+import { pick } from "../picker/request";
 import { detectHost, type DroppedFile, type DroppedImage, type FileDrag } from "../shell/host";
 import { shownPath } from "./paths";
 
@@ -32,17 +32,9 @@ export function describeDropped(path: string): Promise<DroppedFile> {
   return host.describeDropped(path);
 }
 
-const [picking, setPicking] = createSignal(0);
-
-/** Windows' file picker is open, which the page cannot see for itself. */
-export const pickingFiles = () => picking() > 0;
-
-/** Windows' own file picker, inside Feresa's window; undefined elsewhere. */
+/** Feresa's own file picker; undefined outside its window, where picked files could not be read. */
 export function pickFiles(): Promise<string[]> | undefined {
-  const host = detectHost();
-  if (host === undefined) return undefined;
-  setPicking((n) => n + 1);
-  return host.pickFiles().finally(() => setPicking((n) => n - 1));
+  return detectHost() === undefined ? undefined : pick("files");
 }
 
 /** Whether the point is on `zone` itself, not on something laid over it such as a dialog. */

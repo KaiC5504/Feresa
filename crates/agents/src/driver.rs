@@ -6,7 +6,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use feresa_helper_protocol::Record;
-use feresa_protocol::{AgentKind, ContextReport, Decision, ImageInput, ItemId, ThreadEvent};
+use feresa_protocol::{
+    AgentKind, ContextReport, Decision, ImageInput, ItemId, SlashCommand, ThreadEvent,
+};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
@@ -129,6 +131,8 @@ pub enum Output {
     Exited(Exit),
     /// The version of the program running.
     Program(String),
+    /// The slash commands the agent just listed, also when they are the ones it listed before.
+    Commands(Vec<SlashCommand>),
 }
 
 /// Dropping `input` ends the agent politely (end of input, then a kill after 3 s). When the

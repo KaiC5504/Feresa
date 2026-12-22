@@ -33,13 +33,15 @@ The owner's own words for each are in §2.
 
 Island (§6), dark only, plain greys, colour only for meaning, blue always means working.
 
-- Accent **Frost** `#c2e4ff`; on the light selected tab the running dot is `#2e7ab8`. Finished marks are grey `#8e8e8e`; GitHub "done" is violet `#b9a7ff`.
+- Accent **Frost** `#c2e4ff`; on the light selected tab the running mark is `#2e7ab8`. Finished plan and panel marks are grey `#8e8e8e`; GitHub "done" is violet `#b9a7ff`.
 - **Geist** 14 px and **Geist Mono** 12.5 px, as hinted static copies made by `tools/fit-fonts.py`; Fraunces for page titles. No `backdrop-filter` anywhere: it turns ClearType off. The composer is solid `#262626`.
 - Chat column up to 1000 px, centred in the room the resizable right panel leaves. The composer is T3 Code's one-line layout with Feresa's pickers; the agent is picked inside the model chip (§10).
 - Right panel cards, in order: Issues, Plan, Running, Context, Usage, Changes. Issues are one line each and the line opens it; Changes is the totals line, or the session's pull request alone once there is one (§9). A session's pull request also shows as a mark after its branch in the sidebar (§8).
+- Attach and Add project folder open Feresa's own picker, Places; no click in it may redraw it (§18).
 - Motion: no bounce in a dev tool; panels ease on `cubic-bezier(0.22, 1, 0.36, 1)` over 420 ms; animations for new work can come from the Bencho MCP.
 - Icons: outline, fixed 16 px so they land on device pixels at 150 %.
 - Stars: a faint, still white scatter over the whole window, a constellation at the top of the sidebar, beside the New session title and above every empty page, and a shooting star when a session finishes. Primary buttons, Send, Stop and Update are dark grey `#333333` with a hairline, a small constellation and edge stars; other buttons keep their grey with fainter stars. Nothing is tinted.
+- Status marks on session rows, folded projects and chat tabs, one each: twinkling Frost stars running, a yellow moon needs you, a white ringed planet finished and not seen, a red falling star failed, a grey point idle (§6).
 - App icon: the fin over one straight line at every size, no tile, black on a light taskbar and white on a dark one (§7).
 
 ## Still open

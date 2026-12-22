@@ -956,7 +956,7 @@ describe("app state", () => {
     await settle();
     expect(state.frontTab()).toEqual(chat("front"));
     expect(called(conn, "thread.mark_read")).toHaveLength(0);
-    // The core says which sessions are unread, so one whose chats were never loaded has its dot too.
+    // The core says which sessions are unread, so one whose chats were never loaded is marked too.
     expect([...state.unreadSessions()].sort()).toEqual(["s1", "s2"]);
 
     window.dispatchEvent(new Event("focus"));
@@ -986,6 +986,36 @@ describe("app state", () => {
     await settle();
     expect(called(conn, "thread.mark_read")).toHaveLength(3);
     expect(state.unreadSessions().has("s1")).toBe(true);
+  });
+
+  it("a_chat_being_watched_never_shows_as_unread_while_the_core_is_told", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const { conn, state } = start({
+      projects: [project("p1", "Feresa")],
+      sessions: [session("s1", "p1", { updated_ms: 20 })],
+      threads: [chatRecord("front", "s1"), chatRecord("behind", "s1")],
+      snapshots: {},
+    });
+    await settle();
+    expect(state.frontTab()).toEqual(chat("front"));
+
+    // The turn's end comes before the core has heard that the owner saw it.
+    conn.emit("thread.changed", chatRecord("front", "s1", { unread: true, updated_ms: 5 }));
+    conn.emit("session.changed", session("s1", "p1", { updated_ms: 21, unread: true }));
+    await settle();
+    expect(state.thread("front")?.unread).toBe(true);
+    expect(state.unreadChat("front")).toBe(false);
+    expect(state.unreadSessions().has("s1")).toBe(false);
+
+    conn.emit("thread.changed", chatRecord("behind", "s1", { unread: true, updated_ms: 6 }));
+    conn.emit("session.changed", session("s1", "p1", { updated_ms: 22, unread: true }));
+    await settle();
+    expect(state.unreadChat("behind")).toBe(true);
+    expect(state.unreadSessions().has("s1")).toBe(true);
+
+    window.dispatchEvent(new Event("blur"));
+    await settle();
+    expect(state.unreadChat("front")).toBe(true);
   });
 
   it("a_reconnect_keeps_the_tabs_while_the_lists_reload", async () => {

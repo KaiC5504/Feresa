@@ -3054,6 +3054,175 @@ async fn retry_after_the_agent_stopped_before_its_session_sends_the_message_agai
 }
 
 #[tokio::test]
+async fn retry_sends_every_message_no_agent_took_in_oldest_first() {
+    // The driver closes the turn of a program that died, or leaves that to the chat.
+    for closes_its_turn in [true, false] {
+        let mut h = harness().await;
+        let mut a = h.client().await;
+        let thread_id = h.thread.id.clone();
+        a.open(&thread_id).await;
+        let first = a.send(&thread_id, "Hello").await;
+        let agent = h.agent().await;
+        turn_starts(&agent, "t1").await;
+        a.thread_events_until(|event| matches!(event, ThreadEvent::TurnStarted { .. }))
+            .await;
+        let second = a.send(&thread_id, "And this").await;
+        if closes_its_turn {
+            agent.die_closing("t1").await;
+        } else {
+            agent.exit_with(3, "Error: boom").await;
+        }
+        a.thread_events_until(is_status(ThreadStatus::Failed)).await;
+
+        // What is sent again outlives the core.
+        drop(a);
+        h.restart().await;
+        let mut a = h.client().await;
+        a.open(&thread_id).await;
+        a.call::<ThreadRetry>(ThreadRetryParams {
+            thread_id: thread_id.clone(),
+        })
+        .await
+        .unwrap();
+        let mut agent = h.agent().await;
+        assert_eq!(agent.message().await, (first, "Hello".into(), vec![]));
+        assert_eq!(agent.message().await, (second, "And this".into(), vec![]));
+        h.stop().await;
+    }
+}
+
+/// A driver whose program ends before it takes any input, until `works` is set.
+struct ClosedDriver {
+    works: Arc<AtomicBool>,
+    scripted: Arc<ScriptedDriver>,
+}
+
+impl AgentDriver for ClosedDriver {
+    fn kind(&self) -> AgentKind {
+        AgentKind::Claude
+    }
+
+    fn start(&self, spec: ThreadStart, thread_id: &str) -> BoxFuture<'static, io::Result<Running>> {
+        if self.works.load(Ordering::SeqCst) {
+            return self.scripted.start(spec, thread_id);
+        }
+        let (input, _) = mpsc::channel(1);
+        let (_, output) = mpsc::channel(1);
+        Box::pin(async move {
+            Ok(Running {
+                input,
+                output,
+                link: None,
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn retry_can_be_pressed_again_after_the_agent_did_not_take_the_message() {
+    let works = Arc::new(AtomicBool::new(true));
+    let (starts_tx, mut starts) = mpsc::unbounded_channel();
+    let driver = Arc::new(ClosedDriver {
+        works: works.clone(),
+        scripted: Arc::new(ScriptedDriver {
+            kind: AgentKind::Claude,
+            starts: starts_tx,
+        }),
+    });
+    let h = Harness::with(|config| config.drivers.register(driver)).await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    let sent = a.send(&thread_id, "Hello").await;
+    let agent: Agent = starts.recv().await.unwrap();
+    turn_starts(&agent, "t1").await;
+    agent.exit_with(3, "Error: boom").await;
+    a.thread_events_until(is_status(ThreadStatus::Failed)).await;
+
+    works.store(false, Ordering::SeqCst);
+    let retry = ThreadRetryParams {
+        thread_id: thread_id.clone(),
+    };
+    a.call::<ThreadRetry>(retry.clone()).await.unwrap();
+    let events = a.thread_events_until(is_status(ThreadStatus::Failed)).await;
+    let notice = notices(&events, NoticeKind::Error);
+    assert!(
+        notice[0].contains("Retry sends your message again"),
+        "{}",
+        notice[0]
+    );
+
+    works.store(true, Ordering::SeqCst);
+    a.call::<ThreadRetry>(retry).await.unwrap();
+    let mut agent: Agent = starts.recv().await.unwrap();
+    assert_eq!(agent.message().await, (sent, "Hello".into(), vec![]));
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn a_new_message_after_a_failure_starts_over_without_the_one_before() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    let left = a.send(&thread_id, "Hello").await;
+    let agent = h.agent().await;
+    turn_starts(&agent, "t1").await;
+    agent.exit_with(3, "Error: boom").await;
+    a.thread_events_until(is_status(ThreadStatus::Failed)).await;
+
+    let sent = a.send(&thread_id, "Start here").await;
+    let mut agent = h.agent().await;
+    assert_eq!(agent.message().await, (sent, "Start here".into(), vec![]));
+    let snapshot = a.open(&thread_id).await;
+    assert!(
+        snapshot.items.iter().any(|item| item.id == left
+            && matches!(item.body, ItemBody::UserMessage { queued: false, .. })),
+        "the message left behind does not show as queued"
+    );
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn retry_leaves_out_a_message_the_owner_stopped() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    a.send(&thread_id, "Never mind").await;
+    let agent = h.agent().await;
+    turn_starts(&agent, "t1").await;
+    agent
+        .emit(ThreadEvent::TurnEnded {
+            turn_id: TurnId("t1".into()),
+            outcome: TurnOutcome::Stopped,
+            usage: None,
+        })
+        .await;
+    agent
+        .emit(ThreadEvent::Status {
+            status: ThreadStatus::Idle,
+        })
+        .await;
+    a.thread_events_until(is_status(ThreadStatus::Idle)).await;
+    let sent = a.send(&thread_id, "Hello").await;
+    turn_starts(&agent, "t2").await;
+    agent.exit_with(3, "Error: boom").await;
+    a.thread_events_until(is_status(ThreadStatus::Failed)).await;
+
+    a.call::<ThreadRetry>(ThreadRetryParams {
+        thread_id: thread_id.clone(),
+    })
+    .await
+    .unwrap();
+    let mut agent = h.agent().await;
+    assert_eq!(agent.message().await, (sent, "Hello".into(), vec![]));
+    a.sync().await;
+    assert!(agent.alive(), "nothing else was sent");
+    h.stop().await;
+}
+
+#[tokio::test]
 async fn retry_sends_the_text_without_an_image_that_is_missing() {
     let mut h = harness().await;
     let mut a = h.client().await;
@@ -3141,7 +3310,10 @@ impl AgentDriver for GoneDriver {
                 Effect::Event(event) => Output::Event(event),
                 Effect::Session(id) => Output::AgentSession(id),
                 Effect::Taken(item_id) => Output::Taken(item_id),
-                Effect::Write(_) | Effect::Context(_) | Effect::Program(_) => continue,
+                Effect::Write(_)
+                | Effect::Context(_)
+                | Effect::Program(_)
+                | Effect::Commands(_) => continue,
             };
             output.try_send(sent).unwrap();
         }
@@ -3426,18 +3598,17 @@ async fn thread_context_answers_with_the_last_report_when_the_agent_never_does()
     let mut agent = h.agent().await;
     agent.input().await;
     turn_starts(&agent, "t1").await;
+    // Before anything is asked, so a slow machine cannot run past the time limit here.
+    agent
+        .output
+        .send(Output::Context(Some(report(200))))
+        .await
+        .unwrap();
     turn_ends(&agent, "t1").await;
-    let (asked, ()) = tokio::join!(a.call::<ThreadContext>(ask.clone()), async {
-        assert_eq!(agent.input().await, Input::ContextUsage);
-        agent
-            .output
-            .send(Output::Context(Some(report(200))))
-            .await
-            .unwrap();
-    });
-    assert_eq!(asked.unwrap(), report(200));
+    a.thread_events_until(|e| matches!(e, ThreadEvent::TurnEnded { .. }))
+        .await;
 
-    // Asked again, the agent says nothing; the last report comes back after the time limit.
+    // Asked, the agent says nothing; the last report comes back after the time limit.
     let (asked, input) = tokio::join!(a.call::<ThreadContext>(ask.clone()), agent.input());
     assert_eq!(input, Input::ContextUsage);
     assert_eq!(asked.unwrap(), report(200));
@@ -3888,6 +4059,119 @@ async fn an_agent_meta_without_models_keeps_the_known_list() {
     assert_eq!(meta.mode.as_deref(), Some("acceptEdits"));
     let snapshot = h.client().await.open(&thread_id).await;
     assert_eq!(snapshot.meta.models, listed.models);
+    h.stop().await;
+}
+
+fn command(name: &str, description: &str) -> SlashCommand {
+    SlashCommand {
+        name: name.into(),
+        description: description.into(),
+    }
+}
+
+async fn list_commands(agent: &Agent, commands: &[SlashCommand]) {
+    agent
+        .output
+        .send(Output::Commands(commands.to_vec()))
+        .await
+        .unwrap();
+}
+
+async fn commands_of(client: &mut Client, project: &ProjectId) -> Vec<SlashCommand> {
+    client
+        .call::<ProjectCommands>(ProjectCommandsParams {
+            project_id: project.clone(),
+        })
+        .await
+        .unwrap()
+}
+
+/// The core saves a report off the wire, so a test asks until it shows.
+async fn commands_become(client: &mut Client, project: &ProjectId, wanted: &[SlashCommand]) {
+    let deadline = tokio::time::Instant::now() + TIMEOUT;
+    loop {
+        let now = commands_of(client, project).await;
+        if now == wanted {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{now:?} is not {wanted:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_project_has_the_commands_claude_last_listed_in_any_of_its_chats() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let project = h.session.project_id.clone();
+    let compact = command("compact", "Free up context (keeps a summary)");
+    let mine = command("mine", "A skill of the owner's (user)");
+    let ship = command("ship", "Ship a change (project)");
+    let local = command("local", "Not shared (project, gitignored)");
+    let nested = command("nested", "In a subfolder (project:web)");
+    assert_eq!(commands_of(&mut a, &project).await, []);
+
+    // No client has either chat open.
+    let first = h.thread.id.clone();
+    let second = h.new_thread(&mut a, AgentKind::Claude).await.id;
+    a.call::<ThreadPrewarm>(ThreadPrewarmParams { thread_id: first })
+        .await
+        .unwrap();
+    let older = h.agent().await;
+    a.call::<ThreadPrewarm>(ThreadPrewarmParams { thread_id: second })
+        .await
+        .unwrap();
+    let newer = h.agent().await;
+    let all = [compact.clone(), mine.clone(), ship, local, nested];
+    list_commands(&newer, &all).await;
+    commands_become(&mut a, &project, &all).await;
+
+    // The older chat's Claude lists them after the project's own were removed.
+    let left = [compact.clone(), mine.clone()];
+    list_commands(&older, &left).await;
+    commands_become(&mut a, &project, &left).await;
+    list_commands(&newer, &all).await;
+    commands_become(&mut a, &project, &all).await;
+
+    // A project Claude has listed none in gets the ones that belong to no project.
+    let folder = tempfile::tempdir().unwrap();
+    let other = a
+        .call::<ProjectAdd>(ProjectAddParams {
+            path: folder.path().to_str().unwrap().into(),
+        })
+        .await
+        .unwrap()
+        .id;
+    assert_eq!(commands_of(&mut a, &other).await, left);
+
+    let long = command("long", &"é".repeat(1_000));
+    list_commands(&newer, &[long]).await;
+    commands_become(&mut a, &project, &[command("long", &"é".repeat(200))]).await;
+    drop((older, newer));
+
+    a.call::<ProjectRemove>(ProjectRemoveParams {
+        project_id: project.clone(),
+    })
+    .await
+    .unwrap();
+    let gone = a
+        .call::<ProjectCommands>(ProjectCommandsParams {
+            project_id: project.clone(),
+        })
+        .await;
+    assert_code(gone, ErrorCode::NotFound);
+    let db = rusqlite::Connection::open(h.dir.path().join("feresa.db")).unwrap();
+    let kept: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM prefs WHERE key LIKE ?1",
+            [format!("%{}%", project.0)],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(kept, 0, "a removed project's commands go with it");
     h.stop().await;
 }
 

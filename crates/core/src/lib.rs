@@ -33,7 +33,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use feresa_agents::host::{HelperOptions, HostKind, LocalHost, ProcessHost, connect_or_start};
-use feresa_protocol::PROTOCOL_VERSION;
+use feresa_protocol::{PROTOCOL_VERSION, RpcError, Session, SessionId};
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
@@ -47,8 +47,8 @@ use crate::instance::InstanceFile;
 pub use crate::instance::InstanceLock;
 use crate::issue_writer::{IssueWriter, NoIssueWriter};
 use crate::live::LiveChildren;
-use crate::router::Router;
-use crate::store::Store;
+use crate::router::{Router, internal, not_found};
+use crate::store::{Store, sessions};
 use crate::terminals::Terminals;
 use crate::threads::Threads;
 use crate::titles::{NoTitler, Titler};
@@ -153,6 +153,15 @@ impl Core {
     /// From then on every request answers `unavailable`.
     pub(crate) fn handing_over(&self) -> bool {
         self.handing_over.load(Ordering::SeqCst)
+    }
+
+    pub(crate) async fn session(&self, id: &SessionId) -> Result<Session, RpcError> {
+        let id = id.clone();
+        self.store
+            .call(move |db| sessions::get(db, &id))
+            .await
+            .map_err(internal)?
+            .ok_or_else(|| not_found("That session does not exist."))
     }
 
     /// Runs `f` on the database and sends what it put in the outbox while the database is

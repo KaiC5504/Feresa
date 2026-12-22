@@ -237,7 +237,7 @@ pub(super) async fn delete_check(
     ctx: Ctx,
     params: SessionDeleteCheckParams,
 ) -> Result<DeleteCheck, RpcError> {
-    let session = existing(&ctx.core, params.session_id.clone()).await?;
+    let session = ctx.core.session(&params.session_id).await?;
     let id = params.session_id;
     let kept = ctx
         .core
@@ -256,7 +256,7 @@ pub(super) async fn delete_check(
 }
 
 pub(super) async fn delete(ctx: Ctx, params: SessionDeleteParams) -> Result<Empty, RpcError> {
-    let session = existing(&ctx.core, params.session_id.clone()).await?;
+    let session = ctx.core.session(&params.session_id).await?;
     let id = params.session_id.clone();
     let reused = ctx
         .core
@@ -328,14 +328,6 @@ async fn folder_branch(folder: &Path) -> Option<String> {
     } else {
         None
     }
-}
-
-async fn existing(core: &Core, id: SessionId) -> Result<Session, RpcError> {
-    core.store
-        .call(move |db| store::get(db, &id))
-        .await
-        .map_err(internal)?
-        .ok_or_else(|| not_found("That session does not exist."))
 }
 
 /// Names a fresh worktree's branch after the session's new title and tells clients.

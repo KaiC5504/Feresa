@@ -73,13 +73,14 @@ export function StartPage(props: {
   onStart(start: Start): void;
   onLeave(): void;
 }) {
+  const conn = useConnection();
   const from = props.from;
   const draftKey = startDraftKey(props.project.id, from);
   if (from !== undefined && remembered(draftKey) === null) remember(draftKey, startText(from));
   const [branch, setBranch] = createSignal(from?.kind === "issue" ? `issue-${from.number}` : undefined);
   if (from?.kind === "pull") {
     const owner = props.project.github?.owner.toLowerCase();
-    useConnection()
+    conn
       .request("github.pull", { project_id: props.project.id, number: from.number })
       .then(
         (pull) =>
@@ -94,6 +95,11 @@ export function StartPage(props: {
   const [worktree, setWorktree] = createSignal(remembered(WORKTREE_KEY) === "true");
   // Picks stay on the page and go to the chat once it exists.
   const [meta, setMeta] = createSignal(latestMeta());
+  conn.request("project.commands", { project_id: props.project.id }).then(
+    (slash_commands) => setMeta((now) => ({ ...now, slash_commands })),
+    // The picker then says they appear once Claude starts.
+    () => {},
+  );
 
   const store: ComposerStore = {
     phase: () => "ready",

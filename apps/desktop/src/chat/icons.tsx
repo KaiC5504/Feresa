@@ -42,6 +42,10 @@ const paths = {
   folder: "M3 6h6l2 2h10v11H3z",
   phone: "M9.5 2.5h5a3 3 0 0 1 3 3v13a3 3 0 0 1-3 3h-5a3 3 0 0 1-3-3v-13a3 3 0 0 1 3-3zM10.5 5.5h3",
   fold: "M4 7h16M7 12h10M10 17h4",
+  home: "M4 11l8-7 8 7v9H4zM10 20v-6h4v6",
+  desktop: "M3 5h18v12H3zM9 21h6M12 17v4",
+  download: "M12 4v11M7 10l5 5 5-5M5 20h14",
+  drive: "M4 6h16v12H4zM4 14h16M16 16h.01",
   branch: "M8 5v9M8 19a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM16 9a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM16 9c0 4.5-8 2.5-8 6",
 } as const;
 

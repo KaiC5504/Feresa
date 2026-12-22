@@ -1,15 +1,10 @@
 import { createMemo, For, Show } from "solid-js";
 import { ClaudeMark } from "../chat/ClaudeMark";
 import { Icon } from "../ui/Icon";
+import { StatusMark } from "../ui/StatusMark";
 import "./TabStrip.css";
 
 export type TabStatus = "running" | "needs_you" | "failed";
-
-const dots: Record<TabStatus, { class: string; label: string }> = {
-  running: { class: "tab-dot-accent-text", label: "Running" },
-  needs_you: { class: "tab-dot-warn", label: "Needs you" },
-  failed: { class: "tab-dot-del", label: "Failed" },
-};
 
 export function TabStrip(props: {
   tabs: { id: string; label: string; badge?: number; status?: TabStatus; unread?: boolean; claude?: boolean }[];
@@ -65,15 +60,10 @@ export function TabStrip(props: {
                   <Show when={tabOf(id)?.claude}>
                     <ClaudeMark />
                   </Show>
-                  <Show when={status()}>
-                    {(status) => (
-                      <span class={`tab-dot ${dots[status()].class}`} role="img" aria-label={dots[status()].label} />
-                    )}
+                  <Show when={status() !== undefined || tabOf(id)?.unread}>
+                    <StatusMark status={status() ?? "idle"} unread={tabOf(id)?.unread} />
                   </Show>
                   {label()}
-                  <Show when={tabOf(id)?.unread}>
-                    <span class="tab-unread" role="img" aria-label="Unread" />
-                  </Show>
                   <Show when={badge() !== undefined}>
                     {" "}
                     <span class="tab-badge">{badge()}</span>

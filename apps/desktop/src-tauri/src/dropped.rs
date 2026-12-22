@@ -8,7 +8,6 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde::Serialize;
 use tauri::{DragDropEvent, Manager, State, Window};
-use tauri_plugin_dialog::DialogExt;
 
 /// The composer's cap on the images of one message, in file bytes: what still fits a request to
 /// the core once written as base64 (`MAX_IMAGES` in `chat/Composer.tsx`).
@@ -22,7 +21,7 @@ const READ_WITHIN: Duration = Duration::from_secs(60);
 pub struct Dropped(Mutex<Vec<(PathBuf, Instant)>>);
 
 impl Dropped {
-    fn remember(&self, paths: &[PathBuf], now: Instant) {
+    pub fn remember(&self, paths: &[PathBuf], now: Instant) {
         let mut recent = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         recent.retain(|(_, at)| now.duration_since(*at) < READ_WITHIN);
         recent.extend(paths.iter().map(|path| (path.clone(), now)));
@@ -105,27 +104,6 @@ pub async fn describe_dropped(
     tauri::async_runtime::spawn_blocking(move || describe(&path))
         .await
         .map_err(|err| format!("Reading the dropped file failed: {err}"))?
-}
-
-/// The attach button's picker, Windows' own. What is picked counts as dropped, so the page reads
-/// it as it reads a drop.
-#[tauri::command]
-pub async fn pick_files(
-    window: Window,
-    dropped: State<'_, Dropped>,
-) -> Result<Vec<PathBuf>, String> {
-    let picked = window
-        .dialog()
-        .file()
-        .set_parent(&window)
-        .blocking_pick_files()
-        .unwrap_or_default();
-    let paths: Vec<PathBuf> = picked
-        .into_iter()
-        .filter_map(|path| path.into_path().ok())
-        .collect();
-    dropped.remember(&paths, Instant::now());
-    Ok(paths)
 }
 
 const NOT_DROPPED: &str = "Feresa reads only a file just dropped on its window.";

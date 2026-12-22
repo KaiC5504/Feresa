@@ -384,26 +384,9 @@
   outline-offset: -2px;
 }
 
-.sidebar-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: var(--r-pill);
-}
-
-.sidebar-dot-accent-text {
-  background: var(--accent-text);
-}
-
-.sidebar-dot-warn {
-  background: var(--warn);
-}
-
-.sidebar-dot-text-3 {
-  background: var(--text-3);
-}
-
-.sidebar-dot-del {
-  background: var(--del);
+/* The mark takes 8 px of the row and reaches past it, so titles keep close to their folder's name. */
+.sidebar-row > .status-mark {
+  margin: -4px;
 }
 
 .sidebar-row-title {
@@ -412,22 +395,9 @@
   white-space: nowrap;
 }
 
-.sidebar-row-end {
-  display: flex;
+.sidebar-row-age {
   grid-row: 1;
   grid-column: 3;
-  align-items: center;
-  gap: 6px;
-}
-
-.sidebar-row-unread {
-  width: 6px;
-  height: 6px;
-  border-radius: var(--r-pill);
-  background: var(--text);
-}
-
-.sidebar-row-age {
   color: var(--text-3);
   font-size: 12px;
   font-variant-numeric: tabular-nums;

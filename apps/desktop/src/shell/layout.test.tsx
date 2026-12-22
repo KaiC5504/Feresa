@@ -149,7 +149,7 @@ describe("sidebar", () => {
     ));
 
     const row = within(view.getByRole("option", { name: /Typing lag under load/ }));
-    expect(row.getByRole("img", { name: "Needs you" }).classList.contains("sidebar-dot-warn")).toBe(true);
+    expect(row.getByRole("img", { name: "Needs you" }).classList.contains("status-mark-needs_you")).toBe(true);
     row.getByText("Typing lag under load");
     row.getByText("perf-typing");
     row.getByText("4m");
@@ -159,22 +159,22 @@ describe("sidebar", () => {
 });
 
 describe("sidebar rows", () => {
-  it("the_row_dot_follows_the_session_status", () => {
+  it("the_row_mark_follows_the_session_status", () => {
     const [sessions, setSessions] = createSignal([session("s1", "p1", { status: "running", branch: "perf-typing" })]);
     const view = render(() => (
       <Sidebar projects={projects} sessions={sessions()} onSelect={() => {}} onNewSession={() => {}} />
     ));
-    const dot = () => within(view.getByRole("option", { name: /Session s1/ })).getByRole("img");
-    expect(dot().getAttribute("aria-label")).toBe("Running");
-    expect(dot().classList.contains("sidebar-dot-accent-text")).toBe(true);
-    for (const [status, label, colour] of [
-      ["needs_you", "Needs you", "sidebar-dot-warn"],
-      ["failed", "Failed", "sidebar-dot-del"],
-      ["idle", "Idle", "sidebar-dot-text-3"],
+    const mark = () => within(view.getByRole("option", { name: /Session s1/ })).getByRole("img");
+    expect(mark().getAttribute("aria-label")).toBe("Running");
+    expect(mark().classList.contains("status-mark-running")).toBe(true);
+    for (const [status, label] of [
+      ["needs_you", "Needs you"],
+      ["failed", "Failed"],
+      ["idle", "Idle"],
     ] as const) {
       setSessions((list) => list.map((s) => ({ ...s, status })));
-      expect(dot().getAttribute("aria-label")).toBe(label);
-      expect(dot().classList.contains(colour)).toBe(true);
+      expect(mark().getAttribute("aria-label")).toBe(label);
+      expect(mark().classList.contains(`status-mark-${status}`)).toBe(true);
     }
   });
 
@@ -259,7 +259,7 @@ describe("tab strip", () => {
 });
 
 describe("chat tabs", () => {
-  it("a_background_chat_tab_shows_its_status_and_unread_dot", () => {
+  it("a_background_chat_tab_shows_its_status_and_unread_in_one_mark", () => {
     const view = render(() => (
       <TabStrip
         tabs={[
@@ -267,6 +267,7 @@ describe("chat tabs", () => {
           { id: "b", label: "Busy", status: "running" },
           { id: "c", label: "Asking", status: "needs_you", unread: true },
           { id: "d", label: "Broke", status: "failed" },
+          { id: "e", label: "Ended", unread: true },
         ]}
         selected="a"
         onSelect={() => {}}
@@ -277,19 +278,22 @@ describe("chat tabs", () => {
 
     expect(within(view.getByRole("tab", { name: /Front/ })).queryAllByRole("img")).toHaveLength(0);
     const busy = within(view.getByRole("tab", { name: /Busy/ }));
-    expect(busy.getByRole("img", { name: "Running" }).classList.contains("tab-dot-accent-text")).toBe(true);
-    expect(busy.queryByRole("img", { name: "Unread" })).toBeNull();
+    expect(busy.getByRole("img", { name: "Running" }).classList.contains("status-mark-running")).toBe(true);
     const asking = view.getByRole("tab", { name: /Asking/ });
-    const dots = within(asking).getAllByRole("img");
-    expect(dots.map((dot) => dot.getAttribute("aria-label"))).toEqual(["Needs you", "Unread"]);
-    expect(dots[0]!.classList.contains("tab-dot-warn")).toBe(true);
-    // The status goes before the label and the unread dot after it.
+    const mark = within(asking).getByRole("img");
+    expect(mark.getAttribute("aria-label")).toBe("Needs you, unread");
+    expect(mark.classList.contains("status-mark-needs_you")).toBe(true);
     expect(asking.textContent).toBe("Asking");
-    expect(dots[0]!.nextSibling?.textContent).toBe("Asking");
+    expect(mark.nextSibling?.textContent).toBe("Asking");
     expect(
       within(view.getByRole("tab", { name: /Broke/ }))
         .getByRole("img", { name: "Failed" })
-        .classList.contains("tab-dot-del"),
+        .classList.contains("status-mark-failed"),
+    ).toBe(true);
+    expect(
+      within(view.getByRole("tab", { name: /Ended/ }))
+        .getByRole("img", { name: "Finished, unread" })
+        .classList.contains("status-mark-finished"),
     ).toBe(true);
   });
 
@@ -307,25 +311,32 @@ describe("chat tabs", () => {
     ));
     await view.findByRole("region", { name: "Chat" });
     const tab = within(view.getByRole("tablist").querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')!);
-    expect(tab.getByRole("img", { name: "Running" }).classList.contains("tab-dot-accent-text")).toBe(true);
+    expect(tab.getByRole("img", { name: "Running" }).classList.contains("status-mark-running")).toBe(true);
     const row = within(view.getByRole("option", { selected: true }));
     expect(row.getByRole("img", { name: "Running" })).toBeTruthy();
   });
 
-  it("a_session_with_an_unread_chat_shows_a_dot_before_its_age", () => {
+  it("a_session_with_an_unread_chat_says_so_in_its_one_mark", () => {
     const view = render(() => (
       <Sidebar
         projects={projects}
-        sessions={[session("s1", "p1", { title: "Seen" }), session("s2", "p1", { title: "Not seen" })]}
-        unread={new Set(["s2"])}
+        sessions={[
+          session("s1", "p1", { title: "Seen" }),
+          session("s2", "p1", { title: "Ended" }),
+          session("s3", "p1", { title: "Asking", status: "needs_you" }),
+        ]}
+        unread={new Set(["s2", "s3"])}
         onSelect={() => {}}
         onNewSession={() => {}}
       />
     ));
 
-    expect(within(view.getByRole("option", { name: /Seen/ })).queryByRole("img", { name: "Unread" })).toBeNull();
-    const row = within(view.getByRole("option", { name: /Not seen/ }));
-    expect(row.getByRole("img", { name: "Unread" }).nextElementSibling).toBe(row.getByText("now"));
+    const mark = (title: RegExp) => within(view.getByRole("option", { name: title })).getByRole("img");
+    expect(mark(/Seen/).getAttribute("aria-label")).toBe("Idle");
+    expect(mark(/Ended/).getAttribute("aria-label")).toBe("Finished, unread");
+    expect(mark(/Ended/).classList.contains("status-mark-finished")).toBe(true);
+    expect(mark(/Asking/).getAttribute("aria-label")).toBe("Needs you, unread");
+    expect(mark(/Asking/).classList.contains("status-mark-needs_you")).toBe(true);
   });
 });
 

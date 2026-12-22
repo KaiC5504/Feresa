@@ -4,6 +4,7 @@ mod core_link;
 mod dropped;
 mod icons;
 mod links;
+mod picker;
 mod takeover;
 mod toast;
 mod tray;
@@ -160,9 +161,6 @@ fn take_over(window: &WebviewWindow, from: Predecessor) {
         if !update::wait_for_exit(from.pid, Duration::from_secs(60)) {
             eprintln!("the window being replaced is still running");
         }
-        if let Some(updates) = app.try_state::<updater::Updates>() {
-            updates.predecessor_gone();
-        }
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || {
             // Both waited for the old window, which held the single-instance lock and the tray.
@@ -176,6 +174,10 @@ fn take_over(window: &WebviewWindow, from: Predecessor) {
                 tray::set_update_ready(&handle, updates.offered());
             }
         });
+        // Last, as the cleanup may wait for a file another program holds.
+        if let Some(updates) = app.try_state::<updater::Updates>() {
+            updates.predecessor_gone();
+        }
     });
 }
 
@@ -346,9 +348,9 @@ fn main() {
     }
     builder
         .manage(Appearing(StdMutex::new(Some(taking_over))))
-        .plugin(tauri_plugin_dialog::init())
         .manage(link.clone())
         .manage(dropped::Dropped::default())
+        .manage(picker::Picker::default())
         .invoke_handler(tauri::generate_handler![
             core_endpoint,
             open_external,
@@ -359,7 +361,10 @@ fn main() {
             hides_pointer_while_typing,
             dropped::read_dropped_image,
             dropped::describe_dropped,
-            dropped::pick_files,
+            picker::picker_open,
+            picker::picker_list,
+            picker::picker_finish,
+            picker::picker_close,
             updater::update_status,
             updater::update_swap,
             updater::update_undo,
