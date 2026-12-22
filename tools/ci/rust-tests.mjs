@@ -3,7 +3,7 @@
 // `*` shard or to `*`, so a new test file or crate can't be left out.
 import { execFileSync, spawn } from "node:child_process";
 import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { constants, getPriority, setPriority, tmpdir } from "node:os";
 import path from "node:path";
 
 // `threads` is for tests that mostly wait: more of them at once than the runner has cores. The
@@ -45,7 +45,7 @@ const packages = JSON.parse(
 ).packages;
 const targets = packages.flatMap((pkg) =>
   pkg.targets
-    .filter((t) => t.test || t.doctest)
+    .filter((t) => (t.test || t.doctest) && builtByDefault(pkg, t))
     .map((t) => ({ pkg: pkg.name, name: t.name, kind: kindOf(t), test: t.test, doctest: t.doctest })),
 );
 checkWorkflow();
@@ -68,6 +68,10 @@ if (shard.fakeClaude) {
   env.FERESA_TEST_FAKE_CLAUDE = built.find((b) => !b.test && b.name === FAKE_CLAUDE.bin).exe;
 }
 if (shard.threads) env.RUST_TEST_THREADS = String(shard.threads);
+// GitHub starts a job's steps below normal priority, and whatever a test starts would take that over.
+const given = getPriority();
+setPriority(constants.priority.PRIORITY_NORMAL);
+console.log(`rust-tests: priority ${given}, now ${getPriority()}`);
 const running = Date.now();
 const documented = [...new Set(mine.filter((t) => t.doctest).map((t) => t.pkg))];
 const alone = (t) => ALONE.includes(`${t.pkg}:${t.name}`);
@@ -90,6 +94,24 @@ if (failed.length) fail(`failed: ${failed.map((r) => r.label).join(", ")}`);
 
 function kindOf(target) {
   return ["bin", "test", "example", "bench"].find((k) => target.kind.includes(k)) ?? "lib";
+}
+
+/** Cargo leaves out, without a word, a target whose `required-features` are off. For a program that
+ *  is what its author asked for; a test file would never run anywhere. */
+function builtByDefault(pkg, target) {
+  const on = new Set();
+  const turnOn = (feature) => {
+    if (on.has(feature)) return;
+    on.add(feature);
+    pkg.features[feature]?.forEach(turnOn);
+  };
+  turnOn("default");
+  const off = (target["required-features"] ?? []).filter((f) => !on.has(f));
+  if (!off.length) return true;
+  const what = `${pkg.name} ${kindOf(target)} ${target.name}`;
+  if (kindOf(target) === "test") fail(`${what} never runs: it requires ${off.join(", ")}, which is off by default`);
+  console.log(`rust-tests: ${what} is left out, it requires ${off.join(", ")}`);
+  return false;
 }
 
 function ownersOf(target) {
