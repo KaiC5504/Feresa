@@ -5,8 +5,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 pub use feresa_agents::claude::folder_name;
+use feresa_agents::claude::is_conversation_id;
 
-use super::carried::{self, FilesUndo, Install, is_plain};
+use super::carried::{self, FilesUndo, Install, Limits, Replaces, is_real_folder};
 
 const NAME: &str = "conversations";
 const TRANSCRIPT: &str = ".jsonl";
@@ -19,9 +20,9 @@ pub struct ConversationFiles {
 }
 
 /// A conversation in whichever project folder has it: the last written one, when a session that
-/// moved back left an older copy in another.
+/// moved back left an older copy in another. Links are not followed.
 pub fn find(projects_dir: &Path, id: &str) -> Option<ConversationFiles> {
-    if !is_plain(id) {
+    if !is_conversation_id(id) {
         return None;
     }
     let name = format!("{id}{TRANSCRIPT}");
@@ -30,14 +31,17 @@ pub fn find(projects_dir: &Path, id: &str) -> Option<ConversationFiles> {
         .flatten()
         .map(|project| project.path().join(&name))
         .filter_map(|file| {
-            let about = file.metadata().ok().filter(|about| about.is_file())?;
+            let about = file
+                .symlink_metadata()
+                .ok()
+                .filter(|about| about.is_file())?;
             Some((about.modified().ok()?, file))
         })
         .max()?
         .1;
     let side = transcript.with_extension("");
     Some(ConversationFiles {
-        side: side.is_dir().then_some(side),
+        side: is_real_folder(&side).then_some(side),
         transcript,
     })
 }
@@ -55,11 +59,11 @@ pub fn pack(projects_dir: &Path, ids: &[String], into: &Path) -> anyhow::Result<
             files_in(&side, id, &mut files)?;
         }
     }
-    let unread = carried::pack(&files, into, NAME)?;
+    let left_out = carried::pack(&files, None, &Limits::NONE, into, NAME)?.left_out;
     anyhow::ensure!(
-        unread.is_empty(),
-        "part of a conversation could not be read: {}",
-        unread.join(", ")
+        left_out.is_empty(),
+        "part of a conversation cannot be sent: {}",
+        left_out.join(", ")
     );
     Ok(())
 }
@@ -92,7 +96,7 @@ pub fn packed(from: &Path) -> anyhow::Result<Vec<String>> {
     Ok(carried::packed(from, NAME)?
         .iter()
         .filter_map(|path| path.strip_suffix(TRANSCRIPT))
-        .filter(|id| is_plain(id))
+        .filter(|id| is_conversation_id(id))
         .map(str::to_owned)
         .collect())
 }
@@ -117,13 +121,19 @@ pub fn install(
         root: projects_dir,
         under: &folder_name(cwd),
         aside,
+        replaces: Replaces::Anything,
+        keeps_unless_continued: true,
     };
-    let belongs = |path: &str| {
+    let belongs = |path: &str, _| {
         let id = match path.split_once('/') {
             Some((id, _)) => Some(id),
             None => path.strip_suffix(TRANSCRIPT),
         };
-        id.is_some_and(|id| is_plain(id) && ids.iter().any(|known| known == id))
+        anyhow::ensure!(
+            id.is_some_and(|id| is_conversation_id(id) && ids.iter().any(|known| known == id)),
+            "{path:?} does not belong to this session"
+        );
+        Ok(())
     };
     carried::install(&install, belongs, record)
 }

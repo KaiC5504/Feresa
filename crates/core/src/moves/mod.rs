@@ -8,7 +8,7 @@ pub mod work;
 
 use std::path::Path;
 
-pub use self::carried::{FilesUndo, FilesUndone};
+pub use self::carried::{FilesUndo, FilesUndone, Hashes, Packed};
 
 /// Kinds of file that hold a signing key or a certificate, which never leave the device.
 const KEY_KINDS: [&str; 7] = ["p8", "p12", "pfx", "jks", "keystore", "pem", "key"];

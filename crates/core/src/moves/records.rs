@@ -5,23 +5,27 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, ensure};
+use feresa_agents::claude::is_conversation_id;
 use feresa_protocol::{
-    IssueDraft, Item, ProjectId, Session, SessionId, Terminal, TerminalId, TerminalStatus, Thread,
-    ThreadId, ThreadMeta, ThreadStatus, Worktree,
+    IssueDraft, Item, ItemBody, ProjectId, Session, SessionId, Terminal, TerminalId,
+    TerminalStatus, Thread, ThreadId, ThreadMeta, ThreadStatus, Worktree,
 };
-use rusqlite::Connection;
+use rusqlite::{Connection, Transaction};
 use serde::{Deserialize, Serialize};
 
-use super::carried::{self, FilesUndo, Install, is_plain};
+use super::carried::{self, FilesUndo, Install, Limits, Replaces, is_real_folder, read_list};
 use super::conversations::files_in;
 use super::work::Landed;
-use crate::handlers::images::IMAGES_DIR;
-use crate::store::{drafts, items, projects, sessions, terminals, threads};
+use crate::handlers::images::{self, IMAGES_DIR};
+use crate::store::{drafts, is_id, items, projects, sessions, terminals, threads};
 use crate::worktrees::path_key;
 use crate::{TERMINALS_DIR, prefs};
 
 const NAME: &str = "files";
 const LIST: &str = "records.json";
+/// Far more than a session has, and little enough to hold in memory.
+const LONGEST_LIST: u64 = 256 * 1024 * 1024;
+const MOST_RECORDS: usize = 10_000;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Records {
@@ -102,6 +106,13 @@ pub fn clash(db: &Connection, records: &Records) -> anyhow::Result<Option<String
         if threads::get(db, &thread.id)?.is_some_and(|there| there.session_id != *id) {
             return Ok(Some(taken("chat", &thread.title)));
         }
+        let Some(conversation) = &thread.agent_session_id else {
+            continue;
+        };
+        let others = threads::of_conversation(db, conversation)?;
+        if others.iter().any(|there| there.session_id != *id) {
+            return Ok(Some(taken("conversation of", &thread.title)));
+        }
     }
     for terminal in &records.terminals {
         if terminals::session_of(db, &terminal.id)?.is_some_and(|there| there != *id) {
@@ -128,25 +139,29 @@ fn taken(what: &str, title: &str) -> String {
 }
 
 /// Puts the session in the database, running on this device in the folder its work landed in, in
-/// place of the older copy of it here.
+/// place of the older copy of it here. One that runs here at this epoch already was written by
+/// an earlier go, and stays as it is by now. The caller commits, so that how far the move came is
+/// saved by the same commit.
 pub fn write(
-    db: &mut Connection,
+    tx: &Transaction<'_>,
     records: &Records,
     at: &Landed,
     project: &ProjectId,
     epoch: u64,
 ) -> anyhow::Result<Session> {
     check(records)?;
-    let tx = db.transaction()?;
     let sent = &records.session;
-    let older = sessions::get(&tx, &sent.id)?;
-    if let Some((_, known)) = sessions::place(&tx, &sent.id)? {
+    let older = sessions::get(tx, &sent.id)?;
+    if let Some((place, known)) = sessions::place(tx, &sent.id)? {
+        if place.is_here() && known == epoch {
+            return older.context("the session is gone");
+        }
         ensure!(
             known <= epoch,
             "this device has a newer copy of the session"
         );
     }
-    let project_folder = projects::path(&tx, project)?.context("the project is gone")?;
+    let project_folder = projects::path(tx, project)?.context("the project is gone")?;
     let in_project = path_key(&at.folder) == path_key(Path::new(&project_folder));
     let worktree = (!in_project).then(|| {
         let base = match &sent.worktree {
@@ -164,7 +179,7 @@ pub fn write(
         .and_then(|older| older.worktree)
         .is_some_and(|worktree| worktree.branch == at.branch);
     let branch_reused = if same_branch {
-        sessions::reuses_branch(&tx, &sent.id)?
+        sessions::reuses_branch(tx, &sent.id)?
     } else {
         records.branch_reused || !at.made_branch
     };
@@ -172,9 +187,9 @@ pub fn write(
         .folder
         .to_str()
         .context("the session's folder is not valid text")?;
-    drafts::remove_of_session(&tx, &sent.id)?;
+    drafts::remove_of_session(tx, &sent.id)?;
     sessions::replace(
-        &tx,
+        tx,
         &Session {
             project_id: project.clone(),
             workdir: workdir.to_owned(),
@@ -186,13 +201,13 @@ pub fn write(
         epoch,
     )?;
     for record in &records.threads {
-        write_thread(&tx, record)?;
+        write_thread(tx, record)?;
     }
     if !records.terminals.is_empty() {
         let shell = crate::terminals::shell_program();
         for terminal in &records.terminals {
             terminals::insert(
-                &tx,
+                tx,
                 &Terminal {
                     id: terminal.id.clone(),
                     session_id: terminal.session_id.clone(),
@@ -207,16 +222,14 @@ pub fn write(
     }
     for draft in &records.drafts {
         drafts::insert(
-            &tx,
+            tx,
             &IssueDraft {
                 project_id: project.clone(),
                 ..draft.clone()
             },
         )?;
     }
-    let session = sessions::get(&tx, &sent.id)?.context("a session just added vanished")?;
-    tx.commit()?;
-    Ok(session)
+    sessions::get(tx, &sent.id)?.context("a session just added vanished")
 }
 
 fn write_thread(db: &Connection, record: &ThreadRecord) -> anyhow::Result<()> {
@@ -243,13 +256,36 @@ fn write_thread(db: &Connection, record: &ThreadRecord) -> anyhow::Result<()> {
     }
 }
 
-/// Refuses records that would reach beyond their own session.
+/// Refuses records that would reach beyond their own session. The ids become file names, a
+/// program argument and the name of a git ref.
 fn check(records: &Records) -> anyhow::Result<()> {
     let id = &records.session.id;
+    ensure!(is_id(&id.0), "the session's id is not one Feresa made");
+    ensure!(
+        records.threads.len() + records.terminals.len() + records.drafts.len() <= MOST_RECORDS,
+        "the session has too many chats, terminals and drafts"
+    );
     let mut chats = HashSet::new();
-    for ThreadRecord { thread, .. } in &records.threads {
+    for ThreadRecord { thread, items, .. } in &records.threads {
         ensure!(thread.session_id == *id, "a chat names another session");
-        ensure!(is_plain(&thread.id.0), "a chat's id is not one Feresa made");
+        ensure!(is_id(&thread.id.0), "a chat's id is not one Feresa made");
+        ensure!(
+            thread
+                .agent_session_id
+                .as_deref()
+                .is_none_or(is_conversation_id),
+            "a conversation's id is not one its agent made"
+        );
+        for item in items {
+            if let ItemBody::UserMessage { images, .. } = &item.body {
+                ensure!(
+                    images
+                        .iter()
+                        .all(|image| images::media_type(&image.id).is_some()),
+                    "an image's id is not one Feresa made"
+                );
+            }
+        }
         chats.insert(&thread.id);
     }
     for terminal in &records.terminals {
@@ -258,11 +294,15 @@ fn check(records: &Records) -> anyhow::Result<()> {
             "a terminal names another session"
         );
         ensure!(
-            is_plain(&terminal.id.0),
+            is_id(&terminal.id.0),
             "a terminal's id is not one Feresa made"
         );
     }
     for draft in &records.drafts {
+        ensure!(
+            drafts::is_id(&draft.id),
+            "an issue draft's id is not one Feresa made"
+        );
         ensure!(
             draft
                 .thread_id
@@ -281,22 +321,31 @@ pub fn pack(records: &Records, data_dir: &Path, into: &Path) -> anyhow::Result<(
     for ThreadRecord { thread, .. } in &records.threads {
         let folder = images_of(&thread.id);
         let images = data_dir.join(&folder);
-        if images.is_dir() {
+        if is_real_folder(&images) {
             files_in(&images, &folder, &mut files)?;
         }
     }
+    files.retain(|(path, _)| {
+        let name = path.rsplit('/').next();
+        name.is_some_and(|name| images::media_type(name).is_some())
+    });
     for terminal in &records.terminals {
         let log = log_of(&terminal.id);
         files.push((log.clone(), data_dir.join(log)));
     }
-    let unread = carried::pack(&files, into, NAME)?;
-    ensure!(unread.is_empty(), "cannot read {}", unread.join(", "));
-    std::fs::write(into.join(LIST), serde_json::to_vec(records)?)?;
+    let left_out = carried::pack(&files, None, &Limits::NONE, into, NAME)?.left_out;
+    ensure!(left_out.is_empty(), "cannot send {}", left_out.join(", "));
+    let list = serde_json::to_vec(records)?;
+    ensure!(
+        list.len() as u64 <= LONGEST_LIST,
+        "the session's chats are too long to send"
+    );
+    std::fs::write(into.join(LIST), list)?;
     Ok(())
 }
 
 pub fn unpack(from: &Path) -> anyhow::Result<Records> {
-    let list = std::fs::read(from.join(LIST)).context("reading the session's records")?;
+    let list = read_list(&from.join(LIST), LONGEST_LIST)?;
     // The parser's own words can quote the chat.
     let records = serde_json::from_slice(&list)
         .ok()
@@ -322,11 +371,15 @@ pub fn install_files(
         .iter()
         .map(|record| images_of(&record.thread.id))
         .collect();
-    let belongs = |path: &str| {
-        logs.contains(path)
-            || path
-                .rsplit_once('/')
-                .is_some_and(|(folder, _)| images.contains(folder))
+    let belongs = |path: &str, _| {
+        let image = |(folder, name): (&str, &str)| {
+            images.contains(folder) && images::media_type(name).is_some()
+        };
+        ensure!(
+            logs.contains(path) || path.rsplit_once('/').is_some_and(image),
+            "{path:?} does not belong to this session"
+        );
+        Ok(())
     };
     let install = Install {
         from,
@@ -334,6 +387,8 @@ pub fn install_files(
         root: data_dir,
         under: "",
         aside,
+        replaces: Replaces::Anything,
+        keeps_unless_continued: false,
     };
     carried::install(&install, belongs, record)
 }

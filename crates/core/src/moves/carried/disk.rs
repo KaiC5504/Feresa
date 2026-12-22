@@ -49,16 +49,10 @@ pub(super) fn copy_file(from: &Path, to: &Path) -> anyhow::Result<String> {
 
 /// Reads a list another device sent, which could be of any length.
 pub(in crate::moves) fn read_list(file: &Path, longest: u64) -> anyhow::Result<Vec<u8>> {
-    let mut list = Vec::new();
-    File::open(file)
-        .and_then(|file| file.take(longest + 1).read_to_end(&mut list))
-        .with_context(|| format!("reading {}", file.display()))?;
-    anyhow::ensure!(
-        list.len() as u64 <= longest,
-        "{} is too long",
-        file.display()
-    );
-    Ok(list)
+    let reading = || format!("reading {}", file.display());
+    let bytes = fs::metadata(file).with_context(reading)?.len();
+    anyhow::ensure!(bytes <= longest, "{} is too long", file.display());
+    fs::read(file).with_context(reading)
 }
 
 #[derive(Debug)]
@@ -198,7 +192,7 @@ pub(super) fn no_link_on_the_way(root: &Path, path: &str) -> anyhow::Result<()> 
 }
 
 /// Whether this is a folder itself and not a link to one.
-pub(super) fn is_real_folder(folder: &Path) -> bool {
+pub(in crate::moves) fn is_real_folder(folder: &Path) -> bool {
     folder.symlink_metadata().is_ok_and(|about| about.is_dir())
 }
 
@@ -213,14 +207,6 @@ pub(super) fn make_folders(root: &Path, path: &str) -> anyhow::Result<()> {
         }
     }
     no_link_on_the_way(root, path)
-}
-
-/// A name that is one plain part of a path, such as the ids Feresa and Claude Code make.
-pub(in crate::moves) fn is_plain(name: &str) -> bool {
-    !name.is_empty()
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
 }
 
 /// Fails for a path that could mean anything but a file below the folder it is joined to.

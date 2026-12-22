@@ -90,7 +90,7 @@ impl FilesUndo {
     }
 
     /// What earlier runs did not put back.
-    fn outcome(&self) -> anyhow::Result<FilesUndone> {
+    pub(super) fn outcome(&self) -> anyhow::Result<FilesUndone> {
         let saved = self.aside.join(OUTCOME);
         let mut undone = match fs::read(&saved) {
             Ok(found) => serde_json::from_slice(&found)
@@ -289,7 +289,7 @@ impl FilesUndo {
     }
 
     /// The versions of a file kept because they were changed while it was taken out.
-    fn changed(&self, at: usize) -> impl Iterator<Item = PathBuf> {
+    pub(super) fn changed(&self, at: usize) -> impl Iterator<Item = PathBuf> {
         (1..)
             .map(move |n| self.aside.join(format!("{at}.changed-{n}")))
             .take_while(|kept| kept.exists())

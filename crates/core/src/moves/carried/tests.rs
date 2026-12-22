@@ -1,16 +1,22 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::time::Duration;
 
-use super::disk::{ATTEMPTS, RETRY_PAUSE};
+use super::disk::RETRY_PAUSE;
 use super::*;
 
 thread_local! {
     static STEPS_LEFT: Cell<Option<u32>> = const { Cell::new(None) };
+    static MEANWHILE: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
 }
 
 pub(super) fn step() -> anyhow::Result<()> {
+    MEANWHILE.with_borrow_mut(|meanwhile| {
+        if let Some(meanwhile) = meanwhile {
+            meanwhile();
+        }
+    });
     STEPS_LEFT.with(|left| match left.get() {
         Some(0) => anyhow::bail!("cut off"),
         Some(n) => {
@@ -79,8 +85,9 @@ impl Place {
             .map(|path| (path.to_string(), self.path("pc").join(path)))
             .collect();
         assert!(
-            pack(&files, &self.path("sent"), "files")
+            pack(&files, None, &Limits::NONE, &self.path("sent"), "files")
                 .unwrap()
+                .left_out
                 .is_empty()
         );
     }
@@ -94,9 +101,11 @@ impl Place {
             root: &root,
             under: "",
             aside: &aside,
+            replaces: Replaces::Anything,
+            keeps_unless_continued: true,
         };
         let entries = entries(&from, "files").unwrap();
-        let undo = plan(&install, &entries, |_| true).unwrap();
+        let undo = plan(&install, &entries, |_, _| Ok(())).unwrap();
         let cut_off = cut_off_at(n, || place(&install, &entries, &undo));
         (undo, !cut_off)
     }
@@ -109,8 +118,10 @@ impl Place {
             root: &root,
             under: "",
             aside: &aside,
+            replaces: Replaces::Anything,
+            keeps_unless_continued: true,
         };
-        super::install(&install, |_| true, |_| Ok(()))
+        super::install(&install, |_, _| Ok(()), |_| Ok(()))
     }
 
     /// Sends one file under a path no honest device would send.
@@ -551,32 +562,58 @@ fn a_file_changed_while_it_was_taken_out_is_never_lost() {
     }
 }
 
-#[cfg(windows)]
 #[test]
 fn a_failed_install_says_what_its_undo_kept() {
-    use std::os::windows::fs::OpenOptionsExt;
-
     let place = Place::new();
-    let held = File::options()
-        .read(true)
-        .share_mode(1)
-        .open(place.root().join("notes.txt"))
-        .unwrap();
-    let env = place.root().join(".env");
-    let owner = std::thread::spawn(move || {
-        while !fs::read_to_string(&env).is_ok_and(|text| text == "KEY=new") {
-            std::thread::sleep(RETRY_PAUSE / 10);
+    let (env, notes) = (place.root().join(".env"), place.root().join("notes.txt"));
+    // The owner saves both once the first is in place and the second is still to come.
+    MEANWHILE.set(Some(Box::new(move || {
+        if fs::read_to_string(&env).unwrap() == "KEY=new" {
+            fs::write(&env, "KEY=mine").unwrap();
+            fs::write(&notes, "my notes").unwrap();
         }
-        fs::write(&env, "KEY=mine").unwrap();
-        // Past the last try.
-        std::thread::sleep(RETRY_PAUSE * (ATTEMPTS + 5));
-        drop(held);
-    });
+    })));
     let err = place.install().unwrap_err();
-    owner.join().unwrap();
+    MEANWHILE.set(None);
     let undone = err.downcast_ref::<FilesUndone>().expect("what was kept");
     assert_eq!(told(undone), (vec![".env".into()], vec!["KEY=old".into()]));
     assert_eq!(read(&place, ".env"), "KEY=mine");
+    assert_eq!(read(&place, "notes.txt"), "my notes");
+}
+
+/// Each version a program wrote into a file while it was taken out is named, also one that was
+/// copied aside just before a crash and written over since.
+#[test]
+fn every_version_written_while_undo_was_cut_off_is_named() {
+    let mut seen = 0;
+    for cut in 0.. {
+        let place = Place::new();
+        let undo = place.install().unwrap();
+        let held = undo.waiting().join("2");
+        for n in 0.. {
+            assert!(cut_off_at(n, || undo.undo().map(drop)), "never taken out");
+            if held.exists() {
+                break;
+            }
+        }
+        fs::write(&held, "written late").unwrap();
+        write(&place.root(), "notes.txt", "in its place");
+        let cut_off = cut_off_at(cut, || undo.undo().map(drop));
+        if undo.changed(2).count() == 1 && held.exists() {
+            seen += 1;
+            fs::write(&held, "written later").unwrap();
+            let (left, kept) = told(&undo.undo().unwrap());
+            assert_eq!(left, ["notes.txt"]);
+            assert_eq!(kept, ["old notes", "written late", "written later"]);
+        }
+        if !cut_off {
+            assert!(
+                seen > 0,
+                "no cut hit the moment between copying and deleting"
+            );
+            return;
+        }
+    }
 }
 
 #[test]
@@ -675,4 +712,103 @@ fn a_list_too_long_to_be_one_is_refused() {
     file.set_len(33 * 1024 * 1024).unwrap();
     let err = format!("{:#}", place.install().unwrap_err());
     assert!(err.contains("too long"), "{err}");
+}
+
+fn a_move() -> feresa_protocol::MoveId {
+    feresa_protocol::MoveId(crate::store::new_id())
+}
+
+/// The texts of the files kept for good.
+fn texts(kept: &[PathBuf]) -> Vec<String> {
+    let mut texts: Vec<_> = kept
+        .iter()
+        .map(|file| fs::read_to_string(file).unwrap())
+        .collect();
+    texts.sort();
+    texts
+}
+
+#[test]
+fn a_finish_cut_off_anywhere_goes_on_and_answers_the_same() {
+    for cut in 0.. {
+        let place = Place::new();
+        write(&place.root(), "config/local/.env", "de");
+        let undo = place.install().unwrap();
+        let id = a_move();
+        let data = place.path("data");
+        let landed = snapshot(&place.root());
+        let cut_off = cut_off_at(cut, || undo.finish(&data, &id).map(drop));
+        for _ in 0..2 {
+            let kept = undo.finish(&data, &id).unwrap();
+            assert_eq!(texts(&kept), ["KEY=old", "old notes"], "{cut}");
+            assert_eq!(snapshot(&place.path("aside")).len(), 0, "{cut}");
+        }
+        assert_eq!(undo.undo().unwrap(), FilesUndone::default());
+        assert_eq!(snapshot(&place.root()), landed, "{cut}");
+        if !cut_off {
+            assert!(cut > 8, "only {cut} steps");
+            return;
+        }
+    }
+}
+
+#[test]
+fn a_finish_after_an_undo_keeps_what_that_kept() {
+    for cut in 0.. {
+        let place = Place::new();
+        let undo = place.install().unwrap();
+        // Cut off with the notes taken out, which their program then still writes to.
+        let notes = undo.waiting().join("2");
+        for n in 0.. {
+            assert!(cut_off_at(n, || undo.undo().map(drop)), "never taken out");
+            if notes.exists() {
+                break;
+            }
+        }
+        fs::write(&notes, "written late").unwrap();
+        write(&place.root(), "notes.txt", "in its place");
+        write(&place.root(), "same.env", "mine");
+        undo.undo().unwrap();
+        let (id, data) = (a_move(), place.path("data"));
+        let after = snapshot(&place.root());
+        let cut_off = cut_off_at(cut, || undo.finish(&data, &id).map(drop));
+        for _ in 0..2 {
+            let kept = undo.finish(&data, &id).unwrap();
+            assert_eq!(texts(&kept), ["old notes", "written late"], "{cut}");
+            assert_eq!(snapshot(&place.path("aside")).len(), 0, "{cut}");
+        }
+        assert_eq!(snapshot(&place.root()), after);
+        if !cut_off {
+            return;
+        }
+    }
+}
+
+#[test]
+fn an_install_or_undo_cut_off_is_not_finished() {
+    let (id, before) = (a_move(), Place::new());
+    let (_, whole) = before.install_until(u32::MAX);
+    assert!(whole);
+    for cut in 0.. {
+        let place = Place::new();
+        let (undo, whole) = place.install_until(cut);
+        if whole {
+            break;
+        }
+        let aside = snapshot(&place.path("aside"));
+        let waits = undo.waiting().exists() || !undo.aside.join(PLACING).exists();
+        let finished = undo.finish(&place.path("data"), &id);
+        assert_eq!(finished.is_err(), waits, "{cut}");
+        if waits {
+            assert_eq!(snapshot(&place.path("aside")), aside);
+            assert_eq!(undo.undo().unwrap(), FilesUndone::default());
+            assert_eq!(read(&place, ".env"), "KEY=old");
+        }
+    }
+    let place = Place::new();
+    let undo = place.install().unwrap();
+    write(&place.root(), ".env", "KEY=mine");
+    assert!(cut_off_at(1, || undo.undo().map(drop)));
+    assert!(undo.finish(&place.path("data"), &id).is_err());
+    assert_eq!(told(&undo.undo().unwrap()).1, ["KEY=old"]);
 }

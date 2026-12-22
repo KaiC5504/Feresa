@@ -45,6 +45,12 @@ pub fn is_conversation_gone(text: &str) -> bool {
         .contains("no conversation found with session id")
 }
 
+/// Whether this is an id as Claude Code gives its conversations: a UUID in lower case, which can
+/// be neither a program argument nor a path.
+pub fn is_conversation_id(id: &str) -> bool {
+    uuid::Uuid::try_parse(id).is_ok_and(|uuid| uuid.hyphenated().to_string() == id)
+}
+
 /// The folder Claude Code keeps a working folder's conversations in, under its projects folder.
 pub fn folder_name(cwd: &Path) -> String {
     let mut name = String::new();
@@ -77,7 +83,7 @@ pub(crate) async fn start(
             key,
             mode: Mode::Piped,
             exe: install.exe.clone(),
-            args: args::args(&spec),
+            args: args::args(&spec)?,
             cwd: spec.cwd.clone(),
             env: args::env(std::env::vars_os(), &spec),
             initial_input: Vec::new(),

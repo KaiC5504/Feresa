@@ -249,6 +249,18 @@ pub fn set_unread(
     finish(tx, thread, &before, false).map(Some)
 }
 
+/// The chats that go on from this conversation of their agent.
+pub(crate) fn of_conversation(
+    db: &Connection,
+    agent_session_id: &str,
+) -> anyhow::Result<Vec<Thread>> {
+    let mut statement = db.prepare_cached(&format!("{SELECT} WHERE agent_session_id = ?1"))?;
+    let threads = statement
+        .query_map([agent_session_id], from_row)?
+        .collect::<Result<_, _>>()?;
+    Ok(threads)
+}
+
 pub fn set_agent_session(
     db: &Connection,
     id: &ThreadId,

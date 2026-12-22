@@ -6,13 +6,16 @@ use std::time::Duration;
 
 use anyhow::Context;
 
-use super::carried::{self, FilesUndo, Install, link_on_the_way};
+use super::carried::{
+    self, FilesUndo, Hashes, Install, Limits, MB, Packed, Replaces, link_on_the_way,
+};
 use super::is_signing_key;
 use crate::git;
 
-const MB: u64 = 1024 * 1024;
-const LARGEST_MB: u64 = 5;
-const IN_ALL_MB: u64 = 50;
+const LIMITS: Limits = Limits {
+    each: 5 * MB,
+    in_all: 50 * MB,
+};
 const NAME: &str = "ignored";
 const LIST_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -47,7 +50,7 @@ pub async fn pick(folder: &Path) -> anyhow::Result<Picked> {
         left_out: Vec::new(),
         folders: Vec::new(),
     };
-    let mut in_all = 0;
+    let mut room = LIMITS.room();
     let listed = String::from_utf8_lossy(&said.stdout);
     let listed: Vec<_> = listed.split('\0').filter(|path| !path.is_empty()).collect();
     for path in &listed {
@@ -81,12 +84,9 @@ pub async fn pick(folder: &Path) -> anyhow::Result<Picked> {
             continue;
         } else if is_signing_key(Path::new(path)) {
             "a key or certificate".to_owned()
-        } else if about.len() > LARGEST_MB * MB {
-            format!("over {LARGEST_MB} MB")
-        } else if in_all + about.len() > IN_ALL_MB * MB {
-            format!("over {IN_ALL_MB} MB in all")
+        } else if let Err(over) = room.take(about.len()) {
+            over
         } else {
-            in_all += about.len();
             picked.files.push(PathBuf::from(path));
             continue;
         };
@@ -100,8 +100,9 @@ fn unreadable(path: &str) -> String {
     format!("{path} (could not be read)")
 }
 
-/// Packs the picked files into a folder, and answers everything left out, with why. Blocks.
-pub fn pack(folder: &Path, picked: &Picked, into: &Path) -> anyhow::Result<Vec<String>> {
+/// Packs the picked files into a folder. What it answers names everything left out, by `pick`
+/// too; the hashes are for the sender to keep, for the day the session comes back. Blocks.
+pub fn pack(folder: &Path, picked: &Picked, into: &Path) -> anyhow::Result<Packed> {
     let files = picked
         .files
         .iter()
@@ -110,18 +111,21 @@ pub fn pack(folder: &Path, picked: &Picked, into: &Path) -> anyhow::Result<Vec<S
             Ok((name.to_owned(), folder.join(path)))
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
-    let unread = carried::pack(&files, into, NAME)?;
-    let mut left_out = picked.left_out.clone();
-    left_out.extend(unread.iter().map(|path| unreadable(path)));
-    Ok(left_out)
+    let mut packed = carried::pack(&files, Some(folder), &LIMITS, into, NAME)?;
+    packed.left_out.splice(..0, picked.left_out.iter().cloned());
+    Ok(packed)
 }
 
 /// Puts packed files into the folder the work landed in, keeping the ones they replace under
-/// `aside`. `record` gets the way back before the first change. Blocks.
+/// `aside`. `last_sent` are the hashes of what this device sent when the session left it, or
+/// nothing: a file here that is neither as it was sent then nor as it arrives now was changed
+/// here, so it stays and `FilesUndo::stayed` names it. `record` gets the way back before the
+/// first change. Blocks.
 pub fn install(
     from: &Path,
     folder: &Path,
     aside: &Path,
+    last_sent: &Hashes,
     record: impl FnOnce(&FilesUndo) -> anyhow::Result<()>,
 ) -> anyhow::Result<FilesUndo> {
     let install = Install {
@@ -130,6 +134,18 @@ pub fn install(
         root: folder,
         under: "",
         aside,
+        replaces: Replaces::Only(last_sent),
+        keeps_unless_continued: false,
     };
-    carried::install(&install, |_| true, record)
+    // The other device keeps these rules too, but what it sent is not to be relied on.
+    let mut room = LIMITS.room();
+    let allowed = |path: &str, bytes| {
+        anyhow::ensure!(
+            !is_signing_key(Path::new(path)),
+            "{path} is a key or certificate, which is never sent"
+        );
+        room.take(bytes)
+            .map_err(|over| anyhow::anyhow!("{path} is {over}"))
+    };
+    carried::install(&install, allowed, record)
 }

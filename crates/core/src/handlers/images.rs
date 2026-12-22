@@ -7,7 +7,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use feresa_protocol::{ImageGetParams, ImageInput, ImageRef, RpcError, ThreadId};
 
 use crate::router::{Ctx, bad_request, blocking, internal, not_found};
-use crate::store::new_id;
+use crate::store::{is_id, new_id};
 
 /// What an agent accepts, and the extension each is stored with.
 const TYPES: &[(&str, &str)] = &[
@@ -18,6 +18,14 @@ const TYPES: &[(&str, &str)] = &[
 ];
 
 pub(crate) const IMAGES_DIR: &str = "images";
+
+/// What kind of image an id `store` made names; `None` for any other, which could lead out of
+/// the folder it is joined to.
+pub(crate) fn media_type(id: &str) -> Option<&'static str> {
+    let (stem, extension) = id.split_once('.')?;
+    let (media, _) = TYPES.iter().find(|(_, known)| *known == extension)?;
+    is_id(stem).then_some(*media)
+}
 
 fn folder(data_dir: &Path, thread: &ThreadId) -> PathBuf {
     data_dir.join(IMAGES_DIR).join(&thread.0)
@@ -113,6 +121,9 @@ pub(crate) async fn load(
     blocking(move || {
         let mut loaded = Vec::new();
         for image in images {
+            if media_type(&image.id).is_none() {
+                continue;
+            }
             let path = folder.join(&image.id);
             match std::fs::read(&path) {
                 Ok(bytes) => loaded.push(ImageInput {
@@ -135,16 +146,8 @@ pub(crate) async fn load(
 
 pub(super) async fn get(ctx: Ctx, params: ImageGetParams) -> Result<ImageInput, RpcError> {
     // Both ids become path components, so only names Feresa itself makes are accepted.
-    let plain = |name: &str| {
-        !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-    };
-    let media_type = params
-        .image_id
-        .rsplit_once('.')
-        .filter(|(stem, _)| plain(stem))
-        .and_then(|(_, extension)| TYPES.iter().find(|(_, known)| *known == extension))
-        .map(|(media, _)| *media)
-        .filter(|_| plain(&params.thread_id.0))
+    let media_type = media_type(&params.image_id)
+        .filter(|_| is_id(&params.thread_id.0))
         .ok_or_else(|| bad_request("That is not an image id."))?;
     let path = folder(&ctx.core.config.data_dir, &params.thread_id).join(&params.image_id);
     let bytes = blocking(move || std::fs::read(path))
@@ -160,4 +163,30 @@ pub(super) async fn get(ctx: Ctx, params: ImageGetParams) -> Result<ImageInput, 
         media_type: media_type.into(),
         data_base64: BASE64.encode(bytes),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn only_a_stored_image_is_loaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let thread = ThreadId(new_id());
+        let stored = format!("{}.png", new_id());
+        let folder = folder(dir.path(), &thread);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(&stored), "an image").unwrap();
+        std::fs::write(dir.path().join("device.png"), "a secret").unwrap();
+        let ids = [stored.as_str(), "../../device.png"];
+        let images = ids.map(|id| ImageRef {
+            id: id.into(),
+            media_type: "image/png".into(),
+            width: None,
+            height: None,
+        });
+        let loaded = load(dir.path(), &thread, &images).await.unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].data_base64, BASE64.encode("an image"));
+    }
 }

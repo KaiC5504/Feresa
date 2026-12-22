@@ -223,6 +223,11 @@ fn change(
     Ok(Ok(draft))
 }
 
+pub(crate) fn is_id(id: &str) -> bool {
+    id.strip_prefix("d-")
+        .is_some_and(|rest| rest.len() == 6 && rest.bytes().all(|b| ID_ALPHABET.contains(&b)))
+}
+
 /// `d-` and six lowercase base32 characters.
 fn new_id() -> anyhow::Result<String> {
     let mut bytes = [0u8; 6];
@@ -244,6 +249,7 @@ mod tests {
     fn ids_are_d_and_six_base32_characters() {
         for _ in 0..100 {
             let id = new_id().unwrap();
+            assert!(is_id(&id), "{id}");
             let rest = id.strip_prefix("d-").unwrap();
             assert_eq!(rest.len(), 6, "{id}");
             assert!(rest.bytes().all(|b| ID_ALPHABET.contains(&b)), "{id}");

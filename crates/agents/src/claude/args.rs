@@ -3,16 +3,27 @@
 //! sign-in and settings left to the program.
 
 use std::ffi::OsString;
+use std::io;
 
 use feresa_protocol::{BATCH_TOOL, DRAFT_TOOL, MCP_SERVER, UPDATE_TOOL};
 use serde_json::json;
 
+use super::is_conversation_id;
 use crate::driver::{McpLaunch, ThreadStart};
 use crate::env::claude_env;
 
 pub const DEFAULT_MODE: &str = "auto";
 
-pub fn args(spec: &ThreadStart) -> Vec<OsString> {
+pub fn args(spec: &ThreadStart) -> io::Result<Vec<OsString>> {
+    // A session can come from another device, and with it the id that lands here.
+    if let Some(id) = &spec.resume
+        && !is_conversation_id(id)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the chat's conversation has an id Claude Code never makes",
+        ));
+    }
     let mut args: Vec<OsString> = [
         "--output-format",
         "stream-json",
@@ -54,7 +65,7 @@ pub fn args(spec: &ThreadStart) -> Vec<OsString> {
         args.push(UPDATE_TOOL.into());
         args.push(BATCH_TOOL.into());
     }
-    args
+    Ok(args)
 }
 
 fn mcp_config(mcp: &McpLaunch) -> String {
@@ -92,6 +103,7 @@ mod tests {
 
     fn strings(spec: &ThreadStart) -> Vec<String> {
         args(spec)
+            .unwrap()
             .into_iter()
             .map(|arg| arg.into_string().unwrap())
             .collect()
@@ -135,6 +147,32 @@ mod tests {
         let plain = strings(&ThreadStart::default());
         assert_eq!(args[..plain.len()], plain[..]);
         assert_eq!(args.len(), plain.len() + 6);
+    }
+
+    #[test]
+    fn only_an_id_claude_code_makes_is_resumed() {
+        let resuming = |id: &str| {
+            args(&ThreadStart {
+                resume: Some(id.into()),
+                ..ThreadStart::default()
+            })
+        };
+        let id = "3f1c2b7e-0000-4000-8000-00000000000a";
+        let made = resuming(id).unwrap();
+        let at = made.iter().position(|arg| arg == "--resume").unwrap();
+        assert_eq!(made[at + 1], id);
+        for other in [
+            "",
+            "memory",
+            "--dangerously-skip-permissions",
+            "-p",
+            "3F1C2B7E-0000-4000-8000-00000000000A",
+            "3f1c2b7e000040008000000000000001",
+            "{3f1c2b7e-0000-4000-8000-00000000000a}",
+            "3f1c2b7e-0000-4000-8000-00000000000a ",
+        ] {
+            assert!(resuming(other).is_err(), "{other:?}");
+        }
     }
 
     #[test]
