@@ -11,6 +11,7 @@ mod job;
 pub mod lines;
 pub mod locate;
 pub mod process;
+pub mod update;
 
 pub use alone::{spawn_alone, spawn_alone_std};
 pub use driver::{

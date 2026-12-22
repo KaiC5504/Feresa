@@ -159,6 +159,8 @@ pub(crate) enum Command {
     DropAgent {
         since: Instant,
     },
+    /// The installed agent program changed: an agent started before starts again once quiet.
+    ProgramChanged,
     /// The thread's session or project was deleted. `done` is answered once its agent has
     /// exited.
     Forget {
@@ -327,6 +329,12 @@ impl Threads {
     pub(crate) fn tell(&self, id: &ThreadId, command: Command) {
         if let Some(entry) = lock(&self.registry.loaded).get(id) {
             let _ = entry.commands.send(command);
+        }
+    }
+
+    pub(crate) fn program_changed(&self) {
+        for entry in lock(&self.registry.loaded).values() {
+            let _ = entry.commands.send(Command::ProgramChanged);
         }
     }
 

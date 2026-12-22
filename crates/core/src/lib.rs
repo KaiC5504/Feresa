@@ -2,6 +2,7 @@
 
 pub mod backup;
 mod changes;
+pub mod claude_update;
 pub mod drafts;
 pub mod events;
 mod git;
@@ -39,6 +40,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::backup::Restored;
+use crate::claude_update::{ClaudeReleases, ClaudeUpdates};
 use crate::events::{EventBus, Outbox};
 use crate::github::{GhRunner, SystemGh};
 use crate::instance::InstanceFile;
@@ -79,6 +81,8 @@ pub struct CoreConfig {
     pub lock: Option<InstanceLock>,
     /// Runs `gh` for everything GitHub.
     pub gh: Arc<dyn GhRunner>,
+    /// Keeps Claude Code on its newest release; `None` leaves it as it is.
+    pub claude_releases: Option<Arc<dyn ClaudeReleases>>,
 }
 
 impl CoreConfig {
@@ -104,6 +108,7 @@ impl CoreConfig {
             host: None,
             lock: None,
             gh: Arc::new(SystemGh::new()),
+            claude_releases: None,
         }
     }
 
@@ -127,6 +132,7 @@ pub struct Core {
     pub live: Mutex<Option<LiveChildren>>,
     pub github_images: github::Images,
     pub(crate) pull_lookups: github::PullLookups,
+    pub(crate) claude_updates: ClaudeUpdates,
     /// Woken by `core.shutdown`; whoever runs the core stops it with `Stop::Quit`.
     pub shutdown: Notify,
     /// Woken by `core.handover`; whoever runs the core stops it with `Stop::Handover`.
@@ -206,6 +212,7 @@ impl RunningCore {
         }
         let _ = stop.send(true);
         core.issue_runs.close();
+        core.claude_updates.stop();
         if let Err(err) = server.await {
             tracing::error!("the server task failed: {err}");
         }
@@ -333,6 +340,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
     }
     let terminals = Terminals::new(config.data_dir.join(TERMINALS_DIR));
     let github_images = github::Images::new(config.data_dir.join("cache").join("github-images"));
+    let claude_updates = ClaudeUpdates::new(config.claude_releases.clone());
     let core = Arc::new(Core {
         config,
         store,
@@ -345,6 +353,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         live: Mutex::new(Some(live)),
         github_images,
         pull_lookups: github::PullLookups::default(),
+        claude_updates,
         shutdown: Notify::new(),
         handover: Notify::new(),
         handing_over: AtomicBool::new(false),
@@ -352,6 +361,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
     });
     core.terminals.start(&core).await?;
     core.threads.start(&core);
+    ClaudeUpdates::start(&core);
 
     let instance = InstanceFile {
         port,

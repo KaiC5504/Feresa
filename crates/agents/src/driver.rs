@@ -174,6 +174,11 @@ pub trait AgentDriver: Send + Sync + 'static {
         r.child.control.kill();
         Box::pin(async { Err(ReplayFailure::BadTag) })
     }
+
+    /// The installed program the driver runs, when it runs one.
+    fn install(&self) -> Option<&Install> {
+        None
+    }
 }
 
 pub struct ClaudeDriver {
@@ -197,5 +202,9 @@ impl AgentDriver for ClaudeDriver {
 
     fn reattach(&self, r: Reattach) -> BoxFuture<'static, Result<Reattached, ReplayFailure>> {
         Box::pin(crate::claude::reattach(self.host.clone(), r))
+    }
+
+    fn install(&self) -> Option<&Install> {
+        Some(&self.install)
     }
 }

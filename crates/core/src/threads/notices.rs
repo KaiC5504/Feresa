@@ -161,6 +161,23 @@ pub(super) fn updated_mid_answer() -> String {
     "Feresa was updated in the middle of an answer. Starting Claude again to carry on.".into()
 }
 
+pub(super) fn updating_claude(to: &str) -> String {
+    format!("Updating Claude Code to {to} first, so this chat has the newest models.")
+}
+
+pub(super) fn still_updating_claude() -> String {
+    "Claude Code is still updating, so this chat starts on the version it has and moves to the new one once it is quiet.".into()
+}
+
+pub(super) fn claude_update_failed(reason: &str) -> String {
+    match quote(reason) {
+        Some(reason) => format!(
+            "Claude Code did not update, so this chat starts on the version it has. It said: {reason}."
+        ),
+        None => "Claude Code did not update, so this chat starts on the version it has.".into(),
+    }
+}
+
 pub(super) fn retrying(kind: AgentKind) -> String {
     format!(
         "Starting {} again to carry on from where it stopped.",

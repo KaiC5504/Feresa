@@ -8,15 +8,16 @@
 use std::collections::VecDeque;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use feresa_agents::claude::map::{Effect, Mapper};
 use feresa_agents::driver::Output;
-use feresa_agents::{AgentDriver, Exit, Input, Running, ThreadStart};
+use feresa_agents::{AgentDriver, Exit, Input, Install, Running, ThreadStart};
+use feresa_core::claude_update::{ClaudeReleases, check_claude_code};
 use feresa_core::titles::Titler;
 use feresa_core::{CoreConfig, Drivers, RunningCore, StartError, Stop, base_router, start};
 use feresa_protocol::*;
@@ -4040,5 +4041,212 @@ async fn compacting_ends_when_its_agent_or_the_core_stops() {
     h.restart().await;
     let snapshot = h.client().await.open(&other.id).await;
     assert_eq!(snapshot.meta.compacting, None);
+    h.stop().await;
+}
+
+/// The scripted driver as an installed Claude Code of one version, noting each start's version.
+struct InstalledDriver {
+    scripted: Arc<dyn AgentDriver>,
+    install: Install,
+    started_on: Arc<Mutex<Vec<String>>>,
+}
+
+impl AgentDriver for InstalledDriver {
+    fn kind(&self) -> AgentKind {
+        AgentKind::Claude
+    }
+
+    fn start(&self, spec: ThreadStart, thread_id: &str) -> BoxFuture<'static, io::Result<Running>> {
+        self.started_on
+            .lock()
+            .unwrap()
+            .push(self.install.version.clone());
+        self.scripted.start(spec, thread_id)
+    }
+
+    fn install(&self) -> Option<&Install> {
+        Some(&self.install)
+    }
+}
+
+/// Claude Code's releases as the test sets them. Each update hands the test its end, and moves
+/// the install to the newest version once the test lets it succeed.
+struct FakeReleases {
+    latest: Mutex<String>,
+    installed: Arc<Mutex<String>>,
+    started_on: Arc<Mutex<Vec<String>>>,
+    updates: mpsc::UnboundedSender<oneshot::Sender<Result<(), String>>>,
+}
+
+type Updates = mpsc::UnboundedReceiver<oneshot::Sender<Result<(), String>>>;
+
+impl FakeReleases {
+    fn new(installed: &str, latest: &str) -> (Arc<FakeReleases>, Updates) {
+        let (updates, asked) = mpsc::unbounded_channel();
+        let releases = FakeReleases {
+            latest: Mutex::new(latest.into()),
+            installed: Arc::new(Mutex::new(installed.into())),
+            started_on: Arc::default(),
+            updates,
+        };
+        (Arc::new(releases), asked)
+    }
+
+    /// Puts the scripted driver in as this install, found again at its current version on
+    /// each search.
+    fn install_in(self: &Arc<Self>, config: &mut CoreConfig) {
+        let scripted = config.drivers.get(AgentKind::Claude).unwrap();
+        let (installed, started_on) = (self.installed.clone(), self.started_on.clone());
+        let driver = move || -> Arc<dyn AgentDriver> {
+            Arc::new(InstalledDriver {
+                scripted: scripted.clone(),
+                install: Install {
+                    exe: PathBuf::from(r"C:\Users\me\.local\bin\claude.exe"),
+                    version: installed.lock().unwrap().clone(),
+                },
+                started_on: started_on.clone(),
+            })
+        };
+        config.drivers.register(driver());
+        config.drivers.find_with(move |_| {
+            let found = driver();
+            Box::pin(async move { Some(found) })
+        });
+        config.claude_releases = Some(self.clone());
+    }
+
+    fn started_on(&self) -> Vec<String> {
+        self.started_on.lock().unwrap().clone()
+    }
+}
+
+impl ClaudeReleases for FakeReleases {
+    fn latest(&self) -> BoxFuture<'static, Result<String, String>> {
+        let latest = self.latest.lock().unwrap().clone();
+        Box::pin(async move { Ok(latest) })
+    }
+
+    fn update(&self, _: Install) -> BoxFuture<'static, Result<(), String>> {
+        let (done, finished) = oneshot::channel();
+        let _ = self.updates.send(done);
+        let installed = self.installed.clone();
+        let latest = self.latest.lock().unwrap().clone();
+        Box::pin(async move {
+            let result = finished.await.unwrap_or(Err("the test went away".into()));
+            if result.is_ok() {
+                *installed.lock().unwrap() = latest;
+            }
+            result
+        })
+    }
+}
+
+async fn update_asked(updates: &mut Updates) -> oneshot::Sender<Result<(), String>> {
+    tokio::time::timeout(TIMEOUT, updates.recv())
+        .await
+        .expect("no update was run")
+        .unwrap()
+}
+
+fn is_notice(event: &ThreadEvent) -> bool {
+    matches!(event, ThreadEvent::Upsert { item } if matches!(item.body, ItemBody::Notice { .. }))
+}
+
+#[tokio::test]
+async fn a_chat_waits_for_claude_code_to_update_and_starts_on_the_new_version() {
+    let (releases, mut updates) = FakeReleases::new("2.1.0", "2.1.1");
+    let mut h = Harness::with(|config| releases.install_in(config)).await;
+    // The core's own check as it started found the newer release.
+    let finish = update_asked(&mut updates).await;
+
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    a.fire::<ThreadSend>(ThreadSendParams {
+        thread_id: thread_id.clone(),
+        text: "Try the new model".into(),
+        images: vec![],
+        mentions: vec![],
+        attachments: vec![],
+    })
+    .await;
+    let events = a.thread_events_until(is_notice).await;
+    assert_eq!(statuses(&events), [ThreadStatus::Starting]);
+    assert_eq!(
+        notices(&events, NoticeKind::Info),
+        ["Updating Claude Code to 2.1.1 first, so this chat has the newest models."]
+    );
+    a.sync().await;
+    h.no_new_agent();
+
+    finish.send(Ok(())).unwrap();
+    a.results(1).await;
+    let mut agent = h.agent().await;
+    assert_eq!(agent.message().await.1, "Try the new model");
+    assert_eq!(releases.started_on(), ["2.1.1"]);
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn a_chat_starts_on_the_version_it_has_when_the_update_fails() {
+    let (releases, mut updates) = FakeReleases::new("2.1.0", "2.1.1");
+    let mut h = Harness::with(|config| releases.install_in(config)).await;
+    let finish = update_asked(&mut updates).await;
+
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    a.fire::<ThreadPrewarm>(ThreadPrewarmParams {
+        thread_id: thread_id.clone(),
+    })
+    .await;
+    a.thread_events_until(is_notice).await;
+    finish
+        .send(Err("cannot reach downloads.claude.ai".into()))
+        .unwrap();
+    a.results(1).await;
+    h.agent().await;
+    let events = a.thread_events_until(is_notice).await;
+    assert_eq!(
+        notices(&events, NoticeKind::Info),
+        [
+            "Claude Code did not update, so this chat starts on the version it has. It said: cannot reach downloads.claude.ai."
+        ]
+    );
+    assert_eq!(releases.started_on(), ["2.1.0"]);
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn a_running_chat_moves_to_the_updated_claude_code_once_its_turn_ends() {
+    let (releases, mut updates) = FakeReleases::new("2.1.0", "2.1.0");
+    let mut h = Harness::with(|config| releases.install_in(config)).await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    a.send(&thread_id, "Refactor the parser").await;
+    let mut agent = h.agent().await;
+    agent.session("s1").await;
+    agent.input().await;
+    turn_starts(&agent, "t1").await;
+    a.thread_events_until(is_status(ThreadStatus::Running))
+        .await;
+    assert!(updates.try_recv().is_err(), "up to date, nothing ran");
+
+    *releases.latest.lock().unwrap() = "2.1.1".into();
+    let core = h.running().core.clone();
+    let check = tokio::spawn(async move { check_claude_code(&core).await });
+    update_asked(&mut updates).await.send(Ok(())).unwrap();
+    check.await.unwrap();
+    a.sync().await;
+    assert!(agent.alive(), "a working agent carries on");
+    h.no_new_agent();
+
+    turn_ends(&agent, "t1").await;
+    assert_eq!(agent.input().await, Input::Kill);
+    agent.exit_with(0, "").await;
+    let next = h.agent().await;
+    assert_eq!(next.spec.resume.as_deref(), Some("s1"));
+    assert_eq!(releases.started_on(), ["2.1.0", "2.1.1"]);
     h.stop().await;
 }
