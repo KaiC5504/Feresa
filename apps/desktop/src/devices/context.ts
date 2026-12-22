@@ -91,7 +91,7 @@ export function createMovesEnv(
     kindOf: devices.kindOf,
     reachOf: devices.reachOf,
     reached: devices.reached,
-    stillHere: (move) => countStillHere(state.sessions(), [...devices.departures(), ...devices.arrivals()], move.session_id),
+    stillHere: (move) => countStillHere(state.sessions(), devices.underWay(), move.session_id),
     useHere(threadId) {
       const session = sessionOf(threadId);
       if (session !== undefined) ask.useHere(session.id);

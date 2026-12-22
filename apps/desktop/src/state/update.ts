@@ -102,8 +102,8 @@ export function createUpdater(
     /** Reports a window-only update that failed to put itself in. */
     attempt?: Attempt;
     activity?: Activity;
-    /** How many sessions are on their way to another device. */
-    departures?: () => number;
+    /** How many sessions are on their way to another device or from one. */
+    moving?: () => number;
   } = {},
 ): Updater {
   const [ready, setReady] = createSignal<UpdateReady>();
@@ -211,7 +211,7 @@ export function createUpdater(
       sessions.map((s) => conn.request("terminal.list", { session_id: s.id }).catch(() => [])),
     );
     const terminals = lists.flat().filter((t) => t.status === "running").length;
-    return runningSummary(agents, terminals, options.departures?.() ?? 0);
+    return runningSummary(agents, terminals, options.moving?.() ?? 0);
   }
 
   const [waitingForQuiet, setWaitingForQuiet] = createSignal(false);

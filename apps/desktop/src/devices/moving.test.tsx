@@ -7,6 +7,7 @@ import type { Device } from "../protocol/Device";
 import type { ItemBody } from "../protocol/ItemBody";
 import type { MovePhase } from "../protocol/MovePhase";
 import type { Session } from "../protocol/Session";
+import type { SessionPlace } from "../protocol/SessionPlace";
 import type { UpdateShell } from "../shell/host";
 import { box, called, card, CHAT, LAPTOP, menuOf, moved, moveOf, open, placed, resting, row, type Seed, sessionAt } from "./testing";
 
@@ -22,6 +23,12 @@ afterEach(() => {
 
 const HANDING: MovePhase = { type: "handing_over" };
 const laptop = (online: boolean): Device => ({ id: LAPTOP, name: "Laptop", kind: "laptop", online });
+/** A first arrival: no session row here yet. */
+const COMING = { id: "m3", session_id: "afar", arriving: { title: "From afar", project: "Sona" } };
+const LEFT_OVER: SessionPlace = { type: "arriving", device_id: LAPTOP, device: "Laptop" };
+const ARRIVAL_STOPS = "The move of “From afar” from Laptop stops, and the session stays on Laptop.";
+const ARRIVAL_GOES_ON =
+  "“From afar” is arriving from Laptop and may already belong to this PC. It finishes arriving once Feresa runs here again.";
 const paired = (online = true) => ({ name: "PC", kind: "desktop" as const, linked: true, addresses: [], devices: [laptop(online)] });
 
 /** Makes the fake refuse `method` until the returned function is called. */
@@ -138,6 +145,35 @@ describe("a session on its way off", () => {
     const dialog = within(view.getByRole("dialog", { name: "Quit Feresa?" }));
     dialog.getByText(/^1 agent is still working/);
     dialog.getByText(/^The move of “Windows toast when done” to Laptop is called off/);
+  });
+
+  it("quit asks while a session arrives, and says what becomes of it", async () => {
+    const { shell, quit } = quitShell();
+    const { conn, view } = await open({ sessions: resting() }, "toast", shell);
+    const asked = async (phase: MovePhase) => {
+      conn.emit("move.changed", moveOf(phase, COMING));
+      await settle();
+      quit();
+      await settle();
+      const dialog = view.getByRole("dialog", { name: "Quit Feresa?" });
+      const text = dialog.querySelector(".dialog-body")!.textContent;
+      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      await settle();
+      return text;
+    };
+    expect(await asked({ type: "sending", sent: 1, total: 2 })).toBe(ARRIVAL_STOPS);
+    expect(await asked({ type: "starting" })).toBe(ARRIVAL_STOPS);
+    expect(await asked(HANDING)).toBe(ARRIVAL_GOES_ON);
+    expect(called(conn, "core.shutdown")).toHaveLength(0);
+  });
+
+  it("quit does not ask about an arriving session whose move is gone", async () => {
+    const { shell, quit } = quitShell();
+    const { conn, view } = await open({ sessions: resting([], placed(LEFT_OVER)) }, "issue-view", shell);
+    quit();
+    await settle();
+    expect(view.queryByRole("dialog")).toBeNull();
+    expect(called(conn, "core.shutdown")).toHaveLength(1);
   });
 
   it("says this PC can be shut down only once nothing else works on it", async () => {
@@ -457,40 +493,88 @@ describe("a chat whose session is not here", () => {
   });
 });
 
+function updateShell() {
+  let ask = () => {};
+  const steps: string[] = [];
+  const ready = { app_version: "0.2.0", built_ms: 1, with_core: true, seamless: false, helper_changed: false };
+  const updates = {
+    updateStatus: async () => ready,
+    onUpdateReady: () => () => {},
+    onUpdateAsked: (handler: () => void) => {
+      ask = handler;
+      return () => {};
+    },
+    updateSettled: async () => {},
+    pageReady: async () => {},
+    swapUpdate: async () => void steps.push("swap"),
+    undoUpdate: async () => {},
+    relaunch: async () => {},
+  } as unknown as UpdateShell;
+  return { updates, steps, ask: () => ask() };
+}
+
 describe("an update beside a move", () => {
-  it("waits for the move, and says what a restart does to it", async () => {
+  async function start(seed: Partial<Seed>) {
     vi.useFakeTimers();
-    let ask = () => {};
-    const steps: string[] = [];
-    const ready = { app_version: "0.2.0", built_ms: 1, with_core: true, seamless: false, helper_changed: false };
-    const updates = {
-      updateStatus: async () => ready,
-      onUpdateReady: () => () => {},
-      onUpdateAsked: (handler: () => void) => {
-        ask = handler;
-        return () => {};
-      },
-      updateSettled: async () => {},
-      pageReady: async () => {},
-      swapUpdate: async () => void steps.push("swap"),
-      undoUpdate: async () => {},
-      relaunch: async () => {},
-    } as unknown as UpdateShell;
-    const opened = open({ sessions: resting([], placed(moved)), terminals: [], moves: [moveOf(HANDING)] }, "toast", undefined, updates);
+    const { updates, steps, ask } = updateShell();
+    const opened = open({ terminals: [], ...seed }, "toast", undefined, updates);
     await vi.advanceTimersByTimeAsync(100);
     const { conn, view } = await opened;
-    ask();
-    await vi.advanceTimersByTimeAsync(0);
-    const dialog = within(view.getByRole("dialog", { name: "Update and restart Feresa?" }));
+    const question = async () => {
+      ask();
+      await vi.advanceTimersByTimeAsync(0);
+      return within(view.getByRole("dialog", { name: "Update and restart Feresa?" }));
+    };
+    const waitForQuiet = (dialog: Awaited<ReturnType<typeof question>>) =>
+      fireEvent.click(dialog.getByRole("button", { name: "Update when nothing is running" }));
+    return { conn, steps, question, waitForQuiet };
+  }
+
+  it("waits for the move, and says what a restart does to it", async () => {
+    const { conn, steps, question, waitForQuiet } = await start({
+      sessions: resting([], placed(moved)),
+      moves: [moveOf(HANDING)],
+    });
+    const dialog = await question();
     dialog.getByText(/^Running now: 1 session moving\./);
-    fireEvent.click(dialog.getByRole("button", { name: "Update when nothing is running" }));
+    waitForQuiet(dialog);
     await vi.advanceTimersByTimeAsync(10_000);
     expect(steps).toEqual([]);
     conn.emit("move.changed", moveOf({ type: "sending", sent: 1, total: 2 }));
-    ask();
-    await vi.advanceTimersByTimeAsync(0);
-    within(view.getByRole("dialog")).getByText(/^The move of “Windows toast when done” to Laptop is called off/);
+    (await question()).getByText(/^The move of “Windows toast when done” to Laptop is called off/);
     conn.emit("move.changed", moveOf({ type: "done" }));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(steps).toEqual(["swap"]);
+  });
+
+  it("waits for a session arriving here, and says what a restart does to it", async () => {
+    const { conn, steps, question, waitForQuiet } = await start({
+      sessions: resting(),
+      moves: [moveOf({ type: "sending", sent: 1, total: 2 }, COMING)],
+    });
+    const dialog = await question();
+    dialog.getByText(/^Running now: 1 session moving\./);
+    dialog.getByText(ARRIVAL_STOPS);
+    waitForQuiet(dialog);
+    conn.emit("move.changed", moveOf(HANDING, COMING));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(steps).toEqual([]);
+    (await question()).getByText(ARRIVAL_GOES_ON);
+    conn.emit("move.changed", moveOf({ type: "done" }, COMING));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(steps).toEqual(["swap"]);
+  });
+
+  it("does not wait for an arriving session whose move is gone", async () => {
+    const { conn, steps, question, waitForQuiet } = await start({
+      sessions: resting(["toast"]).map((s) => (s.id === "snooze" ? { ...s, place: LEFT_OVER } : s)),
+    });
+    const dialog = await question();
+    dialog.getByText(/^Running now: 1 agent working\./);
+    waitForQuiet(dialog);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(steps).toEqual([]);
+    conn.emit("session.changed", { ...sessionAt(undefined), status: "idle" });
     await vi.advanceTimersByTimeAsync(10_000);
     expect(steps).toEqual(["swap"]);
   });

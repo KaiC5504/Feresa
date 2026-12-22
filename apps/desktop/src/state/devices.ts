@@ -30,6 +30,8 @@ export type DevicesState = {
   reachOf(deviceId: string): Reach;
   /** The session's latest move, finished ones included. */
   moveOf(sessionId: string): Move | undefined;
+  /** Every move under way, from and to this device. */
+  underWay: Accessor<Move[]>;
   /** The moves bringing a session to this device. */
   arrivals: Accessor<Move[]>;
   /** The moves taking a session from this device that are not over, those still waiting included. */
@@ -185,6 +187,7 @@ export function createDevices(conn: Connection): DevicesState {
       const found = device(deviceId);
       return found === undefined ? "unpaired" : found.online ? "on" : "off";
     },
+    underWay: current,
     arrivals: createMemo(() => current().filter((m) => m.arriving !== undefined)),
     departures: createMemo(() => current().filter((m) => m.arriving === undefined)),
     reached: (move) => partOf(move.phase) ?? lastPart.get(move.id) ?? 0,

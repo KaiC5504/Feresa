@@ -386,7 +386,7 @@ export function App(props: {
           keep: () => ({ sidebarHidden: sidebarHidden(), startIn: startIn() }),
           contentReady,
           attempt: notice.attempt,
-          departures: () => devices.departures().length,
+          moving: () => devices.underWay().length,
         });
   if (props.updates !== undefined) onCleanup(props.updates.onUpdateAsked(() => void askToUpdate()));
 
@@ -420,12 +420,13 @@ export function App(props: {
     await shell.exit();
   }
 
-  const stopsMove = (move: Move) => whenStopped(move, sessionNamed(move.session_id)?.title ?? "the session");
+  const stopsMove = (move: Move) =>
+    whenStopped(move, move.arriving?.title ?? sessionNamed(move.session_id)?.title ?? "the session");
   /** What Quit would stop, a sentence each. */
   const quitStops = () => {
     const working = countWorking(state.sessions());
     const agents = `${working === 1 ? "1 agent is" : `${working} agents are`} still working. Quit stops them; they carry on next time Feresa starts.`;
-    return [...(working === 0 ? [] : [agents]), ...devices.departures().map(stopsMove)];
+    return [...(working === 0 ? [] : [agents]), ...devices.underWay().map(stopsMove)];
   };
 
   function askToQuit(shell: AppShell) {
@@ -999,8 +1000,11 @@ export function App(props: {
                 title="Update and restart Feresa?"
                 body={[
                   `${ask.running === "" ? "Nothing is running now." : `Running now: ${ask.running}.`} ${RESTART_STOPS}`,
-                  // One being handed over carries on by itself after the restart.
-                  ...devices.departures().filter((move) => move.phase.type !== "handing_over").map(stopsMove),
+                  // One being handed over from here carries on by itself after the restart.
+                  ...devices
+                    .underWay()
+                    .filter((move) => move.arriving !== undefined || move.phase.type !== "handing_over")
+                    .map(stopsMove),
                 ]}
                 action="Update and restart"
                 onConfirm={() => updater!.apply(true)}

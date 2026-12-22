@@ -24,9 +24,14 @@ export function minutesLeft(until: number, now: number): string {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
-/** What stopping Feresa does to a move under way from this device. */
+/** What stopping Feresa on this device does to a move under way. */
 export function whenStopped(move: Move, title: string): string {
-  return move.phase.type === "handing_over"
+  const handing = move.phase.type === "handing_over";
+  if (move.arriving !== undefined)
+    return handing
+      ? `“${title}” is arriving from ${move.device} and may already belong to this PC. It finishes arriving once Feresa runs here again.`
+      : `The move of “${title}” from ${move.device} stops, and the session stays on ${move.device}.`;
+  return handing
     ? `${move.device} is taking over “${title}” and cannot start it until Feresa runs on this PC again.`
     : `The move of “${title}” to ${move.device} is called off, and the session stays here.`;
 }
