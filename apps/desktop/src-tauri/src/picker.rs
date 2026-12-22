@@ -228,7 +228,7 @@ fn without_verbatim(path: &str) -> String {
 }
 
 /// Without this Windows can put up its own box about an empty card reader or disc drive.
-fn without_error_boxes<T>(work: impl FnOnce() -> T) -> T {
+pub fn without_error_boxes<T>(work: impl FnOnce() -> T) -> T {
     use windows_sys::Win32::System::Diagnostics::Debug::{
         SEM_FAILCRITICALERRORS, SetThreadErrorMode,
     };
