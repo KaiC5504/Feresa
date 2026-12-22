@@ -653,7 +653,16 @@ fn start_while_others_start(
             }
         });
         let _done = SetOnDrop(&done);
-        (0..30).map(|_| start(engine)).collect()
+        (0..30)
+            .map(|i| {
+                // A busy machine can leave the other thread waiting for its first turn.
+                let deadline = Instant::now() + WAIT;
+                while i == 15 && others.count() < 2 && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                start(engine)
+            })
+            .collect()
     });
     assert!(others.count() > 1, "programs were started meanwhile");
     children

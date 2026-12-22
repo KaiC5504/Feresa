@@ -52,9 +52,10 @@ if (shard.fakeClaude) {
   env.FERESA_TEST_FAKE_CLAUDE = built.find((b) => !b.test && b.name === FAKE_CLAUDE.bin).exe;
 }
 const running = Date.now();
+const documented = [...new Set(mine.filter((t) => t.doctest).map((t) => t.pkg))];
 const jobs = [
   ...tests.map((t) => () => runTest(t)),
-  ...[...new Set(mine.filter((t) => t.doctest).map((t) => t.pkg))].map((pkg) => () => runDoctests(pkg)),
+  ...(documented.length ? [() => runDoctests(documented)] : []),
 ];
 // Most of a test's time is spent waiting for the programs it starts, so whole test programs
 // side by side keep the runner's four cores busy.
@@ -147,11 +148,12 @@ function runTest(test) {
   });
 }
 
-function runDoctests(pkg) {
-  return run(`${pkg} doctests`, "cargo", ["test", "--locked", "--doc", "-p", pkg], process.cwd(), env);
+/** All at once: packages asked for one by one can need their dependencies built another way. */
+function runDoctests(names) {
+  return run(`${names.join(", ")} doctests`, "cargo", ["test", "--locked", "--doc", ...names.flatMap((n) => ["-p", n])], process.cwd(), env, names.length);
 }
 
-function run(label, exe, args, cwd, childEnv) {
+function run(label, exe, args, cwd, childEnv, summaries = 1) {
   const from = Date.now();
   const child = spawn(exe, args, { cwd, env: childEnv, stdio: ["ignore", "pipe", "pipe"] });
   let out = "";
@@ -162,8 +164,8 @@ function run(label, exe, args, cwd, childEnv) {
     child.on("close", (code) => {
       const totals = [...out.matchAll(/^test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored/gm)];
       const count = (i) => totals.reduce((n, t) => n + Number(t[i]), 0);
-      // A program that ends before its summary has not run all its tests, whatever its exit code.
-      const ok = code === 0 && totals.length > 0;
+      // Without its summary a program has not run all its tests, whatever its exit code.
+      const ok = code === 0 && totals.length >= summaries;
       const result = { label, ok, passed: count(1), failed: count(2), ignored: count(3) };
       console.log(`::group::${ok ? "" : "FAILED "}${label}: ${result.passed} passed in ${seconds(from)}`);
       console.log(out.trimEnd());

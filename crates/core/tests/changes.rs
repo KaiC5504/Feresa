@@ -266,6 +266,10 @@ fn lines(diff: &FileDiff) -> Vec<(LineKind, &str)> {
 }
 
 /// Empties what came from `folder` out of the Recycle Bin, returning the names it held.
+/// Held by each test that fills the recycle bin: Windows makes a drive's bin on its first use, and
+/// two first uses at once can fail.
+static RECYCLE_BIN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn take_from_recycle_bin(folder: &Path) -> Vec<String> {
     let folder = dunce::canonicalize(folder).unwrap();
     let items: Vec<_> = trash::os_limited::list()
@@ -567,6 +571,7 @@ async fn a_tracked_binary_file_lists_as_binary() {
 
 #[tokio::test]
 async fn discard_restores_a_tracked_file() {
+    let _bin = RECYCLE_BIN.lock().await;
     let temp = tempfile::tempdir().unwrap();
     let repo = git_repo(temp.path(), "repo").await;
     write(&repo, "kept.txt", "original\n");
@@ -591,6 +596,7 @@ async fn discard_restores_a_tracked_file() {
 
 #[tokio::test]
 async fn discard_moves_an_untracked_file_to_the_recycle_bin() {
+    let _bin = RECYCLE_BIN.lock().await;
     let temp = tempfile::tempdir().unwrap();
     let repo = git_repo(temp.path(), "repo").await;
     write(&repo, "kept.txt", "kept\n");
@@ -614,6 +620,7 @@ async fn discard_moves_an_untracked_file_to_the_recycle_bin() {
 
 #[tokio::test]
 async fn discard_moves_a_newly_staged_file_to_the_recycle_bin() {
+    let _bin = RECYCLE_BIN.lock().await;
     let temp = tempfile::tempdir().unwrap();
     let repo = git_repo(temp.path(), "repo").await;
     write(&repo, "kept.txt", "kept\n");
@@ -644,6 +651,7 @@ async fn discard_moves_a_newly_staged_file_to_the_recycle_bin() {
 
 #[tokio::test]
 async fn discard_works_in_a_repository_with_no_commits() {
+    let _bin = RECYCLE_BIN.lock().await;
     let temp = tempfile::tempdir().unwrap();
     let repo = git_repo(temp.path(), "repo").await;
     write(&repo, "staged.txt", "feresa discard test\n");

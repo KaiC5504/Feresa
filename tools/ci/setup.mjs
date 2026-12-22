@@ -39,20 +39,26 @@ if (job === "web") {
   if (existsSync(path.join(real, "git.exe"))) paths.push(real);
 
   const channel = /channel\s*=\s*"([^"]+)"/.exec(readFileSync("rust-toolchain.toml", "utf8"))[1];
-  let toolchain = "stable";
-  let version = rustc(toolchain);
+  outputs.rust = channel;
+  let sysroot = path.join(temp, "toolchain");
+  const cached = path.join(sysroot, "ci-version");
+  let version = existsSync(cached) ? readFileSync(cached, "utf8") : "";
   if (!version.startsWith(`rustc ${channel} `)) {
-    toolchain = channel;
-    execFileSync("rustup", ["toolchain", "install", channel, "--profile", "minimal", "--component", "clippy,rustfmt"], { stdio: "inherit" });
-    version = rustc(toolchain);
+    // The runner's own copy, when it is the right one.
+    let name = "stable";
+    if (!rustc(name, "-vV").startsWith(`rustc ${channel} `)) {
+      name = channel;
+      execFileSync("rustup", ["toolchain", "install", name, "--profile", "minimal", "--component", "clippy,rustfmt"], { stdio: "inherit" });
+    }
+    version = rustc(name, "-vV");
+    sysroot = rustc(name, "--print", "sysroot").trim();
   }
-  env.RUSTUP_TOOLCHAIN = toolchain;
   // Straight to the toolchain: rustup's stand-ins look it up again for every crate compiled.
-  const bin = path.join(execFileSync("rustc", [`+${toolchain}`, "--print", "sysroot"], { encoding: "utf8" }).trim(), "bin");
+  const bin = path.join(sysroot, "bin");
   paths.push(bin);
   const metadata = execFileSync(path.join(bin, "cargo.exe"), ["metadata", "--no-deps", "--locked", "--format-version", "1"], {
     encoding: "utf8",
-    env: { ...process.env, ...env },
+    env: { ...process.env, ...env, PATH: `${bin};${process.env.PATH}` },
     maxBuffer: 1 << 28,
   });
   writeFileSync(path.join(temp, "cargo-metadata.json"), metadata);
@@ -64,9 +70,9 @@ appendFileSync(process.env.GITHUB_PATH, paths.map((p) => `${p}\n`).join(""));
 appendFileSync(process.env.GITHUB_OUTPUT, Object.entries(outputs).map(([k, v]) => `${k}=${v}\n`).join(""));
 console.log({ paths, env, outputs });
 
-function rustc(toolchain) {
+function rustc(toolchain, ...args) {
   try {
-    return execFileSync("rustc", [`+${toolchain}`, "-vV"], { encoding: "utf8" });
+    return execFileSync("rustc", [`+${toolchain}`, ...args], { encoding: "utf8" });
   } catch {
     return "";
   }

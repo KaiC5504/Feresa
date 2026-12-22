@@ -36,7 +36,7 @@ jobs:
       - parallel:
           # actions/checkout takes 6 to 8 s on Windows, nearly all of it git commands this repo needs none of.
           - &checkout-rust
-            name: Checkout and setup
+            name: Checkout
             shell: cmd
             env:
               TOKEN: ${{ github.token }}
@@ -44,7 +44,6 @@ jobs:
               git init -q . || exit /b 1
               git -c protocol.version=2 fetch -q --no-tags --depth=1 https://x-access-token:%TOKEN%@github.com/%GITHUB_REPOSITORY% %GITHUB_SHA% || exit /b 1
               git -c advice.detachedHead=false checkout -q FETCH_HEAD || exit /b 1
-              node tools/ci/setup.mjs rust
           - name: Restore cache
             uses: actions/cache/restore@v6
             with:
@@ -53,15 +52,17 @@ jobs:
                 ${{ runner.temp }}/cargo/registry
               key: rust-${{ matrix.rust-shards }}-${{ steps.image.outputs.version }}-
               restore-keys: rust-${{ matrix.rust-shards }}-
-          # The first read of anything on the runner's C: drive is slow, so the compiler and linker
-          # are read while the job is still downloading.
-          - &warm
-            name: Warm the compiler
-            shell: cmd
-            run: |
-              echo fn main() {} > "%RUNNER_TEMP%\warm.rs"
-              rustc +stable -C linker=rust-lld --out-dir "%RUNNER_TEMP%" "%RUNNER_TEMP%\warm.rs"
-              exit /b 0
+          - &toolchain
+            name: Restore toolchain
+            uses: actions/cache/restore@v6
+            with:
+              path: ${{ runner.temp }}/toolchain
+              key: toolchain-
+              restore-keys: toolchain-
+      - &setup-rust
+        name: Setup
+        shell: cmd
+        run: node tools/ci/setup.mjs rust
       - name: Rust tests
         shell: cmd
         run: node tools/ci/sources.mjs restore && node tools/ci/rust-tests.mjs ${{ matrix.rust-shards }}
@@ -79,7 +80,8 @@ jobs:
               path: *built
               key: lint-${{ steps.image.outputs.version }}-
               restore-keys: lint-
-          - *warm
+          - *toolchain
+      - *setup-rust
       - parallel:
           - name: cargo fmt
             shell: cmd

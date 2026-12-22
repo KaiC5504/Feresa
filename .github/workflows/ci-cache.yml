@@ -54,6 +54,38 @@ jobs:
             ${{ runner.temp }}/cargo/registry
           key: ${{ matrix.part }}-${{ steps.setup.outputs.image }}-${{ github.sha }}-${{ github.run_attempt }}
 
+  toolchain:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout and setup
+        id: setup
+        shell: cmd
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q . || exit /b 1
+          git -c protocol.version=2 fetch -q --no-tags --depth=1 https://x-access-token:%TOKEN%@github.com/%GITHUB_REPOSITORY% %GITHUB_SHA% || exit /b 1
+          git -c advice.detachedHead=false checkout -q FETCH_HEAD || exit /b 1
+          node tools/ci/setup.mjs rust
+      - name: Look for the cache
+        id: found
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/toolchain
+          key: toolchain-${{ steps.setup.outputs.rust }}
+          lookup-only: true
+      - name: Copy
+        if: steps.found.outputs.cache-hit != 'true'
+        shell: cmd
+        run: node tools/ci/toolchain.mjs
+      - name: Save
+        if: steps.found.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/toolchain
+          key: toolchain-${{ steps.setup.outputs.rust }}
+
   web:
     runs-on: windows-latest
     timeout-minutes: 30
