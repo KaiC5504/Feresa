@@ -184,6 +184,24 @@ it("a_press_beside_the_typed_path_keeps_the_field", async () => {
   await context.close();
 });
 
+it("a_press_on_its_text_leaves_the_keyboard_working", async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  await page.goto(url);
+  await open(page, "files");
+  const active = () => page.evaluate(() => document.querySelector(".disk-row[data-active] .disk-name")?.textContent);
+  for (const text of [".disk-head h2", ".disk-foot"]) {
+    const before = await active();
+    await page.locator(`.disk-picker ${text}`).click({ position: { x: 10, y: 10 } });
+    expect(await page.evaluate(() => getComputedStyle(document.activeElement!).outlineStyle), text).toBe("none");
+    await page.keyboard.press("ArrowDown");
+    expect(await active(), text).not.toBe(before);
+  }
+  await page.locator(".disk-picker .disk-head h2").click();
+  await page.keyboard.press("Escape");
+  await page.locator(".disk-picker").waitFor({ state: "detached" });
+  await page.close();
+});
+
 it("fits_the_smallest_window", async () => {
   const context = await browser.newContext({ viewport: { width: 960, height: 600 }, deviceScaleFactor: 1.5 });
   const page = await context.newPage();

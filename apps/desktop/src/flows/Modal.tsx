@@ -32,14 +32,15 @@ export function Modal(props: {
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
-      if (!props.busy) props.onClose();
+      // A held key may have closed something inside first.
+      if (!props.busy && !event.repeat) props.onClose();
       return;
     }
     if (event.key !== "Tab") return props.onKeyDown?.(event);
     const all = [...box.querySelectorAll<HTMLElement>(FOCUSABLE)];
     const first = all[0];
     const last = all[all.length - 1];
-    if (event.shiftKey && document.activeElement === first) {
+    if (event.shiftKey && (document.activeElement === first || document.activeElement === box)) {
       event.preventDefault();
       last?.focus();
     } else if (!event.shiftKey && document.activeElement === last) {
@@ -53,12 +54,18 @@ export function Modal(props: {
     if (performance.now() - openedAt >= DOUBLE_CLICK_MS) props.onClose();
   }
 
+  function keepFocus(event: MouseEvent) {
+    if (event.target === event.currentTarget) event.preventDefault();
+  }
+
   return (
-    <div class={`dialog-scrim ${props.scrimClass ?? ""}`} onPointerDown={onScrimPress}>
+    <div class={`dialog-scrim ${props.scrimClass ?? ""}`} onPointerDown={onScrimPress} onMouseDown={keepFocus}>
       <div
         ref={box}
         class={props.class}
         role="dialog"
+        // A press on its text leaves the keyboard here instead of on the page behind.
+        tabindex="-1"
         aria-modal="true"
         aria-labelledby={props.labelledBy}
         aria-describedby={props.describedBy}

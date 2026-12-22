@@ -1,5 +1,7 @@
 use std::collections::{HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, Metadata};
+use std::os::windows::ffi::OsStringExt;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::{Mutex, PoisonError, mpsc};
@@ -55,6 +57,25 @@ impl Picker {
     fn is_open(&self, id: u64) -> bool {
         let shown = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         shown.open && shown.id == id
+    }
+
+    /// A network share has no spelling of its own to look up, so the first one shown stands for all.
+    fn spelled(&self, path: PathBuf) -> PathBuf {
+        let shown = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(share) = share_of(&path) else {
+            return path;
+        };
+        let known = shown
+            .folders
+            .keys()
+            .filter_map(|folder| share_of(folder))
+            .find(|known| same_name(&known.to_string_lossy(), &share.to_string_lossy()));
+        match known {
+            Some(known) => std::iter::once(Path::new(known).as_os_str())
+                .chain(path.components().skip(1).map(|part| part.as_os_str()))
+                .collect(),
+            None => path,
+        }
     }
 
     /// Adds to what a folder showed before: a file ticked then may be missing now, and still holds.
@@ -152,7 +173,8 @@ pub async fn picker_list(
     if !picker.is_open(id) {
         return Err(CLOSED.to_string());
     }
-    let listing = spawn_blocking(move || list(&path))
+    let path = picker.spelled(typed(&path)?);
+    let listing = spawn_blocking(move || list(path))
         .await
         .map_err(|err| format!("The folder could not be read: {err}"))??;
     picker.remember(id, &listing);
@@ -226,13 +248,86 @@ fn without_error_boxes<T>(work: impl FnOnce() -> T) -> T {
     done
 }
 
-fn list(text: &str) -> Result<Listing, String> {
-    without_error_boxes(|| list_folder_of(typed(text)?))
+/// `\\nas\share` of a path on a network share.
+fn share_of(path: &Path) -> Option<&OsStr> {
+    match path.components().next()? {
+        Component::Prefix(prefix) if matches!(prefix.kind(), Prefix::UNC(..)) => {
+            Some(prefix.as_os_str())
+        }
+        _ => None,
+    }
+}
+
+/// `path` with the capitals and the long names the disk itself uses. The page tells files apart by
+/// their path, so one file must not come to it under two.
+fn as_on_disk(path: &Path) -> PathBuf {
+    let mut whole = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::Normal(name) => {
+                let own = name_on_disk(&whole.join(name), name);
+                whole.push(own.as_deref().unwrap_or(name));
+            }
+            Component::Prefix(prefix) => match prefix.kind() {
+                Prefix::Disk(letter) => {
+                    whole.push(format!("{}:", char::from(letter.to_ascii_uppercase())));
+                }
+                _ => whole.push(part),
+            },
+            _ => whole.push(part),
+        }
+    }
+    whole
+}
+
+fn name_on_disk(path: &Path, asked: &OsStr) -> Option<OsString> {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FindClose, FindFirstFileW, FindNextFileW, WIN32_FIND_DATAW,
+    };
+
+    // Without the prefix Windows refuses a path longer than 260 characters.
+    let text = path.to_str()?;
+    let verbatim = match text.strip_prefix(r"\\") {
+        Some(share) => format!(r"\\?\UNC\{share}"),
+        None => format!(r"\\?\{text}"),
+    };
+    let wide: Vec<u16> = verbatim.encode_utf16().chain([0]).collect();
+    // SAFETY: plain numbers, for which all zeros is a value.
+    let mut found: WIN32_FIND_DATAW = unsafe { std::mem::zeroed() };
+    // SAFETY: `wide` ends in a zero, and both outlive the call.
+    let search = unsafe { FindFirstFileW(wide.as_ptr(), &mut found) };
+    if search == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    let mut first = None;
+    loop {
+        let len = found.cFileName.iter().take_while(|&&c| c != 0).count();
+        let name = OsString::from_wide(&found.cFileName[..len]);
+        // A folder can tell capitals apart, as WSL's do, and then holds both.
+        let exact = name == asked;
+        if exact || first.is_none() {
+            first = Some(name);
+        }
+        // SAFETY: `search` is open, and `found` outlives the call.
+        if exact || unsafe { FindNextFileW(search, &mut found) } == 0 {
+            break;
+        }
+    }
+    // SAFETY: opened above, and closed once.
+    unsafe { FindClose(search) };
+    first
+}
+
+fn list(path: PathBuf) -> Result<Listing, String> {
+    without_error_boxes(|| list_folder_of(path))
 }
 
 fn list_folder_of(path: PathBuf) -> Result<Listing, String> {
     let failed = |err: std::io::Error| format!("{} could not be opened: {err}", path.display());
     let meta = fs::metadata(&path).map_err(failed)?;
+    let path = as_on_disk(&path);
+    let failed = |err: std::io::Error| format!("{} could not be opened: {err}", path.display());
     if meta.is_dir() {
         let entries = entries(&path, None).map_err(failed)?;
         return Ok(Listing {
@@ -246,11 +341,9 @@ fn list_folder_of(path: PathBuf) -> Result<Listing, String> {
         return Err(format!("{} is not a folder.", path.display()));
     };
     let entries = entries(folder, Some(name)).map_err(failed)?;
-    // A folder can tell capitals apart, as WSL's do, and then holds both.
     let file = entries
         .iter()
         .find(|entry| entry.name == name)
-        .or_else(|| entries.iter().find(|entry| same_name(&entry.name, name)))
         .map(|entry| entry.path.clone());
     Ok(Listing {
         path: folder.to_path_buf(),
@@ -361,7 +454,6 @@ fn still_there(places: Vec<Place>, limit: Duration, there: fn(&Path) -> bool) ->
 
 /// Where Windows keeps a folder now, which can be OneDrive or another drive.
 fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
-    use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::System::Com::CoTaskMemFree;
     use windows_sys::Win32::UI::Shell::{KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath};
 
@@ -381,7 +473,7 @@ fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
             let len = (0..).take_while(|&i| *text.add(i) != 0).count();
             std::slice::from_raw_parts(text, len)
         };
-        PathBuf::from(std::ffi::OsString::from_wide(wide))
+        PathBuf::from(OsString::from_wide(wide))
     });
     // SAFETY: the shell allocated `text`, or left it null, which this takes too.
     unsafe { CoTaskMemFree(text.cast()) };
@@ -406,6 +498,15 @@ fn drives_in(used: u32) -> Vec<PathBuf> {
 mod tests {
     use super::*;
 
+    /// Windows can give the temp folder by its short name, which no listing answers with.
+    fn temp() -> tempfile::TempDir {
+        tempfile::tempdir_in(as_on_disk(&std::env::temp_dir())).unwrap()
+    }
+
+    fn list(text: &str) -> Result<Listing, String> {
+        super::list(typed(text)?)
+    }
+
     fn text(path: &Path) -> &str {
         path.to_str().unwrap()
     }
@@ -427,7 +528,7 @@ mod tests {
 
     #[test]
     fn lists_folders_and_files_and_marks_repositories() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = temp();
         fs::create_dir_all(dir.path().join("sona").join(".git")).unwrap();
         fs::create_dir(dir.path().join("plain")).unwrap();
         fs::write(dir.path().join("notes.txt"), b"12345").unwrap();
@@ -446,7 +547,7 @@ mod tests {
 
     #[test]
     fn hidden_files_are_left_out_and_dot_names_are_not() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = temp();
         fs::write(dir.path().join(".env.example"), b"").unwrap();
         fs::write(dir.path().join("desktop.ini"), b"").unwrap();
         hide(&dir.path().join("desktop.ini"));
@@ -459,7 +560,7 @@ mod tests {
 
     #[test]
     fn a_typed_file_opens_its_folder_and_is_named_as_the_disk_names_it() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = temp();
         fs::write(dir.path().join("Plan.txt"), b"").unwrap();
         let listing = list(&format!("\"{}\\plan.TXT\"", text(dir.path()))).unwrap();
         assert_eq!(listing.path, dir.path());
@@ -493,8 +594,53 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_typed_in_other_capitals_is_the_same_folder() {
+        let dir = temp();
+        let inner = dir.path().join("Repos").join("Sona");
+        fs::create_dir_all(&inner).unwrap();
+        fs::write(inner.join("Plan.txt"), b"").unwrap();
+        let other = text(&inner).to_lowercase();
+
+        let listing = list(&other).unwrap();
+        assert_eq!(listing.path.as_os_str(), inner.as_os_str());
+        assert_eq!(listing, list(text(&inner)).unwrap());
+
+        let listing = list(&format!(r"{other}\PLAN.TXT")).unwrap();
+        assert_eq!(listing.path.as_os_str(), inner.as_os_str());
+        assert_eq!(listing.file, Some(inner.join("Plan.txt")));
+    }
+
+    #[test]
+    fn a_very_long_path_keeps_the_disks_capitals_too() {
+        let dir = temp();
+        let long = (0..6).fold(dir.path().to_path_buf(), |at, _| at.join("Long".repeat(15)));
+        fs::create_dir_all(&long).unwrap();
+        assert!(long.as_os_str().len() > 260);
+        let listing = list(&text(&long).to_lowercase()).unwrap();
+        assert_eq!(listing.path.as_os_str(), long.as_os_str());
+    }
+
+    #[test]
+    fn a_share_keeps_the_spelling_it_was_first_shown_with() {
+        let picker = Picker::default();
+        let id = picker.open(PickKind::Files);
+        let spelled = |path: &str| picker.spelled(PathBuf::from(path)).into_os_string();
+        assert_eq!(spelled(r"\\nas\media\Films"), r"\\nas\media\Films");
+        let shown = Listing {
+            path: PathBuf::from(r"\\NAS\Media\Films"),
+            entries: Vec::new(),
+            file: None,
+        };
+        picker.remember(id, &shown);
+        assert_eq!(spelled(r"\\nas\media\Films"), r"\\NAS\Media\Films");
+        assert_eq!(spelled(r"\\nas\media\"), r"\\NAS\Media\");
+        assert_eq!(spelled(r"\\nas\other\Films"), r"\\nas\other\Films");
+        assert_eq!(spelled(r"d:\Films"), r"d:\Films");
+    }
+
+    #[test]
     fn a_folder_that_is_gone_says_so() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = temp();
         let gone = dir.path().join("gone");
         let error = list(text(&gone)).unwrap_err();
         assert!(
@@ -505,7 +651,7 @@ mod tests {
 
     #[test]
     fn only_what_was_shown_can_be_picked() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = temp();
         let (seen, inner) = (dir.path().join("seen.txt"), dir.path().join("inner"));
         fs::write(&seen, b"").unwrap();
         fs::create_dir(&inner).unwrap();
@@ -534,7 +680,7 @@ mod tests {
 
     #[test]
     fn a_ticked_file_missing_from_a_later_listing_still_holds() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = temp();
         let (hidden, plain) = (dir.path().join("hidden.ini"), dir.path().join("plain.txt"));
         fs::write(&hidden, b"").unwrap();
         fs::write(&plain, b"").unwrap();
@@ -550,7 +696,7 @@ mod tests {
 
     #[test]
     fn a_link_to_a_folder_lists_as_one_even_when_its_target_is_gone() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = temp();
         let (target, link) = (dir.path().join("target"), dir.path().join("link"));
         fs::create_dir(&target).unwrap();
         let made = std::process::Command::new("cmd")
@@ -572,7 +718,7 @@ mod tests {
 
     #[test]
     fn a_name_windows_would_open_as_another_is_left_out() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = temp();
         fs::write(dir.path().join("foo"), b"").unwrap();
         fs::write(format!(r"\\?\{}\foo.", text(dir.path())), b"").unwrap();
         assert_eq!(names(&list(text(dir.path())).unwrap()), ["foo"]);
@@ -603,7 +749,7 @@ mod tests {
 
     #[test]
     fn a_folder_picker_gives_one_folder_it_opened() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = temp();
         let inner = dir.path().join("inner");
         fs::create_dir(&inner).unwrap();
         let picker = Picker::default();
@@ -620,7 +766,7 @@ mod tests {
 
     #[test]
     fn a_closed_or_replaced_picker_gives_nothing() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = temp();
         fs::write(dir.path().join("a.txt"), b"").unwrap();
         let listing = list(text(dir.path())).unwrap();
         let file = [dir.path().join("a.txt")];

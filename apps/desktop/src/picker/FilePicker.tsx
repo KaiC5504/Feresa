@@ -280,7 +280,8 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
     }
     if (event.altKey && event.key === "ArrowUp") {
       event.preventDefault();
-      return up();
+      if (!event.repeat) up();
+      return;
     }
     if (event.ctrlKey || event.altKey || event.metaKey || typing()) return;
     const inFilter = event.target === filterBox;
@@ -323,10 +324,14 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
   function leaveTyping() {
     if (!typing()) return;
     stopWaiting();
+    const top = firstRow() * ROW_H;
+    const back = failed() !== undefined && listing() !== undefined;
     batch(() => {
       setTyping(false);
-      if (listing() !== undefined) setFailed();
+      if (back) setFailed();
     });
+    // The message stood where the list was, so this is a new one, at its top.
+    if (back && list !== undefined) list.scrollTop = top;
     const home = place("home") ?? opened()?.drives[0];
     if (listing() === undefined && home !== undefined) void go(home);
   }
@@ -423,6 +428,8 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
                     aria-label="Path"
                     spellcheck={false}
                     value={path()}
+                    // An answer to what stood here before must not replace what is typed now.
+                    onInput={stopWaiting}
                     onKeyDown={onTypedKey}
                     onBlur={(event) => {
                       // Leaving for another window to copy a path keeps the field open to paste it in.

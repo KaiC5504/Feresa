@@ -340,6 +340,51 @@ describe("getting around", () => {
     await p.key(" ");
     await p.key(" ", { repeat: true });
     expect(p.row(/Fonts/).getAttribute("aria-selected")).toBe("true");
+    await p.key("ArrowUp", { altKey: true, repeat: true });
+    expect(p.at()).toBe(DOWNLOADS);
+    fireEvent.click(p.dialog.querySelector(".disk-path")!);
+    await settle();
+    await p.key("Escape");
+    await p.key("Escape", { repeat: true });
+    expect(p.answer).not.toHaveBeenCalled();
+    await p.key("Escape");
+    expect(p.answer).toHaveBeenCalledExactlyOnceWith([]);
+  });
+
+  it("escape_from_a_failed_path_shows_the_list_where_it_was", async () => {
+    const p = await show("files");
+    await p.click(p.place("D:"));
+    await p.click(p.row(/Many files/));
+    const list = p.dialog.querySelector(".disk-list")!;
+    list.scrollTop = 34 * 4000;
+    fireEvent.scroll(list);
+    await p.type(String.raw`D:\nope`);
+    p.inside.getByRole("alert");
+    await p.key("Escape");
+    expect(p.dialog.querySelector(".disk-list")!.scrollTop).toBe(34 * 4000);
+    expect(p.names()).toContain("file 4001.txt");
+  });
+
+  it("an_answer_to_a_path_since_corrected_does_not_count", async () => {
+    const disk = createFakeDisk();
+    const p = await show("files", disk);
+    const read = disk.listFolder;
+    let arrive = () => {};
+    disk.listFolder = async (id, path) => {
+      await new Promise<void>((resolve) => (arrive = resolve));
+      return read(id, path);
+    };
+    for (const slow of [String.raw`D:\nope`, String.raw`D:\Repos`]) {
+      await p.type(slow);
+      const typed = document.activeElement as HTMLInputElement;
+      fireEvent.input(typed, { target: { value: String.raw`D:\Repos\Apps` } });
+      arrive();
+      await settle();
+      expect(document.activeElement).toBe(typed);
+      expect(typed.value).toBe(String.raw`D:\Repos\Apps`);
+      expect(p.inside.queryByRole("alert")).toBeNull();
+      await p.key("Escape");
+    }
   });
 
   it("a_late_listing_leaves_the_path_being_typed_alone", async () => {
