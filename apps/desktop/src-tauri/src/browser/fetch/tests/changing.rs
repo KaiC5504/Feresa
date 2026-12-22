@@ -89,10 +89,15 @@ fn never_agreeing(bytes: Vec<u8>, habits: Habits) -> Server {
 }
 
 fn asked_for_the_whole(server: &Server) -> bool {
+    times_asked_for_the_whole(server) > 0
+}
+
+fn times_asked_for_the_whole(server: &Server) -> usize {
     let asked = server.asked();
     asked
         .iter()
-        .any(|asked| !asked.headers.contains_key("range"))
+        .filter(|asked| !asked.headers.contains_key("range"))
+        .count()
 }
 
 #[test]
@@ -134,17 +139,86 @@ fn one_answer_that_is_cut_starts_from_the_first_byte() {
 }
 
 #[test]
-fn a_page_in_place_of_the_file_is_not_the_file() {
-    let zip = "Content-Type: application/zip";
-    let server = Server::start(Served::new(noise(12 * MB), &[ETAG, zip]), slow(4 * MB));
+fn a_server_that_always_cuts_the_one_answer_is_not_asked_for_ever() {
+    let server = never_agreeing(
+        noise(12 * MB),
+        Habits {
+            cut_after: Some(2 * MB),
+            ..slow(16 * MB)
+        },
+    );
     let folder = TempDir::new().unwrap();
-    let download = begun(&server, &folder, pace(2));
-    download.until(|progress| progress.received > MB as u64);
+    // Long enough for the waits between two attempts to become as long as they get.
+    let patient = Pace {
+        lost: Duration::from_secs(30),
+        ..pace(1)
+    };
+    let end = begun(&server, &folder, patient).end();
+    assert_eq!((end.state, end.received), (State::Paused, 0));
+    // The one that got furthest, and five that got no further.
+    assert_eq!(times_asked_for_the_whole(&server), 6);
+}
+
+#[test]
+fn one_answer_that_is_cut_late_has_the_time_to_come_again() {
+    let bytes = noise(12 * MB);
+    let server = never_agreeing(
+        bytes.clone(),
+        Habits {
+            silent_after: Some(11 * MB),
+            ..slow(3 * MB)
+        },
+    );
+    let folder = TempDir::new().unwrap();
+    let impatient = Pace {
+        stall: Duration::from_millis(500),
+        lost: Duration::from_millis(2500),
+        ..pace(1)
+    };
+    assert_same(&begun(&server, &folder, impatient).done(), &bytes);
+    assert_eq!(times_asked_for_the_whole(&server), 2);
+}
+
+const PAGE: [&str; 2] = ["ETag: \"page\"", "Content-Type: text/html; charset=utf-8"];
+
+#[test]
+fn a_page_in_place_of_the_file_is_not_the_file() {
+    let bytes = noise(12 * MB);
+    for sends_parts in [false, true] {
+        let file = Served::new(bytes.clone(), &[ETAG, ZIP]);
+        let server = Server::start(file.clone(), slow(4 * MB));
+        let folder = TempDir::new().unwrap();
+        let download = begun(&server, &folder, pace(2));
+        download.until(|progress| progress.received > MB as u64);
+        let received = download.pause().received;
+        *server.site.file.lock().unwrap() = Served::new(noise(3000), &PAGE);
+        let whole_every = if sends_parts { 0 } else { 1 };
+        server.site.whole_every.store(whole_every, SeqCst);
+        let end = resumed(&folder, pace(2)).end();
+        assert!(matches!(end.state, State::Failed(_)), "{end:?}");
+        assert_eq!(names(&folder), ["setup.zip.part", "setup.zip.part.json"]);
+        if sends_parts {
+            assert_eq!(end.received, received);
+            // Signed in again.
+            *server.site.file.lock().unwrap() = file;
+            let sent = server.site.sent.load(SeqCst);
+            assert_same(&resumed(&folder, pace(2)).done(), &bytes);
+            let again = server.site.sent.load(SeqCst) - sent;
+            assert!(again < bytes.len() as u64, "sent {again} bytes");
+        }
+    }
+}
+
+#[test]
+fn a_page_in_place_of_the_one_answer_is_not_the_file() {
+    let server = never_agreeing(noise(12 * MB), slow(4 * MB));
+    server.site.file.lock().unwrap().version = vec![ZIP.to_string()];
+    let folder = TempDir::new().unwrap();
+    let download = begun(&server, &folder, pace(1));
+    soon(|| asked_for_the_whole(&server));
     download.pause();
-    let page = ["ETag: \"page\"", "Content-Type: text/html; charset=utf-8"];
-    *server.site.file.lock().unwrap() = Served::new(noise(3000), &page);
-    server.site.whole_every.store(1, SeqCst);
-    let end = resumed(&folder, pace(2)).end();
+    *server.site.file.lock().unwrap() = Served::new(noise(3000), &PAGE[1..]);
+    let end = resumed(&folder, pace(1)).end();
     assert!(matches!(end.state, State::Failed(_)), "{end:?}");
     assert_eq!(names(&folder), ["setup.zip.part", "setup.zip.part.json"]);
 }
