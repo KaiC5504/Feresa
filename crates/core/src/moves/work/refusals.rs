@@ -2,92 +2,128 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::Context;
 
-use super::refs::{has_commit, on_branch};
-use super::settings::get;
-use super::{LONG, entries, line, on_disk, paths, run, settled};
+use super::packing::Bench;
+use super::refs::{has_commit, head_of};
+use super::settings::Settings;
+use super::upstream::{Tips, tips_of};
+use super::{
+    Entry, HEADS, LONG, entries, git_dir_of, objects, on_disk, paths, run, settled, shared_by,
+};
 use crate::git;
 use crate::moves::{is_sign_in_file, never_sent};
+use crate::worktrees;
 
 /// Why this folder's work cannot be moved, as a sentence for the owner.
 pub async fn refuse_reason(folder: &Path) -> anyhow::Result<Option<String>> {
-    git::with_limit(LONG, reason_against(folder)).await
+    let looked = git::with_limit(LONG, look(folder)).await?;
+    Ok(looked.err())
 }
 
-async fn reason_against(folder: &Path) -> anyhow::Result<Option<String>> {
+/// A folder whose work can be moved, with all that finding this out has told of it.
+pub(super) struct Looked<'a> {
+    /// Holds a copy of the index, which `tracked` lists.
+    pub(super) bench: Bench<'a>,
+    pub(super) tracked: Vec<Entry>,
+    pub(super) branch: String,
+    pub(super) head: String,
+    pub(super) tips: Tips,
+    pub(super) settings: Settings,
+}
+
+/// The folder, or why its work cannot be moved, as a sentence for the owner.
+pub(super) async fn look(folder: &Path) -> anyhow::Result<Result<Looked<'_>, String>> {
+    let refused = |why: &str| Ok(Err(why.to_owned()));
     if !git::is_repo(folder) {
-        return Ok(Some(
-            "This session's folder is not a git repository, so it cannot be moved.".into(),
-        ));
+        return refused("This session's folder is not a git repository, so it cannot be moved.");
     }
-    let git_dir = PathBuf::from(line(folder, &["rev-parse", "--absolute-git-dir"]).await?);
+    let git_dir = git_dir_of(folder)?;
+    let common = shared_by(&git_dir)?;
     if let Some(what) = unfinished(&git_dir) {
-        return Ok(Some(format!(
+        return Ok(Err(format!(
             "A {what} is not finished in this folder. Finish it or abort it, then move."
         )));
     }
-    if !has_commit(folder, "HEAD").await? {
-        return Ok(Some(
-            "This project has no commits yet. Make the first one, then move.".into(),
-        ));
+    let on = head_of(&git_dir).await;
+    let on = on.with_context(|| format!("git cannot say what {} is on", folder.display()))?;
+    let Some(branch) = on.strip_prefix(HEADS).map(str::to_owned) else {
+        return refused(
+            "This folder is not on a branch (git calls it a detached HEAD). Switch to a branch, then move.",
+        );
+    };
+    let mut tips = tips_of(folder, &common, &branch).await?;
+    let head = match tips.head.take() {
+        Some(head) => head,
+        // Listed under another spelling, such as `topic` when the folder is on `TOPIC`.
+        None if has_commit(folder, "HEAD").await? => worktrees::rev(folder, "HEAD").await?,
+        None => {
+            return refused("This project has no commits yet. Make the first one, then move.");
+        }
+    };
+    if is_shallow(&common)? {
+        return refused(
+            "This project is a shallow clone, without its whole history. Run `git fetch --unshallow`, then move.",
+        );
     }
-    if on_branch(folder).await?.is_none() {
-        return Ok(Some(
-            "This folder is not on a branch (git calls it a detached HEAD). Switch to a branch, then move."
-                .into(),
-        ));
+    let (settings, partial) = Settings::read_with_partial(folder).await?;
+    if partial {
+        return refused(
+            "This project is a partial clone, without all of its files' history, so it cannot be moved.",
+        );
     }
-    if is_shallow(folder).await? {
-        return Ok(Some(
-            "This project is a shallow clone, without its whole history. Run `git fetch --unshallow`, then move."
-                .into(),
-        ));
-    }
-    if is_partial(folder).await? {
-        return Ok(Some(
-            "This project is a partial clone, without all of its files' history, so it cannot be moved."
-                .into(),
-        ));
-    }
-    let listed = settled(folder, &["ls-files", "-v", "-s", "-z"]).await?;
-    let tracked = entries(&listed);
+    let bench = Bench::new(folder, git_dir, &head)?;
+    bench.copy_index()?;
+    let listed = ["ls-files", "-v", "-s", "-z"];
+    let tracked = entries(&bench.raw(Bench::COPY, &listed, &[]).await?);
     if let Some(entry) = tracked.iter().find(|entry| entry.stage != "0") {
-        return Ok(Some(format!(
+        return Ok(Err(format!(
             "Some files still have conflicts, such as {}. Resolve them, then move.",
             entry.path
         )));
     }
     if let Some(entry) = tracked.iter().find(|entry| entry.mode == "160000") {
-        return Ok(Some(format!(
+        return Ok(Err(format!(
             "This project has a submodule at {}, and projects with submodules cannot be moved.",
             entry.path
         )));
     }
     let untracked = paths(&settled(folder, &["ls-files", "-o", "--exclude-standard", "-z"]).await?);
-    let mut all: Vec<String> = tracked.into_iter().map(|entry| entry.path).collect();
+    let mut all: Vec<String> = tracked.iter().map(|entry| entry.path.clone()).collect();
     let look = {
         let (folder, tracked) = (folder.to_path_buf(), all.clone());
         let untracked = untracked.clone();
         move || trouble_on_disk(&folder, &tracked, &untracked)
     };
     if let Some(reason) = tokio::task::spawn_blocking(look).await? {
-        return Ok(Some(reason));
+        return Ok(Err(reason));
     }
-    if uses_lfs(folder, &all, &untracked).await? {
-        return Ok(Some(
-            "This project uses Git LFS, and projects with Git LFS cannot be moved.".into(),
-        ));
+    if uses_lfs(folder, &common, &tracked, &untracked).await? {
+        return refused("This project uses Git LFS, and projects with Git LFS cannot be moved.");
     }
     all.extend(untracked);
-    unsent_key(folder, &all).await
+    if let Some(reason) = unsent_key(folder, &tracked, &all).await? {
+        return Ok(Err(reason));
+    }
+    Ok(Ok(Looked {
+        bench,
+        tracked,
+        branch,
+        head,
+        tips,
+        settings,
+    }))
 }
 
 /// A signing key or a sign-in file that would travel with the work in progress: one git does not
 /// ignore, and that is not as the last commit has it.
-async fn unsent_key(folder: &Path, files: &[String]) -> anyhow::Result<Option<String>> {
+async fn unsent_key(
+    folder: &Path,
+    tracked: &[Entry],
+    files: &[String],
+) -> anyhow::Result<Option<String>> {
     let mut keys: Vec<_> = files.to_vec();
     keys.retain(|path| never_sent(&folder.join(path)).is_some());
     if keys.is_empty() {
@@ -115,11 +151,10 @@ async fn unsent_key(folder: &Path, files: &[String]) -> anyhow::Result<Option<St
         )));
     }
     let same = |path: &String, id: &str| committed.get(path).is_some_and(|it| it == id);
-    let listed = settled(folder, &["ls-files", "-v", "-s", "-z"]).await?;
-    let staged = entries(&listed)
-        .into_iter()
+    let staged = tracked
+        .iter()
         .find(|entry| keys.contains(&entry.path) && !same(&entry.path, &entry.id));
-    let mut changed = staged.map(|entry| entry.path);
+    let mut changed = staged.map(|entry| entry.path.clone());
     keys.retain(|key| on_disk(folder, key));
     if changed.is_none() && !keys.is_empty() {
         // Hashed from the files, since git's own comparison trusts times and sizes.
@@ -157,13 +192,9 @@ pub(super) fn unfinished(git_dir: &Path) -> Option<&'static str> {
     .map(|(_, what)| what)
 }
 
-pub(super) async fn is_shallow(repo: &Path) -> anyhow::Result<bool> {
-    Ok(line(repo, &["rev-parse", "--is-shallow-repository"]).await? == "true")
-}
-
-pub(super) async fn is_partial(repo: &Path) -> anyhow::Result<bool> {
-    let keys = r"^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$";
-    Ok(get(repo, &["--get-regexp", keys]).await?.is_some())
+/// Git lists the commits a shallow clone ends at in a file, and deletes it with the last one.
+pub(super) fn is_shallow(common: &Path) -> anyhow::Result<bool> {
+    Ok(common.join("shallow").try_exists()?)
 }
 
 /// What `git add` would fail on, or would silently take or leave behind.
@@ -213,7 +244,12 @@ fn trouble_on_disk(folder: &Path, tracked: &[String], untracked: &[String]) -> O
     None
 }
 
-async fn uses_lfs(folder: &Path, tracked: &[String], untracked: &[String]) -> anyhow::Result<bool> {
+async fn uses_lfs(
+    folder: &Path,
+    common: &Path,
+    tracked: &[Entry],
+    untracked: &[String],
+) -> anyhow::Result<bool> {
     let read = |file: &Path| match std::fs::read(file) {
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
         text => text
@@ -221,21 +257,20 @@ async fn uses_lfs(folder: &Path, tracked: &[String], untracked: &[String]) -> an
             .with_context(|| format!("reading {}", file.display())),
     };
     let mut rules = Vec::new();
-    let info = [
-        "rev-parse",
-        "--path-format=absolute",
-        "--git-path",
-        "info/attributes",
-    ];
-    rules.extend(read(Path::new(&line(folder, &info).await?))?);
-    let is_rules = |path: &&String| *path == ".gitattributes" || path.ends_with("/.gitattributes");
-    for path in tracked.iter().filter(is_rules) {
-        rules.push(match read(&folder.join(path))? {
-            Some(text) => text,
-            None => settled(folder, &["cat-file", "blob", &format!(":{path}")]).await?,
-        });
+    rules.extend(read(&common.join("info/attributes"))?);
+    let is_rules = |path: &str| path == ".gitattributes" || path.ends_with("/.gitattributes");
+    let mut absent = Vec::new();
+    for entry in tracked.iter().filter(|entry| is_rules(&entry.path)) {
+        match read(&folder.join(&entry.path))? {
+            Some(text) => rules.push(text),
+            None => absent.push(entry.id.as_str()),
+        }
     }
-    for path in untracked.iter().filter(is_rules) {
+    for text in objects(folder, &absent).await? {
+        let (_, text) = text.context("git lacks a .gitattributes that is not in the folder")?;
+        rules.push(text);
+    }
+    for path in untracked.iter().filter(|path| is_rules(path)) {
         rules.extend(read(&folder.join(path))?);
     }
     Ok(rules.iter().any(|text| {

@@ -19,10 +19,8 @@ const SHARDS = {
   server: { claims: ["feresa-core:server", "feresa-core:mcp", "feresa-core:drafts", "feresa-core:order", "feresa-core:save_point"], threads: 8 },
   reattach: { claims: ["feresa-core:reattach", "feresa-core:backups", "feresa-core:changes"], fakeClaude: true, threads: 8 },
   moves: { claims: ["feresa-core:moves", "feresa-core:locked", "feresa-core:carry_rest"], fakeClaude: true, threads: 8 },
-  "carry-1": { claims: ["feresa-core:carry_work"], part: "1/4", threads: 8 },
-  "carry-2": { claims: ["feresa-core:carry_work"], part: "2/4", threads: 8 },
-  "carry-3": { claims: ["feresa-core:carry_work"], part: "3/4", threads: 8 },
-  "carry-4": { claims: ["feresa-core:carry_work"], part: "4/4", threads: 8 },
+  "carry-1": { claims: ["feresa-core:carry_work"], part: "1/2", threads: 8 },
+  "carry-2": { claims: ["feresa-core:carry_work"], part: "2/2", threads: 8 },
   core: { claims: ["feresa-core:*"], threads: 8 },
   crates: { claims: ["*"], threads: 8, optimised: ["feresa-agents", "memchr", "serde_core", "serde_json"] },
 };

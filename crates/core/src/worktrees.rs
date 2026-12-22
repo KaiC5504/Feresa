@@ -325,35 +325,30 @@ pub(crate) async fn free_branch(
     root: &Path,
     name: &str,
 ) -> anyhow::Result<(String, PathBuf)> {
-    let name = outside_others(&branches(repo).await?, name);
-    for n in 1.. {
-        let branch = numbered(&name, n);
-        let path = root.join(branch.replace('/', "-"));
-        if path.exists() || name_taken(repo, &branch).await? {
-            continue;
-        }
-        return Ok((branch, path));
-    }
-    unreachable!("the numbered names never run out")
+    Ok(free_among(&branches(repo).await?, root, name))
 }
 
-/// `free_branch` for a folder that is there already. `besides` is the branch that gets the name,
+/// `free_branch` where these are all the branches there are.
+pub(crate) fn free_among(branches: &[String], root: &Path, name: &str) -> (String, PathBuf) {
+    let name = outside_others(branches, name);
+    (1..)
+        .map(|n| numbered(&name, n))
+        .map(|branch| (root.join(branch.replace('/', "-")), branch))
+        .find(|(path, branch)| !path.exists() && !taken(branches, branch))
+        .map(|(path, branch)| (branch, path))
+        .expect("the numbered names never run out")
+}
+
+/// `free_among` for a folder that is there already. `besides` is the branch that gets the name,
 /// which is not in its own way.
-pub(crate) async fn free_name(
-    repo: &Path,
-    name: &str,
-    besides: Option<&str>,
-) -> anyhow::Result<String> {
-    let mut others = branches(repo).await?;
+pub(crate) fn free_name(branches: &[String], name: &str, besides: Option<&str>) -> String {
+    let mut others = branches.to_vec();
     others.retain(|branch| Some(branch.as_str()) != besides);
     let name = outside_others(&others, name);
-    for n in 1.. {
-        let branch = numbered(&name, n);
-        if !taken(&others, &branch) {
-            return Ok(branch);
-        }
-    }
-    unreachable!("the numbered names never run out")
+    (1..)
+        .map(|n| numbered(&name, n))
+        .find(|branch| !taken(&others, branch))
+        .expect("the numbered names never run out")
 }
 
 /// `topic-a` for `topic/a` where there is a branch `topic`, which leaves no room for branches
@@ -372,10 +367,6 @@ fn outside_others(branches: &[String], name: &str) -> String {
 /// Whether a new branch of this name would meet one already there. Windows keeps a branch in a
 /// file of its name, so `fix` and `Fix` are one branch there, and `fix` cannot sit beside
 /// `fix/a`.
-async fn name_taken(repo: &Path, name: &str) -> anyhow::Result<bool> {
-    Ok(taken(&branches(repo).await?, name))
-}
-
 fn taken(branches: &[String], name: &str) -> bool {
     let name = name.to_lowercase();
     let under = format!("{name}/");
@@ -385,19 +376,20 @@ fn taken(branches: &[String], name: &str) -> bool {
     })
 }
 
-/// Where files go by any spelling, `git switch TOPIC` is on the branch `topic` and says `TOPIC`.
-pub(crate) async fn spelling(repo: &Path) -> anyhow::Result<fn(&str, &str) -> bool> {
+/// Whether two names are one branch here. Where files go by any spelling, `git switch TOPIC` is on
+/// the branch `topic` and says `TOPIC`.
+pub(crate) async fn same_name(repo: &Path, a: &str, b: &str) -> anyhow::Result<bool> {
+    // What the repository goes by matters only between names that differ in nothing else.
+    if a == b || a.to_lowercase() != b.to_lowercase() {
+        return Ok(a == b);
+    }
     let args = ["config", "--type=bool", "core.ignorecase"];
     let said = git::output(repo, &args).await?;
     // Exits 1 when it is not set.
     if said.status.code() != Some(1) {
         git::succeeded(repo, &args, said.status, &said.stderr)?;
     }
-    Ok(if said.stdout.trim_ascii() == b"true" {
-        |a, b| a.to_lowercase() == b.to_lowercase()
-    } else {
-        |a, b| a == b
-    })
+    Ok(said.stdout.trim_ascii() == b"true")
 }
 
 pub(crate) async fn branches(repo: &Path) -> anyhow::Result<Vec<String>> {
@@ -422,11 +414,14 @@ pub(crate) fn free_folder(root: &Path, branch: &str) -> PathBuf {
 
 pub(crate) async fn checked_out(repo: &Path, branch: &str) -> anyhow::Result<bool> {
     let list = git::run(repo, &["worktree", "list", "--porcelain"]).await?;
-    let same = spelling(repo).await?;
-    Ok(String::from_utf8_lossy(&list)
-        .lines()
-        .filter_map(|line| line.trim_end().strip_prefix("branch refs/heads/"))
-        .any(|used| same(used, branch)))
+    for line in String::from_utf8_lossy(&list).lines() {
+        if let Some(used) = line.trim_end().strip_prefix("branch refs/heads/")
+            && same_name(repo, used, branch).await?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 async fn fetch(repo: &Path, specs: &[String]) -> anyhow::Result<()> {

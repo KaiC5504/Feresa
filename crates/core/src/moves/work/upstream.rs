@@ -5,13 +5,14 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use super::refs::{move_back, move_ref, moved_by, value_of};
-use super::settings::{self, Setting};
+use super::refs::{Refs, move_back, move_ref, moved_by, value_of};
+use super::settings::{Setting, Settings};
 use super::{HEADS, is_object_id, run, trimmed};
 use crate::git;
 use crate::worktrees;
 
 const MERGE: &str = "merge";
+pub(super) const ORIGIN: &str = "refs/remotes/origin/";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct Upstream {
@@ -32,27 +33,74 @@ pub(super) struct Fetched {
     was: Option<String>,
 }
 
+/// A branch, what it follows and `origin`'s default branch, all of one moment.
+#[derive(Default)]
+pub(super) struct Tips {
+    /// The branch's newest commit.
+    pub(super) head: Option<String>,
+    /// The remote, and the branch's name there.
+    follows: Option<(String, String)>,
+    tip: Option<String>,
+    /// Such as `origin/main`.
+    pub(super) base: Option<String>,
+}
+
+pub(super) async fn tips_of(folder: &Path, common: &Path, branch: &str) -> anyhow::Result<Tips> {
+    let format = [
+        "%(refname)",
+        "%(objectname)",
+        "%(symref)",
+        "%(upstream:remotename)",
+        "%(upstream:remoteref)",
+        "%(upstream)",
+    ];
+    let format = format!("--format={}", format.join("%00"));
+    let branch = format!("{HEADS}{branch}");
+    let args = ["for-each-ref", &format, &branch, ORIGIN];
+    let said = String::from_utf8_lossy(&git::run(folder, &args).await?).into_owned();
+    let refs: Vec<[&str; 6]> = said
+        .lines()
+        .filter_map(|line| line.split('\0').collect::<Vec<_>>().try_into().ok())
+        .collect();
+    let of = |name: &str| refs.iter().find(|it| it[0] == name);
+    let mut tips = Tips::default();
+    if let Some([_, id, _, remote, there, here]) = of(&branch) {
+        tips.head = Some((*id).to_owned());
+        tips.follows = Some(((*remote).to_owned(), (*there).to_owned()));
+        tips.tip = match of(here) {
+            Some(it) => Some(it[1].to_owned()),
+            None if here.is_empty() || here.starts_with(ORIGIN) => None,
+            None => value_of(folder, here).await?,
+        };
+    }
+    let base = of(&format!("{ORIGIN}HEAD")).and_then(|it| it[2].strip_prefix("refs/remotes/"));
+    tips.base = match base {
+        Some(base) => Some(base.to_owned()),
+        // Git does not list it while the branch it names is gone. Its file tells that it is there,
+        // except where refs are kept in tables.
+        None if common.join(ORIGIN).join("HEAD").exists() || common.join("reftable").exists() => {
+            worktrees::origin_head(folder).await?
+        }
+        None => None,
+    };
+    Ok(tips)
+}
+
 /// What the branch follows, when that is on `origin`.
-pub(super) async fn upstream_of(folder: &Path, branch: &str) -> anyhow::Result<Option<Upstream>> {
-    let format = "--format=%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream)";
-    let branch = format!("refs/heads/{branch}");
-    let said = trimmed(&git::run(folder, &["for-each-ref", format, &branch]).await?);
-    let mut parts = said.split('\0');
-    let (Some("origin"), Some(there), Some(here)) = (parts.next(), parts.next(), parts.next())
-    else {
+pub(super) async fn upstream_of(folder: &Path, tips: Tips) -> anyhow::Result<Option<Upstream>> {
+    let Some((remote, there)) = tips.follows else {
         return Ok(None);
     };
-    let Some(name) = there.strip_prefix("refs/heads/") else {
+    let Some(name) = there.strip_prefix(HEADS).filter(|_| remote == "origin") else {
         return Ok(None);
     };
-    let tip = value_of(folder, here).await?;
     let Some(origin) = origin_of(folder).await? else {
         return Ok(None);
     };
     Ok(Some(Upstream {
         origin,
         branch: name.to_owned(),
-        tip,
+        tip: tips.tip,
     }))
 }
 
@@ -90,6 +138,8 @@ fn without_login(address: &str) -> String {
 /// `origin` is another one, or there is none.
 pub(super) async fn plan(
     repo: &Path,
+    refs: &Refs,
+    settings: &Settings,
     now: &str,
     upstream: Option<Upstream>,
 ) -> anyhow::Result<(Vec<Setting>, Option<Fetched>)> {
@@ -100,31 +150,33 @@ pub(super) async fn plan(
         return Ok((Vec::new(), None));
     }
     let there = format!("{HEADS}{}", upstream.branch);
-    let valid = git::output(repo, &["check-ref-format", &there]).await?;
     anyhow::ensure!(
-        valid.status.success(),
+        git::is_ref_name(&there),
         "{:?} is not a branch name",
         upstream.branch
     );
     let fetched = match upstream.tip {
-        Some(tip) => fetched(repo, &upstream.branch, tip).await?,
+        Some(tip) => fetched(repo, refs, &upstream.branch, tip).await?,
         None => None,
     };
     let wanted = [("remote", "origin"), (MERGE, &there)];
-    Ok((settings::plan(repo, now, &wanted).await?, fetched))
+    Ok((settings.plan(now, &wanted)?, fetched))
 }
 
 /// Only forward: the receiving device may have fetched more recently than the sending one.
-async fn fetched(repo: &Path, name: &str, to: String) -> anyhow::Result<Option<Fetched>> {
+async fn fetched(
+    repo: &Path,
+    refs: &Refs,
+    name: &str,
+    to: String,
+) -> anyhow::Result<Option<Fetched>> {
     anyhow::ensure!(is_object_id(&to), "{to:?} is not a commit id");
-    let reference = format!("refs/remotes/origin/{name}");
-    let format = "--format=%(refname)";
-    let known = trimmed(&git::run(repo, &["for-each-ref", format, "refs/remotes/origin"]).await?);
-    if !known.lines().any(|known| known == reference) {
+    let reference = format!("{ORIGIN}{name}");
+    let Some(was) = refs.value_of(&reference).cloned() else {
         // One left from a branch long gone can be in the way: `fix` beside `fix/a`, or on Windows
         // `Fix`. Its place is for the next fetch to clear.
-        let wanted = format!("{}/", reference.to_lowercase());
-        let blocked = known.lines().any(|known| {
+        let wanted = format!("{}/", name.to_lowercase());
+        let blocked = refs.below(ORIGIN).iter().any(|known| {
             let known = format!("{}/", known.to_lowercase());
             known.starts_with(&wanted) || wanted.starts_with(&known)
         });
@@ -133,8 +185,7 @@ async fn fetched(repo: &Path, name: &str, to: String) -> anyhow::Result<Option<F
             to,
             was: None,
         }));
-    }
-    let was = worktrees::rev(repo, &reference).await?;
+    };
     let forward = was != to && worktrees::is_ancestor(repo, &was, &to).await?;
     Ok(forward.then_some(Fetched {
         reference,

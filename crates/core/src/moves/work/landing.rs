@@ -10,16 +10,16 @@ use super::arriving::{ignored_with, tree_here};
 use super::index::IndexLock;
 use super::lineage::{self, Lineage};
 use super::mark::{self, Step};
-use super::packing::{Bench, Notes, Trees, notes_of, saved_as};
-use super::refs::{self, git_dirs, has_commit, move_back, move_ref, used_elsewhere, value_of};
+use super::packing::{Bench, Notes, Trees, holding};
+use super::refs::{self, Refs, git_dirs, move_back, move_ref, used_elsewhere, value_of};
 use super::refusals::unfinished;
-use super::settings::{self, Setting};
+use super::settings::{self, Setting, Settings};
 use super::swap::{Stamps, Swap, clean_up};
 use super::undoing::{Undone, undo};
-use super::upstream::{self, Fetched, fetch};
+use super::upstream::{self, Fetched, ORIGIN, fetch};
 use super::{
-    FETCH, HEADS, LONG, MOVE_REFS, Work, common_dir, differences, files_of, is_object_id, on_disk,
-    settled, text, tree_of,
+    FETCH, HEADS, LONG, MOVE_REFS, Work, commits, common_dir, differences, files_of, git_dir_of,
+    is_object_id, on_disk, settled, text, there,
 };
 use crate::git;
 use crate::worktrees;
@@ -132,10 +132,10 @@ async fn install_it(
     to: Landing,
     record: impl FnOnce(&WorkUndo) -> anyhow::Result<()>,
 ) -> anyhow::Result<Landed> {
-    receive(&to.repo, bundle, work).await?;
-    let mut way_back = plan(work, to).await?;
+    let (sent, notes) = receive(&to.repo, bundle, work).await?;
+    let mut way_back = plan(work, &sent, &notes, to).await?;
     record(&way_back)?;
-    let left = match land(&way_back, work).await {
+    let left = match land(&way_back, &notes).await {
         Ok(left) => left,
         Err(err) => {
             return Err(match undo(&way_back).await {
@@ -161,8 +161,9 @@ async fn install_it(
     })
 }
 
-/// Brings the bundle's objects in, without a ref or anything else the owner would see.
-async fn receive(repo: &Path, bundle: &Path, work: &Work) -> anyhow::Result<()> {
+/// Brings the bundle's objects in, without a ref or anything else the owner would see, and
+/// answers what they hold.
+async fn receive(repo: &Path, bundle: &Path, work: &Work) -> anyhow::Result<(Trees, Notes)> {
     for id in [&work.head, &work.staged, &work.work] {
         anyhow::ensure!(is_object_id(id), "{id:?} is not a commit id");
     }
@@ -179,22 +180,28 @@ async fn receive(repo: &Path, bundle: &Path, work: &Work) -> anyhow::Result<()> 
     let mut args = FETCH.to_vec();
     args.extend(["--no-tags", bundle, reference]);
     settled(repo, &args).await?;
-    for (child, parent) in [(&work.work, &work.staged), (&work.staged, &work.head)] {
+    let [staged, all] = commits(repo, [&work.staged, &work.work]).await?;
+    let (staged, all) = (there(staged)?, there(all)?);
+    for (child, parent) in [(&all, &work.staged), (&staged, &work.head)] {
         anyhow::ensure!(
-            worktrees::rev(repo, &format!("{child}^")).await? == *parent,
+            child.parent()? == *parent,
             "the bundle's commits do not fit together"
         );
     }
-    Ok(())
+    let sent = Trees {
+        staged: staged.tree()?,
+        work: all.tree()?,
+    };
+    Ok((sent, Notes::of(&all)?))
 }
 
 /// Decides where the work goes, changing nothing.
-async fn plan(work: &Work, to: Landing) -> anyhow::Result<WorkUndo> {
+async fn plan(work: &Work, sent: &Trees, notes: &Notes, to: Landing) -> anyhow::Result<WorkUndo> {
     let repo = to.repo;
-    let notes = notes_of(&repo, &work.work).await?;
+    let files = files_of(&repo, &sent.work).await?;
     let lands = Trees {
-        staged: tree_of(&repo, &work.staged).await?,
-        work: tree_here(&repo, work, &notes).await?,
+        staged: sent.staged.clone(),
+        work: tree_here(&repo, sent, &files, notes).await?,
     };
     let lineage = Lineage {
         line: work.line.clone(),
@@ -205,7 +212,7 @@ async fn plan(work: &Work, to: Landing) -> anyhow::Result<WorkUndo> {
         "{:?} is not a branch's line",
         lineage.line
     );
-    let mut upstream = notes.upstream;
+    let mut upstream = notes.upstream.clone();
     let (name, place) = match to.place {
         LandingPlace::New { branch } => (branch, None),
         LandingPlace::Back { folder, last } => {
@@ -220,10 +227,14 @@ async fn plan(work: &Work, to: Landing) -> anyhow::Result<WorkUndo> {
                 // It lands under a made-up name elsewhere, which is not for `main` to follow.
                 upstream = None;
             }
-            let renamed = !in_project
-                && its_own
-                && has_commit(&repo, &last.work).await?
-                && notes_of(&repo, &last.work).await?.name != notes.name;
+            let last_work = match !in_project && its_own {
+                true => commits(&repo, [&last.work]).await?,
+                false => [None],
+            };
+            let renamed = match &last_work {
+                [Some(last)] => Notes::of(last)?.name != notes.name,
+                [None] => false,
+            };
             let name = if renamed {
                 notes.name.clone()
             } else if its_own && (place.is_some() || !in_project) {
@@ -239,27 +250,30 @@ async fn plan(work: &Work, to: Landing) -> anyhow::Result<WorkUndo> {
         }
     };
     for name in [&name, &notes.name] {
-        let valid = git::output(&repo, &["check-ref-format", "--branch", name]).await?;
-        anyhow::ensure!(valid.status.success(), "{name:?} is not a branch name");
+        let valid = git::is_ref_name(name) && name != "HEAD";
+        anyhow::ensure!(valid, "{name:?} is not a branch name");
     }
+    let refs = Refs::read(&repo, &[HEADS, ORIGIN]).await?;
+    let settings_now = Settings::read(&repo).await?;
+    let branches = refs.below(HEADS);
     let root = worktrees::worktrees_root(&repo)?;
     let (branch, branch_was, folder, place) = match place {
         Some((folder, mut place, true)) => {
             let head = place.was.head.clone();
             place.rewritten = !worktrees::is_ancestor(&repo, &head, &work.head).await?;
             let name = if place.renamed {
-                worktrees::free_name(&repo, &name, Some(&place.was.branch)).await?
+                worktrees::free_name(&branches, &name, Some(&place.was.branch))
             } else {
                 name
             };
             (name, Some(head), folder, Some(place))
         }
         place => {
-            let was = own_branch(&repo, &name, work, &lineage).await?;
+            let was = own_branch(&repo, &refs, &settings_now, &name, work, &lineage).await?;
             match (place, &was) {
                 (Some((folder, place, _)), Some(_)) => (name, was, folder, Some(place)),
                 (Some((folder, place, _)), None) => {
-                    let name = worktrees::free_name(&repo, &name, None).await?;
+                    let name = worktrees::free_name(&branches, &name, None);
                     (name, None, folder, Some(place))
                 }
                 (None, Some(_)) => {
@@ -267,7 +281,7 @@ async fn plan(work: &Work, to: Landing) -> anyhow::Result<WorkUndo> {
                     (name, was, folder, None)
                 }
                 (None, None) => {
-                    let (name, folder) = worktrees::free_branch(&repo, &root, &name).await?;
+                    let (name, folder) = worktrees::free_among(&branches, &root, &name);
                     (name, None, folder, None)
                 }
             }
@@ -278,8 +292,9 @@ async fn plan(work: &Work, to: Landing) -> anyhow::Result<WorkUndo> {
         Some(place) if place.renamed => &place.was.branch,
         _ => &branch,
     };
-    let (mut settings, fetched) = upstream::plan(&repo, now, upstream).await?;
-    settings.extend(lineage::settings(&repo, now, &branch, &lineage).await?);
+    let (mut settings, fetched) =
+        upstream::plan(&repo, &refs, &settings_now, now, upstream).await?;
+    settings.extend(lineage::plan(&settings_now, now, &branch, &lineage)?);
     let new_parents = match place {
         Some(_) => Vec::new(),
         None => folder
@@ -294,7 +309,7 @@ async fn plan(work: &Work, to: Landing) -> anyhow::Result<WorkUndo> {
         head: work.head.clone(),
         settings,
         fetched,
-        long_paths: long_paths(&repo, &folder, &lands.work).await?,
+        long_paths: long_paths(&repo, &folder, &files).await?,
         repo,
         folder,
         branch,
@@ -310,36 +325,36 @@ async fn plan(work: &Work, to: Landing) -> anyhow::Result<WorkUndo> {
 /// here under its own name, nobody has it checked out, and it only has to move forward.
 async fn own_branch(
     repo: &Path,
+    refs: &Refs,
+    settings: &Settings,
     name: &str,
     work: &Work,
     lineage: &Lineage,
 ) -> anyhow::Result<Option<String>> {
-    let branches = worktrees::branches(repo).await?;
-    let same = |branch: &&String| branch.to_lowercase() == name.to_lowercase();
-    if !branches.iter().any(|branch| branch == name) {
+    let Some(was) = refs.value_of(&format!("{HEADS}{name}")) else {
         return Ok(None);
-    }
+    };
+    let branches = refs.below(HEADS);
+    let same = |branch: &&String| branch.to_lowercase() == name.to_lowercase();
     // Another name is one made up for a session that worked in the project folder, and such a
     // session gets a branch of its own. Windows takes `Fix` and `fix` for one branch.
     let its_own =
-        name == lineage.name || lineage::line_of(repo, name).await?.as_ref() == Some(&lineage.line);
+        name == lineage.name || lineage::line_of(settings, name)?.as_ref() == Some(&lineage.line);
     if !its_own
         || branches.iter().filter(same).count() > 1
         || worktrees::checked_out(repo, name).await?
-        || held_by_a_rebase(repo).await?
+        || held_by_a_rebase(repo)?
     {
         return Ok(None);
     }
-    let was = worktrees::rev(repo, &format!("refs/heads/{name}")).await?;
-    Ok(worktrees::is_ancestor(repo, &was, &work.head)
-        .await?
-        .then_some(was))
+    let forward = *was == work.head || worktrees::is_ancestor(repo, was, &work.head).await?;
+    Ok(forward.then(|| was.clone()))
 }
 
 /// A rebase or bisect in any worktree detaches HEAD, so its branch does not count as checked out
 /// although it is in use.
-async fn held_by_a_rebase(repo: &Path) -> anyhow::Result<bool> {
-    Ok(git_dirs(repo).await?.iter().any(|dir| {
+fn held_by_a_rebase(repo: &Path) -> anyhow::Result<bool> {
+    Ok(git_dirs(repo)?.iter().any(|dir| {
         ["rebase-merge", "rebase-apply", "BISECT_LOG"]
             .iter()
             .any(|file| dir.join(file).try_exists().unwrap_or(true))
@@ -355,15 +370,15 @@ async fn reusable(
 ) -> anyhow::Result<Option<Place>> {
     if !git::is_repo(folder)
         || cut_from_its_repository(folder)
-        || worktrees::path_key(&common_dir(folder).await?)
-            != worktrees::path_key(&common_dir(repo).await?)
-        || !saved_as(folder, last).await?
+        || worktrees::path_key(&common_dir(folder)?) != worktrees::path_key(&common_dir(repo)?)
     {
         return Ok(None);
     }
-    let there = Bench::new(folder).await?;
+    let Some((there, was)) = holding(folder, last).await? else {
+        return Ok(None);
+    };
     let branch = format!("{HEADS}{}", last.branch);
-    let unlike = there.unlike(&tree_of(repo, &last.work).await?).await?;
+    let unlike = there.unlike(&was.work).await?;
     // A file kept out of the folder on purpose has nothing on the disk to change.
     if !unlike.is_empty() || used_elsewhere(repo, &branch, Some(&there.git_dir)).await? {
         return Ok(None);
@@ -377,7 +392,7 @@ async fn reusable(
         rewritten: false,
         mark_was: mark::read(&there.git_dir)?,
     };
-    for (kind, path) in differences(repo, &last.work, tree).await? {
+    for (kind, path) in differences(repo, &was.work, tree).await? {
         match kind {
             'A' => place.added.push(path),
             'D' => place.removed.push(path),
@@ -414,8 +429,12 @@ fn in_the_way(folder: &Path, path: &str) -> bool {
 
 /// Git on Windows takes a file with a path this long for deleted unless the repository says
 /// otherwise, and the next commit there would delete it.
-async fn long_paths(repo: &Path, folder: &Path, tree: &str) -> anyhow::Result<Option<LongPaths>> {
-    if !cfg!(windows) || !any_too_long(folder, &files_of(repo, tree).await?) {
+async fn long_paths(
+    repo: &Path,
+    folder: &Path,
+    files: &[String],
+) -> anyhow::Result<Option<LongPaths>> {
+    if !cfg!(windows) || !any_too_long(folder, files) {
         return Ok(None);
     }
     let set = settings::get(repo, &["--type=bool", "core.longpaths"]).await?;
@@ -439,14 +458,13 @@ pub(super) async fn own_long_paths(repo: &Path) -> anyhow::Result<Option<String>
 }
 
 /// Carries out the plan, and names what it could not clear away behind it.
-async fn land(plan: &WorkUndo, work: &Work) -> anyhow::Result<Vec<String>> {
-    let notes = notes_of(&plan.repo, &work.work).await?;
+async fn land(plan: &WorkUndo, notes: &Notes) -> anyhow::Result<Vec<String>> {
     if plan.place.is_none() {
         add_worktree(plan).await?;
     }
-    let bench = Bench::new(&plan.folder).await?;
+    let bench = Bench::new(&plan.folder, git_dir_of(&plan.folder)?, &plan.head)?;
     let lock = IndexLock::take(&bench.git_dir, &plan.id).await?;
-    let landed = land_locked(plan, &notes, &bench, &lock).await;
+    let landed = land_locked(plan, notes, &bench, &lock).await;
     let mut left = lock.release().await;
     landed?;
     left.extend(clean_up(&bench.git_dir, &plan.folder, &plan.id).await);
@@ -495,9 +513,8 @@ async fn land_locked(
         let unmoved = async || on_its_branch(repo, place, &bench.git_dir).await;
         swap.run(bench, unmoved).await?;
     } else {
-        git::run(repo, &["worktree", "unlock", text(folder)?]).await?;
-        let files = files_of(repo, &plan.lands.work).await?;
-        bench.write_into(folder, &plan.lands.work, &files).await?;
+        mark::unlock(&bench.git_dir)?;
+        bench.write_all(&plan.lands.work).await?;
     }
     move_branch(plan, &bench.git_dir).await?;
     if let Some(fetched) = &plan.fetched {
@@ -546,16 +563,15 @@ async fn add_worktree(plan: &WorkUndo) -> anyhow::Result<()> {
 async fn still_as_planned(bench: &Bench<'_>, repo: &Path, place: &Place) -> anyhow::Result<()> {
     let folder = bench.folder;
     on_its_branch(repo, place, &bench.git_dir).await?;
+    let [staged, all] = commits(folder, [&place.was.staged, &place.was.work]).await?;
     anyhow::ensure!(
-        bench.staged().await? == tree_of(folder, &place.was.staged).await?,
+        bench.staged().await? == there(staged)?.tree()?,
         "something was staged at the same moment"
     );
-    let changed = bench
-        .unlike(&tree_of(folder, &place.was.work).await?)
-        .await?;
-    let mut there = place.changed.iter().chain(&place.removed);
+    let changed = bench.unlike(&there(all)?.tree()?).await?;
+    let mut touched = place.changed.iter().chain(&place.removed);
     let new = place.added.iter().find(|path| in_the_way(folder, path));
-    if let Some(path) = there.find(|path| changed.contains(*path)).or(new) {
+    if let Some(path) = touched.find(|path| changed.contains(*path)).or(new) {
         anyhow::bail!("{path} was changed at the same moment");
     }
     Ok(())

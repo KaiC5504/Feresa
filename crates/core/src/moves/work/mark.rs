@@ -104,6 +104,12 @@ pub(super) fn locked_by_others(git_dir: &Path, id: &str) -> anyhow::Result<bool>
     Ok(reason.is_some_and(|reason| reason.lines().next() != Some(id)))
 }
 
+/// Takes git's lock off a worktree, as `git worktree unlock` does.
+pub(super) fn unlock(git_dir: &Path) -> anyhow::Result<()> {
+    let lock = git_dir.join(LOCKED);
+    std::fs::remove_file(&lock).with_context(|| format!("deleting {}", lock.display()))
+}
+
 /// Git's folder for the worktree this landing made.
 pub(super) fn find(common_dir: &Path, id: &str) -> anyhow::Result<Option<PathBuf>> {
     let mut unread = None;

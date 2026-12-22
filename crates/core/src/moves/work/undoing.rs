@@ -7,6 +7,7 @@ use super::landing::{WorkUndo, any_too_long, own_long_paths};
 use super::lineage;
 use super::mark::{self, Step};
 use super::refs::{move_back, moved_by, used_elsewhere, value_of};
+use super::settings::Settings;
 use super::undo_place::undo_place;
 use super::undo_worktree::undo_worktree;
 use super::upstream::{followed, still_fetched, unfetch};
@@ -94,19 +95,20 @@ pub(super) async fn branch_stays(
         undone.left.push(format!("the branch {branch}"));
     }
     if stepped(undo, git_dir, Step::Settings)? {
+        let now = Settings::read(repo).await?;
         let (its_line, upstream): (Vec<_>, Vec<_>) = undo
             .settings
             .iter()
             .cloned()
             .partition(|setting| lineage::is_key(&setting.key));
         if let Some(followed) = followed(&upstream)
-            && settings::any_ours(repo, branch, &upstream).await?
+            && now.any_ours(branch, &upstream)?
         {
             undone
                 .left
                 .push(format!("{followed} as the upstream of {branch}"));
         }
-        if settings::any_ours(repo, branch, &its_line).await? {
+        if now.any_ours(branch, &its_line)? {
             undone
                 .left
                 .push(format!("the settings Feresa keeps for {branch}"));
