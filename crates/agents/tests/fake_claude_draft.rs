@@ -1,5 +1,5 @@
-//! The fake `claude` drafting an issue and proposing a batch through the MCP server its command
-//! line names, as the end-to-end checks of draft and batch cards use them.
+//! The fake `claude` drafting an issue, proposing a batch and finishing a session through the MCP
+//! server its command line names, as the end-to-end checks of these cards use them.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -102,6 +102,23 @@ async fn the_fake_proposes_a_batch_through_its_mcp_server() {
         [&ItemBody::IssueBatch {
             issues: vec![1, 2],
             reason: "Both touch the fake claude.".into(),
+            status: StepStatus::Done,
+        }]
+    );
+}
+
+#[tokio::test]
+async fn the_fake_finishes_a_session_through_its_mcp_server() {
+    let state = turn("Finish the session").await;
+    let cards = state.items.iter().map(|item| &item.body);
+    let cards: Vec<&ItemBody> = cards
+        .filter(|body| matches!(body, ItemBody::SafeToRemove { .. }))
+        .collect();
+    assert_eq!(
+        cards,
+        [&ItemBody::SafeToRemove {
+            summary: "The fake work is done.".into(),
+            facts: vec!["Nothing is still running".into()],
             status: StepStatus::Done,
         }]
     );

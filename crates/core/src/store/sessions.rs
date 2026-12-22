@@ -18,7 +18,8 @@ const SELECT: &str =
             LEFT JOIN temp.thread_background tb ON tb.thread_id = t.id WHERE t.session_id = s.id),
         b.branch,
         EXISTS (SELECT 1 FROM threads t WHERE t.session_id = s.id AND t.unread),
-        s.position, s.issue_json, s.pull_json, s.pinned_position, s.more_issues_json
+        s.position, s.issue_json, s.pull_json, s.pinned_position, s.more_issues_json,
+        s.safe_to_remove
     FROM sessions s LEFT JOIN temp.session_branches b ON b.session_id = s.id";
 
 /// A folder session's branch is git's to know, so it lives only as long as the connection: every
@@ -126,6 +127,7 @@ pub fn create(
         position: first_position(db, Ordered::Sessions)?,
         pinned_position: None,
         issue: None,
+        safe_to_remove: false,
         more_issues: Vec::new(),
         pull: None,
         created_ms: now,
@@ -212,6 +214,22 @@ pub fn set_links(
             issue.map(serde_json::to_string).transpose()?,
             pull.map(serde_json::to_string).transpose()?
         ],
+    )?;
+    if changed == 0 {
+        return Ok(None);
+    }
+    get(db, id)
+}
+
+/// `None` when it was so already, or there is no such session.
+pub fn set_safe_to_remove(
+    db: &Connection,
+    id: &SessionId,
+    safe: bool,
+) -> anyhow::Result<Option<Session>> {
+    let changed = db.execute(
+        "UPDATE sessions SET safe_to_remove = ?2 WHERE id = ?1 AND safe_to_remove != ?2",
+        params![id.0, safe],
     )?;
     if changed == 0 {
         return Ok(None);
@@ -459,6 +477,7 @@ fn from_row(row: &Row) -> rusqlite::Result<Session> {
         unread: row.get(13)?,
         position: row.get(14)?,
         pinned_position: row.get(17)?,
+        safe_to_remove: row.get(19)?,
         issue: from_json(row, 15)?,
         more_issues: from_json(row, 18)?.unwrap_or_default(),
         pull: from_json(row, 16)?,

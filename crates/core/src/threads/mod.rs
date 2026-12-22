@@ -155,6 +155,10 @@ pub(crate) enum Command {
         answer: Answer,
         reply: Reply<Empty>,
     },
+    /// What it does now.
+    Work {
+        reply: oneshot::Sender<Work>,
+    },
     /// From the reaper: let the agent go if it has been idle since `since`.
     DropAgent {
         since: Instant,
@@ -174,6 +178,14 @@ pub(crate) enum Command {
     Handover {
         done: oneshot::Sender<()>,
     },
+}
+
+#[derive(Default)]
+pub(crate) struct Work {
+    /// A turn is under way or about to be.
+    pub busy: bool,
+    /// The names of what runs in the background.
+    pub tasks: Vec<String>,
 }
 
 pub(crate) enum Answer {
@@ -330,6 +342,13 @@ impl Threads {
         if let Some(entry) = lock(&self.registry.loaded).get(id) {
             let _ = entry.commands.send(command);
         }
+    }
+
+    /// A thread that is not loaded does nothing.
+    pub(crate) async fn work(&self, id: &ThreadId) -> Work {
+        let (reply, answer) = oneshot::channel();
+        self.tell(id, Command::Work { reply });
+        answer.await.unwrap_or_default()
     }
 
     pub(crate) fn program_changed(&self) {

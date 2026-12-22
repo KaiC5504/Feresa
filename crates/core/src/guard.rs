@@ -1,0 +1,427 @@
+//! Refuses a chat's command that would delete what is not its session's. It reads the command's
+//! text, so a delete inside a script goes unseen; what Feresa itself removes is checked in
+//! `made::remove`.
+
+mod reader;
+
+use std::path::{Path, PathBuf};
+
+use anyhow::anyhow;
+use feresa_agents::driver::HookAsk;
+use feresa_protocol::SessionId;
+
+use crate::Core;
+use crate::commands::{Shell, split};
+use crate::made::{CLAUDES_OWN, Kind, list, present};
+use crate::store::{made as store, projects, sessions};
+use crate::worktrees::path_key;
+use reader::Reader;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Whose {
+    /// The project's own folder, for a session in a worktree.
+    Project,
+    /// A project's folder, in which this session may delete.
+    AProject,
+    Session,
+    /// A worktree nobody is known to have made.
+    Unknown,
+    /// This session's, which its Claude works in.
+    StillUsed,
+}
+
+struct Folder {
+    path: PathBuf,
+    parts: Vec<String>,
+    whose: Whose,
+}
+
+impl Folder {
+    fn new(path: &Path, whose: Whose) -> Folder {
+        Folder {
+            path: path.to_path_buf(),
+            parts: parts(&path_key(path)),
+            whose,
+        }
+    }
+
+    fn refusal(&self) -> String {
+        let path = self.path.display();
+        let why = match self.whose {
+            Whose::Project => format!("{path} belongs to the project"),
+            Whose::AProject => format!("{path} is a project's folder"),
+            Whose::Session => format!("{path} belongs to another session"),
+            Whose::Unknown => {
+                format!("{path} is a worktree this session is not known to have made")
+            }
+            Whose::StillUsed => format!("this session still uses {path}"),
+        };
+        refusal(&why)
+    }
+}
+
+fn refusal(why: &str) -> String {
+    format!(
+        "Feresa stopped this: {why}. Remove only what this session made. finish_session cleans that up."
+    )
+}
+
+fn parts(key: &str) -> Vec<String> {
+    let parts = key.split('/').filter(|part| !part.is_empty());
+    parts.map(str::to_owned).collect()
+}
+
+#[derive(Default)]
+struct Protected {
+    folders: Vec<Folder>,
+    /// The session's own folders, as `path_key` spells them.
+    own: Vec<String>,
+    /// Branches of others.
+    branches: Vec<String>,
+    /// What `$TEMP` is for the session's commands.
+    temp: Option<PathBuf>,
+}
+
+impl Protected {
+    async fn read(core: &Core, id: &SessionId) -> anyhow::Result<Protected> {
+        let session = core.session(id).await.map_err(|err| anyhow!(err.message))?;
+        let own = id.clone();
+        let (sessions, projects, made) = core
+            .store
+            .call(move |db| {
+                Ok((
+                    sessions::list(db, None)?,
+                    projects::list(db)?,
+                    store::of_others(db, &own)?,
+                ))
+            })
+            .await?;
+        let workdir = PathBuf::from(&session.workdir);
+        let listed = list(&workdir).await.unwrap_or_default();
+        let rows = present(core, id).await?;
+        let temp = rows.iter().find(|row| row.kind == Kind::Temp);
+        let temp = temp.map(|row| row.path.clone());
+
+        let mut own: Vec<String> = rows.iter().map(|row| path_key(&row.path)).collect();
+        own.push(path_key(&workdir));
+        // Git's own files for them, such as a lock that was left behind.
+        let entries = listed.iter().filter(|worktree| own.contains(&worktree.key));
+        let entries: Vec<String> = entries.map(|one| path_key(&one.entry)).collect();
+
+        let mut folders = Vec::new();
+        for project in &projects {
+            let is_its = project.id == session.project_id;
+            let whose = if is_its && path_key(Path::new(&project.path)) != path_key(&workdir) {
+                Whose::Project
+            } else {
+                Whose::AProject
+            };
+            folders.push(Folder::new(Path::new(&project.path), whose));
+        }
+        let theirs = sessions
+            .iter()
+            .filter(|other| other.worktree.is_some())
+            .map(|other| PathBuf::from(&other.workdir))
+            .chain(made)
+            .filter(|path| !own.contains(&path_key(path)));
+        folders.extend(theirs.map(|path| Folder::new(&path, Whose::Session)));
+        let mut branches: Vec<String> = sessions
+            .iter()
+            .filter(|other| other.id != *id && other.project_id == session.project_id)
+            .filter_map(|other| other.worktree.as_ref())
+            .map(|worktree| worktree.branch.clone())
+            .collect();
+        let inside = format!("{}/", path_key(&workdir));
+        for worktree in &listed {
+            if own.contains(&worktree.key) || worktree.key.starts_with(&inside) {
+                continue;
+            }
+            branches.extend(worktree.branch.clone());
+            folders.push(Folder::new(&worktree.path, Whose::Unknown));
+        }
+        if session.worktree.is_some() {
+            folders.push(Folder::new(&workdir, Whose::StillUsed));
+        }
+        if let Some(temp) = &temp {
+            folders.push(Folder::new(&temp.join(CLAUDES_OWN), Whose::StillUsed));
+        }
+        own.extend(entries);
+        Ok(Protected {
+            folders,
+            own,
+            branches,
+            temp,
+        })
+    }
+}
+
+/// Why the session's chat must not run the command it is about to.
+pub(crate) async fn refuses(core: &Core, id: &SessionId, ask: &HookAsk) -> Option<String> {
+    let command = ask.input.get("command")?.as_str()?.to_owned();
+    let shell = Shell::of(&ask.tool);
+    let cwd = ask.cwd.to_string_lossy().into_owned();
+    let judged = match Protected::read(core, id).await {
+        Ok(protected) => {
+            tokio::task::spawn_blocking(move || judge(&command, shell, &cwd, &protected))
+                .await
+                .map_err(anyhow::Error::from)
+        }
+        Err(err) => Err(err),
+    };
+    judged.unwrap_or_else(|err| {
+        tracing::error!(session = %id.0, "judging a command failed: {err:#}");
+        Some(
+            "Feresa could not tell what this command deletes, so it did not run. Try again.".into(),
+        )
+    })
+}
+
+/// Why the command must not run, for Claude to read.
+fn judge(command: &str, shell: Shell, cwd: &str, protected: &Protected) -> Option<String> {
+    Reader::new(shell, cwd, protected).read(&split(command, shell))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const W: &str = r"Q:\Repos\.feresa-worktrees\app";
+
+    fn folder(path: &str, whose: Whose) -> Folder {
+        Folder::new(Path::new(path), whose)
+    }
+
+    /// A session in the worktree `issue-47`, which made `issue-47-core`.
+    fn in_a_worktree() -> Protected {
+        Protected {
+            folders: vec![
+                folder(&format!(r"{W}\issue-47"), Whose::StillUsed),
+                folder(r"Q:\temps\aaa\claude", Whose::StillUsed),
+                folder(r"Q:\Repos\app", Whose::Project),
+                folder(r"Q:\Repos\other", Whose::AProject),
+                folder(&format!(r"{W}\issue-8"), Whose::Session),
+                folder(r"Q:\temps\bbb", Whose::Session),
+                folder(r"Q:\Repos\owners", Whose::Unknown),
+            ],
+            own: vec![
+                path_key(Path::new(&format!(r"{W}\issue-47"))),
+                path_key(Path::new(&format!(r"{W}\issue-47-core"))),
+                path_key(Path::new(r"Q:\Repos\app\.worktrees\mine")),
+                path_key(Path::new(r"Q:\Repos\app\.git\worktrees\issue-47")),
+                path_key(Path::new(r"Q:\temps\aaa")),
+            ],
+            branches: vec!["issue-8".into(), "feat/x".into()],
+            temp: Some(r"Q:\temps\aaa".into()),
+        }
+    }
+
+    fn judged(command: &str, shell: Shell, protected: &Protected) -> Option<String> {
+        judge(command, shell, &format!(r"{W}\issue-47"), protected)
+    }
+
+    #[test]
+    fn a_command_that_deletes_what_is_not_the_sessions_is_refused() {
+        let protected = in_a_worktree();
+        for command in [
+            "rm -rf ../issue-8",
+            "rm -rf ../ISSUE-8/target",
+            "rm -rf /q/Repos/.feresa-worktrees/app/issue-8",
+            "rm -rf 'Q:\\Repos\\.feresa-worktrees\\app\\issue-8'",
+            "cd .. && rm -rf issue-8",
+            "cd ../issue-8; ls; rm -rf target",
+            "ls && (cd ../issue-8 && rm a.txt)",
+            "git worktree remove ../issue-8",
+            "git worktree remove --force ../owners || git worktree remove ../../../owners",
+            "git branch -D issue-8",
+            "git branch -d mine issue-8",
+            "git branch -M issue-8 other",
+            "git branch --merged | xargs git branch -d",
+            "git branch -D $(git branch --list 'issue-*')",
+            "git push origin --delete issue-8",
+            "git push origin :refs/heads/feat/x",
+            "git update-ref -d refs/heads/issue-8",
+            "git -C ../issue-8 clean -fdx",
+            "cd ../issue-8 && git clean -fd",
+            "git -C ../issue-8 reset --hard",
+            "git -C /q/Repos/app checkout -- .",
+            "git -C ../issue-8 restore src",
+            "rm -rf ..",
+            "rm -rf ../*",
+            "rm -rf ../issue-*",
+            "rm -rf ../{issue-8,issue-9}",
+            "rm -rf .",
+            "rm -rf /",
+            "rm -rf /*",
+            "rm -rf /q",
+            "rm -rf \"$TEMP\"",
+            "rm -rf $TEMP/*",
+            "rm -rf \"$TEMP/../bbb\"",
+            "rm -rf /tmp",
+            "rm -rf /tmp/*",
+            "cd /tmp && rm -rf *",
+            "rm -rf /q/temps/*",
+            "rm -f ../../../app/README.md",
+            "rm -rf /q/Repos/app/.git/worktrees/issue-8",
+            "rm -rf /q/Repos/other",
+            "W=../issue-8; rm -rf \"$W\"",
+            "export W=..; rm -rf ${W}/issue-8",
+            "for d in issue-7 issue-8; do rm -rf \"../$d\"; done",
+            "for d in ../issue-*; do rm -rf \"$d\"; done",
+            "ls .. | while read d; do rm -rf \"../$d\"; done",
+            "ls -d ../issue-* | xargs rm -rf",
+            "git worktree list | awk '{print $1}' | xargs -n1 rm -rf",
+            "find .. -name target -exec rm -rf {} +",
+            "find ../.. -maxdepth 3 -name '*.log' -delete",
+            "rm -rf \"$UNKNOWN/issue-8\"",
+            "cd \"$UNKNOWN\" && rm -rf issue-8",
+            "rm -rf \"$(git rev-parse --show-toplevel)/../issue-8\"",
+            "rm -rf \"$(pwd)/../issue-8\" && ls",
+            "bash -c 'rm -rf ../issue-8'",
+            "sudo -n env A=1 rm -rf ../issue-8",
+            "timeout 60 rm -rf ../issue-8",
+            "powershell -NoProfile -Command \"Remove-Item -Recurse ..\\issue-8\"",
+            "cmd //c \"rd /s /q ..\\issue-8\"",
+            "if true; then rm -rf ../issue-8; fi",
+            "{ rm -rf ../issue-8; }",
+            "bash <<EOF\nrm -rf ../issue-8\nEOF",
+            "mv ../issue-8 ../old",
+            "mv ../issue-8/a.txt .",
+            "robocopy empty ..\\\\issue-8 //MIR",
+            "x=$(rm -rf ../issue-8)",
+        ] {
+            assert!(
+                judged(command, Shell::Bash, &protected).is_some(),
+                "{command}"
+            );
+        }
+        for command in [
+            r#"Remove-Item -Recurse "Q:\Repos\.feresa-worktrees\app\issue-8""#,
+            r"Remove-Item -Path ..\issue-8 -Recurse -Force -ErrorAction SilentlyContinue",
+            r"Remove-Item a, ..\issue-8 -Recurse",
+            r"rd /s /q ..\issue-8",
+            r"cmd /c rd /s /q ..\issue-8",
+            r"cmd /c rd /s /q %TEMP%",
+            r"Set-Location ..; Remove-Item issue-8",
+            r"$w = '..\issue-8'; Remove-Item $w -Recurse",
+            r"$w='..'; Remove-Item (Get-Date) ; Remove-Item $w\issue-8",
+            r"Remove-Item $env:TEMP -Recurse",
+            r"Remove-Item ${env:TEMP}\..\bbb",
+            r"Get-ChildItem .. -Filter issue-* | Remove-Item -Recurse",
+            r"gci ..\issue-8 | ? { $_.Name -like 'x' } | % { Remove-Item $_.FullName }",
+            r"foreach ($d in '..\issue-7', '..\issue-8') { Remove-Item $d }",
+            r"foreach ($d in Get-ChildItem ..) { Remove-Item $d.FullName -Recurse }",
+            r"Move-Item ..\issue-8 -Destination ..\old",
+            r"Rename-Item ..\issue-8 old",
+            r"robocopy empty ..\issue-8 /MIR",
+            r"Invoke-Expression 'rm ..\issue-8'",
+        ] {
+            assert!(
+                judged(command, Shell::PowerShell, &protected).is_some(),
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_command_that_deletes_its_own_or_nothing_runs() {
+        let protected = in_a_worktree();
+        for command in [
+            "rm -rf target",
+            "rm -rf ./* && rm -f src/*.bak",
+            "rm -rf ../issue-47-core",
+            "git worktree remove --force ../issue-47-core",
+            "rm -rf /q/Repos/app/.worktrees/mine",
+            "rm -f /q/Repos/app/.git/worktrees/issue-47/index.lock",
+            "git branch -D issue-47-core",
+            "git branch",
+            "git branch new issue-8",
+            "git push origin issue-47",
+            "git clean -fdx",
+            "git checkout -- . && git reset --hard HEAD~1",
+            "git -C ../issue-8 status",
+            "git -C ../issue-8 clean -n",
+            "git -C /q/Repos/app merge --ff-only origin/main",
+            "git -C /q/Repos/app restore --staged a",
+            "echo \"rm -rf ../issue-8\"",
+            "ls ../issue-8",
+            "cat ../issue-8/a.txt",
+            "cp ../issue-8/a.txt .",
+            "grep -rn 'rm -rf' ../issue-8",
+            "git commit -m \"rm -rf ../issue-8\"",
+            "cat > a.md <<'EOF'\nrm -rf ../issue-8\nEOF",
+            "rm -rf \"$TEMP/x\" \"$TMP\"/claude/one/scratchpad",
+            "rm -rf /tmp/x /tmp/x/*",
+            "cd /tmp && rm -rf x",
+            "rm -rf \"$UNKNOWN\"",
+            "rm -rf \"$UNKNOWN/target\"",
+            "find . -name '*.tmp' -delete",
+            "find . -name '*.tmp' | xargs rm -f",
+            "ls *.log | xargs rm",
+            "(cd ../issue-8 && ls); rm -rf target",
+            "cd ../issue-8 && ls && cd - && rm -rf target",
+            "rm -rf /q/Repos/other/target",
+            "rm -rf ../nobodys",
+            "mv a.txt b.txt",
+            "rm -rf node_modules # not ../issue-8",
+            "rm x 2>../issue-8/log",
+        ] {
+            assert_eq!(judged(command, Shell::Bash, &protected), None, "{command}");
+        }
+        for command in [
+            r"Remove-Item -Recurse -Force target -ErrorAction SilentlyContinue",
+            r"Remove-Item $env:TEMP\x -Recurse",
+            r"Get-ChildItem ..\issue-8 | Select-Object Name",
+            r"Get-ChildItem . -Recurse -Filter *.log | Remove-Item",
+            r"Write-Output 'Remove-Item ..\issue-8'",
+            r"rd /s /q target",
+        ] {
+            assert_eq!(
+                judged(command, Shell::PowerShell, &protected),
+                None,
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_session_in_the_projects_folder_may_delete_inside_it() {
+        let protected = Protected {
+            folders: vec![
+                folder(r"Q:\Repos\app", Whose::AProject),
+                folder(r"Q:\Repos\app\.worktrees\theirs", Whose::Session),
+            ],
+            own: vec![path_key(Path::new(r"Q:\Repos\app"))],
+            ..Protected::default()
+        };
+        let judged = |command: &str| judge(command, Shell::Bash, r"Q:\Repos\app", &protected);
+        for command in ["rm -rf target", "git clean -fdx", "git reset --hard"] {
+            assert_eq!(judged(command), None, "{command}");
+        }
+        for command in [
+            "rm -rf /q/Repos/app",
+            "rm -rf .worktrees",
+            "rm -rf .worktrees/*",
+            "rm -rf .worktrees/theirs/a",
+            "git clean -ffdx",
+        ] {
+            assert!(judged(command).is_some(), "{command}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_says_whose_it_is() {
+        let refused = |command: &str| judged(command, Shell::Bash, &in_a_worktree()).unwrap();
+        assert_eq!(
+            refused("rm -rf ../issue-8/a"),
+            "Feresa stopped this: Q:\\Repos\\.feresa-worktrees\\app\\issue-8 belongs to another session. Remove only what this session made. finish_session cleans that up."
+        );
+        assert!(refused("rm /q/Repos/app/a").contains("belongs to the project."));
+        assert!(
+            refused("git branch -D issue-8")
+                .contains("the branch issue-8 belongs to another session.")
+        );
+        assert!(
+            refused("rm -rf $TEMP").contains("this session still uses Q:\\temps\\aaa\\claude.")
+        );
+    }
+}

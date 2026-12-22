@@ -1362,6 +1362,7 @@ mod tests {
             position: 0,
             pinned_position: None,
             issue: None,
+            safe_to_remove: false,
             more_issues: Vec::new(),
             pull: None,
             created_ms: 0,

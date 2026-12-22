@@ -64,6 +64,10 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub pinned_position: Option<i64>,
+    /// Its Claude said it is done and Feresa found nothing a delete would lose; until a chat of
+    /// it works again.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub safe_to_remove: bool,
     /// The issue it was started from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

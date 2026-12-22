@@ -1,0 +1,254 @@
+//! Whether a session can go without losing anything, asked by its Claude once the work is done.
+//! The delete dialog asks the same of `worktrees::survey`, so a session found safe here gets no
+//! warning there.
+
+use std::path::Path;
+
+use feresa_protocol::{FinishReport, OnSessionChanged, RpcError, Session, ThreadId, WorktreeCheck};
+
+use crate::handlers::sessions::{shares_worktree, with_its_branch};
+use crate::made::{self, Kind, Outcome, Scope, Why};
+use crate::router::{internal, not_found};
+use crate::store::{sessions, threads};
+use crate::{Core, worktrees};
+
+pub(crate) async fn finish(core: &Core, chat: ThreadId) -> Result<FinishReport, RpcError> {
+    let id = chat.clone();
+    let session = core
+        .store
+        .call(move |db| {
+            let thread = threads::get(db, &id)?;
+            thread.map_or(Ok(None), |thread| sessions::get(db, &thread.session_id))
+        })
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| not_found("That chat does not exist."))?;
+    let session = with_its_branch(core, session).await;
+
+    let mut facts = Vec::new();
+    let mut left = still_working(core, &session, &chat).await?;
+    match own_place(core, &session).await? {
+        Ok(fact) => facts.push(fact),
+        Err(unsaved) => left.extend(unsaved),
+    }
+    for (path, why) in made::unsaved(core, &session.id).await.map_err(internal)? {
+        left.extend(told(&path, &why));
+    }
+    if !left.is_empty() {
+        return Ok(not_safe(left, Vec::new()));
+    }
+
+    let outcomes = made::remove(core, &session.id, Scope::Finish)
+        .await
+        .map_err(internal)?;
+    for one in &outcomes {
+        match &one.kept {
+            Some(Why::Shared | Why::NotOurs) => facts.push(format!(
+                "{} stays, as it is not only this session's",
+                one.path.display()
+            )),
+            Some(why) => left.extend(told(&one.path, why)),
+            None => {}
+        }
+    }
+    facts.extend(removed(&outcomes));
+    // Another chat may have begun while the folders went.
+    left.extend(still_working(core, &session, &chat).await?);
+    if !left.is_empty() {
+        return Ok(not_safe(left, facts));
+    }
+    facts.push("Nothing is still running".into());
+    core.commit(move |db, out| {
+        if let Some(session) = sessions::set_safe_to_remove(db, &session.id, true)? {
+            out.broadcast::<OnSessionChanged>(&session);
+        }
+        Ok(())
+    })
+    .await
+    .map_err(internal)?;
+    Ok(FinishReport {
+        safe: true,
+        left: Vec::new(),
+        facts,
+    })
+}
+
+fn not_safe(left: Vec<String>, facts: Vec<String>) -> FinishReport {
+    FinishReport {
+        safe: false,
+        left,
+        facts,
+    }
+}
+
+/// What the session's chats still do, apart from the turn of the one that asks.
+async fn still_working(
+    core: &Core,
+    session: &Session,
+    asks: &ThreadId,
+) -> Result<Vec<String>, RpcError> {
+    let id = session.id.clone();
+    let chats = core
+        .store
+        .call(move |db| threads::list(db, &id))
+        .await
+        .map_err(internal)?;
+    let mut left = Vec::new();
+    for chat in chats {
+        let work = core.threads.work(&chat.id).await;
+        if !work.tasks.is_empty() {
+            left.push(format!(
+                "Still running in the background: {}. Wait for it or stop it.",
+                work.tasks.join(", ")
+            ));
+        } else if work.busy && chat.id != *asks {
+            left.push(format!(
+                "Another chat of this session, \"{}\", is still working.",
+                chat.title
+            ));
+        }
+    }
+    Ok(left)
+}
+
+/// What the session's own folder and branch hold: a fact when all is saved, or what is not.
+async fn own_place(
+    core: &Core,
+    session: &Session,
+) -> Result<Result<String, Vec<String>>, RpcError> {
+    let Some(worktree) = &session.worktree else {
+        return Ok(Ok(
+            "It worked in the project's own folder, whose files all stay".into(),
+        ));
+    };
+    if !worktree.made_by_feresa || shares_worktree(core, session).await? {
+        return Ok(Ok("Its folder stays with everything in it".into()));
+    }
+    let id = session.id.clone();
+    let branch_kept = core
+        .store
+        .call(move |db| sessions::reuses_branch(db, &id))
+        .await
+        .map_err(internal)?;
+    let check = match worktrees::survey(session).await {
+        Ok(survey) => survey.map(|survey| survey.check),
+        Err(err) => return Ok(Err(vec![err.message])),
+    };
+    let base = worktree.base.trim_start_matches("origin/");
+    let Some(check) = check else {
+        return Ok(Ok("All work is committed".into()));
+    };
+    let mut left = unsaved(&check);
+    if !branch_kept && !check.merged {
+        let branch = &check.branch;
+        left.push(match check.unpushed {
+            0 => format!(
+                "The branch {branch} is pushed but not merged into {}, as far as this PC knows. If it was merged on GitHub, run git fetch.",
+                worktree.base
+            ),
+            n => format!(
+                "The branch {branch} has {} that {} not pushed, and is not merged into {}.",
+                count(n, "commit"),
+                if n == 1 { "is" } else { "are" },
+                worktree.base
+            ),
+        });
+    }
+    if !left.is_empty() {
+        return Ok(Err(left));
+    }
+    Ok(Ok(if branch_kept {
+        format!(
+            "All work is committed, and the branch {} stays",
+            worktree.branch
+        )
+    } else if check.branch.is_empty() {
+        "All work is committed".into()
+    } else {
+        format!("All work is committed and merged into {base}")
+    }))
+}
+
+fn unsaved(check: &WorktreeCheck) -> Vec<String> {
+    let mut left = Vec::new();
+    if check.uncommitted > 0 {
+        left.push(format!(
+            "{} in {} not committed.",
+            count(check.uncommitted, "file"),
+            check.path
+        ));
+    }
+    if check.unbranched > 0 {
+        left.push(format!(
+            "{} in {} on no branch or remote.",
+            count(check.unbranched, "commit"),
+            check.path
+        ));
+    }
+    left
+}
+
+fn told(path: &Path, why: &Why) -> Vec<String> {
+    let path = path.display();
+    match why {
+        Why::Unsaved(check) => unsaved(check),
+        Why::InUse => vec![format!("{path} is locked, or a program still works in it.")],
+        Why::Unreadable => vec![format!("Git cannot tell what {path} holds.")],
+        Why::Shared | Why::NotOurs => Vec::new(),
+    }
+}
+
+fn removed(outcomes: &[Outcome]) -> Vec<String> {
+    let of = |kind: Kind| {
+        let gone = outcomes
+            .iter()
+            .filter(move |one| one.kind == kind && one.kept.is_none());
+        let freed: Option<u64> = gone.clone().map(|one| one.freed).sum();
+        (gone.count(), freed)
+    };
+    let freed = |bytes: Option<u64>| {
+        bytes.map_or_else(String::new, |bytes| format!(", {} freed", size(bytes)))
+    };
+    let mut facts = Vec::new();
+    let (worktrees, bytes) = of(Kind::Worktree);
+    if worktrees > 0 {
+        let n = u32::try_from(worktrees).unwrap_or(u32::MAX);
+        facts.push(format!(
+            "{} removed{}",
+            count(n, "extra worktree"),
+            freed(bytes)
+        ));
+    }
+    let (_, bytes) = of(Kind::Temp);
+    if bytes != Some(0) {
+        facts.push(format!("Temp files removed{}", freed(bytes)));
+    }
+    facts
+}
+
+fn count(n: u32, one: &str) -> String {
+    format!("{n} {one}{}", if n == 1 { "" } else { "s" })
+}
+
+fn size(bytes: u64) -> String {
+    const KB: u64 = 1024;
+    const MB: u64 = KB * 1024;
+    const GB: u64 = MB * 1024;
+    match bytes {
+        GB.. => format!("{:.1} GB", bytes as f64 / GB as f64),
+        MB.. => format!("{} MB", bytes / MB),
+        _ => format!("{} KB", bytes.div_ceil(KB)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes_read_as_windows_shows_them() {
+        assert_eq!(size(9_771_050_598), "9.1 GB");
+        assert_eq!(size(671_088_640), "640 MB");
+        assert_eq!(size(500), "1 KB");
+    }
+}

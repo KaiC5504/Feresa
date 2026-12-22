@@ -8,14 +8,11 @@ use feresa_protocol::{SessionId, WorktreeCheck};
 use rusqlite::Connection;
 use tokio::sync::MutexGuard;
 
-use super::{Kind, SIZE_TIMEOUT, git_dir, is_marked, list, present, size, temp_dir};
+use super::{CLAUDES_OWN, Kind, SIZE_TIMEOUT, git_dir, is_marked, list, present, size, temp_dir};
 use crate::store::{made as store, projects, sessions};
 pub use crate::worktrees::Agreed;
 use crate::worktrees::{self, Survey, path_key};
 use crate::{Core, leftovers};
-
-/// Claude Code's own files in a session's temp folder.
-const CLAUDES_OWN: &str = "claude";
 
 pub enum Scope {
     /// The session stays, with its Claude still running. Nothing with unsaved work goes, and as
@@ -164,6 +161,33 @@ pub(crate) async fn remove_alone(
     Ok(outcomes)
 }
 
+/// What finishing the session would leave because of what it holds, without removing anything.
+pub(crate) async fn unsaved(core: &Core, id: &SessionId) -> anyhow::Result<Vec<(PathBuf, Why)>> {
+    let mut found: Vec<(PathBuf, Why)> = Vec::new();
+    for store::Row { path, kind } in present(core, id).await? {
+        if objection(core, id, kind, &path).await?.is_some() {
+            continue;
+        }
+        let held = match kind {
+            Kind::Worktree => {
+                let survey = worktrees::survey_folder(&path).await;
+                let why = holding(&Scope::Finish, &path, survey);
+                why.map(|why| (path, why)).into_iter().collect()
+            }
+            Kind::Temp => repos_that_stay(&Scope::Finish, &path).await?,
+        };
+        for (path, why) in held {
+            if !found
+                .iter()
+                .any(|(known, _)| path_key(known) == path_key(&path))
+            {
+                found.push((path, why));
+            }
+        }
+    }
+    Ok(found)
+}
+
 /// Why the folder is not the session's to remove, as the database has it now.
 async fn objection(
     core: &Core,
@@ -191,8 +215,11 @@ fn is_locked(worktree: &Path) -> bool {
     git_dir(worktree).is_none_or(|dir| dir.join("locked").exists())
 }
 
-/// Why the work in a folder keeps it, given what the owner agreed to lose.
-fn unsaved(scope: &Scope, path: &Path, survey: anyhow::Result<Survey>) -> Option<Why> {
+/// Why what is in a folder keeps it, given what the owner agreed to lose.
+fn holding(scope: &Scope, path: &Path, survey: anyhow::Result<Survey>) -> Option<Why> {
+    if is_locked(path) {
+        return Some(Why::InUse);
+    }
     let agreed = match scope {
         Scope::Finish => &Agreed::Nothing,
         Scope::Delete(agreed) => agreed,
@@ -230,19 +257,11 @@ async fn remove_temp(
         .map(|one| path_key(&one.path))
         .collect();
     let mut outcomes = Vec::new();
-    for repo in repos_in(path).await? {
+    for (repo, why) in repos_that_stay(scope, path).await? {
         let key = path_key(&repo);
-        if staying.contains(&key) {
-            continue;
-        }
-        let why = if is_locked(&repo) {
-            Some(Why::InUse)
-        } else {
-            unsaved(scope, &repo, worktrees::survey_repo(&repo).await)
-        };
-        if why.is_some() {
+        if !staying.contains(&key) {
             staying.push(key);
-            outcomes.push(outcome(&repo, Some(0), why));
+            outcomes.push(outcome(&repo, Some(0), Some(why)));
         }
     }
     let within = path_key(path);
@@ -271,6 +290,17 @@ async fn remove_temp(
     };
     outcomes.push(outcome(path, freed, None));
     Ok(outcomes)
+}
+
+async fn repos_that_stay(scope: &Scope, temp: &Path) -> anyhow::Result<Vec<(PathBuf, Why)>> {
+    let mut staying = Vec::new();
+    for repo in repos_in(temp).await? {
+        let survey = worktrees::survey_repo(&repo).await;
+        if let Some(why) = holding(scope, &repo, survey) {
+            staying.push((repo, why));
+        }
+    }
+    Ok(staying)
 }
 
 /// The repositories and worktrees somewhere in the folder. Links are not followed.
@@ -340,7 +370,7 @@ async fn remove_worktree(
         return Ok(Err(Why::NotOurs));
     }
     let survey = worktrees::survey_folder(path).await;
-    if let Some(why) = unsaved(scope, path, survey) {
+    if let Some(why) = holding(scope, path, survey) {
         return Ok(Err(why));
     }
     if is_locked(path) {

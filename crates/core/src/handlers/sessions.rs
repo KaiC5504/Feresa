@@ -3,10 +3,10 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use feresa_protocol::{
-    DeleteCheck, Empty, GithubKind, GithubLink, OnSessionChanged, OnSessionRemoved, ProjectId,
-    RpcError, Session, SessionCreateParams, SessionDeleteCheckParams, SessionDeleteParams,
-    SessionDeleted, SessionId, SessionListParams, SessionRemoved, SessionReorderParams,
-    SessionUpdateParams, WorktreeCheck,
+    DeleteCheck, Empty, FinishReport, GithubKind, GithubLink, OnSessionChanged, OnSessionRemoved,
+    ProjectId, RpcError, Session, SessionCreateParams, SessionDeleteCheckParams,
+    SessionDeleteParams, SessionDeleted, SessionFinishParams, SessionId, SessionListParams,
+    SessionRemoved, SessionReorderParams, SessionUpdateParams, WorktreeCheck,
 };
 use futures_util::future::join_all;
 
@@ -19,7 +19,7 @@ use crate::store::{new_id, now_ms};
 use crate::store::{projects, threads};
 use crate::threads::Scope;
 use crate::worktrees::{Agreed, FetchFailed, Removed, Survey};
-use crate::{Core, git, github, leftovers, worktrees};
+use crate::{Core, finish, git, github, leftovers, worktrees};
 
 pub(super) async fn list(ctx: Ctx, params: SessionListParams) -> Result<Vec<Session>, RpcError> {
     let mut sessions = ctx
@@ -236,6 +236,13 @@ pub(super) async fn reorder(ctx: Ctx, params: SessionReorderParams) -> Result<Em
         .map_err(internal)?
 }
 
+pub(super) async fn finish(
+    ctx: Ctx,
+    params: SessionFinishParams,
+) -> Result<FinishReport, RpcError> {
+    finish::finish(&ctx.core, params.thread_id).await
+}
+
 pub(super) async fn delete_check(
     ctx: Ctx,
     params: SessionDeleteCheckParams,
@@ -372,7 +379,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// Whether another session works in this one's folder: once an agent has removed its worktree, a
 /// later session from the same branch gets the same one.
-async fn shares_worktree(core: &Core, session: &Session) -> Result<bool, RpcError> {
+pub(crate) async fn shares_worktree(core: &Core, session: &Session) -> Result<bool, RpcError> {
     let (workdir, id) = (session.workdir.clone(), session.id.clone());
     core.store
         .call(move |db| store::has_workdir(db, &workdir, Some(&id)))
@@ -426,7 +433,7 @@ pub(crate) async fn follow_title(core: &Core, session: &Session) {
 }
 
 /// The session with the name its branch has now, which the agent may have changed.
-async fn with_its_branch(core: &Core, mut session: Session) -> Session {
+pub(crate) async fn with_its_branch(core: &Core, mut session: Session) -> Session {
     let Some(name) = worktrees::renamed(&session).await else {
         return session;
     };

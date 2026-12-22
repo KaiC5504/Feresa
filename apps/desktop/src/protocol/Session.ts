@@ -27,6 +27,11 @@ position: number,
  */
 pinned_position?: number, 
 /**
+ * Its Claude said it is done and Feresa found nothing a delete would lose; until a chat of
+ * it works again.
+ */
+safe_to_remove?: boolean, 
+/**
  * The issue it was started from.
  */
 issue?: GithubLink, 

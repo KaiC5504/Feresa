@@ -19,10 +19,13 @@ use crate::load::drive_of;
 use crate::store::made as store;
 pub use crate::store::made::Kind;
 use crate::worktrees::path_key;
+pub(crate) use remove::unsaved;
 pub use remove::{Agreed, Outcome, Scope, Why, remove};
 
 /// Holds the session's id, in git's own folder for a worktree the session made.
 const MARK: &str = "feresa-session";
+/// Claude Code's own files in a session's temp folder.
+pub(crate) const CLAUDES_OWN: &str = "claude";
 const SIZE_TIMEOUT: Duration = Duration::from_secs(10);
 /// For a size nobody waits for.
 const LONG_SIZE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
@@ -76,7 +79,7 @@ pub async fn of(core: &Core, id: &SessionId) -> anyhow::Result<Vec<OwnFolder>> {
         .collect())
 }
 
-async fn present(core: &Core, id: &SessionId) -> anyhow::Result<Vec<store::Row>> {
+pub(crate) async fn present(core: &Core, id: &SessionId) -> anyhow::Result<Vec<store::Row>> {
     let own = id.clone();
     let mut rows = core.store.call(move |db| store::of(db, &own)).await?;
     rows.retain(|row| match row.kind {
@@ -166,12 +169,12 @@ struct Running {
 
 /// One of git's worktrees, as its files describe it.
 #[derive(Debug, Clone)]
-struct Listed {
-    path: PathBuf,
-    key: String,
-    branch: Option<String>,
+pub(crate) struct Listed {
+    pub path: PathBuf,
+    pub key: String,
+    pub branch: Option<String>,
     /// Git's own folder for it.
-    entry: PathBuf,
+    pub entry: PathBuf,
 }
 
 impl Listed {
@@ -276,12 +279,7 @@ impl Commands {
 fn adding(ask: &HookAsk) -> Option<(String, Vec<Added>)> {
     let call = ask.call.clone()?;
     let command = ask.input.get("command")?.as_str()?;
-    let shell = if ask.tool == "PowerShell" {
-        Shell::PowerShell
-    } else {
-        Shell::Bash
-    };
-    let adds = worktrees_added(command, shell);
+    let adds = worktrees_added(command, Shell::of(&ask.tool));
     (!adds.is_empty()).then_some((call, adds))
 }
 
@@ -299,7 +297,7 @@ fn was_in_the_way(output: &Value) -> bool {
 
 /// The worktrees git has added to the repository of a folder, read from git's own files, as a
 /// command waits for this. `None` when they cannot be read.
-async fn list(folder: &Path) -> Option<Vec<Listed>> {
+pub(crate) async fn list(folder: &Path) -> Option<Vec<Listed>> {
     let folder = folder.to_path_buf();
     let read = tokio::task::spawn_blocking(move || {
         let git = git_dir(&folder)?;

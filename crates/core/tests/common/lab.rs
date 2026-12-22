@@ -1,5 +1,6 @@
 //! A core whose Claudes the test plays, with a real git repository as its project.
 
+#![allow(dead_code, reason = "each test file uses a part of it")]
 #![expect(
     clippy::disallowed_methods,
     reason = "in a test, a pipe end one of these takes only delays a child's exit"
