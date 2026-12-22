@@ -87,7 +87,8 @@ export function UserMessage(props: ItemProps) {
           </div>
         </Show>
       </div>
-      <Show when={body().queued}>
+      {/* In a failed chat nothing runs that could take the message now; Retry sends it. */}
+      <Show when={body().queued && props.store.status() !== "failed"}>
         <div class="user-queued">
           <span>Queued</span>
           <button type="button" class="user-send-now" disabled={sending()} onClick={sendNow}>

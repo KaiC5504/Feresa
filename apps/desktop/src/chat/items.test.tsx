@@ -103,6 +103,15 @@ describe("items", () => {
     expect(row.queryByRole("button", { name: "Send now" })).toBeNull();
   });
 
+  it("a_queued_message_in_a_failed_chat_leaves_sending_to_retry", async () => {
+    const view = renderChat({
+      items: [makeItem("q", { type: "user_message", text: "Hurry", images: [], mentions: [], queued: true })],
+    });
+    view.emit({ type: "status", status: "failed" });
+    await settle();
+    expect(view.queryByRole("button", { name: "Send now" })).toBeNull();
+  });
+
   it("a_send_now_the_core_refuses_says_why", async () => {
     const view = renderChat({
       items: [makeItem("q", { type: "user_message", text: "Hurry", images: [], mentions: [], queued: true })],

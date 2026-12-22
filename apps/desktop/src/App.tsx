@@ -435,7 +435,7 @@ export function App(props: {
         id: tabKey(tab),
         label: tabLabel(tab),
         status: thread === undefined ? undefined : threadTabStatus(thread),
-        unread: thread?.unread,
+        unread: thread !== undefined && state.unreadChat(thread.id),
         claude: thread?.agent === "claude",
       };
     });

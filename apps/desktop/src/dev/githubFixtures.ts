@@ -235,6 +235,14 @@ const pullDetail: GithubPull = {
   ],
 };
 
+/** Taller and wider than any window, so both ways of scrolling a diff show. */
+const longTest = [
+  "#[test]",
+  "fn a_clean_update_keeps_the_history() {",
+  ...Array.from({ length: 160 }, (_, i) => `    assert_eq!(history.line(${i}), "${`line ${i} `.repeat(i % 20 === 5 ? 50 : 3).trim()}");`),
+  "}",
+];
+
 const pullFiles: FileDiff[] = [
   {
     path: "crates/core/src/terminals/pty.rs",
@@ -261,7 +269,7 @@ const pullFiles: FileDiff[] = [
   {
     path: "crates/core/tests/terminals.rs",
     change: "added",
-    added: 3,
+    added: longTest.length,
     removed: 0,
     truncated: false,
     hunks: [
@@ -269,12 +277,8 @@ const pullFiles: FileDiff[] = [
         old_start: 0,
         old_lines: 0,
         new_start: 1,
-        new_lines: 3,
-        lines: [
-          { kind: "add", text: "#[test]" },
-          { kind: "add", text: "fn a_clean_update_keeps_the_history() {" },
-          { kind: "add", text: "}" },
-        ],
+        new_lines: longTest.length,
+        lines: longTest.map((text) => ({ kind: "add", text })),
       },
     ],
   },
