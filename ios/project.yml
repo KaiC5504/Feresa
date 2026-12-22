@@ -1,0 +1,103 @@
+name: Feresa
+options:
+  bundleIdPrefix: com.kaichuan
+  deploymentTarget:
+    iOS: "26.0"
+settings:
+  base:
+    # The development app. The daily one is built with APP_ID=com.kaichuan.feresa.
+    APP_ID: com.kaichuan.feresa.dev
+    SWIFT_VERSION: "6.0"
+    SWIFT_APPROACHABLE_CONCURRENCY: true
+    SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    TARGETED_DEVICE_FAMILY: "1"
+    "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+targets:
+  # The Rust library's generated Swift, in a module of its own: its names clash with SwiftUI's.
+  FeresaLink:
+    type: library.static
+    platform: iOS
+    sources: [Generated/Link]
+    settings:
+      base:
+        SWIFT_VERSION: "5.0"
+        SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
+        SWIFT_INCLUDE_PATHS: $(SRCROOT)/Generated/Module
+        SWIFT_SUPPRESS_WARNINGS: true
+  Feresa:
+    type: application
+    platform: iOS
+    sources: [App, Shared]
+    dependencies:
+      - target: FeresaLink
+      - target: FeresaLive
+      - target: FeresaNotify
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(APP_ID)
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_INCLUDE_PATHS: $(SRCROOT)/Generated/Module
+        "LIBRARY_SEARCH_PATHS[sdk=iphoneos*]": $(SRCROOT)/../target/aarch64-apple-ios/release
+        "LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]": $(SRCROOT)/../target/aarch64-apple-ios-sim/release
+        OTHER_LDFLAGS: -lferesa_phone -lresolv -framework Network -framework SystemConfiguration -framework Security
+    info:
+      path: Generated/App-Info.plist
+      properties:
+        CFBundleDisplayName: Feresa
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        AppGroup: group.$(APP_ID)
+        NSSupportsLiveActivities: true
+        NSCameraUsageDescription: Scan the code on your PC to connect to it.
+        NSFaceIDUsageDescription: Keep Feresa closed to anyone but you.
+        NSLocalNetworkUsageDescription: Reach your PC directly when both are on the same Wi-Fi.
+        ITSAppUsesNonExemptEncryption: false
+        UIBackgroundModes: [remote-notification]
+        UILaunchScreen:
+          UIColorName: Page
+        UIUserInterfaceStyle: Dark
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+  FeresaLive:
+    type: app-extension
+    platform: iOS
+    sources: [Live, Shared]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(APP_ID).live
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) EXTENSION
+    info:
+      path: Generated/Live-Info.plist
+      properties:
+        CFBundleDisplayName: Feresa
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        AppGroup: group.$(APP_ID)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+  FeresaNotify:
+    type: app-extension
+    platform: iOS
+    sources: [Notify, Shared/Secrets.swift]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(APP_ID).notify
+        SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
+    info:
+      path: Generated/Notify-Info.plist
+      properties:
+        CFBundleDisplayName: Feresa
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        AppGroup: group.$(APP_ID)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.usernotifications.service
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
+schemes:
+  Feresa:
+    build:
+      targets:
+        Feresa: all
+    run:
+      config: Debug

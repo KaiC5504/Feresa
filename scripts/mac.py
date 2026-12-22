@@ -1,0 +1,194 @@
+#!/usr/bin/env python3
+"""Build the iPhone app on the Mac over `ssh mac`.
+
+    mac.py sim [screen ...]   pictures of the debug app's made-up screens, into ios/build/ (all of them by default)
+    mac.py sim --pair CODE    the debug app paired with a PC by the text of its code, for a check of the two together
+    mac.py phone              the development app, installed on the iPhone
+    mac.py stop               shut the simulator down
+
+The working tree goes as it is, uncommitted files included. The Mac's side is the global mac-mini skill's.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+HOME = ".mac-dev/feresa"
+REMOTE = f"mac:{HOME}/Feresa.git"
+APP_ID = "com.kaichuan.feresa.dev"
+SIMULATOR = "Feresa iPhone"
+DEVICE = "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max"
+SCREENS = ["home", "working", "quiet", "away", "chat", "question", "plan", "settings", "pair", "joined"]
+
+BUILD = r"""
+set -euo pipefail
+export CARGO_HOME="$TOOLS/cargo" RUSTUP_HOME="$TOOLS/rustup"
+export PATH="$TOOLS/cargo/bin:$TOOLS/xcodegen-2.46.0/bin:$PATH"
+HERE=~/.mac-dev/feresa
+LOGS=$HERE/logs
+mkdir -p "$LOGS"
+cd "$HERE/Feresa"
+git fetch -q origin build
+git checkout -q -f --detach FETCH_HEAD
+IPHONEOS_DEPLOYMENT_TARGET=26.0 nice -n 10 cargo build -q --release -p feresa-phone --lib --target "$RUST_TARGET"
+lib=target/$RUST_TARGET/release/libferesa_phone.a
+nice -n 10 cargo run -q -p feresa-phone --features bindgen --bin uniffi-bindgen -- \
+  generate "$lib" --language swift --out-dir ios/Generated/All > "$LOGS/bindgen.log" 2>&1 \
+  || { tail -5 "$LOGS/bindgen.log"; exit 1; }
+rm -rf ios/Generated/Link ios/Generated/Module
+mkdir -p ios/Generated/Link ios/Generated/Module
+cp ios/Generated/All/*.swift ios/Generated/Link/
+cp ios/Generated/All/*.h ios/Generated/Module/
+cat ios/Generated/All/*.modulemap > ios/Generated/Module/module.modulemap
+cd ios
+xcodegen generate --quiet > "$LOGS/xcodegen.log" 2>&1 || { tail -5 "$LOGS/xcodegen.log"; exit 1; }
+
+xbuild() {
+  local config=$1 dest=$2; shift 2
+  if ! nice -n 10 xcodebuild -project Feresa.xcodeproj -scheme Feresa -configuration "$config" \
+      -destination "$dest" -derivedDataPath "$HERE/DerivedData" COMPILER_INDEX_STORE_ENABLE=NO "$@" build \
+      > "$LOGS/xcodebuild.log" 2>&1; then
+    grep -E "error:|ld: |Undefined" "$LOGS/xcodebuild.log" | sort -u | sed "s|$PWD/||" | head -60 || true
+    echo "build failed"
+    exit 1
+  fi
+  grep -E "ios/(App|Live|Notify|Shared)/.*warning:" "$LOGS/xcodebuild.log" | sort -u | sed "s|$PWD/||" | head -20 || true
+  echo "built"
+}
+"""
+
+PHONE = r"""
+for name in app live notify; do
+  [ -s "$HERE/profiles/$name.mobileprovision" ] \
+    || { echo "no $name.mobileprovision in the project's profiles: make it first"; exit 1; }
+done
+# The decoded profiles list the team's devices; nothing of them outlives the run.
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+# The profile's own entitlements, with its wildcard keychain groups narrowed to the one group the app and the
+# notification extension share the push key through.
+entitlements() {
+  security cms -D -i "$1" > "$tmp/profile.plist"
+  plutil -extract Entitlements xml1 -o "$2" "$tmp/profile.plist"
+  rm "$tmp/profile.plist"
+  plutil -replace keychain-access-groups -json "[\"$TEAM_ID.__APP_ID__.shared\"]" "$2"
+}
+for name in app live notify; do entitlements "$HERE/profiles/$name.mobileprovision" "$tmp/$name.plist"; done
+# PlistBuddy, not plutil: plutil's key paths split dotted keys apart.
+[ "$(/usr/libexec/PlistBuddy -c "Print :aps-environment" "$tmp/app.plist" 2>/dev/null || true)" = development ] \
+  || { echo "the app's profile has no push: tick Push Notifications and make the profile again"; exit 1; }
+build=$(date +%y%m%d%H%M)
+xbuild Release generic/platform=iOS CODE_SIGNING_ALLOWED=NO DEVELOPMENT_TEAM= CURRENT_PROJECT_VERSION="$build"
+app="$HERE/DerivedData/Build/Products/Release-iphoneos/Feresa.app"
+: > "$LOGS/sign.log"
+sign() { mac-sign "$@" >> "$LOGS/sign.log" 2>&1 || { tail -5 "$LOGS/sign.log"; exit 1; }; }
+seal() { cp "$HERE/profiles/$1.mobileprovision" "$2/embedded.mobileprovision"; sign --entitlements "$tmp/$1.plist" "$2"; }
+seal live "$app/PlugIns/FeresaLive.appex"
+seal notify "$app/PlugIns/FeresaNotify.appex"
+seal app "$app"
+codesign --verify --deep --strict "$app" >> "$LOGS/sign.log" 2>&1 || { tail -5 "$LOGS/sign.log"; exit 1; }
+if ! xcrun devicectl device install app --device "$PHONE_UDID" "$app" > "$LOGS/install.log" 2>&1; then
+  tail -5 "$LOGS/install.log" | sed "s/$PHONE_UDID/<iPhone>/g"
+  echo "install failed: is the iPhone unlocked and on the Mac's Wi-Fi?"
+  exit 1
+fi
+echo "installed build $build"
+"""
+
+SIM = r"""
+# simctl boots the device without Simulator.app, so nothing shows on the Mac's screen.
+udid=$(xcrun simctl list devices available | sed -nE "s/^ *__SIMULATOR__ \(([0-9A-F-]+)\).*/\1/p" | head -1)
+if [ -z "$udid" ]; then
+  runtime=$(xcrun simctl list runtimes | sed -nE 's/^iOS .* - (com\.apple\.CoreSimulator\.SimRuntime\.iOS-[0-9-]+)$/\1/p' | tail -1)
+  udid=$(xcrun simctl create "__SIMULATOR__" "__DEVICE__" "$runtime")
+fi
+xcrun simctl bootstatus "$udid" -b > /dev/null
+xcrun simctl ui "$udid" content_size __TEXT_SIZE__
+xcrun simctl status_bar "$udid" override --time 9:41 --batteryLevel 100 --batteryState charged \
+  --cellularBars 4 --wifiBars 3 > /dev/null 2>&1 || true
+xbuild Debug "id=$udid" CODE_SIGNING_ALLOWED=NO
+xcrun simctl terminate "$udid" __APP_ID__ > /dev/null 2>&1 || true
+xcrun simctl install "$udid" "$HERE/DerivedData/Build/Products/Debug-iphonesimulator/Feresa.app"
+rm -rf "$HERE/shots"
+mkdir -p "$HERE/shots"
+shot() { xcrun simctl io "$udid" screenshot "$HERE/shots/$1.png" > /dev/null 2>&1; }
+open_app() { xcrun simctl launch --terminate-running-process "$udid" __APP_ID__ "$@" > /dev/null; }
+"""
+
+STOP = r"""
+udid=$(xcrun simctl list devices | sed -nE "s/^ *__SIMULATOR__ \(([0-9A-F-]+)\) \(Booted\).*/\1/p" | head -1)
+if [ -n "$udid" ]; then xcrun simctl shutdown "$udid" && echo "simulator shut down"; else echo "not running"; fi
+"""
+
+
+def git(*args: str, env: dict[str, str] | None = None) -> str:
+    return subprocess.run(["git", *args], cwd=ROOT, env=env, capture_output=True, text=True, check=True).stdout.strip()
+
+
+def push() -> None:
+    """Sends the working tree as one commit with no history."""
+    with tempfile.TemporaryDirectory() as tmp:
+        index = Path(tmp) / "index"
+        shutil.copyfile(ROOT / git("rev-parse", "--git-path", "index"), index)
+        env = {**os.environ, "GIT_INDEX_FILE": str(index)}
+        git("add", "-A", env=env)
+        tree = git("write-tree", env=env)
+    commit = git("commit-tree", tree, "-m", "working tree")
+    subprocess.run(["git", "push", "-q", "--force", REMOTE, f"{commit}:refs/heads/build"], cwd=ROOT, check=True)
+
+
+def on_mac(kind: str, script: str) -> None:
+    for name, value in {"__APP_ID__": APP_ID, "__SIMULATOR__": SIMULATOR, "__DEVICE__": DEVICE}.items():
+        script = script.replace(name, value)
+    # Bytes, not text: on Windows a text pipe sends \r\n, and bash then reads `set -e\r`.
+    run = subprocess.run(["ssh", "-o", "BatchMode=yes", "mac", "~/.mac-dev/bin/mac-run", kind], input=script.encode())
+    if run.returncode:
+        sys.exit(run.returncode)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+    sim = commands.add_parser("sim")
+    sim.add_argument("screens", nargs="*", metavar="screen", help=", ".join(SCREENS))
+    sim.add_argument("--text-size", default="large", help="a simctl content size, such as accessibility-large")
+    sim.add_argument("--pair", metavar="CODE")
+    sim.add_argument("--wait", type=int, default=20, help="seconds before the picture of a paired app")
+    commands.add_parser("phone")
+    commands.add_parser("stop")
+    args = parser.parse_args()
+
+    if args.command == "stop":
+        on_mac("sim", STOP)
+        return
+    if args.command == "phone":
+        push()
+        on_mac("build", "RUST_TARGET=aarch64-apple-ios\n" + BUILD + PHONE)
+        return
+    unknown = set(args.screens) - set(SCREENS)
+    if unknown:
+        parser.error(f"no such screen: {', '.join(sorted(unknown))}")
+    # Asked before anything is sent, since a Mac may have the simulator switched off.
+    on_mac("sim", "true")
+    push()
+    if args.pair:
+        steps = f"open_app -PairCode {shlex.quote(args.pair)}\nsleep {args.wait}\nshot paired\n"
+    else:
+        steps = "".join(f"open_app -Screen {name}\nsleep 3\nshot {name}\n" for name in args.screens or SCREENS)
+    on_mac("sim", "RUST_TARGET=aarch64-apple-ios-sim\n" + BUILD + SIM.replace("__TEXT_SIZE__", args.text_size) + steps)
+    shots = ROOT / "ios" / "build"
+    shots.mkdir(exist_ok=True)
+    subprocess.run(["scp", "-q", "-o", "BatchMode=yes", f"mac:{HOME}/shots/*.png", str(shots)], check=True)
+    print(f"pictures in {shots}")
+
+
+main()

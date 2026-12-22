@@ -9,3 +9,10 @@ Thumbs.db
 /.superpowers/
 /.claude/worktrees/
 /.claude/settings.local.json
+
+# The iPhone app: made on the Mac from ios/project.yml and crates/phone.
+ios/Generated/
+ios/*.xcodeproj/
+ios/build/
+*.p8
+*.mobileprovision

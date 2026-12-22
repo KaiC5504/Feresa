@@ -1,0 +1,122 @@
+import ActivityKit
+import AppIntents
+
+/// The Live card. The PC pushes `ContentState` as `CardState` in `crates/phone-protocol/src/card.rs`, so the names
+/// are the same there.
+nonisolated struct FeresaCard: ActivityAttributes {
+    struct ContentState: Codable, Hashable {
+        var kind: Kind
+        var thread: String
+        var item: String
+        var waiting: Int
+        var working: Int
+        var cut: Bool
+        /// `CardWords`, scrambled.
+        var sealed: String
+        /// How an answer given on this card is doing. Only the app sets it; the PC's next push clears it.
+        var answer: CardAnswer?
+    }
+
+    enum Kind: String, Codable {
+        case permission, open, working
+
+        init(from decoder: Decoder) throws {
+            let name = try decoder.singleValueContainer().decode(String.self)
+            self = Kind(rawValue: name) ?? .open
+        }
+    }
+
+    var id: String
+}
+
+nonisolated enum CardAnswer: String, Codable {
+    case allowing, denying, allowed, denied, elsewhere, gone, unsent
+
+    var words: String {
+        switch self {
+        case .allowing: "Allowing…"
+        case .denying: "Denying…"
+        case .allowed: "Allowed"
+        case .denied: "Denied"
+        case .elsewhere: "Already answered on your PC"
+        case .gone: "No longer needed"
+        case .unsent: "Not sent. Open Feresa"
+        }
+    }
+}
+
+nonisolated struct CardWords: Codable {
+    var title: String
+    var detail: String
+    var sessions: [Line]
+    var more: Int
+
+    struct Line: Codable {
+        var title: String
+        var line: String
+    }
+}
+
+/// Two intents rather than one with a flag, so that each can have its own lock rule.
+struct AllowIntent: LiveActivityIntent {
+    static let title: LocalizedStringResource = "Allow once"
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
+    static let isDiscoverable = false
+
+    @Parameter(title: "Chat") var thread: String
+    @Parameter(title: "Item") var item: String
+
+    init() {}
+    init(thread: String, item: String) {
+        self.thread = thread
+        self.item = item
+    }
+
+    func perform() async throws -> some IntentResult {
+        await answerFromCard(thread: thread, item: item, allow: true)
+        return .result()
+    }
+}
+
+struct DenyIntent: LiveActivityIntent {
+    static let title: LocalizedStringResource = "Deny"
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
+    static let isDiscoverable = false
+
+    @Parameter(title: "Chat") var thread: String
+    @Parameter(title: "Item") var item: String
+
+    init() {}
+    init(thread: String, item: String) {
+        self.thread = thread
+        self.item = item
+    }
+
+    func perform() async throws -> some IntentResult {
+        await answerFromCard(thread: thread, item: item, allow: false)
+        return .result()
+    }
+}
+
+#if EXTENSION
+// iOS runs these intents in the app; the extension only needs them to build its buttons.
+private func answerFromCard(thread: String, item: String, allow: Bool) async {}
+#endif
+
+nonisolated enum OpenLink {
+    static func to(thread: String, item: String) -> URL? {
+        guard !thread.isEmpty else { return nil }
+        var parts = URLComponents()
+        parts.scheme = "feresa"
+        parts.host = "chat"
+        parts.queryItems = [URLQueryItem(name: "thread", value: thread), URLQueryItem(name: "item", value: item)]
+        return parts.url
+    }
+
+    static func read(_ url: URL) -> (thread: String, item: String)? {
+        guard url.scheme == "feresa", url.host() == "chat",
+              let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+              let thread = items.first(where: { $0.name == "thread" })?.value else { return nil }
+        return (thread, items.first { $0.name == "item" }?.value ?? "")
+    }
+}
