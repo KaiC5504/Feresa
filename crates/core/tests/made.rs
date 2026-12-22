@@ -385,8 +385,8 @@ async fn a_finished_session_loses_its_clean_worktrees_and_temp_files() {
         "{outcomes:?}"
     );
     let freed = |kind: Kind| outcomes.iter().find(|one| one.kind == kind).unwrap().freed;
-    assert_eq!(freed(Kind::Temp), 500);
-    assert!(freed(Kind::Worktree) >= 1000);
+    assert_eq!(freed(Kind::Temp), Some(500));
+    assert!(freed(Kind::Worktree).unwrap() >= 1000);
     assert!(!extra.exists());
     gone(&lab.folders.path().join(".deleting-x-core")).await;
     assert!(!lab.git_says(&["worktree", "list"]).contains("x-core"));
@@ -524,5 +524,96 @@ async fn what_the_owner_agreed_to_covers_unsaved_work_and_never_someone_elses_fo
     assert_eq!(kept(&temp(&first)), None);
     assert!(!dirty.exists() && !temp(&first).exists());
     assert!(shared.join(".git").exists() && temp(&second).join("theirs").is_file());
+    lab.stop().await;
+}
+
+fn kept_as(outcomes: &[Outcome], name: &str) -> Option<Why> {
+    let one = outcomes.iter().find(|one| one.path.ends_with(name));
+    one.unwrap_or_else(|| panic!("{name} in {outcomes:?}"))
+        .kept
+        .clone()
+}
+
+#[tokio::test]
+async fn work_in_the_temp_folder_is_not_emptied_with_it() {
+    let mut lab = Lab::new().await;
+    let (_, [(a, mut first), _]) = two(&mut lab).await;
+    let temp = temp(&first);
+    let in_temp = |name: &str| temp.join(name).to_str().unwrap().to_owned();
+    for name in ["dirty", "clean", "locked"] {
+        let folder = in_temp(name);
+        first
+            .shell(&format!("git worktree add '{folder}'"), || {
+                lab.git(&["worktree", "add", "-q", &folder])
+            })
+            .await;
+    }
+    std::fs::write(temp.join("dirty/new.txt"), "work").unwrap();
+    lab.git(&["worktree", "lock", &in_temp("locked")]);
+    std::fs::create_dir(temp.join("deep")).unwrap();
+    lab.git(&["worktree", "add", "-q", &in_temp("deep/scripted")]);
+    std::fs::write(temp.join("deep/scripted/new.txt"), "work").unwrap();
+    lab.git(&["clone", "-q", ".", &in_temp("copy")]);
+    lab.git(&["clone", "-q", ".", &in_temp("ahead")]);
+    git(
+        &temp.join("ahead"),
+        &["commit", "-q", "--allow-empty", "-m", "nowhere else"],
+    );
+    std::fs::write(temp.join("notes"), [0; 500]).unwrap();
+
+    for scope in [Scope::Finish, Scope::Delete(Agreed::Nothing)] {
+        let finishing = matches!(scope, Scope::Finish);
+        let outcomes = made::remove(lab.core(), &a.id, scope).await.unwrap();
+        for (name, files, commits) in [("dirty", 1, 0), ("deep/scripted", 1, 0), ("ahead", 0, 1)] {
+            let Some(Why::Unsaved(check)) = kept_as(&outcomes, name) else {
+                panic!("{name}: {outcomes:?}");
+            };
+            assert_eq!((check.uncommitted, check.unbranched), (files, commits));
+        }
+        assert_eq!(kept_as(&outcomes, "locked"), Some(Why::InUse));
+        let emptied = outcomes.iter().find(|one| one.path == temp).unwrap();
+        if finishing {
+            assert!(emptied.freed.unwrap() >= 500);
+        }
+        for kept in [
+            "dirty/new.txt",
+            "deep/scripted/new.txt",
+            "ahead/.git",
+            "locked/.git",
+        ] {
+            assert!(temp.join(kept).exists(), "{kept}");
+        }
+        for gone in ["notes", "copy", "clean"] {
+            assert!(!temp.join(gone).exists(), "{gone}");
+        }
+    }
+
+    let agreed = Scope::Delete(Agreed::Anything);
+    let outcomes = made::remove(lab.core(), &a.id, agreed).await.unwrap();
+    assert_eq!(kept_as(&outcomes, "locked"), Some(Why::InUse));
+    assert!(temp.join("locked/.git").exists());
+    assert!(!temp.join("dirty").exists() && !temp.join("deep").exists());
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_worktree_that_stays_keeps_the_one_around_it() {
+    let mut lab = Lab::new().await;
+    let (_, [(a, mut first), _]) = two(&mut lab).await;
+    std::fs::write(lab.repo().join(".git/info/exclude"), "inner").unwrap();
+    let outer = add_worktree(&lab, &mut first, "outer").await;
+    let inner = add_worktree(&lab, &mut first, "outer/inner").await;
+    lab.git(&["worktree", "lock", "../outer/inner"]);
+    let outcomes = finish(&lab, &a).await;
+    assert_eq!(kept_as(&outcomes, "inner"), Some(Why::InUse));
+    assert_eq!(kept_as(&outcomes, "outer"), Some(Why::NotOurs));
+
+    // Removed, and made again by the owner.
+    lab.git(&["worktree", "unlock", "../outer/inner"]);
+    lab.git(&["worktree", "remove", "../outer/inner"]);
+    lab.git(&["worktree", "add", "-q", "../outer/inner", "inner"]);
+    let outcomes = finish(&lab, &a).await;
+    assert_eq!(kept_as(&outcomes, "outer"), Some(Why::NotOurs));
+    assert!(inner.join(".git").exists() && outer.join(".git").exists());
     lab.stop().await;
 }

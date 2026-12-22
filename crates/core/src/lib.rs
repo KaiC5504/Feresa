@@ -154,7 +154,7 @@ pub struct Core {
     pub(crate) told_losses: Mutex<VecDeque<(String, worktrees::Losses)>>,
     /// Held from finding out whether a deleted session's folder is shared until its row is gone.
     pub(crate) worktree_removals: tokio::sync::Mutex<()>,
-    /// Woken when a deleted session leaves its worktree folder to be deleted.
+    /// Woken when a session leaves a folder to be deleted.
     pub(crate) leftover_added: Notify,
     pub(crate) claude_updates: ClaudeUpdates,
     pub(crate) load: Arc<LoadMonitor>,

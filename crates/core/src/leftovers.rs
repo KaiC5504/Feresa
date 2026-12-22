@@ -1,5 +1,5 @@
-//! Folders of deleted sessions, and worktrees sessions no longer need, whose files are still there, kept in the database until
-//! they are gone: deleted right after the session, or once no program holds them.
+//! Folders of deleted sessions, and what else sessions no longer need, whose files are still
+//! there, kept in the database until they are gone: deleted at once, or once no program holds them.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -57,12 +57,14 @@ async fn sweep(core: &Core) -> anyhow::Result<()> {
         .call(|db| Ok((all(db)?, projects::list(db)?)))
         .await?;
     // A core that ended in the middle of a delete had not written down the folder it set aside.
-    for project in projects {
-        for folder in worktrees::set_aside_for(Path::new(&project.path)) {
-            let folder = folder.to_string_lossy().into_owned();
-            if !folders.contains(&folder) {
-                folders.push(folder);
-            }
+    let aside = projects
+        .iter()
+        .flat_map(|project| worktrees::set_aside_for(Path::new(&project.path)))
+        .chain(worktrees::set_aside_in(&core.config.session_temps));
+    for folder in aside {
+        let folder = folder.to_string_lossy().into_owned();
+        if !folders.contains(&folder) {
+            folders.push(folder);
         }
     }
     for folder in folders {

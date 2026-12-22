@@ -1,24 +1,25 @@
 //! Removes what a session made and nothing else. A record alone is not enough: each folder is
-//! checked again right before it goes, and one that cannot be told apart stays.
+//! checked again before it goes, and one that cannot be told apart stays.
 
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+use anyhow::Context;
 use feresa_protocol::{SessionId, WorktreeCheck};
 use rusqlite::Connection;
 use tokio::sync::MutexGuard;
 
-use super::{Kind, SIZE_TIMEOUT, git_dir, list, present, size, temp_dir};
+use super::{Kind, SIZE_TIMEOUT, git_dir, is_marked, list, present, size, temp_dir};
 use crate::store::{made as store, projects, sessions};
 pub use crate::worktrees::Agreed;
-use crate::worktrees::{self, path_key};
+use crate::worktrees::{self, Survey, path_key};
 use crate::{Core, leftovers};
 
 /// Claude Code's own files in a session's temp folder.
 const CLAUDES_OWN: &str = "claude";
 
 pub enum Scope {
-    /// The session stays, with its Claude still running: only what nobody can miss goes.
+    /// The session stays, with its Claude still running. Nothing with unsaved work goes, and as
+    /// with git's own removal, files git ignores do not count as such.
     Finish,
     /// The session goes, and with it what the owner agreed to lose.
     Delete(Agreed),
@@ -28,7 +29,8 @@ pub enum Scope {
 pub struct Outcome {
     pub path: PathBuf,
     pub kind: Kind,
-    pub freed: u64,
+    /// `None` when counting it took too long.
+    pub freed: Option<u64>,
     /// Why it is still there.
     pub kept: Option<Why>,
 }
@@ -60,6 +62,13 @@ struct Workdir {
     worktree: bool,
 }
 
+/// Whether the inner folder is the outer one or in it, both as `path_key` spells them.
+fn holds(outer: &str, inner: &str) -> bool {
+    inner
+        .strip_prefix(outer)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
 impl Belongings {
     fn read(db: &Connection, id: &SessionId) -> anyhow::Result<Belongings> {
         let key = |folder: &str| path_key(Path::new(folder));
@@ -87,14 +96,9 @@ impl Belongings {
         if path.parent().is_none() || path.parent() == Some(Path::new("")) || !path.is_absolute() {
             return Some(Why::NotOurs);
         }
-        if kind == Kind::Temp && path != temp {
+        if kind == Kind::Temp && key != path_key(temp) {
             return Some(Why::NotOurs);
         }
-        let holds = |outer: &str, inner: &str| {
-            inner
-                .strip_prefix(outer)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-        };
         if self.projects.iter().any(|project| holds(&key, project)) {
             return Some(Why::NotOurs);
         }
@@ -124,53 +128,56 @@ pub(crate) async fn remove_alone(
     // One inside another goes before it.
     rows.sort_by_key(|row| std::cmp::Reverse(row.path.as_os_str().len()));
     let mut outcomes = Vec::new();
-    for store::Row { path, kind, .. } in rows {
-        let removed = remove_one(core, id, scope, kind, &path).await?;
-        let (freed, kept) = match removed {
-            Ok(freed) => (freed, None),
-            Err(why) => (0, Some(why)),
-        };
-        match &kept {
-            None => {
-                tracing::info!(session = %id.0, path = %path.display(), freed, "removed what the session made")
+    for store::Row { path, kind } in rows {
+        let done = match kind {
+            Kind::Temp => remove_temp(core, id, scope, &path, &outcomes).await?,
+            Kind::Worktree => {
+                let removed = remove_worktree(core, id, scope, &path).await?;
+                let (freed, kept) = match removed {
+                    Ok(freed) => (freed, None),
+                    Err(why) => (Some(0), Some(why)),
+                };
+                vec![Outcome {
+                    path,
+                    kind,
+                    freed,
+                    kept,
+                }]
             }
-            Some(why) => {
-                tracing::info!(session = %id.0, path = %path.display(), ?why, "what the session made stays")
+        };
+        for Outcome {
+            path, freed, kept, ..
+        } in &done
+        {
+            let path = path.display();
+            match kept {
+                None => {
+                    tracing::info!(session = %id.0, %path, freed, "removed what the session made")
+                }
+                Some(why) => {
+                    tracing::info!(session = %id.0, %path, ?why, "what the session made stays")
+                }
             }
         }
-        outcomes.push(Outcome {
-            path,
-            kind,
-            freed,
-            kept,
-        });
+        outcomes.extend(done);
     }
     Ok(outcomes)
 }
 
-/// How many bytes went, or why it stays.
-async fn remove_one(
+/// Why the folder is not the session's to remove, as the database has it now.
+async fn objection(
     core: &Core,
     id: &SessionId,
-    scope: &Scope,
     kind: Kind,
     path: &Path,
-) -> anyhow::Result<Result<u64, Why>> {
+) -> anyhow::Result<Option<Why>> {
     let own = id.clone();
     let belongings = core
         .store
         .call(move |db| Belongings::read(db, &own))
         .await?;
-    if let Some(why) = belongings.objection(kind, path, &temp_dir(core, id)) {
-        return Ok(Err(why));
-    }
-    if is_link(path) {
-        return Ok(Err(Why::NotOurs));
-    }
-    match kind {
-        Kind::Temp => remove_temp(core, scope, path).await.map(Ok),
-        Kind::Worktree => remove_worktree(core, id, scope, path).await,
-    }
+    let objection = belongings.objection(kind, path, &temp_dir(core, id));
+    Ok(objection.or_else(|| is_link(path).then_some(Why::NotOurs)))
 }
 
 /// Whether the folder is reached through a link, so that it is really another one. Links above
@@ -180,70 +187,176 @@ fn is_link(path: &Path) -> bool {
     linked(path).unwrap_or(true) || path.parent().is_none_or(|p| linked(p).unwrap_or(true))
 }
 
-async fn remove_temp(core: &Core, scope: &Scope, path: &Path) -> anyhow::Result<u64> {
-    let before = size(path, SIZE_TIMEOUT).await.unwrap_or(0);
-    if matches!(scope, Scope::Finish) {
-        empty(path, Some(CLAUDES_OWN)).await?;
-        let left = size(path, SIZE_TIMEOUT).await.unwrap_or(before);
-        return Ok(before.saturating_sub(left));
-    }
-    let left = match worktrees::move_aside(path).await {
-        Some(aside) => aside,
-        // Swept once nothing holds it and the session is gone.
-        None => path.to_path_buf(),
-    };
-    leave(core, left).await?;
-    Ok(before)
+fn is_locked(worktree: &Path) -> bool {
+    git_dir(worktree).is_none_or(|dir| dir.join("locked").exists())
 }
 
+/// Why the work in a folder keeps it, given what the owner agreed to lose.
+fn unsaved(scope: &Scope, path: &Path, survey: anyhow::Result<Survey>) -> Option<Why> {
+    let agreed = match scope {
+        Scope::Finish => &Agreed::Nothing,
+        Scope::Delete(agreed) => agreed,
+    };
+    match survey {
+        Ok(survey) => (!agreed.covers(&survey.losses)).then_some(Why::Unsaved(survey.check)),
+        Err(err) => {
+            tracing::warn!("checking {} failed: {err:#}", path.display());
+            (!matches!(agreed, Agreed::Anything)).then_some(Why::Unreadable)
+        }
+    }
+}
+
+/// Empties the temp folder, or takes it whole when the session goes, apart from the repositories
+/// and worktrees in it that have to stay. `before` tells what became of the session's worktrees.
+async fn remove_temp(
+    core: &Core,
+    id: &SessionId,
+    scope: &Scope,
+    path: &Path,
+    before: &[Outcome],
+) -> anyhow::Result<Vec<Outcome>> {
+    let outcome = |path: &Path, freed, kept| Outcome {
+        path: path.to_path_buf(),
+        kind: Kind::Temp,
+        freed,
+        kept,
+    };
+    if let Some(why) = objection(core, id, Kind::Temp, path).await? {
+        return Ok(vec![outcome(path, Some(0), Some(why))]);
+    }
+    let mut staying: Vec<String> = before
+        .iter()
+        .filter(|one| one.kept.is_some())
+        .map(|one| path_key(&one.path))
+        .collect();
+    let mut outcomes = Vec::new();
+    for repo in repos_in(path).await? {
+        let key = path_key(&repo);
+        if staying.contains(&key) {
+            continue;
+        }
+        let why = if is_locked(&repo) {
+            Some(Why::InUse)
+        } else {
+            unsaved(scope, &repo, worktrees::survey_repo(&repo).await)
+        };
+        if why.is_some() {
+            staying.push(key);
+            outcomes.push(outcome(&repo, Some(0), why));
+        }
+    }
+    let within = path_key(path);
+    staying.retain(|key| holds(&within, key));
+    let finishing = matches!(scope, Scope::Finish);
+    let aside = if finishing || !staying.is_empty() {
+        let stays = |entry: &Path| {
+            let key = path_key(entry);
+            finishing && entry.ends_with(CLAUDES_OWN)
+                || worktrees::is_set_aside(entry)
+                || staying.iter().any(|kept| holds(&key, kept))
+        };
+        move_contents(path, stays)?
+    } else {
+        // One that is held is swept once nothing holds it and the session is gone.
+        let aside = worktrees::move_aside(path).await;
+        Some(aside.unwrap_or_else(|| path.to_path_buf()))
+    };
+    let freed = match aside {
+        Some(aside) => {
+            let freed = size(&aside, SIZE_TIMEOUT).await;
+            leave(core, aside).await?;
+            freed
+        }
+        None => Some(0),
+    };
+    outcomes.push(outcome(path, freed, None));
+    Ok(outcomes)
+}
+
+/// The repositories and worktrees somewhere in the folder. Links are not followed.
+async fn repos_in(folder: &Path) -> anyhow::Result<Vec<PathBuf>> {
+    let mut left = vec![folder.to_path_buf()];
+    let (done, found) = tokio::sync::oneshot::channel();
+    // Not `spawn_blocking`: the runtime waits for those before the core can exit.
+    std::thread::Builder::new()
+        .name("find-repos".into())
+        .spawn(move || {
+            let mut repos = Vec::new();
+            while let Some(folder) = left.pop() {
+                for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+                    let path = entry.path();
+                    if entry.file_name() == ".git" {
+                        repos.push(folder.clone());
+                    } else if entry.file_type().is_ok_and(|kind| kind.is_dir())
+                        && !worktrees::is_set_aside(&path)
+                    {
+                        left.push(path);
+                    }
+                }
+            }
+            let _ = done.send(repos);
+        })?;
+    Ok(found.await?)
+}
+
+/// Moves what is in the folder, apart from what stays or a program holds, to a new one beside it,
+/// as deleting it can take minutes. `None` when nothing went.
+fn move_contents(folder: &Path, stays: impl Fn(&Path) -> bool) -> anyhow::Result<Option<PathBuf>> {
+    let aside = worktrees::aside_of(folder).context("the folder has no name")?;
+    std::fs::create_dir(&aside)?;
+    let mut moved = false;
+    for entry in std::fs::read_dir(folder)?.flatten() {
+        let path = entry.path();
+        moved |= !stays(&path) && std::fs::rename(&path, aside.join(entry.file_name())).is_ok();
+    }
+    if !moved {
+        let _ = std::fs::remove_dir(&aside);
+    }
+    Ok(moved.then_some(aside))
+}
+
+/// How many bytes went, or why it stays. What takes long comes first, so that little can change
+/// between the checks and the removal.
 async fn remove_worktree(
     core: &Core,
     id: &SessionId,
     scope: &Scope,
     path: &Path,
-) -> anyhow::Result<Result<u64, Why>> {
-    if git_dir(path).is_none_or(|dir| dir.join("locked").exists()) {
-        return Ok(Err(Why::InUse));
+) -> anyhow::Result<Result<Option<u64>, Why>> {
+    let bytes = size(path, SIZE_TIMEOUT).await;
+    let repo = worktrees::main_repo(path).await;
+    if let Some(why) = objection(core, id, Kind::Worktree, path).await? {
+        return Ok(Err(why));
     }
     let Some(listed) = list(path).await else {
         return Ok(Err(Why::Unreadable));
     };
-    let own = id.clone();
-    let own: Vec<String> = core
-        .store
-        .call(move |db| store::of(db, &own))
-        .await?
-        .iter()
-        .map(|row| path_key(&row.path))
-        .collect();
+    // The session's own went before this one, so any still there is someone else's or has to stay.
     let inside = format!("{}/", path_key(path));
     if listed
         .iter()
-        .any(|other| other.key.starts_with(&inside) && !own.contains(&other.key))
+        .any(|other| other.key.starts_with(&inside) && other.path.exists())
     {
         return Ok(Err(Why::NotOurs));
     }
-    let agreed = match scope {
-        Scope::Finish => &Agreed::Nothing,
-        Scope::Delete(agreed) => agreed,
-    };
-    match worktrees::survey_folder(path).await {
-        Ok(survey) if agreed.covers(&survey.losses) => {}
-        Ok(survey) => return Ok(Err(Why::Unsaved(survey.check))),
-        Err(err) => {
-            tracing::warn!("checking {} failed: {err:#}", path.display());
-            if !matches!(agreed, Agreed::Anything) {
-                return Ok(Err(Why::Unreadable));
-            }
-        }
+    let survey = worktrees::survey_folder(path).await;
+    if let Some(why) = unsaved(scope, path, survey) {
+        return Ok(Err(why));
     }
-    let bytes = size(path, SIZE_TIMEOUT).await.unwrap_or(0);
-    let repo = worktrees::main_repo(path).await;
+    if is_locked(path) {
+        return Ok(Err(Why::InUse));
+    }
+    if !is_marked(path, id) {
+        return Ok(Err(Why::NotOurs));
+    }
     // Windows renames no folder a program works in, so this also finds out whether one does.
     let Some(aside) = worktrees::move_aside(path).await else {
         return Ok(Err(Why::InUse));
     };
-    leave(core, aside).await?;
+    if let Err(err) = leave(core, aside.clone()).await {
+        std::fs::rename(&aside, path)?;
+        return Err(err);
+    }
     match repo {
         Ok(repo) => {
             worktrees::forget_worktree(&repo, path).await;
@@ -265,31 +378,6 @@ async fn leave(core: &Core, folder: PathBuf) -> anyhow::Result<()> {
         .await?;
     core.leftover_added.notify_one();
     Ok(())
-}
-
-/// Deletes what is in the folder, apart from `keep` and what a program holds.
-async fn empty(folder: &Path, keep: Option<&'static str>) -> anyhow::Result<()> {
-    let folder = folder.to_path_buf();
-    let (done, emptied) = tokio::sync::oneshot::channel();
-    // Not `spawn_blocking`: the runtime waits for those before the core can exit.
-    std::thread::Builder::new()
-        .name("empty-temp".into())
-        .spawn(move || {
-            for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
-                if keep.is_some_and(|keep| entry.file_name() == OsStr::new(keep)) {
-                    continue;
-                }
-                let path = entry.path();
-                // Neither follows a link.
-                if entry.file_type().is_ok_and(|kind| kind.is_file()) {
-                    let _ = std::fs::remove_file(path);
-                } else if std::fs::remove_dir_all(&path).is_err() {
-                    let _ = std::fs::remove_dir(&path);
-                }
-            }
-            let _ = done.send(());
-        })?;
-    Ok(emptied.await?)
 }
 
 #[cfg(test)]

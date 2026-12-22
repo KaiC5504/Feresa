@@ -610,10 +610,32 @@ pub(crate) async fn survey_folder(folder: &Path) -> anyhow::Result<Survey> {
     let entry = entry.context("git does not know the worktree")?;
     let (files, loose) = held_only_by(folder, &worktrees).await?;
     let branch = entry.branch.as_deref().unwrap_or_default();
-    Ok(Survey {
+    let branch = branch.trim_start_matches("refs/heads/").to_owned();
+    Ok(folder_survey(folder, branch, files, loose))
+}
+
+/// What deleting a repository or worktree found in a session's temp folder would lose.
+pub(crate) async fn survey_repo(folder: &Path) -> anyhow::Result<Survey> {
+    let (mut files, mut loose) = (HashSet::new(), HashSet::new());
+    uncommitted_in(folder, &mut files, &mut loose).await?;
+    if folder.join(".git").is_dir() {
+        loose.extend(commits_of_clone(folder).await?);
+    } else {
+        loose.extend(unbranched_in(folder).await?);
+    }
+    Ok(folder_survey(folder, String::new(), files, loose))
+}
+
+fn folder_survey(
+    folder: &Path,
+    branch: String,
+    files: HashSet<String>,
+    loose: HashSet<String>,
+) -> Survey {
+    Survey {
         check: WorktreeCheck {
             path: folder.to_string_lossy().into_owned(),
-            branch: branch.trim_start_matches("refs/heads/").to_owned(),
+            branch,
             uncommitted: many(&files),
             unbranched: many(&loose),
             unpushed: 0,
@@ -625,7 +647,7 @@ pub(crate) async fn survey_folder(folder: &Path) -> anyhow::Result<Survey> {
             loose,
             ..Losses::default()
         },
-    })
+    }
 }
 
 fn many(items: &HashSet<String>) -> u32 {
@@ -930,10 +952,7 @@ async fn set_aside(folder: &Path) -> Option<PathBuf> {
 /// hold it, so this is tried again for a short while; `None` when it is held still, or not there.
 pub(crate) async fn move_aside(folder: &Path) -> Option<PathBuf> {
     const ATTEMPTS: u32 = 5;
-    let name = format!("{SET_ASIDE}{}", folder.file_name()?.to_str()?);
-    let aside = (1..)
-        .map(|n| folder.with_file_name(numbered(&name, n)))
-        .find(|aside| !aside.exists())?;
+    let aside = aside_of(folder)?;
     for attempt in 1..=ATTEMPTS {
         match std::fs::rename(folder, &aside) {
             Ok(()) => return Some(aside),
@@ -945,6 +964,14 @@ pub(crate) async fn move_aside(folder: &Path) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// A free `SET_ASIDE` name beside the folder.
+pub(crate) fn aside_of(folder: &Path) -> Option<PathBuf> {
+    let name = format!("{SET_ASIDE}{}", folder.file_name()?.to_str()?);
+    (1..)
+        .map(|n| folder.with_file_name(numbered(&name, n)))
+        .find(|aside| !aside.exists())
 }
 
 /// Has git remove the worktree; also drops the record of one whose folder is gone. Whether git
@@ -1166,20 +1193,20 @@ pub async fn delete_leftover(folder: &Path, temps: &Path) -> anyhow::Result<bool
 
 /// The folders of a project's deleted sessions whose files are still there.
 pub fn set_aside_for(project: &Path) -> Vec<PathBuf> {
-    let Some(entries) = worktrees_root(project)
-        .ok()
-        .and_then(|root| std::fs::read_dir(root).ok())
-    else {
-        return Vec::new();
-    };
-    entries
+    worktrees_root(project).map_or_else(|_| Vec::new(), |root| set_aside_in(&root))
+}
+
+pub fn set_aside_in(root: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
         .flatten()
         .map(|entry| entry.path())
         .filter(|folder| is_set_aside(folder))
         .collect()
 }
 
-fn is_set_aside(folder: &Path) -> bool {
+pub(crate) fn is_set_aside(folder: &Path) -> bool {
     folder
         .file_name()
         .is_some_and(|name| name.to_string_lossy().starts_with(SET_ASIDE))
