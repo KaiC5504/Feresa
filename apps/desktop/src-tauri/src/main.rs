@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod browser;
 mod core_link;
 mod dropped;
 mod icons;
@@ -11,7 +12,7 @@ mod tray;
 mod update;
 mod updater;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,8 +24,8 @@ use tauri::plugin::TauriPlugin;
 use tauri::utils::config::WindowConfig;
 use tauri::webview::NewWindowResponse;
 use tauri::{
-    AppHandle, Manager, PhysicalRect, State, Url, WebviewWindow, WebviewWindowBuilder, WindowEvent,
-    Wry,
+    AppHandle, Manager, PhysicalRect, RunEvent, State, Url, WebviewWindow, WebviewWindowBuilder,
+    WindowEvent, Wry,
 };
 
 use crate::core_link::Endpoint;
@@ -154,6 +155,7 @@ fn take_over(window: &WebviewWindow, from: Predecessor) {
         // frame it takes.
         let _ = window.show();
         let _ = window.set_focus();
+        browser::window_changed();
     }
     takeover::signal_ready(from.pid);
     let app = window.app_handle().clone();
@@ -216,6 +218,7 @@ pub(crate) fn reveal(window: &WebviewWindow) {
     if !no_focus() {
         let _ = window.set_focus();
     }
+    browser::window_changed();
 }
 
 fn show(window: &WebviewWindow) {
@@ -225,6 +228,7 @@ fn show(window: &WebviewWindow) {
     }
     let _ = window.show();
     let _ = window.set_focus();
+    browser::window_changed();
 }
 
 fn env_var(name: &str) -> Option<String> {
@@ -294,6 +298,16 @@ fn data_dir() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
     local.join(app_name())
+}
+
+/// Beside the data folder, never inside it, as the core has it for the database's backups.
+fn backup_dir(data_dir: &Path) -> PathBuf {
+    if let Some(dir) = env_var("FERESA_BACKUP_DIR") {
+        return dir.into();
+    }
+    let mut name = data_dir.file_name().unwrap_or_default().to_os_string();
+    name.push(" Backups");
+    data_dir.with_file_name(name)
 }
 
 fn core_exe() -> PathBuf {
@@ -369,17 +383,39 @@ fn main() {
             updater::update_swap,
             updater::update_undo,
             updater::update_relaunch,
-            updater::update_settled
+            updater::update_settled,
+            browser::browser_open,
+            browser::browser_go,
+            browser::browser_place,
+            browser::browser_focus,
+            browser::browser_holes,
+            browser::browser_still,
+            browser::browser_act,
+            browser::browser_find,
+            browser::browser_end_find,
+            browser::browser_close,
+            browser::browser_local_pages,
+            browser::browser_clear_cookies,
+            browser::browser_settle
         ])
         // The shell lives on in the tray so it can show notifications; Quit is in the tray menu.
         .on_window_event(|window, event| match event {
             WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
                 let _ = window.hide();
+                browser::window_changed();
             }
-            WindowEvent::ScaleFactorChanged { .. } => icons::ask_redraw(),
-            WindowEvent::Focused(true) if takeover::tell_on_focus() => {
-                let _ = window.show();
+            WindowEvent::Resized(_) => browser::window_changed(),
+            WindowEvent::Moved(_) => browser::window_moved(),
+            WindowEvent::ScaleFactorChanged { .. } => {
+                icons::ask_redraw();
+                browser::window_changed();
+            }
+            WindowEvent::Focused(true) => {
+                if takeover::tell_on_focus() {
+                    let _ = window.show();
+                }
+                browser::window_in_front();
             }
             WindowEvent::DragDrop(event) => dropped::on_drag_drop(window, event),
             _ => {}
@@ -447,8 +483,17 @@ fn main() {
             });
             Ok(())
         })
-        .run(context)
-        .expect("Feresa could not start");
+        .build(context)
+        .expect("Feresa could not start")
+        .run(|_, event| match event {
+            RunEvent::ExitRequested { api, code, .. }
+                if browser::waits_for_sign_ins(code.unwrap_or(0)) =>
+            {
+                api.prevent_exit();
+            }
+            RunEvent::Exit => browser::shut(),
+            _ => {}
+        });
 }
 
 #[cfg(test)]
