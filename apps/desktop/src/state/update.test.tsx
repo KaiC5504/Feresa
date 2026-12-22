@@ -487,6 +487,9 @@ const MINUTE = 60_000;
 const LOSE = "These pages will load again and lose what is in them:";
 const listed = (dialog: ReturnType<typeof within>) => dialog.queryAllByRole("listitem").map((item: HTMLElement) => item.textContent);
 
+/** A page has a status of its own beside it. */
+const updateBar = (view: { container: HTMLElement }) => within(view.container.querySelector<HTMLElement>(".app-update")!);
+
 describe("an update with pages open", () => {
   it("an_update_waits_while_a_page_is_in_front", async () => {
     const { steps, view, goTo } = await showPages("Page a", windowOnly);
@@ -520,7 +523,7 @@ describe("an update with pages open", () => {
 
   it("an_address_typed_and_not_sent_holds_it_from_behind_a_chat", async () => {
     const { steps, view, goTo } = await showPages("Page a", windowOnly);
-    const type = (text: string) => fireEvent.input(view.getByRole("textbox", { name: "Address" }), { target: { value: text } });
+    const type = (text: string) => fireEvent.input(view.getByRole("combobox", { name: "Address" }), { target: { value: text } });
     type("half an addr");
     goTo("Chat");
     await vi.advanceTimersByTimeAsync(MINUTE);
@@ -541,7 +544,7 @@ describe("an update with pages open", () => {
     };
     fireEvent.click(view.getByRole("button", { name: "New tab" }));
     fireEvent.click(view.getByRole("menuitem", { name: "Browser page" }));
-    const box = view.getByRole("textbox", { name: "Address" }) as HTMLInputElement;
+    const box = view.getByRole("combobox", { name: "Address" }) as HTMLInputElement;
     fireEvent.input(box, { target: { value: "localhost:5173" } });
     fireEvent.submit(box.form!);
     await settle();
@@ -584,11 +587,11 @@ describe("an update with pages open", () => {
     await vi.advanceTimersByTimeAsync(MINUTE);
     expect(view.queryByText("Update ready")).toBeNull();
     await vi.advanceTimersByTimeAsync(MINUTE);
-    within(view.getByRole("status")).getByText("Update ready");
+    updateBar(view).getByText("Update ready");
     expect(steps).toEqual(["settled"]);
 
     // Nothing is lost by it, so the button asks nothing.
-    fireEvent.click(within(view.getByRole("status")).getByRole("button", { name: "Update" }));
+    fireEvent.click(updateBar(view).getByRole("button", { name: "Update" }));
     await settle();
     expect(view.queryByRole("dialog")).toBeNull();
     expect(steps).toEqual(WENT_IN);
@@ -609,7 +612,7 @@ describe("an update with pages open", () => {
     const { steps, view, browser } = await showPages("Page a", windowOnly);
     browser.emit.state(pageState("b", { holds: "typed" }));
     await vi.advanceTimersByTimeAsync(11 * MINUTE);
-    const press = () => fireEvent.click(within(view.getByRole("status")).getByRole("button", { name: "Update" }));
+    const press = () => fireEvent.click(updateBar(view).getByRole("button", { name: "Update" }));
     press();
     await settle();
     let dialog = within(view.getByRole("dialog", { name: "Update Feresa?" }));
@@ -635,7 +638,7 @@ describe("an update with pages open", () => {
   it("a_core_update_lists_the_pages_the_same_way", async () => {
     const restart = await showPages("Chat", withCore);
     restart.browser.emit.state(pageState("a", { holds: "downloading" }));
-    fireEvent.click(within(restart.view.getByRole("status")).getByRole("button", { name: "Update" }));
+    fireEvent.click(updateBar(restart.view).getByRole("button", { name: "Update" }));
     await settle();
     const dialog = within(restart.view.getByRole("dialog", { name: "Update and restart Feresa?" }));
     dialog.getByText(`Running now: 1 agent working, 1 terminal. ${RESTART_BODY}`);
@@ -646,7 +649,7 @@ describe("an update with pages open", () => {
 
     const handedOver = await showPages("Chat", seamless);
     handedOver.browser.emit.state(pageState("a", { holds: "downloading" }));
-    fireEvent.click(within(handedOver.view.getByRole("status")).getByRole("button", { name: "Update" }));
+    fireEvent.click(updateBar(handedOver.view).getByRole("button", { name: "Update" }));
     await settle();
     expect(handedOver.steps).toEqual(["settled"]);
     const asked = within(handedOver.view.getByRole("dialog", { name: "Update Feresa?" }));
@@ -658,7 +661,7 @@ describe("an update with pages open", () => {
 
   it("an_update_waiting_until_nothing_runs_waits_for_a_page_too", async () => {
     const { view, steps, conn, browser, goTo } = await showPages("Page a", withCore);
-    fireEvent.click(within(view.getByRole("status")).getByRole("button", { name: "Update" }));
+    fireEvent.click(updateBar(view).getByRole("button", { name: "Update" }));
     await settle();
     fireEvent.click(view.getByRole("button", { name: "Update when nothing is running" }));
     conn.emit("session.changed", session("s1", "idle"));
@@ -806,7 +809,7 @@ describe("an update with pages open", () => {
   it("a_build_that_restarts_the_core_is_asked_about_itself_when_it_comes_under_the_dialog", async () => {
     const { steps, view, browser, stage } = await showPages("Chat", seamless);
     browser.emit.state(pageState("a", { holds: "typed" }));
-    fireEvent.click(within(view.getByRole("status")).getByRole("button", { name: "Update" }));
+    fireEvent.click(updateBar(view).getByRole("button", { name: "Update" }));
     await settle();
     stage({ ...withCore, built_ms: 2 });
     fireEvent.click(within(view.getByRole("dialog", { name: "Update Feresa?" })).getByRole("button", { name: "Update" }));
@@ -825,7 +828,7 @@ describe("an update with pages open", () => {
     const { steps, view, browser, stage } = await showPages("Chat", seamless);
     let answer = () => {};
     browser.settle = () => new Promise((resolve) => (answer = () => resolve({})));
-    fireEvent.click(within(view.getByRole("status")).getByRole("button", { name: "Update" }));
+    fireEvent.click(updateBar(view).getByRole("button", { name: "Update" }));
     await settle();
     stage({ ...withCore, built_ms: 2 });
     answer();
@@ -838,7 +841,7 @@ describe("an update with pages open", () => {
   it("a_newer_build_of_the_same_kind_goes_in_without_another_question", async () => {
     const { steps, view, browser, stage } = await showPages("Chat", seamless);
     browser.emit.state(pageState("a", { holds: "typed" }));
-    fireEvent.click(within(view.getByRole("status")).getByRole("button", { name: "Update" }));
+    fireEvent.click(updateBar(view).getByRole("button", { name: "Update" }));
     await settle();
     stage({ ...seamless, built_ms: 2 });
     fireEvent.click(within(view.getByRole("dialog")).getByRole("button", { name: "Update" }));
@@ -867,7 +870,7 @@ describe("an update with pages open", () => {
   /** Page a in front, and a core restart left until nothing runs, which is so at once. */
   async function leftUntilQuiet(front: "Chat" | "Page a") {
     const app = await showPages(front, withCore);
-    fireEvent.click(within(app.view.getByRole("status")).getByRole("button", { name: "Update" }));
+    fireEvent.click(updateBar(app.view).getByRole("button", { name: "Update" }));
     await settle();
     fireEvent.click(app.view.getByRole("button", { name: "Update when nothing is running" }));
     app.conn.emit("session.changed", session("s1", "idle"));
@@ -1041,7 +1044,7 @@ describe("an update with pages open", () => {
     view.getByText("Update waits until nothing is running");
     conn.emit("session.changed", session("s1", "idle"));
     await vi.advanceTimersByTimeAsync(2_000);
-    fireEvent.click(within(view.getByRole("status")).getByRole("button", { name: "Update" }));
+    fireEvent.click(updateBar(view).getByRole("button", { name: "Update" }));
     await settle();
     const dialog = within(view.getByRole("dialog", { name: "Update and restart Feresa?" }));
     dialog.getByText(`Nothing is running now. ${RESTART_BODY}`);
@@ -1055,7 +1058,7 @@ describe("an update with pages open", () => {
     trayAsks();
     await settle();
     view.getByRole("alert");
-    fireEvent.click(within(view.getByRole("status")).getByRole("button", { name: "Update" }));
+    fireEvent.click(updateBar(view).getByRole("button", { name: "Update" }));
     await settle();
     expect(steps).toEqual([...WENT_IN, "swap window", "relaunch"]);
   });
@@ -1073,6 +1076,18 @@ describe("an update with pages open", () => {
     browser.emit.download(download("small.zip", { state: "cancelled" }));
     await vi.advanceTimersByTimeAsync(5_500);
     expect(steps).toEqual(WENT_IN);
+  });
+
+  it("a_paused_download_the_list_heard_of_first_holds_it_too", async () => {
+    const { view, browser, trayAsks } = await showPages("Page a", windowOnly);
+    browser.downloads = async () => [download("small.zip", { page: "closed", state: "paused" })];
+    fireEvent.click(view.getByRole("button", { name: "Browser menu" }));
+    fireEvent.click(view.getByRole("menuitem", { name: "Downloads" }));
+    await settle();
+    view.getByRole("group", { name: "small.zip" });
+    trayAsks();
+    await settle();
+    expect(listed(within(view.getByRole("dialog")))).toEqual(["Download: small.zip"]);
   });
 
   it("a_scroll_that_is_no_number_is_left_out", () => {
@@ -1144,6 +1159,14 @@ describe("quit", () => {
     quit();
     await vi.advanceTimersByTimeAsync(1_000);
     expect(listed(within(view.getByRole("dialog", { name: "Quit Feresa?" })))).toEqual(["big.zip"]);
+  });
+
+  it("the_name_of_a_download_cannot_turn_its_ending_around", async () => {
+    const { view, browser, quit } = await showPages("Chat", null);
+    browser.emit.download(download("photo\u202Egpj.exe"));
+    quit();
+    await settle();
+    expect(listed(within(view.getByRole("dialog")))).toEqual(["photogpj.exe"]);
   });
 
   it("a_download_is_named_with_the_core_gone_too", async () => {

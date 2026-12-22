@@ -4,9 +4,10 @@ import { tabKey } from "../state/tabs";
 import { within } from "../state/within";
 import { borrowsKeyboard, createCover } from "./cover";
 import type { Area, BrowserShell, Download, PageAction, PageKey, PageState } from "./shell";
+import { fileName } from "./site";
 
 /** What a key asks of the page in front; the rest are Feresa's own shortcuts. */
-export function pageKey({ code, ctrl, shift, alt }: Omit<PageKey, "page">): PageAction | "address" | undefined {
+export function pageKey({ code, ctrl, shift, alt }: Omit<PageKey, "page">): PageAction | "address" | "find" | undefined {
   if (alt) {
     if (ctrl || shift) return undefined;
     return code === "ArrowLeft" ? "back" : code === "ArrowRight" ? "forward" : undefined;
@@ -14,6 +15,10 @@ export function pageKey({ code, ctrl, shift, alt }: Omit<PageKey, "page">): Page
   if (code === "F5") return ctrl || shift ? "hard_reload" : "reload";
   if (code === "KeyR" && ctrl) return shift ? "hard_reload" : "reload";
   if (code === "KeyL" && ctrl && !shift) return "address";
+  if (code === "KeyF" && ctrl && !shift) return "find";
+  if (ctrl && (code === "Equal" || code === "NumpadAdd")) return "zoom_in";
+  if (ctrl && (code === "Minus" || code === "NumpadSubtract")) return "zoom_out";
+  if (ctrl && !shift && (code === "Digit0" || code === "Numpad0")) return "zoom_reset";
   if (code === "F12" && !ctrl && !shift) return "devtools";
   return undefined;
 }
@@ -52,7 +57,6 @@ const opened = (id: string, url: string): PageState => ({
 const DOWNLOADS_MS = 1_000;
 /** What a restart ends: a paused one may stay as it is, to go on after it. */
 const unfinished = ({ state, resumes }: Download) => state === "running" || (state === "paused" && !resumes);
-const fileName = ({ path }: Download) => path.split(/[\\/]/).pop() ?? path;
 
 /** A page that closed meanwhile refuses these calls, which leaves nothing to say to the owner. */
 const quietly = (call: Promise<void>) => void call.catch(() => {});
@@ -66,7 +70,7 @@ export function createPages(shell: BrowserShell | undefined, state: AppState, ha
   const [states, setStates] = createSignal<Record<string, PageState>>({});
   const [made, setMade] = createSignal<ReadonlyMap<string, Life>>(new Map());
   const [drafts, setDrafts] = createSignal<ReadonlyMap<string, Draft>>(new Map());
-  const [downloads, setDownloads] = createSignal<ReadonlyMap<string, Download>>(new Map());
+  let downloads: () => Iterable<Download> = () => [];
   const [area, setArea] = createSignal<Area | undefined>(undefined, { equals: sameArea });
   const [screen, setScreen] = createSignal(wholeWindow(), { equals: sameArea });
   const opening = new Map<string, Promise<void>>();
@@ -171,9 +175,9 @@ export function createPages(shell: BrowserShell | undefined, state: AppState, ha
     }
     return [
       ...[...why].map(([id, why]) => ({ title: nameOf(id), why })),
-      ...[...downloads().values()]
-        .filter((download) => !why.has(download.page))
-        .map((download) => ({ title: `Download: ${fileName(download)}`, why: "downloading" as const })),
+      ...[...downloads()]
+        .filter((download) => unfinished(download) && !why.has(download.page))
+        .map((download) => ({ title: `Download: ${fileName(download.path)}`, why: "downloading" as const })),
     ];
   }
 
@@ -326,13 +330,6 @@ export function createPages(shell: BrowserShell | undefined, state: AppState, ha
       }),
     );
     onCleanup(
-      shell.onDownload((download) =>
-        setDownloads((all) =>
-          unfinished(download) ? new Map(all).set(download.id, download) : without(all, download.id),
-        ),
-      ),
-    );
-    onCleanup(
       shell.onClosed((id) => {
         const wasInFront = front() === id;
         batch(() => {
@@ -349,6 +346,8 @@ export function createPages(shell: BrowserShell | undefined, state: AppState, ha
     of: (id: string): PageState | undefined => states()[id],
     /** The page tab in front, a new page's included; undefined while the start page or the GitHub page covers it. */
     front,
+    /** A tab that has had no address yet. */
+    isNew: (id: string) => states()[id] === undefined && !state.page(id)?.url,
     /** Why the page could not be opened, until it is asked for again. */
     problem,
     /** What stands in the address box in place of the page's address. */
@@ -357,6 +356,10 @@ export function createPages(shell: BrowserShell | undefined, state: AppState, ha
     /** The name its tab goes by. */
     nameOf,
     holding,
+    /** Takes the downloads from the list the owner sees, so that Quit and an update name the same ones. */
+    followDownloads(of: () => Iterable<Download>) {
+      downloads = of;
+    },
     /** Has the shell save the sign-ins and say how far down each page is, for `scroll`. */
     async settle() {
       if (shell === undefined || made().size === 0) return;
@@ -370,7 +373,7 @@ export function createPages(shell: BrowserShell | undefined, state: AppState, ha
     /** The files Quit would end. */
     async unfinishedDownloads(): Promise<string[]> {
       const answered = shell && (await within(shell.downloads(), DOWNLOADS_MS));
-      return (answered ?? [...downloads().values()]).filter(unfinished).map(fileName);
+      return (answered ?? [...downloads()]).filter(unfinished).map(({ path }) => fileName(path));
     },
     /** Where the page in front goes, as `PageTab` lays it out. */
     area,

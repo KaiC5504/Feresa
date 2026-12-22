@@ -47,7 +47,7 @@ describe.each([1, 1.5])("Feresa's interface over a page at display scale %s", (s
     await page.locator(".sidebar-row").first().waitFor();
     await page.getByRole("button", { name: "New tab" }).click();
     await page.getByRole("menuitem", { name: "Browser page" }).click();
-    await page.getByRole("textbox", { name: "Address" }).fill("example.com");
+    await page.getByRole("combobox", { name: "Address" }).fill("example.com");
     await page.keyboard.press("Enter");
     await page.waitForFunction(() => (window as unknown as Shell).feresaBrowser.calls.some(([name]) => name === "place"));
   });
@@ -141,5 +141,40 @@ describe.each([1, 1.5])("Feresa's interface over a page at display scale %s", (s
     await page.screenshot({ path: join(import.meta.dirname, "shots", `cover-dialog@${scale}x.png`) });
     await page.keyboard.press("Escape");
     await page.locator(".page-still").waitFor({ state: "detached" });
+  });
+
+  it("puts the cards over a page out of sight and out of reach under a dialog", async () => {
+    await page.evaluate(() => {
+      const { calls, emit } = (window as unknown as Shell).feresaBrowser;
+      const id = calls.findLast(([name, id]) => name === "place" && id !== null)![1] as string;
+      emit.ask({ id: 1, page: id, kind: "permission", site: "https://example.com", permission: "camera" });
+      emit.download({ id: "d", page: id, url: "", path: "D:\\photos.zip", received: 1e6, total: 5e6, state: "running" });
+    });
+    await page.locator(".page-note").nth(1).waitFor();
+    await page.locator(".sidebar-row").first().click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Rename" }).click();
+    await page.locator(".page-still").waitFor();
+    const onTop = await page.evaluate(() => {
+      const still = document.querySelector<HTMLElement>(".page-still")!;
+      const scrim = document.querySelector<HTMLElement>(".dialog-scrim")!;
+      const buttons = [...document.querySelectorAll(".page-note button")];
+      const at = (el: Element) => {
+        const { x, y, width, height } = el.getBoundingClientRect();
+        return document.elementFromPoint(x + width / 2, y + height / 2);
+      };
+      const pressed = buttons.map((button) => at(button) === scrim);
+      scrim.style.pointerEvents = "none";
+      still.style.pointerEvents = "auto";
+      const drawn = buttons.map((button) => at(button) === still);
+      scrim.style.pointerEvents = still.style.pointerEvents = "";
+      return { pressed, drawn };
+    });
+    expect(onTop).toEqual({ pressed: Array(5).fill(true), drawn: Array(5).fill(true) });
+    for (let i = 0; i < 12; i++) {
+      await page.keyboard.press("Tab");
+      expect(await page.evaluate(() => document.activeElement?.closest('[role="dialog"]') !== null)).toBe(true);
+    }
+    await page.screenshot({ path: join(import.meta.dirname, "shots", `cover-cards@${scale}x.png`) });
+    await page.keyboard.press("Escape");
   });
 });

@@ -1,0 +1,186 @@
+.entry {
+  position: relative;
+  display: flex;
+}
+
+.entry-page {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: 38px;
+  padding: 5px 10px;
+  border-radius: var(--r-row);
+  text-align: left;
+}
+
+.entry-page:hover,
+.entry-page:focus-visible,
+.entry:focus-within > .entry-page,
+.entry:hover > .entry-page {
+  background: var(--tone);
+}
+
+.entry-page:focus-visible,
+.entry-remove:focus-visible {
+  outline-offset: -2px;
+}
+
+.entry-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.entry-address,
+.entry-when {
+  color: var(--text-3);
+  font-size: 12.5px;
+}
+
+/* The title gives way before the host does. */
+.entry-address {
+  display: flex;
+  flex: 1 0 auto;
+  min-width: 0;
+}
+
+.entry-address > .cut-host {
+  flex: none;
+  max-width: 180px;
+}
+
+/* A width of nothing or little, which grows, so a long path takes only the room the title leaves. */
+.address-path {
+  flex: 1;
+  width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.entry-address > .cut:not(.cut-host) {
+  flex: 1;
+  width: 110px;
+}
+
+.entry-when {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Stands where the time was, so the row keeps its measure. */
+.entry-remove {
+  position: absolute;
+  top: calc(50% - 12px);
+  right: 5px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--r-pill);
+  color: var(--text-2);
+  opacity: 0;
+}
+
+.entry-remove:hover {
+  background: var(--tone);
+  color: var(--text);
+}
+
+.entry:hover > .entry-remove,
+.entry:focus-within > .entry-remove {
+  opacity: 1;
+}
+
+.entry-removable:hover .entry-when,
+.entry-removable:focus-within .entry-when {
+  visibility: hidden;
+}
+
+.entry-removable:not(:has(.entry-when)):is(:hover, :focus-within) > .entry-page {
+  padding-right: 34px;
+}
+
+.site-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  color: var(--text-2);
+}
+
+.site-icon img {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  object-fit: contain;
+}
+
+.site-letter {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 5px;
+  background: var(--line-2);
+  color: var(--text);
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.entry-section {
+  padding: 0 10px 6px;
+  color: var(--text-3);
+  font-size: 11.5px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.entry-none {
+  padding: 8px 10px;
+  color: var(--text-3);
+  font-size: 13px;
+}
+
+.cut {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  white-space: pre;
+}
+
+.cut-head {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* With too little room it takes another line, as a cut name can read as another. */
+.cut-tail {
+  flex: none;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+/* A break after a hyphen could leave another site's name alone on its line. */
+.cut-host > .cut-tail {
+  word-break: break-all;
+}
+
+/* Room for its "…", without which the end would read as all there is. */
+.cut-head:not(:empty) {
+  min-width: 1em;
+}
+
+.cut-head:not(:empty) + .cut-tail {
+  max-width: calc(100% - 1em);
+}

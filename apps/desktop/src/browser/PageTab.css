@@ -7,6 +7,7 @@
 }
 
 .page-row {
+  position: relative;
   display: flex;
   flex: none;
   align-items: center;
@@ -24,7 +25,8 @@
   color: var(--text-2);
 }
 
-.page-button:hover:enabled {
+.page-button:hover:enabled,
+.page-button[aria-expanded="true"] {
   background: var(--tone);
   color: var(--text);
 }
@@ -33,32 +35,17 @@
   opacity: 0.4;
 }
 
-.page-address {
-  flex: 1;
-  min-width: 60px;
-  height: 32px;
-  margin: 0 6px;
-  padding: 0 14px;
-  border: 0;
-  border-radius: var(--r-pill);
-  background: var(--raised);
+.page-star[aria-pressed="true"] {
   color: var(--text);
-  font: inherit;
-  font-size: 13px;
-  text-overflow: ellipsis;
 }
 
-.page-address::placeholder {
-  color: var(--text-3);
-}
-
-.page-address:focus-visible {
-  outline: 1px solid var(--text-2);
-  outline-offset: 0;
+.page-star[aria-pressed="true"] > .icon {
+  fill: currentColor;
 }
 
 /* The island's corners less its hairline; the shell cuts the page to them. */
 .page-area {
+  position: relative;
   display: flex;
   flex: 1;
   min-height: 0;

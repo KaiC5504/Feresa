@@ -18,6 +18,8 @@ export type PageState = {
   full_screen: boolean;
   /** Its process died or hangs. */
   gone: boolean;
+  /** An error page shows instead of its address. */
+  failed?: true;
   /** Why an update must wait for it: not sent once its process has died, but kept while it only hangs. */
   holds?: "typed" | "playing" | "downloading" | "popup";
 };

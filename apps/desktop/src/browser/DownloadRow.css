@@ -1,0 +1,70 @@
+.download {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+}
+
+.page-pop .download {
+  min-height: 38px;
+  padding: 5px 10px;
+}
+
+/* A basis of nothing: the buttons keep their width, and the name takes what they leave. */
+.download-what {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  gap: 0 10px;
+  min-width: 0;
+}
+
+/* The buttons leave too little room to say it beside the name. */
+.download:has(.btn) .download-what {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.download-name {
+  display: flex;
+  min-width: 0;
+  color: var(--text);
+}
+
+.download-says {
+  flex: none;
+  color: var(--text-3);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.download-bar {
+  flex: 1 1 100%;
+  height: 4px;
+  margin-left: 26px;
+  overflow: hidden;
+  border-radius: var(--r-pill);
+  background: var(--line-2);
+}
+
+.download-bar > i {
+  display: block;
+  height: 100%;
+  border-radius: var(--r-pill);
+  background: var(--accent-text);
+  transform-origin: left;
+  transition: transform 250ms linear;
+}
+
+.download-bar-still > i {
+  background: var(--text-3);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .download-bar > i {
+    transition: none;
+  }
+}

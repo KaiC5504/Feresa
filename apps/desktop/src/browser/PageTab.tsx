@@ -3,6 +3,12 @@ import { EmptyState } from "../flows/EmptyState";
 import type { Attempt } from "../flows/Notice";
 import { Button } from "../ui/Button";
 import { Icon, type IconName } from "../ui/Icon";
+import { AddressBox } from "./AddressBox";
+import type { Browsing } from "./browsing";
+import { Cards } from "./Cards";
+import { BookmarkList, DownloadList, HistoryList } from "./Lists";
+import { NewPage } from "./NewPage";
+import { PageMenu } from "./PageMenu";
 import type { Pages } from "./pages";
 import type { PageAction } from "./shell";
 import "./PageTab.css";
@@ -19,23 +25,27 @@ export function editAddress(pages: Pages) {
 export function PageTab(props: {
   id: string;
   pages: Pages;
+  browsing: Browsing;
   /** A side panel is easing open or shut, and the area with it. */
   moving: boolean;
   attempt: Attempt;
 }) {
   let box!: HTMLInputElement;
   let area!: HTMLDivElement;
+  let menuAnchor!: HTMLDivElement;
   const page = () => props.pages.of(props.id);
-  const typed = () => props.pages.typed(props.id);
+  const url = () => page()?.url ?? "";
+  const starred = () => props.browsing.records.bookmarks().some((bookmark) => bookmark.url === url());
 
   const act = (action: PageAction) => props.attempt("That did not reach the page.", () => props.pages.act(props.id, action));
-  function go(event: SubmitEvent) {
-    event.preventDefault();
-    const text = box.value.trim();
-    if (text === "") return;
-    box.blur();
-    void props.attempt("The page could not be opened.", () => props.pages.go(props.id, text));
-  }
+  const star = () =>
+    props.attempt(starred() ? "The bookmark is still there." : "The page was not bookmarked.", () =>
+      props.browsing.records.setBookmark(url(), page()?.title ?? "", !starred()),
+    );
+  const popup = () => {
+    const open = props.browsing.popup();
+    return open === "site" ? undefined : open;
+  };
 
   const measure = () => {
     const { x, y, width, height } = area.getBoundingClientRect();
@@ -58,15 +68,13 @@ export function PageTab(props: {
       observer.disconnect();
       props.pages.setArea(undefined);
     });
-    if (page() === undefined && (box.value === "" || typed() !== undefined)) box.focus();
+    if (page() === undefined && (box.value === "" || props.pages.typed(props.id) !== undefined)) box.focus();
+    void props.browsing.records.loadBookmarks();
   });
-
-  // A click into the address selects all of it, but one more places the caret.
-  let clickedIn = false;
 
   return (
     <section class="page-tab" aria-label="Browser page">
-      <form class="page-row" onSubmit={go}>
+      <div class="page-row">
         <RowButton icon="back" label="Back" keys="Alt+ArrowLeft" disabled={!page()?.can_go_back} onClick={() => act("back")} />
         <RowButton
           icon="forward"
@@ -82,30 +90,48 @@ export function PageTab(props: {
           disabled={page() === undefined}
           onClick={() => act(page()?.loading ? "stop" : "reload")}
         />
-        <input
-          ref={box}
-          class="page-address"
-          type="text"
-          aria-label="Address"
-          aria-keyshortcuts="Control+L"
-          placeholder="Address or search"
-          autocomplete="off"
-          spellcheck={false}
-          value={typed() ?? page()?.url ?? ""}
-          onInput={() => props.pages.setTyped(props.id, box.value)}
-          onFocus={() => props.pages.focused()}
-          onPointerDown={() => (clickedIn = document.activeElement !== box)}
-          onClick={() => {
-            if (clickedIn && box.selectionStart === box.selectionEnd) box.select();
-          }}
-          onKeyDown={(event) => {
-            if (event.key !== "Escape" || event.isComposing) return;
-            props.pages.setTyped(props.id);
-            box.select();
-          }}
-        />
-      </form>
+        <AddressBox id={props.id} pages={props.pages} browsing={props.browsing} ref={(el) => (box = el)} />
+        <button
+          type="button"
+          class="page-button page-star"
+          aria-label="Bookmark"
+          aria-pressed={starred()}
+          title={starred() ? "Remove bookmark" : "Bookmark"}
+          disabled={url() === ""}
+          onClick={() => void star()}
+        >
+          <Icon name="star" />
+        </button>
+        <div class="page-menu-anchor" ref={menuAnchor}>
+          <button
+            type="button"
+            class="page-button"
+            aria-label="Browser menu"
+            aria-haspopup="menu"
+            aria-expanded={popup() !== undefined}
+            title="Browser menu"
+            onClick={() => (popup() === "menu" ? props.browsing.close() : props.browsing.open("menu"))}
+          >
+            <Icon name="more" />
+          </button>
+          <Switch>
+            <Match when={popup() === "menu"}>
+              <PageMenu id={props.id} pages={props.pages} browsing={props.browsing} anchor={() => menuAnchor} act={act} />
+            </Match>
+            <Match when={popup() === "history"}>
+              <HistoryList browsing={props.browsing} anchor={() => menuAnchor} />
+            </Match>
+            <Match when={popup() === "bookmarks"}>
+              <BookmarkList browsing={props.browsing} anchor={() => menuAnchor} />
+            </Match>
+            <Match when={popup() === "downloads"}>
+              <DownloadList browsing={props.browsing} anchor={() => menuAnchor} />
+            </Match>
+          </Switch>
+        </div>
+      </div>
       <div class="page-area" ref={area}>
+        <Cards page={props.id} browsing={props.browsing} />
         <Switch>
           <Match when={props.pages.problem(props.id)}>
             {(problem) => (
@@ -118,6 +144,9 @@ export function PageTab(props: {
             <EmptyState title="This page stopped working" text="Reload opens it again at its address.">
               <ReloadPage onClick={() => act("reload")} />
             </EmptyState>
+          </Match>
+          <Match when={props.pages.isNew(props.id)}>
+            <NewPage browsing={props.browsing} />
           </Match>
         </Switch>
       </div>

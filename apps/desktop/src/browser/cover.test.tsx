@@ -533,7 +533,7 @@ describe("Feresa's interface over a page", () => {
 
   it("the_address_box_handed_the_focus_by_a_closing_dialog_or_menu_does_not_take_the_keyboard", async () => {
     const app = await show();
-    const address = app.getByRole("textbox", { name: "Address" });
+    const address = app.getByRole("combobox", { name: "Address" });
     address.focus();
     app.browser.emit.pressed();
     await app.askToQuit();

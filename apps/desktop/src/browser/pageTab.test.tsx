@@ -60,7 +60,7 @@ async function show(browser: FakeBrowser = createFakeBrowser()) {
     lastCall: (method: string) => browser.calls.findLast(([name]) => name === method),
     tabs: () => view.getAllByRole("tab").map((tab) => tab.textContent),
     front: () => view.getAllByRole("tab").find((tab) => tab.getAttribute("aria-selected") === "true")?.textContent,
-    address: () => view.getByRole("textbox", { name: "Address" }) as HTMLInputElement,
+    address: () => view.getByRole("combobox", { name: "Address" }) as HTMLInputElement,
     /** Pressed in the interface. */
     press: (code: string, more: Partial<PageKey> = {}) => {
       const { ctrl, shift, alt } = key(code, more);
@@ -73,7 +73,7 @@ async function show(browser: FakeBrowser = createFakeBrowser()) {
       fireEvent.click(view.getByRole("menuitem", { name: entry }));
     },
     type: (text: string) => {
-      const box = view.getByRole("textbox", { name: "Address" }) as HTMLInputElement;
+      const box = view.getByRole("combobox", { name: "Address" }) as HTMLInputElement;
       fireEvent.input(box, { target: { value: text } });
       return box;
     },
@@ -237,7 +237,7 @@ describe("page tabs", () => {
     app.press("KeyT");
     await waitFor(() => expect(app.tabs()).toHaveLength(5));
     expect(app.conn.calls.filter((c) => c.method === "thread.create")).toHaveLength(1);
-    expect(app.queryByRole("textbox", { name: "Address" })).toBeNull();
+    expect(app.queryByRole("combobox", { name: "Address" })).toBeNull();
   });
 
   it("the_keyboard_follows_the_tab_that_a_key_brings_to_the_front", async () => {
@@ -428,7 +428,7 @@ describe("page tabs", () => {
     const app = await show();
     fireEvent.click(app.getByRole("option", { name: /Worktree cleanup on delete/ }));
     expect(app.lastCall("place")).toEqual(["place", "a", AREA]);
-    app.getByRole("textbox", { name: "Address" });
+    app.getByRole("combobox", { name: "Address" });
     await settle();
     expect(app.lastCall("place")).toEqual(["place", null]);
     expect(app.calls("close")).toEqual([]);
@@ -518,7 +518,7 @@ describe("page tabs", () => {
     fireEvent.click(app.getByRole("option", { name: /Worktree cleanup on delete/ }));
     expect(document.querySelector(".app-chat [aria-busy=true]")).not.toBeNull();
     expect(app.queryByRole("complementary", { name: "Session details" })).toBeNull();
-    expect(app.queryByRole("textbox", { name: "Address" })).toBeNull();
+    expect(app.queryByRole("combobox", { name: "Address" })).toBeNull();
     await settle();
     app.getByRole("region", { name: "Chat" });
     expect(app.browser.calls.slice(before)).toEqual([]);

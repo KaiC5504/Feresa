@@ -1,0 +1,139 @@
+import { createEffect, createSignal, on, onCleanup } from "solid-js";
+import type { Connection } from "../client/connection";
+import type { createNotice } from "../flows/Notice";
+import { pick } from "../picker/request";
+import { createDownloads } from "./downloads";
+import { createFind } from "./find";
+import type { Pages } from "./pages";
+import { createPictures } from "./pictures";
+import { createRecords } from "./records";
+import type { BrowserShell, PageAsk, SitePermission } from "./shell";
+import { pageOf, siteOf } from "./site";
+import { keepVisits } from "./visits";
+
+export type Popup = "menu" | "history" | "bookmarks" | "downloads" | "site";
+/** `site` is the one of the page in front, when it has one. */
+export type BrowserQuestion = { kind: "forget" } | { kind: "cookies"; site?: string };
+
+/** Everything around the pages: what is kept of them, their questions, downloads and Find. Call inside a reactive root. */
+export function createBrowsing(
+  shell: BrowserShell,
+  conn: Connection,
+  pages: Pages,
+  { attempt, tell }: Pick<ReturnType<typeof createNotice>, "attempt" | "tell">,
+) {
+  const records = createRecords(conn);
+  const pictures = createPictures();
+  const downloads = createDownloads(shell, records);
+  pages.followDownloads(downloads.told);
+  const find = createFind(shell, pages);
+  keepVisits(shell, pages, records, pictures);
+
+  const [popup, setPopup] = createSignal<Popup>();
+  const [question, setQuestion] = createSignal<BrowserQuestion>();
+  const [asks, setAsks] = createSignal<PageAsk[]>([]);
+  /** Changes whenever something leaves the history, and whenever the shell has taken an answer. */
+  const [forgotten, setForgotten] = createSignal({});
+  const [answered, setAnswered] = createSignal({});
+  const askGone = (id: number) => setAsks((all) => all.filter((ask) => ask.id !== id));
+  onCleanup(shell.onAsk((ask) => setAsks((all) => [...all, ask])));
+  onCleanup(shell.onAskGone(askGone));
+  onCleanup(shell.onNotice(tell));
+  createEffect(on(pages.front, () => setPopup(), { defer: true }));
+
+  /** Hands the keyboard back to the page, or to the address of one that is still new. */
+  function giveBack() {
+    const id = pages.front();
+    if (id !== undefined && pages.of(id) !== undefined) pages.focusFront();
+    else document.querySelector<HTMLElement>(".page-address")?.focus();
+  }
+
+  function closePopup() {
+    setPopup();
+    giveBack();
+  }
+
+  async function go(typed: string) {
+    const id = pages.front();
+    setPopup();
+    if (id !== undefined) await attempt("The page could not be opened.", () => pages.go(id, typed));
+  }
+
+  return {
+    records,
+    pictures,
+    downloads,
+    find: {
+      ...find,
+      open() {
+        setPopup();
+        find.open();
+      },
+      close() {
+        find.end();
+        giveBack();
+      },
+    },
+    attempt,
+
+    popup,
+    /** Opens it with the keyboard in it. */
+    open(which: Popup) {
+      pages.takeKeyboard();
+      setPopup(which);
+    },
+    /** A press elsewhere closes it, and leaves the keyboard where that press puts it. */
+    dismiss: () => setPopup(),
+    close: closePopup,
+    giveBack,
+    /** Loads an address in the page in front. */
+    go,
+    async openFile() {
+      setPopup();
+      const [path] = await pick("files");
+      if (path === undefined) giveBack();
+      else await go(path);
+    },
+
+    question,
+    ask(asked: BrowserQuestion) {
+      setPopup();
+      setQuestion(asked);
+    },
+    endQuestion() {
+      setQuestion();
+      giveBack();
+    },
+    forgotten,
+    async forgetPage(url: string) {
+      await records.forgetPage(url);
+      setForgotten({});
+      await pictures.stills.forget((key) => key === pageOf(url));
+    },
+    async forgetAll() {
+      await records.forgetAll();
+      setForgotten({});
+      downloads.forgetEnded();
+      const starred = new Set(records.bookmarks().map((bookmark) => siteOf(bookmark.url)));
+      await Promise.all([pictures.stills.forget(() => true), pictures.icons.forget((site) => !starred.has(site))]);
+    },
+    clearCookies: (site: string | null) => shell.clearCookies(site),
+
+    /** The questions of one page, oldest first. */
+    asksOf: (page: string) => asks().filter((ask) => ask.page === page),
+    answered,
+    answer(ask: PageAsk, allow: boolean) {
+      askGone(ask.id);
+      giveBack();
+      void attempt("The answer did not reach the page.", async () => {
+        await shell.answer(ask.id, allow);
+        setAnswered({});
+      });
+    },
+    permissions: (site: string) => shell.permissions(site),
+    setPermission: (site: string, permission: SitePermission, allowed: boolean | null) =>
+      shell.setPermission(site, permission, allowed),
+  };
+}
+
+export type Browsing = ReturnType<typeof createBrowsing>;
