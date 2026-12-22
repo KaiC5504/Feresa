@@ -9,8 +9,9 @@
 //! conversation, which takes 40 intervals. `draft an issue` calls `draft_issue` on the `feresa`
 //! server of `--mcp-config`, as Claude Code would, and shows the call and its answer;
 //! `propose a batch` calls `propose_issue_batch` there with issues 1 and 2. Any other
-//! message is answered `ok`, as is the turn a resumed process carries on by itself. Messages sent
-//! during a turn wait for it.
+//! message is answered `ok`, as is the turn a resumed process carries on by itself, which starts
+//! before the answer to `initialize`. Messages sent during a turn wait for it, and are lost when
+//! the process is killed.
 //!
 //! `-p` starts with an `init` line on the subscription, then answers the title call with a title,
 //! and the issue writer's call (`--json-schema`) with a fixed issue labelled `bug`, `auth` and one
@@ -444,6 +445,13 @@ impl Fake {
             }),
             _ => json!({}),
         };
+        if subtype == "initialize" && std::mem::take(&mut self.resume_turn) {
+            let uuid = uuid::Uuid::now_v7().to_string();
+            self.begin(Message {
+                uuid,
+                text: String::new(),
+            });
+        }
         emit(&json!({
             "type": "control_response",
             "response": {
@@ -453,13 +461,6 @@ impl Fake {
             },
         }));
         match subtype {
-            "initialize" if std::mem::take(&mut self.resume_turn) => {
-                let uuid = uuid::Uuid::now_v7().to_string();
-                self.begin(Message {
-                    uuid,
-                    text: String::new(),
-                });
-            }
             "set_permission_mode" => emit(&json!({
                 "type": "system",
                 "subtype": "status",

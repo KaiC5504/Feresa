@@ -1,14 +1,20 @@
-//! One real turn with the installed `claude`, which must be signed in on a subscription. Ignored
-//! by default because it uses some of the plan's usage. Run with `--ignored --nocapture`.
+//! Real turns with the installed `claude`, which must be signed in on a subscription. Ignored
+//! by default because they use some of the plan's usage. Run with `--ignored --nocapture`.
 
 use std::collections::HashSet;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use feresa_agents::driver::Output;
 use feresa_agents::host::LocalHost;
-use feresa_agents::{AgentDriver, ClaudeDriver, Input, ThreadStart, find_claude};
-use feresa_protocol::{AccountKind, ItemBody, ItemId, ThreadEvent, ThreadState, TurnOutcome};
+use feresa_agents::host::RecordBody;
+use feresa_agents::{AgentDriver, ClaudeDriver, Input, Running, ThreadStart, find_claude};
+use feresa_helper_protocol::read_tape;
+use feresa_protocol::{
+    AccountKind, Decision, ItemBody, ItemId, StepStatus, ThreadEvent, ThreadState, TurnOutcome,
+};
+use serde_json::Value;
 use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, WAIT_TIMEOUT};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -213,4 +219,177 @@ async fn real_claude_answers_hello() {
         !tree.iter().any(Watch::alive),
         "a process of claude's tree is still running"
     );
+}
+
+/// The lines of a child's tape that say which message Claude Code has, and what it answers.
+fn told(tape: &Path) -> Vec<String> {
+    let records = read_tape(tape).unwrap().records;
+    let mut lines = String::new();
+    let mut told = Vec::new();
+    for record in records {
+        let RecordBody::Out { bytes, .. } = record.body else {
+            continue;
+        };
+        lines.push_str(&String::from_utf8_lossy(&bytes));
+        while let Some(end) = lines.find('\n') {
+            let line: String = lines.drain(..=end).collect();
+            let Ok(line) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            let said = match line["type"].as_str() {
+                Some("command_lifecycle") => format!("{} {}", line["state"], line["command_uuid"]),
+                Some("stream_event") if line["event"]["type"] == "message_start" => format!(
+                    "message_start for {} {}, {}",
+                    line["user_message_uuid"], line["user_message_uuids"], line["resume_reason"]
+                ),
+                Some("assistant" | "user") => line["message"]["content"].to_string(),
+                Some("result") => format!(
+                    "result {} for {}: {}",
+                    line["subtype"], line["user_message_uuids"], line["result"]
+                ),
+                _ => continue,
+            };
+            let said: String = said.chars().take(300).collect();
+            told.push(format!("{} {} {said}", record.at_ms, line["type"]));
+        }
+    }
+    told
+}
+
+/// What becomes of a message written behind a turn when Claude Code is killed and resumed, and of
+/// one written while the cut-off turn runs again.
+#[tokio::test]
+#[ignore = "runs the real claude on the signed-in subscription"]
+async fn real_claude_resumes_with_a_message_behind_the_turn() {
+    let install = find_claude(None).await.expect("claude is installed");
+    println!("claude {}", install.version);
+    let folder = tempfile::tempdir().unwrap();
+    println!("in {}", folder.path().display());
+    let tapes = tempfile::tempdir().unwrap();
+    let driver = ClaudeDriver {
+        install,
+        host: LocalHost::new(Some(tapes.path().to_path_buf())),
+    };
+    let start = ThreadStart {
+        cwd: folder.path().to_path_buf(),
+        model: Some("haiku".into()),
+        mode: Some("default".into()),
+        ..ThreadStart::default()
+    };
+    let send = |item: &str, text: &str| {
+        let uuid = uuid::Uuid::now_v7().to_string();
+        println!("{item} is {uuid}");
+        Input::Send {
+            item_id: ItemId(item.into()),
+            text: text.into(),
+            images: Vec::new(),
+            uuid,
+        }
+    };
+
+    let Running {
+        input, mut output, ..
+    } = driver.start(start.clone(), "thread-1").await.unwrap();
+    let slow = "Run exactly this command in the foreground, and when it has ended reply with the \
+        single word APPLE: ping -n 15 127.0.0.1";
+    input.send(send("apple", slow)).await.unwrap();
+    let mut session = None;
+    let mut kill_at = None;
+    loop {
+        let next = match kill_at {
+            Some(at) => match tokio::time::timeout_at(at, output.recv()).await {
+                Ok(next) => next,
+                Err(_) => break,
+            },
+            None => tokio::time::timeout(Duration::from_secs(90), output.recv())
+                .await
+                .expect("the command runs"),
+        };
+        match next.expect("claude runs on") {
+            Output::AgentSession(id) => session = Some(id),
+            Output::Taken(item) => println!("took {} before the kill", item.0),
+            Output::Event(ThreadEvent::Upsert { item }) => match item.body {
+                ItemBody::Approval(approval) if approval.state == Decision::Pending => {
+                    let decision = Decision::Allowed;
+                    let item_id = item.id;
+                    input
+                        .send(Input::Approval { item_id, decision })
+                        .await
+                        .unwrap();
+                }
+                ItemBody::ToolStep(step)
+                    if step.status == StepStatus::Running && kill_at.is_none() =>
+                {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    let behind = "Also reply with the single word BANANA.";
+                    input.send(send("banana", behind)).await.unwrap();
+                    kill_at = Some(tokio::time::Instant::now() + Duration::from_secs(3));
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    input.send(Input::Kill).await.unwrap();
+    while output.recv().await.is_some() {}
+    let session = session.expect("the conversation began");
+    println!("killed; resuming {session}");
+
+    let resumed = ThreadStart {
+        resume: Some(session),
+        continue_interrupted: true,
+        ..start
+    };
+    let Running {
+        input, mut output, ..
+    } = driver.start(resumed, "thread-1").await.unwrap();
+    let mut sent = false;
+    let mut running = true;
+    loop {
+        let quiet = Duration::from_secs(if running { 120 } else { 25 });
+        let Ok(next) = tokio::time::timeout(quiet, output.recv()).await else {
+            break;
+        };
+        match next.expect("claude runs on") {
+            Output::Taken(item) => println!("took {}", item.0),
+            Output::Event(ThreadEvent::TurnStarted { .. }) => {
+                running = true;
+                if !std::mem::replace(&mut sent, true) {
+                    let behind = "Also reply with the single word CHERRY.";
+                    input.send(send("cherry", behind)).await.unwrap();
+                }
+            }
+            Output::Event(ThreadEvent::TurnEnded { outcome, .. }) => {
+                running = false;
+                println!("turn {outcome:?}");
+            }
+            Output::Event(ThreadEvent::Upsert { item }) => {
+                if let ItemBody::Approval(approval) = item.body
+                    && approval.state == Decision::Pending
+                {
+                    let decision = Decision::Allowed;
+                    let item_id = item.id;
+                    input
+                        .send(Input::Approval { item_id, decision })
+                        .await
+                        .unwrap();
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut files: Vec<_> = std::fs::read_dir(tapes.path())
+        .unwrap()
+        .map(|file| file.unwrap().path())
+        .collect();
+    files.sort();
+    let mut resumed = String::new();
+    for tape in files {
+        resumed = told(&tape).join("\n");
+        println!("--- {}\n{resumed}", tape.display());
+    }
+    input.send(Input::Kill).await.unwrap();
+    while output.recv().await.is_some() {}
+    assert!(!resumed.contains("BANANA"), "it kept the queued message");
+    assert!(resumed.contains("CHERRY"), "it did not take a new one");
 }
