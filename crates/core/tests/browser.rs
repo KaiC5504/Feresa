@@ -383,6 +383,97 @@ async fn about_blank_is_never_kept() {
 }
 
 #[tokio::test]
+async fn an_address_too_long_or_holding_its_content_is_not_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut browser = Browser::start(dir.path()).await;
+    let longest = format!("https://a.test/{}", "a".repeat(4096 - 15));
+    for url in [
+        format!("{longest}a"),
+        "Data:text/html,hello".into(),
+        "blob:https://a.test/1".into(),
+    ] {
+        browser.visit(&url, "Page").await;
+        assert!(browser.bookmark(&url, "Page", true).await.is_empty());
+    }
+    assert!(browser.history(None, None, 50).await.is_empty());
+
+    browser.visit(&longest, "Page").await;
+    assert_eq!(urls(&browser.history(None, None, 50).await), [&longest]);
+    assert_eq!(browser.bookmark(&longest, "Page", true).await.len(), 1);
+    browser.running.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn a_long_title_is_cut_to_300_characters() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut browser = Browser::start(dir.path()).await;
+    let (long, cut) = ("é".repeat(301), "é".repeat(300));
+    for _ in 0..2 {
+        browser.visit("https://a.test/", &long).await;
+        assert_eq!(browser.history(None, None, 50).await[0].title, cut);
+        let bookmarks = browser.bookmark("https://a.test/", &long, true).await;
+        assert_eq!(bookmarks[0].title, cut);
+    }
+    browser.running.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn a_download_with_a_huge_address_keeps_only_its_scheme() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut browser = Browser::start(dir.path()).await;
+    let now = now_ms();
+    let long = format!("https://a.test/{}", "a".repeat(4096));
+    for (at, (url, kept)) in [
+        (long.as_str(), "https:"),
+        ("data:text/plain,hello", "data:"),
+        ("blob:https://a.test/1", "blob:https://a.test/1"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let record = DownloadRecord {
+            url: url.into(),
+            ..download(&format!("d{at}"), now + at as i64, DownloadState::Done)
+        };
+        browser.call::<BrowserAddDownload>(record.clone()).await;
+        let newest = browser.call::<BrowserDownloads>(Empty {}).await.remove(0);
+        assert_eq!(
+            newest,
+            DownloadRecord {
+                url: kept.into(),
+                ..record
+            }
+        );
+    }
+    browser.running.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn a_bookmark_is_also_found_by_the_title_it_was_last_visited_under() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut browser = Browser::start(dir.path()).await;
+    browser.visit("https://a.test/", "Release notes").await;
+    browser.bookmark("https://a.test/", "My page", true).await;
+    for query in ["release", "my page"] {
+        let found = browser
+            .call::<BrowserSuggest>(BrowserSuggestParams {
+                query: query.into(),
+                limit: 8,
+            })
+            .await;
+        assert_eq!(
+            found,
+            [PageSuggestion {
+                url: "https://a.test/".into(),
+                title: "My page".into(),
+                bookmarked: true,
+            }]
+        );
+    }
+    browser.running.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
 async fn a_schema_9_database_moves_to_10_and_keeps_its_sessions() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("feresa.db");

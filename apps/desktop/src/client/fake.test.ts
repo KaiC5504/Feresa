@@ -150,6 +150,11 @@ describe("fake connection", () => {
     const urls = (pages: { url: string }[]) => pages.map((p) => p.url);
     const found = await conn.request("browser.suggest", { query: "DOCS", limit: 8 });
     expect(urls(found)).toEqual(["https://starred.test/", "https://docs.test/", "https://once.test/"]);
+    await conn.request("browser.visit", { url: "https://starred.test/", title: "Release notes" });
+    await expect(conn.request("browser.suggest", { query: "release", limit: 8 })).resolves.toEqual([
+      { url: "https://starred.test/", title: "My docs", bookmarked: true },
+    ]);
+    await conn.request("browser.forget", { url: "https://starred.test/" });
     await conn.request("browser.visit", { url: "https://docs.test/", title: "Often" });
     await conn.request("browser.visit", { url: "about:blank", title: "" });
     const history = await conn.request("browser.history", { limit: 8 });

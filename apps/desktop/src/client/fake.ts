@@ -218,7 +218,7 @@ export function createFakeConnection(seed: {
     return { kind, number, title, url };
   };
 
-  const isAbout = (url: string) => url.toLowerCase().startsWith("about:");
+  const isKept = (url: string) => !/^(about|data|blob):/i.test(url);
   const pageMatches = (query: string) => {
     const wanted = query.trim().toLowerCase();
     return (page: { url: string; title: string }) =>
@@ -648,7 +648,7 @@ export function createFakeConnection(seed: {
       return saveDraft({ ...draft, state: "posted", posted, updated_ms: Date.now() });
     },
     "browser.visit": ({ url, title }) => {
-      if (isAbout(url)) return {};
+      if (!isKept(url)) return {};
       const visits = (pageVisits.find((v) => v.url === url)?.visits ?? 0) + 1;
       pageVisits = [{ url, title, visits, visited_ms: Date.now() }, ...pageVisits.filter((v) => v.url !== url)];
       return {};
@@ -666,12 +666,13 @@ export function createFakeConnection(seed: {
         const at = mostVisited.findIndex((v) => v.url === url);
         return at === -1 ? mostVisited.length : at;
       };
+      const matches = pageMatches(query);
       const starred = new Set(bookmarks.map((b) => b.url));
       return [
         ...[...bookmarks].sort((a, b) => rank(a.url) - rank(b.url)),
         ...mostVisited.filter((v) => !starred.has(v.url)),
       ]
-        .filter(pageMatches(query))
+        .filter((page) => matches(page) || pageVisits.some((v) => v.url === page.url && matches(v)))
         .slice(0, limit)
         .map(({ url, title }) => ({ url, title, bookmarked: starred.has(url) }));
     },
@@ -685,7 +686,7 @@ export function createFakeConnection(seed: {
       if (!on) bookmarks = bookmarks.filter((b) => b.url !== url);
       else if (bookmarks.some((b) => b.url === url))
         bookmarks = bookmarks.map((b) => (b.url === url ? { ...b, title } : b));
-      else if (!isAbout(url)) bookmarks = [...bookmarks, { url, title, created_ms: Date.now() }];
+      else if (isKept(url)) bookmarks = [...bookmarks, { url, title, created_ms: Date.now() }];
       return bookmarks;
     },
     "browser.downloads": () => [...downloads].sort((a, b) => b.started_ms - a.started_ms),
