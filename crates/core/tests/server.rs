@@ -961,6 +961,37 @@ async fn deleting_refuses_uncommitted_work_unless_forced() {
 }
 
 #[tokio::test]
+async fn a_deleted_sessions_files_go_right_after_it() {
+    let core = TestCore::start().await;
+    let folders = tempfile::tempdir().unwrap();
+    let mut client = core.client().await;
+    let repo = repo_with_a_commit(folders.path(), "app").await;
+    let project = client.add_project(&repo).await.unwrap();
+    let session = worktree_session(&mut client, &project.id).await;
+    let workdir = PathBuf::from(&session.workdir);
+    std::fs::write(workdir.join("notes.txt"), "mine").unwrap();
+    client
+        .call::<SessionDelete>(SessionDeleteParams {
+            session_id: session.id,
+            delete_branch: true,
+            force: true,
+        })
+        .await
+        .unwrap();
+    assert!(!workdir.exists());
+    let beside = workdir.parent().unwrap();
+    let empty = || std::fs::read_dir(beside).unwrap().next().is_none();
+    for _ in 0..100 {
+        if empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(empty());
+    core.stop().await;
+}
+
+#[tokio::test]
 async fn a_session_whose_branch_was_renamed_deletes() {
     let core = TestCore::start().await;
     let folders = tempfile::tempdir().unwrap();
@@ -1137,6 +1168,77 @@ async fn a_folder_another_session_works_in_is_never_deleted() {
     assert!(workdir.exists());
     assert_eq!(listed(&mut b, &new.id).await.id, new.id);
     drop(b);
+    second.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn the_last_of_two_sessions_deleted_from_one_folder_takes_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let folders = tempfile::tempdir().unwrap();
+    let config = || CoreConfig::new(dir.path().to_path_buf(), true);
+    let first = start(config(), base_router()).await.unwrap();
+    let mut a = client(first.port, &first.token).await;
+    let repo = repo_with_a_commit(folders.path(), "app").await;
+    let project = a.add_project(&repo).await.unwrap();
+    let one = worktree_session(&mut a, &project.id).await;
+    let two = worktree_session(&mut a, &project.id).await;
+    let workdir = PathBuf::from(&two.workdir);
+    drop(a);
+    first.stop(Stop::Quit).await;
+    rusqlite::Connection::open(dir.path().join(feresa_core::DB_FILE))
+        .unwrap()
+        .execute(
+            "UPDATE sessions SET workdir = ?1 WHERE id = ?2",
+            [&two.workdir, &one.id.0],
+        )
+        .unwrap();
+
+    let second = start(config(), base_router()).await.unwrap();
+    let mut a = client(second.port, &second.token).await;
+    let mut b = client(second.port, &second.token).await;
+    let delete = |session: &Session| SessionDeleteParams {
+        session_id: session.id.clone(),
+        delete_branch: false,
+        force: false,
+    };
+    let (one, two) = tokio::join!(
+        a.call::<SessionDelete>(delete(&one)),
+        b.call::<SessionDelete>(delete(&two)),
+    );
+    one.unwrap();
+    two.unwrap();
+    assert!(!workdir.exists());
+    drop((a, b));
+    second.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn a_folder_set_aside_by_a_delete_that_was_cut_off_goes_at_the_next_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let folders = tempfile::tempdir().unwrap();
+    let config = || CoreConfig::new(dir.path().to_path_buf(), true);
+    let first = start(config(), base_router()).await.unwrap();
+    let mut a = client(first.port, &first.token).await;
+    let repo = repo_with_a_commit(folders.path(), "app").await;
+    let project = a.add_project(&repo).await.unwrap();
+    let cut = worktree_session(&mut a, &project.id).await;
+    let other = worktree_session(&mut a, &project.id).await;
+    drop(a);
+    first.stop(Stop::Quit).await;
+    let workdir = PathBuf::from(&cut.workdir);
+    let name = workdir.file_name().unwrap().to_str().unwrap();
+    let aside = workdir.with_file_name(format!(".deleting-{name}"));
+    std::fs::rename(&workdir, &aside).unwrap();
+
+    let second = start(config(), base_router()).await.unwrap();
+    for _ in 0..100 {
+        if !aside.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(!aside.exists());
+    assert!(Path::new(&other.workdir).join(".git").exists());
     second.stop(Stop::Quit).await;
 }
 

@@ -156,20 +156,18 @@ const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : 
 export function DeleteWorktreeDialog(props: {
   session: Session;
   check(): Promise<DeleteCheck>;
-  onDelete(options: { deleteBranch: boolean; force: boolean }): Promise<void>;
+  onDelete(options: { deleteBranch: boolean; force: boolean }): void;
   onClose(): void;
 }) {
-  const [check, { refetch }] = createResource(() => props.check());
-  const [deleteBranch, setDeleteBranch] = createSignal(false);
-  const [busy, setBusy] = createSignal(false);
-  const [error, setError] = createSignal<string>();
+  const [check] = createResource(() => props.check());
+  const [deleteBranch, setDeleteBranch] = createSignal(true);
   const tickId = createUniqueId();
   const worktree = () => (check.state === "ready" ? check().worktree : undefined);
   const unknown = () => check.state === "errored";
   /** Empty when there is none left to delete. */
   const branch = () =>
     check.state === "ready" ? (check().worktree?.branch ?? "") : (props.session.worktree?.branch ?? "");
-  // A tick made before the check answered stays set once the branch turns out to be the owner's.
+  // The tick stays set when the branch turns out to be the owner's.
   const deletesBranch = () => deleteBranch() && !unknown() && !worktree()?.branch_kept && branch() !== "";
   const wouldLose = () => {
     if (unknown()) return true;
@@ -179,33 +177,22 @@ export function DeleteWorktreeDialog(props: {
   };
   const failed = () => (check.state === "errored" ? messageOf(check.error) : undefined);
 
-  async function confirm() {
-    setBusy(true);
-    setError(undefined);
-    try {
-      await props.onDelete({ deleteBranch: deletesBranch(), force: wouldLose() });
-      props.onClose();
-    } catch (failure) {
-      setError(messageOf(failure));
-      setBusy(false);
-      // What would be lost can have changed since, and the next press must agree to that.
-      void refetch();
-    }
+  function confirm() {
+    props.onDelete({ deleteBranch: deletesBranch(), force: wouldLose() });
+    props.onClose();
   }
 
   return (
     <Dialog
       title={`Delete “${props.session.title}”?`}
-      error={error() ?? failed()}
-      busy={busy()}
+      error={failed()}
+      busy={false}
       onClose={props.onClose}
       actions={
         <>
-          <Button disabled={busy()} onClick={props.onClose}>
-            Cancel
-          </Button>
+          <Button onClick={props.onClose}>Cancel</Button>
           <span class="dialog-danger">
-            <Button disabled={busy() || check.loading} onClick={() => void confirm()}>
+            <Button disabled={check.loading} onClick={confirm}>
               {wouldLose() ? "Delete anyway" : "Delete session"}
             </Button>
           </span>
@@ -246,7 +233,6 @@ export function DeleteWorktreeDialog(props: {
               id={tickId}
               type="checkbox"
               checked={deleteBranch()}
-              disabled={busy()}
               onChange={(event) => setDeleteBranch(event.currentTarget.checked)}
             />
             Also delete branch {branch()}

@@ -292,19 +292,23 @@ pub(super) async fn delete(
         .terminals
         .close_session(&ctx.core, &session.id)
         .await?;
-    let Removed { held, branch_stays } = if shared {
+    // One at a time, and asked again: of two sessions deleted from one folder, the last takes it.
+    let removing = ctx.core.worktree_removals.lock().await;
+    let shared = shares_worktree(&ctx.core, &session).await?;
+    let Removed { left, branch_stays } = if shared {
         Removed::default()
     } else {
         worktrees::remove(&session, delete_branch, params.force).await?
     };
     let id = params.session_id.clone();
+    let has_leftover = left.is_some();
     let deleted = ctx
         .core
         .commit(move |db, out| {
             let threads = threads::list(db, &id)?;
             let deleted = store::delete(db, &id)?;
-            if let Some(held) = held {
-                leftovers::add(db, held.to_string_lossy().into_owned())?;
+            if let Some(left) = left {
+                leftovers::add(db, left.to_string_lossy().into_owned())?;
             }
             if deleted {
                 out.broadcast::<OnSessionRemoved>(&SessionRemoved { session_id: id });
@@ -313,6 +317,10 @@ pub(super) async fn delete(
         })
         .await
         .map_err(internal)?;
+    drop(removing);
+    if has_leftover {
+        ctx.core.leftover_added.notify_one();
+    }
     let Some(threads) = deleted else {
         return Err(not_found("That session does not exist."));
     };

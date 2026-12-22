@@ -133,6 +133,10 @@ pub struct Core {
     pub live: Mutex<Option<LiveChildren>>,
     pub github_images: github::Images,
     pub(crate) pull_lookups: github::PullLookups,
+    /// Held from finding out whether a deleted session's folder is shared until its row is gone.
+    pub(crate) worktree_removals: tokio::sync::Mutex<()>,
+    /// Woken when a deleted session leaves its worktree folder to be deleted.
+    pub(crate) leftover_added: Notify,
     pub(crate) claude_updates: ClaudeUpdates,
     /// Woken by `core.shutdown`; whoever runs the core stops it with `Stop::Quit`.
     pub shutdown: Notify,
@@ -367,6 +371,8 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         live: Mutex::new(Some(live)),
         github_images,
         pull_lookups: github::PullLookups::default(),
+        worktree_removals: tokio::sync::Mutex::new(()),
+        leftover_added: Notify::new(),
         claude_updates,
         shutdown: Notify::new(),
         handover: Notify::new(),

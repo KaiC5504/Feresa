@@ -112,8 +112,13 @@ export interface AppState {
   /** Folds a project's sessions away under its folder row, or shows them again. */
   collapseProject(projectId: string, collapsed: boolean): Promise<void>;
   archiveSession(sessionId: string, archived?: boolean): Promise<void>;
-  /** Answers why the branch that was to go is still there, if it is. */
+  /**
+   * Takes the session out of the lists at once, then has the core delete it; it comes back when the
+   * core would not. Answers why the branch that was to go is still there, if it is.
+   */
   deleteSession(sessionId: string, options?: { deleteBranch: boolean; force: boolean }): Promise<string | undefined>;
+  /** How many deleted sessions the core has not answered for yet. */
+  beingDeleted: Accessor<number>;
   /** What deleting the session would lose. */
   deleteCheck(sessionId: string): Promise<DeleteCheck>;
   newChat(sessionId: string, agent: AgentKind): Promise<void>;
@@ -335,19 +340,28 @@ export function createAppState(conn: Connection, covered: Accessor<boolean> = ()
       else next.set(standInId, what);
       return next;
     });
+  // Sessions the owner deleted that the core has not answered for yet.
+  const [deleting, setDeleting] = createSignal<ReadonlyMap<string, Promise<unknown>>>(new Map());
+  const setGoing = (sessionId: string, answer?: Promise<unknown>) =>
+    setDeleting((now) => {
+      const next = new Map(now);
+      if (answer === undefined) next.delete(sessionId);
+      else next.set(sessionId, answer);
+      return next;
+    });
   const shownSessions = createMemo(() => {
     const holds = [...held().values()];
-    if (holds.length === 0) return sessions.list();
-    return sessions
-      .list()
-      .filter(
-        (s) =>
-          !holds.some((h) =>
-            "made" in h
-              ? h.made === s.id
-              : h.projectId === s.project_id && !h.known.has(s.id) && !standInSessions.has(s.id) && !handedOver.has(s.id),
-          ),
-      );
+    const going = deleting();
+    const left = going.size === 0 ? sessions.list() : sessions.list().filter((s) => !going.has(s.id));
+    if (holds.length === 0) return left;
+    return left.filter(
+      (s) =>
+        !holds.some((h) =>
+          "made" in h
+            ? h.made === s.id
+            : h.projectId === s.project_id && !h.known.has(s.id) && !standInSessions.has(s.id) && !handedOver.has(s.id),
+        ),
+    );
   });
 
   const groups = createMemo(() => groupSessions(projects.list(), shownSessions()));
@@ -383,6 +397,7 @@ export function createAppState(conn: Connection, covered: Accessor<boolean> = ()
 
   // Only the newest reload's replies are applied, so a reconnect flap or a retry cannot step back.
   let reloads = 0;
+  const reloadWaiters: (() => void)[] = [];
   async function reload() {
     const mine = ++reloads;
     const marks = { projects: journal.projects.now(), sessions: journal.sessions.now() };
@@ -407,6 +422,7 @@ export function createAppState(conn: Connection, covered: Accessor<boolean> = ()
         threads.stale();
         setLists({ state: "ready" });
       });
+      for (const done of reloadWaiters.splice(0)) done();
       const id = selectedSessionId();
       if (id !== undefined) void openSession(id);
     } catch (error) {
@@ -677,7 +693,13 @@ export function createAppState(conn: Connection, covered: Accessor<boolean> = ()
     starting.add(projectId);
     let made: Session | undefined;
     try {
-      const leftovers = sessions.list().filter((s) => s.project_id === projectId && leftover(s.id));
+      // Until it is gone, a deleted session's branch and folder would give this one a numbered name.
+      const going = sessions.list().filter((s) => s.project_id === projectId && s.worktree?.made_by_feresa);
+      const answers = going.flatMap((s) => deleting().get(s.id) ?? []);
+      if (answers.length > 0 && (worktree || links.length > 0)) await Promise.allSettled(answers);
+      const leftovers = sessions
+        .list()
+        .filter((s) => s.project_id === projectId && leftover(s.id) && !deleting().has(s.id));
       const left = leftovers.find(
         (s) =>
           !s.archived &&
@@ -1108,10 +1130,27 @@ export function createAppState(conn: Connection, covered: Accessor<boolean> = ()
       const params: SessionDeleteParams = { session_id: sessionId };
       if (options?.deleteBranch) params.delete_branch = true;
       if (options?.force) params.force = true;
-      const { branch_stays } = await conn.request("session.delete", params);
-      forgetSession(sessionId);
-      return branch_stays;
+      const answer = conn.request("session.delete", params);
+      batch(() => {
+        const session = selectedSession();
+        if (session?.id === sessionId) setWanted({ projectId: session.project_id });
+        setGoing(sessionId, answer);
+      });
+      try {
+        const { branch_stays } = await answer;
+        forgetSession(sessionId);
+        return branch_stays;
+      } catch (error) {
+        // With the answer lost, only the core's lists tell whether the session went.
+        if (error instanceof NotConnected) await new Promise<void>((done) => reloadWaiters.push(done));
+        if (sessions.list().some((s) => s.id === sessionId)) throw error;
+        return undefined;
+      } finally {
+        setGoing(sessionId);
+      }
     },
+
+    beingDeleted: () => deleting().size,
 
     deleteCheck(sessionId) {
       return conn.request("session.delete_check", { session_id: sessionId });
@@ -1128,7 +1167,7 @@ export function createAppState(conn: Connection, covered: Accessor<boolean> = ()
 
     showChat(sessionId, threadId) {
       const session = sessions.list().find((s) => s.id === sessionId && !s.archived);
-      if (session === undefined) return false;
+      if (session === undefined || deleting().has(sessionId)) return false;
       const listed = threads.status(sessionId)?.state === "ready";
       if (listed && !threads.list(sessionId).some((t) => t.id === threadId)) return false;
       batch(() => {
