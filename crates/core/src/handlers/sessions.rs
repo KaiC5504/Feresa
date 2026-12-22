@@ -11,7 +11,9 @@ use feresa_protocol::{
 use futures_util::future::join_all;
 
 use super::{each_once, images, title};
-use crate::router::{Ctx, bad_request, github_unavailable, internal, not_found, unavailable};
+use crate::router::{
+    Ctx, bad_request, conflict, github_unavailable, internal, not_found, unavailable,
+};
 use crate::store::sessions::{self as store, Place};
 use crate::store::{new_id, now_ms};
 use crate::store::{projects, threads};
@@ -259,12 +261,12 @@ pub(super) async fn delete_check(
         Ok(found) => (found, None),
         Err(err) => (None, Some(err.message)),
     };
-    let mut told = lock(&ctx.core.told_losses);
-    told.remove(&params.session_id);
     let mut id = None;
     let worktree = found.map(|Survey { check, losses }| {
         let named = new_id();
-        told.insert(params.session_id, (named.clone(), losses));
+        let mut told = lock(&ctx.core.told_losses);
+        told.truncate(CHECKS_KEPT - 1);
+        told.push_front((named.clone(), losses));
         id = Some(named);
         WorktreeCheck {
             branch_kept: kept,
@@ -295,14 +297,16 @@ pub(super) async fn delete(
     let delete_branch = params.delete_branch && !reused;
     let agreed = match params.agreed {
         _ if params.force => Agreed::Anything,
-        // One this core no longer knows, as after a restart, agrees to nothing.
-        Some(id) => Agreed::Losses(
-            lock(&ctx.core.told_losses)
-                .get(&params.session_id)
-                .filter(|(told, _)| *told == id)
-                .map(|(_, losses)| losses.clone())
-                .unwrap_or_default(),
-        ),
+        Some(id) => {
+            let told = lock(&ctx.core.told_losses)
+                .iter()
+                .find(|(told, _)| *told == id)
+                .map(|(_, losses)| losses.clone());
+            // Not known after a restart of the core, or once many others were checked.
+            Agreed::Losses(told.ok_or_else(|| {
+                conflict("Feresa has to check it again. Delete it again to see what it would lose.")
+            })?)
+        }
         None => Agreed::Nothing,
     };
     let shared = shares_worktree(&ctx.core, &session).await?;
@@ -351,7 +355,6 @@ pub(super) async fn delete(
     let Some(threads) = deleted else {
         return Err(not_found("That session does not exist."));
     };
-    lock(&ctx.core.told_losses).remove(&params.session_id);
     ctx.core
         .threads
         .forget(Scope::Session(params.session_id))
@@ -359,6 +362,9 @@ pub(super) async fn delete(
     images::delete(&ctx.core.config.data_dir, threads).await;
     Ok(SessionDeleted { branch_stays })
 }
+
+/// Delete checks remembered at once; each open delete dialog needs its own.
+const CHECKS_KEPT: usize = 8;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)

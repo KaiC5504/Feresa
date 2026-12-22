@@ -994,11 +994,16 @@ async fn a_delete_agrees_only_to_what_its_check_told() {
     assert!(workdir.join("two.txt").exists());
     assert_eq!(listed(&mut client, &session.id).await.id, session.id);
 
-    // The newest check is the one agreed to; an older answer agrees to nothing.
+    // An older answer still agrees only to what it told, and an unknown one to nothing.
     let second = check(&mut client).await;
     assert_eq!(second.worktree.unwrap().uncommitted, 2);
     let stale = client.call::<SessionDelete>(delete(first.id)).await;
     assert_code(stale, ErrorCode::Conflict);
+    let unknown = client
+        .call::<SessionDelete>(delete(Some("gone".into())))
+        .await;
+    let unknown = assert_code(unknown, ErrorCode::Conflict);
+    assert!(unknown.message.contains("check it again"));
     client
         .call::<SessionDelete>(delete(second.id))
         .await

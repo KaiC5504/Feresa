@@ -547,7 +547,7 @@ async fn look(session: &Session) -> anyhow::Result<Option<Survey>> {
             .iter()
             .filter(|other| other.key.starts_with(&inside) && other.path.join(".git").exists());
         for folder in [folder].into_iter().chain(nested.map(|other| &*other.path)) {
-            files.extend(uncommitted_in(folder).await?);
+            uncommitted_in(folder, &mut files, &mut loose).await?;
             loose.extend(unbranched_in(folder).await?);
         }
     } else if let Some(gone) = worktrees.iter().find(|other| other.key == key)
@@ -596,26 +596,64 @@ fn many(items: &HashSet<String>) -> u32 {
     u32::try_from(items.len()).unwrap_or(u32::MAX)
 }
 
-async fn uncommitted_in(folder: &Path) -> anyhow::Result<HashSet<String>> {
+/// Adds the files not committed in `folder`, and what the repositories inside it hold: git's
+/// status has one line for a changed submodule or a clone, whatever is in it.
+async fn uncommitted_in(
+    folder: &Path,
+    files: &mut HashSet<String>,
+    loose: &mut HashSet<String>,
+) -> anyhow::Result<()> {
     let args = [
         "status",
         "--porcelain",
+        "-z",
+        // A renamed file would otherwise be a path no earlier status had.
+        "--no-renames",
         // Each file of a new folder, which git otherwise names only as the folder.
         "--untracked-files=all",
         "--ignore-submodules=none",
     ];
-    let output = git::output_within(folder, &args, STATUS_TIMEOUT).await?;
+    let mut folders = vec![folder.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        let printed = finished(&folder, &args).await?;
+        // The path follows two letters of state and a space.
+        for path in printed.split('\0').filter_map(|entry| entry.get(3..)) {
+            let path = folder.join(path);
+            files.insert(path.to_string_lossy().into_owned());
+            let git = path.join(".git");
+            if git.is_dir() {
+                loose.extend(commits_of_clone(&path).await?);
+            }
+            // A submodule has a `.git` file; its commits are counted with the worktree's.
+            if git.exists() {
+                folders.push(path);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Commits that go with a repository of its own inside the worktree, as no remote has them.
+async fn commits_of_clone(clone: &Path) -> anyhow::Result<HashSet<String>> {
+    let mut found = submodule_commits(clone).await?;
+    let mut revisions = vec!["--all", "--not", "--remotes"];
+    if commit_exists(clone, "HEAD").await? {
+        revisions.insert(0, "HEAD");
+    }
+    found.extend(commits(clone, &revisions).await?);
+    Ok(found)
+}
+
+/// What git printed, once it finished well within the time a big worktree takes.
+async fn finished(folder: &Path, args: &[&str]) -> anyhow::Result<String> {
+    let output = git::output_within(folder, args, STATUS_TIMEOUT).await?;
     anyhow::ensure!(
         output.status.success(),
-        "git status failed: {}",
+        "git {} failed: {}",
+        args[0],
         last_line(&output.stderr)
     );
-    // The path follows two letters of state and a space.
-    Ok(String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(|line| line.get(3..))
-        .map(|path| format!("{}/{path}", folder.display()))
-        .collect())
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 /// Leaves out the commits that stay when a worktree goes.
@@ -624,31 +662,26 @@ const ELSEWHERE: [&str; 4] = ["--not", "--branches", "--remotes", "--tags"];
 /// Commits only the worktree has: made on a detached HEAD, or in a submodule, whose repository
 /// goes with the worktree, and on no remote.
 async fn unbranched_in(folder: &Path) -> anyhow::Result<HashSet<String>> {
-    let mut found = HashSet::new();
+    let mut found = submodule_commits(folder).await?;
     if commit_exists(folder, "HEAD").await? {
-        found = commits(folder, &[&["HEAD"][..], &ELSEWHERE].concat()).await?;
-    }
-    if folder.join(".gitmodules").exists() {
-        let args = [
-            "submodule",
-            "foreach",
-            "--quiet",
-            "--recursive",
-            "git rev-list HEAD --all --not --remotes --tags",
-        ];
-        let output = git::output_within(folder, &args, STATUS_TIMEOUT).await?;
-        anyhow::ensure!(
-            output.status.success(),
-            "git submodule foreach failed: {}",
-            last_line(&output.stderr)
-        );
-        found.extend(
-            String::from_utf8_lossy(&output.stdout)
-                .lines()
-                .map(str::to_owned),
-        );
+        found.extend(commits(folder, &[&["HEAD"][..], &ELSEWHERE].concat()).await?);
     }
     Ok(found)
+}
+
+async fn submodule_commits(folder: &Path) -> anyhow::Result<HashSet<String>> {
+    if !folder.join(".gitmodules").exists() {
+        return Ok(HashSet::new());
+    }
+    let args = [
+        "submodule",
+        "foreach",
+        "--quiet",
+        "--recursive",
+        "git rev-list HEAD --all --not --remotes --tags",
+    ];
+    let printed = finished(folder, &args).await?;
+    Ok(printed.lines().map(str::to_owned).collect())
 }
 
 async fn commits(folder: &Path, revisions: &[&str]) -> anyhow::Result<HashSet<String>> {
@@ -1588,6 +1621,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn work_in_a_clone_inside_the_worktree_counts() {
+        let folders = tempfile::tempdir().unwrap();
+        let project = project_in(folders.path());
+        let session = worktree_session(&project).await;
+        let workdir = Path::new(&session.workdir);
+        let clone = workdir.join("clone");
+        std::fs::create_dir(&clone).unwrap();
+        git_in(&clone, &["init", "-q"]);
+        git_in(&clone, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        let told = async || Agreed::Losses(survey(&session).await.unwrap().unwrap().losses);
+
+        assert_eq!(check(&session).await.unwrap().unwrap().unbranched, 1);
+        let agreed = told().await;
+        git_in(&clone, &["commit", "-q", "--allow-empty", "-m", "two"]);
+        assert!(super::remove(&session, false, &agreed).await.is_err());
+        let agreed = told().await;
+        std::fs::write(clone.join("notes.txt"), "new").unwrap();
+        assert!(super::remove(&session, false, &agreed).await.is_err());
+        let agreed = told().await;
+        super::remove(&session, false, &agreed).await.unwrap();
+        assert!(!workdir.exists());
+    }
+
+    #[tokio::test]
+    async fn staging_a_rename_loses_nothing_new() {
+        let folders = tempfile::tempdir().unwrap();
+        let project = project_in(folders.path());
+        let session = worktree_session(&project).await;
+        let workdir = Path::new(&session.workdir);
+        std::fs::write(workdir.join("old.txt"), "the same words\n").unwrap();
+        git_in(workdir, &["add", "."]);
+        git_in(workdir, &["commit", "-q", "-m", "old"]);
+        std::fs::rename(workdir.join("old.txt"), workdir.join("new.txt")).unwrap();
+        let agreed = Agreed::Losses(survey(&session).await.unwrap().unwrap().losses);
+        git_in(workdir, &["add", "-A"]);
+        super::remove(&session, false, &agreed).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn a_branch_based_on_a_bare_commit_never_counts_as_merged() {
         let folders = tempfile::tempdir().unwrap();
         let project = project_in(folders.path());
@@ -1642,6 +1714,18 @@ mod tests {
         );
         git_in(workdir, &["commit", "-q", "-m", "library"]);
         assert_eq!(check(&session).await.unwrap().unwrap().unbranched, 0);
+        // Files not committed inside the submodule are told apart, not only that it changed.
+        let library = workdir.join("library");
+        std::fs::write(library.join("one.txt"), "new").unwrap();
+        let told = survey(&session).await.unwrap().unwrap().losses;
+        std::fs::write(library.join("two.txt"), "new").unwrap();
+        assert!(
+            super::remove(&session, false, &Agreed::Losses(told))
+                .await
+                .is_err()
+        );
+        std::fs::remove_file(library.join("one.txt")).unwrap();
+        std::fs::remove_file(library.join("two.txt")).unwrap();
         // A commit only the submodule's own repository has goes with the worktree.
         let inside = workdir.join("library");
         git_in(&inside, &["commit", "-q", "--allow-empty", "-m", "mine"]);
