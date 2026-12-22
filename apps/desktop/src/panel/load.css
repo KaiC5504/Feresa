@@ -9,8 +9,9 @@
 
 .load-parts {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 18px;
+  grid-template-columns: repeat(3, max-content);
+  justify-content: center;
+  gap: 32px;
   padding: 11px 17px 13px;
   border-top: 1px solid var(--line);
   color: var(--text-2);
@@ -54,6 +55,8 @@
 .load-name,
 .load-value {
   display: block;
+  /* As wide as "100%", so nothing moves as the numbers change. */
+  min-width: 32px;
   white-space: nowrap;
 }
 
@@ -109,8 +112,7 @@
 /* The panel at 335 px, less its margin. */
 @container (max-width: 319px) {
   .load-parts {
-    grid-template-columns: 1fr 1fr 1.3fr;
-    gap: 10px;
+    gap: 18px;
     padding-inline: 8px;
   }
 
