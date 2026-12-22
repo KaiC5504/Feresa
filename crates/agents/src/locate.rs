@@ -8,7 +8,8 @@ use std::time::Duration;
 use crate::env::claude_env;
 use crate::process::{AgentProcess, Output, Spawn};
 
-const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
+/// Long enough for a PC that is overloaded, where a program can take seconds to start.
+const VERSION_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Install {

@@ -84,6 +84,8 @@ if (shard.threads) env.RUST_TEST_THREADS = String(shard.threads);
 const given = getPriority();
 setPriority(constants.priority.PRIORITY_NORMAL);
 console.log(`rust-tests: priority ${given}, now ${getPriority()}`);
+// The first start of a new program can take many seconds on a runner, longer than some tests wait.
+if (shard.fakeClaude) execFileSync(env.FERESA_TEST_FAKE_CLAUDE, ["--version"]);
 const running = Date.now();
 const documented = [...new Set(mine.filter((t) => t.doctest).map((t) => t.pkg))];
 const alone = (t) => ALONE.includes(`${t.pkg}:${t.name}`);
