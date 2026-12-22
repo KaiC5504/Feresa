@@ -9,10 +9,11 @@ use feresa_agents::{AgentDriver, ClaudeDriver, Install, find_claude};
 use feresa_core::claude_home::SystemClaudeHome;
 use feresa_core::claude_update::Releases;
 use feresa_core::issue_writer::ClaudeIssueWriter;
+use feresa_core::load::SystemLoad;
 use feresa_core::titles::ClaudeTitler;
 use feresa_core::{
-    CoreConfig, DB_FILE, StartError, Stop, backup, base_router, lock_data_dir, mcp, open_host,
-    paths, start,
+    CoreConfig, DB_FILE, PhoneNet, StartError, Stop, backup, base_router, lock_data_dir, mcp,
+    open_host, paths, start,
 };
 use feresa_link::net::{Bind, IrohLinks};
 use feresa_protocol::{AgentKind, PROTOCOL_VERSION, ThreadId};
@@ -129,11 +130,12 @@ async fn run(args: Args) -> ExitCode {
     };
     let mut config = CoreConfig::new(data_dir.clone(), args.dev);
     config.backup_dir = Some(backup_dir);
-    config.policy.remote_by_default = true;
     config.lock = Some(lock);
     config.claude_home = Arc::new(SystemClaudeHome {
         exe: stand_in_claude(),
     });
+    config.phone_net = phone_net();
+    config.load_source = Some(Arc::new(SystemLoad::default()));
     // Debug builds run the fake or a Claude Code picked for a check, and leave the install alone.
     if !cfg!(debug_assertions) {
         let log = data_dir.join("logs").join("claude-update.log");
@@ -143,14 +145,18 @@ async fn run(args: Args) -> ExitCode {
     config.links = Some(Arc::new(IrohLinks {
         bind: config.link_bind,
     }));
-    let host = open_host(HelperOptions {
+    let host = match open_host(HelperOptions {
         data_dir: data_dir.clone(),
         helper_exe: helper_exe(),
         dev: args.dev,
         tapes: config.tapes_dir(),
         trust_this_process: false,
     })
-    .await;
+    .await
+    {
+        Ok(host) => host,
+        Err(err) => return not_started(err),
+    };
     config.host = Some(host.clone());
     // Without it the core still runs: Claude chats answer `agent_missing` and look again.
     let finder_host = host.clone();
@@ -193,6 +199,16 @@ async fn run(args: Args) -> ExitCode {
     };
     running.stop(how).await;
     ExitCode::SUCCESS
+}
+
+/// `FERESA_PHONE_NET=local` keeps a debug build's phone link on this PC, and `off` closes it.
+fn phone_net() -> PhoneNet {
+    let asked = std::env::var("FERESA_PHONE_NET").unwrap_or_default();
+    match asked.as_str() {
+        "local" if cfg!(debug_assertions) => PhoneNet::Local,
+        "off" if cfg!(debug_assertions) => PhoneNet::Off,
+        _ => PhoneNet::Internet,
+    }
 }
 
 fn not_started(err: StartError) -> ExitCode {

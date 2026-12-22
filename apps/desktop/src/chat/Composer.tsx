@@ -41,7 +41,7 @@ import {
 } from "./fileDrop";
 import { ChatIcon } from "./icons";
 import { openLink } from "./links";
-import { chooseRemote, remoteWanted } from "./remoteChoice";
+import { chooseRemote, remoteChoice } from "./remoteChoice";
 import { MentionPicker, mentionItems, mentionText } from "./pickers/MentionPicker";
 import { type AgentPick, ModelPicker } from "./pickers/ModelPicker";
 import { ModePicker } from "./pickers/ModePicker";
@@ -266,12 +266,12 @@ export function Composer(props: {
     saveTimer = setTimeout(save, 400);
   }
 
-  // The button shows the chat's choice (on by default); whether the link is live is a cue of its own.
+  // The button shows the chat's choice, off until one is made; whether the link is live is a cue of its own.
   const [remoteVersion, setRemoteVersion] = createSignal(0);
   const remoteOn = () => {
     remoteVersion();
     const id = store.thread()?.id;
-    return id === undefined ? true : remoteWanted(id);
+    return (id === undefined ? undefined : remoteChoice(id)) ?? meta().remote_control !== undefined;
   };
   function toggleRemoteControl() {
     const next = !remoteOn();

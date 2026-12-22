@@ -606,6 +606,7 @@ fn method_names_are_unique_and_match_the_table() {
         "changes.list",
         "changes.diff",
         "changes.discard",
+        "load.watch",
         "github.status",
         "github.counts",
         "github.meta",
@@ -641,6 +642,12 @@ fn method_names_are_unique_and_match_the_table() {
         "session.move_cancel",
         "session.take",
         "move.list",
+        "phone.status",
+        "phone.pair_start",
+        "phone.pair_stop",
+        "phone.remove",
+        "phone.set_push_key",
+        "phone.test_push",
     ]);
     assert_eq!(unique, table);
 }
@@ -667,6 +674,8 @@ fn event_names_are_unique_and_match_the_table() {
         "draft.changed",
         "devices.changed",
         "move.changed",
+        "phone.changed",
+        "load.changed",
     ]);
     assert_eq!(unique, table);
 }
@@ -863,4 +872,11 @@ fn session_moved_to_another_device() {
 fn a_session_without_place_reads_as_here() {
     let session: Session = golden("session_with_links.json");
     assert_eq!(session.place, SessionPlace::Here);
+}
+
+#[test]
+fn load_changed_event() {
+    let load = event::<OnLoad>("event_load_changed.json");
+    assert_eq!((load.cpu, load.cpu_high, load.ram_high), (97, true, false));
+    assert!(load.drives[0].low);
 }

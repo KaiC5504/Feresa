@@ -14,10 +14,12 @@ pub mod instance;
 pub mod issue_writer;
 mod leftovers;
 pub mod live;
+pub mod load;
 pub mod mcp;
 #[doc(hidden)]
 pub mod moves;
 pub mod paths;
+mod phone;
 mod prefs;
 pub mod router;
 mod server;
@@ -28,6 +30,7 @@ pub mod threads;
 pub mod titles;
 mod worktrees;
 
+pub use phone::{PhoneNet, PhoneWaits};
 pub use threads::{Drivers, Policy};
 
 use std::collections::VecDeque;
@@ -40,7 +43,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::Context;
-use feresa_agents::host::{HelperOptions, HostKind, LocalHost, ProcessHost, connect_or_start};
+use feresa_agents::host::{HelperOptions, HostKind, LocalHost, ProcessHost, take_over};
 use feresa_link::Links;
 use feresa_link::net::Bind;
 use feresa_protocol::{PROTOCOL_VERSION, RpcError, Session, SessionId};
@@ -59,7 +62,9 @@ use crate::instance::InstanceFile;
 pub use crate::instance::InstanceLock;
 use crate::issue_writer::{IssueWriter, NoIssueWriter};
 use crate::live::LiveChildren;
+use crate::load::{LoadMonitor, LoadSource};
 use crate::moves::Moving;
+use crate::phone::Phones;
 use crate::router::{Router, internal, not_found};
 use crate::session_work::SessionWork;
 use crate::store::{Store, sessions};
@@ -70,6 +75,7 @@ use crate::titles::{NoTitler, Titler};
 pub const DB_FILE: &str = "feresa.db";
 const TERMINALS_DIR: &str = "terminals";
 pub const TAPES_DIR: &str = "tapes";
+const PHONE_CODE_LIFE: Duration = Duration::from_secs(5 * 60);
 const BACKUP_EVERY: Duration = Duration::from_secs(30 * 60);
 
 pub struct CoreConfig {
@@ -105,6 +111,15 @@ pub struct CoreConfig {
     pub claude_home: Arc<dyn ClaudeHome>,
     /// The bytes that are free for Feresa on a folder's drive.
     pub free_space: fn(&Path) -> io::Result<u64>,
+    /// Where paired phones reach this core from.
+    pub phone_net: PhoneNet,
+    /// How long a code to pair a phone with may be used.
+    pub phone_code_life: Duration,
+    pub phone_waits: PhoneWaits,
+    /// Stands in for Apple's push service; `None` is Apple itself.
+    pub apple_push: Option<String>,
+    /// Reads how busy the PC is; `None` reads nothing and warns nobody.
+    pub load_source: Option<Arc<dyn LoadSource>>,
 }
 
 impl CoreConfig {
@@ -135,6 +150,11 @@ impl CoreConfig {
             link_bind: Bind::Lan,
             claude_home: Arc::new(NoClaudeHome),
             free_space: paths::free_space,
+            phone_net: PhoneNet::Off,
+            phone_code_life: PHONE_CODE_LIFE,
+            phone_waits: PhoneWaits::default(),
+            apple_push: None,
+            load_source: None,
         }
     }
 
@@ -168,6 +188,8 @@ pub struct Core {
     pub(crate) claude_updates: ClaudeUpdates,
     pub devices: Devices,
     pub(crate) moving: Moving,
+    pub(crate) phones: Phones,
+    pub(crate) load: Arc<LoadMonitor>,
     /// Woken by `core.shutdown`; whoever runs the core stops it with `Stop::Quit`.
     pub shutdown: Notify,
     /// Woken by `core.handover`; whoever runs the core stops it with `Stop::Handover`.
@@ -226,6 +248,7 @@ pub struct RunningCore {
     server: JoinHandle<()>,
     backups: Option<JoinHandle<()>>,
     leftovers: JoinHandle<()>,
+    load: JoinHandle<()>,
     lock: InstanceLock,
 }
 
@@ -250,6 +273,7 @@ impl RunningCore {
             server,
             backups,
             leftovers,
+            load,
             lock,
             ..
         } = self;
@@ -267,7 +291,9 @@ impl RunningCore {
             let core = core.clone();
             async move { Devices::close(&core).await }
         });
-        if let Err(err) = server.await {
+        // Before the chats are saved: a phone's request could load one again after that.
+        let (server, ()) = tokio::join!(server, core.phones.stop());
+        if let Err(err) = server {
             tracing::error!("the server task failed: {err}");
         }
         match how {
@@ -288,6 +314,9 @@ impl RunningCore {
                 }
             }
         }
+        load.abort();
+        let _ = load.await;
+        core.load.stop().await;
         leftovers.abort();
         let _ = leftovers.await;
         if let Some(backups) = backups {
@@ -347,16 +376,15 @@ impl From<anyhow::Error> for StartError {
     }
 }
 
-/// The data folder's helper, started when none runs. A helper that cannot be reached or started
-/// leaves this core to run the children in its own process, where they end with it.
-pub async fn open_host(opts: HelperOptions) -> Arc<dyn ProcessHost> {
-    match connect_or_start(opts).await {
-        Ok(helper) => helper,
-        Err(err) => {
-            tracing::error!(
-                "cannot reach the helper, so agents and terminals run in the core: {err}"
-            );
-            LocalHost::new(None)
+/// The data folder's helper, started when none runs. With no helper to be had this core runs the
+/// children in its own process, where they end with it. It must not start while a helper it
+/// cannot reach still runs them: it would resume their chats a second time.
+pub async fn open_host(opts: HelperOptions) -> Result<Arc<dyn ProcessHost>, StartError> {
+    match take_over(opts).await.context("taking over the helper")? {
+        Some(helper) => Ok(helper),
+        None => {
+            tracing::error!("no helper can be started, so agents and terminals run in the core");
+            Ok(LocalHost::new(None))
         }
     }
 }
@@ -399,6 +427,12 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
     let github_images = github::Images::new(config.data_dir.join("cache").join("github-images"));
     let devices = store.call(|db| Ok(Devices::load(db))).await?;
     let claude_updates = ClaudeUpdates::new(config.claude_releases.clone());
+    let phones = Phones::new(
+        config.phone_net,
+        config.phone_code_life,
+        config.apple_push.clone(),
+    );
+    let load = LoadMonitor::new(config.load_source.clone(), &config.policy);
     let core = Arc::new(Core {
         config,
         store,
@@ -418,6 +452,8 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         claude_updates,
         devices,
         moving: Moving::default(),
+        phones,
+        load,
         shutdown: Notify::new(),
         handover: Notify::new(),
         handing_over: AtomicBool::new(false),
@@ -431,6 +467,10 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
     core.threads.start(&core);
     ClaudeUpdates::start(&core);
     moves::recover(&core).await;
+    let router = Arc::new(router);
+    if let Err(err) = core.phones.start(&core, router.clone()).await {
+        tracing::error!("phones cannot reach this core: {err:#}");
+    }
 
     let instance = InstanceFile {
         port,
@@ -457,8 +497,10 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         .is_some()
         .then(|| tokio::spawn(keep_backing_up(core.clone())));
     let leftovers = tokio::spawn(leftovers::keep_sweeping(core.clone()));
+    let load = core.load.start(&core.events);
     // Last, so a start that fails leaves no agent running; and in the background, so the
     // socket answers while the cut-off turns are resumed.
+    core.phones.open(&core);
     core.threads.recover(&core);
     Devices::start(&core);
     tracing::info!(port, dev = core.config.dev, data_dir = %core.config.data_dir.display(), "core started");
@@ -470,6 +512,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         server,
         backups,
         leftovers,
+        load,
         lock,
     })
 }

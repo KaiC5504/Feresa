@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use feresa_agents::claude::control;
 use feresa_agents::{Input, ThreadStart};
 use feresa_protocol::{Decision, ImageInput, ItemBody, ItemId, ThreadState};
 use serde_json::Value;
@@ -112,6 +113,12 @@ pub fn host_input(line: &Value, state: &ThreadState, n: usize) -> Option<Input> 
         }
         "control_response" => {
             let answer = &line["response"]["response"];
+            if answer.get("behavior").is_none() {
+                return Some(Input::Hook {
+                    id: line["response"]["request_id"].as_str()?.to_string(),
+                    answer: control::hook_answer(answer),
+                });
+            }
             let allow = answer["behavior"] == "allow";
             let pending = state.items.iter().rev().find(|item| match &item.body {
                 ItemBody::Approval(a) => a.state == Decision::Pending,

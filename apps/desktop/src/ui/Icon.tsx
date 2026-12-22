@@ -13,7 +13,9 @@ export type IconName =
   | "panel"
   | "laptop"
   | "desktop"
-  | "devices";
+  | "devices"
+  | "phone"
+  | "key";
 
 const paths: Record<IconName, string> = {
   plus: "M12 5v14M5 12h14",
@@ -29,6 +31,8 @@ const paths: Record<IconName, string> = {
   laptop: "M5 5h14v11H5zM2 20h20",
   desktop: "M3 5h18v12H3zM9 21h6M12 17v4",
   devices: "M10 16H3V5h16v4M6 20h4M14 13h7v7h-7z",
+  phone: "M8 3h8a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM11 18h2",
+  key: "M13 8.5a4.5 4.5 0 1 0-9 0 4.5 4.5 0 0 0 9 0zM11.7 11.7 20 20M16.5 16.5 14 19",
 };
 
 /** The same marks drawn smaller on whole units, for small buttons such as a tab's close. */

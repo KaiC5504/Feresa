@@ -14,11 +14,16 @@ dunce.workspace = true
 feresa-agents.workspace = true
 feresa-helper-protocol.workspace = true
 feresa-link.workspace = true
+feresa-phone-protocol.workspace = true
 feresa-protocol.workspace = true
 futures-util.workspace = true
 getrandom.workspace = true
 ignore.workspace = true
 image.workspace = true
+iroh.workspace = true
+qrcodegen.workspace = true
+reqwest.workspace = true
+ring.workspace = true
 rusqlite.workspace = true
 rustls.workspace = true
 serde.workspace = true
@@ -31,15 +36,26 @@ tracing-subscriber.workspace = true
 trash.workspace = true
 ureq.workspace = true
 uuid.workspace = true
+webpki-roots.workspace = true
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
     "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_JobObjects",
     "Win32_System_Power",
+    "Win32_System_ProcessStatus",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_WindowsProgramming",
 ] }
 
 [dev-dependencies]
 feresa-helper.workspace = true
+feresa-phone = { path = "../phone" }
+h2 = "0.4"
+# Reads the pairing code off its picture, as a phone does.
+rqrr = { version = "0.11", default-features = false }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 windows-sys = { version = "0.61", features = ["Win32_System_Console"] }

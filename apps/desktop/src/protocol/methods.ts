@@ -46,8 +46,13 @@ import type { ImageGetParams } from "./ImageGetParams";
 import type { ImageInput } from "./ImageInput";
 import type { IssueDraft } from "./IssueDraft";
 import type { Item } from "./Item";
+import type { Load } from "./Load";
+import type { LoadWatchParams } from "./LoadWatchParams";
 import type { Move } from "./Move";
 import type { MoveCheck } from "./MoveCheck";
+import type { PhoneRemoveParams } from "./PhoneRemoveParams";
+import type { PhoneSetPushKeyParams } from "./PhoneSetPushKeyParams";
+import type { PhoneStatus } from "./PhoneStatus";
 import type { PlanAnswerParams } from "./PlanAnswerParams";
 import type { PrPreview } from "./PrPreview";
 import type { Project } from "./Project";
@@ -109,7 +114,7 @@ import type { ThreadStopParams } from "./ThreadStopParams";
 import type { ThreadStopTaskParams } from "./ThreadStopTaskParams";
 import type { WrittenIssue } from "./WrittenIssue";
 
-export const PROTOCOL_VERSION = 5;
+export const PROTOCOL_VERSION = 6;
 
 export interface Methods {
   "hello": { params: HelloParams; result: HelloResult };
@@ -159,6 +164,7 @@ export interface Methods {
   "changes.list": { params: ChangesListParams; result: Changes };
   "changes.diff": { params: ChangesDiffParams; result: FileDiff };
   "changes.discard": { params: ChangesDiscardParams; result: Empty };
+  "load.watch": { params: LoadWatchParams; result: Load | null };
   "core.shutdown": { params: Empty; result: Empty };
   "core.handover": { params: Empty; result: Empty };
   "github.status": { params: Empty; result: GithubStatus };
@@ -196,6 +202,12 @@ export interface Methods {
   "session.move_cancel": { params: SessionMoveCancelParams; result: Empty };
   "session.take": { params: SessionTakeParams; result: Session };
   "move.list": { params: Empty; result: Array<Move> };
+  "phone.status": { params: Empty; result: PhoneStatus };
+  "phone.pair_start": { params: Empty; result: PhoneStatus };
+  "phone.pair_stop": { params: Empty; result: PhoneStatus };
+  "phone.remove": { params: PhoneRemoveParams; result: PhoneStatus };
+  "phone.set_push_key": { params: PhoneSetPushKeyParams; result: PhoneStatus };
+  "phone.test_push": { params: Empty; result: Empty };
 }
 
 export interface Events {
@@ -212,4 +224,6 @@ export interface Events {
   "draft.changed": IssueDraft;
   "devices.changed": Devices;
   "move.changed": Move;
+  "phone.changed": PhoneStatus;
+  "load.changed": Load;
 }

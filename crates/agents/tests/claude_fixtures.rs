@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use feresa_agents::claude::args::{args, env};
 use feresa_agents::claude::control::{parse_user_message, user_message};
 use feresa_agents::claude::map::{Effect, Mapper, account_kind};
-use feresa_agents::{Input, ThreadStart};
+use feresa_agents::{HookPoint, Input, ThreadStart};
 use feresa_protocol::{
     AccountKind, BackgroundTask, Compacted, Compacting, ContextCategory, ContextReport, Decision,
     DeltaField, FileChange, ImageInput, Item, ItemBody, ItemId, LineKind, NoticeKind, StepStatus,
@@ -55,7 +55,8 @@ impl Replay {
                 | Effect::Dropped(_)
                 | Effect::Stopped(_)
                 | Effect::Program(_)
-                | Effect::Commands(_) => {}
+                | Effect::Commands(_)
+                | Effect::Hook(_) => {}
                 Effect::Context(report) => self.contexts.push(report),
                 Effect::Write(line) => written.push(serde_json::from_str(&line).unwrap()),
             }
@@ -1382,6 +1383,38 @@ fn a_permission_asked_inside_a_subagent_shows_in_the_main_list() {
 }
 
 #[test]
+fn a_permission_keeps_what_claudes_own_words_leave_out() {
+    let asked = |tool: &str, input: Value, title: &str| {
+        let ask = json!({"type": "control_request", "request_id": "req-1", "request": {
+            "subtype": "can_use_tool", "tool_name": tool, "input": input, "description": title,
+        }});
+        let mut replay = Replay::default();
+        replay.take(Mapper::new(&ThreadStart::default(), "t").line(&ask.to_string(), 5));
+        match &replay.items().last().unwrap().body {
+            ItemBody::Approval(body) => (body.title.clone(), body.detail.clone().unwrap()),
+            other => panic!("not an approval: {other:?}"),
+        }
+    };
+    let told = |title: &str, detail: &str| (title.to_owned(), detail.to_owned());
+    let fetch = json!({"url": "https://a.b/c", "prompt": "Sum it up"});
+    assert_eq!(
+        asked("WebFetch", fetch, "Fetch a page"),
+        told("Fetch a page", "https://a.b/c\nSum it up")
+    );
+    assert_eq!(
+        asked("mcp__files__delete", json!({}), "Removes a file"),
+        told("Removes a file", "files: delete")
+    );
+    let write = json!({"file_path": "D:\\app\\a.rs", "content": "x"});
+    assert_eq!(asked("Write", write, "a.rs"), told("a.rs", "D:\\app\\a.rs"));
+    let watch = json!({"command": "tail -f log", "description": "Watch the log"});
+    assert_eq!(
+        asked("Monitor", watch, "Watch the log"),
+        told("Watch the log", "Monitor\ntail -f log")
+    );
+}
+
+#[test]
 fn a_long_tool_error_is_cut_like_any_result() {
     let mut mapper = Mapper::new(&ThreadStart::default(), "t");
     let mut replay = Replay::default();
@@ -2000,7 +2033,7 @@ fn control_replies_match_the_recorded_host_lines() {
         let replay = replay_fixture(name);
         for (recorded, written) in &replay.writes {
             let mut recorded = without_ids(recorded.clone());
-            let written = without_ids(written.clone());
+            let mut written = without_ids(written.clone());
             let kind = match recorded["type"].as_str().unwrap() {
                 "control_request" => recorded["request"]["subtype"].as_str().unwrap().to_string(),
                 "control_response" => {
@@ -2018,9 +2051,13 @@ fn control_replies_match_the_recorded_host_lines() {
                 }
                 other => other.to_string(),
             };
-            if kind == "initialize" && name != "stop-task.jsonl" {
-                // Only that recording declared all the driver declares.
-                continue;
+            if kind == "initialize" {
+                // Only that recording declared all the driver declares, short of the hooks.
+                if name != "stop-task.jsonl" {
+                    continue;
+                }
+                let request = written["request"].as_object_mut().unwrap();
+                assert!(request.remove("hooks").is_some());
             }
             assert_eq!(written, recorded, "{name}: {kind}");
             *seen.entry(kind).or_default() += 1;
@@ -2389,4 +2426,32 @@ fn command_line_is_the_recorded_one() {
             .iter()
             .any(|(k, _)| k == "CLAUDE_CODE_RESUME_INTERRUPTED_TURN")
     );
+}
+
+#[test]
+fn hook_requests_name_the_subagent_that_made_the_call() {
+    let replay = replay_fixture("hooks.jsonl");
+    let asks: Vec<(HookPoint, &str, Option<&str>)> = replay
+        .effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Hook(ask) => Some((ask.point, ask.tool.as_str(), ask.agent_id.as_deref())),
+            _ => None,
+        })
+        .collect();
+    use HookPoint::{AfterTool, BeforeShell};
+    assert_eq!(
+        asks,
+        [
+            (BeforeShell, "Bash", None),
+            (AfterTool, "Bash", None),
+            (BeforeShell, "Bash", Some("agent1")),
+            (AfterTool, "Bash", Some("agent1")),
+            (AfterTool, "Agent", None),
+            (BeforeShell, "Bash", None),
+        ]
+    );
+    for (recorded, written) in replay.writes.iter().skip(1) {
+        assert_eq!(written, recorded);
+    }
 }

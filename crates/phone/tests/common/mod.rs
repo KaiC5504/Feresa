@@ -1,0 +1,478 @@
+//! A PC that speaks the contract and nothing more, and a phone that writes down what it is told.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant, SystemTime};
+
+use feresa_phone::{HomeView, LinkState, Listener, Phone, PhoneError, Surroundings, new_key};
+use feresa_phone_protocol::{
+    Answer, Answered, AppInfo, AppleService, Ask, AskKind, AskState, CLOSE_NOT_PAIRED, ChatPage,
+    Event, Failure, Group, HomeSession, Mark, PAIR_ALPN, PHONE_ALPN, PairCode, PairReply,
+    PairRequest, PcFrame, Reply, Request, RequestFrame, Row, RowBody, VERSION, body_length, decode,
+    encode,
+};
+use iroh::endpoint::{Connection, RecvStream, SendStream, VarInt, presets};
+use iroh::{Endpoint, EndpointId, RelayMode, SecretKey};
+use tokio::sync::mpsc;
+
+pub const SECRET: &str = "on the screen";
+const LIMIT: Duration = Duration::from_secs(20);
+
+#[derive(Clone)]
+pub struct Pc {
+    pub endpoint: Endpoint,
+    said: Arc<Mutex<Said>>,
+}
+
+pub struct Said {
+    /// Each request with the connection it came on, counted from 1.
+    pub requests: Vec<(u32, Request)>,
+    pub connections: u32,
+    pub open_now: u32,
+    pub paired: Vec<EndpointId>,
+    pub pair_requests: Vec<PairRequest>,
+    pub home: Vec<HomeSession>,
+    /// `false` leaves a phone that asks for Home without a reply.
+    pub tells_home: bool,
+    pub chats: HashMap<String, Vec<Row>>,
+    pub answers: HashMap<String, Answered>,
+    /// How many times an answer decided something.
+    pub decided: u32,
+    pub on_answer: OnAnswer,
+    pub lets_go: bool,
+    out: Option<mpsc::UnboundedSender<PcFrame>>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum OnAnswer {
+    Confirm,
+    /// Decides, but the connection breaks before the reply is out.
+    DecideThenBreak,
+    Nothing,
+    /// Asks the phone to try again soon, once.
+    Busy,
+    Refuse,
+}
+
+impl Pc {
+    pub async fn new() -> Self {
+        let said = Said {
+            requests: Vec::new(),
+            connections: 0,
+            open_now: 0,
+            paired: Vec::new(),
+            pair_requests: Vec::new(),
+            home: vec![session("one", Group::NeedsYou, vec![ask("item", 5)])],
+            tells_home: true,
+            chats: HashMap::from([("chat".into(), vec![reply("a", "one"), reply("b", "two")])]),
+            answers: HashMap::new(),
+            decided: 0,
+            on_answer: OnAnswer::Confirm,
+            lets_go: true,
+            out: None,
+        };
+        Self::start(SecretKey::generate(), 0, Arc::new(Mutex::new(said))).await
+    }
+
+    /// The same PC once more, as after its core has started anew in the same place.
+    pub async fn again(self) -> Self {
+        let (key, port) = (self.endpoint.secret_key().clone(), self.port());
+        let said = self.said.clone();
+        // The writer holds the endpoint, and so its port, for as long as this is there.
+        self.said().out = None;
+        drop(self);
+        Self::start(key, port, said).await
+    }
+
+    fn port(&self) -> u16 {
+        let sockets = self.endpoint.bound_sockets();
+        sockets.iter().find(|addr| addr.is_ipv4()).unwrap().port()
+    }
+
+    async fn start(key: SecretKey, port: u16, said: Arc<Mutex<Said>>) -> Self {
+        // A port just left can stay taken for a moment.
+        let endpoint = soon(async {
+            loop {
+                let endpoint = Endpoint::builder(presets::Minimal)
+                    .relay_mode(RelayMode::Disabled)
+                    .secret_key(key.clone())
+                    .alpns(vec![PHONE_ALPN.to_vec(), PAIR_ALPN.to_vec()])
+                    .bind_addr(("127.0.0.1", port))
+                    .unwrap()
+                    .bind();
+                match endpoint.await {
+                    Ok(endpoint) => return endpoint,
+                    Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+                }
+            }
+        })
+        .await;
+        let pc = Self { endpoint, said };
+        tokio::spawn(pc.clone().serve());
+        pc
+    }
+
+    pub fn said(&self) -> MutexGuard<'_, Said> {
+        self.said.lock().unwrap()
+    }
+
+    pub fn code(&self) -> String {
+        PairCode {
+            pc: self.endpoint.id().to_string(),
+            relay: None,
+            addrs: vec![format!("127.0.0.1:{}", self.port())],
+            secret: SECRET.into(),
+        }
+        .to_text()
+    }
+
+    pub fn tell(&self, event: Event) {
+        let said = self.said();
+        let out = said.out.as_ref().expect("no phone is connected");
+        out.send(PcFrame::Event { body: event }).unwrap();
+    }
+
+    pub fn count(&self, wanted: impl Fn(&Request) -> bool) -> usize {
+        let said = self.said();
+        said.requests.iter().filter(|(_, r)| wanted(r)).count()
+    }
+
+    async fn serve(self) {
+        while let Some(incoming) = self.endpoint.accept().await {
+            let pc = self.clone();
+            tokio::spawn(async move {
+                let Ok(conn) = incoming.await else { return };
+                if conn.alpn() == PAIR_ALPN {
+                    pc.pair(conn).await;
+                } else {
+                    pc.talk(conn).await;
+                }
+            });
+        }
+    }
+
+    async fn pair(&self, conn: Connection) {
+        let (mut tx, mut rx) = conn.accept_bi().await.unwrap();
+        let request: PairRequest = decode(&frame(&mut rx).await.unwrap()).unwrap();
+        let reply = if request.secret == SECRET {
+            self.said().paired.push(conn.remote_id());
+            PairReply::Paired {
+                version: VERSION,
+                pc_name: "Desk".into(),
+            }
+        } else {
+            PairReply::Refused
+        };
+        self.said().pair_requests.push(request);
+        tx.write_all(&encode(&reply).unwrap()).await.unwrap();
+        tx.finish().unwrap();
+        conn.closed().await;
+    }
+
+    async fn talk(&self, conn: Connection) {
+        if !self.said().paired.contains(&conn.remote_id()) {
+            conn.close(VarInt::from_u32(CLOSE_NOT_PAIRED), b"");
+            return;
+        }
+        let Ok((tx, mut rx)) = conn.accept_bi().await else {
+            return;
+        };
+        let (out, outgoing) = mpsc::unbounded_channel();
+        let number = {
+            let mut said = self.said();
+            said.connections += 1;
+            said.open_now += 1;
+            said.out = Some(out.clone());
+            said.connections
+        };
+        tokio::spawn(write(tx, outgoing));
+        while let Some(body) = frame(&mut rx).await {
+            let frame: RequestFrame = decode(&body).unwrap();
+            self.said().requests.push((number, frame.request.clone()));
+            match self.reply(frame.request) {
+                Some(Reply::Failed {
+                    code: Failure::Other,
+                    ..
+                }) => conn.close(VarInt::from_u32(7), b""),
+                Some(body) => {
+                    let _ = out.send(PcFrame::Reply { id: frame.id, body });
+                }
+                None => {}
+            }
+        }
+        self.said().open_now -= 1;
+    }
+
+    /// `Failure::Other` stands for a connection that breaks here.
+    fn reply(&self, request: Request) -> Option<Reply> {
+        let mut said = self.said();
+        let failed = |code| Reply::Failed {
+            code,
+            message: "Try again.".into(),
+        };
+        Some(match request {
+            Request::Hello { .. } => Reply::Welcome {
+                version: VERSION,
+                pc_name: "Desk".into(),
+                core_version: "1".into(),
+            },
+            Request::WatchHome {} if !said.tells_home => return None,
+            Request::WatchHome {} => Reply::Home {
+                sessions: said.home.clone(),
+            },
+            Request::OpenChat { thread_id, items } => match said.chats.get(&thread_id) {
+                Some(rows) => Reply::Chat {
+                    page: page(&thread_id, rows, rows.len().saturating_sub(items as usize)),
+                },
+                None => failed(Failure::NotFound),
+            },
+            Request::OlderRows {
+                thread_id,
+                before,
+                items,
+            } => {
+                let rows = &said.chats[&thread_id][..before as usize];
+                Reply::Chat {
+                    page: page(&thread_id, rows, rows.len().saturating_sub(items as usize)),
+                }
+            }
+            Request::Answer { answer_id, .. } => {
+                match said.on_answer {
+                    OnAnswer::Nothing => return None,
+                    OnAnswer::Refuse => return Some(failed(Failure::NotFound)),
+                    OnAnswer::Busy => {
+                        said.on_answer = OnAnswer::Confirm;
+                        return Some(failed(Failure::Unavailable));
+                    }
+                    OnAnswer::Confirm | OnAnswer::DecideThenBreak => {}
+                }
+                if !said.answers.contains_key(&answer_id) {
+                    let answered = Answered {
+                        state: AskState::Allowed,
+                        yours: said.decided == 0,
+                    };
+                    said.decided += 1;
+                    said.answers.insert(answer_id.clone(), answered);
+                }
+                if said.on_answer == OnAnswer::DecideThenBreak {
+                    said.on_answer = OnAnswer::Confirm;
+                    return Some(failed(Failure::Other));
+                }
+                Reply::Answered(said.answers[&answer_id].clone())
+            }
+            Request::Unpair {} if !said.lets_go => failed(Failure::Unavailable),
+            Request::CloseChat { .. } | Request::SetPush { .. } | Request::Unpair {} => {
+                Reply::Done {}
+            }
+        })
+    }
+}
+
+fn page(thread_id: &str, rows: &[Row], first: usize) -> ChatPage {
+    ChatPage {
+        thread_id: thread_id.into(),
+        session_id: "one".into(),
+        title: "Queue".into(),
+        project: "Feresa".into(),
+        mark: Mark::Running,
+        first_item: first as u32,
+        rows: rows[first..].to_vec(),
+    }
+}
+
+async fn frame(rx: &mut RecvStream) -> Option<Vec<u8>> {
+    let mut length = [0; 4];
+    rx.read_exact(&mut length).await.ok()?;
+    let mut body = vec![0; body_length(length).unwrap()];
+    rx.read_exact(&mut body).await.ok()?;
+    Some(body)
+}
+
+async fn write(mut tx: SendStream, mut outgoing: mpsc::UnboundedReceiver<PcFrame>) {
+    while let Some(frame) = outgoing.recv().await {
+        if tx.write_all(&encode(&frame).unwrap()).await.is_err() {
+            return;
+        }
+    }
+}
+
+pub fn reply(id: &str, text: &str) -> Row {
+    Row {
+        id: id.into(),
+        at_ms: 0,
+        title: text.into(),
+        body: RowBody::Reply {
+            text: text.into(),
+            streaming: false,
+        },
+    }
+}
+
+pub fn ask(item_id: &str, at_ms: i64) -> Ask {
+    Ask {
+        session_id: "one".into(),
+        thread_id: "chat".into(),
+        item_id: item_id.into(),
+        session_title: "Queue".into(),
+        project: "Feresa".into(),
+        at_ms,
+        state: AskState::Pending,
+        kind: AskKind::Permission {
+            title: "Run a command".into(),
+            detail: Some("cargo test".into()),
+            command: true,
+            can_allow_for_session: false,
+        },
+    }
+}
+
+pub fn session(id: &str, group: Group, asks: Vec<Ask>) -> HomeSession {
+    HomeSession {
+        session_id: id.into(),
+        thread_id: "chat".into(),
+        title: id.into(),
+        project: "Feresa".into(),
+        group,
+        mark: Mark::Idle,
+        line: None,
+        asks,
+        at_ms: 1,
+    }
+}
+
+#[derive(Default)]
+pub struct Ears {
+    pub homes: Mutex<Vec<HomeView>>,
+    pub pages: Mutex<Vec<(Instant, ChatPage)>>,
+    pub gone: Mutex<Vec<String>>,
+    pub links: Mutex<Vec<LinkState>>,
+    pub refused: Mutex<Vec<(String, PhoneError)>>,
+}
+
+impl Listener for Ears {
+    fn home_changed(&self, home: HomeView) {
+        self.homes.lock().unwrap().push(home);
+    }
+    fn chat_changed(&self, page: ChatPage) {
+        self.pages.lock().unwrap().push((Instant::now(), page));
+    }
+    fn chat_gone(&self, thread_id: String) {
+        self.gone.lock().unwrap().push(thread_id);
+    }
+    fn link_changed(&self, link: LinkState) {
+        self.links.lock().unwrap().push(link);
+    }
+    fn answer_refused(&self, _: String, item_id: String, error: PhoneError) {
+        self.refused.lock().unwrap().push((item_id, error));
+    }
+}
+
+pub struct TestPhone {
+    pub phone: Arc<Phone>,
+    pub ears: Arc<Ears>,
+    ahead_ms: Arc<AtomicU64>,
+}
+
+impl std::ops::Deref for TestPhone {
+    type Target = Phone;
+    fn deref(&self) -> &Phone {
+        &self.phone
+    }
+}
+
+impl TestPhone {
+    /// The same `dir` and key again are the same phone, started anew.
+    pub fn new(dir: &Path, key: &[u8]) -> Self {
+        let ahead_ms = Arc::new(AtomicU64::new(0));
+        let ahead = ahead_ms.clone();
+        let surroundings = Surroundings {
+            local: true,
+            clock: Arc::new(move || {
+                SystemTime::now() + Duration::from_millis(ahead.load(Ordering::Relaxed))
+            }),
+        };
+        let ears = Arc::new(Ears::default());
+        let app = AppInfo {
+            bundle_id: "app".into(),
+            team_id: "team".into(),
+            apple: AppleService::Test,
+            version: "1".into(),
+        };
+        let phone = Phone::within(
+            surroundings,
+            dir.to_str().unwrap().into(),
+            key.to_vec(),
+            new_key(),
+            app,
+            ears.clone(),
+        )
+        .unwrap();
+        Self {
+            phone,
+            ears,
+            ahead_ms,
+        }
+    }
+
+    pub async fn paired(dir: &Path, key: &[u8], pc: &Pc) -> Self {
+        let phone = Self::new(dir, key);
+        let name = soon(phone.pair(pc.code(), "Pocket".into())).await.unwrap();
+        assert_eq!(name, "Desk");
+        phone
+    }
+
+    pub async fn connected(dir: &Path, key: &[u8], pc: &Pc) -> Self {
+        let phone = Self::paired(dir, key, pc).await;
+        soon(phone.connect()).await;
+        phone.wait_for_home().await;
+        phone
+    }
+
+    pub fn is_connected(&self) -> bool {
+        matches!(self.home().link, LinkState::Connected { .. })
+    }
+
+    pub async fn wait_for_home(&self) {
+        until("the phone has Home", || {
+            self.is_connected() && !self.home().sessions.is_empty()
+        })
+        .await;
+    }
+
+    /// As if iOS had stopped the app for this long.
+    pub fn sleep_for(&self, time: Duration) {
+        self.ahead_ms
+            .fetch_add(time.as_millis() as u64, Ordering::Relaxed);
+    }
+
+    pub async fn allow(&self, within_ms: u64) -> Result<Answered, PhoneError> {
+        soon(self.answer("chat".into(), "item".into(), Answer::Allow, within_ms)).await
+    }
+
+    pub fn row_texts(&self, thread_id: &str) -> Vec<String> {
+        let page = self.saved_chat(thread_id.into());
+        let rows = page.map(|page| page.rows).unwrap_or_default();
+        rows.into_iter()
+            .map(|row| match row.body {
+                RowBody::Reply { text, .. } => text,
+                other => format!("{other:?}"),
+            })
+            .collect()
+    }
+}
+
+pub async fn soon<T>(work: impl Future<Output = T>) -> T {
+    tokio::time::timeout(LIMIT, work)
+        .await
+        .expect("it took too long")
+}
+
+pub async fn until(what: &str, holds: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !holds() {
+        assert!(start.elapsed() < LIMIT, "waited too long until {what}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}

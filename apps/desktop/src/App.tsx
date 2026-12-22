@@ -33,7 +33,10 @@ import { createRestoredNotice } from "./flows/restored";
 import { pickedAgent, type Start, StartPage, startDraftKey } from "./flows/StartPage";
 import { ChangesCard } from "./panel/ChangesCard";
 import { createPanelTurns } from "./panel/GithubCards";
+import { LoadRings } from "./panel/LoadRings";
 import { keepLimits, PanelCards } from "./panel/PanelCards";
+import { PhonePage } from "./phone/PhonePage";
+import { createPhoneStore } from "./phone/store";
 import { FilePicker } from "./picker/FilePicker";
 import { pickRequest } from "./picker/request";
 import type { GithubLink } from "./protocol/GithubLink";
@@ -44,7 +47,7 @@ import type { Session } from "./protocol/Session";
 import type { Thread } from "./protocol/Thread";
 import type { ThreadStatus } from "./protocol/ThreadStatus";
 import { Frame } from "./shell/Frame";
-import type { AppShell, PickerShell, UpdateShell } from "./shell/host";
+import { type AppShell, detectHost, type PickerShell, type UpdateShell } from "./shell/host";
 import { Island } from "./shell/Island";
 import { createPanelMotion, prefersReducedMotion, ToggleSlot } from "./shell/panelMotion";
 import { PanelToggle } from "./shell/PanelToggle";
@@ -54,6 +57,7 @@ import { type TabStatus, TabStrip } from "./shell/TabStrip";
 import { TitleBar } from "./shell/TitleBar";
 import { createAppState, type DeleteOptions, holdSends, messageOf, StartFailed, type TabRef } from "./state/app";
 import { createDevices, underWay } from "./state/devices";
+import { createActivity } from "./state/idle";
 import { createNotifier } from "./state/notify";
 import { countWorking, isArriving, movesUnderWay } from "./state/sessions";
 import { createUpdater, takeHandover } from "./state/update";
@@ -123,10 +127,12 @@ export function App(props: {
   });
   const leavePage = () => setPage();
   const devices = createDevices(conn);
-  const state = createAppState(conn, () => page() !== undefined, devices);
+  const activity = createActivity({ fileDrags: detectHost()?.onFileDrag });
+  const state = createAppState(conn, () => page() !== undefined, activity, devices);
   const chatConnection = holdSends(conn);
   // What the GitHub page read stays for the window, so it shows at once each time the page opens again.
   const githubStore = createGithubStore(conn);
+  const phoneStore = createPhoneStore(conn, activity.here);
   // Only the WebSocket connection keeps its last failure, the core's hello and its endpoint's word; the fake one has none.
   const { lastError, hello, rolledBack } = conn as Partial<Pick<WsConnection, "lastError" | "hello" | "rolledBack">>;
   const [rollbackDismissed, setRollbackDismissed] = createSignal(false);
@@ -160,7 +166,7 @@ export function App(props: {
   // Hidden while a page covers the tabs: a click on its Changes card would open a diff behind the page.
   // A session still arriving has no tabs yet.
   const panelSession = () =>
-    shownKey() === undefined || page() !== undefined || state.github() !== undefined || isArriving(state.selectedSession())
+    shownKey() === undefined || state.covered() || isArriving(state.selectedSession())
       ? undefined
       : state.selectedSession()?.id;
   // Usage windows belong to the account, so the last ones any chat reported stay shown in every chat.
@@ -201,7 +207,11 @@ export function App(props: {
   const openStart = (projectId?: string) => {
     const target = newSessionProject(state, projectId);
     state.setStartFrom();
-    if (target !== undefined) setPage({ startIn: target });
+    if (target === undefined) return;
+    batch(() => {
+      state.showPhone(false);
+      setPage({ startIn: target });
+    });
   };
   /** The project's start page, starting from an issue or pull request; nothing is made until the owner sends. */
   const startFromGithub = (projectId: string, from: GithubLink) =>
@@ -273,6 +283,16 @@ export function App(props: {
     leavePage();
     state.showGithub();
   };
+  const showPhone = () =>
+    batch(() => {
+      leavePage();
+      state.showPhone();
+    });
+  const toggleDevices = () =>
+    batch(() => {
+      state.showPhone(false);
+      setPage((open) => (open === "devices" ? undefined : "devices"));
+    });
   const addProject = async (path: string) => {
     await state.addProject(path);
     leavePage();
@@ -340,7 +360,7 @@ export function App(props: {
         const back = (failed?.after ?? []).reduce(joinDrafts, first);
         const onItsPage =
           startIn() === projectId && state.startFrom()?.kind === from?.kind && state.startFrom()?.number === from?.number;
-        const covered = page() !== undefined || state.github() !== undefined;
+        const covered = state.covered();
         batch(() => {
           returnDraft(startDraftKey(projectId, from), { ...back, problem: messageOf(error) });
           if (!onItsPage && (failed?.shown === false || covered)) {
@@ -387,6 +407,7 @@ export function App(props: {
       : createUpdater(chatConnection, state, props.updates, {
           keep: () => ({ sidebarHidden: sidebarHidden(), startIn: startIn() }),
           contentReady,
+          activity,
           attempt: notice.attempt,
           moving: () => going(),
           unread: () => notice.message() !== undefined,
@@ -654,8 +675,9 @@ export function App(props: {
   // Only while the owner has hidden it: a panel hidden by a narrow window or a page in front has no button.
   const panelRowShown = () => panelHidden() && wide() && panelSession() !== undefined;
 
+  const pageShown = () => state.github() !== undefined || state.phone();
   const tabsCovered = () =>
-    page() === "devices" || startProject() !== undefined || state.github() !== undefined || isArriving(state.selectedSession());
+    page() === "devices" || startProject() !== undefined || pageShown() || isArriving(state.selectedSession());
 
   // `code` names the key's place, so the shortcuts stay put on any keyboard layout.
   const onKeyDown = (event: KeyboardEvent) => {
@@ -689,17 +711,15 @@ export function App(props: {
             projects={state.listedProjects()}
             sessions={state.sessions()}
             selected={
-              page() !== "devices" && (state.github() === undefined || startProject() !== undefined)
+              page() !== "devices" && (!pageShown() || startProject() !== undefined)
                 ? state.selectedSession()?.id
                 : undefined
             }
             unread={state.unreadSessions()}
             toggle={<PanelToggle panel="sidebar" hidden={sidebarHidden()} onToggle={toggleSidebar} ref={sidebarButton} />}
             github={{ selected: state.github() !== undefined && page() === undefined, onOpen: showGithub }}
-            devices={{
-              selected: page() === "devices",
-              onOpen: () => (page() === "devices" ? leavePage() : setPage("devices")),
-            }}
+            phone={{ selected: state.phone(), onOpen: showPhone }}
+            devices={{ selected: page() === "devices", onOpen: toggleDevices }}
             deviceKind={devices.kindOf}
             onSelect={(sessionId) => {
               leavePage();
@@ -783,6 +803,10 @@ export function App(props: {
                 </Show>
               </div>
               <Switch>
+                {/* Before the lists: it needs none of them. */}
+                <Match when={state.phone()}>
+                  <PhonePage store={phoneStore} />
+                </Match>
                 <Match when={state.lists().state === "loading"}>
                   <LoadingState />
                 </Match>
@@ -932,6 +956,7 @@ export function App(props: {
                 session={panelShown()}
                 head={<PanelToggle panel="right" hidden={panelHidden()} onToggle={togglePanel} ref={panelButton} />}
                 toggle={() => (panelRowShown() ? panelRowButton : undefined)}
+                foot={<LoadRings workdir={state.sessions().find((s) => s.id === panelShown())?.workdir} />}
               >
                 {(sessionId) => {
                   const turns = createPanelTurns(sessionId, () => sessionNamed(sessionId));

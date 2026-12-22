@@ -23,7 +23,7 @@ use tokio::sync::{mpsc, watch};
 use self::delivery::Delivery;
 
 pub use feresa_helper_protocol::{ChildInfo, Mode, Record, RecordBody};
-pub use helper::{HelperHost, HelperOptions, connect_or_start, helper_build};
+pub use helper::{HelperHost, HelperOptions, connect_or_start, helper_build, take_over};
 pub use local::LocalHost;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;

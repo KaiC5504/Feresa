@@ -6,7 +6,9 @@ mod files;
 mod github;
 mod hello;
 pub(crate) mod images;
+mod load;
 mod moves;
+mod phone;
 mod projects;
 pub(crate) mod sessions;
 mod terminals;
@@ -21,13 +23,15 @@ use feresa_protocol::{
     GithubCountsGet, GithubCreateIssue, GithubCreatePr, GithubImage, GithubIssueGet, GithubList,
     GithubMetaGet, GithubPrPreview, GithubPullFiles, GithubPullGet, GithubSetState,
     GithubStatusGet, GithubSummaryGet, GithubWriteIssue, GithubWriteIssueStop, Hello, ImageGet,
-    MoveList, PlanAnswer, ProjectAdd, ProjectCommands, ProjectList, ProjectRemove, ProjectReorder,
-    ProjectUpdate, QuestionAnswer, RpcError, SessionCreate, SessionDelete, SessionDeleteCheck,
-    SessionList, SessionMove, SessionMoveCancel, SessionMoveCheck, SessionReorder, SessionTake,
-    SessionUpdate, TerminalClose, TerminalCreate, TerminalDetach, TerminalInput, TerminalList,
-    TerminalResize, ThreadClose, ThreadContext, ThreadCreate, ThreadGet, ThreadItems, ThreadList,
-    ThreadMarkRead, ThreadOpen, ThreadPrewarm, ThreadRemoteControl, ThreadRename, ThreadRetry,
-    ThreadSend, ThreadSendNow, ThreadSetMode, ThreadSetModel, ThreadStop, ThreadStopTask,
+    LoadWatch, MoveList, PhonePairStart, PhonePairStop, PhoneRemove, PhoneSetPushKey,
+    PhoneStatusGet, PhoneTestPush, PlanAnswer, ProjectAdd, ProjectCommands, ProjectList,
+    ProjectRemove, ProjectReorder, ProjectUpdate, QuestionAnswer, RpcError, SessionCreate,
+    SessionDelete, SessionDeleteCheck, SessionList, SessionMove, SessionMoveCancel,
+    SessionMoveCheck, SessionReorder, SessionTake, SessionUpdate, TerminalClose, TerminalCreate,
+    TerminalDetach, TerminalInput, TerminalList, TerminalResize, ThreadClose, ThreadContext,
+    ThreadCreate, ThreadGet, ThreadItems, ThreadList, ThreadMarkRead, ThreadOpen, ThreadPrewarm,
+    ThreadRemoteControl, ThreadRename, ThreadRetry, ThreadSend, ThreadSendNow, ThreadSetMode,
+    ThreadSetModel, ThreadStop, ThreadStopTask,
 };
 
 use crate::router::{Router, bad_request};
@@ -36,6 +40,7 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<Hello, _, _>(hello::hello);
     router.on::<CoreShutdown, _, _>(core::shutdown);
     router.on::<CoreHandover, _, _>(core::handover);
+    router.on::<LoadWatch, _, _>(load::watch);
     router.on::<ProjectList, _, _>(projects::list);
     router.on::<ProjectAdd, _, _>(projects::add);
     router.on::<ProjectRemove, _, _>(projects::remove);
@@ -117,6 +122,12 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<SessionMoveCancel, _, _>(moves::cancel);
     router.on::<SessionTake, _, _>(moves::take);
     router.on::<MoveList, _, _>(moves::list);
+    router.on::<PhoneStatusGet, _, _>(phone::status);
+    router.on::<PhonePairStart, _, _>(phone::pair_start);
+    router.on::<PhonePairStop, _, _>(phone::pair_stop);
+    router.on::<PhoneRemove, _, _>(phone::remove);
+    router.on::<PhoneSetPushKey, _, _>(phone::set_push_key);
+    router.on::<PhoneTestPush, _, _>(phone::test_push);
 }
 
 /// A reorder names each id once.

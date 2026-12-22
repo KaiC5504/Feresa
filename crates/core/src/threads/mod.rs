@@ -107,6 +107,13 @@ pub(crate) enum Command {
         tail: Option<u32>,
         reply: Reply<ThreadSnapshot>,
     },
+    /// The connection gets every event from here on, as after `Open`, but nobody is looking at
+    /// the chat: it is not marked read, and it still turns unread by itself.
+    Watch {
+        conn: Conn,
+        wanted: Wanted,
+        reply: Reply<Watched>,
+    },
     Unsubscribe {
         conn: ConnId,
     },
@@ -211,6 +218,7 @@ impl Command {
             | Command::RemoteControl { .. }
             | Command::Answer { .. } => true,
             Command::Open { .. }
+            | Command::Watch { .. }
             | Command::Unsubscribe { .. }
             | Command::Items { .. }
             | Command::Context { .. }
@@ -229,6 +237,7 @@ impl Command {
     fn refuse(self, err: RpcError) {
         match self {
             Command::Open { reply, .. } => drop(reply.send(Err(err))),
+            Command::Watch { reply, .. } => drop(reply.send(Err(err))),
             Command::Items { reply, .. } => drop(reply.send(Err(err))),
             Command::Send { reply, .. } => drop(reply.send(Err(err))),
             Command::Context { reply } => drop(reply.send(Err(err))),
@@ -257,6 +266,14 @@ pub(crate) struct Doing {
     /// `Chat` or `Question` while a turn runs or the owner's answer is waited for.
     turn: Option<RunningKind>,
     background: Vec<BackgroundTask>,
+}
+
+/// Which of a chat's items a watcher needs, wherever they are in it.
+pub(crate) type Wanted = Arc<dyn Fn(&Item) -> bool + Send + Sync>;
+
+pub(crate) struct Watched {
+    pub seq: u64,
+    pub items: Vec<Item>,
 }
 
 pub(crate) enum Answer {

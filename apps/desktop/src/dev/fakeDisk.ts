@@ -9,7 +9,7 @@ const DISK: Record<string, string[]> = {
   "C:\\Users": ["me/"],
   [HOME]: ["Desktop/", "Documents/", "Downloads/", "Pictures/", ".gitconfig 412 900"],
   [`${HOME}\\Desktop`]: ["notes.txt 900 3"],
-  [`${HOME}\\Documents`]: ["Invoices/", "Plan 2027.docx 34816 240", "Budget.xlsx 22528 310"],
+  [`${HOME}\\Documents`]: ["Invoices/", "Plan 2027.docx 34816 240", "Budget.xlsx 22528 310", "AuthKey_AB12CD34EF.p8 257 400", "Feresa Push Key.p8 257 420"],
   [`${HOME}\\Downloads`]: [
     "Fonts/",
     "export mock-up.png 446464 1",

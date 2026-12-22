@@ -9,11 +9,11 @@ use crate::{
     GithubImageParams, GithubIssue, GithubItemParams, GithubLink, GithubListParams, GithubMeta,
     GithubPage, GithubPrPreviewParams, GithubProjectParams, GithubPull, GithubSetStateParams,
     GithubStatus, GithubSummary, GithubSummaryParams, GithubWriteIssueParams,
-    GithubWriteIssueStopParams, IssueDraft, Item, ItemId, Move, MoveCheck, PrPreview, Project,
-    ProjectId, Session, SessionId, SessionMoveCancelParams, SessionMoveCheckParams,
-    SessionMoveParams, SessionTakeParams, SlashCommand, Terminal, TerminalAttach, TerminalId,
-    TerminalOutput, TerminalRemoved, Thread, ThreadAlert, ThreadEvent, ThreadId, ThreadMeta,
-    WrittenIssue,
+    GithubWriteIssueStopParams, IssueDraft, Item, ItemId, Load, Move, MoveCheck, PhoneRemoveParams,
+    PhoneSetPushKeyParams, PhoneStatus, PrPreview, Project, ProjectId, Session, SessionId,
+    SessionMoveCancelParams, SessionMoveCheckParams, SessionMoveParams, SessionTakeParams,
+    SlashCommand, Terminal, TerminalAttach, TerminalId, TerminalOutput, TerminalRemoved, Thread,
+    ThreadAlert, ThreadEvent, ThreadId, ThreadMeta, WrittenIssue,
 };
 
 pub trait Method {
@@ -454,6 +454,11 @@ pub struct ChangesDiscardParams {
     pub path: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct LoadWatchParams {
+    pub on: bool,
+}
+
 pub(crate) fn is_false(value: &bool) -> bool {
     !value
 }
@@ -566,6 +571,9 @@ methods! {
     ChangesList = "changes.list": ChangesListParams => Changes;
     ChangesDiff = "changes.diff": ChangesDiffParams => FileDiff;
     ChangesDiscard = "changes.discard": ChangesDiscardParams => Empty;
+    /// Starts or stops this connection's `load.changed`. Answers the latest reading; without
+    /// one, the first comes as an event.
+    LoadWatch = "load.watch": LoadWatchParams => Option<Load>;
     CoreShutdown = "core.shutdown": Empty => Empty;
     /// Answers, then saves every chat and terminal and exits, leaving the agents and shells
     /// running in the helper for the next core. Requests after it answer `unavailable`.
@@ -626,6 +634,17 @@ methods! {
     /// Makes a moved or arriving session run here, though the other device may have it too.
     SessionTake = "session.take": SessionTakeParams => Session;
     MoveList = "move.list": Empty => Vec<Move>;
+    PhoneStatusGet = "phone.status": Empty => PhoneStatus;
+    /// Shows a new code for one phone, in place of any before it.
+    PhonePairStart = "phone.pair_start": Empty => PhoneStatus;
+    PhonePairStop = "phone.pair_stop": Empty => PhoneStatus;
+    /// Drops the phone's connection at once and forgets its keys.
+    PhoneRemove = "phone.remove": PhoneRemoveParams => PhoneStatus;
+    /// Keeps a copy of the key; `bad_request` says what is wrong with the file, or that its id
+    /// must be given.
+    PhoneSetPushKey = "phone.set_push_key": PhoneSetPushKeyParams => PhoneStatus;
+    /// Sends a notification to every paired phone; fails with what Apple said.
+    PhoneTestPush = "phone.test_push": Empty => Empty;
 }
 
 pub(crate) trait EventVisitor {
@@ -672,4 +691,7 @@ events! {
     OnDraftChanged = "draft.changed": IssueDraft;
     OnDevicesChanged = "devices.changed": Devices;
     OnMoveChanged = "move.changed": Move;
+    OnPhoneChanged = "phone.changed": PhoneStatus;
+    /// Only to the connections that asked with `load.watch`.
+    OnLoad = "load.changed": Load;
 }

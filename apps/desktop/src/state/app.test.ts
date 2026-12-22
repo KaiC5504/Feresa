@@ -11,6 +11,9 @@ import { newTabEntries } from "../flows/NewChat";
 import { chatDraftKey, returnedTo } from "../chat/drafts";
 import { tabKey } from "./tabs";
 
+/** A key press in the window, which says the owner is there. */
+const use = () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Shift" }));
+
 type Seed = Parameters<typeof createFakeConnection>[0];
 
 let running: (() => void)[] = [];
@@ -1036,6 +1039,7 @@ describe("app state", () => {
     expect([...state.unreadSessions()].sort()).toEqual(["s1", "s2"]);
 
     window.dispatchEvent(new Event("focus"));
+    use();
     await settle();
     expect(called(conn, "thread.mark_read")).toEqual([
       { method: "thread.mark_read", params: { thread_id: "front" } },
@@ -1062,6 +1066,86 @@ describe("app state", () => {
     await settle();
     expect(called(conn, "thread.mark_read")).toHaveLength(3);
     expect(state.unreadSessions().has("s1")).toBe(true);
+  });
+
+  describe("a_chat_left_open", () => {
+    let clock: number;
+    beforeEach(() => {
+      clock = 1_000_000;
+      vi.spyOn(Date, "now").mockImplementation(() => clock);
+      vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    });
+    const finish = (conn: FakeConnection, updated_ms: number) => {
+      conn.emit("thread.changed", chatRecord("front", "s1", { unread: true, updated_ms }));
+      conn.emit("session.changed", session("s1", "p1", { updated_ms: 20 + updated_ms, unread: true }));
+    };
+    const left = (unread = false) =>
+      start({
+        projects: [project("p1", "Feresa")],
+        sessions: [session("s1", "p1", { updated_ms: 20 })],
+        threads: [chatRecord("front", "s1", { unread })],
+        snapshots: {},
+      });
+
+    it("a_chat_left_open_is_read_only_after_input_in_the_last_2_minutes", async () => {
+      const { conn, state } = left();
+      await settle();
+      use();
+      clock += 2 * 60_000;
+      finish(conn, 5);
+      await settle();
+      expect(called(conn, "thread.mark_read")).toHaveLength(1);
+
+      clock += 1;
+      finish(conn, 6);
+      await settle();
+      expect(called(conn, "thread.mark_read")).toHaveLength(1);
+      expect(state.thread("front")?.unread).toBe(true);
+      // Only the phone is told: a mark here would go at the first move of the mouse.
+      expect(state.unreadChat("front")).toBe(false);
+      expect(state.unreadSessions().has("s1")).toBe(false);
+    });
+
+    it("the_next_input_marks_it_read", async () => {
+      const { conn, state } = left(true);
+      await settle();
+      expect(called(conn, "thread.mark_read")).toHaveLength(0);
+
+      use();
+      expect(called(conn, "thread.mark_read").map((c) => c.params)).toEqual([{ thread_id: "front" }]);
+      await settle();
+      expect(state.thread("front")?.unread).toBe(false);
+      use();
+      await settle();
+      expect(called(conn, "thread.mark_read")).toHaveLength(1);
+    });
+
+    it("the_window_taking_focus_by_itself_marks_nothing", async () => {
+      const { conn } = left();
+      await settle();
+      finish(conn, 5);
+      window.dispatchEvent(new Event("blur"));
+      window.dispatchEvent(new Event("focus"));
+      await settle();
+      expect(called(conn, "thread.mark_read")).toHaveLength(0);
+    });
+  });
+
+  it("the_phone_page_covers_the_chat_and_takes_turns_with_github", async () => {
+    const { state } = start();
+    await settle();
+    state.showPhone();
+    expect([state.phone(), state.covered(), state.github()]).toEqual([true, true, undefined]);
+    state.showGithub();
+    expect(state.phone()).toBe(false);
+    expect(state.github()).toBeDefined();
+    state.showPhone();
+    expect(state.github()).toBeUndefined();
+    state.selectSession("toast");
+    expect([state.phone(), state.covered()]).toEqual([false, false]);
+    state.showPhone();
+    state.showPhone(false);
+    expect(state.phone()).toBe(false);
   });
 
   it("a_chat_being_watched_never_shows_as_unread_while_the_core_is_told", async () => {

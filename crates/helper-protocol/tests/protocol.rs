@@ -845,6 +845,32 @@ fn a_stored_format_1_tape_still_reads() {
 }
 
 #[test]
+fn a_program_is_known_by_every_name_an_update_gives_it() {
+    let exe = "feresa-helper.exe";
+    for running in [
+        "feresa-helper.exe",
+        "FERESA-HELPER.EXE",
+        "feresa-helper.old.exe",
+        "feresa-helper.old.exe.31337-1.failed",
+        "feresa-helper.exe.31337-0.failed",
+    ] {
+        assert!(is_program(running, exe), "{running}");
+    }
+    for running in [
+        "feresa-core.exe",
+        "feresa-core.old.exe.31337-1.failed",
+        "feresa-helper.exe.new",
+        "feresa-helper.old.exe.failed",
+        "feresa-helper.old.exe.31337.failed",
+        "feresa-helper.old.exe.x-1.failed",
+        "feresa-helper-other.exe",
+        "feresa-helper",
+    ] {
+        assert!(!is_program(running, exe), "{running}");
+    }
+}
+
+#[test]
 fn pipe_name_is_stable_across_spellings_of_one_folder() {
     let name = pipe_name(Path::new(r"C:\X\Ünï cødé dir"));
     let hex = name

@@ -8,6 +8,7 @@ use std::fmt;
 use feresa_helper_protocol::{Record, RecordBody};
 use feresa_protocol::ItemId;
 
+use super::control;
 use super::feed::{Feed, InTag, Outgoing, Position, SpawnTag};
 use super::map::Effect;
 use crate::driver::Input;
@@ -345,7 +346,13 @@ impl Walk<'_> {
         if !same_kind || echo.after != outgoing.after {
             return Err(ReplayFailure::Diverged { seq: echo.seq() });
         }
-        match echo.differs(&outgoing.bytes) {
+        let differs = echo.differs(&outgoing.bytes).filter(|_| {
+            let earlier = matches!(outgoing.tag, InTag::Init { .. })
+                .then(|| control::without_hooks(&outgoing.bytes))
+                .flatten();
+            earlier.is_none_or(|bytes| echo.differs(&bytes).is_some())
+        });
+        match differs {
             Some(seq) => Err(ReplayFailure::Diverged { seq }),
             None => Ok(()),
         }

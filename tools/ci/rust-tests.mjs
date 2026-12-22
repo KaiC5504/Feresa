@@ -12,7 +12,7 @@ import path from "node:path";
 // `optimised` are the packages some tests mostly compute in; overflow checks and debug assertions stay on.
 const SHARDS = {
   window: { claims: ["feresa-desktop:*"], threads: 8 },
-  github: { claims: ["feresa-core:github"], fakeClaude: true, threads: 8 },
+  github: { claims: ["feresa-core:github", "feresa-core:phone"], fakeClaude: true, threads: 8 },
   "chats-1": { claims: ["feresa-core:threads"], part: "1/2", fakeClaude: true, threads: 8 },
   "chats-2": { claims: ["feresa-core:threads"], part: "2/2", fakeClaude: true, threads: 8 },
   terminals: { claims: ["feresa-core:terminals"], threads: 8 },

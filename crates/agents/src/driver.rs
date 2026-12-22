@@ -10,6 +10,7 @@ use feresa_protocol::{
     AgentKind, ContextReport, Decision, ImageInput, ItemId, SlashCommand, ThreadEvent,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tokio::sync::mpsc;
 
 use crate::claude::{Position, ReplayFailure, SpawnTag};
@@ -38,6 +39,39 @@ pub struct ThreadStart {
 pub struct McpLaunch {
     pub command: PathBuf,
     pub args: Vec<String>,
+}
+
+/// Where in a tool call the agent stops to ask its host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookPoint {
+    /// Before a shell command runs; no answer in time blocks the command.
+    BeforeShell,
+    /// After a shell command or an agent call; no answer in time changes nothing.
+    AfterTool,
+    /// The same, for one that failed.
+    AfterFailure,
+}
+
+/// A tool call the agent asks its host about.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HookAsk {
+    pub id: String,
+    pub point: HookPoint,
+    pub tool: String,
+    pub input: Value,
+    pub cwd: PathBuf,
+    /// The subagent making the call; `None` for the main agent.
+    pub agent_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HookAnswer {
+    Nothing,
+    /// Text the model reads beside the tool's result.
+    Tell(String),
+    /// Keeps a command from running, with the reason the model is given. Only for
+    /// `HookPoint::BeforeShell`.
+    Refuse(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -87,6 +121,11 @@ pub enum Input {
     },
     /// Asks for the context report, which comes back as `Output::Context`.
     ContextUsage,
+    /// Answers an `Output::Hook`; does nothing once the agent has withdrawn it.
+    Hook {
+        id: String,
+        answer: HookAnswer,
+    },
     /// Ends the agent's whole process tree at once, without the grace period dropping `input`
     /// gives; `Exited` follows once no process of the tree is left.
     Kill,
@@ -140,6 +179,9 @@ pub enum Output {
     Program(String),
     /// The slash commands the agent just listed, also when they are the ones it listed before.
     Commands(Vec<SlashCommand>),
+    /// The agent waits for an `Input::Hook` with this id. Asked again after a reattach when it
+    /// was still unanswered.
+    Hook(HookAsk),
 }
 
 /// Dropping `input` ends the agent politely (end of input, then a kill after 3 s). When the
@@ -155,6 +197,7 @@ pub struct Running {
 #[derive(Clone)]
 pub struct ChildLink {
     pub key: ChildKey,
+    pub pid: u32,
     pub control: ChildControl,
 }
 

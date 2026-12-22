@@ -1,4 +1,5 @@
 import { createSignal } from "solid-js";
+import { fakeCode } from "../dev/fakeCode";
 import type { Changes } from "../protocol/Changes";
 import type { Devices } from "../protocol/Devices";
 import type { FileDiff } from "../protocol/FileDiff";
@@ -14,12 +15,15 @@ import type { GithubStatus } from "../protocol/GithubStatus";
 import type { GithubSummary } from "../protocol/GithubSummary";
 import type { ImageInput } from "../protocol/ImageInput";
 import type { IssueDraft } from "../protocol/IssueDraft";
+import type { Load } from "../protocol/Load";
 import type { Events, Methods } from "../protocol/methods";
 import { PROTOCOL_VERSION } from "../protocol/methods";
 import type { Move } from "../protocol/Move";
 import type { MoveCheck } from "../protocol/MoveCheck";
 import type { MovePhase } from "../protocol/MovePhase";
 import type { Pairing } from "../protocol/Pairing";
+import type { PairedPhone } from "../protocol/PairedPhone";
+import type { PhoneStatus } from "../protocol/PhoneStatus";
 import type { PrPreview } from "../protocol/PrPreview";
 import type { Project } from "../protocol/Project";
 import type { Session } from "../protocol/Session";
@@ -39,6 +43,8 @@ export type FakeConnection = Connection & {
   /** Threads whose events this connection receives: opened and not closed since. */
   subscribed: ReadonlySet<string>;
   setState(state: "connecting" | "open" | "closed"): void;
+  /** An iPhone scans the code on screen; without one open, nothing happens. */
+  phoneScans(name?: string): void;
 };
 
 /** What the fake core knows of GitHub; one repository stands for every project's. */
@@ -62,6 +68,7 @@ export type FakeGithub = {
 };
 
 const PAGE = 30;
+const CODE_MS = 5 * 60_000;
 
 /** How long each phase of a move, or the other device's yes while pairing, takes. */
 const STEP_MS = 600;
@@ -104,6 +111,9 @@ export function createFakeConnection(seed: {
   moves?: Move[];
   github?: FakeGithub;
   drafts?: IssueDraft[];
+  phone?: Partial<PhoneStatus>;
+  /** What `load.watch` answers; nothing read yet unless given. */
+  load?: Load;
 }): FakeConnection {
   const changes = { ...seed.changes };
   let projects = [...seed.projects];
@@ -132,6 +142,7 @@ export function createFakeConnection(seed: {
   };
   /** The latest move of each session. */
   let moves: Move[] = [...(seed.moves ?? [])];
+  let phone: PhoneStatus = { phones: [], ...structuredClone(seed.phone) };
   let nextId = 1;
   const calls: FakeConnection["calls"] = [];
   // One entry per registration, so the same handler registered twice is two subscriptions.
@@ -342,6 +353,7 @@ export function createFakeConnection(seed: {
     if (!device.online) return { problem: `${device.name} is off.`, running: [], shares_folder: [] };
     return seed.moveChecks?.[sessionId] ?? { running: [], shares_folder: [] };
   };
+  const phoneChanged = (next: PhoneStatus) => changed("phone.changed", (phone = next));
 
   const answers: Answers = {
     hello: () => ({ protocol_version: PROTOCOL_VERSION, core_version: "fake", dev: true }),
@@ -517,6 +529,7 @@ export function createFakeConnection(seed: {
       threads = threads.map((t) => (t.id === thread_id ? renamed : t));
       return changed("thread.changed", renamed);
     },
+    "load.watch": ({ on }) => (on ? (seed.load ?? null) : null),
     "core.shutdown": () => ({}),
     "core.handover": () => ({}),
     "thread.mark_read": ({ thread_id }) => {
@@ -874,6 +887,26 @@ export function createFakeConnection(seed: {
       return setPlace(session_id, { type: "here" });
     },
     "move.list": () => moves,
+    "phone.status": () => phone,
+    "phone.pair_start": () => phoneChanged({ ...phone, code: fakeCode(nextId++, Date.now() + CODE_MS) }),
+    "phone.pair_stop": () => phoneChanged({ ...phone, code: undefined }),
+    "phone.remove": ({ phone_id }) => {
+      if (!phone.phones.some((p) => p.id === phone_id)) throw new RpcFailure("not_found", "That iPhone is not paired.");
+      return phoneChanged({ ...phone, phones: phone.phones.filter((p) => p.id !== phone_id) });
+    },
+    "phone.set_push_key": ({ path, key_id }) => {
+      const file_name = path.split(/[\\/]/).pop() ?? path;
+      if (!file_name.toLowerCase().endsWith(".p8"))
+        throw new RpcFailure("bad_request", `${file_name} is not a push key. Apple's ends in .p8.`);
+      if (key_id === undefined && !/^AuthKey_[A-Z0-9]{10}\.p8$/.test(file_name))
+        throw new RpcFailure("bad_request", `${file_name} does not say its Key ID. Give it too.`);
+      return phoneChanged({ ...phone, push_key: { file_name } });
+    },
+    "phone.test_push": () => {
+      if (phone.push_key === undefined) throw new RpcFailure("bad_request", "Choose a push key first.");
+      if (phone.push_key.problem !== undefined) throw new RpcFailure("unavailable", phone.push_key.problem);
+      return {};
+    },
     // Only stops this connection receiving the thread's events; the chat itself stays.
     "thread.close": ({ thread_id }) => {
       subscribed.delete(thread_id);
@@ -886,6 +919,12 @@ export function createFakeConnection(seed: {
     subscribed,
     state,
     setState,
+    phoneScans(name = "iPhone") {
+      if (phone.code === undefined || phone.code.expires_ms <= Date.now()) return;
+      const now = Date.now();
+      const paired: PairedPhone = { id: `fake-phone-${nextId++}`, name, paired_ms: now, last_seen_ms: now, link: "same_network" };
+      phoneChanged({ ...phone, code: undefined, phones: [...phone.phones, paired] });
+    },
     async request(method, params) {
       calls.push({ method, params: structuredClone(params) });
       const answer = answers[method];

@@ -24,7 +24,7 @@ use super::args::DEFAULT_MODE;
 use super::control;
 use super::tasks::Tasks;
 use super::wire::{self, Block, Content, Delta, Line, StreamEvent, System};
-use crate::driver::ThreadStart;
+use crate::driver::{HookAnswer, HookAsk, HookPoint, ThreadStart};
 
 const ASK_MODE: &str = "default";
 const PLAN_MODE: &str = "plan";
@@ -39,6 +39,7 @@ const MAX_DIFF_LINES: usize = 2000;
 const MAX_DIFF_LINE: usize = 2 << 10;
 const MAX_DIFF_BYTES: usize = 256 << 10;
 
+const UNREADABLE_COMMAND: &str = "Feresa could not read this command, so it was not run.";
 const COMPACT_FAILED: &str = "Compacting failed. The conversation was not shortened.";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -65,6 +66,8 @@ pub enum Effect {
     Program(String),
     /// The slash commands Claude Code just listed, also when they are the ones it listed before.
     Commands(Vec<SlashCommand>),
+    /// The CLI waits for the host's word on a tool call.
+    Hook(HookAsk),
 }
 
 /// What a request this side sent asked for, so its reply can be put to use.
@@ -187,6 +190,7 @@ pub struct Mapper {
     index: HashMap<String, usize>,
     tools: HashMap<String, ToolUse>,
     pending: Vec<(ItemId, Pending)>,
+    hooks: Vec<HookAsk>,
     /// Sub-agents started in the background that have not stopped, kept past the turn that
     /// started them: Claude Code says when they stop, turns later.
     background: BTreeMap<String, Item>,
@@ -257,6 +261,7 @@ impl Mapper {
             index: HashMap::new(),
             tools: HashMap::new(),
             pending: Vec::new(),
+            hooks: Vec::new(),
             background: BTreeMap::new(),
             tasks: Tasks::default(),
             stream_message: HashMap::new(),
@@ -286,6 +291,7 @@ impl Mapper {
     /// next is the caller's call.
     pub fn exited(&mut self, at_ms: i64) -> Vec<Effect> {
         let mut out = Vec::new();
+        self.hooks.clear();
         let outcome = match &self.turn {
             Some(turn) if turn.stopped => TurnOutcome::Stopped,
             _ => TurnOutcome::Failed,
@@ -310,6 +316,15 @@ impl Mapper {
     /// The items waiting for the user's answer, oldest first.
     pub fn awaiting_answer(&self) -> Vec<ItemId> {
         self.pending.iter().map(|(id, _)| id.clone()).collect()
+    }
+
+    pub fn open_hooks(&self) -> &[HookAsk] {
+        &self.hooks
+    }
+
+    pub(super) fn take_hook(&mut self, id: &str) -> Option<HookAsk> {
+        let at = self.hooks.iter().position(|ask| ask.id == id)?;
+        Some(self.hooks.remove(at))
     }
 
     pub(super) fn host_request(&mut self, request: HostRequest) -> String {
@@ -1357,6 +1372,9 @@ impl Mapper {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string();
+        if subtype == "hook_callback" {
+            return self.hook_request(line, out);
+        }
         if subtype != "can_use_tool" {
             // Every request needs an answer or the CLI waits for one.
             tracing::warn!(%subtype, "claude asked for something this driver does not serve");
@@ -1421,11 +1439,25 @@ impl Mapper {
                 } else {
                     title
                 };
-                let title = [ask.title.clone(), ask.description.clone()]
+                let own = [ask.title.clone(), ask.description.clone()]
                     .into_iter()
                     .flatten()
-                    .find(|t| !t.trim().is_empty())
-                    .unwrap_or(title);
+                    .find(|t| !t.trim().is_empty());
+                let (title, detail) = match own {
+                    Some(own) => {
+                        let told = kind == ToolKind::Command
+                            || own.contains(&title)
+                            || detail.as_ref().is_some_and(|d| d.contains(&title));
+                        // Claude Code's words can leave out the address or tool it is about.
+                        let detail = match detail {
+                            _ if told => detail,
+                            Some(detail) => Some(format!("{title}\n{detail}")),
+                            None => Some(title),
+                        };
+                        (own, detail)
+                    }
+                    None => (title, detail),
+                };
                 let body = ItemBody::Approval(Approval {
                     tool_item_id: step.as_ref().map(|s| s.id.clone()),
                     kind,
@@ -1472,8 +1504,50 @@ impl Mapper {
         self.sync_status(out);
     }
 
-    /// The CLI withdrew a permission request it had sent.
+    fn hook_request(&mut self, mut line: wire::ControlRequestLine, out: &mut Vec<Effect>) {
+        let id = line.request_id;
+        let point = line
+            .request
+            .get("callback_id")
+            .and_then(Value::as_str)
+            .and_then(control::hook_point);
+        let Some(point) = point else {
+            tracing::warn!("claude ran a hook this driver did not register");
+            let error = "unknown hook callback";
+            out.push(Effect::Write(control::reply_error(&id, error)));
+            return;
+        };
+        let input = line.request.get_mut("input").map(Value::take);
+        match serde_json::from_value::<wire::HookInput>(input.unwrap_or_default()) {
+            Ok(input) => {
+                let ask = HookAsk {
+                    id,
+                    point,
+                    tool: input.tool_name,
+                    input: input.tool_input,
+                    cwd: input.cwd,
+                    agent_id: input.agent_id,
+                };
+                self.hooks.push(ask.clone());
+                out.push(Effect::Hook(ask));
+            }
+            Err(error) => {
+                tracing::warn!(?point, %error, "a hook request without the expected fields");
+                let answer = match point {
+                    HookPoint::BeforeShell => HookAnswer::Refuse(UNREADABLE_COMMAND.into()),
+                    HookPoint::AfterTool | HookPoint::AfterFailure => HookAnswer::Nothing,
+                };
+                let output = control::hook_output(point, &answer);
+                out.push(Effect::Write(control::reply(&id, output)));
+            }
+        }
+    }
+
+    /// The CLI withdrew a request it had sent.
     fn cancel(&mut self, request_id: &str, out: &mut Vec<Effect>) {
+        if self.take_hook(request_id).is_some() {
+            return;
+        }
         let Some(at) = self
             .pending
             .iter()
@@ -2040,7 +2114,11 @@ fn describe(name: &str, input: &Value) -> (ToolKind, String, Option<String>) {
             .and_then(|rest| rest.split_once("__"))
         {
             Some((server, tool)) => (ToolKind::Mcp, format!("{server}: {tool}"), None),
-            None => (ToolKind::Other, name.to_string(), field("description")),
+            None => (
+                ToolKind::Other,
+                name.to_string(),
+                field("command").or_else(|| field("description")),
+            ),
         },
     }
 }

@@ -1,0 +1,135 @@
+/* Under the cards and outside their scrolling, in line with their edges. */
+.load {
+  --k: 6;
+  position: relative;
+  flex: none;
+  container-type: inline-size;
+  margin-right: 16px;
+}
+
+.load-parts {
+  display: grid;
+  grid-template-columns: repeat(3, max-content);
+  justify-content: center;
+  gap: 32px;
+  padding: 11px 17px 13px;
+  border-top: 1px solid var(--line);
+  color: var(--text-2);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 15px;
+  cursor: default;
+}
+
+.load-part {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.load-ring {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  transform: rotate(-90deg);
+}
+
+.load-ring circle {
+  fill: none;
+  stroke: var(--raised);
+  stroke-width: 3.5;
+}
+
+.load-ring circle + circle {
+  stroke: var(--text-2);
+  stroke-linecap: round;
+  transition:
+    stroke-dasharray 0.6s cubic-bezier(0.22, 1, 0.36, 1),
+    stroke 0.3s;
+}
+
+.load-high .load-ring circle + circle {
+  stroke: var(--warn);
+}
+
+.load-name,
+.load-value {
+  display: block;
+  /* As wide as "100%", so nothing moves as the numbers change. */
+  min-width: 32px;
+  white-space: nowrap;
+}
+
+.load-name {
+  color: var(--text-3);
+}
+
+.load-value {
+  font-weight: 500;
+  transition: color 0.3s;
+}
+
+.load-high .load-value {
+  color: var(--warn);
+  font-weight: 600;
+}
+
+/* A `title` cannot change while it shows, and these numbers do; looks as Tooltip.css. */
+.load-details {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  left: 0;
+  z-index: 3;
+  padding: 7px 11px;
+  border: 1px solid var(--line-2);
+  border-radius: 8px;
+  background: var(--raised);
+  box-shadow: var(--sh-card);
+  color: var(--text);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  line-height: 20px;
+  opacity: 0;
+  pointer-events: none;
+  visibility: hidden;
+  transition: opacity 0.12s;
+}
+
+.load-parts:hover + .load-details,
+.load-parts:focus-visible + .load-details {
+  opacity: 1;
+  visibility: visible;
+  transition-delay: 0.5s;
+}
+
+.load-details div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+/* The panel at 335 px, less its margin. */
+@container (max-width: 319px) {
+  .load-parts {
+    gap: 18px;
+    padding-inline: 8px;
+  }
+
+  .load-part {
+    gap: 7px;
+  }
+
+  .load-ring {
+    width: 26px;
+    height: 26px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .load-ring circle + circle,
+  .load-value,
+  .load-details {
+    transition: none;
+  }
+}

@@ -48,6 +48,15 @@ pub fn list(db: &Connection, session_id: &SessionId) -> anyhow::Result<Vec<Threa
     Ok(threads)
 }
 
+/// Every session's.
+pub fn all(db: &Connection) -> anyhow::Result<Vec<Thread>> {
+    let mut statement = db.prepare_cached(SELECT)?;
+    let threads = statement
+        .query_map([], from_row)?
+        .collect::<Result<_, _>>()?;
+    Ok(threads)
+}
+
 pub fn in_project(db: &Connection, project_id: &ProjectId) -> anyhow::Result<Vec<ThreadId>> {
     let mut statement = db.prepare_cached(
         "SELECT threads.id FROM threads JOIN sessions ON threads.session_id = sessions.id

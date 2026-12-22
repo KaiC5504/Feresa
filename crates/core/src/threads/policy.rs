@@ -18,8 +18,6 @@ pub(crate) const MAX_PAGE: u32 = 1000;
 pub struct Policy {
     pub idle_timeout: Duration,
     pub max_idle_agents: usize,
-    /// A Claude chat with no choice of its own turns Remote Control on when its agent starts.
-    pub remote_by_default: bool,
     /// How long `thread.context` waits for the agent's report before answering with the last
     /// one kept.
     pub context_timeout: Duration,
@@ -29,6 +27,10 @@ pub struct Policy {
     /// How long an agent with nothing else to do gets to start on a message it was given before
     /// the message goes to a new one. Claude Code has taken 19 s to get to one.
     pub unread_timeout: Duration,
+    /// How often the PC's load is read while a chat works or a window shows it.
+    pub load_every: Duration,
+    /// How long CPU or RAM stays at the limit before it counts as too high.
+    pub load_hold: Duration,
 }
 
 impl Default for Policy {
@@ -36,10 +38,11 @@ impl Default for Policy {
         Policy {
             idle_timeout: Duration::from_secs(30 * 60),
             max_idle_agents: 5,
-            remote_by_default: false,
             context_timeout: Duration::from_secs(5),
             max_tape_bytes: 1 << 30,
             unread_timeout: Duration::from_secs(2 * 60),
+            load_every: Duration::from_secs(2),
+            load_hold: Duration::from_secs(30),
         }
     }
 }

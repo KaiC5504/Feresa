@@ -46,12 +46,12 @@ impl ThreadTask {
             .store
             .call(move |db| prefs::remote_choice(db, &id));
         let remote = remote.await.unwrap_or_default();
-        let subscribers = std::mem::take(&mut self.subscribers);
-        *self = ThreadTask {
-            subscribers,
-            remote_wanted: remote.unwrap_or(self.core.config.policy.remote_by_default),
-            ..ThreadTask::new(self.core.clone(), loaded)
-        };
+        let mut read = ThreadTask::new(self.core.clone(), loaded);
+        read.subscribers = std::mem::take(&mut self.subscribers);
+        read.watchers = std::mem::take(&mut self.watchers);
+        read.remote_wanted = remote.unwrap_or(false);
+        read.told = std::mem::take(&mut self.told);
+        *self = read;
         if moved {
             let meta = self.state.meta.clone();
             self.emit(ThreadEvent::Meta { meta }).await;
