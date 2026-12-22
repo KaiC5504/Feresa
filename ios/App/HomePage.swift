@@ -191,7 +191,8 @@ private struct HomeAsk: View {
             Text(words)
                 .type(15.5)
                 .foregroundStyle(Color.text2)
-                .lineLimit(4)
+                // What is allowed here is never cut.
+                .lineLimit(ask.hasOwnPage ? 4 : nil)
                 .padding(.top, 8)
             switch ask.kind {
             case .permission(_, let detail, _, _):

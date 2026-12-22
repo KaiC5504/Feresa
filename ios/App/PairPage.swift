@@ -1,4 +1,5 @@
 @preconcurrency import AVFoundation
+import FeresaLink
 import SwiftUI
 
 /// The first start: the PC shows a code, the round camera reads it, and a line joins the two stars.

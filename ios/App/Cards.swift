@@ -66,10 +66,7 @@ import UserNotifications
 
     private func watch(_ activity: Activity<FeresaCard>) {
         // One a PC started that was never told of the unpairing.
-        if Model.shared.isUnpaired {
-            Task { await activity.end(nil, dismissalPolicy: .immediate) }
-            return
-        }
+        if Model.shared.isUnpaired { return end([activity.id]) }
         guard watched.insert(activity.id).inserted else { return }
         let card = activity.attributes.id
         let started = cardToken?.cardId == card ? cardToken!.startedMs : Int64(Date().timeIntervalSince1970 * 1000)
@@ -150,8 +147,16 @@ import UserNotifications
 
     func endAll() {
         shown = nil
-        let now = Activity<FeresaCard>.activities
-        Task { for activity in now { await activity.end(nil, dismissalPolicy: .immediate) } }
+        end(Set(Activity<FeresaCard>.activities.map(\.id)))
+    }
+
+    /// By id, so that a card started right after is not ended with them.
+    private func end(_ ids: Set<String>) {
+        Task {
+            for activity in Activity<FeresaCard>.activities where ids.contains(activity.id) {
+                await activity.end(nil, dismissalPolicy: .immediate)
+            }
+        }
     }
 
     /// The tokens belonged to the PC that is gone. iOS does not repeat the one that starts cards, so it stays.
