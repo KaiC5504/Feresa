@@ -22,6 +22,9 @@ use super::watch::Watched;
 use super::{Holds, PageState};
 
 const BLANK: &str = "about:blank";
+/// The interface gets both with every state, and a page makes them as long as it likes.
+const MAX_ADDRESS: usize = 16 * 1024;
+const MAX_TITLE: usize = 1024;
 const SUSPEND_AFTER: Duration = Duration::from_secs(10 * 60);
 /// A page that has not answered by then may have lost the question.
 const ANSWERS_WITHIN: Duration = Duration::from_secs(10);
@@ -35,11 +38,16 @@ pub struct Page {
     pub view: Option<WebView>,
     pub servers: Servers,
     pub opener: Option<String>,
-    /// What the shell was asked to load, while the page itself is still blank.
+    /// What the shell was asked to load, until a document has taken the page over.
     asked: Option<String>,
+    /// Another page can write into what shows here: nothing has loaded yet, or the page left for an
+    /// empty one. It then has no address, lest one site's words stand under another's name.
+    is_open_to_others: bool,
     navigation: Option<u64>,
     pub scroll_to: Option<f64>,
     pub icon: Option<String>,
+    pub fetching_icon: bool,
+    pub icon_changed: bool,
     pub gone: bool,
     pub hung: bool,
     /// Something else shows than its address: an error page, or nothing.
@@ -59,6 +67,9 @@ pub struct Page {
     laid: Option<(windows::Win32::Foundation::RECT, Cut)>,
     /// As the interface last heard it.
     pub told: Option<PageState>,
+    told_at: Option<Instant>,
+    /// Waits to be told.
+    is_changed: bool,
 }
 
 impl Page {
@@ -66,6 +77,7 @@ impl Page {
         Self {
             view,
             servers,
+            is_open_to_others: opener.is_some(),
             opener,
             hidden_since: Some(Instant::now()),
             ..Self::default()
@@ -84,21 +96,30 @@ impl Page {
     }
 
     pub fn is_blank(&self) -> bool {
-        matches!(self.source().as_str(), "" | BLANK)
+        is_blank(&self.source())
     }
 
     pub fn url(&self) -> String {
-        let source = self.source();
-        if !matches!(source.as_str(), "" | BLANK) {
-            return source;
-        }
-        self.asked.clone().unwrap_or(source)
+        self.address_of(self.source())
     }
 
-    pub fn will_load(&mut self, address: String) {
-        self.asked = Some(address);
+    fn address_of(&self, source: String) -> String {
+        if !is_blank(&source) {
+            source
+        } else if self.is_open_to_others {
+            BLANK.into()
+        } else {
+            self.asked.clone().unwrap_or(source)
+        }
+    }
+
+    pub fn will_load(&mut self, address: &Url) {
+        // Going to a part of the open document starts no navigation.
+        let stays = address.fragment().is_some()
+            && Url::parse(&self.source()).is_ok_and(|open| whole(&open) == whole(address));
+        self.navigation = (!stays).then_some(ASKED);
+        self.asked = Some(address.to_string());
         self.left_blank = false;
-        self.navigation = Some(ASKED);
     }
 
     pub fn is_asked_for(&self, address: &Url) -> bool {
@@ -128,7 +149,7 @@ impl Page {
         self.navigation = None;
         self.left_blank = refused;
         self.failed = refused;
-        if !self.is_blank() {
+        if !self.is_blank() || self.is_open_to_others {
             self.navigation = Some(ASKED);
             let _ = self.navigate(BLANK);
         }
@@ -148,12 +169,11 @@ impl Page {
     /// became a download.
     pub fn content_loading(&mut self, is_error_page: bool) {
         let is_refused = self.refused_file.as_ref().is_some_and(|refused| {
-            Url::parse(&self.source()).is_ok_and(|mut shown| {
-                shown.set_fragment(None);
-                shown == *refused
-            })
+            Url::parse(&self.source()).is_ok_and(|shown| whole(&shown) == *refused)
         });
-        self.failed = if self.is_blank() {
+        let is_blank = self.is_blank();
+        self.is_open_to_others = is_blank && !self.left_blank;
+        self.failed = if is_blank {
             self.left_blank
         } else {
             is_error_page || is_refused
@@ -165,9 +185,8 @@ impl Page {
         }
     }
 
-    pub fn file_refused(&mut self, mut url: Url) {
-        url.set_fragment(None);
-        self.refused_file = Some(url);
+    pub fn file_refused(&mut self, url: &Url) {
+        self.refused_file = Some(whole(url));
     }
 
     /// False for one that another has replaced.
@@ -179,15 +198,12 @@ impl Page {
         is_last
     }
 
-    pub fn source_changed(&mut self) {
-        if !self.is_blank() {
-            self.asked = None;
-        }
-    }
-
     /// Its window is no use any more; what the interface sees stays.
     pub fn lose_view(&mut self) {
         self.asked = Some(self.url());
+        // No other page reaches the window it gets next.
+        self.is_open_to_others = false;
+        self.fetching_icon = false;
         self.view = None;
         self.finder = None;
         self.frames.clear();
@@ -239,9 +255,10 @@ impl Page {
         let is = |read: fn(&ICoreWebView2, *mut windows::core::BOOL) -> Result<()>| {
             self.core().is_some_and(|core| flag(|to| read(&core, to)))
         };
+        let source = self.source();
+        let waits = is_blank(&source) && !self.is_open_to_others && self.asked.is_some();
         let title = match self.core() {
-            Some(_) if self.failed => String::new(),
-            Some(_) if self.is_blank() && self.asked.is_some() => String::new(),
+            Some(_) if self.failed || waits => String::new(),
             Some(core) => text(|to| unsafe { core.DocumentTitle(to) }),
             None => self
                 .told
@@ -251,8 +268,8 @@ impl Page {
         };
         PageState {
             id: id.into(),
-            url: self.url(),
-            title,
+            url: short(self.address_of(source), MAX_ADDRESS),
+            title: short(title, MAX_TITLE),
             icon: self.icon.clone(),
             loading: self.navigation.is_some(),
             can_go_back: is(|core, to| unsafe { core.CanGoBack(to) }),
@@ -265,8 +282,40 @@ impl Page {
         }
     }
 
-    pub fn show(&mut self, area: &Rounded, holes: &[Rounded], scale: f64) {
-        let Some(view) = &self.view else { return };
+    /// Whether the interface has not heard this yet. It counts as told from here on.
+    pub fn is_news(&mut self, state: &PageState) -> bool {
+        self.is_changed = false;
+        let is_news = self.told.as_ref() != Some(state);
+        if is_news {
+            self.told = Some(state.clone());
+            self.told_at = Some(Instant::now());
+        }
+        is_news
+    }
+
+    /// How long until the next state may go out, or None when one waits already.
+    pub fn may_tell_in(&mut self, every: Duration) -> Option<Duration> {
+        if self.is_changed {
+            return None;
+        }
+        let since = self.told_at.map_or(every, |at| at.elapsed());
+        let wait = every.saturating_sub(since);
+        self.is_changed = !wait.is_zero();
+        Some(wait)
+    }
+
+    /// WebView2 learns of its window's moves from its program alone; its lists open by it.
+    pub fn moved(&self) {
+        if let Some(view) = &self.view {
+            let _ = unsafe { view.controller().NotifyParentWindowPositionChanged() };
+        }
+    }
+
+    /// True when it was hidden until now.
+    pub fn show(&mut self, area: &Rounded, holes: &[Rounded], scale: f64) -> bool {
+        let Some(view) = &self.view else {
+            return false;
+        };
         let at = area.in_pixels(scale);
         let cut = Cut::new(area, holes, scale);
         let laid = self.laid.as_ref();
@@ -284,9 +333,12 @@ impl Page {
             let _ = view.set_visible(true);
             let raise = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
             let _ = unsafe { SetWindowPos(view.hwnd(), Some(HWND_TOP), 0, 0, 0, 0, raise) };
+            self.moved();
             self.visible = true;
             self.hidden_since = None;
+            return true;
         }
+        false
     }
 
     pub fn hide(&mut self) {
@@ -341,6 +393,22 @@ impl Page {
     }
 }
 
+fn is_blank(address: &str) -> bool {
+    matches!(address, "" | BLANK)
+}
+
+/// The address of the whole document, without the part of it.
+fn whole(address: &Url) -> Url {
+    let mut whole = address.clone();
+    whole.set_fragment(None);
+    whole
+}
+
+fn short(mut text: String, most: usize) -> String {
+    text.truncate(text.floor_char_boundary(most));
+    text
+}
+
 fn first_reason(
     downloading: bool,
     playing: bool,
@@ -388,6 +456,41 @@ mod tests {
         assert_eq!(page.holds(true), Some(Holds::Typed));
         page.lose_view();
         assert_eq!(page.holds(true), None);
+    }
+
+    #[test]
+    fn a_page_that_changes_without_end_waits_for_its_turn_and_one_that_ended_does_not() {
+        let every = Duration::from_secs(60);
+        let mut page = Page::default();
+        assert_eq!(page.may_tell_in(every), Some(Duration::ZERO));
+        let state = page.state("a", false);
+        assert!(page.is_news(&state) && !page.is_news(&state));
+        assert!(page.may_tell_in(every).is_some_and(|wait| !wait.is_zero()));
+        assert_eq!(page.may_tell_in(every), None);
+        page.is_news(&state);
+        assert!(page.may_tell_in(every).is_some());
+    }
+
+    #[test]
+    fn an_endless_address_or_title_is_cut_between_letters() {
+        assert_eq!(short("aé".into(), 2), "a");
+        assert_eq!(short("aé".into(), 3), "aé");
+    }
+
+    #[test]
+    fn an_opened_page_has_no_address_until_it_has_a_document_of_its_own() {
+        let address = Url::parse("https://a.example/").unwrap();
+        let mut page = Page::new(None, Servers::default(), Some("opener".into()));
+        page.will_load(&address);
+        assert_eq!(page.url(), BLANK);
+        page.navigation_ended(ASKED);
+        assert_eq!(page.url(), BLANK);
+
+        let mut own = Page::new(None, Servers::default(), None);
+        own.will_load(&address);
+        assert_eq!(own.url(), address.as_str());
+        own.content_loading(false);
+        assert_eq!(own.url(), BLANK, "it went to an empty page by itself");
     }
 
     #[test]

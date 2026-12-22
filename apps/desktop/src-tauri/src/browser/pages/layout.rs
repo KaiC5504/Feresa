@@ -1,21 +1,25 @@
 //! Where the page in front lies in Feresa's window, and whose the keyboard is.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::json;
 use tauri::{Manager, WebviewWindow};
+use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller3;
+use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetForegroundWindow};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GA_ROOT, GetAncestor, GetCursorPos, GetForegroundWindow, IsChild, WindowFromPoint,
+};
+use windows::core::Interface;
+use wry::WebViewExtWindows;
 
 use super::Pages;
 use crate::browser::area::Rounded;
 use crate::browser::cdp;
 use crate::browser::main_thread::{Reply, after};
 
-/// A click moves the keyboard within this time.
-const PRESS_MOVES_WITHIN: Duration = Duration::from_secs(1);
 const STILL_WITHIN: Duration = Duration::from_millis(300);
 
 impl Pages {
@@ -37,9 +41,27 @@ impl Pages {
         self.app.get_webview_window("main")
     }
 
+    /// Pixels in one of the interface's own. Windows' larger text raises it above the screen's.
+    fn scale(&self) -> Option<f64> {
+        let (mut scale, mut zoom) = (0.0, 1.0);
+        if let Some(interface) = &self.interface {
+            // SAFETY: a live page, called on the main thread.
+            unsafe {
+                let _ = interface.ZoomFactor(&mut zoom);
+                if let Ok(interface) = interface.cast::<ICoreWebView2Controller3>() {
+                    let _ = interface.RasterizationScale(&mut scale);
+                }
+            }
+        }
+        if scale > 0.0 && zoom > 0.0 {
+            return Some(scale * zoom);
+        }
+        self.main_window()?.scale_factor().ok()
+    }
+
     fn window_size(&self) -> (f64, f64) {
         let size = self.main_window().and_then(|window| {
-            let scale = window.scale_factor().ok()?;
+            let scale = self.scale()?;
             Some(window.inner_size().ok()?.to_logical::<f64>(scale))
         });
         size.map_or((0.0, 0.0), |size| (size.width, size.height))
@@ -60,18 +82,28 @@ impl Pages {
         self.lay_out();
     }
 
+    pub(super) fn window_moved(&mut self) {
+        for page in self.pages.values().filter(|page| page.visible) {
+            page.moved();
+        }
+    }
+
     /// Puts the page in front in its area and hides every other.
     pub(super) fn lay_out(&mut self) {
         let window = self.main_window();
         let is_shown = window.as_ref().is_some_and(|window| {
             window.is_visible().unwrap_or(true) && !window.is_minimized().unwrap_or(false)
         });
-        let scale = window.and_then(|window| window.scale_factor().ok());
+        let scale = self.scale();
         let front = self.front.clone().filter(|_| is_shown);
         if let (Some(id), Some(area), Some(scale)) = (&front, &self.area, scale)
             && let Some(page) = self.pages.get_mut(id)
         {
-            page.show(area, &self.holes, scale);
+            // It may have been promised the keyboard before it was there.
+            let is_new = page.show(area, &self.holes, scale);
+            if is_new && self.keyboard.page() == Some(id) {
+                self.give_keyboard();
+            }
         }
         // After the new one is up, or the interface would show for a moment between them.
         let hidden: Vec<String> = self
@@ -101,9 +133,10 @@ impl Pages {
     }
 
     pub fn focus(&mut self, id: Option<String>) {
-        self.keyboard = id;
-        if self.keyboard.is_some() {
-            self.give_keyboard(false);
+        let is_a_page = id.is_some();
+        self.keyboard.is_for(id);
+        if is_a_page {
+            self.give_keyboard();
         } else {
             self.give_interface_keyboard();
         }
@@ -119,39 +152,45 @@ impl Pages {
     }
 
     /// Hands the keyboard to the page it belongs to. While another program is in front that waits:
-    /// WebView2 would pull Feresa there. Windows gives the interface the keyboard as Feresa comes
-    /// back, unless a click on the way in already chose.
-    pub(super) fn give_keyboard(&mut self, coming_back: bool) {
-        let Some(id) = self.keyboard.clone().filter(|id| self.is_in_front(id)) else {
-            return;
-        };
-        if !(coming_back && is_mouse_down())
-            && self.feresa_is_in_front()
-            && let Some(page) = self.pages.get(&id)
+    /// WebView2 would pull Feresa there.
+    fn give_keyboard(&mut self) {
+        let page = self.keyboard.page().filter(|id| self.is_in_front(id));
+        if let Some(page) = page.and_then(|id| self.pages.get(id))
             && let Some(view) = &page.view
+            && self.feresa_is_in_front()
         {
             let _ = view.focus();
+            self.keyboard.is_given();
         }
     }
 
-    pub fn pressed(&mut self) {
-        self.pressed = Some(Instant::now());
+    /// Windows gives the interface the keyboard as Feresa comes back.
+    pub(super) fn give_back_keyboard(&mut self) {
+        if self.keyboard.returns() {
+            self.give_keyboard();
+        }
     }
 
-    /// Only a click or the interface gives a page the keyboard: one that takes it by itself would
-    /// catch what the owner types elsewhere.
+    pub fn window_is(&mut self, in_front: bool, by_click: bool) {
+        self.keyboard.window_is(in_front, by_click);
+    }
+
+    pub fn pressed(&mut self, id: &str) {
+        self.keyboard.is_pressed(id);
+    }
+
     pub fn keyboard_moved(&mut self, id: &str, got: bool) {
-        let is_its = self.keyboard.as_deref() == Some(id);
-        let is_pressed = self
-            .pressed
-            .is_some_and(|at| at.elapsed() < PRESS_MOVES_WITHIN);
-        if got && !is_its && !is_pressed && !is_mouse_down() {
+        if !got {
+            self.keyboard.is_lost(id, self.feresa_is_in_front());
+        } else if !self.keyboard.is_taken(id, self.is_mouse_down_in(id)) {
             self.give_interface_keyboard();
-        } else if got {
-            self.keyboard = Some(id.into());
-        } else if is_its && self.feresa_is_in_front() {
-            self.keyboard = None;
         }
+    }
+
+    /// The word of the click itself may still be on its way.
+    fn is_mouse_down_in(&self, id: &str) -> bool {
+        let page = self.pages.get(id).and_then(|page| page.view.as_ref());
+        page.is_some_and(|view| is_mouse_down_in(view.hwnd()))
     }
 
     pub fn still(&mut self, id: &str, reply: Reply<Option<String>>) {
@@ -174,9 +213,14 @@ impl Pages {
     }
 }
 
-fn is_mouse_down() -> bool {
-    // SAFETY: only reads the mouse buttons.
-    [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON]
-        .iter()
-        .any(|button| unsafe { GetAsyncKeyState(i32::from(button.0)) } < 0)
+fn is_mouse_down_in(window: HWND) -> bool {
+    let mut at = POINT::default();
+    // SAFETY: only reads the mouse and what window it is over.
+    unsafe {
+        [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON]
+            .iter()
+            .any(|button| GetAsyncKeyState(i32::from(button.0)) < 0)
+            && GetCursorPos(&mut at).is_ok()
+            && IsChild(window, WindowFromPoint(at)).as_bool()
+    }
 }

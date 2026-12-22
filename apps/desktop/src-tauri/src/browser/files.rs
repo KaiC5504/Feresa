@@ -8,10 +8,12 @@ use tauri::{AppHandle, Url};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
-    ICoreWebView2, ICoreWebView2_22, ICoreWebView2Environment,
+    ICoreWebView2, ICoreWebView2_11, ICoreWebView2_22, ICoreWebView2_25, ICoreWebView2Environment,
     ICoreWebView2WebResourceRequestedEventArgs,
 };
-use webview2_com::WebResourceRequestedEventHandler;
+use webview2_com::{
+    ContextMenuRequestedEventHandler, SaveAsUIShowingEventHandler, WebResourceRequestedEventHandler,
+};
 use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::core::{HSTRING, Interface, Result};
 
@@ -27,8 +29,9 @@ const REFUSED: &[u8] = b"<!doctype html><meta charset=utf-8><title>Not opened</t
 /// The servers a page may load files from: those whose path the owner typed there.
 pub type Servers = Rc<RefCell<HashSet<String>>>;
 
-/// Every kind of request for a file comes by here before the disk is touched: the page itself,
-/// frames, anything they load, the site icon and a shortcut's own file, before it is followed.
+/// Every request a page makes for a file comes by here before the disk is touched: the page itself,
+/// frames, anything they load, the site icon and a shortcut's own file, before it is followed. What
+/// the browser fetches by itself does not: see `forbid_saving`.
 pub fn guard(
     app: &AppHandle,
     view: &ICoreWebView2,
@@ -44,7 +47,7 @@ pub fn guard(
             && is_document(args)
         {
             let id = own.clone();
-            here(move |pages| pages.file_refused(&id, url));
+            here(move |pages| pages.file_refused(&id, &url));
         }
     };
     let handler = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
@@ -94,6 +97,60 @@ pub fn guard(
     }
 }
 
+/// Saves nothing of or from a local page: the browser itself then fetches the files, also those of a
+/// server.
+pub fn forbid_saving(view: &ICoreWebView2) -> Result<()> {
+    let menu = ContextMenuRequestedEventHandler::create(Box::new(|_, args| {
+        let Some(args) = args else { return Ok(()) };
+        // SAFETY: the arguments of a running event.
+        unsafe {
+            let at = args.ContextMenuTarget()?;
+            let concerned = [
+                text(|to| at.FrameUri(to)),
+                text(|to| at.LinkUri(to)),
+                text(|to| at.SourceUri(to)),
+            ];
+            if may_save(&text(|to| at.PageUri(to)), &concerned) {
+                return Ok(());
+            }
+            let items = args.MenuItems()?;
+            let mut count = 0;
+            items.Count(&mut count)?;
+            for index in (0..count).rev() {
+                let item = items.GetValueAtIndex(index)?;
+                if text(|to| item.Name(to)).starts_with("save") {
+                    items.RemoveValueAtIndex(index)?;
+                }
+            }
+        }
+        Ok(())
+    }));
+    let page = view.clone();
+    // Its key comes here without any menu.
+    let saving = SaveAsUIShowingEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else { return Ok(()) };
+        // SAFETY: a live page and the arguments of a running event.
+        unsafe { args.SetCancel(!may_save(&text(|to| page.Source(to)), &[])) }
+    }));
+    // SAFETY: a live page, called on the main thread.
+    unsafe {
+        view.cast::<ICoreWebView2_11>()?
+            .add_ContextMenuRequested(&menu, &mut 0)?;
+        view.cast::<ICoreWebView2_25>()?
+            .add_SaveAsUIShowing(&saving, &mut 0)
+    }
+}
+
+/// `concerned`: the frame, link and picture, "" for none. A page without an address of its own can
+/// be a local one's.
+fn may_save(page: &str, concerned: &[String]) -> bool {
+    let scheme = |address: &str| Url::parse(address).ok().map(|url| url.scheme().to_string());
+    matches!(scheme(page).as_deref(), Some("http" | "https"))
+        && !concerned
+            .iter()
+            .any(|address| scheme(address).as_deref() == Some("file"))
+}
+
 fn refuse(env: &ICoreWebView2Environment, args: &ICoreWebView2WebResourceRequestedEventArgs) {
     if answer_refused(env, args).is_err() {
         // Without an answer the request would go through; a deferral nobody completes holds it.
@@ -125,5 +182,21 @@ fn answer_refused(
             &HSTRING::from("Content-Type: text/html; charset=utf-8"),
         )?;
         args.SetResponse(&response)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_web_page_can_be_saved_and_nothing_from_a_file_in_it() {
+        let web = "https://a.example/";
+        let file = "file:///D:/a.html";
+        assert!(may_save(web, &["".into(), web.into(), "blob:x".into()]));
+        assert!(!may_save(web, &["".into(), "FILE://server/a.png".into()]));
+        for page in [file, "about:blank", "", "blob:file:///x"] {
+            assert!(!may_save(page, &[]), "{page}");
+        }
     }
 }

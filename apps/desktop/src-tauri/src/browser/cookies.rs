@@ -55,13 +55,28 @@ impl Kept {
     }
 }
 
-/// The cookies in an answer of `Network.getAllCookies`. One kept apart for a page without an address
-/// of its own is left out: the protocol does not say which page, and without that it would come back
-/// as every page's.
+/// The cookies in an answer of `Network.getAllCookies` that can be put back.
 pub fn listed(answer: &Value) -> Result<Vec<Cookie>, Unreadable> {
-    let mut cookies = Vec::<Cookie>::deserialize(&answer["cookies"]).map_err(|_| Unreadable)?;
-    cookies.retain(|cookie| cookie.0["partitionKeyOpaque"] != true);
+    let mut cookies = every(answer)?;
+    cookies.retain(|cookie| !is_nameless(cookie));
     Ok(cookies)
+}
+
+pub fn every(answer: &Value) -> Result<Vec<Cookie>, Unreadable> {
+    Vec::deserialize(&answer["cookies"]).map_err(|_| Unreadable)
+}
+
+/// Kept apart for a page without an address of its own. The protocol does not say which page, and
+/// without that the cookie would come back as every page's.
+pub fn is_nameless(cookie: &Cookie) -> bool {
+    cookie.0["partitionKeyOpaque"] == true
+}
+
+/// Those of `cookies` that `own` has in no version, older or newer.
+pub fn missing_in(mut cookies: Vec<Cookie>, own: &[Cookie]) -> Vec<Cookie> {
+    let own: Vec<Value> = own.iter().map(delete_params).collect();
+    cookies.retain(|cookie| !own.contains(&delete_params(cookie)));
+    cookies
 }
 
 /// Whether `host` gets this cookie, at any path. A dot in front stands for every name under it.
@@ -128,7 +143,7 @@ pub fn save(path: &Path, cookies: &[Cookie]) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
-    clear_left_behind(path);
+    clear_left_behind(path, LEFT_BEHIND_AFTER);
     let temp = beside(path);
     let written = write_through(&temp, &sealed).and_then(|()| fs::rename(&temp, path));
     if written.is_err() {
@@ -165,6 +180,11 @@ pub fn aside(path: &Path) -> PathBuf {
     path.with_extension("unreadable.bin")
 }
 
+/// Stands beside the copy from before it goes into a new browser until that has it for good.
+pub fn restoring(copy: &Path) -> PathBuf {
+    copy.with_extension("restoring")
+}
+
 /// Tries again for a moment: a virus scanner or a backup program can hold a file that long.
 fn patiently<T>(mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     for _ in 0..TRIES {
@@ -187,7 +207,7 @@ fn beside(path: &Path) -> PathBuf {
 }
 
 /// Deletes the temp files of saves whose program died. A young one may be another window's save.
-fn clear_left_behind(path: &Path) {
+pub fn clear_left_behind(path: &Path, after: Duration) {
     let (Some(dir), Some(stem)) = (path.parent(), path.file_stem()) else {
         return;
     };
@@ -198,7 +218,7 @@ fn clear_left_behind(path: &Path) {
         let is_old = || {
             let made = entry.metadata().and_then(|meta| meta.modified()).ok();
             made.and_then(|made| made.elapsed().ok())
-                .is_some_and(|age| age > LEFT_BEHIND_AFTER)
+                .is_some_and(|age| age >= after)
         };
         if name.starts_with(&ours) && name.ends_with(".tmp") && is_old() {
             let _ = fs::remove_file(entry.path());
@@ -618,6 +638,17 @@ mod tests {
         assert_eq!(listed(&json!({ "cookies": [] })).unwrap(), []);
         assert_eq!(listed(&json!({})), Err(Unreadable));
         assert_eq!(listed(&Value::Null), Err(Unreadable));
+    }
+
+    #[test]
+    fn a_cookie_the_browser_has_is_missing_in_no_version() {
+        let old = |name: &str| cookie(json!({ "name": name, "value": "old" }));
+        let own = [
+            cookie(json!({ "name": "a", "value": "new" })),
+            cookie(json!({ "name": "b", "path": "/in" })),
+        ];
+        let missing = missing_in(vec![old("a"), old("b"), old("c")], &own);
+        assert_eq!(missing, [old("b"), old("c")]);
     }
 
     #[test]

@@ -49,11 +49,6 @@ pub fn after(app: &AppHandle, wait: Duration, then: impl FnOnce() + 'static) {
     aside(app, move || thread::sleep(wait), |()| then());
 }
 
-/// Once the handler that is running now has returned: a page must not be closed inside its own event.
-pub fn soon(app: &AppHandle, then: impl FnOnce() + 'static) {
-    aside(app, || (), |()| then());
-}
-
 /// Runs `then` once every copy of it is gone, whether the calls that held one were answered or
 /// dropped with their page.
 pub struct Last(Option<Box<dyn FnOnce()>>);

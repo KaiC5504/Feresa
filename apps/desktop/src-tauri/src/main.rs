@@ -155,6 +155,7 @@ fn take_over(window: &WebviewWindow, from: Predecessor) {
         // frame it takes.
         let _ = window.show();
         let _ = window.set_focus();
+        browser::window_changed();
     }
     takeover::signal_ready(from.pid);
     let app = window.app_handle().clone();
@@ -227,6 +228,7 @@ fn show(window: &WebviewWindow) {
     }
     let _ = window.show();
     let _ = window.set_focus();
+    browser::window_changed();
 }
 
 fn env_var(name: &str) -> Option<String> {
@@ -404,6 +406,7 @@ fn main() {
                 browser::window_changed();
             }
             WindowEvent::Resized(_) => browser::window_changed(),
+            WindowEvent::Moved(_) => browser::window_moved(),
             WindowEvent::ScaleFactorChanged { .. } => {
                 icons::ask_redraw();
                 browser::window_changed();

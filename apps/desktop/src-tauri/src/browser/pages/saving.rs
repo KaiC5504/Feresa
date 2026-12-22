@@ -1,17 +1,17 @@
 //! What is looked at and saved while pages are open, and before an update or an exit.
 
-use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::time::Duration;
 
-use serde_json::{Value, json};
+use serde_json::json;
 use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2;
 
+use super::starting::put_back;
 use super::{Browser, Pages, here};
+use crate::browser::cookies::{self, Cookie};
 use crate::browser::main_thread::{Last, Reply, after, aside};
-use crate::browser::{cdp, cookies, watch, zoom};
+use crate::browser::{cdp, watch, zoom};
 
 const TICK: Duration = Duration::from_secs(2);
 /// Pages nobody sees are looked at on every so many ticks.
@@ -19,7 +19,7 @@ const HIDDEN_EVERY: u32 = 5;
 /// With the tick this keeps a new sign-in within 5 seconds.
 const COOKIES_EVERY: u32 = 2;
 /// Starting the browser again takes a moment, so it outlives its last page for a while.
-const KEEP_IDLE: Duration = Duration::from_secs(60);
+pub(super) const KEEP_IDLE: Duration = Duration::from_secs(60);
 const SETTLE_WITHIN: Duration = Duration::from_millis(1500);
 const EXIT_WITHIN: Duration = Duration::from_secs(1);
 
@@ -65,7 +65,10 @@ impl Pages {
                 page.suspend_if_forgotten();
             }
         }
-        if self.pages.is_empty() && self.idle_since.elapsed() >= KEEP_IDLE {
+        let app = self.app.clone();
+        self.sign_ins.end_restoring(&app);
+        let is_idle = self.pages.is_empty() && self.idle_since.elapsed() >= self.keep_idle;
+        if is_idle && !self.sign_ins.is_restoring() {
             // What signs in without an end date ends with the browser, so it is saved first.
             self.save_sign_ins(false, |saved| {
                 here(move |pages| {
@@ -117,6 +120,11 @@ impl Pages {
         let ids: Vec<String> = self.pages.keys().cloned().collect();
         let answer = move || {
             here(move |pages| {
+                // What was learned just now goes out first: an update looks once more after this.
+                let ids: Vec<String> = pages.pages.keys().cloned().collect();
+                for id in ids {
+                    pages.refresh(&id);
+                }
                 let scrolls = pages
                     .pages
                     .iter()
@@ -155,7 +163,7 @@ impl Pages {
                 Err("Not every cookie could be cleared.".into())
             });
         };
-        if !self.is_on() && host.is_none() && !self.folder.exists() {
+        if matches!(self.browser, Browser::Off) && host.is_none() && !self.folder.exists() {
             let app = self.app.clone();
             self.sign_ins.delete(&app, answer);
             return;
@@ -179,16 +187,11 @@ impl Pages {
                         });
                     },
                 ),
-                Some(host) => {
-                    let core = keeper.clone();
-                    cdp::call(&keeper, "Network.getAllCookies", json!({}), move |listed| {
-                        delete_cookies(&core, listed, &host, move |deleted| {
-                            here(move |pages| {
-                                pages.save_sign_ins(true, move |saved| answer(saved && deleted));
-                            });
-                        });
+                Some(host) => clear_site(&keeper, host, move |cleared| {
+                    here(move |pages| {
+                        pages.save_sign_ins(true, move |saved| answer(saved && cleared));
                     });
-                }
+                }),
             }
         });
     }
@@ -206,28 +209,44 @@ impl Pages {
     }
 }
 
-/// Deletes every cookie `host` is sent and gives `then` whether that worked for each.
-fn delete_cookies(
-    view: &ICoreWebView2,
-    listed: Result<Value, String>,
-    host: &str,
-    then: impl FnOnce(bool) + 'static,
-) {
-    let Ok(cookies) = listed.and_then(|all| cookies::listed(&all).map_err(|_| String::new()))
-    else {
-        then(false);
-        return;
-    };
-    let failed = Rc::new(Cell::new(false));
-    let any = failed.clone();
-    let done = Last::new(move || then(!any.get()));
-    let sent = |cookie: &&cookies::Cookie| cookies::is_sent_to(cookie, host);
-    for cookie in cookies.iter().filter(sent) {
-        let (done, failed) = (done.clone(), failed.clone());
-        let params = cookies::delete_params(cookie);
-        cdp::call(view, "Network.deleteCookies", params, move |deleted| {
-            failed.set(failed.get() || deleted.is_err());
-            drop(done);
+/// Deletes every cookie `host` is sent and gives `then` whether none is left.
+fn clear_site(view: &ICoreWebView2, host: String, then: impl FnOnce(bool) + 'static) {
+    let core = view.clone();
+    all_cookies(view, move |cookies| {
+        let (sent, others): (Vec<_>, Vec<_>) = cookies
+            .unwrap_or_default()
+            .into_iter()
+            .partition(|cookie| cookies::is_sent_to(cookie, &host));
+        let again = core.clone();
+        let done = Last::new(move || {
+            all_cookies(&again, move |left| {
+                let is_clean =
+                    |all: Vec<Cookie>| !all.iter().any(|it| cookies::is_sent_to(it, &host));
+                then(left.is_some_and(is_clean));
+            });
         });
-    }
+        if sent.iter().any(cookies::is_nameless) {
+            // Nothing deletes one of these alone, so all go and those of other sites come back.
+            let view = core.clone();
+            let method = "Network.clearBrowserCookies";
+            cdp::call(&core, method, json!({}), move |_| {
+                let mut others = others;
+                others.retain(|cookie| !cookies::is_nameless(cookie));
+                put_back(&view, &others, &done);
+            });
+            return;
+        }
+        for cookie in &sent {
+            let done = done.clone();
+            let params = cookies::delete_params(cookie);
+            cdp::call(&core, "Network.deleteCookies", params, move |_| drop(done));
+        }
+    });
+}
+
+/// None when the browser does not say.
+fn all_cookies(view: &ICoreWebView2, then: impl FnOnce(Option<Vec<Cookie>>) + 'static) {
+    cdp::call(view, "Network.getAllCookies", json!({}), move |answer| {
+        then(answer.ok().and_then(|all| cookies::every(&all).ok()));
+    });
 }

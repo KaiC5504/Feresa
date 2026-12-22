@@ -1,15 +1,19 @@
 //! The browser: web pages as native windows laid over Feresa's own.
 
 mod address;
+mod answer;
 mod area;
 mod cdp;
 mod cookies;
 mod files;
 mod find;
+mod keyboard;
 mod keys;
 mod main_thread;
 mod page;
+mod page_text;
 mod pages;
+mod process;
 #[cfg(test)]
 mod real_window;
 mod sign_ins;
@@ -24,9 +28,10 @@ use serde::{Deserialize, Serialize};
 use tauri::async_runtime;
 use tauri::{AppHandle, Emitter, Url};
 
+use answer::Answer;
 use area::Rounded;
 use main_thread::Reply;
-pub use pages::{shut, waits_for_sign_ins, window_changed, window_in_front};
+pub use pages::{shut, waits_for_sign_ins, window_changed, window_in_front, window_moved};
 
 const STATE_EVENT: &str = "feresa://browser/state";
 const OPENED_EVENT: &str = "feresa://browser/opened";
@@ -117,14 +122,14 @@ fn tell_pressed(app: &AppHandle) {
     tell(app, PRESSED_EVENT, ());
 }
 
-/// Asks the pages on the main thread and waits for the answer.
-async fn ask<T: Send + 'static>(
+/// Asks the pages on the main thread, in turn with everything sent before.
+fn ask<T: Send + 'static>(
     app: &AppHandle,
     question: impl FnOnce(&mut pages::Pages, Reply<T>) + Send + 'static,
-) -> Result<T, String> {
+) -> Answer<T> {
     let (answer, mut answered) = async_runtime::channel(1);
     pages::with(app, move |pages| question(pages, Reply::new(answer)));
-    answered.recv().await.ok_or_else(|| CLOSED.into())
+    Answer::new(async move { answered.recv().await.ok_or_else(|| CLOSED.into()) })
 }
 
 /// The address can come from a chat, where one of another kind would run as a script or start a
@@ -137,77 +142,70 @@ fn page_address(written: &str) -> Option<Url> {
 }
 
 #[tauri::command]
-pub async fn browser_open(
+pub fn browser_open(
     app: AppHandle,
     id: String,
     address: String,
     scroll: Option<f64>,
-) -> Result<(), String> {
-    let url =
-        page_address(&address).ok_or_else(|| format!("{address} is not the address of a page."))?;
-    ask(&app, move |pages, reply| {
+) -> Answer<()> {
+    let Some(url) = page_address(&address) else {
+        return Answer::new(async move { Err(format!("{address} is not the address of a page.")) });
+    };
+    let opened = ask(&app, move |pages, reply| {
         pages.open(id, url, false, scroll, reply);
-    })
-    .await?
+    });
+    Answer::new(async { opened.await? })
 }
 
 #[tauri::command]
-pub async fn browser_go(app: AppHandle, id: String, typed: String) -> Result<(), String> {
+pub fn browser_go(app: AppHandle, id: String, typed: String) -> Answer<()> {
     let url = address::read(&typed);
-    ask(&app, move |pages, reply| {
+    let opened = ask(&app, move |pages, reply| {
         pages.open(id, url, true, None, reply);
-    })
-    .await?
+    });
+    Answer::new(async { opened.await? })
 }
 
 #[tauri::command]
-pub async fn browser_place(app: AppHandle, id: Option<String>, area: Option<Rounded>) {
+pub fn browser_place(app: AppHandle, id: Option<String>, area: Option<Rounded>) {
     pages::with(&app, move |pages| pages.place(id, area));
 }
 
 #[tauri::command]
-pub async fn browser_focus(app: AppHandle, id: Option<String>) {
+pub fn browser_focus(app: AppHandle, id: Option<String>) {
     pages::with(&app, move |pages| pages.focus(id));
 }
 
 #[tauri::command]
-pub async fn browser_holes(app: AppHandle, holes: Vec<Rounded>) {
+pub fn browser_holes(app: AppHandle, holes: Vec<Rounded>) {
     pages::with(&app, move |pages| pages.cut_holes(holes));
 }
 
 #[tauri::command]
-pub async fn browser_still(app: AppHandle, id: String) -> Option<String> {
-    ask(&app, move |pages, reply| pages.still(&id, reply))
-        .await
-        .ok()
-        .flatten()
+pub fn browser_still(app: AppHandle, id: String) -> Answer<Option<String>> {
+    let picture = ask(&app, move |pages, reply| pages.still(&id, reply));
+    Answer::new(async { Ok(picture.await.ok().flatten()) })
 }
 
 #[tauri::command]
-pub async fn browser_act(app: AppHandle, id: String, action: PageAction) {
+pub fn browser_act(app: AppHandle, id: String, action: PageAction) {
     pages::with(&app, move |pages| pages.act(&id, action));
 }
 
 #[tauri::command]
-pub async fn browser_find(
-    app: AppHandle,
-    id: String,
-    text: String,
-    back: bool,
-) -> Result<Matches, String> {
+pub fn browser_find(app: AppHandle, id: String, text: String, back: bool) -> Answer<Matches> {
     ask(&app, move |pages, reply| {
         pages.find(&id, &text, back, reply);
     })
-    .await
 }
 
 #[tauri::command]
-pub async fn browser_end_find(app: AppHandle, id: String) {
+pub fn browser_end_find(app: AppHandle, id: String) {
     pages::with(&app, move |pages| pages.end_find(&id));
 }
 
 #[tauri::command]
-pub async fn browser_close(app: AppHandle, id: String) {
+pub fn browser_close(app: AppHandle, id: String) {
     pages::with(&app, move |pages| pages.close(&id));
 }
 
@@ -226,24 +224,25 @@ pub async fn browser_local_pages(
 }
 
 #[tauri::command]
-pub async fn browser_clear_cookies(app: AppHandle, site: Option<String>) -> Result<(), String> {
-    let host = match &site {
+pub fn browser_clear_cookies(app: AppHandle, site: Option<String>) -> Answer<()> {
+    let host = match site.as_deref().map(Url::parse) {
         None => None,
-        Some(site) => {
-            let url = Url::parse(site).ok();
-            let Some(host) = url.and_then(|url| url.host_str().map(str::to_string)) else {
-                // A local file has no cookies.
-                return Ok(());
-            };
-            Some(host)
+        Some(Ok(url)) => match url.host_str() {
+            Some(host) => Some(host.to_string()),
+            // A local file has no cookies.
+            None => return Answer::new(async { Ok(()) }),
+        },
+        Some(Err(_)) => {
+            return Answer::new(async { Err("That is not the address of a site.".into()) });
         }
     };
-    ask(&app, move |pages, reply| pages.clear_cookies(host, reply)).await?
+    let cleared = ask(&app, move |pages, reply| pages.clear_cookies(host, reply));
+    Answer::new(async { cleared.await? })
 }
 
 #[tauri::command]
-pub async fn browser_settle(app: AppHandle) -> Result<HashMap<String, f64>, String> {
-    ask(&app, |pages, reply| pages.settle(reply)).await
+pub fn browser_settle(app: AppHandle) -> Answer<HashMap<String, f64>> {
+    ask(&app, |pages, reply| pages.settle(reply))
 }
 
 #[cfg(test)]
