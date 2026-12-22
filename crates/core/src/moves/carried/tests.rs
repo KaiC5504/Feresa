@@ -541,7 +541,10 @@ fn a_file_put_where_files_wait_is_not_deleted() {
     write(&undo.waiting(), "mine.txt", "mine");
     let undone = undo.undo().unwrap();
     assert_eq!(undone.left, [undo.waiting().display().to_string()]);
-    assert_eq!(snapshot(&undo.waiting()).len(), 1);
+    let there = snapshot(&undo.waiting());
+    assert_eq!(there.len(), 2, "{there:?}");
+    assert!(there.contains_key(&undo.waiting().join("mine.txt")));
+    assert!(there.contains_key(&undo.waiting().join(".gitignore")));
     assert_eq!(read(&place, ".env"), "KEY=old");
 }
 
@@ -937,6 +940,22 @@ fn a_kept_version_is_named_also_without_the_one_before_it() {
     assert_eq!(undo.finish(&data, &id).unwrap(), kept[1..]);
 }
 
+#[test]
+fn a_folder_that_stays_after_all_is_hidden_from_git_again() {
+    // The second is cut off while it was written, the third no text.
+    for ignore in [&b"*\n"[..], b"", b"*\n\xff"] {
+        let folder = tempfile::tempdir().unwrap();
+        let (hides, mine) = (
+            folder.path().join(".gitignore"),
+            folder.path().join("mine.txt"),
+        );
+        fs::write(&hides, ignore).unwrap();
+        let put = move |_| fs::write(&mine, "mine").unwrap();
+        assert!(!at_each_step(put, || close(folder.path())).unwrap());
+        assert_eq!(fs::read_to_string(&hides).unwrap(), "*\n");
+    }
+}
+
 /// Runs `work` with `act` called at each of its steps, with the number of the step.
 fn at_each_step<T>(mut act: impl FnMut(u32) + 'static, work: impl FnOnce() -> T) -> T {
     let mut n = 0;
@@ -1124,4 +1143,192 @@ fn a_file_changed_after_an_install_was_cut_off_stays_and_is_named() {
             }
         }
     });
+}
+
+/// What git says in the root, with nothing of this computer's settings.
+fn git(root: &Path, args: &[&str]) -> String {
+    let done = feresa_agents::spawn_alone_std(
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", root.join("../no-config"))
+            .stdout(std::process::Stdio::piped()),
+    )
+    .unwrap()
+    .wait_with_output()
+    .unwrap();
+    assert!(done.status.success(), "git {args:?}");
+    String::from_utf8(done.stdout).unwrap()
+}
+
+impl Place {
+    /// The root as a project whose git ignores every file sent.
+    fn in_git(&self) {
+        let root = self.root();
+        write(&root, ".git/info/exclude", "*.env\nnotes.txt\nmine.txt\n");
+        git(&root, &["init", "-q"]);
+        write(&root, ".git/info/exclude", "*.env\nnotes.txt\nmine.txt\n");
+        assert_eq!(seen_by_git(&root), "");
+    }
+}
+
+fn seen_by_git(root: &Path) -> String {
+    git(root, &["status", "--porcelain"]) + &git(root, &["add", "-A", "-n"])
+}
+
+#[test]
+fn git_sees_nothing_at_any_moment_of_an_install_or_undo() {
+    let watch = |place: &Place| {
+        let root = place.root();
+        move |step| assert_eq!(seen_by_git(&root), "", "step {step}")
+    };
+    let place = Place::new();
+    place.in_git();
+    let undo = at_each_step(watch(&place), || place.install()).unwrap();
+    assert_eq!(seen_by_git(&place.root()), "");
+    at_each_step(watch(&place), || undo.undo()).unwrap();
+    assert_eq!(seen_by_git(&place.root()), "");
+    for cut in 0.. {
+        let place = Place::new();
+        place.in_git();
+        let (undo, whole) = place.install_until(cut);
+        assert_eq!(seen_by_git(&place.root()), "", "{cut}");
+        undo.undo().unwrap();
+        assert_eq!(seen_by_git(&place.root()), "", "{cut}");
+        if whole {
+            return;
+        }
+    }
+}
+
+/// An undone install whose folder stayed, as a program had the notes open in there.
+#[cfg(windows)]
+fn with_a_leftover(place: &Place) -> FilesUndo {
+    let undo = place.install().unwrap();
+    let notes = undo.waiting().join("2");
+    for n in 0.. {
+        assert!(cut_off_at(n, || undo.undo().map(drop)), "never taken out");
+        if notes.exists() {
+            break;
+        }
+    }
+    let held = File::open(&notes).unwrap();
+    let undone = undo.undo().unwrap();
+    drop(held);
+    let folder = undo.waiting().display().to_string();
+    assert_eq!(undone.left, ["notes.txt".to_owned(), folder]);
+    assert!(notes.exists());
+    undo
+}
+
+#[cfg(windows)]
+#[test]
+fn a_folder_left_over_is_out_of_gits_sight_and_cleared_by_a_later_run() {
+    let later: [fn(&Place, &FilesUndo); 4] = [
+        |_, undo| {
+            let undone = undo.undo().unwrap();
+            assert_eq!(undone.left, ["notes.txt"]);
+        },
+        |place, undo| {
+            let kept = undo.finish(&place.path("data"), &a_move()).unwrap();
+            assert_eq!(texts(&kept), Vec::<String>::new());
+        },
+        |place, _| {
+            place.install().unwrap();
+        },
+        |place, _| {
+            let (other, _) = place.install_until(0);
+            other.undo().unwrap();
+        },
+    ];
+    for (n, later) in later.iter().enumerate() {
+        let place = Place::new();
+        place.in_git();
+        let undo = with_a_leftover(&place);
+        assert_eq!(seen_by_git(&place.root()), "", "{n}");
+        later(&place, &undo);
+        assert!(!undo.waiting().exists(), "{n}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_folder_left_over_is_cleared_also_by_runs_that_are_cut_off() {
+    for cut in 0.. {
+        let place = Place::new();
+        place.in_git();
+        let undo = with_a_leftover(&place);
+        // The run itself goes on, and names the folder.
+        cut_off_at(cut, || undo.undo().map(drop));
+        let cut_off = undo.waiting().exists();
+        assert_eq!(seen_by_git(&place.root()), "", "{cut}");
+        assert_eq!(undo.undo().unwrap().left, ["notes.txt"], "{cut}");
+        assert!(!undo.waiting().exists(), "{cut}");
+        if !cut_off {
+            assert!(cut > 0, "only {cut} steps");
+            return;
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_folder_left_over_with_anything_else_in_it_stays_and_is_named() {
+    let changes: [fn(&Path); 6] = [
+        // With the bytes of an exchanged file, but not under the name that one has here.
+        |folder| write(folder, "mine.txt", "new notes"),
+        |folder| write(folder, "0", "new notes"),
+        |folder| write(folder, "2.was", "new notes"),
+        |folder| write(folder, "2", "written late"),
+        |folder| write(folder, "mine.txt", "mine"),
+        |folder| write(folder, "mine/deep.txt", "mine"),
+    ];
+    for change in changes {
+        let place = Place::new();
+        place.in_git();
+        let undo = with_a_leftover(&place);
+        let folder = undo.waiting();
+        change(&folder);
+        let before = snapshot(&folder);
+        let named = folder.display().to_string();
+        assert!(undo.undo().unwrap().left.contains(&named));
+        let kept = undo.finish(&place.path("data"), &a_move()).unwrap();
+        assert!(kept.contains(&folder), "{kept:?}");
+        let later = place.install().unwrap();
+        assert!(later.stayed().iter().any(|stayed| stayed.contains(&named)));
+        assert!(later.undo().unwrap().left.contains(&named));
+        assert_eq!(snapshot(&folder), before);
+        assert_eq!(seen_by_git(&place.root()), "");
+    }
+}
+
+#[test]
+fn a_run_leaves_the_folder_of_another_that_is_not_over() {
+    for cut in 0.. {
+        let place = Place::new();
+        let (undo, whole) = place.install_until(cut);
+        let before = undo.waiting().exists().then(|| snapshot(&undo.waiting()));
+        // An install of its own that changes nothing here.
+        place.pack(&["same.env"]);
+        let other = place.install().unwrap();
+        assert_eq!(other.undo().unwrap(), FilesUndone::default());
+        let after = undo.waiting().exists().then(|| snapshot(&undo.waiting()));
+        assert_eq!(after, before, "{cut}");
+        if whole {
+            return;
+        }
+    }
+}
+
+#[test]
+fn a_file_with_a_single_name_has_no_second_one() {
+    let folder = tempfile::tempdir().unwrap();
+    let (one, two) = (folder.path().join("1"), folder.path().join("2"));
+    fs::write(&one, "a").unwrap();
+    assert!(!disk::is_same(&one, &one).unwrap());
+    assert!(!disk::is_same(&one, &two).unwrap());
+    fs::hard_link(&one, &two).unwrap();
+    assert!(disk::is_same(&one, &two).unwrap());
 }

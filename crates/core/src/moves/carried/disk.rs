@@ -181,10 +181,11 @@ pub(super) fn is(err: &anyhow::Error, kind: ErrorKind) -> bool {
         .is_some_and(|err| err.kind() == kind)
 }
 
-/// Whether both names lead to one and the same file, as hard links do.
+/// Whether both names are hard links to one and the same file.
 pub(super) fn is_same(one: &Path, other: &Path) -> anyhow::Result<bool> {
     let identity = |file| match identity(file) {
-        Ok(found) => Ok(Some(found)),
+        // Not every drive has numbers that are unique, but a file with one name is no other's.
+        Ok((names, found)) => Ok((names > 1).then_some(found)),
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
         Err(err) => Err(err).with_context(|| format!("reading {}", file.display())),
     };
@@ -192,9 +193,9 @@ pub(super) fn is_same(one: &Path, other: &Path) -> anyhow::Result<bool> {
     Ok(one.is_some() && one == identity(other)?)
 }
 
-/// The drive, and what the file is known by there.
+/// How many names the file has; and the drive, and the number it is known by there.
 #[cfg(windows)]
-fn identity(file: &Path) -> io::Result<(u64, u64)> {
+fn identity(file: &Path) -> io::Result<(u64, (u64, u64))> {
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
 
@@ -214,14 +215,17 @@ fn identity(file: &Path) -> io::Result<(u64, u64)> {
         return Err(io::Error::last_os_error());
     }
     let index = (u64::from(about.nFileIndexHigh) << 32) | u64::from(about.nFileIndexLow);
-    Ok((about.dwVolumeSerialNumber.into(), index))
+    Ok((
+        about.nNumberOfLinks.into(),
+        (about.dwVolumeSerialNumber.into(), index),
+    ))
 }
 
 #[cfg(unix)]
-fn identity(file: &Path) -> io::Result<(u64, u64)> {
+fn identity(file: &Path) -> io::Result<(u64, (u64, u64))> {
     use std::os::unix::fs::MetadataExt;
     let about = file.symlink_metadata()?;
-    Ok((about.dev(), about.ino()))
+    Ok((about.nlink(), (about.dev(), about.ino())))
 }
 
 fn folders_above(path: &str) -> impl Iterator<Item = &str> {

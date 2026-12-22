@@ -10,6 +10,7 @@
 mod disk;
 mod finish;
 mod undo;
+mod waiting;
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
@@ -25,6 +26,8 @@ use self::disk::{
     no_link_on_the_way, patiently, state,
 };
 pub(super) use self::disk::{is_real_folder, link_on_the_way, read_list};
+pub(super) use self::waiting::is_waiting;
+use self::waiting::{clear_leftovers, close};
 use super::exchange::{has_links, patiently_blocking, put};
 
 pub(super) const MB: u64 = 1024 * 1024;
@@ -66,6 +69,8 @@ pub struct FilesUndo {
     new_folders: Vec<PathBuf>,
     /// What was changed here and therefore not replaced.
     stayed: Vec<String>,
+    /// Folders of earlier moves in the root with something in them that may be the owner's.
+    leftovers: Vec<PathBuf>,
     keeps_unless_continued: bool,
 }
 
@@ -267,7 +272,8 @@ pub(super) fn install(
     record: impl FnOnce(&FilesUndo) -> anyhow::Result<()>,
 ) -> anyhow::Result<FilesUndo> {
     let entries = entries(install.from, install.name)?;
-    let way_back = plan(install, &entries, allowed)?;
+    let mut way_back = plan(install, &entries, allowed)?;
+    way_back.leftovers = clear_leftovers(install.root)?;
     record(&way_back)?;
     let Err(err) = place(install, &entries, &way_back) else {
         return Ok(way_back);
@@ -312,6 +318,7 @@ fn plan(
         files: Vec::new(),
         new_folders: Vec::new(),
         stayed: Vec::new(),
+        leftovers: Vec::new(),
         keeps_unless_continued: install.keeps_unless_continued,
     };
     for entry in entries {
@@ -374,7 +381,8 @@ fn place(install: &Install<'_>, entries: &[Entry], undo: &FilesUndo) -> anyhow::
     step()?;
     let waiting = undo.waiting();
     let trial = undo.trial();
-    fs::create_dir_all(&trial)?;
+    undo.open_waiting()?;
+    fs::create_dir(&trial)?;
     step()?;
     if has_links(&trial)? {
         mark(&undo.aside.join(LINKS))?;
@@ -411,8 +419,9 @@ fn place(install: &Install<'_>, entries: &[Entry], undo: &FilesUndo) -> anyhow::
         step()?;
         place_one(undo, at).with_context(|| format!("writing {}", placed.path))?;
     }
-    patiently(|| fs::remove_dir(&waiting))
-        .with_context(|| format!("deleting {}", waiting.display()))
+    let closed = close(&waiting)?;
+    anyhow::ensure!(closed, "something else is in {}", waiting.display());
+    Ok(())
 }
 
 /// Leaves what it did when it fails, for the undo.
@@ -469,10 +478,18 @@ enum MovedOut {
 }
 
 impl FilesUndo {
-    /// The files that did not land because the owner changed the ones here, in words for them.
+    /// The files that did not land because the owner changed the ones here, and folders of
+    /// earlier moves that could not be cleared away, in words for them.
     pub fn stayed(&self) -> Vec<String> {
         let words = |path| format!("{path} was changed here, so it was left as it is");
-        self.stayed.iter().map(words).collect()
+        let leftover = |folder: &PathBuf| {
+            format!(
+                "{} is left from an earlier move and holds files that may be yours",
+                folder.display()
+            )
+        };
+        let files = self.stayed.iter().map(words);
+        files.chain(self.leftovers.iter().map(leftover)).collect()
     }
 }
 

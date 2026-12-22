@@ -10,6 +10,7 @@ use feresa_protocol::MoveId;
 use super::disk::{
     There, delete, gone, link_on_the_way, look, names_in, numbered, patiently, state,
 };
+use super::waiting::clear_leftovers;
 use super::{BEGUN, FINISHED, FilesUndo, FilesUndone, LINKS, OUTCOME, PLACING, TAKEN_OUT, step};
 use crate::moves::exchange::put;
 use crate::store::is_id;
@@ -22,7 +23,8 @@ impl FilesUndo {
     /// are now that must not go: under `<data_dir>\kept\<move>`. Those are, after the go, an
     /// older conversation that the one in its place does not go on from, and after an undo what
     /// that named as kept. A file in the folder set aside that none of this put there stays
-    /// where it is and is named too. Nothing can be undone from then on. After an error it can
+    /// where it is and is named too, and so is a folder an undo had to leave in the project.
+    /// Nothing can be undone from then on. After an error it can
     /// be run again, and a second time it only answers the same again. Blocks.
     pub fn finish(&self, data_dir: &Path, id: &MoveId) -> anyhow::Result<Vec<PathBuf>> {
         anyhow::ensure!(is_id(&id.0), "the move's id is not one Feresa made");
@@ -48,6 +50,7 @@ impl FilesUndo {
             all.extend(others);
         }
         all.extend(not_ours);
+        all.extend(clear_leftovers(&self.root)?);
         Ok(all)
     }
 

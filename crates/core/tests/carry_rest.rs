@@ -273,6 +273,10 @@ async fn env_goes_and_node_modules_stays() {
     write(&pc, "node_modules/.env", "x");
     write(&pc, "web/node_modules/left/pad.js", "x");
     write(&pc, "new.txt", "git carries this");
+    // What an undo of an earlier move could not clear away.
+    let leftover = ".feresa-019b4000-0000-7000-8000-000000000001";
+    write(&pc, &format!("{leftover}/.gitignore"), "*\n");
+    write(&pc, &format!("{leftover}/0"), "KEY=0");
     let found = ignored::pick(&pc).await.unwrap();
     assert_eq!(found.files, picked(&[".env", "config/.env"]));
     assert!(found.left_out.is_empty(), "{found:?}");
