@@ -180,7 +180,15 @@ function rustParts(parts, job, log) {
 
 function logOf(run, job) {
   const file = path.join(SAVED, `${job.id}.log`);
-  if (!existsSync(file)) writeFileSync(file, gh("api", "--allow-escape-sequences", `repos/${REPO}/actions/jobs/${job.id}/logs`));
+  // GitHub stores a log some seconds after its job ends.
+  for (let tries = 1; !existsSync(file); tries++) {
+    try {
+      writeFileSync(file, gh("api", "--allow-escape-sequences", `repos/${REPO}/actions/jobs/${job.id}/logs`));
+    } catch (error) {
+      if (tries === 10) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000);
+    }
+  }
   return readFileSync(file, "utf8")
     .split("\n")
     .map((line) => ({ at: new Date(line.slice(0, 28).trim()), text: line.slice(29).replace(/\x1b\[[0-9;]*m/g, "").trimEnd() }));
