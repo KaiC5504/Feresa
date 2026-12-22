@@ -1084,12 +1084,12 @@ describe("deleting a worktree session", () => {
     expect(called(conn, "session.delete").map((c) => c.params)).toEqual([{ session_id: "toast" }]);
   });
 
-  it("commits_on_no_branch_are_named_and_need_delete_anyway", async () => {
+  it("commits_found_nowhere_else_are_named_and_need_delete_anyway", async () => {
     const check = { path: "D:\\wt\\notify", branch: "notify", uncommitted: 0, unbranched: 1, unpushed: 0, merged: true, branch_kept: false };
     const { conn, view } = show({ ...fixtures, deleteChecks: { toast: check } });
     await settle();
     const dialog = await ask(view, /Windows toast when done/);
-    dialog.getByText("1 commit on no branch");
+    dialog.getByText("1 commit found nowhere else");
     fireEvent.click(dialog.getByRole("button", { name: "Delete anyway" }));
     await settle();
     expect(called(conn, "session.delete").map((c) => c.params)).toEqual([{ session_id: "toast", force: true }]);
@@ -1107,6 +1107,21 @@ describe("deleting a worktree session", () => {
     await settle();
     expect(called(conn, "session.delete").map((c) => c.params)).toEqual([{ session_id: "toast", force: true }]);
     expect(view.queryByRole("option", { name: /Windows toast when done/ })).toBeNull();
+  });
+
+  it("a_branch_git_would_not_delete_is_told_once_the_session_is_gone", async () => {
+    const { conn, view } = show(fixtures);
+    const request = conn.request.bind(conn);
+    conn.request = async (name, params) => {
+      const answer = await request(name, params);
+      return name === "session.delete" ? { ...answer, branch_stays: "Its branch stays." } : answer;
+    };
+    await settle();
+    const dialog = await ask(view, /Windows toast when done/);
+    fireEvent.click(dialog.getByRole("button", { name: "Delete session" }));
+    await settle();
+    expect(view.queryByRole("option", { name: /Windows toast when done/ })).toBeNull();
+    view.getByText("Its branch stays.");
   });
 
   it("a_refused_delete_asks_again_what_would_be_lost", async () => {

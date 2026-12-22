@@ -220,7 +220,7 @@ export function DeleteWorktreeDialog(props: {
               <li>{count(w().uncommitted, "file not committed", "files not committed")}</li>
             </Show>
             <Show when={w().unbranched > 0}>
-              <li>{count(w().unbranched, "commit on no branch", "commits on no branch")}</li>
+              <li>{count(w().unbranched, "commit found nowhere else", "commits found nowhere else")}</li>
             </Show>
             <Show when={w().unpushed > 0}>
               <li>{count(w().unpushed, "commit not pushed", "commits not pushed")}</li>

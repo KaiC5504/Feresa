@@ -4,8 +4,8 @@ use std::path::Path;
 use feresa_protocol::{
     DeleteCheck, Empty, GithubKind, GithubLink, OnSessionChanged, OnSessionRemoved, ProjectId,
     RpcError, Session, SessionCreateParams, SessionDeleteCheckParams, SessionDeleteParams,
-    SessionId, SessionListParams, SessionRemoved, SessionReorderParams, SessionUpdateParams,
-    WorktreeCheck,
+    SessionDeleted, SessionId, SessionListParams, SessionRemoved, SessionReorderParams,
+    SessionUpdateParams, WorktreeCheck,
 };
 use futures_util::future::join_all;
 
@@ -15,7 +15,7 @@ use crate::store::now_ms;
 use crate::store::sessions::{self as store, Place};
 use crate::store::{projects, threads};
 use crate::threads::Scope;
-use crate::worktrees::FetchFailed;
+use crate::worktrees::{FetchFailed, Removed};
 use crate::{Core, git, github, leftovers, worktrees};
 
 pub(super) async fn list(ctx: Ctx, params: SessionListParams) -> Result<Vec<Session>, RpcError> {
@@ -239,6 +239,9 @@ pub(super) async fn delete_check(
 ) -> Result<DeleteCheck, RpcError> {
     let session = ctx.core.session(&params.session_id).await?;
     let session = with_its_branch(&ctx.core, session).await;
+    if shares_worktree(&ctx.core, &session).await? {
+        return Ok(DeleteCheck { worktree: None });
+    }
     let id = params.session_id;
     let kept = ctx
         .core
@@ -255,7 +258,10 @@ pub(super) async fn delete_check(
     Ok(DeleteCheck { worktree })
 }
 
-pub(super) async fn delete(ctx: Ctx, params: SessionDeleteParams) -> Result<Empty, RpcError> {
+pub(super) async fn delete(
+    ctx: Ctx,
+    params: SessionDeleteParams,
+) -> Result<SessionDeleted, RpcError> {
     let session = ctx.core.session(&params.session_id).await?;
     let session = with_its_branch(&ctx.core, session).await;
     let id = params.session_id.clone();
@@ -266,8 +272,11 @@ pub(super) async fn delete(ctx: Ctx, params: SessionDeleteParams) -> Result<Empt
         .await
         .map_err(internal)?;
     let delete_branch = params.delete_branch && !reused;
+    let shared = shares_worktree(&ctx.core, &session).await?;
     // Refused before anything stops, so a refusal leaves running chats running.
-    worktrees::ensure_nothing_lost(&session, delete_branch, params.force).await?;
+    if !shared {
+        worktrees::ensure_nothing_lost(&session, delete_branch, params.force).await?;
+    }
     // The agents and terminals working in the folder end before the folder goes.
     ctx.core
         .threads
@@ -277,15 +286,19 @@ pub(super) async fn delete(ctx: Ctx, params: SessionDeleteParams) -> Result<Empt
         .terminals
         .close_session(&ctx.core, &session.id)
         .await?;
-    let left = worktrees::remove(&session, delete_branch, params.force).await?;
+    let Removed { held, branch_stays } = if shared {
+        Removed::default()
+    } else {
+        worktrees::remove(&session, delete_branch, params.force).await?
+    };
     let id = params.session_id.clone();
     let deleted = ctx
         .core
         .commit(move |db, out| {
             let threads = threads::list(db, &id)?;
             let deleted = store::delete(db, &id)?;
-            if let Some(left) = left {
-                leftovers::add(db, left.to_string_lossy().into_owned())?;
+            if let Some(held) = held {
+                leftovers::add(db, held.to_string_lossy().into_owned())?;
             }
             if deleted {
                 out.broadcast::<OnSessionRemoved>(&SessionRemoved { session_id: id });
@@ -302,7 +315,17 @@ pub(super) async fn delete(ctx: Ctx, params: SessionDeleteParams) -> Result<Empt
         .forget(Scope::Session(params.session_id))
         .await;
     images::delete(&ctx.core.config.data_dir, threads).await;
-    Ok(Empty {})
+    Ok(SessionDeleted { branch_stays })
+}
+
+/// Whether another session works in this one's folder: once an agent has removed its worktree, a
+/// later session from the same branch gets the same one.
+async fn shares_worktree(core: &Core, session: &Session) -> Result<bool, RpcError> {
+    let (workdir, id) = (session.workdir.clone(), session.id.clone());
+    core.store
+        .call(move |db| store::has_workdir(db, &workdir, Some(&id)))
+        .await
+        .map_err(internal)
 }
 
 /// Reads a folder session's branch again, which the agent or a terminal may have switched, and

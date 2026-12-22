@@ -96,11 +96,11 @@ pub struct DeleteCheck {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct WorktreeCheck {
     pub path: String,
-    /// The session's branch; empty when there is none any more.
+    /// The session's branch; empty when there is none any more that could be deleted.
     pub branch: String,
     /// Files changed and not committed.
     pub uncommitted: u32,
-    /// Commits only the worktree has, on no branch and no remote.
+    /// Commits only the worktree has: on no branch of the project's repository and no remote.
     #[serde(default)]
     pub unbranched: u32,
     /// Commits on the branch that no remote has.

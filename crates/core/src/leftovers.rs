@@ -55,14 +55,16 @@ async fn sweep(core: &Core) -> anyhow::Result<()> {
         // A database put back from a backup can have the session again.
         let in_use = core
             .store
-            .call(move |db| {
-                let sessions = sessions::list(db, None)?;
-                Ok(sessions
-                    .iter()
-                    .any(|session| session.workdir.eq_ignore_ascii_case(&path)))
-            })
+            .call(move |db| sessions::has_workdir(db, &path, None))
             .await?;
-        if in_use || worktrees::delete_leftover(Path::new(&folder)).await? {
+        let settled = in_use
+            || worktrees::delete_leftover(Path::new(&folder))
+                .await
+                .unwrap_or_else(|err| {
+                    tracing::warn!("{folder} stays for now: {err:#}");
+                    false
+                });
+        if settled {
             core.store.call(move |db| settle(db, &folder)).await?;
         }
     }

@@ -2,7 +2,7 @@
 
 export type WorktreeCheck = { path: string, 
 /**
- * The session's branch; empty when there is none any more.
+ * The session's branch; empty when there is none any more that could be deleted.
  */
 branch: string, 
 /**
@@ -10,7 +10,7 @@ branch: string,
  */
 uncommitted: number, 
 /**
- * Commits only the worktree has, on no branch and no remote.
+ * Commits only the worktree has: on no branch of the project's repository and no remote.
  */
 unbranched: number, 
 /**
