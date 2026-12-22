@@ -8,8 +8,9 @@ use std::time::{Duration, SystemTime};
 use serde::{Deserialize, Serialize};
 use tauri::Url;
 use ureq::http::header::{
-    CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, COOKIE, DATE, ETAG, HeaderMap, HeaderName,
-    HeaderValue, IF_RANGE, LAST_MODIFIED, LOCATION, RANGE, REFERER, RETRY_AFTER, USER_AGENT,
+    CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, COOKIE, DATE, ETAG, HeaderMap,
+    HeaderName, HeaderValue, IF_RANGE, LAST_MODIFIED, LOCATION, RANGE, REFERER, RETRY_AFTER,
+    USER_AGENT,
 };
 use ureq::http::{Response, StatusCode};
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
@@ -23,6 +24,8 @@ use super::{Cookies, Pace, Request, proxy};
 
 const MAX_REDIRECTS: usize = 10;
 
+const JUST_NOW: Duration = Duration::from_secs(2);
+
 /// Longer than this no server means; some send a number that no clock can hold.
 const LONGEST_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -31,7 +34,7 @@ const LONGEST_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
 pub struct Check {
     etag: Option<String>,
     modified: Option<String>,
-    /// It was changed in the very second it was sent, and can change again within it.
+    /// It was changed only just before it was sent, and can change again within the same second.
     just_modified: bool,
 }
 
@@ -42,8 +45,7 @@ impl Check {
         let check = Check {
             etag: own(ETAG),
             modified: own(LAST_MODIFIED),
-            just_modified: text(headers, LAST_MODIFIED)
-                .is_some_and(|modified| text(headers, DATE) == Some(modified)),
+            just_modified: just_modified(headers),
         };
         (check.etag.is_some() || check.modified.is_some()).then_some(check)
     }
@@ -63,24 +65,40 @@ impl Check {
         self.strong().is_some()
     }
 
-    pub fn surely_same(&self, other: &Check) -> bool {
-        self.lasts() && self.strong() == other.strong()
-    }
-
-    /// Asked of every answer: some servers send the part whatever `If-Range` says, and a weak
-    /// check never goes into it.
-    fn agrees(&self, headers: &HeaderMap) -> bool {
-        let same =
-            |name, seen: &Option<String>| seen.is_none() || text(headers, name) == seen.as_deref();
+    /// Whether both can be the same version. Asked of every answer: some servers send the part
+    /// whatever `If-Range` says, and a weak check never goes into it.
+    pub fn agrees(&self, now: &Check) -> bool {
+        let same = |seen: &Option<String>, now: &Option<String>| seen.is_none() || seen == now;
         // With a strong `ETag` the time can still differ between two servers with the same file.
-        same(ETAG, &self.etag)
-            && (self.strong_etag().is_some() || same(LAST_MODIFIED, &self.modified))
+        same(&self.etag, &now.etag)
+            && (self.strong_etag().is_some() || same(&self.modified, &now.modified))
+    }
+}
+
+/// Clocks and the time a file takes to be written make up for a second or two.
+fn just_modified(headers: &HeaderMap) -> bool {
+    let (Some(modified), Some(sent)) = (text(headers, LAST_MODIFIED), text(headers, DATE)) else {
+        return false;
+    };
+    match (http_date(modified), http_date(sent)) {
+        (Some(modified), Some(sent)) => modified + JUST_NOW >= sent,
+        _ => modified == sent,
     }
 }
 
 pub struct Found {
     pub size: u64,
     pub check: Check,
+    pub kind: Option<String>,
+}
+
+/// The whole file on its way in one answer.
+pub struct Whole {
+    pub size: u64,
+    pub check: Check,
+    pub kind: Option<String>,
+    pub agent: Agent,
+    pub body: Response<Body>,
 }
 
 /// Why there is no answer to go on with.
@@ -92,6 +110,8 @@ pub enum Trouble {
     Lost,
     /// Another version of the file, or no parts of it.
     Changed,
+    /// This version, but the whole file in place of the part.
+    NoPart,
     /// Too many connections or requests, and how long to stay away.
     Busy(Option<Duration>),
     /// Any other status than the file.
@@ -109,12 +129,15 @@ pub fn look(request: &Request, cookies: &dyn Cookies, pace: &Pace) -> Result<Fou
         request,
         cookies,
         &request.url,
-        "bytes=0-0",
+        Some("bytes=0-0"),
         None,
         &direct,
     )?;
     if let Some(trouble) = turned_away(&first) {
         return Err(trouble);
+    }
+    if first.status() == StatusCode::OK {
+        return Err(Trouble::Changed);
     }
     let size = match part(&first) {
         Some((0, 0, size)) => size,
@@ -134,13 +157,41 @@ pub fn look(request: &Request, cookies: &dyn Cookies, pace: &Pace) -> Result<Fou
         request,
         cookies,
         &url,
-        &range,
+        Some(&range),
         check.strong(),
         &direct,
     )?;
     judge(&second, last, size, &check)?;
     let check = Check::of(second.headers()).unwrap_or(check);
-    Ok(Found { size, check })
+    let kind = kind(second.headers());
+    Ok(Found { size, check, kind })
+}
+
+/// Asks for the file without naming a part: one answer is one version, whatever other answers say.
+pub fn whole(request: &Request, cookies: &dyn Cookies, pace: &Pace) -> Result<Whole, Trouble> {
+    let agent = agent(pace);
+    let direct = |url: &Url| !proxy::applies(url);
+    let (_, body) = follow(&agent, request, cookies, &request.url, None, None, &direct)?;
+    if let Some(trouble) = turned_away(&body) {
+        return Err(trouble);
+    }
+    let headers = body.headers();
+    let size = text(headers, CONTENT_LENGTH).and_then(|length| length.parse().ok());
+    // The file had a version until now; a page about it mostly has none.
+    let (Some(size), Some(check)) = (size, Check::of(headers)) else {
+        return Err(Trouble::Unusable);
+    };
+    if body.status() != StatusCode::OK || !plain(headers) || size == 0 {
+        return Err(Trouble::Unusable);
+    }
+    let kind = kind(headers);
+    Ok(Whole {
+        size,
+        check,
+        kind,
+        agent,
+        body,
+    })
 }
 
 /// Asks for everything from `place` on. Also says which address answered.
@@ -158,7 +209,7 @@ pub fn from(
         request,
         cookies,
         url,
-        &range,
+        Some(&range),
         check.strong(),
         &|_| true,
     )
@@ -169,7 +220,7 @@ fn follow(
     request: &Request,
     cookies: &dyn Cookies,
     url: &Url,
-    range: &str,
+    range: Option<&str>,
     if_range: Option<&str>,
     allowed: &dyn Fn(&Url) -> bool,
 ) -> Result<(Url, Response<Body>), Trouble> {
@@ -182,8 +233,10 @@ fn follow(
         }
         let mut asked = agent
             .get(url.as_str())
-            .header(USER_AGENT, &request.user_agent)
-            .header(RANGE, range);
+            .header(USER_AGENT, &request.user_agent);
+        if let Some(range) = range {
+            asked = asked.header(RANGE, range);
+        }
         if let Some(version) = if_range {
             asked = asked.header(IF_RANGE, version);
         }
@@ -277,17 +330,17 @@ pub fn judge<B>(
         return Err(trouble);
     }
     let headers = response.headers();
-    let right = if response.status() == StatusCode::OK {
+    let same = Check::of(headers).is_some_and(|now| check.agrees(&now));
+    let whole = response.status() == StatusCode::OK
+        && text(headers, CONTENT_LENGTH).map(str::parse) == Some(Ok(size))
+        && plain(headers);
+    let right = part(response).is_some_and(|(from, _, total)| from == place && total == size);
+    match (same, whole) {
         // Some servers answer a request for everything like this, though they do send parts.
-        let length = text(headers, CONTENT_LENGTH).map(str::parse);
-        place == 0 && length == Some(Ok(size)) && plain(headers)
-    } else {
-        part(response).is_some_and(|(from, _, total)| from == place && total == size)
-    };
-    if right && check.agrees(headers) {
-        Ok(())
-    } else {
-        Err(Trouble::Changed)
+        (true, true) if place == 0 => Ok(()),
+        (true, true) => Err(Trouble::NoPart),
+        (true, false) if right => Ok(()),
+        _ => Err(Trouble::Changed),
     }
 }
 
@@ -303,6 +356,11 @@ fn turned_away<B>(response: &Response<B>) -> Option<Trouble> {
         }
         other => Some(Trouble::Answered(other.as_u16())),
     }
+}
+
+fn kind(headers: &HeaderMap) -> Option<String> {
+    let kind = text(headers, CONTENT_TYPE)?.split(';').next()?;
+    Some(kind.trim().to_ascii_lowercase())
 }
 
 fn plain(headers: &HeaderMap) -> bool {
@@ -333,19 +391,26 @@ fn retry_after(wait: &str, now: SystemTime) -> Option<Duration> {
         let seconds = wait.parse().unwrap_or(u64::MAX);
         return Some(Duration::from_secs(seconds).min(LONGEST_WAIT));
     }
+    let at = http_date(wait)?;
+    Some(at.duration_since(now).unwrap_or_default().min(LONGEST_WAIT))
+}
+
+fn http_date(date: &str) -> Option<SystemTime> {
     let mut parsed = SYSTEMTIME::default();
     let mut ticks = FILETIME::default();
     // SAFETY: the text ends with a zero, and both answers have valid places.
     let known = unsafe {
-        WinHttpTimeToSystemTime(wide(wait).as_ptr(), &mut parsed) != 0
+        WinHttpTimeToSystemTime(wide(date).as_ptr(), &mut parsed) != 0
             && SystemTimeToFileTime(&parsed, &mut ticks) != 0
     };
+    if !known {
+        return None;
+    }
     // Windows counts hundreds of nanoseconds from 1601.
     const UNIX_EPOCH_SECONDS: u64 = 11_644_473_600;
     let ticks = u64::from(ticks.dwHighDateTime) << 32 | u64::from(ticks.dwLowDateTime);
     let since_epoch = (ticks / 10_000_000).checked_sub(UNIX_EPOCH_SECONDS)?;
-    let at = SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(since_epoch))?;
-    known.then(|| at.duration_since(now).unwrap_or_default().min(LONGEST_WAIT))
+    SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(since_epoch))
 }
 
 fn text(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
@@ -413,7 +478,7 @@ mod tests {
             |extra: &[(HeaderName, &str)], place| judge(&answer(200, extra), place, 10, &etag);
         let right = [(CONTENT_LENGTH, "10"), (ETAG, "\"a\"")];
         assert_eq!(whole(&right, 0), Ok(()));
-        assert_eq!(whole(&right, 5), Err(Trouble::Changed));
+        assert_eq!(whole(&right, 5), Err(Trouble::NoPart));
         for wrong in [
             vec![(ETAG, "\"a\"")],
             vec![(CONTENT_LENGTH, "11"), (ETAG, "\"a\"")],
@@ -441,6 +506,11 @@ mod tests {
         assert_eq!(strong(&[weak()]), None);
         assert_eq!(strong(&[modified(), (DATE, date)]), None);
         assert!(check(&[(DATE, date)]).is_none());
+        for (sent, just) in [("09:59:00", true), ("10:00:02", true), ("10:00:03", false)] {
+            let sent = format!("Tue, 01 Dec 2026 {sent} GMT");
+            let strong = strong(&[modified(), (DATE, &sent)]);
+            assert_eq!(strong.is_none(), just, "{sent}");
+        }
 
         for (seen, now, same) in [
             (vec![weak()], vec![weak()], true),
@@ -464,7 +534,8 @@ mod tests {
             ),
             (vec![modified(), (DATE, date)], vec![modified()], true),
         ] {
-            let agrees = check(&seen).unwrap().agrees(&headers(&now));
+            let now_seen = check(&now);
+            let agrees = now_seen.is_some_and(|now| check(&seen).unwrap().agrees(&now));
             assert_eq!(agrees, same, "{seen:?} {now:?}");
         }
     }

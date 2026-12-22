@@ -6,13 +6,14 @@ use std::io::{self, Read};
 use std::os::windows::fs::FileExt;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use tauri::Url;
 use ureq::Agent;
 
 use super::ask::{self, Check, Trouble};
-use super::files::{Files, Side};
+use super::files::{Files, Side, patiently};
 use super::plan::{Plan, SMALLEST};
 use super::run::Event;
 use super::{Cookies, Request, lock};
@@ -20,6 +21,9 @@ use super::{Cookies, Request, lock};
 const BUFFER: usize = 128 * 1024;
 // A part is halved while one buffer of it may be on its way to the disk.
 const _: () = assert!(BUFFER as u64 <= SMALLEST);
+
+/// For the save at a pause, which the owner waits for.
+const LAST_PATIENCE: Duration = Duration::from_secs(2);
 
 /// How a connection ended.
 pub enum Outcome {
@@ -32,6 +36,8 @@ pub enum Outcome {
     /// An address the server sent on to no longer answers; the first one has to be asked again.
     Moved,
     Changed,
+    /// The whole file in place of its part.
+    NoPart,
     Disk(io::Error),
 }
 
@@ -47,6 +53,14 @@ pub struct Round {
     pub sheet: Mutex<Sheet>,
     /// Gone once the round is stopped, and nothing is written after that.
     data: RwLock<Option<File>>,
+    saved: Mutex<Saved>,
+}
+
+struct Saved {
+    /// What the side file on the disk says.
+    left: Vec<(u64, u64)>,
+    /// The download is over, and nothing may write a side file after that.
+    over: bool,
 }
 
 pub struct Sheet {
@@ -73,7 +87,12 @@ impl Round {
         data: File,
         plan: Plan,
     ) -> Round {
+        let saved = Saved {
+            left: plan.left(),
+            over: false,
+        };
         Round {
+            saved: Mutex::new(saved),
             address: Mutex::new(request.url.clone()),
             size: request.size,
             request,
@@ -104,6 +123,7 @@ impl Round {
             Err(Trouble::Lost | Trouble::Unusable) => {
                 return self.not_from(&address, Outcome::Lost);
             }
+            Err(Trouble::NoPart) => return Outcome::NoPart,
             Err(Trouble::Changed) => return self.not_from(&address, Outcome::Changed),
             Err(Trouble::Answered(status)) => {
                 return self.not_from(&address, Outcome::Error(status));
@@ -133,7 +153,7 @@ impl Round {
         Outcome::Moved
     }
 
-    fn receive(&self, worker: u64, mut place: u64, mut body: impl Read) -> io::Result<Outcome> {
+    pub fn receive(&self, worker: u64, mut place: u64, mut body: impl Read) -> io::Result<Outcome> {
         let mut buffer = vec![0; BUFFER];
         loop {
             let Some(room) = lock(&self.sheet).plan.room(worker) else {
@@ -170,14 +190,38 @@ impl Round {
 
     /// Writes down what is left. The places are read before the data is flushed, so the side file
     /// never counts bytes a power cut could take.
-    pub fn save(&self, side: &Side) -> io::Result<Vec<(u64, u64)>> {
-        let left = lock(&self.sheet).plan.left();
-        self.files.open()?.sync_data()?;
-        self.files.save(&Side {
-            left: left.clone(),
+    pub fn save(&self, side: &Side, patience: Duration) -> io::Result<()> {
+        let side = Side {
+            left: lock(&self.sheet).plan.left(),
             ..side.clone()
-        })?;
-        Ok(left)
+        };
+        self.files.open()?.sync_data()?;
+        patiently(patience, || {
+            let mut saved = lock(&self.saved);
+            if saved.over {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            self.files.save(&side)?;
+            saved.left = side.left.clone();
+            Ok(())
+        })
+    }
+
+    /// Nothing writes the side file after this, not even a save that waits for a scanner.
+    pub fn end_saving(&self) {
+        lock(&self.saved).over = true;
+    }
+
+    /// Saves for the last time and says what the side file has now, which is older when somebody
+    /// holds it for too long.
+    pub fn save_last(&self, side: &Side, beside: Option<JoinHandle<()>>) -> Vec<(u64, u64)> {
+        self.end_saving();
+        if let Some(beside) = beside {
+            let _ = beside.join();
+        }
+        lock(&self.saved).over = false;
+        let _ = self.save(side, LAST_PATIENCE);
+        lock(&self.saved).left.clone()
     }
 }
 

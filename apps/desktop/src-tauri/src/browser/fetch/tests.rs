@@ -1,3 +1,4 @@
+mod changing;
 mod server;
 
 use std::fs;
@@ -601,6 +602,7 @@ fn a_side_file_without_a_name_is_no_download() {
         user_agent: String::new(),
         size: 1,
         check: None,
+        kind: None,
         left: Vec::new(),
     };
     fs::write(folder.path().join(".part"), b"x").unwrap();
@@ -943,7 +945,7 @@ fn a_full_disk_says_so() {
     let folder = TempDir::new().unwrap();
     // The last byte of such a file is not there to be sent, so the probe is skipped.
     let job = Job::New {
-        side: Side::new(&request(&server), None),
+        side: Side::new(&request(&server), None, None),
         target: folder.path().join("setup.zip"),
     };
     let download = watched(job, Arc::new(NoCookies), pace(4));
@@ -1083,7 +1085,7 @@ fn a_whole_file_only_needs_its_name() {
     let server = Server::start(Served::new(bytes.clone(), &[ETAG]), Habits::default());
     let folder = TempDir::new().unwrap();
     let whole = |folder: &TempDir| {
-        let mut side = Side::new(&request(&server), None);
+        let mut side = Side::new(&request(&server), None, None);
         side.left.clear();
         Files::of(folder.path().join("setup.zip"))
             .save(&side)

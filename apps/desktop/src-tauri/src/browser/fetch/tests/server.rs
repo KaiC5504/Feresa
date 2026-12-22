@@ -41,6 +41,8 @@ pub struct Habits {
     pub ignores_if_range: bool,
     /// Answers a request for everything with a plain 200.
     pub whole_from_the_start: bool,
+    /// Every connection reaches the next of these servers, each with version lines of its own.
+    pub servers: Vec<Vec<&'static str>>,
     pub most_connections: Option<usize>,
     /// Bytes a second for each connection.
     pub each: Option<u64>,
@@ -76,6 +78,10 @@ pub struct Site {
     pub retry_after: Mutex<String>,
     /// How many more answers come from servers that each have an `ETag` of their own.
     pub taking_turns: AtomicUsize,
+    /// Every so many requests for a part get the whole file; none when 0.
+    pub whole_every: AtomicUsize,
+    parts_asked: AtomicUsize,
+    connections: AtomicUsize,
     pub sent: AtomicU64,
     pub peak: AtomicUsize,
     pub refused: AtomicUsize,
@@ -101,6 +107,9 @@ impl Server {
             status: AtomicU16::new(0),
             retry_after: Mutex::new("1".to_string()),
             taking_turns: AtomicUsize::new(0),
+            whole_every: AtomicUsize::new(0),
+            parts_asked: AtomicUsize::new(0),
+            connections: AtomicUsize::new(0),
             sent: AtomicU64::new(0),
             peak: AtomicUsize::new(0),
             refused: AtomicUsize::new(0),
@@ -150,16 +159,17 @@ impl Drop for Sending<'_> {
 impl Site {
     fn serve(&self, mut stream: TcpStream) {
         let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let connection = self.connections.fetch_add(1, SeqCst);
         while let Some(asked) = read_request(&mut reader) {
             self.asked.lock().unwrap().push(asked.clone());
-            if self.answer(&mut stream, &asked).is_none() {
+            if self.answer(&mut stream, &asked, connection).is_none() {
                 return;
             }
         }
     }
 
     /// `None` when the connection is over.
-    fn answer(&self, stream: &mut TcpStream, asked: &Asked) -> Option<()> {
+    fn answer(&self, stream: &mut TcpStream, asked: &Asked, connection: usize) -> Option<()> {
         let _sending = Sending(self);
         let sending = self.sending.fetch_add(1, SeqCst) + 1;
         if let Some(to) = &self.habits.moved_to {
@@ -183,6 +193,10 @@ impl Site {
         self.peak.fetch_max(sending, SeqCst);
 
         let mut file = self.file.lock().unwrap().clone();
+        if !self.habits.servers.is_empty() {
+            let server = &self.habits.servers[connection % self.habits.servers.len()];
+            file.version = server.iter().map(|line| line.to_string()).collect();
+        }
         let turns = |left: usize| left.checked_sub(1);
         if let Ok(turn) = self.taking_turns.try_update(SeqCst, SeqCst, turns) {
             file.version = vec![format!("ETag: \"turn {turn}\"")];
@@ -201,6 +215,7 @@ impl Site {
             .get("range")
             .filter(|_| same && !self.habits.without_parts)
             .filter(|&range| !self.habits.whole_from_the_start || range != "bytes=0-")
+            .filter(|_| !self.sends_whole())
             .and_then(|range| wanted_part(range, size));
         let mut lines = file.version.clone();
         lines.extend(self.habits.extra.iter().cloned());
@@ -221,6 +236,11 @@ impl Site {
         };
         let end = part.end.min(file.bytes.len() as u64) as usize;
         self.send(stream, &file.bytes[(part.start as usize).min(end)..end])
+    }
+
+    fn sends_whole(&self) -> bool {
+        let every = self.whole_every.load(SeqCst);
+        every > 0 && (self.parts_asked.fetch_add(1, SeqCst) + 1).is_multiple_of(every)
     }
 
     fn send(&self, stream: &mut TcpStream, bytes: &[u8]) -> Option<()> {

@@ -98,6 +98,13 @@ impl Crew {
         false
     }
 
+    /// For the whole file in place of a part; true when no part comes any more.
+    pub fn sent_no_part(&mut self) -> bool {
+        self.errors += 1;
+        self.refused(None);
+        self.workers.is_empty() && self.errors >= MOST_ERRORS
+    }
+
     fn quiet(&mut self, time: Duration) {
         self.quiet_until = self.quiet_until.max(Instant::now() + time);
     }
