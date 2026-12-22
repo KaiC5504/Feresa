@@ -1,15 +1,15 @@
 //! How busy the PC is, over a real core and socket: a scripted source plays the PC, and the test
 //! plays the agent.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use feresa_agents::driver::{HookAnswer, HookAsk, HookPoint, Output};
 use feresa_agents::{AgentDriver, Input, Running, ThreadStart};
-use feresa_core::load::{LoadSource, Sample, Space};
+use feresa_core::load::{LoadSource, Sample, Space, Use};
 use feresa_core::{CoreConfig, RunningCore, Stop, base_router, start};
 use feresa_protocol::*;
 use futures_util::future::BoxFuture;
@@ -26,9 +26,10 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 const EVERY: Duration = Duration::from_millis(20);
 const GB: u64 = 1 << 30;
 
-/// Plays the PC: every reading is the one last set.
+/// Plays the PC: every reading is the one last set, and a chat uses nothing unless set.
 struct Pc {
     now: Mutex<Option<Sample>>,
+    uses: Mutex<HashMap<ThreadId, Use>>,
     reads: AtomicUsize,
 }
 
@@ -41,11 +42,25 @@ impl LoadSource for Pc {
             .clone()
             .ok_or_else(|| io::Error::other("no counters"))
     }
+
+    fn uses(&self, agents: &[(ThreadId, Option<u32>)]) -> io::Result<HashMap<ThreadId, Use>> {
+        let uses = self.uses.lock().unwrap();
+        let of = |chat: &ThreadId| uses.get(chat).copied().unwrap_or_default();
+        Ok(agents
+            .iter()
+            .map(|(chat, _)| (chat.clone(), of(chat)))
+            .collect())
+    }
 }
 
 impl Pc {
     fn set(&self, sample: Option<Sample>) {
         *self.now.lock().unwrap() = sample;
+    }
+
+    fn uses(&self, chat: &ThreadId, cpu: f32, ram: f32) {
+        let mut uses = self.uses.lock().unwrap();
+        uses.insert(chat.clone(), Use { cpu, ram });
     }
 
     fn reads(&self) -> usize {
@@ -73,6 +88,11 @@ fn busy(cpu: u8) -> Sample {
         ram_total: 32 * GB,
         drives: Some(vec![space("C", 100)]),
     }
+}
+
+fn new_name() -> String {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    NEXT.fetch_add(1, Ordering::SeqCst).to_string()
 }
 
 fn space(letter: &str, free: u64) -> Space {
@@ -168,6 +188,48 @@ impl Agent {
     }
 }
 
+/// What the cores of all these tests log.
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<u8>>>);
+
+impl io::Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Log {
+    /// One for the whole program: a log call first reached on a thread without a subscriber may
+    /// stay off for the others.
+    fn get() -> &'static Log {
+        static LOG: LazyLock<Log> = LazyLock::new(|| {
+            let log = Log::default();
+            let writer = log.clone();
+            tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(move || writer.clone())
+                .init();
+            log
+        });
+        &LOG
+    }
+
+    /// The warnings logged for a chat.
+    fn warnings(&self, chat: &ThreadId) -> Vec<String> {
+        let text = String::from_utf8(self.0.lock().unwrap().clone()).unwrap();
+        text.lines()
+            .filter(|line| line.contains("told that the PC is overloaded"))
+            .filter(|line| line.contains(&chat.0))
+            .map(String::from)
+            .collect()
+    }
+}
+
 struct Lab {
     dir: tempfile::TempDir,
     folder: tempfile::TempDir,
@@ -188,9 +250,11 @@ fn config(dir: &tempfile::TempDir, pc: &Arc<Pc>) -> (CoreConfig, mpsc::Unbounded
 
 impl Lab {
     async fn new(sample: Option<Sample>) -> Lab {
+        Log::get();
         let dir = tempfile::tempdir().unwrap();
         let pc = Arc::new(Pc {
             now: Mutex::new(sample),
+            uses: Mutex::default(),
             reads: AtomicUsize::new(0),
         });
         let (config, starts) = config(&dir, &pc);
@@ -218,9 +282,11 @@ impl Lab {
     }
 
     async fn chat(&self, client: &mut Client) -> ThreadId {
+        let folder = self.folder.path().join(new_name());
+        std::fs::create_dir(&folder).unwrap();
         let project = client
             .call::<ProjectAdd>(ProjectAddParams {
-                path: self.folder.path().to_str().unwrap().into(),
+                path: folder.to_str().unwrap().into(),
             })
             .await;
         let session = client
@@ -422,6 +488,117 @@ async fn a_pc_that_cannot_be_read_gives_no_reading_and_no_warning() {
     assert!(client.load().await.cpu_high);
     lab.pc.set(None);
     lab.pc.settle().await;
+    assert_eq!(agent.told(None).await, None);
+    lab.running.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn the_chat_causing_the_load_is_told_once_and_nothing_else_happens() {
+    let mut lab = Lab::new(Some(busy(98))).await;
+    let mut client = lab.client().await;
+    let thread = lab.chat(&mut client).await;
+    lab.pc.uses(&thread, 60.76, 1.0);
+    let mut agent = lab.work(&mut client, &thread, "t1").await;
+
+    let text = agent.told(None).await.expect("a warning");
+    let begins = "Feresa: the PC is overloaded: CPU 98%, 62% of it from this chat's commands. ";
+    assert!(text.starts_with(begins), "{text}");
+    for _ in 0..100 {
+        assert_eq!(agent.told(None).await, None);
+    }
+    for _ in 0..5 {
+        lab.pc.set(Some(busy(50)));
+        lab.pc.settle().await;
+        assert_eq!(agent.told(None).await, None);
+        lab.pc.set(Some(busy(99)));
+        lab.pc.settle().await;
+        assert_eq!(agent.told(None).await, None);
+    }
+    assert!(agent.input.try_recv().is_err(), "nothing else is sent");
+
+    assert_eq!(Log::get().warnings(&thread).len(), 1);
+    lab.running.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn chats_that_do_not_cause_the_load_hear_nothing() {
+    let mut lab = Lab::new(Some(busy(98))).await;
+    let mut client = lab.client().await;
+    let (heavy, light) = (lab.chat(&mut client).await, lab.chat(&mut client).await);
+    // At first a game takes it all.
+    lab.pc.uses(&heavy, 3.0, 1.0);
+    lab.pc.uses(&light, 1.0, 1.0);
+    let mut first = lab.work(&mut client, &heavy, "t1").await;
+    let mut second = lab.work(&mut client, &light, "t2").await;
+    assert_eq!(first.told(None).await, None);
+    assert_eq!(second.told(None).await, None);
+
+    lab.pc.uses(&heavy, 80.0, 1.0);
+    lab.pc.uses(&light, 10.0, 1.0);
+    lab.pc.settle().await;
+    assert_eq!(second.told(None).await, None);
+    assert!(first.told(None).await.is_some());
+    lab.running.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn cpu_and_ram_together_are_one_warning() {
+    let mut both = busy(98);
+    both.ram_used = 31 * GB;
+    let mut lab = Lab::new(Some(both)).await;
+    let mut client = lab.client().await;
+    let thread = lab.chat(&mut client).await;
+    lab.pc.uses(&thread, 49.0, 48.5);
+    let mut agent = lab.work(&mut client, &thread, "t1").await;
+    let text = agent.told(None).await.expect("a warning");
+    assert!(text.contains("CPU 98%, 50% of it"), "{text}");
+    assert!(text.contains("RAM 97%, 50% of it"), "{text}");
+    assert!(text.len() <= 400);
+    assert_eq!(agent.told(None).await, None);
+    lab.running.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn a_subagent_hears_it_once_for_itself() {
+    let mut lab = Lab::new(Some(busy(98))).await;
+    let mut client = lab.client().await;
+    let thread = lab.chat(&mut client).await;
+    lab.pc.uses(&thread, 60.0, 1.0);
+    let mut agent = lab.work(&mut client, &thread, "t1").await;
+    assert!(agent.told(Some("a")).await.is_some());
+    assert!(agent.told(None).await.is_some());
+    assert!(agent.told(Some("b")).await.is_some());
+    assert_eq!(agent.told(Some("a")).await, None);
+    lab.running.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn a_restart_of_the_core_brings_no_other_warning() {
+    let mut lab = Lab::new(Some(busy(98))).await;
+    let mut client = lab.client().await;
+    let thread = lab.chat(&mut client).await;
+    lab.pc.uses(&thread, 60.0, 1.0);
+    let mut agent = lab.work(&mut client, &thread, "t1").await;
+    assert!(agent.told(None).await.is_some());
+    assert!(agent.told(Some("a")).await.is_some());
+
+    let mut lab = lab.restart().await;
+    let mut client = lab.client().await;
+    let mut agent = lab.work(&mut client, &thread, "t2").await;
+    assert_eq!(agent.told(None).await, None);
+    assert_eq!(agent.told(Some("a")).await, None);
+    assert!(agent.told(Some("b")).await.is_some(), "still overloaded");
+    lab.running.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn a_chat_without_a_turn_running_hears_nothing() {
+    let mut lab = Lab::new(Some(busy(98))).await;
+    let mut client = lab.client().await;
+    let thread = lab.chat(&mut client).await;
+    lab.pc.uses(&thread, 60.0, 1.0);
+    let mut agent = lab.work(&mut client, &thread, "t1").await;
+    agent.end_turn("t1").await;
     assert_eq!(agent.told(None).await, None);
     lab.running.stop(Stop::Quit).await;
 }

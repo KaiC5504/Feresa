@@ -9,8 +9,8 @@ use feresa_agents::claude::{Position, SpawnTag};
 use feresa_agents::driver::Output;
 use feresa_agents::host::{ChildInfo, ChildKey, tape_path};
 use feresa_agents::{
-    AgentDriver, ChildLink, Exit, HookAnswer, HookAsk, Input, McpLaunch, Reattach, Reattached,
-    ThreadStart,
+    AgentDriver, ChildLink, Exit, HookAnswer, HookAsk, HookPoint, Input, McpLaunch, Reattach,
+    Reattached, ThreadStart,
 };
 use feresa_helper_protocol::read_tape;
 use feresa_protocol::{
@@ -33,6 +33,7 @@ use crate::claude_update::{HOLD_MAX, Hold, newer};
 use crate::events::{Conn, ConnId, event_frame};
 use crate::handlers::{images, sessions as session_handlers};
 use crate::live;
+use crate::load::warn::Told;
 use crate::prefs::{self, Catalog};
 use crate::router::{agent_busy, agent_missing, conflict, internal, not_found, unavailable};
 use crate::store::{new_id, now_ms, sessions, threads};
@@ -90,6 +91,7 @@ struct ThreadTask {
     idle_since: Option<Instant>,
     /// Remote Control goes on when the agent starts.
     remote_wanted: bool,
+    told: Told,
     /// The agent's last context report, kept while the thread is loaded.
     context: Option<ContextReport>,
     /// Waiting for the running agent's context report, each until its deadline.
@@ -147,6 +149,14 @@ pub(super) async fn run(
         Err(err) => {
             tracing::error!(thread = %id.0, "reading the Remote Control choice failed: {err:#}");
             core.config.policy.remote_by_default
+        }
+    };
+    let chat = id.clone();
+    task.told = match core.store.call(move |db| prefs::told(db, &chat)).await {
+        Ok(told) => told,
+        Err(err) => {
+            tracing::error!(thread = %id.0, "reading when the chat was warned failed: {err:#}");
+            Told::default()
         }
     };
     task.recover(stored_agent).await;
@@ -278,6 +288,7 @@ impl ThreadTask {
             resumable,
             idle_since: None,
             remote_wanted: false,
+            told: Told::default(),
             context: None,
             context_waiting: Vec::new(),
             forgotten: false,
@@ -633,19 +644,48 @@ impl ThreadTask {
                 }
             }
             Some(Output::Commands(commands)) => self.remember_commands(commands, false).await,
-            Some(Output::Hook(ask)) => self.hook(ask),
+            Some(Output::Hook(ask)) => self.hook(ask).await,
             None => self.agent_gone(None).await,
         }
     }
 
-    fn hook(&self, ask: HookAsk) {
+    async fn hook(&mut self, ask: HookAsk) {
+        let warning = match ask.point {
+            HookPoint::AfterTool => self.load_warning(ask.agent_id.as_deref()),
+            HookPoint::BeforeShell => None,
+        };
         let input = Input::Hook {
             id: ask.id,
-            answer: HookAnswer::Nothing,
+            answer: warning
+                .clone()
+                .map_or(HookAnswer::Nothing, HookAnswer::Tell),
         };
         if let Err(err) = self.pass(input) {
             tracing::warn!(thread = %self.id.0, err = %err.message, "a hook request went unanswered");
+            return;
         }
+        let Some(text) = warning else { return };
+        tracing::info!(
+            thread = %self.id.0,
+            subagent = ask.agent_id,
+            text,
+            "told that the PC is overloaded"
+        );
+        let (chat, told) = (self.id.clone(), self.told.clone());
+        let saved = self
+            .core
+            .store
+            .call(move |db| prefs::remember_told(db, &chat, &told));
+        if let Err(err) = saved.await {
+            tracing::error!(thread = %self.id.0, "saving when the chat was warned failed: {err:#}");
+        }
+    }
+
+    /// Only for a turn that runs, so that a warning never makes a chat work.
+    fn load_warning(&mut self, subagent: Option<&str>) -> Option<String> {
+        let turn = self.turn.as_ref()?;
+        let text = self.core.load.warning(&self.id)?;
+        self.told.take(now_ms(), &turn.0, subagent).then_some(text)
     }
 
     async fn driver_event(&mut self, mut event: ThreadEvent) {

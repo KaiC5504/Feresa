@@ -9,7 +9,7 @@ use tokio::time::Instant;
 use super::Sample;
 
 const HIGH: u8 = 95;
-const OVER: u8 = 85;
+pub(super) const OVER: u8 = 85;
 /// Space left on a drive, in thousandths.
 const LOW: u128 = 50;
 const ENOUGH: u128 = 70;

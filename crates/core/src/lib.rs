@@ -263,6 +263,7 @@ impl RunningCore {
         }
         load.abort();
         let _ = load.await;
+        core.load.stop().await;
         leftovers.abort();
         let _ = leftovers.await;
         if let Some(backups) = backups {

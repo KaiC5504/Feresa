@@ -1,7 +1,11 @@
 //! How busy the PC is: read only while a chat works or a window shows it.
 
 mod limits;
+mod priority;
 mod read;
+mod shares;
+mod tree;
+pub(crate) mod warn;
 
 use std::collections::HashMap;
 use std::io;
@@ -17,7 +21,11 @@ use tokio::time::Instant;
 use crate::events::{Conn, ConnId, EventBus};
 use crate::threads::Policy;
 pub use limits::{High, Limits};
+use priority::Lowered;
 pub use read::SystemLoad;
+use shares::Shares;
+pub use shares::Use;
+use warn::Cause;
 
 const DRIVES_EVERY: Duration = Duration::from_secs(30);
 /// An eighth of a GB, finer than any size is shown.
@@ -57,6 +65,8 @@ fn percent(part: u64, whole: u64) -> u8 {
 pub trait LoadSource: Send + Sync + 'static {
     /// May take a moment, so it is called off the async threads. `drives` asks for those too.
     fn read(&self, drives: bool) -> io::Result<Sample>;
+    /// What the commands of each chat's agent use. May take a moment too.
+    fn uses(&self, agents: &[(ThreadId, Option<u32>)]) -> io::Result<HashMap<ThreadId, Use>>;
 }
 
 /// The letter of the drive a folder is on.
@@ -78,6 +88,7 @@ pub(crate) struct LoadMonitor {
     hold: Duration,
     temp_drive: String,
     state: Mutex<State>,
+    lowered: Arc<Mutex<Lowered>>,
     wake: Notify,
 }
 
@@ -87,6 +98,7 @@ struct State {
     /// The chats at work, with their agent's process when it has one.
     working: HashMap<ThreadId, Option<u32>>,
     load: Option<Load>,
+    shares: Shares,
 }
 
 impl State {
@@ -103,6 +115,7 @@ impl LoadMonitor {
             hold: policy.load_hold,
             temp_drive: drive_of(&std::env::temp_dir()).unwrap_or_default(),
             state: Mutex::default(),
+            lowered: Arc::default(),
             wake: Notify::new(),
         })
     }
@@ -136,6 +149,46 @@ impl LoadMonitor {
         self.state().working.remove(chat);
     }
 
+    /// What to tell a chat that causes an overload; `None` for one that does not.
+    pub fn warning(&self, chat: &ThreadId) -> Option<String> {
+        let state = self.state();
+        let load = state.load.as_ref()?;
+        let cause = |high: bool, load: u8, of: fn(&Use) -> f32| {
+            let own = state.shares.heavy(chat, of).filter(|_| high)?;
+            Some(Cause { load, own })
+        };
+        let ram = percent(load.ram_used, load.ram_total);
+        warn::text(
+            cause(load.cpu_high, load.cpu, |share| share.cpu),
+            cause(load.ram_high, ram, |share| share.ram),
+        )
+    }
+
+    /// Puts every priority back; for a core that is stopping, once `run` has ended.
+    pub async fn stop(&self) {
+        self.prioritise(Lowered::stop).await;
+    }
+
+    async fn prioritise(&self, change: impl FnOnce(&mut Lowered) + Send + 'static) {
+        let lowered = self.lowered.clone();
+        let done = tokio::task::spawn_blocking(move || {
+            change(&mut lowered.lock().unwrap_or_else(PoisonError::into_inner));
+        });
+        if let Err(err) = done.await {
+            tracing::error!("changing the priority of the chats' commands failed: {err}");
+        }
+    }
+
+    async fn restore(&self) {
+        let any = {
+            let lowered = self.lowered.lock().unwrap_or_else(PoisonError::into_inner);
+            !lowered.is_empty()
+        };
+        if any {
+            self.prioritise(Lowered::restore).await;
+        }
+    }
+
     async fn run(self: Arc<Self>) {
         let Some(source) = self.source.clone() else {
             return;
@@ -147,7 +200,8 @@ impl LoadMonitor {
             if !self.state().wanted() {
                 limits = Limits::new(self.hold);
                 drives = None;
-                self.state().load = None;
+                self.forget();
+                self.restore().await;
                 // A stored permit, so work that began since the check above still wakes it.
                 self.wake.notified().await;
                 continue;
@@ -161,22 +215,58 @@ impl LoadMonitor {
                 Ok(sample) => {
                     failing = false;
                     limits.take(Instant::now(), &sample);
+                    let high = limits.high();
+                    self.weigh(&source, &sample).await;
                     if let Some(read) = &sample.drives {
                         drives = Some((Instant::now(), read.clone()));
                     }
                     let spaces = drives.as_ref().map_or(&[][..], |(_, spaces)| spaces);
-                    self.publish(self.load(&sample, spaces, &limits.high()));
+                    self.publish(self.load(&sample, spaces, &high));
+                    if high.cpu {
+                        let agents: Vec<u32> =
+                            self.state().working.values().copied().flatten().collect();
+                        self.prioritise(move |lowered| lowered.lower(&agents)).await;
+                    } else {
+                        self.restore().await;
+                    }
                 }
                 Err(err) => {
                     if !std::mem::replace(&mut failing, true) {
                         tracing::warn!("cannot read how busy the PC is: {err}");
                     }
                     limits = Limits::new(self.hold);
-                    self.state().load = None;
+                    self.forget();
+                    self.restore().await;
                 }
             }
             tokio::time::sleep(self.every).await;
         }
+    }
+
+    /// Finds out whose load it is, starting before a limit is passed so the answer is there by
+    /// then.
+    async fn weigh(&self, source: &Arc<dyn LoadSource>, sample: &Sample) {
+        if sample.cpu < limits::OVER && sample.ram() < limits::OVER {
+            self.state().shares = Shares::default();
+            return;
+        }
+        let working = self.state().working.clone();
+        let agents: Vec<(ThreadId, Option<u32>)> = working.into_iter().collect();
+        let source = source.clone();
+        let read = tokio::task::spawn_blocking(move || source.uses(&agents)).await;
+        match read.unwrap_or_else(|err| Err(io::Error::other(err))) {
+            Ok(uses) => self.state().shares.take(uses),
+            Err(err) => {
+                tracing::warn!("cannot tell which chat the load comes from: {err}");
+                self.state().shares = Shares::default();
+            }
+        }
+    }
+
+    fn forget(&self) {
+        let mut state = self.state();
+        state.load = None;
+        state.shares = Shares::default();
     }
 
     fn load(&self, sample: &Sample, spaces: &[Space], high: &High) -> Load {
