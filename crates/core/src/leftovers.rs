@@ -1,5 +1,5 @@
-//! Worktree folders a program still held when their session was deleted, kept in the database
-//! and deleted once nothing holds them.
+//! Worktree folders of deleted sessions whose files are still there, kept in the database until
+//! they are gone: deleted right after the session, or once no program holds them.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -41,7 +41,10 @@ pub async fn keep_sweeping(core: Arc<Core>) {
     let mut every = tokio::time::interval(SWEEP_EVERY);
     every.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
-        every.tick().await;
+        tokio::select! {
+            _ = every.tick() => {}
+            () = core.leftover_added.notified() => {}
+        }
         if let Err(err) = sweep(&core).await {
             tracing::error!("deleting the worktree folders left behind failed: {err:#}");
         }

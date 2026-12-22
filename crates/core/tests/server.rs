@@ -959,6 +959,37 @@ async fn deleting_refuses_uncommitted_work_unless_forced() {
 }
 
 #[tokio::test]
+async fn a_deleted_sessions_files_go_right_after_it() {
+    let core = TestCore::start().await;
+    let folders = tempfile::tempdir().unwrap();
+    let mut client = core.client().await;
+    let repo = repo_with_a_commit(folders.path(), "app").await;
+    let project = client.add_project(&repo).await.unwrap();
+    let session = worktree_session(&mut client, &project.id).await;
+    let workdir = PathBuf::from(&session.workdir);
+    std::fs::write(workdir.join("notes.txt"), "mine").unwrap();
+    client
+        .call::<SessionDelete>(SessionDeleteParams {
+            session_id: session.id,
+            delete_branch: true,
+            force: true,
+        })
+        .await
+        .unwrap();
+    assert!(!workdir.exists());
+    let beside = workdir.parent().unwrap();
+    let empty = || std::fs::read_dir(beside).unwrap().next().is_none();
+    for _ in 0..100 {
+        if empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(empty());
+    core.stop().await;
+}
+
+#[tokio::test]
 async fn a_session_whose_branch_was_renamed_deletes() {
     let core = TestCore::start().await;
     let folders = tempfile::tempdir().unwrap();

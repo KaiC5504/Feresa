@@ -468,6 +468,13 @@ export function App(props: {
     return tab?.kind === "chat" ? state.thread(tab.id) : undefined;
   };
 
+  function deleteSession(session: Session, options?: { deleteBranch: boolean; force: boolean }) {
+    state.deleteSession(session.id, options).then(
+      (stays) => stays !== undefined && notice.tell(stays),
+      (error: unknown) => notice.tell(`“${session.title}” could not be deleted. ${messageOf(error)}`),
+    );
+  }
+
   function renameChat(key: string) {
     const thread = chatOfKey(key);
     if (thread !== undefined && !state.standIn(thread.id)) setAsking({ kind: "renameChat", thread });
@@ -850,10 +857,7 @@ export function App(props: {
               <DeleteWorktreeDialog
                 session={ask.session}
                 check={() => state.deleteCheck(ask.session.id)}
-                onDelete={async (options) => {
-                  const stays = await state.deleteSession(ask.session.id, options);
-                  if (stays !== undefined) notice.tell(stays);
-                }}
+                onDelete={(options) => deleteSession(ask.session, options)}
                 onClose={close}
               />
             );
@@ -903,7 +907,7 @@ export function App(props: {
                 title={`Delete “${ask.session.title}”?`}
                 body={`Its chats are removed from Feresa. ${KEPT}`}
                 action="Delete session"
-                onConfirm={async () => void (await state.deleteSession(ask.session.id))}
+                onConfirm={async () => deleteSession(ask.session)}
                 onClose={close}
               />
             );

@@ -23,6 +23,9 @@ const STATUS_TIMEOUT: Duration = Duration::from_secs(60);
 const REMOVE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const RETRY_PAUSE: Duration = Duration::from_millis(200);
 const WORKTREES: &str = ".feresa-worktrees";
+/// Starts the name of a deleted session's folder until its files are gone. No branch can start
+/// with a dot, so no worktree has such a name.
+const SET_ASIDE: &str = ".deleting-";
 const BRANCH_PREFIX: &str = "feresa/";
 const SLUG_CHARS: usize = 40;
 
@@ -703,7 +706,7 @@ pub async fn remove(
         }
         Err(err) => return Err(unreadable(&session.workdir, &err)),
     };
-    let held = !clear(repo.as_deref(), folder).await.map_err(|err| {
+    let left = clear(repo.as_deref(), folder).await.map_err(|err| {
         tracing::error!("removing the worktree {} failed: {err:#}", session.workdir);
         unavailable(format!(
             "The worktree folder {} could not be deleted.",
@@ -723,16 +726,14 @@ pub async fn remove(
             }),
         None => None,
     };
-    Ok(Removed {
-        held: held.then(|| folder.to_path_buf()),
-        branch_stays,
-    })
+    Ok(Removed { left, branch_stays })
 }
 
 #[derive(Debug, Default)]
 pub struct Removed {
-    /// The folder, when a program still holds it, for `delete_leftover` to delete later.
-    pub held: Option<PathBuf>,
+    /// The folder whose files are still there, for `delete_leftover`: the worktree's under the
+    /// name it was set aside as, or its own while a program holds it.
+    pub left: Option<PathBuf>,
     /// Tells the owner why the branch that was to go is still there.
     pub branch_stays: Option<String>,
 }
@@ -748,23 +749,54 @@ async fn delete_branch_of(repo: &Path, branch: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Deletes the worktree folder and git's record of it; `false` when a program still holds the
-/// folder. Git goes first, from the main repository, as Windows cannot delete the folder git is
-/// working in; what git refuses or does not finish is deleted without it.
-async fn clear(repo: Option<&Path>, folder: &Path) -> anyhow::Result<bool> {
+/// Takes the worktree folder out of the way and drops git's record of it, returning the folder
+/// that is left to delete. Deleting the files of a big worktree takes many seconds and renaming it
+/// takes none, so only a folder a program holds is deleted here. Git goes first then, from the main
+/// repository, as Windows cannot delete the folder git is working in; what git refuses or does not
+/// finish is deleted without it.
+async fn clear(repo: Option<&Path>, folder: &Path) -> anyhow::Result<Option<PathBuf>> {
+    if let Some(aside) = set_aside(folder).await {
+        if let Some(repo) = repo {
+            forget_worktree(repo, folder).await;
+        }
+        return Ok(Some(aside));
+    }
     if let Some(repo) = repo
         && forget_worktree(repo, folder).await
         && !folder.exists()
     {
-        return Ok(true);
+        return Ok(None);
     }
     if !delete_folder(folder).await? {
-        return Ok(false);
+        return Ok(Some(folder.to_path_buf()));
     }
     if let Some(repo) = repo {
         forget_worktree(repo, folder).await;
     }
-    Ok(true)
+    Ok(None)
+}
+
+/// Renames a worktree folder to a `SET_ASIDE` name beside it; only ever one under
+/// `.feresa-worktrees`. A process that ended a moment ago can still hold it, so this is tried
+/// again for a short while; `None` when it is held still, or not there.
+async fn set_aside(folder: &Path) -> Option<PathBuf> {
+    const ATTEMPTS: u32 = 5;
+    project_of(folder)?;
+    let name = format!("{SET_ASIDE}{}", folder.file_name()?.to_str()?);
+    let aside = (1..)
+        .map(|n| folder.with_file_name(numbered(&name, n)))
+        .find(|aside| !aside.exists())?;
+    for attempt in 1..=ATTEMPTS {
+        match std::fs::rename(folder, &aside) {
+            Ok(()) => return Some(aside),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(err) if attempt == ATTEMPTS => {
+                tracing::info!("{} could not be set aside: {err}", folder.display());
+            }
+            Err(_) => tokio::time::sleep(RETRY_PAUSE).await,
+        }
+    }
+    None
 }
 
 /// Has git remove the worktree; also drops the record of one whose folder is gone. Whether git
@@ -936,16 +968,20 @@ async fn delete_folder(folder: &Path) -> anyhow::Result<bool> {
 
 async fn delete_once(folder: &Path) -> anyhow::Result<std::io::Result<()>> {
     let doomed = folder.to_path_buf();
-    let deleted = tokio::task::spawn_blocking(move || {
-        // First, so whatever stays behind no longer passes for a worktree.
-        let _ = std::fs::remove_file(doomed.join(".git"));
-        match std::fs::remove_dir_all(&doomed) {
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            deleted => deleted,
-        }
-    })
-    .await?;
-    Ok(deleted)
+    let (done, deleted) = tokio::sync::oneshot::channel();
+    // Not `spawn_blocking`: the runtime waits for those before the core can exit, and an update
+    // would wait for every file of a big folder.
+    std::thread::Builder::new()
+        .name("delete-worktree".into())
+        .spawn(move || {
+            // First, so whatever stays behind no longer passes for a worktree.
+            let _ = std::fs::remove_file(doomed.join(".git"));
+            let _ = done.send(match std::fs::remove_dir_all(&doomed) {
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                deleted => deleted,
+            });
+        })?;
+    Ok(deleted.await?)
 }
 
 /// Deletes a folder `remove` had to leave; `false` when it is still held. A folder that is a
@@ -953,6 +989,9 @@ async fn delete_once(folder: &Path) -> anyhow::Result<std::io::Result<()>> {
 pub async fn delete_leftover(folder: &Path) -> anyhow::Result<bool> {
     if project_of(folder).is_none() {
         return Ok(true);
+    }
+    if is_set_aside(folder) {
+        return Ok(delete_once(folder).await?.is_ok());
     }
     let git = folder.join(".git");
     // A worktree has a `.git` file; a folder there is a repository of its own.
@@ -974,6 +1013,12 @@ pub async fn delete_leftover(folder: &Path) -> anyhow::Result<bool> {
         forget_worktree(&repo, folder).await;
     }
     Ok(true)
+}
+
+fn is_set_aside(folder: &Path) -> bool {
+    folder
+        .file_name()
+        .is_some_and(|name| name.to_string_lossy().starts_with(SET_ASIDE))
 }
 
 /// Renames the branch of a worktree Feresa made after the session's title, while the branch
@@ -1667,7 +1712,7 @@ mod tests {
         let branch = held.worktree.clone().unwrap().branch;
         let mut sitter = sit_in(&workdir);
         let removed = remove(&held, true, false).await.unwrap();
-        assert_eq!(removed.held.as_deref(), Some(workdir.as_path()));
+        assert_eq!(removed.left.as_deref(), Some(workdir.as_path()));
         assert_eq!(removed.branch_stays, None);
         assert!(!listed(repo, &workdir).await.unwrap());
         assert!(!branch_exists(&branch));
@@ -1678,7 +1723,7 @@ mod tests {
         assert!(delete_leftover(&workdir).await.unwrap());
         assert!(!workdir.exists());
 
-        // Let go during the delete: the folder goes once the process has ended.
+        // Let go during the delete: the folder is set aside once the process has ended.
         let brief = worktree_session(&project).await;
         let workdir = PathBuf::from(&brief.workdir);
         let mut sitter = sit_in(&workdir);
@@ -1687,10 +1732,47 @@ mod tests {
             sitter.kill().unwrap();
             sitter.wait().unwrap();
         });
-        assert_eq!(remove(&brief, false, true).await.unwrap().held, None);
+        let left = remove(&brief, false, true).await.unwrap().left.unwrap();
+        assert!(is_set_aside(&left));
         ender.join().unwrap();
         assert!(!workdir.exists());
         assert!(!listed(repo, &workdir).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_worktree_is_set_aside_at_once_and_its_name_is_free_again() {
+        let folders = tempfile::tempdir().unwrap();
+        let project = project_in(folders.path());
+        let repo = Path::new(&project.path);
+        let session = worktree_session(&project).await;
+        let workdir = Path::new(&session.workdir);
+        let branch = session.worktree.clone().unwrap().branch;
+        std::fs::write(workdir.join("notes.txt"), "mine").unwrap();
+        // Git keeps its objects read-only, and a clone inside the worktree has its own.
+        let clone = workdir.join("clone");
+        std::fs::create_dir(&clone).unwrap();
+        git_in(&clone, &["init", "-q"]);
+        git_in(&clone, &["commit", "-q", "--allow-empty", "-m", "one"]);
+
+        let left = remove(&session, true, true).await.unwrap().left.unwrap();
+        assert!(!workdir.exists());
+        assert_eq!(left.parent(), workdir.parent());
+        assert!(left.join("notes.txt").exists());
+        assert!(!listed(repo, workdir).await.unwrap());
+        assert!(!branch_exists(repo, &branch).await.unwrap());
+
+        // The same name can be used and deleted again before the first folder's files are gone.
+        git_in(
+            repo,
+            &["worktree", "add", "-q", "-b", &branch, &session.workdir],
+        );
+        let second = remove(&session, true, false).await.unwrap().left.unwrap();
+        assert_ne!(second, left);
+        assert!(delete_leftover(&left).await.unwrap());
+        assert!(!left.exists());
+        assert!(second.exists());
+        assert!(delete_leftover(&second).await.unwrap());
+        assert!(!second.exists());
     }
 
     #[test]
