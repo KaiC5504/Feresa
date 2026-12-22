@@ -37,6 +37,11 @@ impl Family {
         self.agent.key()
     }
 
+    /// The agent's own.
+    pub(super) fn priority(&self) -> u32 {
+        self.agent.priority()
+    }
+
     pub(super) fn ended(&self) -> bool {
         !self.agent.running()
     }

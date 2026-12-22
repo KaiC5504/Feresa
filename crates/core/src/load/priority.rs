@@ -22,7 +22,10 @@ pub(super) struct Lowered {
 struct Chat {
     family: Arc<Family>,
     since: u64,
+    /// Still to be put back.
     lowered: HashSet<Key>,
+    /// `lowered`, with those put back.
+    ever: HashSet<Key>,
     /// Below normal by its own choice.
     kept: HashSet<Key>,
 }
@@ -42,6 +45,7 @@ impl Lowered {
                 family: family.clone(),
                 since: clock(),
                 lowered: HashSet::new(),
+                ever: HashSet::new(),
                 kept: HashSet::new(),
             });
         }
@@ -90,33 +94,50 @@ impl Chat {
     /// Counts what is at normal priority as lowered, and gives it for that to be done.
     fn adopt(&mut self, tree: &Tree) -> Vec<Process> {
         let normal = self.look(tree);
-        self.lowered.extend(normal.iter().map(Process::key));
+        for process in &normal {
+            self.lower(process.key());
+        }
         normal
     }
 
+    fn lower(&mut self, process: Key) {
+        self.lowered.insert(process);
+        self.ever.insert(process);
+    }
+
     /// Windows starts the child of a lowered process lowered too, and it has to go back as well.
-    /// One that was low before anything was lowered, or under such a one, chose so and stays.
-    /// Gives what is at normal priority.
+    /// One that was low before anything was lowered, or that something else than a lowered one
+    /// started, chose so and stays; one whose parent has ended cannot tell. Gives what is at
+    /// normal priority.
     fn look(&mut self, tree: &Tree) -> Vec<Process> {
         let members = self.family.members(tree).into_iter();
         let mut members: Vec<Process> = members.map(|(process, _)| process).collect();
         // Parents first.
         members.sort_by_key(|process| process.started);
+        let agent = self.family.agent();
+        let mut normal: HashSet<Key> = HashSet::new();
+        normal.extend((self.family.priority() == NORMAL_PRIORITY_CLASS).then_some(agent));
         members.retain(|process| {
             let key = process.key();
             match process.priority() {
-                NORMAL_PRIORITY_CLASS => return true,
-                BELOW_NORMAL_PRIORITY_CLASS if !self.lowered.contains(&key) => {
+                NORMAL_PRIORITY_CLASS => {
+                    normal.insert(key);
+                    return true;
+                }
+                BELOW_NORMAL_PRIORITY_CLASS
+                    if !self.ever.contains(&key) && !self.kept.contains(&key) =>
+                {
                     let parent = tree.parent(process.id);
                     let chose = process.started < self.since
-                        || self
-                            .kept
-                            .iter()
-                            .any(|&(id, at)| Some(id) == parent && at <= process.started);
+                        || self.kept.iter().chain(&normal).any(|&parent_key| {
+                            Some(parent_key.0) == parent
+                                && parent_key.1 <= process.started
+                                && !self.ever.contains(&parent_key)
+                        });
                     if chose {
                         self.kept.insert(key);
                     } else {
-                        self.lowered.insert(key);
+                        self.lower(key);
                     }
                 }
                 _ => {}
