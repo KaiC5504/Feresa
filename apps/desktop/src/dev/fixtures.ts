@@ -1,3 +1,4 @@
+import type { Load } from "../protocol/Load";
 import type { Project } from "../protocol/Project";
 import type { Session } from "../protocol/Session";
 import type { SessionStatus } from "../protocol/SessionStatus";
@@ -117,4 +118,19 @@ const snapshots: Record<string, ThreadSnapshot> = Object.fromEntries(
   ]),
 );
 
-export const fixtures = { projects: [feresa, canvasalert, lockbox], sessions, threads, snapshots };
+const GB = 1024 ** 3;
+const load: Load = {
+  cpu: 14,
+  threads: 24,
+  ram_used: 13.125 * GB,
+  ram_total: 31.875 * GB,
+  drives: [
+    { letter: "C", free: 277 * GB, total: 476 * GB, low: false },
+    { letter: "D", free: 535 * GB, total: 787 * GB, low: false },
+  ],
+  temp_drive: "C",
+  cpu_high: false,
+  ram_high: false,
+};
+
+export const fixtures = { projects: [feresa, canvasalert, lockbox], sessions, threads, snapshots, load };
