@@ -64,6 +64,8 @@
   max-width: 100%;
   color: var(--text);
   font-weight: 600;
+  /* A break after a hyphen could leave another site's name alone on its line. */
+  word-break: break-all;
 }
 
 .page-note .download-name {

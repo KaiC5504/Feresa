@@ -34,9 +34,18 @@ export function Cards(props: { page: string; browsing: Browsing }) {
     const popup = props.browsing.popup();
     return popup !== undefined && popup !== "site";
   };
-  /** The questions that stood above the downloads when the pointer came to these, while it stays there. */
-  const [above, setAbove] = createSignal<PageAsk[]>();
-  const waits = (ask: PageAsk) => downloads().cards().length > 0 && above()?.includes(ask) === false;
+  let onDownloads = false;
+  const below = new WeakMap<PageAsk, boolean>();
+  /**
+   * A question that comes while the pointer is on the downloads stands under them until it is answered, and any
+   * after it too: one above would push a download's buttons under a pointer aimed at something else.
+   */
+  function standsBelow(ask: PageAsk): boolean {
+    const stands =
+      below.get(ask) ?? ((onDownloads && downloads().cards().length > 0) || asks().some((other) => below.get(other)));
+    below.set(ask, stands);
+    return stands;
+  }
   return (
     <div class="page-notes">
       <Show when={props.browsing.find.shown()}>
@@ -44,13 +53,13 @@ export function Cards(props: { page: string; browsing: Browsing }) {
       </Show>
       <div class="page-notes-asks" role="status">
         <Show when={!covered()}>
-          <For each={asks()}>{(ask) => <AskCard ask={ask} last={waits(ask)} browsing={props.browsing} />}</For>
+          <For each={asks()}>{(ask) => <AskCard ask={ask} last={standsBelow(ask)} browsing={props.browsing} />}</For>
         </Show>
       </div>
       <div
         class="page-notes-downloads"
-        onPointerEnter={() => setAbove(asks())}
-        onPointerLeave={() => setAbove()}
+        onPointerEnter={() => (onDownloads = true)}
+        onPointerLeave={() => (onDownloads = false)}
       >
         <Show when={!covered()}>
           <For each={downloads().cards().slice(0, MOST_DOWNLOADS)}>
@@ -131,7 +140,7 @@ function FindCard(props: { browsing: Browsing }) {
   );
 }
 
-/** Whether the card has been in view at one place for long enough that a press on it is meant for it. */
+/** Whether a press on the card is meant for it: it has stood in view at one place, and unpressed, for long enough. */
 function createSteady(card: () => HTMLElement) {
   let since = performance.now();
   let place = "";
@@ -158,7 +167,9 @@ function createSteady(card: () => HTMLElement) {
   });
   return () => {
     look();
-    return performance.now() - since >= STEADY_MS;
+    const steady = performance.now() - since >= STEADY_MS;
+    if (!steady) since = performance.now();
+    return steady;
   };
 }
 

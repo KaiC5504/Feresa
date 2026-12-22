@@ -171,6 +171,11 @@
   white-space: pre-wrap;
 }
 
+/* A break after a hyphen could leave another site's name alone on its line. */
+.cut-host > .cut-tail {
+  word-break: break-all;
+}
+
 /* Room for its "…", without which the end would read as all there is. */
 .cut-head:not(:empty) {
   min-width: 1em;

@@ -546,16 +546,50 @@ describe("the cards over a page", () => {
     expect(app.calls("answer")).toEqual([["answer", 2, false]]);
   });
 
-  it("a_new_question_does_not_push_a_download_out_from_under_the_pointer", async () => {
+  it("fast_clicking_never_answers_a_question", async () => {
+    const app = await show();
+    stackCards();
+    vi.useFakeTimers();
+    const clickFast = () => {
+      for (let time = 0; time < 3_000; time += 200) {
+        const allow = app.getAllByRole("button", { name: "Allow" })[0]!;
+        fireEvent.pointerDown(allow);
+        fireEvent.click(allow);
+        vi.advanceTimersByTime(200);
+      }
+    };
+    app.browser.emit.ask(ask(1));
+    clickFast();
+    expect(app.calls("answer")).toEqual([]);
+    for (const id of [2, 3]) app.browser.emit.ask(ask(id));
+    clickFast();
+    expect(app.calls("answer")).toEqual([]);
+    vi.advanceTimersByTime(300);
+    fireEvent.click(app.getAllByRole("button", { name: "Allow" })[0]!);
+    clickFast();
+    expect(app.calls("answer")).toEqual([["answer", 1, true]]);
+  });
+
+  it("a_question_that_came_under_a_download_stays_there_until_it_is_answered", async () => {
     const app = await show();
     app.browser.emit.ask(ask(1));
     app.browser.emit.download(download());
     const says = () => stacked().map((card) => /site\d|photos/.exec(card.textContent!)![0]);
-    fireEvent.pointerEnter(app.getByRole("group", { name: "photos.zip" }).closest(".page-notes-downloads")!);
+    const downloads = () => document.querySelector(".page-notes-downloads")!;
+    fireEvent.pointerEnter(downloads());
     app.browser.emit.ask(ask(2));
     expect(says()).toEqual(["site1", "photos", "site2"]);
-    fireEvent.pointerLeave(document.querySelector(".page-notes-downloads")!);
-    expect(says()).toEqual(["site1", "site2", "photos"]);
+    fireEvent.pointerLeave(downloads());
+    expect(says()).toEqual(["site1", "photos", "site2"]);
+    // One above would push the download onto the pointer that is on its way to the question.
+    app.browser.emit.ask(ask(3));
+    expect(says()).toEqual(["site1", "photos", "site2", "site3"]);
+    app.click("Browser menu");
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(says()).toEqual(["site1", "photos", "site2", "site3"]);
+    for (const id of [2, 3]) app.browser.emit.askGone(id);
+    app.browser.emit.ask(ask(4));
+    expect(says()).toEqual(["site1", "site4", "photos"]);
   });
 
   it("a_question_shows_its_whole_site", async () => {
