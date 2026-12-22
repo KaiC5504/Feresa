@@ -218,17 +218,23 @@ The owner: no alt-tabbing between a game and the agents, and "Not only games": a
 
 ## 16. The iPhone app and other machines (planned, #8 to #10)
 
-- **The phone is a remote for the agents on the PC**, nothing else: list sessions and their status, read and reply, approve or deny permissions, start a session, and get a push when an agent finishes or needs the owner. No app tabs or games on it. It works from anywhere; the PC must be on.
+- **The phone is a remote for the agents on the PC**, nothing else: list sessions and their status, read and reply, approve or deny permissions, start a session, and get a push when an agent needs the owner. No app tabs or games on it. It works from anywhere; the PC must be on.
 - **References**: T3 Code's phone registration (`apps/mobile/src/features/agent-awareness/remoteRegistration.ts`) and Orca's push (`src/main/runtime/push`) and remote simulator (`src/main/emulator`).
 - **The link**: built into both apps, no extra app. Peer to peer, encrypted end to end, found through a public rendezvous service, falling back to a relay that cannot read it; same-network pairing by QR. The owner's VPS is the last-resort relay only: the owner "prefers the phone link not to go through it". iroh is the front-runner (devices dial by public key, official Swift package, self-hostable relay). Push goes straight from the PC with the owner's Apple developer key.
-- **The app**: SwiftUI calling the shared Rust code, not Tauri's iOS target; San Francisco as its font.
+- **The app**: SwiftUI calling the shared Rust code, not Tauri's iOS target; San Francisco as its font. The name under its icon is **Feresa**, "with nothing else", development builds included.
+- **The app's look**, the owner's picks from samples: Home is **Needs you first**, sorted by what wants the owner (needs you, working, since you last looked, quiet), with a permission answered on its card without opening the chat. In a chat a permission is a card at the end of the chat, as on the PC, and the message box stays. On the lock screen, a **Live card**: one card (a Live Activity) that stays while agents work, with Allow and Deny in view and a mark in the Dynamic Island. **New session** is a page of its own, like the PC's start page. In a chat the plan, changes, running tasks, model, mode and Stop are **behind the title**. Pairing is **Two stars**: a round camera in the night sky, and a line that joins the phone's star and the PC's. With the PC out of reach, Home stays readable and a message waits to be sent (**Leave a message**). The phone's settings are a **Plain page** behind a button at the top of Home: notifications, sound, the card on the lock screen, Face ID to open Feresa (off at first) and Unpair. Its icon is **Night sky**: the white fin on black under a small constellation.
+- **The PC's Phone page is a page of its own**, like the GitHub page, opened by a phone icon under the fin: the code, the paired phones and the push key in view at once.
+- **The Live card starts when an agent first needs the owner**, or when the app is open while agents work, not each time an agent starts: iOS cannot start one without a banner.
+- **Only what needs the owner's action notifies**: "Only those need my actions notify me else no need". Permissions, questions and plans do, at once, also while the PC is in use; finished and failed do not.
+- **Allow and Deny on a locked phone both need Face ID.** The owner asked for it on Allow ("Face ID yes"); iOS asks for it on Deny too, and "its okay to leave it".
+- **The PC stays awake**: "yes keep PC awake dont sleep". While Feresa runs (until Quit, its window open or closed) and a phone is paired, the PC does not go to sleep, whether or not an agent is working; its screen may still turn off.
 - **Other machines**: a core on each machine, clients reaching them over the same link. A Mac core waits for the new Mac mini.
 - **Mac tabs**: the Mac is reached over SSH and shows nothing on its own screen. Step 1, the headless iOS Simulator's picture in a tab (Orca streams it with `serve-sim`, unverified for a `simctl`-only boot and needing the owner's OK to install on the Mac; polling `simctl io screenshot` is the sure fallback). Step 2, the Mac's screen, by docking the owner's moonlight-qt window as an app tab; it waits for the Mac mini, since the borrowed laptop allows no remote-screen tools.
 - **SSH host tabs** (idea): a tab on a host such as the VPS shows its folders beside the command line, as emdash does with SFTP.
 
 ## 17. Still open
 
-Open work is tracked as GitHub issues, not here. Planned features: Codex in the chat (#5), appearance settings (#6), app tabs (#7), the iPhone app and link (#8), Mac tabs (#9), SSH host tabs (#10), benchmarks against the other apps on this PC (#11). Still to be sampled: the look of the settings screen, the game tab's chrome and the iPhone app.
+Open work is tracked as GitHub issues, not here. Planned features: Codex in the chat (#5), appearance settings (#6), app tabs (#7), the iPhone app and link (#8), Mac tabs (#9), SSH host tabs (#10), benchmarks against the other apps on this PC (#11). Still to be sampled: the look of the settings screen and the game tab's chrome.
 
 ## 18. The file and folder picker
 
