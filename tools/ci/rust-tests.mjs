@@ -45,8 +45,8 @@ const packages = JSON.parse(
 ).packages;
 const targets = packages.flatMap((pkg) =>
   pkg.targets
-    .filter((t) => (t.test || t.doctest) && builtByDefault(pkg, t))
-    .map((t) => ({ pkg: pkg.name, name: t.name, kind: kindOf(t), test: t.test, doctest: t.doctest })),
+    .filter((t) => t.test || t.doctest)
+    .map((t) => ({ pkg: pkg.name, name: t.name, kind: kindOf(t), test: t.test, doctest: t.doctest, needs: t["required-features"] ?? [] })),
 );
 checkWorkflow();
 const late = (t) => (SLOW.indexOf(`${t.pkg}:${t.name}`) + SLOW.length + 1) % (SLOW.length + 1);
@@ -54,10 +54,17 @@ const mine = targets.filter((t) => ownersOf(t).includes(name)).sort((a, b) => la
 if (!mine.length) fail(`shard ${name} has no tests`);
 
 const built = await build(buildArgs());
-const tests = mine.filter((t) => t.test).map((t) => {
+const tests = mine.filter((t) => t.test).flatMap((t) => {
   const exe = built.find((b) => b.test && b.pkg === t.pkg && b.kind === t.kind && b.name === t.name);
-  if (!exe) fail(`cargo built nothing for ${t.pkg} ${t.kind} ${t.name}`);
-  return { ...t, ...exe };
+  if (exe) return [{ ...t, ...exe }];
+  const what = `${t.pkg} ${t.kind} ${t.name}`;
+  // Cargo leaves out, without a word, what requires a feature that is off. A program's author asked
+  // for that; a test file would never run anywhere.
+  if (!t.needs.length || t.kind === "test") {
+    fail(`cargo built nothing for ${what}${t.needs.length ? `, which requires ${t.needs.join(", ")}` : ""}`);
+  }
+  console.log(`rust-tests: ${what} is left out, it requires ${t.needs.join(", ")}`);
+  return [];
 });
 console.log(`rust-tests: ${name} built ${tests.length} test programs in ${seconds(started)}`);
 if (buildOnly) process.exit(0);
@@ -96,24 +103,6 @@ function kindOf(target) {
   return ["bin", "test", "example", "bench"].find((k) => target.kind.includes(k)) ?? "lib";
 }
 
-/** Cargo leaves out, without a word, a target whose `required-features` are off. For a program that
- *  is what its author asked for; a test file would never run anywhere. */
-function builtByDefault(pkg, target) {
-  const on = new Set();
-  const turnOn = (feature) => {
-    if (on.has(feature)) return;
-    on.add(feature);
-    pkg.features[feature]?.forEach(turnOn);
-  };
-  turnOn("default");
-  const off = (target["required-features"] ?? []).filter((f) => !on.has(f));
-  if (!off.length) return true;
-  const what = `${pkg.name} ${kindOf(target)} ${target.name}`;
-  if (kindOf(target) === "test") fail(`${what} never runs: it requires ${off.join(", ")}, which is off by default`);
-  console.log(`rust-tests: ${what} is left out, it requires ${off.join(", ")}`);
-  return false;
-}
-
 function ownersOf(target) {
   for (const claim of [`${target.pkg}:${target.kind === "test" ? target.name : "*"}`, `${target.pkg}:*`, "*"]) {
     const owners = Object.keys(SHARDS).filter((s) => SHARDS[s].claims.includes(claim));
@@ -144,7 +133,11 @@ function checkWorkflow() {
 function buildArgs() {
   const names = [...new Set(mine.map((t) => t.pkg))];
   const whole = targets.every((t) => !names.includes(t.pkg) || mine.includes(t));
-  const flags = mine.filter((t) => t.test).map((t) => (t.kind === "lib" ? "--lib" : `--${t.kind}=${t.name}`));
+  const flags = mine.filter((t) => t.test).map((t) => {
+    if (t.kind === "lib") return "--lib";
+    // Asked for by name, a program whose features are off is an error.
+    return t.needs.length && t.kind !== "test" ? `--${t.kind}s` : `--${t.kind}=${t.name}`;
+  });
   if (shard.fakeClaude) {
     names.push(FAKE_CLAUDE.pkg);
     flags.push(`--test=${FAKE_CLAUDE.via}`);
