@@ -55,7 +55,7 @@ import { TitleBar } from "./shell/TitleBar";
 import { createAppState, holdSends, messageOf, StartFailed, type TabRef } from "./state/app";
 import { createDevices, underWay } from "./state/devices";
 import { createNotifier } from "./state/notify";
-import { countWorking, isArriving } from "./state/sessions";
+import { countWorking, isArriving, movesUnderWay } from "./state/sessions";
 import { createUpdater, takeHandover } from "./state/update";
 import { parseTabKey, tabKey } from "./state/tabs";
 import { Button } from "./ui/Button";
@@ -68,9 +68,9 @@ type Asking =
   | { kind: "remove"; project: Project }
   | { kind: "quit" }
   | { kind: "move"; session: Session; device?: string }
-  /** `from` is where the session is: on its way here, gone, or being handed over to a device that went off. */
+  /** `from` is where the session is: on its way here, gone, or being handed over to a device that cannot be reached. */
   | { kind: "take"; sessionId: string; device: string; from: "arriving" | "moved" | "handing_over" }
-  | { kind: "update"; running: string };
+  | { kind: "update"; running: string; seamless: boolean };
 
 const tabStatus: Record<ThreadStatus, TabStatus | undefined> = {
   idle: undefined,
@@ -98,6 +98,7 @@ const PANEL_MIN_W = 1180;
 const UPDATED_FOR_MS = 5_000;
 const UPDATED_TICK_MS = 250;
 const RESTART_STOPS = "Agents and terminals stop and carry on after the restart.";
+const HANDS_OVER = "Agents and terminals keep running.";
 const ROLLED_BACK = "The update did not work, so Feresa went back to the version before. Nothing was stopped.";
 /** How long a failed first send waits to learn which chips the worktree has before giving them back as they were. */
 const EXIST_WAIT_MS = 1_000;
@@ -379,6 +380,7 @@ export function App(props: {
     if (state.tabsLoading()?.state !== "ready") return state.tabsLoading()?.state === "failed";
     return state.frontTab()?.kind !== "chat" || chatStore()?.phase() === "ready" || chatStore()?.phase() === "failed";
   };
+  const going = createMemo(() => movesUnderWay(devices.underWay(), state.sessions()));
   const updater =
     props.updates === undefined
       ? undefined
@@ -386,17 +388,17 @@ export function App(props: {
           keep: () => ({ sidebarHidden: sidebarHidden(), startIn: startIn() }),
           contentReady,
           attempt: notice.attempt,
-          moving: () => devices.underWay().length,
+          moving: () => going(),
         });
   if (props.updates !== undefined) onCleanup(props.updates.onUpdateAsked(() => void askToUpdate()));
 
   async function askToUpdate() {
     const ready = updater?.ready();
     if (updater === undefined || ready === undefined) return;
-    if (!ready.with_core || ready.seamless)
+    if (!updater.interrupts())
       return void notice.attempt("Feresa could not update.", () => updater.apply(ready.with_core));
-    const running = await updater.running();
-    setAsking({ kind: "update", running });
+    const running = ready.seamless ? "" : await updater.running();
+    setAsking({ kind: "update", running, seamless: ready.seamless });
   }
 
   const shell = props.shell;
@@ -420,13 +422,11 @@ export function App(props: {
     await shell.exit();
   }
 
-  const stopsMove = (move: Move) =>
-    whenStopped(move, move.arriving?.title ?? sessionNamed(move.session_id)?.title ?? "the session");
   /** What Quit would stop, a sentence each. */
   const quitStops = () => {
     const working = countWorking(state.sessions());
     const agents = `${working === 1 ? "1 agent is" : `${working} agents are`} still working. Quit stops them; they carry on next time Feresa starts.`;
-    return [...(working === 0 ? [] : [agents]), ...devices.underWay().map(stopsMove)];
+    return [...(working === 0 ? [] : [agents]), ...going().map(whenStopped)];
   };
 
   function askToQuit(shell: AppShell) {
@@ -998,19 +998,20 @@ export function App(props: {
             return (
               <ConfirmDialog
                 title="Update and restart Feresa?"
-                body={[
-                  `${ask.running === "" ? "Nothing is running now." : `Running now: ${ask.running}.`} ${RESTART_STOPS}`,
-                  // One being handed over from here carries on by itself after the restart.
-                  ...devices
-                    .underWay()
-                    .filter((move) => move.arriving !== undefined || move.phase.type !== "handing_over")
-                    .map(stopsMove),
-                ]}
+                body={
+                  ask.seamless
+                    ? [HANDS_OVER, ...going().filter((move) => !move.handing).map(whenStopped)]
+                    : [
+                        `${ask.running === "" ? "Nothing is running now." : `Running now: ${ask.running}.`} ${RESTART_STOPS}`,
+                        // One being handed over from here carries on by itself after the restart.
+                        ...going().filter((move) => move.arriving || !move.handing).map(whenStopped),
+                      ]
+                }
                 action="Update and restart"
                 onConfirm={() => updater!.apply(true)}
                 onClose={close}
                 secondary={
-                  ask.running === ""
+                  ask.running === "" && !ask.seamless
                     ? undefined
                     : {
                         label: "Update when nothing is running",
@@ -1052,7 +1053,7 @@ export function App(props: {
                 body={[
                   ask.from === "moved"
                     ? `${ask.device} has it now, maybe with newer work. This copy does not have that work.`
-                    : `${ask.device} may already have it, and has not answered since it went off.`,
+                    : `${ask.device} may already have it, but has not said so.`,
                   `If you go on here, ${ask.device}’s copy locks the next time the two meet. Its files are left alone.${ask.from === "moved" ? ` If ${ask.device} is on, moving the session back from there brings everything along.` : ""}`,
                 ]}
                 action="Use here again"

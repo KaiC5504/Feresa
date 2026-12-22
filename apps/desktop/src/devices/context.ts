@@ -5,7 +5,7 @@ import type { Move } from "../protocol/Move";
 import type { SessionPlace } from "../protocol/SessionPlace";
 import type { AppState } from "../state/app";
 import { type DevicesState, type Reach, underWay } from "../state/devices";
-import { countStillHere } from "../state/sessions";
+import { countStillHere, movesUnderWay } from "../state/sessions";
 
 /** What a chat needs to know of its session's moves. */
 export type MovesEnv = {
@@ -91,7 +91,7 @@ export function createMovesEnv(
     kindOf: devices.kindOf,
     reachOf: devices.reachOf,
     reached: devices.reached,
-    stillHere: (move) => countStillHere(state.sessions(), devices.underWay(), move.session_id),
+    stillHere: (move) => countStillHere(state.sessions(), movesUnderWay(devices.underWay(), state.sessions()), move.session_id),
     useHere(threadId) {
       const session = sessionOf(threadId);
       if (session !== undefined) ask.useHere(session.id);

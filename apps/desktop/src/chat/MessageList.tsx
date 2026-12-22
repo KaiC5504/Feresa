@@ -336,7 +336,7 @@ export function MessageList(props: {
                             thisKind={moves.thisKind()}
                             kind={moves.kindOf(now().device_id)}
                             reached={moves.reached(now())}
-                            off={moves.reachOf(now().device_id) !== "on"}
+                            reach={moves.reachOf(now().device_id)}
                             stillHere={moves.stillHere(now())}
                             onTryAgain={async () => props.onTryMoveAgain?.()}
                             onUseHere={() => props.onUseHere?.()}

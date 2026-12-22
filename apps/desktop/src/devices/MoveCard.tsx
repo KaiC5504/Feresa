@@ -4,6 +4,7 @@ import type { Move } from "../protocol/Move";
 import type { MovePhase } from "../protocol/MovePhase";
 import { prefersReducedMotion } from "../shell/panelMotion";
 import { messageOf } from "../state/app";
+import type { Reach } from "../state/devices";
 import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 import { PlanMark } from "../ui/PlanMark";
@@ -34,7 +35,13 @@ function doneWords(device: string, stillHere: number): string {
   return `Running on ${device}. ${others} still working on this PC.`;
 }
 
-function words(move: Move, stillHere: number, off: boolean): { title: string; sub?: string } {
+function handingWords(device: string, reach: Reach): string {
+  if (reach === "on") return KEEP_ON;
+  if (reach === "off") return `${device} is off. It starts there once ${device} is back on. ${KEEP_ON}`;
+  return `${device} is not paired with this device any more, so it cannot be told to start.`;
+}
+
+function words(move: Move, stillHere: number, reach: Reach): { title: string; sub?: string } {
   const { phase, device } = move;
   switch (phase.type) {
     case "waiting":
@@ -49,10 +56,7 @@ function words(move: Move, stillHere: number, off: boolean): { title: string; su
     case "starting":
       return { title: `Starting on ${device}`, sub: KEEP_ON };
     case "handing_over":
-      return {
-        title: `Starting on ${device}`,
-        sub: off ? `${device} is off. It starts there once ${device} is back on. ${KEEP_ON}` : KEEP_ON,
-      };
+      return { title: `Starting on ${device}`, sub: handingWords(device, reach) };
     case "done":
       return {
         title: doneWords(device, stillHere),
@@ -73,8 +77,8 @@ export function MoveCard(props: {
   kind: DeviceKind;
   /** How much of the work has gone over, from 0 to 1. */
   reached: number;
-  /** Whether the other device cannot be reached. */
-  off: boolean;
+  /** Whether the other device can be reached. */
+  reach: Reach;
   /** How many other sessions still need this device. */
   stillHere: number;
   onTryAgain(): Promise<void>;
@@ -85,10 +89,10 @@ export function MoveCard(props: {
   let text!: HTMLDivElement;
   const phase = createMemo(() => props.move.phase.type);
   const shown = () => shownAs[phase()];
-  const said = createMemo(() => words(props.move, props.stillHere, props.off));
+  const said = createMemo(() => words(props.move, props.stillHere, props.reach));
 
   /** Nobody can say whether the other device has it, so the owner may take it back. */
-  const inDoubt = () => phase() === "handing_over" && props.off;
+  const inDoubt = () => phase() === "handing_over" && props.reach !== "on";
 
   const [trying, setTrying] = createSignal(false);
   const [refused, setRefused] = createSignal<string>();

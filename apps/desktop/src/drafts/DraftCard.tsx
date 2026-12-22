@@ -3,6 +3,7 @@ import { useConnection } from "../client/connection";
 import { ChatIcon } from "../chat/icons";
 import { openLink } from "../chat/links";
 import { Markdown } from "../chat/Markdown";
+import { useMoves } from "../devices/context";
 import type { GithubLink } from "../protocol/GithubLink";
 import type { IssueDraft } from "../protocol/IssueDraft";
 import type { StepStatus } from "../protocol/StepStatus";
@@ -100,6 +101,7 @@ function Quiet(props: { title: string; end?: JSX.Element; children: JSX.Element 
 function Ready(props: { draft: IssueDraft; open?: Open; onOpenIssue(link: GithubLink): void }) {
   const drafts = draftsOf(useConnection());
   const env = useDraftsEnv();
+  const moves = useMoves();
   const [open, setOpen] = props.open ?? createSignal(false);
   const [editing, setEditing] = createSignal(false);
   const [title, setTitle] = createSignal("");
@@ -111,6 +113,8 @@ function Ready(props: { draft: IssueDraft; open?: Open; onOpenIssue(link: Github
 
   const shown = () => ({ ...props.draft, ...saving() });
   const state = () => (busy() === "discard" ? "discarded" : props.draft.state);
+  /** Open to the owner here: the core takes nothing for a draft whose session is on another device or on its way. */
+  const live = () => state() === "draft" && moves.placeOf(props.draft.thread_id ?? "") === undefined;
   const repo = () => env.repoOf(props.draft.project_id);
   const posted = () => (state() === "posted" ? props.draft.posted : undefined);
   // Posting sends the core's copy, so it waits for an edit to be saved and the save to land.
@@ -175,7 +179,7 @@ function Ready(props: { draft: IssueDraft; open?: Open; onOpenIssue(link: Github
           </Show>
           <span class="draft-title">{shown().title}</span>
           <span class="draft-acts">
-            <Show when={state() === "draft"}>
+            <Show when={live()}>
               <Button kind="primary" size="sm" disabled={postHeld()} onClick={() => act("post")}>
                 {busy() === "post" ? "Posting…" : "Post"}
               </Button>
@@ -213,7 +217,7 @@ function Ready(props: { draft: IssueDraft; open?: Open; onOpenIssue(link: Github
         <Show when={open()}>
           <div class="draft-body">
             <Show
-              when={editing() && state() === "draft"}
+              when={editing() && live()}
               fallback={
                 <>
                   <div class="draft-text">
@@ -225,7 +229,7 @@ function Ready(props: { draft: IssueDraft; open?: Open; onOpenIssue(link: Github
                     <Show
                       when={posted()}
                       fallback={
-                        <>
+                        <Show when={live()} fallback={<span class="draft-hint">Not posted</span>}>
                           <span class="draft-hint">{repo() === undefined ? "Draft" : `Draft · goes to ${repo()}`}</span>
                           <Button kind="ghost" size="sm" disabled={busy() !== undefined} onClick={() => act("discard")}>
                             Discard
@@ -237,7 +241,7 @@ function Ready(props: { draft: IssueDraft; open?: Open; onOpenIssue(link: Github
                           <Button kind="primary" size="sm" disabled={postHeld()} onClick={() => act("post")}>
                             {busy() === "post" ? "Posting…" : "Post"}
                           </Button>
-                        </>
+                        </Show>
                       }
                     >
                       {(link) => (

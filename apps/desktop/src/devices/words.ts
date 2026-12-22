@@ -1,5 +1,5 @@
-import type { Move } from "../protocol/Move";
 import type { RunningThing } from "../protocol/RunningThing";
+import type { Going } from "../state/sessions";
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
@@ -25,15 +25,14 @@ export function minutesLeft(until: number, now: number): string {
 }
 
 /** What stopping Feresa on this device does to a move under way. */
-export function whenStopped(move: Move, title: string): string {
-  const handing = move.phase.type === "handing_over";
-  if (move.arriving !== undefined)
+export function whenStopped({ title, device, arriving, handing }: Going): string {
+  if (arriving)
     return handing
-      ? `“${title}” is arriving from ${move.device} and may already belong to this PC. It finishes arriving once Feresa runs here again.`
-      : `The move of “${title}” from ${move.device} stops, and the session stays on ${move.device}.`;
+      ? `“${title}” is arriving from ${device} and may already belong to this PC. It finishes arriving once Feresa runs here again.`
+      : `The move of “${title}” from ${device} stops, and the session stays on ${device}.`;
   return handing
-    ? `${move.device} is taking over “${title}” and cannot start it until Feresa runs on this PC again.`
-    : `The move of “${title}” to ${move.device} is called off, and the session stays here.`;
+    ? `${device} is taking over “${title}” and cannot start it until Feresa runs on this PC again.`
+    : `The move of “${title}” to ${device} is called off, and the session stays here.`;
 }
 
 function runningFor(ms: number): string {

@@ -4,7 +4,7 @@ import type { Attempt } from "../flows/Notice";
 import { detectHost, type UpdateReady, type UpdateShell } from "../shell/host";
 import type { AppState } from "./app";
 import { type Activity, createActivity, quiet } from "./idle";
-import { countWorking } from "./sessions";
+import { countWorking, type Going } from "./sessions";
 
 /** "2 agents working, 1 session moving, 1 terminal", for the confirm before the core restarts. */
 export function runningSummary(agents: number, terminals: number, moves = 0): string {
@@ -76,11 +76,13 @@ export interface Updater {
   ready: Accessor<UpdateReady | undefined>;
   /** A window-only update waiting for a quiet moment to put itself in; nothing is shown for it. */
   waiting: Accessor<boolean>;
-  /** An update that restarts the core, held until nothing runs. */
+  /** An update that restarts the core, held until nothing runs; one that hands over, until it breaks no move. */
   waitingForQuiet: Accessor<boolean>;
   waitForQuiet(): void;
   /** What a core restart would interrupt; empty when nothing runs. */
   running(): Promise<string>;
+  /** Whether putting the staged update in now would stop something, so the owner is asked first. */
+  interrupts(): boolean;
   /** With the core, a seamless update hands its agents and terminals over; any other restarts it. */
   apply(withCore: boolean): Promise<void>;
 }
@@ -102,8 +104,8 @@ export function createUpdater(
     /** Reports a window-only update that failed to put itself in. */
     attempt?: Attempt;
     activity?: Activity;
-    /** How many sessions are on their way to another device or from one. */
-    moving?: () => number;
+    /** The sessions on their way to another device or from one. */
+    moving?: () => Going[];
   } = {},
 ): Updater {
   const [ready, setReady] = createSignal<UpdateReady>();
@@ -141,11 +143,16 @@ export function createUpdater(
     return status !== undefined && !status.with_core && failedBuild() !== status.built_ms;
   };
 
+  const moving = () => options.moving?.() ?? [];
+  /** Agents and terminals live on in the helper, but a new core undoes a move that is before its hand-over. */
+  const breaksMove = () => moving().some((move) => !move.handing);
+
   async function apply(withCore: boolean, takeOver: boolean) {
     // A core that cannot be asked to stop would still hold the data folder when the new one starts.
     if (withCore && conn.state() !== "open")
       throw new Error("Feresa's core is not answering. Update once it is back.");
     const seamless = withCore && ready()?.seamless === true;
+    const broke = withCore && breaksMove();
     await shell.swapUpdate(withCore);
     let handedOver = false;
     if (withCore) {
@@ -157,7 +164,7 @@ export function createUpdater(
         throw error;
       }
     }
-    leaveHandover({ ...options.keep?.(), nothingStopped: !withCore || handedOver });
+    leaveHandover({ ...options.keep?.(), nothingStopped: !withCore || (handedOver && !broke) });
     try {
       await shell.relaunch(takeOver);
     } catch (error) {
@@ -211,8 +218,10 @@ export function createUpdater(
       sessions.map((s) => conn.request("terminal.list", { session_id: s.id }).catch(() => [])),
     );
     const terminals = lists.flat().filter((t) => t.status === "running").length;
-    return runningSummary(agents, terminals, options.moving?.() ?? 0);
+    return runningSummary(agents, terminals, moving().length);
   }
+
+  const nothingInTheWay = async () => (ready()?.seamless ? !breaksMove() : (await running()) === "");
 
   const [waitingForQuiet, setWaitingForQuiet] = createSignal(false);
   createEffect(() => {
@@ -221,9 +230,9 @@ export function createUpdater(
     const timer = setInterval(() => {
       if (looking) return;
       looking = true;
-      void running()
-        .then((now) => {
-          if (now !== "" || !waitingForQuiet()) return;
+      void nothingInTheWay()
+        .then((free) => {
+          if (!free || !waitingForQuiet()) return;
           setWaitingForQuiet(false);
           return attempt("Feresa could not update.", () => apply(true, failedBuild() === undefined));
         })
@@ -238,6 +247,10 @@ export function createUpdater(
     waitingForQuiet,
     waitForQuiet: () => setWaitingForQuiet(true),
     running,
+    interrupts() {
+      const status = ready();
+      return status !== undefined && status.with_core && (!status.seamless || breaksMove());
+    },
     apply: (withCore) => apply(withCore, failedBuild() === undefined),
   };
 }

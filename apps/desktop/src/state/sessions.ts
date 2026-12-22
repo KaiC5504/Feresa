@@ -32,14 +32,45 @@ export function statusHere(session: Session): SessionStatus {
   return session.place === undefined ? session.status : "idle";
 }
 
+/** A move under way as the window tells it. */
+export type Going = {
+  sessionId: string;
+  title: string;
+  /** The other device. */
+  device: string;
+  arriving: boolean;
+  /** Past the point where stopping Feresa would undo it. */
+  handing: boolean;
+};
+
+/**
+ * Every move under way: those listed, and those only a session's place tells of while the list has not
+ * come. The core says "moved" from the hand-over on, so an unlisted one that is moving is still before it.
+ */
+export function movesUnderWay(moves: Move[], sessions: Session[]): Going[] {
+  const listed = moves.map(({ session_id, device, arriving, phase }) => ({
+    sessionId: session_id,
+    title: arriving?.title ?? sessions.find((s) => s.id === session_id)?.title ?? "the session",
+    device,
+    arriving: arriving !== undefined,
+    handing: phase.type === "handing_over",
+  }));
+  const unlisted = sessions.flatMap(({ id, title, place }) =>
+    place?.type !== "moving" || moves.some((m) => m.session_id === id)
+      ? []
+      : [{ sessionId: id, title, device: place.device, arriving: false, handing: false }],
+  );
+  return [...listed, ...unlisted];
+}
+
 const worksHere = ({ place, status }: Session) => place === undefined && (status === "running" || status === "needs_you");
 
 /** How many sessions have an agent at work here, or waiting on the owner; those on the move are not among them. */
 export const countWorking = (sessions: Session[]) => sessions.filter(worksHere).length;
 
-/** How many sessions besides `sessionId` still need this device: at work on it, or in one of the `moves` under way. */
-export function countStillHere(sessions: Session[], moves: Move[], sessionId: string): number {
-  const ids = new Set([...sessions.filter(worksHere).map((s) => s.id), ...moves.map((m) => m.session_id)]);
+/** How many sessions besides `sessionId` still need this device: at work on it, or on the move. */
+export function countStillHere(sessions: Session[], going: Going[], sessionId: string): number {
+  const ids = new Set([...sessions.filter(worksHere).map((s) => s.id), ...going.map((g) => g.sessionId)]);
   ids.delete(sessionId);
   return ids.size;
 }
