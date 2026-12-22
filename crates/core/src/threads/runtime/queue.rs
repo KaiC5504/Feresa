@@ -9,7 +9,7 @@ use feresa_protocol::{
 };
 use tokio::time::Instant;
 
-use super::{Cut, KILL_WAIT, ThreadTask, Work, images};
+use super::{Cut, Halted, KILL_WAIT, ThreadTask, Work, images};
 use crate::threads::notices;
 
 /// How soon an agent that did not take a message is offered it again.
@@ -117,8 +117,17 @@ impl ThreadTask {
     }
 
     pub(super) fn started_on(&mut self, id: &ItemId) {
-        if matches!(self.work, Work::Asked(_) | Work::Turn(None)) {
-            self.work = Work::Turn(Some(id.clone()));
+        match &self.work {
+            Work::Asked(_) | Work::Turn(None) => self.work = Work::Turn(Some(id.clone())),
+            // Another in its place is not what the owner stopped.
+            Work::Stopped(Halted::Before(stopped)) => {
+                self.work = if stopped == id {
+                    Work::Stopped(Halted::Turn)
+                } else {
+                    Work::Turn(Some(id.clone()))
+                };
+            }
+            _ => {}
         }
     }
 
@@ -132,6 +141,10 @@ impl ThreadTask {
     }
 
     pub(super) async fn dropped(&mut self, id: &ItemId) {
+        if !self.unread.contains(id) {
+            // Stopped by the owner meanwhile.
+            return;
+        }
         self.unread.retain(|unread| unread != id);
         self.set_waiting(id, true, false).await;
         if !self.busy() {
@@ -139,13 +152,32 @@ impl ThreadTask {
         }
     }
 
-    /// The owner stopped the message the turn was opened for before the agent started on it.
-    pub(super) async fn stopped(&mut self, id: &ItemId) {
-        self.unread.retain(|unread| unread != id);
-        if self.work == Work::Asked(id.clone()) {
-            self.work = Work::Turn(None);
+    /// The owner stops what the agent is at. Whichever way the agent ends, no other goes on with it.
+    pub(super) async fn stop_work(&mut self) {
+        if self.carrying_on() {
+            self.unqueue(None).await;
         }
-        self.unqueue(Some(id)).await;
+        let asked = match &self.work {
+            Work::Asked(id) => Some(id.clone()),
+            _ => None,
+        };
+        self.stopped(asked).await;
+    }
+
+    /// The agent has the owner's stop, which was for this message when it had not started on it.
+    /// A stop that found the turn over is for nothing the agent was asked since.
+    pub(super) async fn stopped(&mut self, message: Option<ItemId>) {
+        if let Some(id) = message {
+            self.unread.retain(|unread| *unread != id);
+            self.unqueue(Some(&id)).await;
+            if self.work == Work::Asked(id.clone()) {
+                self.work = Work::Stopped(Halted::Before(id));
+            }
+        } else if matches!(self.work, Work::Turn(_)) {
+            self.work = Work::Stopped(Halted::Turn);
+        } else if matches!(self.work, Work::CarryOn(_)) {
+            self.work = Work::Stopped(Halted::CarryOn);
+        }
     }
 
     /// The turn is over and its agent lives on, with the messages behind it.

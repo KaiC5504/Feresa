@@ -56,8 +56,9 @@ pub enum Effect {
     Taken(ItemId),
     /// The CLI dropped a message before it started on it.
     Dropped(ItemId),
-    /// The owner stopped the turn opened for a message before the CLI started on it.
-    Stopped(ItemId),
+    /// The owner's stop went out, with the message the turn was opened for when the CLI had not
+    /// started on it.
+    Stopped(Option<ItemId>),
     /// The CLI's context report, or `None` when it refused to give one.
     Context(Option<ContextReport>),
     /// The version of Claude Code running, from its reply to initialize.
@@ -406,14 +407,13 @@ impl Mapper {
 
     /// The owner stops the running turn, and with it the message it was opened for.
     pub(super) fn stop_turn(&mut self, out: &mut Vec<Effect>) {
-        let Some(turn) = self.turn.as_mut() else {
-            return;
-        };
-        turn.stopped = true;
-        let own = |m: &Waiting| !turn.begun && turn.message.as_ref() == Some(&m.uuid);
-        if let Some(at) = self.waiting.iter().position(own) {
-            out.push(Effect::Stopped(self.waiting.remove(at).item_id));
-        }
+        let own = self.turn.as_mut().and_then(|turn| {
+            turn.stopped = true;
+            let own = |m: &Waiting| !turn.begun && turn.message.as_ref() == Some(&m.uuid);
+            self.waiting.iter().position(own)
+        });
+        let message = own.map(|at| self.waiting.remove(at).item_id);
+        out.push(Effect::Stopped(message));
     }
 
     /// The CLI started on a message. When it is another than the turn was opened for, the CLI let go
@@ -2676,7 +2676,7 @@ mod tests {
         effects
             .iter()
             .filter_map(|effect| match effect {
-                Effect::Stopped(id) => Some(id.0.as_str()),
+                Effect::Stopped(Some(id)) => Some(id.0.as_str()),
                 _ => None,
             })
             .collect()

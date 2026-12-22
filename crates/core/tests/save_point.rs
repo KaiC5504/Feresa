@@ -969,3 +969,91 @@ async fn a_message_answered_before_a_core_change_does_not_count_as_unanswered() 
     drop(next);
     lab.finish(second).await;
 }
+
+#[derive(Debug, Clone, Copy)]
+enum End {
+    Death,
+    Freeze,
+}
+
+/// The next core hears of the stop from the agent's records alone, before or after its save.
+#[tokio::test]
+async fn a_turn_stopped_before_a_core_change_is_not_carried_on_after_it() {
+    for end in [End::Death, End::Freeze] {
+        for (resuming, saved) in [(false, false), (false, true), (true, false), (true, true)] {
+            let case = format!("{end:?}, resuming: {resuming}, saved: {saved}");
+            let (mut lab, first, mut a) = Lab::new().await;
+            a.open(&lab.thread).await;
+            a.send(&lab.thread, "Build it").await;
+            let mut agent = lab.agent().await;
+            let Input::Send { item_id, .. } = agent.input().await else {
+                panic!("the message comes first");
+            };
+            let mut said = vec![
+                Output::AgentSession("session-1".into()),
+                Output::Event(turn_started("t1")),
+                Output::Taken(item_id),
+            ];
+            for output in said.clone() {
+                agent.send(output).await;
+            }
+            agent.mark(at(1)).await;
+            lab.saved_at(at(1)).await;
+            if resuming {
+                agent.exits().await;
+                agent = lab.agent().await;
+                said.clear();
+            }
+            a.call::<ThreadStop>(ThreadStopParams {
+                thread_id: lab.thread.clone(),
+            })
+            .await
+            .unwrap();
+            assert_eq!(agent.input().await, Input::Stop);
+            lab.hand_over(first, agent).await;
+
+            if saved {
+                said.push(Output::Stopped(None));
+            }
+            *lab.driver.silent.lock().unwrap() = said;
+            let second = lab.start().await;
+            let mut agent = lab.agent().await;
+            assert!(agent.saved.is_some(), "a new agent was started: {case}");
+            if !saved {
+                agent.send(Output::Stopped(None)).await;
+                agent.mark(at(2)).await;
+                lab.saved_at(at(2)).await;
+            }
+            match end {
+                End::Death => agent.exits().await,
+                End::Freeze => {
+                    let moving = SessionPlace::Moving {
+                        device: "Laptop".into(),
+                    };
+                    lab.put(&second, moving).await;
+                    let ending = tokio::spawn(async move {
+                        assert_eq!(agent.input().await, Input::Kill);
+                        agent.exits().await;
+                    });
+                    let core = second.core.clone();
+                    let frozen = core.threads.freeze(&core, &lab.session).await.unwrap();
+                    assert!(!frozen[0].cut_off, "{case}");
+                    ending.await.unwrap();
+                    lab.put(&second, SessionPlace::Here).await;
+                }
+            }
+            let mut client = Client::connect(&second).await;
+            let deadline = tokio::time::Instant::now() + TIMEOUT;
+            while client.open(&lab.thread).await.thread.status != ThreadStatus::Idle {
+                assert!(tokio::time::Instant::now() < deadline, "not idle: {case}");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert!(lab.agents.try_recv().is_err(), "carried on: {case}");
+            client.send(&lab.thread, "Go on").await;
+            let mut next = lab.agent().await;
+            assert_eq!(next.message().await, "Go on", "{case}");
+            drop(next);
+            lab.finish(second).await;
+        }
+    }
+}
