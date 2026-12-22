@@ -11,7 +11,7 @@ use std::time::Duration;
 use tauri::Url;
 use ureq::Agent;
 
-use super::ask::{self, Answer, Check, Trouble};
+use super::ask::{self, Check, Trouble};
 use super::files::{Files, Side};
 use super::plan::{Plan, SMALLEST};
 use super::run::Event;
@@ -41,7 +41,7 @@ pub struct Round {
     cookies: Arc<dyn Cookies>,
     /// Where the server last sent a connection on to.
     address: Mutex<Url>,
-    check: Option<Check>,
+    check: Check,
     size: u64,
     files: Files,
     pub sheet: Mutex<Sheet>,
@@ -68,7 +68,7 @@ impl Round {
     pub fn new(
         request: Request,
         cookies: Arc<dyn Cookies>,
-        check: Option<Check>,
+        check: Check,
         files: Files,
         data: File,
         plan: Plan,
@@ -91,21 +91,24 @@ impl Round {
 
     pub fn work(&self, worker: u64, place: u64, agent: &Agent, events: &Sender<Event>) -> Outcome {
         let address = lock(&self.address).clone();
-        let check = self.check.as_ref();
+        let check = &self.check;
         let asked = ask::from(agent, &self.request, &*self.cookies, &address, place, check);
-        let (reached, response) = match asked {
-            Ok(answered) => answered,
+        let right = asked.and_then(|(reached, response)| {
+            ask::judge(&response, place, self.size, check)?;
+            Ok((reached, response))
+        });
+        let (reached, response) = match right {
+            Ok(right) => right,
             Err(Trouble::Refused) => return Outcome::Refused,
+            Err(Trouble::Busy(wait)) => return Outcome::Busy(wait),
             Err(Trouble::Lost | Trouble::Unusable) => {
                 return self.not_from(&address, Outcome::Lost);
             }
+            Err(Trouble::Changed) => return self.not_from(&address, Outcome::Changed),
+            Err(Trouble::Answered(status)) => {
+                return self.not_from(&address, Outcome::Error(status));
+            }
         };
-        match ask::judge(&response, place, self.size, check) {
-            Answer::Part => {}
-            Answer::Busy(wait) => return Outcome::Busy(wait),
-            Answer::Changed => return self.not_from(&address, Outcome::Changed),
-            Answer::Other(status) => return self.not_from(&address, Outcome::Error(status)),
-        }
         let open = {
             let mut sheet = lock(&self.sheet);
             sheet.open += 1;

@@ -4,6 +4,7 @@
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -12,12 +13,12 @@ use std::time::{Duration, Instant};
 
 use tauri::Url;
 
-use super::ask::{self, Trouble};
-use super::crew::{Crew, backoff};
-use super::files::{self, Files, Side};
+use super::ask::{self, Check, Trouble};
+use super::crew::{Crew, MOST_ERRORS, backoff};
+use super::files::{self, Files, Marked, Side};
 use super::plan::Plan;
 use super::round::{Outcome, Round};
-use super::{Cookies, Fetch, Pace, Progress, Request, Stage, State, lock, proxy};
+use super::{Cookies, Fetch, Pace, Progress, Request, Stage, Standing, State, clear, lock, proxy};
 
 /// How often the server may have another version of the file before the download gives up.
 const MOST_VERSIONS: u32 = 5;
@@ -28,6 +29,8 @@ const ASLEEP: Duration = Duration::from_secs(10);
 
 const NO_SPACE: &str = "There is not enough space on the disk.";
 const NOT_WRITTEN: &str = "The file could not be written.";
+const TOO_LONG: &str = "The file's name is too long for this folder.";
+const UNEXPECTED: &str = "The download stopped unexpectedly.";
 
 pub enum Event {
     Pause,
@@ -49,11 +52,17 @@ enum Stop {
     Fail(String),
     /// Nothing of it is worth keeping.
     Refuse(String),
+    /// There is no such download any more, and what has its name now is not ours.
+    Gone,
 }
 
 impl Stop {
     fn fail(reason: &str) -> Stop {
         Stop::Fail(reason.to_string())
+    }
+
+    fn answered(status: u16) -> Stop {
+        Stop::Fail(format!("The server answered {status}."))
     }
 
     fn disk(err: &io::Error) -> Stop {
@@ -72,10 +81,13 @@ pub fn begin(
     report: impl Fn(Progress) + Send + 'static,
 ) -> Fetch {
     let (sender, events) = channel();
-    let stage = Arc::new(Mutex::new(Stage::Running));
+    let standing = Arc::new(Mutex::new(Standing {
+        stage: Stage::Running,
+        cancelled: false,
+    }));
     let fetch = Fetch {
         events: sender.clone(),
-        stage: stage.clone(),
+        standing: standing.clone(),
     };
     thread::spawn(move || {
         let (side, target, files) = match job {
@@ -85,19 +97,19 @@ pub fn begin(
         let mut run = Run {
             side,
             target,
+            files,
             cookies,
             pace,
             events,
             sender,
+            standing,
             next_worker: 0,
             report: Box::new(report),
         };
-        run.report(run.side.received(), 0, State::Running);
-        let end = match files {
-            Some(files) => run.go_on(&files).map_err(|stop| (stop, Some(files))),
-            None => run.start(),
-        };
-        run.leave(end, &stage);
+        // The caller's own `report` runs in here too, and `cancel` has to work after any panic.
+        let end = catch_unwind(AssertUnwindSafe(|| run.whole()))
+            .unwrap_or_else(|_| Err(Stop::fail(UNEXPECTED)));
+        run.leave(end);
     });
     fetch
 }
@@ -105,16 +117,22 @@ pub fn begin(
 struct Run {
     side: Side,
     target: PathBuf,
+    /// Known once their name is taken.
+    files: Option<Files>,
     cookies: Arc<dyn Cookies>,
     pace: Pace,
     events: Receiver<Event>,
     sender: Sender<Event>,
+    standing: Arc<Mutex<Standing>>,
     next_worker: u64,
     report: Box<dyn Fn(Progress) + Send>,
 }
 
 impl Run {
     fn report(&self, received: u64, bytes_per_second: u64, state: State) {
+        if self.cancelled() && !matches!(state, State::Done(_)) {
+            return;
+        }
         (self.report)(Progress {
             received,
             total: self.side.size,
@@ -123,48 +141,69 @@ impl Run {
         });
     }
 
-    fn start(&mut self) -> Result<PathBuf, (Stop, Option<Files>)> {
-        if !Files::have_room_for(&self.target, self.side.size) {
-            return Err((Stop::fail(NO_SPACE), None));
+    fn cancelled(&self) -> bool {
+        lock(&self.standing).cancelled
+    }
+
+    fn whole(&mut self) -> Result<PathBuf, Stop> {
+        self.report(self.side.received(), 0, State::Running);
+        match self.files.clone() {
+            Some(files) => self.go_on(&files),
+            None => self.start(),
         }
-        let files = Files::reserve(&self.target).map_err(|err| (Stop::disk(&err), None))?;
+    }
+
+    fn start(&mut self) -> Result<PathBuf, Stop> {
+        if !Files::fit(&self.target) {
+            return Err(Stop::fail(TOO_LONG));
+        }
+        if !Files::have_room_for(&self.target, self.side.size) {
+            return Err(Stop::fail(NO_SPACE));
+        }
+        let files = Files::reserve(&self.target).map_err(|err| Stop::disk(&err))?;
+        self.files = Some(files.clone());
         let laid_out = files.claim().and_then(|part| {
             files.save(&self.side)?;
             files::lay_out(&part, self.side.size)?;
             Ok(part)
         });
-        let done = match laid_out {
+        match laid_out {
             Ok(part) => self.fetch(&files, part),
             Err(err) => match Stop::disk(&err) {
                 Stop::Fail(reason) => Err(Stop::Refuse(reason)),
                 other => Err(other),
             },
-        };
-        done.map_err(|stop| (stop, Some(files)))
+        }
     }
 
     fn go_on(&mut self, files: &Files) -> Result<PathBuf, Stop> {
         let part = files.claim().or_else(|err| match err.kind() {
             // Its data is gone, and the side file alone is enough to start over.
-            io::ErrorKind::NotFound => {
-                self.side.void();
+            io::ErrorKind::NotFound if files.side().exists() => {
                 File::create_new(files.part()).and_then(|_| files.claim())
             }
             _ => Err(err),
         });
-        let part = part.map_err(|err| Stop::disk(&err))?;
+        let part = part.map_err(|err| match err.kind() {
+            io::ErrorKind::NotFound => Stop::Gone,
+            _ => Stop::disk(&err),
+        })?;
+        // The caller's list can be from before the files were removed or fetched further.
+        self.side = files
+            .load()
+            .filter(|side| side.url == self.side.url)
+            .ok_or(Stop::Gone)?;
         if self.side.left.is_empty() {
             return self.finish(files, part);
         }
-        if self.side.check.is_none() {
+        let url = self.request()?.url;
+        if self.aside(move || proxy::applies(&url))? {
+            return Err(Stop::fail(
+                "Windows now uses a proxy. Start this download again from its page.",
+            ));
+        }
+        if !self.side.check.as_ref().is_some_and(Check::lasts) {
             self.start_over(files, &part)?;
-        } else {
-            let url = self.request()?.url;
-            if self.aside(move || proxy::applies(&url))? {
-                return Err(Stop::fail(
-                    "Windows now uses a proxy. Start this download again from its page.",
-                ));
-            }
         }
         self.fetch(files, part)
     }
@@ -201,26 +240,41 @@ impl Run {
     fn start_over(&mut self, files: &Files, part: &File) -> Result<(), Stop> {
         let request = self.request()?;
         let since = Instant::now();
+        let mut errors = 0;
         let found = loop {
             let (request, cookies) = (request.clone(), self.cookies.clone());
             let pace = self.pace.clone();
-            match self.aside(move || ask::look(&request, &*cookies, &pace))? {
+            let wait = match self.aside(move || ask::look(&request, &*cookies, &pace))? {
                 Ok(found) => break found,
                 Err(Trouble::Unusable) => {
                     return Err(Stop::fail(
-                        "The server no longer sends this file. Start it again from its page.",
+                        "The server no longer sends this file in parts. Start it again from its \
+                         page.",
                     ));
                 }
-                Err(_) if since.elapsed() >= self.pace.lost => return Err(Stop::Pause),
-                Err(_) => self.wait(backoff(since))?,
+                Err(Trouble::Answered(status)) if (400..500).contains(&status) => {
+                    errors += 1;
+                    if errors >= MOST_ERRORS {
+                        return Err(Stop::answered(status));
+                    }
+                    None
+                }
+                Err(Trouble::Busy(wait)) => wait,
+                Err(_) => None,
+            };
+            let left = self.pace.lost.saturating_sub(since.elapsed());
+            if left.is_zero() {
+                return Err(Stop::Pause);
             }
+            self.wait(wait.unwrap_or_default().max(backoff(since)).min(left))?;
         };
-        if found.check.is_some() && found.check == self.side.check && found.size == self.side.size {
+        let same = |check: &Check| check.surely_same(&found.check);
+        if self.side.check.as_ref().is_some_and(same) && found.size == self.side.size {
             return Ok(());
         }
         self.side.size = found.size;
         self.side.void();
-        self.side.check = found.check;
+        self.side.check = Some(found.check);
         // Saved first: a side file must never describe the old data as the new version's.
         files
             .save(&self.side)
@@ -243,9 +297,7 @@ impl Run {
         while !working.is_finished() {
             self.wait(Duration::from_millis(20))?;
         }
-        working
-            .join()
-            .map_err(|_| Stop::fail("The download stopped unexpectedly."))
+        working.join().map_err(|_| Stop::fail(UNEXPECTED))
     }
 
     fn wait(&mut self, time: Duration) -> Result<(), Stop> {
@@ -264,6 +316,9 @@ impl Run {
 
     /// Fetches everything that is left; false when the server has another version of the file.
     fn connect(&mut self, files: &Files, start: usize, most: usize) -> Result<bool, Stop> {
+        let Some(check) = self.side.check.clone() else {
+            return Ok(false);
+        };
         let plan = Plan::from_left(&self.side.left, self.side.size);
         let plan = match plan {
             Some(plan) if self.side.received() > 0 => plan,
@@ -273,14 +328,16 @@ impl Run {
         let round = Arc::new(Round::new(
             request,
             self.cookies.clone(),
-            self.side.check.clone(),
+            check,
             files.clone(),
             files.open().map_err(|err| Stop::disk(&err))?,
             plan,
         ));
         let mut crew = Crew::new(start, self.pace.more, most);
         let mut saving = None;
-        let end = self.watch_over(&round, &mut crew, &mut saving);
+        // Caught here, since the connections have to stop before anything else is done.
+        let watching = AssertUnwindSafe(|| self.watch_over(&round, &mut crew, &mut saving));
+        let end = catch_unwind(watching).unwrap_or_else(|_| Err(Stop::fail(UNEXPECTED)));
         round.stop(crew.workers);
         if let Some(saving) = saving {
             let _ = saving.join();
@@ -320,7 +377,8 @@ impl Run {
                 crew.workers.insert(worker, agent.clone());
                 let (round, events) = (round.clone(), self.sender.clone());
                 thread::spawn(move || {
-                    let outcome = round.work(worker, place, &agent, &events);
+                    let working = AssertUnwindSafe(|| round.work(worker, place, &agent, &events));
+                    let outcome = catch_unwind(working).unwrap_or(Outcome::Lost);
                     lock(&round.sheet).plan.release(worker);
                     let _ = events.send(Event::Ended(worker, outcome));
                 });
@@ -345,7 +403,7 @@ impl Run {
                         Outcome::Refused | Outcome::Lost => crew.lost(),
                         Outcome::Error(status) => {
                             if crew.answered_with_error(status) {
-                                return Err(Stop::Fail(format!("The server answered {status}.")));
+                                return Err(Stop::answered(status));
                             }
                         }
                     }
@@ -398,15 +456,18 @@ impl Run {
         let watching = files.claim_unwritten().map_err(|err| Stop::disk(&err))?;
         let name = files.target.file_name().unwrap_or_default();
         let source = &self.side.url;
-        let fine = (self.pace.mark)(&files.part(), &name.to_string_lossy(), source);
+        let marked = (self.pace.mark)(&files.part(), &name.to_string_lossy(), source);
         // A scanner may have taken the file away and said nothing.
-        if !fine || !files.part().exists() {
+        if marked == Marked::Refused || !files.part().exists() {
             return Err(Stop::Refuse("Windows blocked this file.".to_string()));
         }
-        while let Ok(event) = self.events.try_recv() {
-            if let Event::Cancel = event {
-                return Err(Stop::Cancel);
-            }
+        if marked == Marked::Unchecked {
+            return Err(Stop::fail(
+                "Windows could not check this file, so it keeps its unfinished name.",
+            ));
+        }
+        if self.cancelled() {
+            return Err(Stop::Cancel);
         }
         let path = files.take_name().map_err(|err| Stop::disk(&err))?;
         drop(watching);
@@ -415,36 +476,35 @@ impl Run {
     }
 
     /// Reports the end once nothing here touches the files any more.
-    fn leave(&self, end: Result<PathBuf, (Stop, Option<Files>)>, stage: &Mutex<Stage>) {
-        let mut stage = lock(stage);
-        let cancelled = self
-            .events
-            .try_iter()
-            .any(|event| matches!(event, Event::Cancel));
+    fn leave(&mut self, end: Result<PathBuf, Stop>) {
         let received = self.side.received();
-        let (files, state) = match end {
-            Ok(path) => (None, Some(State::Done(path))),
-            Err((stop, files)) => {
-                let (keep, state) = match stop {
-                    Stop::Pause => (true, Some(State::Paused)),
-                    Stop::Cancel => (false, None),
-                    Stop::Fail(reason) => (true, Some(State::Failed(reason))),
-                    Stop::Refuse(reason) => (false, Some(State::Failed(reason))),
-                };
-                match files {
-                    Some(files) if !keep || cancelled => {
-                        files.remove();
-                        (None, state.filter(|_| !cancelled))
-                    }
-                    files => (files, state.filter(|_| !cancelled)),
-                }
+        let (keep, state) = match end {
+            Ok(path) => {
+                lock(&self.standing).stage = Stage::Over;
+                self.report(received, 0, State::Done(path));
+                return;
+            }
+            Err(Stop::Pause) => (true, State::Paused),
+            // Not reported: `report` leaves out everything after a cancel.
+            Err(Stop::Cancel) => (false, State::Paused),
+            Err(Stop::Fail(reason)) => (true, State::Failed(reason)),
+            Err(Stop::Refuse(reason)) => (false, State::Failed(reason)),
+            Err(Stop::Gone) => {
+                self.files = None;
+                let reason = "This download is no longer there.";
+                (true, State::Failed(reason.to_string()))
             }
         };
-        *stage = files.map_or(Stage::Over, Stage::Left);
-        drop(stage);
-        if let Some(state) = state {
-            self.report(received, 0, state);
+        let mut standing = lock(&self.standing);
+        let unwanted = !keep || standing.cancelled;
+        let kept = self.files.take();
+        let (removed, left) = if unwanted { (kept, None) } else { (None, kept) };
+        standing.stage = left.map_or(Stage::Over, Stage::Left);
+        drop(standing);
+        if let Some(files) = removed {
+            clear(files, &self.standing);
         }
+        self.report(received, 0, state);
     }
 }
 

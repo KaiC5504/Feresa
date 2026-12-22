@@ -2,6 +2,7 @@
 
 use std::io;
 use std::sync::Arc;
+use std::thread;
 use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
@@ -22,45 +23,64 @@ use super::{Cookies, Pace, Request, proxy};
 
 const MAX_REDIRECTS: usize = 10;
 
-/// Tells one version of the file from another; what `If-Range` carries.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub enum Check {
-    Etag(String),
-    Modified(String),
+/// Longer than this no server means; some send a number that no clock can hold.
+const LONGEST_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// What the server says about the version of the file it has.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Check {
+    etag: Option<String>,
+    modified: Option<String>,
+    /// It was changed in the very second it was sent, and can change again within it.
+    just_modified: bool,
 }
 
 impl Check {
+    /// `None` when nothing would tell another version from this one.
     fn of(headers: &HeaderMap) -> Option<Check> {
-        if let Some(etag) = text(headers, ETAG)
-            && etag.starts_with('"')
-        {
-            return Some(Check::Etag(etag.to_string()));
-        }
-        // A file changed in the very second it was sent can change again within it.
-        text(headers, LAST_MODIFIED)
-            .filter(|&modified| text(headers, DATE) != Some(modified))
-            .map(|modified| Check::Modified(modified.to_string()))
-    }
-
-    fn value(&self) -> &str {
-        match self {
-            Check::Etag(value) | Check::Modified(value) => value,
-        }
-    }
-
-    /// Some servers send the part whatever `If-Range` says.
-    fn agrees(&self, headers: &HeaderMap) -> bool {
-        let header = match self {
-            Check::Etag(_) => ETAG,
-            Check::Modified(_) => LAST_MODIFIED,
+        let own = |name| text(headers, name).map(str::to_string);
+        let check = Check {
+            etag: own(ETAG),
+            modified: own(LAST_MODIFIED),
+            just_modified: text(headers, LAST_MODIFIED)
+                .is_some_and(|modified| text(headers, DATE) == Some(modified)),
         };
-        text(headers, header).is_none_or(|value| value == self.value())
+        (check.etag.is_some() || check.modified.is_some()).then_some(check)
+    }
+
+    fn strong_etag(&self) -> Option<&str> {
+        self.etag.as_deref().filter(|etag| etag.starts_with('"'))
+    }
+
+    /// What `If-Range` may carry: only this proves that not a byte is different.
+    fn strong(&self) -> Option<&str> {
+        let modified = self.modified.as_deref().filter(|_| !self.just_modified);
+        self.strong_etag().or(modified)
+    }
+
+    /// Whether bytes received before a pause may be used with what the server has now.
+    pub fn lasts(&self) -> bool {
+        self.strong().is_some()
+    }
+
+    pub fn surely_same(&self, other: &Check) -> bool {
+        self.lasts() && self.strong() == other.strong()
+    }
+
+    /// Asked of every answer: some servers send the part whatever `If-Range` says, and a weak
+    /// check never goes into it.
+    fn agrees(&self, headers: &HeaderMap) -> bool {
+        let same =
+            |name, seen: &Option<String>| seen.is_none() || text(headers, name) == seen.as_deref();
+        // With a strong `ETag` the time can still differ between two servers with the same file.
+        same(ETAG, &self.etag)
+            && (self.strong_etag().is_some() || same(LAST_MODIFIED, &self.modified))
     }
 }
 
 pub struct Found {
     pub size: u64,
-    pub check: Option<Check>,
+    pub check: Check,
 }
 
 /// Why there is no answer to go on with.
@@ -70,7 +90,13 @@ pub enum Trouble {
     Refused,
     /// No answer, or none that can be followed.
     Lost,
-    /// Not one that sends this file in parts.
+    /// Another version of the file, or no parts of it.
+    Changed,
+    /// Too many connections or requests, and how long to stay away.
+    Busy(Option<Duration>),
+    /// Any other status than the file.
+    Answered(u16),
+    /// Not one that sends this file in parts and says which version it is.
     Unusable,
 }
 
@@ -87,13 +113,20 @@ pub fn look(request: &Request, cookies: &dyn Cookies, pace: &Pace) -> Result<Fou
         None,
         &direct,
     )?;
+    if let Some(trouble) = turned_away(&first) {
+        return Err(trouble);
+    }
     let size = match part(&first) {
         Some((0, 0, size)) => size,
         _ => return Err(Trouble::Unusable),
     };
-    let check = Check::of(first.headers());
+    let check = Check::of(first.headers()).ok_or(Trouble::Unusable)?;
     // A body read to its end leaves the connection for the next request.
     let _ = first.into_body().read_to_vec();
+    if check.just_modified && check.strong_etag().is_none() {
+        // Some servers give the present time for every answer; after a second that shows.
+        thread::sleep(Duration::from_millis(1100));
+    }
     let last = size - 1;
     let range = format!("bytes={last}-");
     let (_, second) = follow(
@@ -102,13 +135,12 @@ pub fn look(request: &Request, cookies: &dyn Cookies, pace: &Pace) -> Result<Fou
         cookies,
         &url,
         &range,
-        check.as_ref(),
+        check.strong(),
         &direct,
     )?;
-    match judge(&second, last, size, check.as_ref()) {
-        Answer::Part => Ok(Found { size, check }),
-        _ => Err(Trouble::Unusable),
-    }
+    judge(&second, last, size, &check)?;
+    let check = Check::of(second.headers()).unwrap_or(check);
+    Ok(Found { size, check })
 }
 
 /// Asks for everything from `place` on. Also says which address answered.
@@ -118,10 +150,18 @@ pub fn from(
     cookies: &dyn Cookies,
     url: &Url,
     place: u64,
-    check: Option<&Check>,
+    check: &Check,
 ) -> Result<(Url, Response<Body>), Trouble> {
     let range = format!("bytes={place}-");
-    follow(agent, request, cookies, url, &range, check, &|_| true)
+    follow(
+        agent,
+        request,
+        cookies,
+        url,
+        &range,
+        check.strong(),
+        &|_| true,
+    )
 }
 
 fn follow(
@@ -130,7 +170,7 @@ fn follow(
     cookies: &dyn Cookies,
     url: &Url,
     range: &str,
-    check: Option<&Check>,
+    if_range: Option<&str>,
     allowed: &dyn Fn(&Url) -> bool,
 ) -> Result<(Url, Response<Body>), Trouble> {
     let mut url = url.clone();
@@ -144,8 +184,8 @@ fn follow(
             .get(url.as_str())
             .header(USER_AGENT, &request.user_agent)
             .header(RANGE, range);
-        if let Some(check) = check {
-            asked = asked.header(IF_RANGE, check.value());
+        if let Some(version) = if_range {
+            asked = asked.header(IF_RANGE, version);
         }
         if let Some(referer) = request
             .referer
@@ -226,43 +266,53 @@ fn tls() -> TlsConfig {
         .build()
 }
 
-#[derive(Debug, PartialEq)]
-pub enum Answer {
-    /// The bytes asked for, of the file this download is of.
-    Part,
-    /// Another version of the file, or no parts of it.
-    Changed,
-    /// Too many connections or requests, and how long to stay away.
-    Busy(Option<Duration>),
-    Other(u16),
+/// Whether the answer has the bytes from `place` on, of the version of the file this download is of.
+pub fn judge<B>(
+    response: &Response<B>,
+    place: u64,
+    size: u64,
+    check: &Check,
+) -> Result<(), Trouble> {
+    if let Some(trouble) = turned_away(response) {
+        return Err(trouble);
+    }
+    let headers = response.headers();
+    let right = if response.status() == StatusCode::OK {
+        // Some servers answer a request for everything like this, though they do send parts.
+        let length = text(headers, CONTENT_LENGTH).map(str::parse);
+        place == 0 && length == Some(Ok(size)) && plain(headers)
+    } else {
+        part(response).is_some_and(|(from, _, total)| from == place && total == size)
+    };
+    if right && check.agrees(headers) {
+        Ok(())
+    } else {
+        Err(Trouble::Changed)
+    }
 }
 
-pub fn judge<B>(response: &Response<B>, place: u64, size: u64, check: Option<&Check>) -> Answer {
-    let headers = response.headers();
+/// Any answer that says nothing about the file.
+fn turned_away<B>(response: &Response<B>) -> Option<Trouble> {
     match response.status() {
-        StatusCode::PARTIAL_CONTENT => {
-            let right =
-                part(response).is_some_and(|(from, _, total)| from == place && total == size);
-            if right && check.is_none_or(|check| check.agrees(headers)) {
-                Answer::Part
-            } else {
-                Answer::Changed
-            }
+        StatusCode::OK | StatusCode::PARTIAL_CONTENT | StatusCode::RANGE_NOT_SATISFIABLE => None,
+        StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE => {
+            let wait = text(response.headers(), RETRY_AFTER);
+            Some(Trouble::Busy(
+                wait.and_then(|wait| retry_after(wait, SystemTime::now())),
+            ))
         }
-        StatusCode::OK | StatusCode::RANGE_NOT_SATISFIABLE => Answer::Changed,
-        StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE => Answer::Busy(
-            text(headers, RETRY_AFTER).and_then(|wait| retry_after(wait, SystemTime::now())),
-        ),
-        other => Answer::Other(other.as_u16()),
+        other => Some(Trouble::Answered(other.as_u16())),
     }
+}
+
+fn plain(headers: &HeaderMap) -> bool {
+    text(headers, CONTENT_ENCODING).is_none_or(|coding| coding.eq_ignore_ascii_case("identity"))
 }
 
 /// The range a 206 says it has, first byte, last byte and the file's size, if the answer fits it.
 fn part<B>(response: &Response<B>) -> Option<(u64, u64, u64)> {
     let headers = response.headers();
-    let plain = text(headers, CONTENT_ENCODING)
-        .is_none_or(|coding| coding.eq_ignore_ascii_case("identity"));
-    if response.status() != StatusCode::PARTIAL_CONTENT || !plain {
+    if response.status() != StatusCode::PARTIAL_CONTENT || !plain(headers) {
         return None;
     }
     let (range, size) = text(headers, CONTENT_RANGE)?
@@ -278,8 +328,10 @@ fn part<B>(response: &Response<B>) -> Option<(u64, u64, u64)> {
 
 /// Seconds, or the date to come back at.
 fn retry_after(wait: &str, now: SystemTime) -> Option<Duration> {
-    if let Ok(seconds) = wait.trim().parse() {
-        return Some(Duration::from_secs(seconds));
+    let wait = wait.trim();
+    if !wait.is_empty() && wait.bytes().all(|byte| byte.is_ascii_digit()) {
+        let seconds = wait.parse().unwrap_or(u64::MAX);
+        return Some(Duration::from_secs(seconds).min(LONGEST_WAIT));
     }
     let mut parsed = SYSTEMTIME::default();
     let mut ticks = FILETIME::default();
@@ -292,8 +344,8 @@ fn retry_after(wait: &str, now: SystemTime) -> Option<Duration> {
     const UNIX_EPOCH_SECONDS: u64 = 11_644_473_600;
     let ticks = u64::from(ticks.dwHighDateTime) << 32 | u64::from(ticks.dwLowDateTime);
     let since_epoch = (ticks / 10_000_000).checked_sub(UNIX_EPOCH_SECONDS)?;
-    let at = SystemTime::UNIX_EPOCH + Duration::from_secs(since_epoch);
-    known.then(|| at.duration_since(now).unwrap_or_default())
+    let at = SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(since_epoch))?;
+    known.then(|| at.duration_since(now).unwrap_or_default().min(LONGEST_WAIT))
 }
 
 fn text(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
@@ -314,10 +366,12 @@ mod tests {
 
     #[test]
     fn every_part_has_to_be_the_one_asked_for() {
-        let etag = Check::Etag("\"a\"".to_string());
+        let headers =
+            |lines: &[(HeaderName, &str)]| Check::of(answer(206, lines).headers()).unwrap();
+        let etag = headers(&[(ETAG, "\"a\"")]);
         let range = |range| [(CONTENT_RANGE, range), (ETAG, "\"a\"")];
-        let judged = |response: Response<()>| judge(&response, 5, 10, Some(&etag));
-        assert_eq!(judged(answer(206, &range("bytes 5-9/10"))), Answer::Part);
+        let judged = |response: Response<()>| judge(&response, 5, 10, &etag);
+        assert_eq!(judged(answer(206, &range("bytes 5-9/10"))), Ok(()));
         for wrong in [
             "bytes 0-9/10",
             "bytes 5-9/11",
@@ -328,7 +382,7 @@ mod tests {
         ] {
             assert_eq!(
                 judged(answer(206, &range(wrong))),
-                Answer::Changed,
+                Err(Trouble::Changed),
                 "{wrong}"
             );
         }
@@ -337,30 +391,82 @@ mod tests {
             (CONTENT_ENCODING, "gzip"),
             (CONTENT_LENGTH, "4"),
         ] {
-            let lines = [(CONTENT_RANGE, "bytes 5-9/10"), extra];
-            assert_eq!(judged(answer(206, &lines)), Answer::Changed);
+            let mut lines = vec![(CONTENT_RANGE, "bytes 5-9/10"), extra];
+            if lines[1].0 != ETAG {
+                lines.push((ETAG, "\"a\""));
+            }
+            assert_eq!(judged(answer(206, &lines)), Err(Trouble::Changed));
         }
-        assert_eq!(judged(answer(206, &[])), Answer::Changed);
-        assert_eq!(judged(answer(200, &[])), Answer::Changed);
-        assert_eq!(judged(answer(403, &[])), Answer::Other(403));
-        assert_eq!(judged(answer(503, &[])), Answer::Busy(None));
-        let wait = Answer::Busy(Some(Duration::from_secs(7)));
+        let unnamed = [(CONTENT_RANGE, "bytes 5-9/10")];
+        assert_eq!(judged(answer(206, &unnamed)), Err(Trouble::Changed));
+        assert_eq!(judged(answer(200, &[])), Err(Trouble::Changed));
+        assert_eq!(judged(answer(403, &[])), Err(Trouble::Answered(403)));
+        assert_eq!(judged(answer(503, &[])), Err(Trouble::Busy(None)));
+        let wait = Err(Trouble::Busy(Some(Duration::from_secs(7))));
         assert_eq!(judged(answer(429, &[(RETRY_AFTER, "7")])), wait);
     }
 
     #[test]
-    fn only_a_header_that_tells_versions_apart_is_used() {
-        let check = |lines: &[(HeaderName, &str)]| Check::of(answer(206, lines).headers());
+    fn the_whole_file_is_the_part_from_its_start() {
+        let etag = Check::of(answer(200, &[(ETAG, "\"a\"")]).headers()).unwrap();
+        let whole =
+            |extra: &[(HeaderName, &str)], place| judge(&answer(200, extra), place, 10, &etag);
+        let right = [(CONTENT_LENGTH, "10"), (ETAG, "\"a\"")];
+        assert_eq!(whole(&right, 0), Ok(()));
+        assert_eq!(whole(&right, 5), Err(Trouble::Changed));
+        for wrong in [
+            vec![(ETAG, "\"a\"")],
+            vec![(CONTENT_LENGTH, "11"), (ETAG, "\"a\"")],
+            vec![(CONTENT_LENGTH, "10"), (ETAG, "\"b\"")],
+            vec![(CONTENT_LENGTH, "10")],
+            [&right[..], &[(CONTENT_ENCODING, "gzip")]].concat(),
+        ] {
+            assert_eq!(whole(&wrong, 0), Err(Trouble::Changed), "{wrong:?}");
+        }
+    }
+
+    #[test]
+    fn every_header_that_names_the_version_is_compared() {
+        let headers = |lines: &[(HeaderName, &str)]| answer(206, lines).into_parts().0.headers;
+        let check = |lines: &[(HeaderName, &str)]| Check::of(&headers(lines));
         let date = "Tue, 01 Dec 2026 10:00:00 GMT";
-        let modified = Some(Check::Modified(date.to_string()));
-        assert_eq!(
-            check(&[(ETAG, "\"a\""), (LAST_MODIFIED, date)]),
-            Some(Check::Etag("\"a\"".to_string()))
-        );
-        assert_eq!(check(&[(ETAG, "W/\"a\""), (LAST_MODIFIED, date)]), modified);
-        assert_eq!(check(&[(ETAG, "W/\"a\"")]), None);
-        assert_eq!(check(&[(LAST_MODIFIED, date), (DATE, date)]), None);
-        assert_eq!(check(&[]), None);
+        let later = "Wed, 02 Dec 2026 10:00:00 GMT";
+        let strong =
+            |lines: &[(HeaderName, &str)]| check(lines).unwrap().strong().map(str::to_string);
+        let etag = || (ETAG, "\"a\"");
+        let weak = || (ETAG, "W/\"a\"");
+        let modified = || (LAST_MODIFIED, date);
+        assert_eq!(strong(&[etag(), modified()]).as_deref(), Some("\"a\""));
+        assert_eq!(strong(&[weak(), modified()]).as_deref(), Some(date));
+        assert_eq!(strong(&[weak()]), None);
+        assert_eq!(strong(&[modified(), (DATE, date)]), None);
+        assert!(check(&[(DATE, date)]).is_none());
+
+        for (seen, now, same) in [
+            (vec![weak()], vec![weak()], true),
+            (vec![weak()], vec![(ETAG, "W/\"b\"")], false),
+            (vec![weak()], vec![], false),
+            (vec![etag()], vec![], false),
+            (
+                vec![etag(), modified()],
+                vec![etag(), (LAST_MODIFIED, later)],
+                true,
+            ),
+            (
+                vec![weak(), modified()],
+                vec![weak(), (LAST_MODIFIED, later)],
+                false,
+            ),
+            (
+                vec![modified(), (DATE, date)],
+                vec![(LAST_MODIFIED, later)],
+                false,
+            ),
+            (vec![modified(), (DATE, date)], vec![modified()], true),
+        ] {
+            let agrees = check(&seen).unwrap().agrees(&headers(&now));
+            assert_eq!(agrees, same, "{seen:?} {now:?}");
+        }
     }
 
     #[test]
@@ -416,5 +522,9 @@ mod tests {
         assert_eq!(seconds("Tue, 01 Dec 2026 10:00:30 GMT"), Some(30));
         assert_eq!(seconds("Tue, 01 Dec 2026 09:00:00 GMT"), Some(0));
         assert_eq!(seconds("soon"), None);
+        let day = Some(LONGEST_WAIT.as_secs());
+        assert_eq!(seconds("18446744073709551615"), day);
+        assert_eq!(seconds("99999999999999999999999"), day);
+        assert_eq!(seconds("Fri, 31 Dec 9999 23:59:59 GMT"), day);
     }
 }

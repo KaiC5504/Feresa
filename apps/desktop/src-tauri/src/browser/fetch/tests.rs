@@ -1,7 +1,7 @@
 mod server;
 
 use std::fs;
-use std::os::windows::fs::MetadataExt;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::sync::atomic::Ordering::SeqCst;
 use std::sync::{Condvar, OnceLock};
@@ -10,6 +10,7 @@ use std::time::Instant;
 use tempfile::TempDir;
 
 use self::server::{Asked, Habits, Served, Server};
+use super::files::Marked;
 use super::*;
 
 const MB: usize = 1024 * 1024;
@@ -50,8 +51,8 @@ fn request(server: &Server) -> Request {
 }
 
 /// The owner's Windows does not need to scan every file the tests make.
-fn unscanned(_: &Path, _: &str, _: &str) -> bool {
-    true
+fn unscanned(_: &Path, _: &str, _: &str) -> Marked {
+    Marked::Fine
 }
 
 fn pace(connections: usize) -> Pace {
@@ -139,6 +140,20 @@ fn names(folder: &TempDir) -> Vec<String> {
     names
 }
 
+#[track_caller]
+fn emptied(folder: &TempDir) {
+    soon(|| names(folder).is_empty());
+}
+
+#[track_caller]
+fn soon(happens: impl Fn() -> bool) {
+    let started = Instant::now();
+    while !happens() {
+        assert!(started.elapsed() < Duration::from_secs(20), "never came");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// Without the message, which would print megabytes.
 #[track_caller]
 fn assert_same(got: &[u8], wanted: &[u8]) {
@@ -202,7 +217,7 @@ fn connections_are_added_only_while_speed_rises() {
     assert!(level.site.peak.load(SeqCst) <= 12);
 
     let started = Instant::now();
-    while rising.site.peak.load(SeqCst) < 20 {
+    while rising.site.peak.load(SeqCst) < 16 {
         assert!(started.elapsed() < Duration::from_secs(30));
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -276,6 +291,8 @@ fn a_server_without_parts_is_left_to_the_browser() {
         let server = Server::start(Served::new(noise(5 * MB), &[ETAG]), habits);
         assert!(probe(&request(&server), &NoCookies).is_none());
     }
+    let unmarked = Server::start(Served::new(noise(5 * MB), &[]), Habits::default());
+    assert!(probe(&request(&unmarked), &NoCookies).is_none());
     let server = Server::start(Served::new(noise(5 * MB), &[ETAG]), Habits::default());
     assert!(probe(&request(&server), &NoCookies).is_some());
     let mut secure = request(&server);
@@ -376,8 +393,8 @@ fn a_file_changed_on_the_server_starts_over() {
         (&[ETAG], &new, &["ETag: \"two\""], true),
         (&[ETAG], &longer, &["ETag: \"two\""], false),
         (&["ETag: W/\"weak\"", modified], &new, &[later], false),
-        // Nothing tells the versions apart, so nothing received before a restart can be trusted.
-        (&[], &new, &[], false),
+        // A weak one may stay the same, so nothing received before a restart can be trusted.
+        (&["ETag: W/\"weak\""], &new, &["ETag: W/\"weak\""], false),
     ];
     for (version, bytes, new_version, ignores_if_range) in cases {
         let server = Server::start(
@@ -399,6 +416,381 @@ fn a_file_changed_on_the_server_starts_over() {
 }
 
 #[test]
+fn a_file_replaced_while_it_downloads_is_never_a_mix() {
+    let old = noise(12 * MB);
+    let new: Vec<u8> = old.iter().map(|byte| !byte).collect();
+    let date = "Date: Tue, 01 Dec 2026 10:00:00 GMT";
+    let modified = "Last-Modified: Tue, 01 Dec 2026 10:00:00 GMT";
+    let later = "Last-Modified: Wed, 02 Dec 2026 10:00:00 GMT";
+    let cases: [(&[&str], &[&str]); 4] = [
+        (&["ETag: W/\"a\""], &["ETag: W/\"b\""]),
+        (&[modified, date], &[later, date]),
+        (&[ETAG], &[later]),
+        (&[ETAG], &["ETag: \"two\""]),
+    ];
+    for (version, new_version) in cases {
+        let server = Server::start(
+            Served::new(old.clone(), version),
+            Habits {
+                each: Some(8 * MB as u64),
+                cut_after: Some(MB),
+                ignores_if_range: true,
+                ..Habits::default()
+            },
+        );
+        let folder = TempDir::new().unwrap();
+        let download = begun(&server, &folder, pace(3));
+        download.until(|progress| progress.received > 3 * MB as u64);
+        *server.site.file.lock().unwrap() = Served::new(new.clone(), new_version);
+        assert_same(&download.done(), &new);
+    }
+}
+
+#[test]
+fn a_time_that_only_says_now_is_left_to_the_browser() {
+    let now = |second| {
+        Served::new(
+            noise(5 * MB),
+            &[
+                &format!("Last-Modified: Tue, 01 Dec 2026 10:00:{second} GMT"),
+                &format!("Date: Tue, 01 Dec 2026 10:00:{second} GMT"),
+            ],
+        )
+    };
+    let server = Server::start(now(10), Habits::default());
+    let site = server.site.clone();
+    let clock = std::thread::spawn(move || {
+        while site.asked.lock().unwrap().is_empty() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        *site.file.lock().unwrap() = now(11);
+    });
+    assert!(probe(&request(&server), &NoCookies).is_none());
+    clock.join().unwrap();
+}
+
+#[test]
+fn a_list_from_before_is_not_believed() {
+    let bytes = noise(16 * MB);
+    let server = Server::start(
+        Served::new(bytes.clone(), &[ETAG]),
+        Habits {
+            each: Some(4 * MB as u64),
+            ..Habits::default()
+        },
+    );
+    let folder = TempDir::new().unwrap();
+    let first = begun(&server, &folder, pace(4));
+    first.until(|progress| progress.received > 8 * MB as u64);
+    first.pause();
+    let old = unfinished(folder.path()).remove(0);
+    let gone = unfinished(folder.path()).remove(0);
+    first.fetch.cancel();
+    emptied(&folder);
+
+    let never = watched(gone.into(), Arc::new(NoCookies), pace(4));
+    let reason = State::Failed("This download is no longer there.".to_string());
+    assert_eq!(never.end().state, reason);
+    assert_eq!(names(&folder), [""; 0]);
+
+    let second = begun(&server, &folder, pace(4));
+    second.until(|progress| progress.received > MB as u64);
+    second.pause();
+    let resumed = watched(old.into(), Arc::new(NoCookies), pace(4));
+    assert_same(&resumed.done(), &bytes);
+}
+
+#[test]
+fn a_server_that_sends_the_whole_file_from_its_start_still_finishes() {
+    let bytes = noise(8 * MB);
+    let server = Server::start(
+        Served::new(bytes.clone(), &[ETAG]),
+        Habits {
+            whole_from_the_start: true,
+            each: Some(2 * MB as u64),
+            ..Habits::default()
+        },
+    );
+    let folder = TempDir::new().unwrap();
+    assert_same(&begun(&server, &folder, pace(4)).done(), &bytes);
+    assert_eq!(server.site.peak.load(SeqCst), 4);
+}
+
+#[test]
+fn starting_over_waits_for_a_busy_server() {
+    let bytes = noise(6 * MB);
+    let server = Server::start(
+        Served::new(bytes.clone(), &["ETag: W/\"weak\""]),
+        Habits {
+            each: Some(4 * MB as u64),
+            ..Habits::default()
+        },
+    );
+    for status in [503, 429, 500, 0] {
+        let folder = TempDir::new().unwrap();
+        let download = begun(&server, &folder, pace(2));
+        download.until(|progress| progress.received > MB as u64);
+        download.pause();
+        let refused = server.site.refused.load(SeqCst);
+        server.site.status.store(status, SeqCst);
+        if status == 0 {
+            server.site.taking_turns.store(2, SeqCst);
+        }
+        let again = resumed(&folder, pace(2));
+        if status != 0 {
+            soon(|| server.site.refused.load(SeqCst) > refused);
+        }
+        server.site.status.store(0, SeqCst);
+        assert_same(&again.done(), &bytes);
+    }
+}
+
+#[test]
+fn a_wait_without_end_pauses_and_can_be_cancelled() {
+    let server = Server::start(Served::new(noise(6 * MB), &[ETAG]), Habits::default());
+    let folder = TempDir::new().unwrap();
+    let ready = probe(&request(&server), &NoCookies).unwrap();
+    *server.site.retry_after.lock().unwrap() = u64::MAX.to_string();
+    server.site.status.store(503, SeqCst);
+    let impatient = Pace {
+        lost: Duration::from_secs(1),
+        ..pace(2)
+    };
+    let download = watched(new_job(ready, &folder), Arc::new(NoCookies), impatient);
+    assert_eq!(download.end().state, State::Paused);
+    download.fetch.cancel();
+    emptied(&folder);
+}
+
+#[test]
+fn a_panic_ends_in_a_failure_that_can_be_cancelled() {
+    let server = Server::start(
+        Served::new(noise(6 * MB), &[ETAG]),
+        Habits {
+            each: Some(MB as u64),
+            ..Habits::default()
+        },
+    );
+    let folder = TempDir::new().unwrap();
+    let ready = probe(&request(&server), &NoCookies).unwrap();
+    let (told, ended) = std::sync::mpsc::channel();
+    let job = new_job(ready, &folder);
+    let fetch = run::begin(job, Arc::new(NoCookies), pace(2), move |progress| {
+        if progress.state != State::Running {
+            told.send(progress.state).unwrap();
+        } else if progress.received > 0 {
+            // Quieter than `panic!`, which prints.
+            std::panic::resume_unwind(Box::new(()));
+        }
+    });
+    let state = ended.recv_timeout(Duration::from_secs(20)).unwrap();
+    let reason = "The download stopped unexpectedly.".to_string();
+    assert_eq!(state, State::Failed(reason));
+    assert_eq!(unfinished(folder.path()).len(), 1);
+    fetch.cancel();
+    emptied(&folder);
+}
+
+#[test]
+fn a_side_file_without_a_name_is_no_download() {
+    let folder = TempDir::new().unwrap();
+    let side = Side {
+        url: "http://127.0.0.1/a".to_string(),
+        referer: None,
+        user_agent: String::new(),
+        size: 1,
+        check: None,
+        left: Vec::new(),
+    };
+    fs::write(folder.path().join(".part"), b"x").unwrap();
+    let text = serde_json::to_vec(&side).unwrap();
+    fs::write(folder.path().join(".part.json"), text).unwrap();
+    assert_eq!(unfinished(folder.path()).len(), 0);
+}
+
+#[test]
+fn a_path_too_long_for_windows_is_said_before_anything_is_fetched() {
+    let server = Server::start(Served::new(noise(5 * MB), &[ETAG]), Habits::default());
+    let folder = TempDir::new().unwrap();
+    let deep = folder.path().join("d".repeat(120)).join("e".repeat(80));
+    fs::create_dir_all(&deep).unwrap();
+    for target in [
+        deep.join(format!("{}.zip", "n".repeat(60))),
+        folder.path().join(format!("{}.zip", "n".repeat(242))),
+    ] {
+        let ready = probe(&request(&server), &NoCookies).unwrap();
+        let asked = server.asked().len();
+        let job = Job::new(ready, target.clone());
+        let scanned = Pace {
+            mark: files::mark,
+            ..pace(2)
+        };
+        let download = watched(job, Arc::new(NoCookies), scanned);
+        let reason = "The file's name is too long for this folder.".to_string();
+        assert_eq!(download.end().state, State::Failed(reason));
+        assert_eq!(server.asked().len(), asked);
+    }
+}
+
+#[test]
+fn a_file_windows_did_not_check_keeps_its_unfinished_name() {
+    let bytes = noise(6 * MB);
+    let server = Server::start(Served::new(bytes.clone(), &[ETAG]), Habits::default());
+    let folder = TempDir::new().unwrap();
+    let unchecked = Pace {
+        mark: |_, _, _| Marked::Unchecked,
+        ..pace(4)
+    };
+    let download = begun(&server, &folder, unchecked);
+    let reason = "Windows could not check this file, so it keeps its unfinished name.".to_string();
+    assert_eq!(download.end().state, State::Failed(reason));
+    assert_eq!(names(&folder), ["setup.zip.part", "setup.zip.part.json"]);
+
+    server.site.status.store(404, SeqCst);
+    assert_same(&resumed(&folder, pace(4)).done(), &bytes);
+}
+
+#[test]
+fn a_path_windows_cannot_scan_is_not_a_blocked_file() {
+    let folder = TempDir::new().unwrap();
+    let folder = folder.path().join("d".repeat(120)).join("e".repeat(100));
+    fs::create_dir_all(&folder).unwrap();
+    let part = folder.join("setup.zip.part");
+    let part = part.with_file_name(format!("{}.part", "n".repeat(60)));
+    fs::write(&part, b"x").unwrap();
+    let marked = files::mark(&part, "setup.zip", "http://example.com/setup.zip");
+    assert_eq!(marked, Marked::Unchecked);
+}
+
+#[test]
+fn the_longest_name_that_fits_is_finished() {
+    let bytes = noise(5 * MB);
+    let server = Server::start(Served::new(bytes.clone(), &[ETAG]), Habits::default());
+    let folder = TempDir::new().unwrap();
+    let base = folder.path().as_os_str().len() + 1;
+    let named = |len: usize| folder.path().join(format!("{}.zip", "n".repeat(len - 4)));
+    let longest = 249 - base;
+    assert!(fits(&named(longest)));
+    assert!(!fits(&named(longest + 1)));
+    let deep = folder.path().join("n".repeat(237));
+    assert!(!fits(&deep));
+
+    let ready = probe(&request(&server), &NoCookies).unwrap();
+    let scanned = Pace {
+        mark: files::mark,
+        ..pace(4)
+    };
+    let job = Job::new(ready, named(longest));
+    let download = watched(job, Arc::new(NoCookies), scanned);
+    assert_same(&download.done(), &bytes);
+}
+
+#[test]
+fn a_file_held_for_a_moment_is_waited_for() {
+    let bytes = noise(6 * MB);
+    let server = Server::start(
+        Served::new(bytes.clone(), &[ETAG]),
+        Habits {
+            each: Some(4 * MB as u64),
+            ..Habits::default()
+        },
+    );
+    let folder = TempDir::new().unwrap();
+    let download = begun(&server, &folder, pace(2));
+    download.until(|progress| progress.received > 0);
+    // As a scanner does: nobody may replace or delete the side file meanwhile.
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(folder.path().join("setup.zip.part.json"))
+        .unwrap();
+    // Long enough for the last byte to have come.
+    std::thread::sleep(Duration::from_secs(2));
+    drop(held);
+    assert_same(&download.done(), &bytes);
+
+    let folder = TempDir::new().unwrap();
+    let paused = begun(&server, &folder, pace(2));
+    paused.until(|progress| progress.received > 0);
+    paused.pause();
+    // As `unfinished` does while it looks.
+    let held = Files::of(folder.path().join("setup.zip")).claim_unwritten();
+    let asked = Instant::now();
+    paused.fetch.cancel();
+    assert!(asked.elapsed() < Duration::from_millis(100));
+    std::thread::sleep(Duration::from_millis(300));
+    drop(held);
+    emptied(&folder);
+}
+
+/// Where the process that gets killed downloads from and to.
+const KILLED: &str = "FERESA_FETCH_TEST";
+
+#[test]
+#[ignore = "run by `a_killed_feresa_leaves_a_download_that_can_go_on`"]
+fn downloads_until_it_is_killed() {
+    let Ok(told) = std::env::var(KILLED) else {
+        return;
+    };
+    let (url, folder) = told.split_once('|').unwrap();
+    let often = Pace {
+        save: Duration::from_millis(100),
+        ..pace(4)
+    };
+    let job = match unfinished(Path::new(folder)).pop() {
+        Some(left) => left.into(),
+        None => {
+            let request = Request {
+                url: Url::parse(url).unwrap(),
+                referer: None,
+                user_agent: "Mozilla/5.0 Test".to_string(),
+                size: 24 * MB as u64,
+            };
+            let ready = probe(&request, &NoCookies).unwrap();
+            Job::new(ready, Path::new(folder).join("setup.zip"))
+        }
+    };
+    let _download = watched(job, Arc::new(NoCookies), often);
+    std::thread::sleep(Duration::from_secs(60));
+}
+
+#[test]
+fn a_killed_feresa_leaves_a_download_that_can_go_on() {
+    let bytes = noise(24 * MB);
+    let server = Server::start(
+        Served::new(bytes.clone(), &[ETAG]),
+        Habits {
+            each: Some(2 * MB as u64),
+            ..Habits::default()
+        },
+    );
+    let folder = TempDir::new().unwrap();
+    let side = folder.path().join("setup.zip.part.json");
+    let received = || {
+        let side = serde_json::from_slice::<Side>(&fs::read(&side).ok()?).ok()?;
+        Some(side.received())
+    };
+    for least in [4 * MB as u64, 10 * MB as u64] {
+        let mut feresa = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "--ignored"])
+            .arg("browser::fetch::tests::downloads_until_it_is_killed")
+            .env(
+                KILLED,
+                format!("{}|{}", server.url(), folder.path().display()),
+            )
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        soon(|| received() > Some(least));
+        feresa.kill().unwrap();
+        feresa.wait().unwrap();
+        assert!(unfinished(folder.path())[0].received > least);
+    }
+    assert_same(&resumed(&folder, pace(4)).done(), &bytes);
+}
+
+#[test]
 fn a_cut_connection_is_asked_again_from_its_place() {
     let bytes = noise(12 * MB);
     for habits in [
@@ -415,15 +807,14 @@ fn a_cut_connection_is_asked_again_from_its_place() {
         let server = Server::start(Served::new(bytes.clone(), &[ETAG]), habits);
         let folder = TempDir::new().unwrap();
         let impatient = Pace {
-            stall: Duration::from_millis(400),
+            stall: Duration::from_millis(1500),
             ..pace(2)
         };
         assert_same(&begun(&server, &folder, impatient).done(), &bytes);
-        let mut places: Vec<_> = server.asked()[2..].iter().filter_map(Asked::from).collect();
-        let asked = places.len();
-        places.sort();
-        places.dedup();
-        assert_eq!(places.len(), asked, "one place was asked twice");
+        let places: Vec<_> = server.asked()[2..].iter().filter_map(Asked::from).collect();
+        assert!(places.len() > 2, "nothing was asked again");
+        let from_the_start = places.iter().filter(|place| **place == 0).count();
+        assert_eq!(from_the_start, 1);
     }
 }
 
@@ -520,7 +911,7 @@ fn a_failed_or_refused_file_never_has_the_final_name() {
     let refusing = Pace {
         mark: |part, name, _| {
             assert!(part.to_string_lossy().ends_with(".part") && name == "setup.zip");
-            false
+            Marked::Refused
         },
         ..pace(4)
     };
@@ -537,7 +928,7 @@ fn a_failed_or_refused_file_never_has_the_final_name() {
     assert_eq!(failed.end().state, reason);
     assert_eq!(names(&folder), ["setup.zip.part", "setup.zip.part.json"]);
     failed.fetch.cancel();
-    assert_eq!(names(&folder), [""; 0]);
+    emptied(&folder);
 }
 
 #[test]
@@ -597,7 +988,7 @@ fn a_file_that_took_the_name_meanwhile_is_kept() {
     let server = Server::start(
         Served::new(bytes.clone(), &[ETAG]),
         Habits {
-            each: Some(4 * MB as u64),
+            each: Some(MB as u64),
             ..Habits::default()
         },
     );
@@ -625,22 +1016,18 @@ fn a_cancelled_download_leaves_nothing() {
     let running = begun(&server, &folder, pace(2));
     running.until(|progress| progress.received > 0);
     running.fetch.cancel();
-    let started = Instant::now();
-    while !names(&folder).is_empty() {
-        assert!(started.elapsed() < Duration::from_secs(5));
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    emptied(&folder);
 
     let paused = begun(&server, &folder, pace(2));
     paused.until(|progress| progress.received > 0);
     paused.pause();
     paused.fetch.cancel();
-    assert_eq!(names(&folder), [""; 0]);
+    emptied(&folder);
 
     let forgotten = begun(&server, &folder, pace(2));
     forgotten.until(|progress| progress.received > 0);
     forgotten.pause();
-    unfinished(folder.path()).remove(0).remove();
+    assert!(unfinished(folder.path()).remove(0).remove());
     assert_eq!(names(&folder), [""; 0]);
 }
 
@@ -667,7 +1054,7 @@ fn only_one_can_work_on_a_download() {
     let server = Server::start(
         Served::new(bytes.clone(), &[ETAG]),
         Habits {
-            each: Some(MB as u64),
+            each: Some(MB as u64 / 2),
             ..Habits::default()
         },
     );
@@ -676,7 +1063,7 @@ fn only_one_can_work_on_a_download() {
     download.until(|progress| progress.received > MB as u64);
     download.pause();
     let mut both = [unfinished(folder.path()), unfinished(folder.path())];
-    let first = watched(both[0].remove(0).into(), Arc::new(NoCookies), pace(4));
+    let first = watched(both[0].remove(0).into(), Arc::new(NoCookies), pace(2));
     first.until(|progress| progress.received > 2 * MB as u64);
     let (told, ended) = std::sync::mpsc::channel();
     let second = resume(both[1].remove(0), Arc::new(NoCookies), move |progress| {

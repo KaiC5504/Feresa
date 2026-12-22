@@ -11,9 +11,11 @@ mod run;
 #[cfg(test)]
 mod tests;
 
+use std::mem;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
 use std::time::Duration;
 
 use tauri::Url;
@@ -43,7 +45,7 @@ pub trait Cookies: Send + Sync {
 #[derive(Debug)]
 pub struct Ready {
     request: Request,
-    check: Option<Check>,
+    check: Check,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -79,8 +81,14 @@ pub fn probe(request: &Request, cookies: &dyn Cookies) -> Option<Ready> {
     })
 }
 
+/// Whether the finished file and its working files can have this name in this folder. Ask before
+/// WebView2's download is dropped: `start` fails when it does not fit.
+pub fn fits(target: &Path) -> bool {
+    Files::fit(target)
+}
+
 /// `target` is the name the finished file should have. After `cancel` nothing more is reported,
-/// unless the file had just been finished.
+/// except that the file had just been finished and what was already on its way to `report`.
 pub fn start(
     ready: Ready,
     target: PathBuf,
@@ -101,8 +109,9 @@ pub struct Unfinished {
 }
 
 impl Unfinished {
-    pub fn remove(self) {
-        Files::of(self.target).remove();
+    /// Can wait seconds for a scanner to let go of the files. False when a Feresa works on them.
+    pub fn remove(self) -> bool {
+        Files::of(self.target).remove()
     }
 }
 
@@ -131,7 +140,7 @@ pub fn resume(
 impl Job {
     fn new(ready: Ready, target: PathBuf) -> Self {
         Job::New {
-            side: Side::new(&ready.request, ready.check),
+            side: Side::new(&ready.request, Some(ready.check)),
             target,
         }
     }
@@ -149,7 +158,12 @@ impl From<Unfinished> for Job {
 /// A download at work. Dropping this does not stop it.
 pub struct Fetch {
     events: Sender<Event>,
-    stage: Arc<Mutex<Stage>>,
+    standing: Arc<Mutex<Standing>>,
+}
+
+struct Standing {
+    stage: Stage,
+    cancelled: bool,
 }
 
 enum Stage {
@@ -165,19 +179,29 @@ impl Fetch {
         let _ = self.events.send(Event::Pause);
     }
 
-    /// Stops it and removes its files, also after a pause or a failure. A finished file stays.
+    /// Stops it and removes its files, also after a pause or a failure. A finished file stays. The
+    /// files go on another thread, so this never waits.
     pub fn cancel(&self) {
-        let mut stage = lock(&self.stage);
-        match &*stage {
+        let mut standing = lock(&self.standing);
+        standing.cancelled = true;
+        match mem::replace(&mut standing.stage, Stage::Over) {
             Stage::Running => {
+                standing.stage = Stage::Running;
                 let _ = self.events.send(Event::Cancel);
             }
             Stage::Left(files) => {
-                files.remove();
-                *stage = Stage::Over;
+                let standing = self.standing.clone();
+                thread::spawn(move || clear(files, &standing));
             }
             Stage::Over => {}
         }
+    }
+}
+
+/// Files that could not be removed stay for the next `cancel`.
+fn clear(files: Files, standing: &Mutex<Standing>) {
+    if !files.remove() {
+        lock(standing).stage = Stage::Left(files);
     }
 }
 

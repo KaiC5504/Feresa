@@ -20,7 +20,8 @@ use windows::Win32::System::Com::{
 use windows::Win32::UI::Shell::{AttachmentServices, IAttachmentExecute};
 use windows::core::PCWSTR;
 use windows_sys::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_IO_PENDING, ERROR_LOCK_VIOLATION,
+    ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_IO_PENDING,
+    ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION, ERROR_USER_MAPPED_FILE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetDiskFreeSpaceExW,
@@ -36,6 +37,14 @@ use super::plan::Plan;
 
 const PART: &str = ".part";
 const SIDE: &str = ".part.json";
+const TEMP: &str = ".tmp";
+
+/// What Windows takes for one name, and for a whole path where it does not take long ones, as when
+/// it scans a file.
+const LONGEST_NAME: usize = 255;
+const LONGEST_PATH: usize = 259;
+/// For ` (12)`, when the name is taken.
+const NUMBER: usize = 5;
 
 /// A virus scanner that looks at the file can keep it this long.
 const TRIES: u32 = 40;
@@ -90,6 +99,15 @@ impl Files {
         Files { target }
     }
 
+    /// Whether the working files fit too, whose names are longer.
+    pub fn fit(target: &Path) -> bool {
+        let units = |text: &OsStr| text.encode_wide().count();
+        let name = units(target.file_name().unwrap_or_default());
+        let path = std::path::absolute(target).unwrap_or_else(|_| target.to_owned());
+        name + NUMBER + SIDE.len() + TEMP.len() <= LONGEST_NAME
+            && units(path.as_os_str()) + NUMBER + PART.len() <= LONGEST_PATH
+    }
+
     /// Takes the name for a new download, or the next free number of it.
     pub fn reserve(target: &Path) -> io::Result<Files> {
         for number in 0.. {
@@ -114,7 +132,7 @@ impl Files {
         with_ending(&self.target, PART)
     }
 
-    fn side(&self) -> PathBuf {
+    pub fn side(&self) -> PathBuf {
         with_ending(&self.target, SIDE)
     }
 
@@ -161,34 +179,44 @@ impl Files {
     /// Moves in whole, so a power cut leaves the last one or this one.
     pub fn save(&self, side: &Side) -> io::Result<()> {
         let path = self.side();
-        let temp = with_ending(&path, ".tmp");
-        let mut file = File::create(&temp)?;
-        file.write_all(&serde_json::to_vec(side)?)?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(temp, path)
+        let temp = with_ending(&path, TEMP);
+        let text = serde_json::to_vec(side)?;
+        patiently(TRIES, || {
+            let mut file = File::create(&temp)?;
+            file.write_all(&text)?;
+            file.sync_all()?;
+            drop(file);
+            fs::rename(&temp, &path)
+        })
     }
 
-    fn load(&self) -> Option<Side> {
-        serde_json::from_slice(&fs::read(self.side()).ok()?).ok()
-    }
-
-    /// Does nothing while a Feresa works on it.
-    pub fn remove(&self) {
-        if self.in_use() {
-            return;
+    /// What the side file says is left, checked against the data as it is now.
+    pub fn load(&self) -> Option<Side> {
+        let mut side: Side = serde_json::from_slice(&fs::read(self.side()).ok()?).ok()?;
+        let data = fs::metadata(self.part()).map(|part| part.len()).ok();
+        let named = side.left.is_empty() && data.is_none();
+        let possible = Plan::from_left(&side.left, side.size).is_some();
+        if !named && (data != Some(side.size) || !possible) {
+            side.void();
         }
+        Some(side)
+    }
+
+    /// Waits a moment for whoever has the files; false when a Feresa still works on them.
+    pub fn remove(&self) -> bool {
+        // Held until the end, so that nobody goes on with them meanwhile.
+        let _held = match self.claim_unwritten() {
+            Err(err) if err.kind() != io::ErrorKind::NotFound => return false,
+            held => held,
+        };
         let side = self.side();
-        for path in [self.part(), side.clone(), with_ending(&side, ".tmp")] {
-            let removed = patiently(4, || match fs::remove_file(&path) {
-                Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-                removed => removed,
-            });
-            // Someone still has the data, so what describes it stays too.
-            if removed.is_err() {
-                return;
-            }
-        }
+        [self.part(), side.clone(), with_ending(&side, TEMP)]
+            .iter()
+            .all(|path| {
+                // Without the data gone, what describes it stays too.
+                let removed = patiently(TRIES, || fs::remove_file(path));
+                removed.is_ok() || !path.exists()
+            })
     }
 
     pub fn remove_side(&self) {
@@ -300,69 +328,103 @@ pub fn left_in(folder: &Path) -> Vec<(Files, Side)> {
         .flatten()
         .filter_map(|entry| {
             let name = entry.file_name().into_string().ok()?;
-            let files = Files::of(folder.join(name.strip_suffix(SIDE)?));
+            let name = name.strip_suffix(SIDE).filter(|name| !name.is_empty())?;
+            let files = Files::of(folder.join(name));
             if files.in_use() {
                 return None;
             }
-            let mut side = files.load()?;
-            let data = fs::metadata(files.part()).map(|part| part.len()).ok();
-            if side.left.is_empty() && data.is_none() {
+            let side = files.load()?;
+            if side.left.is_empty() && !files.part().exists() {
                 // The file got its name just before Feresa closed.
                 files.remove_side();
                 return None;
-            }
-            if data != Some(side.size) || Plan::from_left(&side.left, side.size).is_none() {
-                side.void();
             }
             Some((files, side))
         })
         .collect()
 }
 
-/// Scans the file and marks it as downloaded; false when Windows refuses it.
-pub type Mark = fn(part: &Path, name: &str, source: &str) -> bool;
+/// Scans the file and marks it as downloaded.
+pub type Mark = fn(part: &Path, name: &str, source: &str) -> Marked;
 
-pub fn mark(part: &Path, name: &str, source: &str) -> bool {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Marked {
+    Fine,
+    Refused,
+    /// Windows never got to look at it.
+    Unchecked,
+}
+
+pub fn mark(part: &Path, name: &str, source: &str) -> Marked {
     let source = if source.len() > LONGEST_SOURCE {
         "about:internet"
     } else {
         source
     };
-    // SAFETY: COM is set up on this thread for exactly as long as it is used, and every string ends
-    // with a zero and outlives the calls.
+    // SAFETY: COM is set up on this thread for exactly as long as it is used.
     unsafe {
         let ready = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
-        let marked = patiently(4, || mark_once(part, name, source));
+        let mut marked = mark_once(part, name, source);
+        for _ in 0..3 {
+            if marked == Marked::Fine {
+                break;
+            }
+            thread::sleep(TRY_EVERY);
+            marked = mark_once(part, name, source);
+        }
         if ready {
             CoUninitialize();
         }
-        marked.is_ok()
+        marked
     }
 }
 
 /// # Safety
 /// COM has to be set up on this thread.
-unsafe fn mark_once(part: &Path, name: &str, source: &str) -> windows::core::Result<()> {
+unsafe fn mark_once(part: &Path, name: &str, source: &str) -> Marked {
     let [part, name, source] = [wide(part), wide(name), wide(source)];
     // SAFETY: the caller set up COM, and the strings end with a zero and outlive the calls.
-    unsafe {
-        let attachment: IAttachmentExecute =
-            CoCreateInstance(&AttachmentServices, None, CLSCTX_INPROC_SERVER)?;
-        attachment.SetLocalPath(PCWSTR(part.as_ptr()))?;
-        attachment.SetFileName(PCWSTR(name.as_ptr()))?;
-        attachment.SetSource(PCWSTR(source.as_ptr()))?;
-        attachment.Save()
+    let told = unsafe {
+        CoCreateInstance(&AttachmentServices, None, CLSCTX_INPROC_SERVER).and_then(
+            |attachment: IAttachmentExecute| {
+                attachment.SetLocalPath(PCWSTR(part.as_ptr()))?;
+                attachment.SetFileName(PCWSTR(name.as_ptr()))?;
+                attachment.SetSource(PCWSTR(source.as_ptr()))?;
+                Ok(attachment)
+            },
+        )
+    };
+    let Ok(attachment) = told else {
+        return Marked::Unchecked;
+    };
+    // SAFETY: as above.
+    match unsafe { attachment.Save() } {
+        Ok(()) => Marked::Fine,
+        Err(_) => Marked::Refused,
     }
 }
 
-fn patiently<T, E>(tries: u32, mut attempt: impl FnMut() -> Result<T, E>) -> Result<T, E> {
+/// Tries again while someone else has the file.
+fn patiently<T>(tries: u32, mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     for _ in 1..tries {
-        if let Ok(done) = attempt() {
-            return Ok(done);
+        match attempt() {
+            Err(err) if held(&err) => thread::sleep(TRY_EVERY),
+            done => return done,
         }
-        thread::sleep(TRY_EVERY);
     }
     attempt()
+}
+
+fn held(err: &io::Error) -> bool {
+    // A file that is being deleted or replaced also says "access denied".
+    let codes = [
+        ERROR_ACCESS_DENIED,
+        ERROR_SHARING_VIOLATION,
+        ERROR_LOCK_VIOLATION,
+        ERROR_USER_MAPPED_FILE,
+    ];
+    let code = err.raw_os_error().unwrap_or_default() as u32;
+    err.kind() == io::ErrorKind::WouldBlock || codes.contains(&code)
 }
 
 fn with_ending(path: &Path, ending: &str) -> PathBuf {

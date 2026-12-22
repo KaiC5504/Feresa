@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use ureq::Agent;
 
 /// How often in a row a server may answer with an error before it is believed.
-const MOST_ERRORS: u32 = 3;
+pub const MOST_ERRORS: u32 = 3;
 
 const SOONEST: Duration = Duration::from_millis(250);
 const LATEST: Duration = Duration::from_secs(10);

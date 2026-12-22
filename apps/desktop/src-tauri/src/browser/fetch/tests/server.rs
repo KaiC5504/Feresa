@@ -39,6 +39,8 @@ pub struct Habits {
     pub distrusts_if_range: bool,
     /// Answers with the part asked for even when `If-Range` names another version.
     pub ignores_if_range: bool,
+    /// Answers a request for everything with a plain 200.
+    pub whole_from_the_start: bool,
     pub most_connections: Option<usize>,
     /// Bytes a second for each connection.
     pub each: Option<u64>,
@@ -69,8 +71,11 @@ pub struct Site {
     pub file: Mutex<Served>,
     pub habits: Habits,
     pub asked: Mutex<Vec<Asked>>,
-    /// Any other answer than the file, with `Retry-After: 1`.
+    /// Any other answer than the file.
     pub status: AtomicU16,
+    pub retry_after: Mutex<String>,
+    /// How many more answers come from servers that each have an `ETag` of their own.
+    pub taking_turns: AtomicUsize,
     pub sent: AtomicU64,
     pub peak: AtomicUsize,
     pub refused: AtomicUsize,
@@ -94,6 +99,8 @@ impl Server {
             habits,
             asked: Mutex::default(),
             status: AtomicU16::new(0),
+            retry_after: Mutex::new("1".to_string()),
+            taking_turns: AtomicUsize::new(0),
             sent: AtomicU64::new(0),
             peak: AtomicUsize::new(0),
             refused: AtomicUsize::new(0),
@@ -170,12 +177,16 @@ impl Site {
                 stream,
                 &format!("{status} No"),
                 0,
-                &["Retry-After: 1".to_string()],
+                &[format!("Retry-After: {}", self.retry_after.lock().unwrap())],
             );
         }
         self.peak.fetch_max(sending, SeqCst);
 
-        let file = self.file.lock().unwrap().clone();
+        let mut file = self.file.lock().unwrap().clone();
+        let turns = |left: usize| left.checked_sub(1);
+        if let Ok(turn) = self.taking_turns.try_update(SeqCst, SeqCst, turns) {
+            file.version = vec![format!("ETag: \"turn {turn}\"")];
+        }
         let size = self.habits.claims_size.unwrap_or(file.bytes.len() as u64);
         let same = self.habits.ignores_if_range
             || asked.headers.get("if-range").is_none_or(|wanted| {
@@ -189,6 +200,7 @@ impl Site {
             .headers
             .get("range")
             .filter(|_| same && !self.habits.without_parts)
+            .filter(|&range| !self.habits.whole_from_the_start || range != "bytes=0-")
             .and_then(|range| wanted_part(range, size));
         let mut lines = file.version.clone();
         lines.extend(self.habits.extra.iter().cloned());
