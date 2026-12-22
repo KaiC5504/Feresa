@@ -318,6 +318,66 @@ async fn keys_never_go_and_are_named() {
     }
 }
 
+/// A project that keeps its owner's settings, each program's sign-in ignored beside them.
+#[tokio::test]
+async fn sign_in_files_never_go_and_are_named() {
+    let devices = Devices::new();
+    let pc = devices.pc();
+    let rules = ".env\n.credentials.json\nauth.json\nhosts.yml\n.git-credentials\n*netrc\n";
+    write(&pc, ".gitignore", rules);
+    for settings in [
+        ".claude/settings.json",
+        ".codex/config.toml",
+        ".config/gh/config.yml",
+        "ansible/site.yml",
+        "app/login.txt",
+    ] {
+        write(&pc, settings, "settings");
+    }
+    git(&pc, &["add", "-A"]);
+    git(&pc, &["commit", "-q", "-m", "settings"]);
+    let sign_ins = [
+        ".claude/.credentials.json",
+        ".codex/auth.json",
+        ".config/gh/hosts.yml",
+        ".git-credentials",
+        ".netrc",
+        "_netrc",
+    ];
+    for file in sign_ins {
+        write(&pc, file, "made-up token");
+    }
+    let ordinary = [".env", "ansible/hosts.yml", "app/auth.json"];
+    for file in ordinary {
+        write(&pc, file, "KEY=1");
+    }
+    let found = ignored::pick(&pc).await.unwrap();
+    assert_eq!(found.files, picked(&ordinary));
+    assert_eq!(
+        found.left_out,
+        sign_ins.map(|file| format!("{file} (a sign-in file)"))
+    );
+    ignored::pack(&pc, &found, &devices.path("sent")).unwrap();
+    for file in snapshot(&devices.path("sent")).into_values() {
+        assert!(!String::from_utf8_lossy(&file).contains("token"));
+    }
+}
+
+/// The project can itself be the folder a program keeps its sign-in in.
+#[tokio::test]
+async fn a_sign_in_file_in_a_project_named_codex_never_goes() {
+    let devices = Devices::new();
+    let home = devices.path("home/.codex");
+    fs::create_dir_all(&home).unwrap();
+    git(&home, &["init", "-q", "--initial-branch=main"]);
+    settle(&home);
+    write(&home, ".gitignore", "auth.json\n");
+    write(&home, "auth.json", "made-up token");
+    let found = ignored::pick(&home).await.unwrap();
+    assert!(found.files.is_empty(), "{found:?}");
+    assert_eq!(found.left_out, ["auth.json (a sign-in file)"]);
+}
+
 #[tokio::test]
 async fn too_big_is_named() {
     let devices = Devices::new();
@@ -409,12 +469,17 @@ fn ignored_files_that_should_not_have_been_sent_are_refused() {
     let mut larger = large.clone();
     larger.push(0);
     type Case<'a> = (&'a [(&'a str, &'a [u8])], &'a str);
-    let cases: [Case; 5] = [
+    let cases: [Case; 7] = [
         (
             &[(".env", b"x"), ("a/.pem", b"x")],
             "a/.pem is a key or certificate",
         ),
         (&[("a.P12", b"x")], "a.P12 is a key or certificate"),
+        (
+            &[(".env", b"x"), (".codex/Auth.json", b"x")],
+            ".codex/Auth.json is a sign-in file",
+        ),
+        (&[(".netrc", b"x")], ".netrc is a sign-in file"),
         (&[("a.bin", &larger)], "a.bin is over 5 MB"),
         (&too_many, "over 50 MB in all"),
         (&[(".git/config", b"x")], "is not a path"),

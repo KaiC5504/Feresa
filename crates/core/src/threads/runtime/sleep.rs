@@ -29,8 +29,11 @@ impl ThreadTask {
     /// The session runs here again. The chat went on elsewhere if it moved in between, so it is
     /// read anew; a window that has it open is told, sees a gap, and opens it again.
     pub(super) async fn wake(&mut self) -> Result<(), RpcError> {
-        // What could not be saved as the chat was stopped is all there is of it.
-        self.save().await;
+        // What could not be saved as the chat was stopped is all there is of it. Anything else
+        // must not be written over a copy that arrived from another device.
+        if self.storage.unsaved(self.state.seq) {
+            self.save().await;
+        }
         let loaded = match thread_store::load(&self.core, &self.id).await {
             Ok(Some(loaded)) => loaded,
             Ok(None) => {

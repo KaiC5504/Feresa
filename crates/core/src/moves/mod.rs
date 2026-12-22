@@ -16,6 +16,7 @@ pub mod wire;
 pub mod work;
 
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::future::Future;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -244,11 +245,44 @@ const KEY_KINDS: [&str; 7] = ["p8", "p12", "pfx", "jks", "keystore", "pem", "key
 
 /// Goes by what follows the last dot, so that a file named just `.pem` counts too, which
 /// `Path::extension` does not see.
-pub(crate) fn is_signing_key(path: &Path) -> bool {
+fn is_signing_key(path: &Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
         .and_then(|name| name.rsplit_once('.'))
         .is_some_and(|(_, kind)| KEY_KINDS.contains(&kind.to_ascii_lowercase().as_str()))
+}
+
+/// Files that hold a sign-in, which never leave the device either: the name, and the folder it
+/// must lie in where the name alone is an ordinary one.
+const SIGN_IN_FILES: [(Option<&str>, &str); 6] = [
+    (None, ".credentials.json"),
+    (Some(".codex"), "auth.json"),
+    (Some("gh"), "hosts.yml"),
+    (None, ".git-credentials"),
+    (None, ".netrc"),
+    (None, "_netrc"),
+];
+
+/// Wants the whole path: the project's own folder can be the one a program signs in from.
+pub(crate) fn is_sign_in_file(path: &Path) -> bool {
+    let is = |found: Option<&OsStr>, name: &str| {
+        found.is_some_and(|found| found.eq_ignore_ascii_case(name))
+    };
+    SIGN_IN_FILES.iter().any(|(folder, name)| {
+        is(path.file_name(), name)
+            && folder.is_none_or(|folder| is(path.parent().and_then(Path::file_name), folder))
+    })
+}
+
+/// What a file is that is never sent, going by its whole path; `None` for any other.
+pub(crate) fn never_sent(path: &Path) -> Option<&'static str> {
+    if is_signing_key(path) {
+        Some("a key or certificate")
+    } else if is_sign_in_file(path) {
+        Some("a sign-in file")
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -272,6 +306,37 @@ mod tests {
             "key.",
         ] {
             assert!(!is_signing_key(Path::new(other)), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_sign_in_file_is_known_by_its_name_and_folder() {
+        for file in [
+            "/home/.claude/.credentials.json",
+            ".Credentials.JSON",
+            "/home/.codex/auth.json",
+            "/home/.CODEX/Auth.json",
+            "/home/.config/gh/hosts.yml",
+            "GH/HOSTS.YML",
+            ".git-credentials",
+            "/home/.netrc",
+            "_NETRC",
+        ] {
+            assert!(is_sign_in_file(Path::new(file)), "{file}");
+        }
+        for other in [
+            "auth.json",
+            "/app/src/auth.json",
+            "/home/.codex/sessions/auth.json",
+            "/home/.codex/config.toml",
+            "hosts.yml",
+            "/ansible/hosts.yml",
+            "/home/gh/config.yml",
+            "credentials.json",
+            ".netrc/readme",
+            ".env",
+        ] {
+            assert!(!is_sign_in_file(Path::new(other)), "{other}");
         }
     }
 }

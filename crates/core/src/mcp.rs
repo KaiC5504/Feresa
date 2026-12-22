@@ -31,6 +31,8 @@ pub(crate) const HELLO_CLIENT: &str = "feresa-mcp";
 const INSTRUCTIONS: &str = "When the owner asks for GitHub issues to be written, draft each one with draft_issue; it shows as a card they can edit. Post with post_issue only when they ask. Never use gh to create issues. When the owner asks which issues can be worked on together, call propose_issue_batch once per batch; each shows as a card they start one session and worktree from. When the owner asks to move this session to another device, call move_session.";
 const BATCH_SHOWN: &str = "Shown to the owner as a card in this chat. They can untick issues and start one session and worktree for the rest, or a session each. Nothing has started yet.";
 const MOVE_ACCEPTED: &str = "The move starts when this turn ends. End your turn now.";
+/// The core finishes what it was asked, also once nobody waits for the answer any more.
+const MOVE_UNANSWERED: &str = "Feresa has no answer yet, and the move may still start. If it does, the card in this chat shows it. Do not call move_session again for this move: tell the owner to look at the card, and end your turn now.";
 /// Answered when a client's `initialize` names no version of its own.
 const LATEST_VERSION: &str = "2025-06-18";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -50,6 +52,7 @@ pub fn serve(data_dir: PathBuf, thread_id: ThreadId) -> io::Result<()> {
         data_dir,
         thread_id,
         runtime,
+        patience: CALL_TIMEOUT,
     };
     let mut stdout = io::stdout().lock();
     for line in io::stdin().lock().split(b'\n') {
@@ -71,6 +74,8 @@ struct Server {
     data_dir: PathBuf,
     thread_id: ThreadId,
     runtime: tokio::runtime::Runtime,
+    /// How long a call to the core may take.
+    patience: Duration,
 }
 
 /// A JSON-RPC error: its code and message.
@@ -189,19 +194,23 @@ impl Server {
         if let Some(open) = left_open(&check, &args, device) {
             return Ok(open);
         }
-        self.call::<SessionMove>(SessionMoveParams {
+        let asked = self.answer_in_time::<SessionMove>(SessionMoveParams {
             session_id: thread.session_id,
             device_id: device.id.clone(),
             thread_id: Some(self.thread_id.clone()),
             running: args.running,
             project_folder: args.project_folder,
             continue_with: args.continue_with,
-        })?;
+        });
+        let answer = match asked {
+            Some(accepted) => accepted.map(|_| MOVE_ACCEPTED)?,
+            None => MOVE_UNANSWERED,
+        };
         if check.shares_folder.is_empty() {
-            return Ok(MOVE_ACCEPTED.into());
+            return Ok(answer.into());
         }
         Ok(format!(
-            "Tell the owner first that the uncommitted changes in this folder go along, and that these sessions work in it too:\n{}\n{MOVE_ACCEPTED}",
+            "Tell the owner first that the uncommitted changes in this folder go along, and that these sessions work in it too:\n{}\n{answer}",
             listed(
                 check
                     .shares_folder
@@ -224,12 +233,17 @@ impl Server {
 
     /// One call on a connection of its own; the error is the message to give Claude.
     fn call<M: Method>(&self, params: M::Params) -> Result<M::Result, String> {
+        self.answer_in_time::<M>(params)
+            .unwrap_or_else(|| Err("Feresa did not answer in time.".into()))
+    }
+
+    /// As `call`, with `None` when no answer came in time: the core may still do what it was
+    /// asked.
+    fn answer_in_time<M: Method>(&self, params: M::Params) -> Option<Result<M::Result, String>> {
         let call = call_core::<M>(&self.data_dir, params);
-        self.runtime.block_on(async {
-            tokio::time::timeout(CALL_TIMEOUT, call)
-                .await
-                .unwrap_or_else(|_| Err("Feresa did not answer in time.".into()))
-        })
+        self.runtime
+            .block_on(async { tokio::time::timeout(self.patience, call).await })
+            .ok()
     }
 }
 
@@ -513,4 +527,99 @@ async fn call_core<M: Method>(data_dir: &Path, params: M::Params) -> Result<M::R
     }
     let _ = ws.close(None).await;
     serde_json::from_value(result).map_err(|err| err.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use feresa_protocol::{
+        AgentKind, DeviceId, DeviceKind, Devices, HelloResult, Move, RpcError, SessionId, Thread,
+        ThreadStatus,
+    };
+
+    use super::*;
+    use crate::router::Router;
+    use crate::{CoreConfig, start};
+
+    /// A core that takes a move and never says so.
+    fn silent_about_moves() -> Router {
+        let mut router = Router::new();
+        router.on::<Hello, _, _>(|_, _| async {
+            Ok(HelloResult {
+                protocol_version: PROTOCOL_VERSION,
+                core_version: "0".into(),
+                dev: true,
+                restored_from_ms: None,
+            })
+        });
+        router.on::<DeviceList, _, _>(|_, _| async {
+            Ok(Devices {
+                name: "PC".into(),
+                kind: DeviceKind::default(),
+                linked: true,
+                addresses: Vec::new(),
+                devices: vec![Device {
+                    id: DeviceId("ab12".into()),
+                    name: "Laptop".into(),
+                    kind: DeviceKind::default(),
+                    online: true,
+                    last_seen_ms: None,
+                }],
+                pairing: None,
+            })
+        });
+        router.on::<ThreadGet, _, _>(|_, params| async {
+            Ok(Thread {
+                id: params.thread_id,
+                session_id: SessionId("s-1".into()),
+                agent: AgentKind::Claude,
+                title: "Chat".into(),
+                status: ThreadStatus::Running,
+                unread: false,
+                agent_session_id: None,
+                background_agents: 0,
+                created_ms: 0,
+                updated_ms: 0,
+            })
+        });
+        router.on::<SessionMoveCheck, _, _>(|_, _| async {
+            Ok(MoveCheck {
+                problem: None,
+                running: Vec::new(),
+                missing_project: None,
+                shares_folder: vec!["The other one".into()],
+            })
+        });
+        router.on::<SessionMove, _, _>(|_, _| std::future::pending::<Result<Move, RpcError>>());
+        router
+    }
+
+    #[test]
+    fn a_move_without_an_answer_in_time_is_not_called_a_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = tokio::runtime::Runtime::new().unwrap();
+        let config = CoreConfig::new(dir.path().to_path_buf(), true);
+        let _running = core.block_on(start(config, silent_about_moves())).unwrap();
+        let server = Server {
+            data_dir: dir.path().to_path_buf(),
+            thread_id: ThreadId("t-1".into()),
+            runtime: tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap(),
+            patience: Duration::from_secs(3),
+        };
+        let asked = json!({"name": "move_session", "arguments": {"device": "Laptop"}});
+        let answer = server.call_tool(&asked).unwrap();
+        let text = answer["content"][0]["text"].as_str().unwrap();
+        assert_eq!(answer["isError"], false, "{text}");
+        for said in [
+            "no answer yet",
+            "may still start",
+            "card in this chat",
+            "Do not call move_session again",
+            "The other one",
+        ] {
+            assert!(text.contains(said), "{said:?} is not in {text:?}");
+        }
+    }
 }

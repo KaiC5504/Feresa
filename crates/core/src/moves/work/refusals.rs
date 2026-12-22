@@ -10,7 +10,7 @@ use super::refs::{has_commit, on_branch};
 use super::settings::get;
 use super::{LONG, entries, line, on_disk, paths, run, settled};
 use crate::git;
-use crate::moves::is_signing_key;
+use crate::moves::{is_sign_in_file, never_sent};
 
 /// Why this folder's work cannot be moved, as a sentence for the owner.
 pub async fn refuse_reason(folder: &Path) -> anyhow::Result<Option<String>> {
@@ -85,14 +85,21 @@ async fn reason_against(folder: &Path) -> anyhow::Result<Option<String>> {
     unsent_key(folder, &all).await
 }
 
-/// A signing key that would travel with the work in progress: one git does not ignore, and that
-/// is not as the last commit has it.
+/// A signing key or a sign-in file that would travel with the work in progress: one git does not
+/// ignore, and that is not as the last commit has it.
 async fn unsent_key(folder: &Path, files: &[String]) -> anyhow::Result<Option<String>> {
     let mut keys: Vec<_> = files.to_vec();
-    keys.retain(|path| is_signing_key(Path::new(path)));
+    keys.retain(|path| never_sent(&folder.join(path)).is_some());
     if keys.is_empty() {
         return Ok(None);
     }
+    let kind = |key: &str| {
+        if is_sign_in_file(&folder.join(key)) {
+            "sign-in file"
+        } else {
+            "signing key"
+        }
+    };
     let committed = settled(folder, &["ls-tree", "-r", "-z", "HEAD"]).await?;
     let committed: HashMap<_, _> = paths(&committed)
         .into_iter()
@@ -103,7 +110,8 @@ async fn unsent_key(folder: &Path, files: &[String]) -> anyhow::Result<Option<St
         .collect();
     if let Some(key) = keys.iter().find(|key| !committed.contains_key(*key)) {
         return Ok(Some(format!(
-            "{key} looks like a signing key, which Feresa never sends, and git does not ignore it. Add it to .gitignore, then move."
+            "{key} looks like a {}, which Feresa never sends, and git does not ignore it. Add it to .gitignore, then move.",
+            kind(key)
         )));
     }
     let same = |path: &String, id: &str| committed.get(path).is_some_and(|it| it == id);
@@ -127,7 +135,8 @@ async fn unsent_key(folder: &Path, files: &[String]) -> anyhow::Result<Option<St
     }
     Ok(changed.map(|key| {
         format!(
-            "{key} looks like a signing key, which Feresa never sends, and it has changes that are not committed. Take them back or commit them, then move."
+            "{key} looks like a {}, which Feresa never sends, and it has changes that are not committed. Take them back or commit them, then move.",
+            kind(&key)
         )
     }))
 }

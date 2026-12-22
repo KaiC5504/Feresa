@@ -112,7 +112,8 @@ pub fn last(db: &Connection, thread_id: &ThreadId, count: u32) -> anyhow::Result
 }
 
 /// Writes the changed items, the seq they are current at and where the agent stands in its
-/// child's records, all at once.
+/// child's records, all at once. A stored chat with a higher seq went on without this one, on
+/// another device: it stays as it is and gains only the items it lacks.
 pub fn save(
     db: &mut Connection,
     thread_id: &ThreadId,
@@ -136,6 +137,16 @@ pub fn save_in(
     rows: &[Row],
     agent: Option<(&str, Position)>,
 ) -> anyhow::Result<()> {
+    if self::seq(db, thread_id)? > seq {
+        let mut add = db.prepare_cached(
+            "INSERT INTO items (thread_id, item_id, pos, json) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (thread_id, item_id) DO NOTHING",
+        )?;
+        for row in rows {
+            add.execute(params![thread_id.0, row.item_id, row.pos, row.json])?;
+        }
+        return Ok(());
+    }
     let (key, position) = agent.unzip();
     let position = position.unwrap_or_default();
     let mut upsert = db.prepare_cached(
@@ -164,4 +175,65 @@ pub fn save_in(
         ],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use feresa_protocol::{AgentKind, ItemBody, ItemId};
+
+    use super::*;
+    use crate::store::{testing, threads};
+
+    fn row(id: &str, pos: u32, text: &str) -> Row {
+        let item = Item {
+            id: ItemId(id.into()),
+            turn_id: None,
+            parent_id: None,
+            at_ms: 1,
+            body: ItemBody::AssistantText {
+                text: text.into(),
+                streaming: false,
+            },
+        };
+        Row {
+            item_id: id.into(),
+            pos,
+            json: serde_json::to_string(&item).unwrap(),
+        }
+    }
+
+    #[test]
+    fn an_older_copy_of_a_chat_never_writes_over_a_newer_one() {
+        let mut db = testing::db();
+        let session = testing::session(&db).id;
+        let chat = threads::create(&mut db, &session, AgentKind::Claude)
+            .unwrap()
+            .unwrap()
+            .thread
+            .id;
+        let meta = |mode: &str| {
+            let meta = ThreadMeta {
+                mode: Some(mode.into()),
+                ..ThreadMeta::default()
+            };
+            serde_json::to_string(&meta).unwrap()
+        };
+        let newer = [row("a", 0, "new"), row("b", 1, "new")];
+        save(&mut db, &chat, 9, &meta("plan"), &newer, None).unwrap();
+
+        let older = [row("a", 0, "old"), row("c", 1, "said here")];
+        let agent = Some(("agent-key", Position::default()));
+        save(&mut db, &chat, 5, &meta("default"), &older, agent).unwrap();
+
+        let now = load(&db, &chat).unwrap();
+        assert_eq!(now.seq, 9);
+        assert_eq!(now.meta.mode.as_deref(), Some("plan"));
+        assert_eq!(now.agent, None);
+        let items = serde_json::to_string(&now.items).unwrap();
+        assert_eq!(now.items.len(), 3, "what only the older one had is kept");
+        assert!(
+            items.contains("said here") && !items.contains("old"),
+            "{items}"
+        );
+    }
 }

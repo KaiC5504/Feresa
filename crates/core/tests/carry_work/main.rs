@@ -1721,6 +1721,28 @@ async fn a_signing_key_git_would_take_is_refused() {
     assert_eq!(refuse_reason(&devices.pc).await.unwrap(), None);
 }
 
+#[tokio::test]
+async fn a_sign_in_file_git_would_take_is_refused() {
+    let made_up = "made-up token\n";
+    let reason = refused(|devices| write(&devices.pc, "gh/hosts.yml", made_up)).await;
+    names(&reason, &["gh/hosts.yml", "sign-in file", ".gitignore"]);
+    let reason = refused(|devices| {
+        write(&devices.pc, ".codex/auth.json", made_up);
+        git(&devices.pc, &["add", ".codex/auth.json"]);
+    })
+    .await;
+    names(&reason, &[".codex/auth.json", "sign-in file"]);
+
+    // Files of those names elsewhere are the project's own, and so is what its history has.
+    let devices = Devices::with(|repo| write(repo, ".netrc", "public\n"), "false", "false");
+    write(&devices.pc, "ansible/hosts.yml", "all:\n");
+    write(&devices.pc, "src/auth.json", "{}\n");
+    assert_eq!(refuse_reason(&devices.pc).await.unwrap(), None);
+    write(&devices.pc, ".netrc", made_up);
+    let reason = refuse_reason(&devices.pc).await.unwrap().unwrap();
+    names(&reason, &[".netrc", "sign-in file", "not committed"]);
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn a_file_windows_reserves_the_name_of_is_refused() {
