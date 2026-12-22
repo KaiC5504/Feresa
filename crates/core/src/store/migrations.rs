@@ -153,7 +153,9 @@ pub const MIGRATIONS: &[&str] = &[
         name TEXT NOT NULL,
         addresses_json TEXT NOT NULL,
         last_seen_ms INTEGER,
-        paired_ms INTEGER NOT NULL
+        paired_ms INTEGER NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'desktop',
+        renamed INTEGER NOT NULL DEFAULT 0
     );
     CREATE TABLE moves (
         id TEXT PRIMARY KEY,

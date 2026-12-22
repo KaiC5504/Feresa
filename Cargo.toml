@@ -16,6 +16,7 @@ feresa-protocol = { path = "crates/protocol" }
 feresa-agents = { path = "crates/agents" }
 feresa-helper-protocol = { path = "crates/helper-protocol" }
 feresa-helper = { path = "crates/helper" }
+feresa-link = { path = "crates/link" }
 anyhow = "1"
 base64 = "0.23"
 dunce = "1"

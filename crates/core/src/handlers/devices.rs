@@ -1,0 +1,50 @@
+use feresa_protocol::{
+    DevicePairAddressParams, DevicePairConfirmParams, DevicePairPickParams, DeviceRenameParams,
+    DeviceUnpairParams, Devices, Empty, RpcError,
+};
+
+use crate::devices;
+use crate::router::Ctx;
+
+pub(super) async fn list(ctx: Ctx, _: Empty) -> Result<Devices, RpcError> {
+    Ok(ctx.core.devices.list())
+}
+
+pub(super) async fn pair_start(ctx: Ctx, _: Empty) -> Result<Devices, RpcError> {
+    devices::start_pairing(&ctx.core).await
+}
+
+pub(super) async fn pair_stop(ctx: Ctx, _: Empty) -> Result<Devices, RpcError> {
+    devices::stop_pairing(&ctx.core).await
+}
+
+pub(super) async fn pair_pick(ctx: Ctx, params: DevicePairPickParams) -> Result<Empty, RpcError> {
+    devices::pick(&ctx.core, params.device_id).await?;
+    Ok(Empty {})
+}
+
+pub(super) async fn pair_address(
+    ctx: Ctx,
+    params: DevicePairAddressParams,
+) -> Result<Empty, RpcError> {
+    devices::pick_address(&ctx.core, &params.address).await?;
+    Ok(Empty {})
+}
+
+pub(super) async fn pair_confirm(
+    ctx: Ctx,
+    params: DevicePairConfirmParams,
+) -> Result<Empty, RpcError> {
+    devices::confirm_digits(&ctx.core, params.same).await?;
+    Ok(Empty {})
+}
+
+pub(super) async fn rename(ctx: Ctx, params: DeviceRenameParams) -> Result<Empty, RpcError> {
+    devices::rename(&ctx.core, params.device_id, &params.name).await?;
+    Ok(Empty {})
+}
+
+pub(super) async fn unpair(ctx: Ctx, params: DeviceUnpairParams) -> Result<Empty, RpcError> {
+    devices::unpair(&ctx.core, params.device_id).await?;
+    Ok(Empty {})
+}
