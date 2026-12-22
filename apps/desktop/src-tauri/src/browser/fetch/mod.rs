@@ -13,6 +13,8 @@ mod tests;
 
 use std::mem;
 use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -223,6 +225,10 @@ struct Pace {
     /// How long nothing at all may arrive before the download pauses by itself.
     lost: Duration,
     mark: files::Mark,
+    /// The most connections that were receiving at once. A server cannot count them: it notices
+    /// only at its next write that one was closed.
+    #[cfg(test)]
+    peak: Arc<AtomicUsize>,
 }
 
 impl Default for Pace {
@@ -238,6 +244,8 @@ impl Default for Pace {
             stall: Duration::from_secs(30),
             lost: Duration::from_secs(120),
             mark: files::mark,
+            #[cfg(test)]
+            peak: Arc::default(),
         }
     }
 }

@@ -6,6 +6,8 @@ use std::fs::File;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
+#[cfg(test)]
+use std::sync::atomic::Ordering::SeqCst;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -22,6 +24,8 @@ use super::{Cookies, Fetch, Pace, Progress, Request, Stage, Standing, State, cle
 
 /// How many rounds may end with another version of the file before it is fetched in one answer.
 const MOST_ROUNDS: u32 = 3;
+/// How many such answers in a row may end no further than the best one.
+const MOST_IN_VAIN: u32 = 5;
 
 const SPEED_OVER: Duration = Duration::from_secs(3);
 /// A longer time between two looks at the clock means the PC was asleep.
@@ -248,14 +252,25 @@ impl Run {
         };
         let same = |check: &Check| check.lasts() && check.agrees(&found.check);
         if !self.side.check.as_ref().is_some_and(same) || found.size != self.side.size {
+            self.can_be_the_file(found.size, &found.kind)?;
             let mut side = self.side.clone();
             side.size = found.size;
             side.void();
             side.check = Some(found.check);
-            side.kind = found.kind;
+            side.kind = side.kind.or(found.kind);
             self.empty(files, part, side)?;
         }
         Ok(true)
+    }
+
+    /// A page to sign in on is an answer too, and it can have a version and parts like any file.
+    fn can_be_the_file(&self, size: u64, kind: &Option<String>) -> Result<(), Stop> {
+        let same_kind = kind.is_some() && *kind == self.side.kind;
+        if size == self.side.size || same_kind {
+            Ok(())
+        } else {
+            Err(Stop::fail(NOT_THE_FILE))
+        }
     }
 
     /// For servers whose answers never agree, such as several that name the same file differently.
@@ -263,36 +278,40 @@ impl Run {
     /// since no other answer can go on with it.
     fn fetch_whole(&mut self, files: &Files, part: &File) -> Result<(), Stop> {
         let mut pulse = Pulse::new(0);
+        let (mut best, mut got_further, mut in_vain) = (0, Instant::now(), 0);
         loop {
             let Some(whole) = self.insist(pulse.arrived, ask::whole)? else {
                 return Err(Stop::fail(NOT_THE_FILE));
             };
-            // A page to sign in on is an answer too.
-            let same_kind = whole.kind.is_some() && whole.kind == self.side.kind;
-            if whole.size != self.side.size && !same_kind {
-                return Err(Stop::fail(NOT_THE_FILE));
-            }
+            let size = whole.size;
+            self.can_be_the_file(size, &whole.kind)?;
             let mut side = self.side.clone();
-            side.size = whole.size;
+            side.size = size;
             side.void();
             self.empty(files, part, side)?;
-            if self.receive_whole(files, whole, &mut pulse)? {
+            let received = self.receive_whole(files, whole, &mut pulse)?;
+            if received == size {
                 return Ok(());
             }
-            if pulse.arrived.elapsed() >= self.pace.lost {
+            if received > best {
+                (best, got_further, in_vain) = (received, Instant::now(), 0);
+            } else {
+                in_vain += 1;
+            }
+            if in_vain == MOST_IN_VAIN || pulse.arrived.elapsed() >= self.pace.lost {
                 return Err(Stop::Pause);
             }
-            self.wait(backoff(pulse.arrived))?;
+            self.wait(backoff(got_further))?;
         }
     }
 
-    /// False when the connection was lost.
+    /// How much came before the answer ended.
     fn receive_whole(
         &mut self,
         files: &Files,
         whole: ask::Whole,
         pulse: &mut Pulse,
-    ) -> Result<bool, Stop> {
+    ) -> Result<u64, Stop> {
         let worker = self.next_worker;
         self.next_worker += 1;
         let mut plan = Plan::even(whole.size, 1);
@@ -304,6 +323,7 @@ impl Run {
             let outcome = receiving.receive(worker, 0, body);
             let _ = events.send(Event::Ended(worker, outcome.unwrap_or_else(Outcome::Disk)));
         });
+        pulse.start_again();
         let end = guarded(|| {
             loop {
                 match self.events.recv_timeout(pulse.next(&self.pace)) {
@@ -312,7 +332,7 @@ impl Run {
                     Ok(Event::Ended(ended, outcome)) if ended == worker => {
                         return match outcome {
                             Outcome::Disk(err) => Err(Stop::disk(&err)),
-                            _ => Ok(round.received() == whole.size),
+                            _ => Ok(round.received()),
                         };
                     }
                     _ => {}
@@ -485,7 +505,11 @@ impl Run {
             match self.events.recv_timeout(pulse.next(&self.pace)) {
                 Ok(Event::Pause) => return Err(Stop::Pause),
                 Ok(Event::Cancel) => return Err(Stop::Cancel),
-                Ok(Event::Opened(worker, open)) => crew.opened(worker, open),
+                Ok(Event::Opened(worker, open)) => {
+                    #[cfg(test)]
+                    self.pace.peak.fetch_max(open, SeqCst);
+                    crew.opened(worker, open);
+                }
                 Ok(Event::Ended(worker, outcome)) => {
                     if crew.workers.remove(&worker).is_none() {
                         continue;
@@ -601,9 +625,9 @@ impl Run {
 /// The regular look at how much has arrived.
 struct Pulse {
     ticked: Instant,
+    /// When bytes last came.
     arrived: Instant,
-    /// The most there ever was: starting again from the first byte is no progress.
-    most: u64,
+    received: u64,
     speed: Speed,
 }
 
@@ -613,9 +637,18 @@ impl Pulse {
         Pulse {
             ticked: now,
             arrived: now,
-            most: received,
+            received,
             speed: Speed::new(now, received),
         }
+    }
+
+    /// For the next answer from the first byte. The time between the two was no sleep, and counts
+    /// as time without bytes.
+    fn start_again(&mut self) {
+        *self = Pulse {
+            arrived: self.arrived,
+            ..Pulse::new(0)
+        };
     }
 
     fn next(&self, pace: &Pace) -> Duration {
@@ -632,8 +665,8 @@ impl Pulse {
             self.arrived += now - self.ticked;
         }
         self.ticked = now;
-        if received > self.most {
-            self.most = received;
+        if received > self.received {
+            self.received = received;
             self.arrived = now;
         } else if now - self.arrived >= pace.lost {
             return Err(Stop::Pause);

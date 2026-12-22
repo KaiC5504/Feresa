@@ -16,6 +16,7 @@ use super::*;
 
 const MB: usize = 1024 * 1024;
 const ETAG: &str = "ETag: \"one\"";
+const ZIP: &str = "Content-Type: application/zip";
 
 fn noise(len: usize) -> Vec<u8> {
     static NOISE: OnceLock<Vec<u8>> = OnceLock::new();
@@ -178,10 +179,11 @@ fn parts_make_the_same_file() {
             },
         );
         let folder = TempDir::new().unwrap();
-        let download = begun(&server, &folder, pace(connections));
+        let pace = pace(connections);
+        let download = begun(&server, &folder, pace.clone());
         assert_same(&download.done(), &bytes);
         assert_eq!(names(&folder), ["setup.zip"]);
-        assert_eq!(server.site.peak.load(SeqCst), connections);
+        assert_eq!(pace.peak.load(SeqCst), connections);
         let end = download.end();
         assert_eq!((end.received, end.total), (40 * MB as u64, 40 * MB as u64));
     }
@@ -189,11 +191,12 @@ fn parts_make_the_same_file() {
 
 #[test]
 fn connections_are_added_only_while_speed_rises() {
-    let sampled = Pace {
+    let sampled = || Pace {
         most: 32,
         sample: Duration::from_millis(250),
         ..pace(8)
     };
+    let (rises, stays) = (sampled(), sampled());
     let file = || Served::new(noise(64 * MB), &[ETAG]);
     let rising = Server::start(
         file(),
@@ -210,15 +213,14 @@ fn connections_are_added_only_while_speed_rises() {
         },
     );
     let folders = [TempDir::new().unwrap(), TempDir::new().unwrap()];
-    let climbing = begun(&rising, &folders[0], sampled.clone());
-    let flat = begun(&level, &folders[1], sampled);
+    let climbing = begun(&rising, &folders[0], rises.clone());
+    let flat = begun(&level, &folders[1], stays.clone());
 
-    // Before its parts are whole: one that closes is counted beside the one in its place.
     flat.until(|progress| progress.received > 40 * MB as u64);
-    assert!(level.site.peak.load(SeqCst) <= 12);
+    assert!(stays.peak.load(SeqCst) <= 12);
 
     let started = Instant::now();
-    while rising.site.peak.load(SeqCst) < 16 {
+    while rises.peak.load(SeqCst) < 16 {
         assert!(started.elapsed() < Duration::from_secs(30));
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -392,7 +394,7 @@ fn a_file_changed_on_the_server_starts_over() {
     let cases: [Case; 5] = [
         (&[ETAG], &new, &["ETag: \"two\""], false),
         (&[ETAG], &new, &["ETag: \"two\""], true),
-        (&[ETAG], &longer, &["ETag: \"two\""], false),
+        (&[ETAG, ZIP], &longer, &["ETag: \"two\"", ZIP], false),
         (&["ETag: W/\"weak\"", modified], &new, &[later], false),
         // A weak one may stay the same, so nothing received before a restart can be trusted.
         (&["ETag: W/\"weak\""], &new, &["ETag: W/\"weak\""], false),
@@ -514,8 +516,9 @@ fn a_server_that_sends_the_whole_file_from_its_start_still_finishes() {
         },
     );
     let folder = TempDir::new().unwrap();
-    assert_same(&begun(&server, &folder, pace(4)).done(), &bytes);
-    assert_eq!(server.site.peak.load(SeqCst), 4);
+    let pace = pace(4);
+    assert_same(&begun(&server, &folder, pace.clone()).done(), &bytes);
+    assert_eq!(pace.peak.load(SeqCst), 4);
 }
 
 #[test]

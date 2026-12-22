@@ -41,7 +41,8 @@ pub struct Habits {
     pub ignores_if_range: bool,
     /// Answers a request for everything with a plain 200.
     pub whole_from_the_start: bool,
-    /// Every connection reaches the next of these servers, each with version lines of its own.
+    /// Every connection reaches the next of these servers, each with version lines of its own
+    /// beside the file's.
     pub servers: Vec<Vec<&'static str>>,
     pub most_connections: Option<usize>,
     /// Bytes a second for each connection.
@@ -195,7 +196,8 @@ impl Site {
         let mut file = self.file.lock().unwrap().clone();
         if !self.habits.servers.is_empty() {
             let server = &self.habits.servers[connection % self.habits.servers.len()];
-            file.version = server.iter().map(|line| line.to_string()).collect();
+            file.version
+                .extend(server.iter().map(|line| line.to_string()));
         }
         let turns = |left: usize| left.checked_sub(1);
         if let Ok(turn) = self.taking_turns.try_update(SeqCst, SeqCst, turns) {
