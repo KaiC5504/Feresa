@@ -91,7 +91,7 @@ struct ThreadTask {
     /// The turn this failed thread gave up on was cut off, and Retry carries it on.
     resumable: bool,
     idle_since: Option<Instant>,
-    /// Remote Control goes on when the agent starts.
+    /// Turned on in this chat, so Remote Control goes on again when its agent starts.
     remote_wanted: bool,
     told: Told,
     /// The agent's last context report, kept while the thread is loaded.
@@ -147,10 +147,10 @@ pub(super) async fn run(
         .call(move |db| prefs::remote_choice(db, &chat))
         .await
     {
-        Ok(choice) => choice.unwrap_or(core.config.policy.remote_by_default),
+        Ok(choice) => choice.unwrap_or(false),
         Err(err) => {
             tracing::error!(thread = %id.0, "reading the Remote Control choice failed: {err:#}");
-            core.config.policy.remote_by_default
+            false
         }
     };
     let chat = id.clone();

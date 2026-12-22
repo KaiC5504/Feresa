@@ -128,7 +128,6 @@ async fn run(args: Args) -> ExitCode {
     };
     let mut config = CoreConfig::new(data_dir.clone(), args.dev);
     config.backup_dir = Some(backup_dir);
-    config.policy.remote_by_default = true;
     config.lock = Some(lock);
     config.phone_net = phone_net();
     config.load_source = Some(Arc::new(SystemLoad::default()));
