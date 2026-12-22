@@ -1,0 +1,156 @@
+//! Pairs of cores, and a device the test plays by hand where the other one does not behave.
+
+#![allow(dead_code, reason = "each test binary uses a part of it")]
+
+use std::io;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use feresa_core::moves::wire;
+use feresa_core::store::moves::{self, MoveRow, MoveState};
+use feresa_link::memory::Network;
+use feresa_link::pairing::{Side, confirm, exchange};
+use feresa_link::{Incoming, Link, LinkEvent, Links, PeerId, PeerTarget, Stream, frame};
+use feresa_protocol::*;
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+use tokio::time::timeout;
+
+use crate::pair::{Device, pair};
+
+pub const TIMEOUT: Duration = Duration::from_secs(10);
+
+pub async fn two() -> (Arc<Network>, Device, Device) {
+    let network = Network::new();
+    let pc = Device::start(network.clone(), "PC").await;
+    let laptop = Device::start(network.clone(), "Laptop").await;
+    (network, pc, laptop)
+}
+
+pub async fn two_paired() -> (Arc<Network>, Device, Device) {
+    let (network, mut pc, mut laptop) = two().await;
+    pair(&mut pc, &mut laptop).await;
+    (network, pc, laptop)
+}
+
+pub fn peer(id: &DeviceId) -> PeerId {
+    id.0.parse().unwrap()
+}
+
+/// A device the test plays by hand.
+pub struct Played {
+    pub link: Arc<dyn Link>,
+    pub events: mpsc::Receiver<LinkEvent>,
+}
+
+impl Played {
+    pub async fn start(network: &Network, key: u8) -> Played {
+        let (link, events) = network.start([key; 32], "Laptop".into()).await.unwrap();
+        Played { link, events }
+    }
+
+    /// Opens a pairing stream to the one device that is pairing.
+    pub async fn open_pairing(&self, to: &mut Device) -> io::Result<(PeerId, Stream)> {
+        let address = to.client.devices().await.addresses[0].parse().unwrap();
+        let target = PeerTarget::Address(address);
+        self.link.open_pairing(target).await
+    }
+
+    /// Pairs with the core and answers its first Hello with `hello`.
+    pub async fn paired(network: &Network, core: &mut Device, hello: Value) -> Played {
+        let mut played = Played::start(network, 7).await;
+        core.client.call::<DevicePairStart>(Empty {}).await.unwrap();
+        let (id, mut stream) = played.open_pairing(core).await.unwrap();
+        exchange(&mut stream, Side::Asks, played.link.id(), id, "Laptop")
+            .await
+            .unwrap();
+        core.client.until_confirm().await;
+        core.client.confirm(true).await.unwrap();
+        assert!(confirm(&mut stream, true).await.unwrap());
+        core.client.until(|it| it.devices.len() == 1).await;
+
+        played.link.set_paired(vec![(id, played.link.addresses())]);
+        let (asked, mut stream) = played.asked().await;
+        assert_eq!(asked["said"]["ask"]["hello"]["name"], "PC", "{asked}");
+        reply(&mut stream, 1, json!({"answer": {"hello": hello}})).await;
+        core.client.until_online(true).await;
+        played
+    }
+
+    pub async fn incoming(&mut self) -> Stream {
+        loop {
+            let event = timeout(TIMEOUT, self.events.recv()).await;
+            if let LinkEvent::Incoming(Incoming::Stream { stream, .. }) =
+                event.expect("nothing came").expect("the link closed")
+            {
+                return stream;
+            }
+        }
+    }
+
+    /// The next thing the core asks, and the stream to answer on.
+    pub async fn asked(&mut self) -> (Value, Stream) {
+        let mut stream = self.incoming().await;
+        let asked = frame::read(&mut stream.recv).await.unwrap();
+        (asked, stream)
+    }
+
+    /// Says `said` to the core on a stream of its own.
+    pub async fn say(&self, core: &Device, version: u32, said: Value) -> Stream {
+        let id = self.id_at(core);
+        let mut stream = self.link.open(id).await.unwrap();
+        let said = json!({"version": version, "said": said});
+        frame::write(&mut stream.send, &said).await.unwrap();
+        stream
+    }
+
+    /// The core's own id, which its key file gives on this network.
+    pub fn id_at(&self, core: &Device) -> PeerId {
+        use sha2::{Digest, Sha256};
+        let key = std::fs::read(core.data_dir().join("device.key")).unwrap();
+        PeerId(Sha256::digest(key).into())
+    }
+
+    /// As `say`, and the answer.
+    pub async fn ask(&self, core: &Device, version: u32, said: Value) -> Value {
+        let mut stream = self.say(core, version, said).await;
+        let answer = timeout(TIMEOUT, frame::read(&mut stream.recv)).await;
+        answer.expect("no answer came").unwrap()
+    }
+}
+
+pub async fn reply(stream: &mut Stream, version: u32, said: Value) {
+    let said = json!({"version": version, "said": said});
+    frame::write(&mut stream.send, &said).await.unwrap();
+}
+
+pub fn hello(name: &str) -> Value {
+    json!({"version": 1, "name": name, "kind": "laptop", "addresses": ["127.0.0.1:9"]})
+}
+
+/// A move on its way to `core` from `from`, with its staging folder.
+pub async fn receiving(core: &Device, from: &DeviceId, id: &str) -> (MoveId, PathBuf) {
+    let row = MoveRow {
+        id: MoveId(id.into()),
+        session_id: SessionId("s".into()),
+        outgoing: false,
+        device_id: from.clone(),
+        state: MoveState::Receiving,
+        plan: json!({}),
+    };
+    let saved = row.clone();
+    let store = &core.core().store;
+    store.call(move |db| moves::save(db, &saved)).await.unwrap();
+    let staging = wire::staging(&core.data_dir(), &row.id).unwrap();
+    std::fs::create_dir_all(&staging).unwrap();
+    (row.id, staging)
+}
+
+pub fn write_file(bytes: usize) -> (tempfile::TempDir, PathBuf, Vec<u8>) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("work.bundle");
+    let content: Vec<u8> = (0..bytes).map(|at| (at % 251) as u8).collect();
+    std::fs::write(&path, &content).unwrap();
+    (dir, path, content)
+}

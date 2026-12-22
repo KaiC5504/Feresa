@@ -1,5 +1,7 @@
 //! Cores on one network inside the test, as the owner's PC and laptop.
 
+#![allow(dead_code, reason = "each test binary uses a part of it")]
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
