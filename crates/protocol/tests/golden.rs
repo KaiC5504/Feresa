@@ -605,6 +605,7 @@ fn method_names_are_unique_and_match_the_table() {
         "changes.list",
         "changes.diff",
         "changes.discard",
+        "load.watch",
         "github.status",
         "github.counts",
         "github.meta",
@@ -651,6 +652,7 @@ fn event_names_are_unique_and_match_the_table() {
         "terminal.removed",
         "thread.alert",
         "draft.changed",
+        "load.changed",
     ]);
     assert_eq!(unique, table);
 }
@@ -741,4 +743,11 @@ fn github_image_full_size() {
 fn error_code_github_unavailable() {
     let code: ErrorCode = round_trip(&json!("github_unavailable"));
     assert_eq!(code, ErrorCode::GithubUnavailable);
+}
+
+#[test]
+fn load_changed_event() {
+    let load = event::<OnLoad>("event_load_changed.json");
+    assert_eq!((load.cpu, load.cpu_high, load.ram_high), (97, true, false));
+    assert!(load.drives[0].low);
 }

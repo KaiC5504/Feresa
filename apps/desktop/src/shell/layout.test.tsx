@@ -696,3 +696,26 @@ describe("brand", () => {
     expect(mark!.querySelectorAll("path")).toHaveLength(2);
   });
 });
+
+describe("PC load in the right panel", () => {
+  it("stays_under_the_scrolling_cards_and_goes_with_the_panel", async () => {
+    window.innerWidth = 1440;
+    const conn = createFakeConnection(fixtures);
+    const view = render(() => (
+      <ConnectionContext.Provider value={conn}>
+        <App />
+      </ConnectionContext.Provider>
+    ));
+    await settle();
+    const readout = view.getByRole("group", { name: "PC load" });
+    const cards = view.container.querySelector(".right-panel")!;
+    expect(cards.contains(readout)).toBe(false);
+    expect(cards.compareDocumentPosition(readout) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    within(readout).getByText("535 GB");
+
+    fireEvent.click(view.getByRole("button", { name: "Hide right panel" }));
+    await waitForElementToBeRemoved(() => view.queryByRole("group", { name: "PC load" }));
+    const asked = conn.calls.filter((c) => c.method === "load.watch");
+    expect(asked.map((c) => c.params)).toEqual([{ on: true }, { on: false }]);
+  });
+});

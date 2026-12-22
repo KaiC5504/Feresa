@@ -9,6 +9,7 @@ use feresa_protocol::{
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
+use crate::load::warn::Told;
 use crate::store::{prefs, projects};
 
 const PICKS: &str = "claude.picks";
@@ -97,6 +98,19 @@ pub fn remote_choice(db: &Connection, id: &ThreadId) -> anyhow::Result<Option<bo
 
 pub fn choose_remote(db: &Connection, id: &ThreadId, on: bool) -> anyhow::Result<()> {
     prefs::set(db, &remote_key(id), &on)
+}
+
+fn told_key(id: &ThreadId) -> String {
+    format!("load.told.{}", id.0)
+}
+
+/// When the chat's Claude was told that the PC is overloaded.
+pub fn told(db: &Connection, id: &ThreadId) -> anyhow::Result<Told> {
+    Ok(prefs::get(db, &told_key(id))?.unwrap_or_default())
+}
+
+pub fn remember_told(db: &Connection, id: &ThreadId, told: &Told) -> anyhow::Result<()> {
+    prefs::set(db, &told_key(id), told)
 }
 
 pub fn remember_catalog(db: &Connection, catalog: &Catalog) -> anyhow::Result<()> {
