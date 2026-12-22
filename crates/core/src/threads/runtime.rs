@@ -1,3 +1,5 @@
+mod sleep;
+
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -15,9 +17,9 @@ use feresa_helper_protocol::read_tape;
 use feresa_protocol::{
     AgentKind, AlertKind, Compacted, ContextReport, Decision, Empty, FileAttachment, ImageInput,
     ImageRef, Item, ItemBody, ItemId, NoticeKind, OnSessionChanged, OnThreadAlert, OnThreadChanged,
-    OnThreadEvent, ProjectId, RpcError, RunningKind, SessionId, SlashCommand, ThreadAlert,
-    ThreadEvent, ThreadEventData, ThreadId, ThreadMeta, ThreadSendResult, ThreadSnapshot,
-    ThreadState, ThreadStatus, TurnId, TurnOutcome,
+    OnThreadEvent, ProjectId, RpcError, SessionId, SlashCommand, ThreadAlert, ThreadEvent,
+    ThreadEventData, ThreadId, ThreadMeta, ThreadSendResult, ThreadSnapshot, ThreadState,
+    ThreadStatus, TurnId, TurnOutcome,
 };
 use rusqlite::Connection;
 use tokio::sync::mpsc;
@@ -27,14 +29,13 @@ use tokio::time::Instant;
 use super::notices;
 use super::policy::{DEFAULT_TAIL, Idle, MAX_PAGE, MAX_RESUMES};
 use super::store::{self as thread_store, AgentPoint, Loaded, Storage};
-use super::{Answer, Command, Doing, Reply, Scope, lock};
+use super::{Answer, Command, Reply, Scope, lock};
 use crate::claude_update::{HOLD_MAX, Hold, newer};
 use crate::events::{Conn, ConnId, event_frame};
 use crate::handlers::{images, sessions as session_handlers};
 use crate::live;
 use crate::prefs::{self, Catalog};
 use crate::router::{agent_busy, agent_missing, conflict, internal, not_found, unavailable};
-use crate::session_work::not_here;
 use crate::store::{new_id, now_ms, sessions, threads};
 use crate::titles;
 use crate::{Core, github};
@@ -300,91 +301,6 @@ impl ThreadTask {
         if interrupted {
             self.carry_on(cut).await;
         }
-    }
-
-    /// The session runs on another device: an agent the host still runs for this chat is ended,
-    /// and a cut-off turn is left as it is.
-    async fn stay_asleep(&mut self) {
-        self.asleep = true;
-        let live = lock(&self.core.live)
-            .as_mut()
-            .and_then(|live| live.chats.remove(&self.id));
-        if let Some((info, _)) = live {
-            let tape = tape_path(&self.core.config.tapes_dir(), &ChildKey(info.key.clone()));
-            self.end_child(info, tape).await;
-        }
-    }
-
-    /// Why the chat cannot work on this device now; `None` when it can.
-    async fn not_here(&self) -> Option<RpcError> {
-        let id = self.session_id.clone();
-        match self
-            .core
-            .store
-            .call(move |db| sessions::place(db, &id))
-            .await
-        {
-            Ok(Some((place, _))) => not_here(&place),
-            Ok(None) => Some(not_found("That session does not exist.")),
-            Err(err) => Some(internal(err.context("reading where a session runs"))),
-        }
-    }
-
-    /// Saves the chat and ends its agent, leaving a turn this cuts off for whichever device runs
-    /// the session next. False when the chat could not be saved.
-    async fn freeze(&mut self) -> bool {
-        self.settle().await;
-        // What the agent has said already may end the turn, or take in a message behind it.
-        let said = self.agent.as_ref().map_or(0, |agent| agent.output.len());
-        for _ in 0..said {
-            let Some(agent) = &mut self.agent else { break };
-            let output = agent.output.recv().await;
-            self.output(output).await;
-        }
-        self.settle().await;
-        let mid_turn = self.busy || self.cut_off;
-        self.kill_agent().await;
-        self.set_idle(false);
-        self.agent_state_ended().await;
-        if mid_turn {
-            self.lay_aside().await;
-        } else if !self.asleep
-            && !matches!(self.state.status, ThreadStatus::Idle | ThreadStatus::Failed)
-        {
-            self.set_status(ThreadStatus::Idle).await;
-        }
-        self.asleep = true;
-        self.save().await
-    }
-
-    /// Leaves the cut-off turn, and the messages behind it, stored as under way.
-    async fn lay_aside(&mut self) {
-        self.busy = false;
-        self.cut_off = false;
-        self.asleep = true;
-        self.set_status(ThreadStatus::Running).await;
-        self.save().await;
-    }
-
-    fn doing(&self) -> Doing {
-        if self.asleep {
-            return Doing::default();
-        }
-        let meta = &self.state.meta;
-        let turn = if self.state.items.iter().any(|item| is_waiting(&item.body)) {
-            Some(RunningKind::Question)
-        } else if self.busy || self.cut_off || meta.compacting.is_some() {
-            Some(RunningKind::Chat)
-        } else {
-            None
-        };
-        let background = meta
-            .background_tasks
-            .iter()
-            .filter(|task| task.ended.is_none())
-            .cloned()
-            .collect();
-        Doing { turn, background }
     }
 
     /// Rebuilds the agent a previous core left running from its child's records, and carries
