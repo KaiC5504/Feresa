@@ -1,0 +1,112 @@
+/** CSS pixels from the window's top left. */
+export type Rect = { x: number; y: number; width: number; height: number };
+/** `radius` rounds the page's two bottom corners, which would cover the island's own. */
+export type Area = Rect & { radius: number };
+export type Hole = Rect & { radius: number };
+
+export type PageState = {
+  id: string;
+  url: string;
+  title: string;
+  /** A data: URL. */
+  icon?: string;
+  loading: boolean;
+  can_go_back: boolean;
+  can_go_forward: boolean;
+  /** 1 is 100 %. */
+  zoom: number;
+  full_screen: boolean;
+  /** Its process died or hangs. */
+  gone: boolean;
+  /** An error page shows instead of its address. */
+  failed?: true;
+  /** Why an update must wait for it: not sent once its process has died, but kept while it only hangs. */
+  holds?: "typed" | "playing" | "downloading" | "popup";
+};
+
+export type PageAction =
+  | "back"
+  | "forward"
+  | "reload"
+  | "hard_reload"
+  | "stop"
+  | "devtools"
+  | "zoom_in"
+  | "zoom_out"
+  | "zoom_reset";
+
+export type SitePermission = "camera" | "microphone" | "location" | "notifications" | "clipboard";
+
+/** `site` is an origin (`https://example.com`), here and in every call below. */
+export type PageAsk =
+  | { id: number; page: string; kind: "permission"; site: string; permission: SitePermission }
+  | { id: number; page: string; kind: "program"; site: string; scheme: string };
+
+export type OpenedPage = { id: string; opener: string; url: string; behind: boolean };
+
+export type Download = {
+  id: string;
+  page: string;
+  url: string;
+  path: string;
+  received: number;
+  total?: number;
+  /** Bytes a second, only while it runs. */
+  speed?: number;
+  state: "running" | "paused" | "done" | "cancelled" | "failed";
+  /** It can go on after a restart. */
+  resumes?: true;
+};
+
+export type PageKey = { page: string; code: string; ctrl: boolean; shift: boolean; alt: boolean };
+
+export interface BrowserShell {
+  /** For a remembered or a linked address. */
+  open(id: string, address: string, scroll?: number): Promise<void>;
+  /**
+   * The page in front and its area; null hides every page. Without an area it takes the last one
+   * given, and nothing shows if there was none.
+   */
+  place(id: string | null, area?: Area): Promise<void>;
+  /** Gives the keyboard to that page, or on null to the interface: a page is its own native window, which DOM focus cannot take it from. */
+  focus(id: string | null): Promise<void>;
+  holes(holes: Hole[]): Promise<void>;
+  /** A JPEG data: URL of the page in front, for a dialog to dim. */
+  still(id: string): Promise<string | undefined>;
+  /** For what the owner typed or picked; makes the page if it is not open yet. */
+  go(id: string, typed: string): Promise<void>;
+  act(id: string, action: PageAction): Promise<void>;
+  /** `at` counts from 1, and is 0 when nothing matches. */
+  find(id: string, text: string, back: boolean): Promise<{ at: number; of: number }>;
+  endFind(id: string): Promise<void>;
+  close(id: string): Promise<void>;
+  /** The address each path opens as, or null when a chat may not open it or it is not there. */
+  localPages(workdir: string, paths: string[]): Promise<(string | null)[]>;
+  /** Does nothing for an ask that has ended. */
+  answer(ask: number, allow: boolean): Promise<void>;
+  permissions(site: string): Promise<{ permission: SitePermission; allowed: boolean }[]>;
+  setPermission(site: string, permission: SitePermission, allowed: boolean | null): Promise<void>;
+  /** The running and unfinished ones, also from before a restart. Does not start the browser. */
+  downloads(): Promise<Download[]>;
+  downloadAct(id: string, action: "pause" | "resume" | "cancel" | "open" | "show"): Promise<void>;
+  /**
+   * Every cookie the site could be sent, at any path, parent domains included. `site` null clears
+   * every site, and the second copy.
+   */
+  clearCookies(site: string | null): Promise<void>;
+  /** Scroll positions, for the window an update starts; also saves the sign-ins. */
+  settle(): Promise<Record<string, number>>;
+  onState(handler: (state: PageState) => void): () => void;
+  /** The shell makes a pop-up's id, unique across restarts; the interface makes every other page's. */
+  onOpened(handler: (page: OpenedPage) => void): () => void;
+  /** Only for a page that closes itself, not after `close`. */
+  onClosed(handler: (id: string) => void): () => void;
+  onKey(handler: (key: PageKey) => void): () => void;
+  /** A click in a page. */
+  onPressed(handler: () => void): () => void;
+  onAsk(handler: (ask: PageAsk) => void): () => void;
+  /** An ask that ended without an answer: its page went elsewhere or closed. */
+  onAskGone(handler: (ask: number) => void): () => void;
+  onDownload(handler: (download: Download) => void): () => void;
+  onNotice(handler: (text: string) => void): () => void;
+}

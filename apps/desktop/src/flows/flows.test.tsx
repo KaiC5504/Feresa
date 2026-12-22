@@ -7,7 +7,7 @@ import { createFakeConnection, type FakeConnection } from "../client/fake";
 import { createFakeDisk } from "../dev/fakeDisk";
 import { fixtures } from "../dev/fixtures";
 import { pick } from "../picker/request";
-import { keepFiles } from "../chat/draftImages";
+import { forgetHeldImages, keepFiles } from "../chat/draftImages";
 import { chatDraftKey, returnedTo } from "../chat/drafts";
 import type { Notification, ToastAction } from "../shell/host";
 
@@ -77,7 +77,10 @@ const press = (code: string, extra: Partial<KeyboardEventInit> = {}) =>
   fireEvent.keyDown(window, { code, key: code.replace(/^Key/, "").toLowerCase(), ctrlKey: true, ...extra });
 
 beforeEach(() => localStorage.clear());
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  forgetHeldImages();
+});
 
 describe("flows", () => {
   it("add_project_conflict_selects_the_existing_one", async () => {
@@ -291,7 +294,7 @@ describe("flows", () => {
     const conn = createFakeConnection(fixtures);
     const request = conn.request.bind(conn);
     conn.request = async (method, params) => {
-      if (method === "session.create" || method === "session.delete")
+      if (method === "session.create" || method === "project.remove")
         throw new RpcFailure("internal", "Feresa could not write to its data folder.");
       return request(method, params);
     };
@@ -317,21 +320,21 @@ describe("flows", () => {
     fireEvent.keyDown(box, { key: "Escape" });
     expect(view.queryByRole("region", { name: "New session" })).toBeNull();
 
-    // A failed delete keeps the question open and says why inside it.
-    fireEvent.contextMenu(view.getByRole("option", { name: /Lock again after sleep/ }));
-    fireEvent.click(view.getByRole("menuitem", { name: "Delete session" }));
-    const dialog = view.getByRole("dialog", { name: /Lock again after sleep/ });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Delete session" }));
+    // A failed removal keeps the question open and says why inside it.
+    fireEvent.click(view.getByRole("button", { name: "More for Lockbox" }));
+    fireEvent.click(view.getByRole("menuitem", { name: "Remove project" }));
+    const dialog = view.getByRole("dialog", { name: /Lockbox/ });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove project" }));
     await settle();
     expect(within(dialog).getByRole("alert").textContent).toBe("Feresa could not write to its data folder.");
-    view.getByRole("option", { name: /Lock again after sleep/ });
+    view.getByRole("button", { name: "More for Lockbox" });
   });
-  it("a_running_delete_cannot_be_dismissed", async () => {
+  it("a_running_removal_cannot_be_dismissed", async () => {
     const conn = createFakeConnection(fixtures);
     const request = conn.request.bind(conn);
     let release!: () => void;
     conn.request = async (method, params) => {
-      if (method === "session.delete") await new Promise<void>((resolve) => (release = resolve));
+      if (method === "project.remove") await new Promise<void>((resolve) => (release = resolve));
       return request(method, params);
     };
     const view = render(() => (
@@ -341,10 +344,10 @@ describe("flows", () => {
     ));
     await settle();
 
-    fireEvent.contextMenu(view.getByRole("option", { name: /Lock again after sleep/ }));
-    fireEvent.click(view.getByRole("menuitem", { name: "Delete session" }));
-    const dialog = view.getByRole("dialog", { name: /Lock again after sleep/ });
-    const remove = within(dialog).getByRole("button", { name: "Delete session" });
+    fireEvent.click(view.getByRole("button", { name: "More for Lockbox" }));
+    fireEvent.click(view.getByRole("menuitem", { name: "Remove project" }));
+    const dialog = view.getByRole("dialog", { name: /Lockbox/ });
+    const remove = within(dialog).getByRole("button", { name: "Remove project" });
     remove.focus();
     fireEvent.click(remove);
     await settle();
@@ -362,7 +365,7 @@ describe("flows", () => {
     release();
     await settle();
     expect(view.queryByRole("dialog")).toBeNull();
-    expect(view.queryByRole("option", { name: /Lock again after sleep/ })).toBeNull();
+    expect(view.queryByRole("heading", { name: /Lockbox/ })).toBeNull();
   });
 
   it("the_banner_says_what_went_wrong_and_promises_nothing_once_closed", async () => {
@@ -1042,13 +1045,15 @@ describe("deleting a worktree session", () => {
     dialog.getByText("2 commits not pushed");
     fireEvent.click(dialog.getByRole("button", { name: "Delete anyway" }));
     await settle();
-    expect(called(conn, "session.delete").map((c) => c.params)).toEqual([{ session_id: "toast", force: true }]);
+    expect(called(conn, "session.delete").map((c) => c.params)).toEqual([
+      { session_id: "toast", delete_branch: true, agreed: "check-toast" },
+    ]);
     expect(view.queryByRole("option", { name: /Windows toast when done/ })).toBeNull();
 
     // With nothing to lose the button says what it does and nothing is forced.
     const clean = await ask(view, /Worktree cleanup on delete/);
     expect(clean.queryByText(/not committed|not pushed/)).toBeNull();
-    fireEvent.click(clean.getByRole("checkbox", { name: "Also delete branch issue-9" }));
+    clean.getByRole("checkbox", { name: "Also delete branch issue-9" });
     fireEvent.click(clean.getByRole("button", { name: "Delete session" }));
     await settle();
     expect(called(conn, "session.delete").map((c) => c.params)[1]).toEqual({
@@ -1067,13 +1072,13 @@ describe("deleting a worktree session", () => {
     dialog.getByText("Branch notify stays: it was yours before this session.");
   });
 
-  it("a_branch_that_is_gone_is_not_offered_and_a_tick_made_before_does_not_count", async () => {
+  it("a_branch_that_is_gone_is_not_offered_and_its_tick_does_not_count", async () => {
     const check = { path: "D:\\wt\\notify", branch: "", uncommitted: 0, unbranched: 0, unpushed: 0, merged: true, branch_kept: false };
     const { conn, view } = show({ ...fixtures, deleteChecks: { toast: check } });
     const release = hold(conn, "session.delete_check");
     await settle();
     const dialog = await ask(view, /Windows toast when done/);
-    fireEvent.click(dialog.getByRole("checkbox", { name: /Also delete branch/ }));
+    dialog.getByRole("checkbox", { name: /Also delete branch/ });
     release();
     await settle();
     await settle();
@@ -1092,12 +1097,16 @@ describe("deleting a worktree session", () => {
     dialog.getByText("1 commit found nowhere else");
     fireEvent.click(dialog.getByRole("button", { name: "Delete anyway" }));
     await settle();
-    expect(called(conn, "session.delete").map((c) => c.params)).toEqual([{ session_id: "toast", force: true }]);
+    expect(called(conn, "session.delete").map((c) => c.params)).toEqual([
+      { session_id: "toast", delete_branch: true, agreed: "check-toast" },
+    ]);
   });
 
   it("a_worktree_git_cannot_read_can_still_be_deleted_and_keeps_its_branch", async () => {
     const { conn, view } = show(fixtures);
-    fail(conn, "session.delete_check", "Git could not read the worktree.");
+    const request = conn.request.bind(conn);
+    conn.request = async (name, params) =>
+      name === "session.delete_check" ? { unreadable: "Git could not read the worktree." } : request(name, params);
     await settle();
     const dialog = await ask(view, /Windows toast when done/);
     await settle();
@@ -1107,6 +1116,27 @@ describe("deleting a worktree session", () => {
     await settle();
     expect(called(conn, "session.delete").map((c) => c.params)).toEqual([{ session_id: "toast", force: true }]);
     expect(view.queryByRole("option", { name: /Windows toast when done/ })).toBeNull();
+  });
+
+  it("a_check_that_did_not_get_through_is_asked_again_and_never_deletes_unseen", async () => {
+    const check = { path: "D:\\wt\\notify", branch: "notify", uncommitted: 3, unbranched: 0, unpushed: 0, merged: true, branch_kept: false };
+    const { conn, view } = show({ ...fixtures, deleteChecks: { toast: check } });
+    const request = conn.request.bind(conn);
+    let dropped = true;
+    conn.request = async (name, params) => {
+      if (name === "session.delete_check" && dropped) throw new NotConnected("the connection to the core dropped");
+      return request(name, params);
+    };
+    await settle();
+    const dialog = await ask(view, /Windows toast when done/);
+    await settle();
+    dialog.getByText(/core is not answering/);
+    expect(dialog.queryByRole("button", { name: /^Delete/ })).toBeNull();
+    dropped = false;
+    fireEvent.click(dialog.getByRole("button", { name: "Check again" }));
+    await settle();
+    dialog.getByText("3 files not committed");
+    dialog.getByRole("button", { name: "Delete anyway" });
   });
 
   it("a_branch_git_would_not_delete_is_told_once_the_session_is_gone", async () => {
@@ -1137,24 +1167,117 @@ describe("deleting a worktree session", () => {
     dialog.getByRole("button", { name: "Delete session" });
   });
 
-  it("a_refused_delete_asks_again_what_would_be_lost", async () => {
-    const { conn, view } = show(fixtures);
+  it("a_press_before_the_check_answers_deletes_at_once_and_agrees_to_no_loss", async () => {
+    const check = { path: "D:\\wt\\notify", branch: "notify", uncommitted: 3, unbranched: 0, unpushed: 0, merged: true, branch_kept: false };
+    const { conn, view } = show({ ...fixtures, deleteChecks: { toast: check } });
+    hold(conn, "session.delete_check");
     await settle();
     const dialog = await ask(view, /Windows toast when done/);
-    fail(conn, "session.delete", "This worktree has changes that are not committed.");
     fireEvent.click(dialog.getByRole("button", { name: "Delete session" }));
+    expect(view.queryByRole("dialog")).toBeNull();
     await settle();
-    dialog.getByText("This worktree has changes that are not committed.");
-    expect(called(conn, "session.delete_check")).toHaveLength(2);
+    expect(called(conn, "session.delete").map((c) => c.params)).toEqual([{ session_id: "toast", delete_branch: true }]);
   });
 
-  it("a_tick_made_before_the_check_answers_does_not_delete_a_branch_that_stays", async () => {
+  it("a_press_aimed_at_delete_session_does_not_land_on_delete_anyway", async () => {
+    const check = { path: "D:\\wt\\notify", branch: "notify", uncommitted: 3, unbranched: 0, unpushed: 0, merged: true, branch_kept: false };
+    const { conn, view } = show({ ...fixtures, deleteChecks: { toast: check } });
+    const release = hold(conn, "session.delete_check");
+    await settle();
+    const dialog = await ask(view, /Windows toast when done/);
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    release();
+    await settle();
+    await settle();
+    const anyway = dialog.getByRole("button", { name: "Delete anyway" }) as HTMLButtonElement;
+    fireEvent.click(anyway);
+    expect(called(conn, "session.delete")).toHaveLength(0);
+    await waitFor(() => expect(anyway.disabled).toBe(false));
+    fireEvent.click(anyway);
+    await settle();
+    expect(called(conn, "session.delete").map((c) => c.params)).toEqual([
+      { session_id: "toast", delete_branch: true, agreed: "check-toast" },
+    ]);
+  });
+
+  it("unticking_the_branch_right_after_its_warning_leaves_the_button_working", async () => {
+    const check = { path: "D:\\wt\\notify", branch: "notify", uncommitted: 0, unbranched: 0, unpushed: 1, merged: false, branch_kept: false };
+    const { conn, view } = show({ ...fixtures, deleteChecks: { toast: check } });
+    const release = hold(conn, "session.delete_check");
+    await settle();
+    const dialog = await ask(view, /Windows toast when done/);
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    release();
+    await settle();
+    await settle();
+    fireEvent.click(dialog.getByRole("checkbox"));
+    fireEvent.click(dialog.getByRole("button", { name: "Delete session" }));
+    await settle();
+    expect(called(conn, "session.delete").map((c) => c.params)).toEqual([{ session_id: "toast" }]);
+  });
+
+  it("the_dialog_and_the_session_go_on_the_click", async () => {
+    const { conn, view } = show(fixtures);
+    const release = hold(conn, "session.delete");
+    await settle();
+    fireEvent.click(view.getByRole("option", { name: /Windows toast when done/ }));
+    const dialog = await ask(view, /Windows toast when done/);
+    fireEvent.click(dialog.getByRole("button", { name: "Delete session" }));
+    expect(view.queryByRole("dialog")).toBeNull();
+    expect(view.queryByRole("option", { name: /Windows toast when done/ })).toBeNull();
+    const next = view.getByRole("option", { selected: true }).textContent;
+
+    release();
+    await settle();
+    expect(view.queryByRole("option", { name: /Windows toast when done/ })).toBeNull();
+    expect(view.getByRole("option", { selected: true }).textContent).toBe(next);
+    expect(view.queryByRole("alert")).toBeNull();
+  });
+
+  it("a_refused_delete_brings_the_session_back_with_the_reason_and_leaves_the_one_in_front", async () => {
+    const { conn, view } = show(fixtures);
+    await settle();
+    fireEvent.click(view.getByRole("option", { name: /Windows toast when done/ }));
+    const dialog = await ask(view, /Windows toast when done/);
+    fail(conn, "session.delete", "This worktree has changes that are not committed.");
+    const release = hold(conn, "session.delete");
+    fireEvent.click(dialog.getByRole("button", { name: "Delete session" }));
+    const next = view.getByRole("option", { selected: true }).textContent;
+    release();
+    await settle();
+    view.getByRole("option", { name: /Windows toast when done/ });
+    view.getByText(
+      "“Windows toast when done” could not be deleted. This worktree has changes that are not committed.",
+    );
+    expect(view.getByRole("option", { selected: true }).textContent).toBe(next);
+  });
+
+  it("two_refused_deletes_are_both_told_until_dismissed", async () => {
+    const { conn, view } = show(fixtures);
+    await settle();
+    fail(conn, "session.delete", "Git is busy.");
+    for (const title of [/Windows toast when done/, /Worktree cleanup on delete/]) {
+      const dialog = await ask(view, title);
+      fireEvent.click(dialog.getByRole("button", { name: "Delete session" }));
+      await settle();
+    }
+    fireEvent.contextMenu(view.getByRole("option", { name: /Windows toast when done/ }));
+    fireEvent.click(view.getByRole("menuitem", { name: /^(Pin|Unpin)/ }));
+    await settle();
+    expect(view.getByRole("alert").textContent).toBe(
+      "“Windows toast when done” could not be deleted. Git is busy.\n“Worktree cleanup on delete” could not be deleted. Git is busy.",
+    );
+    fireEvent.click(view.getByRole("button", { name: "Dismiss" }));
+    expect(view.queryByRole("alert")).toBeNull();
+  });
+
+  it("the_tick_does_not_delete_a_branch_that_stays", async () => {
     const check = { path: "D:\\wt\\notify", branch: "notify", uncommitted: 0, unbranched: 0, unpushed: 1, merged: false, branch_kept: true };
     const { conn, view } = show({ ...fixtures, deleteChecks: { toast: check } });
     const release = hold(conn, "session.delete_check");
     await settle();
     const dialog = await ask(view, /Windows toast when done/);
-    fireEvent.click(dialog.getByRole("checkbox", { name: /Also delete branch/ }));
+    dialog.getByRole("checkbox", { name: /Also delete branch/ });
     release();
     await settle();
     await settle();
@@ -1165,18 +1288,18 @@ describe("deleting a worktree session", () => {
     expect(called(conn, "session.delete").map((c) => c.params)).toEqual([{ session_id: "toast" }]);
   });
 
-  it("the_branch_tick_box_starts_off", async () => {
+  it("the_branch_tick_box_starts_on", async () => {
     const check = { path: "D:\\wt\\notify", branch: "notify", uncommitted: 0, unbranched: 0, unpushed: 1, merged: true, branch_kept: false };
     const { view } = show({ ...fixtures, deleteChecks: { toast: check } });
     await settle();
     const dialog = await ask(view, /Windows toast when done/);
     const tick = dialog.getByRole("checkbox", { name: "Also delete branch notify" }) as HTMLInputElement;
-    expect(tick.checked).toBe(false);
+    expect(tick.checked).toBe(true);
     dialog.getByText("1 commit not pushed");
-    dialog.getByRole("button", { name: "Delete session" });
     // Deleting the branch would lose the commit nobody else has.
-    fireEvent.click(tick);
     dialog.getByRole("button", { name: "Delete anyway" });
+    fireEvent.click(tick);
+    dialog.getByRole("button", { name: "Delete session" });
   });
 
   it("an_unmerged_branch_is_named_as_a_loss_when_it_would_be_deleted", async () => {
@@ -1184,8 +1307,8 @@ describe("deleting a worktree session", () => {
     const { view } = show({ ...fixtures, deleteChecks: { toast: check } });
     await settle();
     const dialog = await ask(view, /Windows toast when done/);
-    expect(dialog.queryByText("Branch notify not merged")).toBeNull();
-    fireEvent.click(dialog.getByRole("checkbox", { name: "Also delete branch notify" }));
     dialog.getByText("Branch notify not merged");
+    fireEvent.click(dialog.getByRole("checkbox", { name: "Also delete branch notify" }));
+    expect(dialog.queryByText("Branch notify not merged")).toBeNull();
   });
 });

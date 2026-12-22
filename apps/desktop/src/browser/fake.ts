@@ -1,0 +1,164 @@
+import type { BrowserShell, Download, OpenedPage, PageAsk, PageKey, PageState } from "./shell";
+
+export type FakeBrowser = BrowserShell & {
+  /** Each call's method and arguments. */
+  calls: [string, ...unknown[]][];
+  emit: {
+    state(state: PageState): void;
+    opened(page: OpenedPage): void;
+    closed(id: string): void;
+    key(key: PageKey): void;
+    pressed(): void;
+    ask(ask: PageAsk): void;
+    askGone(ask: number): void;
+    download(download: Download): void;
+    notice(text: string): void;
+  };
+};
+
+function channel<T>() {
+  const handlers = new Set<(payload: T) => void>();
+  return {
+    emit(payload: T) {
+      for (const handler of handlers) handler(payload);
+    },
+    on(handler: (payload: T) => void) {
+      handlers.add(handler);
+      return () => void handlers.delete(handler);
+    },
+  };
+}
+
+function finished(id: string, url: string, can_go_back: boolean): PageState {
+  return {
+    id,
+    url,
+    title: url,
+    loading: false,
+    can_go_back,
+    can_go_forward: false,
+    zoom: 1,
+    full_screen: false,
+    gone: false,
+  };
+}
+
+/** Stands in for the shell where there is none: every page loads at once, at the address as typed. */
+/** `files` are the local pages there are: the path a chat gives and the address it opens as. */
+export function createFakeBrowser(files: Record<string, string> = {}): FakeBrowser {
+  const calls: FakeBrowser["calls"] = [];
+  const state = channel<PageState>();
+  const opened = channel<OpenedPage>();
+  const closed = channel<string>();
+  const key = channel<PageKey>();
+  const pressed = channel<void>();
+  const ask = channel<PageAsk>();
+  const askGone = channel<number>();
+  const download = channel<Download>();
+  const notice = channel<string>();
+
+  const open = new Set<string>();
+  const unfinished = new Map<string, Download>();
+
+  /** The shell's events come after the call that caused them, never during it. */
+  async function load(id: string, url: string) {
+    const canGoBack = open.has(id);
+    open.add(id);
+    await Promise.resolve();
+    state.emit(finished(id, url, canGoBack));
+  }
+
+  return {
+    calls,
+    emit: {
+      state: state.emit,
+      opened(page) {
+        open.add(page.id);
+        opened.emit(page);
+      },
+      closed: closed.emit,
+      key: key.emit,
+      pressed: pressed.emit,
+      ask: ask.emit,
+      askGone: askGone.emit,
+      download(told) {
+        if (told.state === "running" || told.state === "paused") unfinished.set(told.id, told);
+        else unfinished.delete(told.id);
+        download.emit(told);
+      },
+      notice: notice.emit,
+    },
+    async open(...args) {
+      calls.push(["open", ...args]);
+      await load(args[0], args[1]);
+    },
+    async place(...args) {
+      calls.push(["place", ...args]);
+    },
+    async focus(...args) {
+      calls.push(["focus", ...args]);
+    },
+    async holes(...args) {
+      calls.push(["holes", ...args]);
+    },
+    async still(...args) {
+      calls.push(["still", ...args]);
+      return "data:image/jpeg;base64,/9j/";
+    },
+    async go(...args) {
+      calls.push(["go", ...args]);
+      await load(args[0], args[1]);
+    },
+    async act(...args) {
+      calls.push(["act", ...args]);
+    },
+    async find(...args) {
+      calls.push(["find", ...args]);
+      return { at: 0, of: 0 };
+    },
+    async endFind(...args) {
+      calls.push(["endFind", ...args]);
+    },
+    async close(...args) {
+      calls.push(["close", ...args]);
+      open.delete(args[0]);
+    },
+    async localPages(...args) {
+      calls.push(["localPages", ...args]);
+      return args[1].map((path) => files[path] ?? null);
+    },
+    async answer(...args) {
+      calls.push(["answer", ...args]);
+    },
+    async permissions(...args) {
+      calls.push(["permissions", ...args]);
+      return [];
+    },
+    async setPermission(...args) {
+      calls.push(["setPermission", ...args]);
+    },
+    async downloads() {
+      calls.push(["downloads"]);
+      return [...unfinished.values()];
+    },
+    async downloadAct(...args) {
+      calls.push(["downloadAct", ...args]);
+    },
+    async clearCookies(...args) {
+      calls.push(["clearCookies", ...args]);
+    },
+    async settle() {
+      calls.push(["settle"]);
+      return {};
+    },
+    onState: state.on,
+    onOpened: opened.on,
+    onClosed: closed.on,
+    onKey: key.on,
+    onPressed: (handler) => pressed.on(() => handler()),
+    onAsk: ask.on,
+    onAskGone: askGone.on,
+    onDownload: download.on,
+    onNotice: notice.on,
+  };
+}

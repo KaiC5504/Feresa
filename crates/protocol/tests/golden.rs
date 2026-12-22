@@ -354,6 +354,11 @@ fn session_delete_with_its_branch() {
     assert_eq!(deleted.branch_stays, None);
     let stays: SessionDeleted = round_trip(&json!({ "branch_stays": "It is in use." }));
     assert_eq!(stays.branch_stays.as_deref(), Some("It is in use."));
+    let agreed: SessionDeleteParams = round_trip(&json!({
+        "session_id": "s1",
+        "agreed": "c1"
+    }));
+    assert_eq!(agreed.agreed.as_deref(), Some("c1"));
 }
 
 /// A session from a core that does not report branches has none.
@@ -399,7 +404,7 @@ fn session_flags_default_to_off() {
     let create: SessionCreateParams = round_trip(&json!({ "project_id": "p1" }));
     assert!(!create.worktree);
     let delete: SessionDeleteParams = round_trip(&json!({ "session_id": "s1" }));
-    assert!(!delete.delete_branch && !delete.force);
+    assert!(!delete.delete_branch && !delete.force && delete.agreed.is_none());
 }
 
 #[test]
@@ -412,6 +417,9 @@ fn session_delete_check() {
 
     let without: DeleteCheck = round_trip(&json!({}));
     assert_eq!(without.worktree, None);
+    let unreadable: DeleteCheck =
+        round_trip(&json!({ "id": "c1", "unreadable": "Git could not read it." }));
+    assert!(unreadable.id.is_some() && unreadable.unreadable.is_some());
 }
 
 #[test]
@@ -619,6 +627,14 @@ fn method_names_are_unique_and_match_the_table() {
         "draft.update",
         "draft.discard",
         "draft.post",
+        "browser.visit",
+        "browser.history",
+        "browser.suggest",
+        "browser.forget",
+        "browser.bookmarks",
+        "browser.set_bookmark",
+        "browser.downloads",
+        "browser.add_download",
     ]);
     assert_eq!(unique, table);
 }
@@ -733,4 +749,68 @@ fn github_image_full_size() {
 fn error_code_github_unavailable() {
     let code: ErrorCode = round_trip(&json!("github_unavailable"));
     assert_eq!(code, ErrorCode::GithubUnavailable);
+}
+
+#[test]
+fn method_browser_visit() {
+    let (params, Empty {}) = method::<BrowserVisit>("method_browser_visit.json");
+    assert_eq!(params.title, "Example");
+}
+
+#[test]
+fn method_browser_history() {
+    let (params, visits) = method::<BrowserHistory>("method_browser_history.json");
+    assert_eq!(params.query.as_deref(), Some("exam"));
+    assert_eq!(visits[0].visited_ms, 1_790_000_000_000);
+
+    let newest: BrowserHistoryParams = round_trip(&json!({ "limit": 50 }));
+    assert_eq!((newest.query, newest.before_ms), (None, None));
+}
+
+#[test]
+fn method_browser_suggest() {
+    let (params, pages) = method::<BrowserSuggest>("method_browser_suggest.json");
+    assert_eq!(params.limit, 8);
+    assert!(pages[0].bookmarked && !pages[1].bookmarked);
+}
+
+#[test]
+fn method_browser_forget() {
+    let (params, Empty {}) = method::<BrowserForget>("method_browser_forget.json");
+    assert_eq!(params.url.as_deref(), Some("https://example.com/"));
+
+    let everything: BrowserForgetParams = round_trip(&json!({}));
+    assert_eq!(everything.url, None);
+}
+
+#[test]
+fn method_browser_bookmarks() {
+    let (Empty {}, bookmarks) = method::<BrowserBookmarks>("method_browser_bookmarks.json");
+    assert_eq!(bookmarks[0].title, "My app");
+}
+
+#[test]
+fn method_browser_set_bookmark() {
+    let (params, bookmarks) = method::<BrowserSetBookmark>("method_browser_set_bookmark.json");
+    assert!(params.on);
+    assert_eq!(bookmarks[0].url, params.url);
+}
+
+#[test]
+fn method_browser_downloads() {
+    let (Empty {}, downloads) = method::<BrowserDownloads>("method_browser_downloads.json");
+    assert_eq!(
+        downloads.iter().map(|d| d.state).collect::<Vec<_>>(),
+        [
+            DownloadState::Done,
+            DownloadState::Cancelled,
+            DownloadState::Failed
+        ]
+    );
+}
+
+#[test]
+fn method_browser_add_download() {
+    let (download, Empty {}) = method::<BrowserAddDownload>("method_browser_add_download.json");
+    assert_eq!(download.state, DownloadState::Done);
 }

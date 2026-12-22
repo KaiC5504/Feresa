@@ -1,0 +1,15 @@
+{
+  "method": "browser.history",
+  "params": {
+    "query": "exam",
+    "before_ms": 1790000000001,
+    "limit": 50
+  },
+  "result": [
+    {
+      "url": "https://example.com/",
+      "title": "Example",
+      "visited_ms": 1790000000000
+    }
+  ]
+}

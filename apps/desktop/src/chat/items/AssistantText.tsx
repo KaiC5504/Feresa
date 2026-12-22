@@ -5,7 +5,7 @@ export function AssistantText(props: ItemProps) {
   const body = bodyOf(props.item, "assistant_text");
   return (
     <div class="assistant">
-      <Markdown text={body().text} />
+      <Markdown text={body().text} done={!body().streaming} />
     </div>
   );
 }

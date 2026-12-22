@@ -1,0 +1,7 @@
+{
+  "method": "browser.forget",
+  "params": {
+    "url": "https://example.com/"
+  },
+  "result": {}
+}

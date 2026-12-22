@@ -1,5 +1,6 @@
 import { render } from "solid-js/web";
 import { App } from "./App";
+import { createFakeBrowser } from "./browser/fake";
 import { type Connection, ConnectionContext } from "./client/connection";
 import { createFakeConnection } from "./client/fake";
 import { createWsConnection } from "./client/ws";
@@ -17,13 +18,14 @@ import "./styles/tokens.css";
 import "./styles/base.css";
 
 const host = detectHost();
+const browser = host?.browser ?? createFakeBrowser();
 themeTooltips();
 applyStars(document.documentElement);
 let connection: Connection;
 if (host === undefined) {
   const fake = createFakeConnection(fixtures);
-  // The measured checks change what the fake core holds from the page, without mouse or keyboard.
-  Object.assign(window, { feresaFake: fake, feresaPick: pick });
+  // The measured checks change what the fakes hold from the page, without mouse or keyboard.
+  Object.assign(window, { feresaFake: fake, feresaPick: pick, feresaBrowser: browser });
   connection = fake;
 } else {
   connection = createWsConnection(() => host.coreEndpoint(), "desktop");
@@ -34,7 +36,13 @@ const pickFolder = async () => (await pick("folder"))[0];
 
 const app = () => (
   <ConnectionContext.Provider value={connection}>
-    <App pickFolder={pickFolder} disk={host ?? createFakeDisk()} shell={host} updates={host} />
+    <App
+      pickFolder={pickFolder}
+      disk={host ?? createFakeDisk()}
+      shell={host}
+      updates={host}
+      browser={browser}
+    />
   </ConnectionContext.Provider>
 );
 

@@ -1,0 +1,27 @@
+{
+  "method": "browser.downloads",
+  "params": {},
+  "result": [
+    {
+      "id": "d1",
+      "url": "https://example.com/report.pdf",
+      "path": "C:\\Users\\me\\Downloads\\report.pdf",
+      "started_ms": 1790000000000,
+      "state": "done"
+    },
+    {
+      "id": "d2",
+      "url": "https://example.com/report.pdf",
+      "path": "C:\\Users\\me\\Downloads\\report.pdf",
+      "started_ms": 1790000000000,
+      "state": "cancelled"
+    },
+    {
+      "id": "d3",
+      "url": "https://example.com/report.pdf",
+      "path": "C:\\Users\\me\\Downloads\\report.pdf",
+      "started_ms": 1790000000000,
+      "state": "failed"
+    }
+  ]
+}

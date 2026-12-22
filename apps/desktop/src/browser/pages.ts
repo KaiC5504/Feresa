@@ -1,0 +1,396 @@
+import { batch, createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js";
+import { type AppState, messageOf } from "../state/app";
+import { tabKey } from "../state/tabs";
+import { within } from "../state/within";
+import { borrowsKeyboard, createCover } from "./cover";
+import type { Area, BrowserShell, Download, PageAction, PageKey, PageState } from "./shell";
+import { fileName } from "./site";
+
+/** What a key asks of the page in front; the rest are Feresa's own shortcuts. */
+export function pageKey({ code, ctrl, shift, alt }: Omit<PageKey, "page">): PageAction | "address" | "find" | undefined {
+  if (alt) {
+    if (ctrl || shift) return undefined;
+    return code === "ArrowLeft" ? "back" : code === "ArrowRight" ? "forward" : undefined;
+  }
+  if (code === "F5") return ctrl || shift ? "hard_reload" : "reload";
+  if (code === "KeyR" && ctrl) return shift ? "hard_reload" : "reload";
+  if (code === "KeyL" && ctrl && !shift) return "address";
+  if (code === "KeyF" && ctrl && !shift) return "find";
+  if (ctrl && (code === "Equal" || code === "NumpadAdd")) return "zoom_in";
+  if (ctrl && (code === "Minus" || code === "NumpadSubtract")) return "zoom_out";
+  if (ctrl && !shift && (code === "Digit0" || code === "Numpad0")) return "zoom_reset";
+  if (code === "F12" && !ctrl && !shift) return "devtools";
+  return undefined;
+}
+
+const sameArea = (a: Area | undefined, b: Area | undefined) =>
+  a === b ||
+  (a !== undefined &&
+    b !== undefined &&
+    a.x === b.x &&
+    a.y === b.y &&
+    a.width === b.width &&
+    a.height === b.height &&
+    a.radius === b.radius);
+
+const wholeWindow = (): Area => ({ x: 0, y: 0, width: window.innerWidth, height: window.innerHeight, radius: 0 });
+
+/** How far a page the shell was asked for has come, or why it could not be opened. */
+type Life = "opening" | "open" | { problem: string };
+
+/** Text in the address box in place of the page's address: being typed, or sent from the address `sentFrom`. */
+type Draft = { text: string; sentFrom?: string };
+
+const opened = (id: string, url: string): PageState => ({
+  id,
+  url,
+  title: "",
+  loading: true,
+  can_go_back: false,
+  can_go_forward: false,
+  zoom: 1,
+  full_screen: false,
+  gone: false,
+});
+
+/** How long Quit waits to hear which downloads run. */
+const DOWNLOADS_MS = 1_000;
+/** What a restart ends: a paused one may stay as it is, to go on after it. */
+const unfinished = ({ state, resumes }: Download) => state === "running" || (state === "paused" && !resumes);
+
+/** A page that closed meanwhile refuses these calls, which leaves nothing to say to the owner. */
+const quietly = (call: Promise<void>) => void call.catch(() => {});
+
+/**
+ * Keeps the shell's pages in step with the tabs: one is opened when its tab is first shown, shown
+ * while it is in front, and closed with its tab. `handedOver` is how far down each page was in the
+ * window before this one. Call inside a reactive root.
+ */
+export function createPages(shell: BrowserShell | undefined, state: AppState, handedOver: Record<string, number> = {}) {
+  const [states, setStates] = createSignal<Record<string, PageState>>({});
+  const [made, setMade] = createSignal<ReadonlyMap<string, Life>>(new Map());
+  const [drafts, setDrafts] = createSignal<ReadonlyMap<string, Draft>>(new Map());
+  let downloads: () => Iterable<Download> = () => [];
+  const [area, setArea] = createSignal<Area | undefined>(undefined, { equals: sameArea });
+  const [screen, setScreen] = createSignal(wholeWindow(), { equals: sameArea });
+  const opening = new Map<string, Promise<void>>();
+  /** What each page was first asked for, to ask again when that failed. */
+  const asked = new Map<string, { address: string; typed: boolean }>();
+  /** How far down each page was when last asked, while it stays at that address. */
+  const scrolls = new Map(Object.entries(handedOver));
+  let placed: { id: string; at: Area } | undefined;
+  /** The page that takes the keyboard once it shows, and what had the focus when it was picked. */
+  let awaited: { id: string; from: Element | null } | undefined;
+  /** The page the keyboard is in, or was until a menu or dialog borrowed it, and what had the focus before. */
+  let typedIn: { id: string; from: Element | null } | undefined;
+
+  const without = <T>(all: ReadonlyMap<string, T>, id: string) => new Map([...all].filter(([other]) => other !== id));
+  const setDraft = (id: string, draft?: Draft) =>
+    setDrafts((all) => (draft === undefined ? without(all, id) : new Map(all).set(id, draft)));
+  const setLife = (id: string, life: Life) => setMade((all) => new Map(all).set(id, life));
+  function setState(page: PageState) {
+    batch(() => {
+      setStates((all) => ({ ...all, [page.id]: page }));
+      // What was sent stays in the box until the page has somewhere new to show.
+      const sentFrom = drafts().get(page.id)?.sentFrom;
+      if (sentFrom !== undefined && !(page.loading && page.url === sentFrom)) setDraft(page.id);
+    });
+  }
+  function forget(id: string) {
+    asked.delete(id);
+    batch(() => {
+      setMade((all) => without(all, id));
+      setDraft(id);
+      setStates(({ [id]: _, ...rest }) => rest);
+    });
+  }
+
+  const front = createMemo(() => {
+    const tab = state.shownTab();
+    return tab?.kind === "page" ? tab.id : undefined;
+  });
+
+  /** The page in front that can be shown, and where it goes: its tab's area, or in full screen all of the window. */
+  const target = createMemo(
+    () => {
+      const id = front();
+      const page = id === undefined ? undefined : states()[id];
+      if (page === undefined || page.gone || made().get(page.id) !== "open") return undefined;
+      return { id: page.id, at: page.full_screen ? screen() : area() };
+    },
+    undefined,
+    { equals: (a, b) => a?.id === b?.id && sameArea(a?.at, b?.at) },
+  );
+  const cover = shell && createCover(shell, () => target()?.at);
+
+  function open(shell: BrowserShell, id: string, address: string, typed: boolean): Promise<void> {
+    asked.set(id, { address, typed });
+    if (typed) scrolls.delete(id);
+    const at = scrolls.get(id);
+    batch(() => {
+      setLife(id, "opening");
+      setState(opened(id, address));
+    });
+    const asking = typed ? shell.go(id, address) : at === undefined ? shell.open(id, address) : shell.open(id, address, at);
+    const done = asking.then(
+      () => {
+        if (made().has(id)) setLife(id, "open");
+        else quietly(shell.close(id));
+      },
+      (error: unknown) => {
+        if (!made().has(id)) return;
+        batch(() => {
+          setLife(id, { problem: messageOf(error) });
+          setState({ ...opened(id, address), loading: false });
+        });
+      },
+    );
+    opening.set(id, done);
+    return done.finally(() => opening.delete(id));
+  }
+
+  function problem(id: string): string | undefined {
+    const life = made().get(id);
+    return typeof life === "object" ? life.problem : undefined;
+  }
+
+  const nameOf = (id: string) => {
+    const page = state.page(id);
+    return page?.title || page?.url || states()[id]?.url || "New page";
+  };
+
+  /** Something typed for the address stands nowhere but in this window. */
+  function unsent(id: string): boolean {
+    const text = drafts().get(id)?.text.trim();
+    if (text) return text !== states()[id]?.url;
+    return made().get(id) !== "open" && asked.get(id)?.typed === true;
+  }
+
+  /** What an update would take something from, a download whose page is closed included. */
+  function holding(): { title: string; why: NonNullable<PageState["holds"]> }[] {
+    const why = new Map<string, NonNullable<PageState["holds"]>>();
+    for (const id of new Set([...Object.keys(states()), ...drafts().keys()])) {
+      const holds = states()[id]?.holds ?? (unsent(id) ? "typed" : undefined);
+      if (holds !== undefined) why.set(id, holds);
+    }
+    return [
+      ...[...why].map(([id, why]) => ({ title: nameOf(id), why })),
+      ...[...downloads()]
+        .filter((download) => unfinished(download) && !why.has(download.page))
+        .map((download) => ({ title: `Download: ${fileName(download.path)}`, why: "downloading" as const })),
+    ];
+  }
+
+  /** Resolves true once the page can take a call, or false when it closed or never opened. */
+  async function ready(id: string) {
+    await opening.get(id);
+    return made().get(id) === "open";
+  }
+
+  function giveKeyboard(shell: BrowserShell, id: string) {
+    typedIn = { id, from: document.activeElement };
+    // Otherwise it gets the keyboard when the menu or dialog that has it closes.
+    if (!cover?.keyboard()) quietly(shell.focus(id));
+  }
+
+  function focusPage(shell: BrowserShell, id: string) {
+    if (placed?.id === id) giveKeyboard(shell, id);
+    else awaited = { id, from: document.activeElement };
+  }
+
+  /** Gives the keyboard to the page in front, if there is one. */
+  function focusFront() {
+    const id = front();
+    if (shell !== undefined && id !== undefined) focusPage(shell, id);
+  }
+
+  /** Takes the keyboard from the page, for one of Feresa's own controls. */
+  function takeKeyboard() {
+    awaited = undefined;
+    typedIn = undefined;
+    if (placed !== undefined) quietly(shell!.focus(null));
+  }
+
+  /** One of Feresa's own controls got the focus. */
+  function focused() {
+    // From a menu or dialog that hands it back as it closes: the page may have had the keyboard before.
+    if (!cover?.keyboard()) takeKeyboard();
+  }
+
+  async function go(id: string, typed: string) {
+    setDraft(id, { text: typed, sentFrom: states()[id]?.url ?? "" });
+    if (shell === undefined) return;
+    if (!made().has(id) || problem(id) !== undefined) {
+      focusPage(shell, id);
+      return open(shell, id, typed, true);
+    }
+    if (!(await ready(id))) return;
+    const gone = shell.go(id, typed);
+    focusPage(shell, id);
+    await gone;
+  }
+
+  async function act(id: string, action: PageAction) {
+    if (shell === undefined) return;
+    const failed = problem(id) === undefined ? undefined : asked.get(id);
+    if (failed !== undefined) {
+      if (action === "reload" || action === "hard_reload") await open(shell, id, failed.address, failed.typed);
+      return;
+    }
+    if (await ready(id)) await shell.act(id, action);
+  }
+
+  if (shell !== undefined && cover !== undefined) {
+    createEffect(() => {
+      const id = front();
+      const address = id === undefined ? undefined : state.page(id)?.url;
+      if (id !== undefined && address && !made().has(id)) void open(shell, id, address, false);
+    });
+
+    createEffect(() => {
+      const id = front();
+      if (awaited?.id !== id) awaited = undefined;
+      const page = target();
+      untrack(() => cover.turnTo(page?.id));
+      if (page === undefined || cover.hides()) {
+        if (placed === undefined) return;
+        placed = undefined;
+        quietly(shell.place(null));
+        // It may have had the keyboard, which would stay with a window nobody sees.
+        quietly(shell.focus(null));
+        return;
+      }
+      const { at } = page;
+      if (at === undefined || (placed?.id === page.id && sameArea(placed.at, at))) return;
+      placed = { id: page.id, at };
+      const answered = cover.placing();
+      void shell.place(page.id, at).then(answered, answered);
+      if (awaited?.id !== page.id) return;
+      awaited = undefined;
+      giveKeyboard(shell, page.id);
+    });
+
+    createEffect(
+      on(cover.keyboard, (borrowed, before) => {
+        if (borrowed) quietly(shell.focus(null));
+        else if (before && typedIn !== undefined && typedIn.id === front()) focusPage(shell, typedIn.id);
+      }),
+    );
+
+    createEffect(() => {
+      for (const id of new Set([...made().keys(), ...drafts().keys()])) {
+        if (state.hasPage(id)) continue;
+        const life = made().get(id);
+        forget(id);
+        if (life === "open") quietly(shell.close(id));
+      }
+    });
+
+    /** The page now in front takes over a keyboard that was in a page, never one the owner is using in the interface. */
+    const passKeyboard = () => {
+      if (!document.hasFocus()) focusFront();
+    };
+    // The window coming back to the front gives its focus to the element that had it, which is nobody moving on.
+    const onFocusIn = (event: FocusEvent) => {
+      if (awaited !== undefined && event.target !== awaited.from) awaited = undefined;
+      if (typedIn !== undefined && event.target !== typedIn.from && !borrowsKeyboard(event.target)) typedIn = undefined;
+    };
+    document.addEventListener("focusin", onFocusIn);
+    onCleanup(() => document.removeEventListener("focusin", onFocusIn));
+    onCleanup(
+      shell.onPressed(() => {
+        if (placed !== undefined) typedIn = { id: placed.id, from: document.activeElement };
+      }),
+    );
+    const onResize = () => setScreen(wholeWindow());
+    window.addEventListener("resize", onResize);
+    onCleanup(() => window.removeEventListener("resize", onResize));
+    onCleanup(
+      shell.onState((page) => {
+        if (!made().has(page.id)) return;
+        if (page.url !== "" && page.url !== states()[page.id]?.url) scrolls.delete(page.id);
+        batch(() => {
+          setState(page);
+          state.setPage(page.id, page.url === "" ? { title: page.title } : { url: page.url, title: page.title });
+        });
+      }),
+    );
+    onCleanup(
+      shell.onOpened(({ id, opener, url, behind }) => {
+        const from = state.page(opener);
+        if (from === undefined) return quietly(shell.close(id));
+        const inView = front() === opener;
+        batch(() => {
+          setLife(id, "open");
+          // Until the shell says otherwise: it may be a sign-in, and an update would end it.
+          setState({ ...opened(id, url), holds: "popup" });
+          state.openPage(from.sessionId, url, { id, behind: behind || !inView, after: tabKey({ kind: "page", id: opener }) });
+        });
+        if (front() === id) passKeyboard();
+      }),
+    );
+    onCleanup(
+      shell.onClosed((id) => {
+        const wasInFront = front() === id;
+        batch(() => {
+          forget(id);
+          state.closeTab({ kind: "page", id });
+        });
+        if (wasInFront) passKeyboard();
+      }),
+    );
+  }
+
+  return {
+    /** The page as the shell last reported it; undefined until it is asked to load. */
+    of: (id: string): PageState | undefined => states()[id],
+    /** The page tab in front, a new page's included; undefined while the start page or the GitHub page covers it. */
+    front,
+    /** A tab that has had no address yet. */
+    isNew: (id: string) => states()[id] === undefined && !state.page(id)?.url,
+    /** Why the page could not be opened, until it is asked for again. */
+    problem,
+    /** What stands in the address box in place of the page's address. */
+    typed: (id: string): string | undefined => drafts().get(id)?.text,
+    setTyped: (id: string, text?: string) => setDraft(id, text === undefined ? undefined : { text }),
+    /** The name its tab goes by. */
+    nameOf,
+    holding,
+    /** Takes the downloads from the list the owner sees, so that Quit and an update name the same ones. */
+    followDownloads(of: () => Iterable<Download>) {
+      downloads = of;
+    },
+    /** Has the shell save the sign-ins and say how far down each page is, for `scroll`. */
+    async settle() {
+      if (shell === undefined || made().size === 0) return;
+      for (const [id, at] of Object.entries(await shell.settle())) scrolls.set(id, at);
+    },
+    /** How far down each page is, as last heard, also from the window before this one. */
+    scroll(): Record<string, number> | undefined {
+      const all = [...scrolls].filter(([id]) => state.hasPage(id));
+      return all.length === 0 ? undefined : Object.fromEntries(all);
+    },
+    /** The files Quit would end. */
+    async unfinishedDownloads(): Promise<string[]> {
+      const answered = shell && (await within(shell.downloads(), DOWNLOADS_MS));
+      return (answered ?? [...downloads()]).filter(unfinished).map(({ path }) => fileName(path));
+    },
+    /** Where the page in front goes, as `PageTab` lays it out. */
+    area,
+    setArea,
+    /** What stands in for the page in front while a dialog is over it, and where. */
+    picture: () => {
+      const src = cover?.still();
+      const at = target()?.at;
+      return src === undefined || at === undefined ? undefined : { src, at };
+    },
+    /** Loads what was typed, an address or words to search for, and hands the page the keyboard. */
+    go,
+    act,
+    focusFront,
+    takeKeyboard,
+    focused,
+  };
+}
+
+export type Pages = ReturnType<typeof createPages>;

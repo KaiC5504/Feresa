@@ -1,0 +1,19 @@
+{
+  "method": "browser.suggest",
+  "params": {
+    "query": "app",
+    "limit": 8
+  },
+  "result": [
+    {
+      "url": "http://localhost:5173/",
+      "title": "My app",
+      "bookmarked": true
+    },
+    {
+      "url": "https://example.com/apps",
+      "title": "Apps",
+      "bookmarked": false
+    }
+  ]
+}

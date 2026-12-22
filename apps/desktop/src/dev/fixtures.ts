@@ -117,4 +117,37 @@ const snapshots: Record<string, ThreadSnapshot> = Object.fromEntries(
   ]),
 );
 
-export const fixtures = { projects: [feresa, canvasalert, lockbox], sessions, threads, snapshots };
+const visit = (minutes: number, title: string, url: string) => ({ title, url, visited_ms: now - minutes * MINUTE });
+
+const browser = {
+  history: [
+    visit(4, "Kite Shop", "http://localhost:5173/checkout"),
+    visit(26, "report.html", "file:///D:/Repos/kite-shop/docs/report.html"),
+    visit(48, "kite-shop: pull requests", "https://github.com/you/kite-shop/pulls"),
+    visit(75, "CSS grid layout", "https://developer.mozilla.org/en-US/docs/Web/CSS/grid"),
+    visit(94, "Test cards", "https://docs.stripe.com/testing"),
+    visit(119, "How to sew a delta kite", "https://youtube.com/watch?v=k1te"),
+    visit(136, "Vite config", "https://vite.dev/config"),
+    visit(151, "Colour sheet", "file:///D:/Repos/kite-shop/docs/colours.html"),
+  ],
+  bookmarks: [
+    { title: "Colour sheet", url: "file:///D:/Repos/kite-shop/docs/colours.html", created_ms: now - 5 * DAY },
+    { title: "Vite config", url: "https://vite.dev/config", created_ms: now - 4 * DAY },
+    { title: "Test cards", url: "https://docs.stripe.com/testing", created_ms: now - 3 * DAY },
+    { title: "CSS grid layout", url: "https://developer.mozilla.org/en-US/docs/Web/CSS/grid", created_ms: now - 2 * DAY },
+    { title: "kite-shop: pull requests", url: "https://github.com/you/kite-shop/pulls", created_ms: now - DAY },
+  ],
+  downloads: [
+    { name: "invoice-0412.pdf", minutes: 66, state: "done" as const },
+    { name: "kite-sizes.csv", minutes: 104, state: "done" as const },
+    { name: "fabric.png", minutes: 130, state: "cancelled" as const },
+  ].map(({ name, minutes, state }) => ({
+    id: name,
+    url: `https://kites.example/${name}`,
+    path: `D:\\Downloads\\${name}`,
+    started_ms: now - minutes * MINUTE,
+    state,
+  })),
+};
+
+export const fixtures = { projects: [feresa, canvasalert, lockbox], sessions, threads, snapshots, browser };

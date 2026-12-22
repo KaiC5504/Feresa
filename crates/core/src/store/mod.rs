@@ -1,3 +1,4 @@
+pub mod browser;
 pub mod drafts;
 pub mod items;
 pub mod migrations;
@@ -63,6 +64,7 @@ impl Store {
         };
         let migrated = migrations::migrate(&mut db)?;
         sessions::create_branch_table(&db)?;
+        sessions::create_left_active_table(&db)?;
         threads::create_background_table(&db)?;
         // A new database holds nothing worth a copy yet.
         let saved = !existed || (backed_up && migrated == 0);
