@@ -161,6 +161,8 @@ Variables the driver sets:
 4. The reply streams as `stream_event` lines with complete `assistant` messages in between, tool
    traffic, `rate_limit_event`, then one `result` [obs]. Then `command_lifecycle` `completed`
    (`cancelled` after an interrupt) [obs].
+   A turn the CLI starts by itself, as when a background task reports, has no `command_lifecycle`:
+   it opens with `system/init` [obs, `background-tasks.jsonl`, `stop-task.jsonl`].
 5. The first turn of a process is slow to complete: `completed` came 0.4 to 19.4 s after its `result`
    (later turns: 4 to 10 ms), and a message queued in that window waits for it [obs, see Follow-up].
 6. Idle: nothing but plugin UI lines. No `system/init` before the first user message [obs].
