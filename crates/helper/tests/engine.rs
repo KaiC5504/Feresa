@@ -679,12 +679,15 @@ fn start_while_others_start(
             }
         });
         let _done = SetOnDrop(&done);
-        // A busy machine can leave the other thread waiting for its first turn.
         let deadline = Instant::now() + WAIT;
         let mut children = Vec::new();
         while children.len() < 30
             || (children.len() < 200 && others.count() < 2 && Instant::now() < deadline)
         {
+            if children.len() >= 30 {
+                // Starts right after each other can keep the other thread from its first turn.
+                std::thread::sleep(Duration::from_millis(5));
+            }
             children.push(start(engine));
         }
         children
