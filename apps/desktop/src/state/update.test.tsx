@@ -893,6 +893,45 @@ describe("an update with pages open", () => {
     expect(steps).toEqual(["settled", "swap with core", "shutdown", "take over"]);
   });
 
+  /** Refuses as the shell does: a swap that would cost the owner more than was offered. */
+  function refuseHarsherThanOffered(updates: UpdateShell, staged: UpdateReady) {
+    const swap = updates.swapUpdate;
+    updates.swapUpdate = async (offered) => {
+      if (staged.with_core !== offered.with_core || (offered.seamless && !staged.seamless))
+        throw new Error("The update changed since it was offered. Look at it again, then update.");
+      await swap(offered);
+    };
+  }
+
+  it("a_restart_left_until_quiet_goes_in_when_the_core_can_hand_over", async () => {
+    const unseen = await leftUntilQuiet("Chat");
+    refuseHarsherThanOffered(unseen.updates, seamless);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(unseen.steps).toEqual(["settled", "swap with core", "shutdown", "take over"]);
+    cleanup();
+    localStorage.clear();
+
+    // Told that it hands over, while it has to restart after all: a restart is what was agreed to.
+    const told = await leftUntilQuiet("Chat");
+    refuseHarsherThanOffered(told.updates, withCore);
+    told.stage(seamless);
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(told.steps).toEqual(["settled", "swap with core", "shutdown", "take over"]);
+    expect(told.view.queryByRole("alert")).toBeNull();
+  });
+
+  it("a_restart_agreed_to_asks_nothing_more_when_the_core_can_hand_over", async () => {
+    const { steps, view, browser, stage } = await showPages("Chat", withCore);
+    browser.emit.state(pageState("a", { holds: "typed" }));
+    fireEvent.click(within(view.getByRole("status")).getByRole("button", { name: "Update" }));
+    await settle();
+    stage(seamless);
+    fireEvent.click(within(view.getByRole("dialog")).getByRole("button", { name: "Update and restart" }));
+    await settle();
+    expect(view.queryByRole("dialog")).toBeNull();
+    expect(steps).toEqual(["settled", "swap with core", "handover", "take over"]);
+  });
+
   it("a_restart_called_off_during_the_swap_goes_on_waiting", async () => {
     const { steps, view, updates, goTo } = await leftUntilQuiet("Chat");
     const swap = updates.swapUpdate;

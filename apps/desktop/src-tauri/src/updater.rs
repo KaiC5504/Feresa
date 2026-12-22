@@ -158,7 +158,7 @@ async fn off_main<T: Send + 'static>(
     .map_err(|err| format!("The update step failed: {err}"))?
 }
 
-/// Checks the staged build again and puts it in place, only if it is still the update the page
+/// Checks the staged build again and puts it in place, only if it does no more than the page
 /// offered: `with_core` and `seamless` are what the owner saw, and confirmed. Before a core
 /// update the data is backed up, and the update stops if it cannot be.
 #[tauri::command]
@@ -170,7 +170,7 @@ pub async fn update_swap(app: AppHandle, with_core: bool, seamless: bool) -> Res
         }
         let verdict = updates.check()?;
         match &verdict {
-            Verdict::Ready(ready) if ready.is_kind(with_core, seamless) => {
+            Verdict::Ready(ready) if ready.fits_offer(with_core, seamless) => {
                 if ready.with_core {
                     update::back_up(
                         &updates.update_dir().join(update::CORE_EXE),

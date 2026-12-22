@@ -97,14 +97,15 @@ export interface Updater {
   running(): Promise<string>;
   /**
    * Puts in what the owner agreed to. With the core, a seamless update hands its agents and terminals
-   * over; any other restarts it. False when nothing was done, as the build ready by now is of another
-   * kind and has its own question.
+   * over; any other restarts it. False when nothing was done, as the build ready by now would do more
+   * than that and has its own question.
    */
   apply(offered: UpdateReady): Promise<boolean>;
 }
 
-/** Whether both ask the same of the owner: a change of the window, a core that hands over, or one that restarts. */
-const sameKind = (a: UpdateReady, b: UpdateReady) => a.with_core === b.with_core && a.seamless === b.seamless;
+/** Whether what was agreed to covers `now`: a core that hands over may go in for one that restarts, never the other way. */
+const covers = (agreed: UpdateReady, now: UpdateReady) =>
+  agreed.with_core === now.with_core && (now.seamless || !agreed.seamless);
 
 /** What a core from before protocol 4 answers to `core.handover`. */
 function unknownMethod(error: unknown): boolean {
@@ -273,13 +274,13 @@ export function createUpdater(
   const applyByHand = (offered: UpdateReady) =>
     once(async () => {
       await settlePages();
-      const now = ready();
-      if (now !== undefined && !sameKind(now, offered)) return false;
+      const now = ready() ?? offered;
+      if (!covers(offered, now)) return false;
       try {
-        return await apply(offered, failedBuild() === undefined);
+        return await apply(now, failedBuild() === undefined);
       } catch (error) {
         // While a page holds it no automatic try follows, whose failure would lead to the plain relaunch.
-        if (!offered.with_core && held()) setFailedBuild((now ?? offered).built_ms);
+        if (!offered.with_core && held()) setFailedBuild(now.built_ms);
         throw error;
       }
     });
@@ -300,8 +301,10 @@ export function createUpdater(
     if (!nothingRuns() || held()) return;
     await settlePages();
     if (!(await quietNow())) return;
-    const offered = ready();
-    if (applying || held() || !waitingForQuiet() || offered?.with_core !== true) return;
+    const build = ready();
+    if (applying || held() || !waitingForQuiet() || build?.with_core !== true) return;
+    // A restart is what was agreed to, and what the shell never refuses; with nothing running it interrupts nothing.
+    const offered = { ...build, seamless: false };
     await attempt("Feresa could not update.", async () => {
       try {
         if (await once(() => apply(offered, failedBuild() === undefined, held))) setWaitingForQuiet(false);

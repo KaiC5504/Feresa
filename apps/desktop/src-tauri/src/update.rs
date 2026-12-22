@@ -176,10 +176,10 @@ pub struct Ready {
 }
 
 impl Ready {
-    /// Whether it still is what the page offered: a core that hands over stops nothing, one that
-    /// restarts does.
-    pub fn is_kind(&self, with_core: bool, seamless: bool) -> bool {
-        self.with_core == with_core && self.seamless == seamless
+    /// Whether it does no more than the page offered: a core that hands over stops nothing, so it
+    /// may go in where a restart was agreed to, never the other way.
+    pub fn fits_offer(&self, with_core: bool, seamless: bool) -> bool {
+        self.with_core == with_core && (self.seamless || !seamless)
     }
 }
 
@@ -853,14 +853,21 @@ mod tests {
     fn a_core_that_restarts_is_not_the_handover_the_page_offered() {
         let staged = helper_build("c", [1, 2]);
         let hands_over = ready(compare(&staged, &helper_installed(), false, true, false));
-        assert!(hands_over.is_kind(true, true));
-        assert!(!hands_over.is_kind(true, false) && !hands_over.is_kind(false, false));
+        assert!(hands_over.fits_offer(true, true));
+        assert!(!hands_over.fits_offer(false, false));
         let no_helper = Installed {
             running_helper_protocol: None,
             ..helper_installed()
         };
         let restarts = ready(compare(&staged, &no_helper, false, true, false));
-        assert!(restarts.is_kind(true, false) && !restarts.is_kind(true, true));
+        assert!(restarts.fits_offer(true, false) && !restarts.fits_offer(true, true));
+    }
+
+    #[test]
+    fn a_core_that_can_hand_over_goes_in_where_a_restart_was_agreed_to() {
+        let staged = helper_build("c", [1, 2]);
+        let hands_over = ready(compare(&staged, &helper_installed(), false, true, false));
+        assert!(hands_over.seamless && hands_over.fits_offer(true, false));
     }
 
     #[test]
