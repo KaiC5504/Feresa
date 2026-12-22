@@ -1,12 +1,15 @@
 //! A landing's mark: a file in git's own folder for a worktree, saying which landing put its
 //! work there and how far it came. Undo touches nothing that does not carry it.
 
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 
+use super::refs::linked;
+
 const MARK: &str = "feresa-landing";
+const LOCKED: &str = "locked";
 
 /// Written just before what it names, for things that cannot say themselves who changed them.
 #[derive(Clone, Copy)]
@@ -43,12 +46,21 @@ pub(super) fn write(git_dir: &Path, id: &str) -> anyhow::Result<()> {
         .with_context(|| format!("marking {}", git_dir.display()))
 }
 
-pub(super) fn read(git_dir: &Path) -> Option<String> {
-    std::fs::read_to_string(git_dir.join(MARK)).ok()
+/// `None` when there is no mark. One that cannot be read is an error, as it can be any landing's.
+pub(super) fn read(git_dir: &Path) -> anyhow::Result<Option<String>> {
+    text_of(&git_dir.join(MARK))
+}
+
+fn text_of(file: &Path) -> anyhow::Result<Option<String>> {
+    match std::fs::read(file) {
+        Ok(text) => Ok(Some(String::from_utf8_lossy(&text).into_owned())),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err).with_context(|| format!("reading {}", file.display())),
+    }
 }
 
 pub(super) fn step(git_dir: &Path, id: &str, step: Step) -> anyhow::Result<()> {
-    if read(git_dir).is_none() {
+    if read(git_dir)?.is_none() {
         write(git_dir, id)?;
     }
     std::fs::File::options()
@@ -58,11 +70,11 @@ pub(super) fn step(git_dir: &Path, id: &str, step: Step) -> anyhow::Result<()> {
         .with_context(|| format!("marking {}", git_dir.display()))
 }
 
-pub(super) fn has(git_dir: &Path, id: &str, step: Step) -> bool {
-    read(git_dir).is_some_and(|mark| {
+pub(super) fn has(git_dir: &Path, id: &str, step: Step) -> anyhow::Result<bool> {
+    Ok(read(git_dir)?.is_some_and(|mark| {
         let mut lines = mark.lines();
         lines.next() == Some(id) && lines.any(|line| line == step.name())
-    })
+    }))
 }
 
 /// Takes the mark off, or puts back the one that was there before.
@@ -76,20 +88,33 @@ pub(super) fn put_back(git_dir: &Path, was: Option<&str>) -> anyhow::Result<()> 
 }
 
 /// Git's lock on a worktree it is making carries the id before there is a mark.
-pub(super) fn is_on(git_dir: &Path, id: &str) -> bool {
-    [MARK, "locked"].iter().any(|file| {
-        std::fs::read_to_string(git_dir.join(file))
-            .is_ok_and(|text| text.lines().next() == Some(id))
-    })
+pub(super) fn is_on(git_dir: &Path, id: &str) -> anyhow::Result<bool> {
+    for file in [MARK, LOCKED] {
+        let text = text_of(&git_dir.join(file))?;
+        if text.is_some_and(|text| text.lines().next() == Some(id)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether anybody else than this landing told git to keep the worktree.
+pub(super) fn locked_by_others(git_dir: &Path, id: &str) -> anyhow::Result<bool> {
+    let reason = text_of(&git_dir.join(LOCKED))?;
+    Ok(reason.is_some_and(|reason| reason.lines().next() != Some(id)))
 }
 
 /// Git's folder for the worktree this landing made.
-pub(super) fn find(common_dir: &Path, id: &str) -> Option<PathBuf> {
-    std::fs::read_dir(common_dir.join("worktrees"))
-        .ok()?
-        .flatten()
-        .map(|entry| entry.path())
-        .find(|git_dir| is_on(git_dir, id))
+pub(super) fn find(common_dir: &Path, id: &str) -> anyhow::Result<Option<PathBuf>> {
+    let mut unread = None;
+    for git_dir in linked(common_dir)? {
+        match is_on(&git_dir, id) {
+            Ok(true) => return Ok(Some(git_dir)),
+            Ok(false) => {}
+            Err(err) => unread = Some(err),
+        }
+    }
+    unread.map_or(Ok(None), Err)
 }
 
 /// Deletes git's folder for a worktree that is gone, the mark last so that this can be done

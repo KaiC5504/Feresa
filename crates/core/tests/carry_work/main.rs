@@ -6,6 +6,7 @@
     reason = "in a test, a pipe end one of these takes only delays a child's exit"
 )]
 
+mod leftovers;
 mod meanwhile;
 mod owner;
 
@@ -14,8 +15,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use feresa_core::moves::work::{
-    Landed, Landing, LandingPlace, Undone, Work, WorkUndo, install, install_recording, pack,
-    refuse_reason, saved_as, set_up_project, tips, undo,
+    Landed, Landing, LandingPlace, Undone, Work, WorkUndo, clear_locks, install, install_recording,
+    pack, refuse_reason, saved_as, set_up_project, tips, undo,
 };
 use feresa_protocol::SessionId;
 
@@ -122,10 +123,18 @@ struct Devices {
 
 const S1: &str = "0197-s1";
 
+/// `core.autocrlf`, as git comes and as it is usually installed on Windows.
+const LINE_ENDS: [&str; 2] = ["false", "true"];
+
 impl Devices {
     /// One project on both, `main` checked out in each.
     fn new() -> Self {
-        Self::with(|repo| write(repo, "readme.md", "hello\n"), "false", "false")
+        Self::set("false")
+    }
+
+    fn set(autocrlf: &str) -> Self {
+        let fill = |repo: &Path| write(repo, "readme.md", "hello\n");
+        Self::with(fill, autocrlf, autocrlf)
     }
 
     fn with(fill: impl Fn(&Path), pc_autocrlf: &str, laptop_autocrlf: &str) -> Self {
@@ -930,62 +939,66 @@ async fn there_and_worked(devices: &Devices, session: &Path, branch: &str) -> (W
 
 #[tokio::test]
 async fn moving_back_reuses_an_unchanged_place() {
-    let devices = Devices::new();
-    let session = devices.worktree("topic");
-    write(&session, "here.txt", "here\n");
-    let (last, work, there) = there_and_worked(&devices, &session, "topic").await;
-    let landed = devices
-        .land(&work, &devices.pc, back(&session, &last))
-        .await
-        .unwrap();
-    assert_eq!(landed.folder, session);
-    assert_eq!(
-        (landed.branch.as_str(), landed.made_branch),
-        ("topic", false)
-    );
-    same_state(&there.folder, &session);
+    for autocrlf in LINE_ENDS {
+        let devices = Devices::set(autocrlf);
+        let session = devices.worktree("topic");
+        write(&session, "here.txt", "here\n");
+        let (last, work, there) = there_and_worked(&devices, &session, "topic").await;
+        let landed = devices
+            .land(&work, &devices.pc, back(&session, &last))
+            .await
+            .unwrap();
+        assert_eq!(landed.folder, session);
+        assert_eq!(
+            (landed.branch.as_str(), landed.made_branch),
+            ("topic", false)
+        );
+        same_state(&there.folder, &session);
 
-    // The project folder itself, on the branch it was on.
-    let devices = Devices::new();
-    write(&devices.pc, "here.txt", "here\n");
-    let (last, work, there) = there_and_worked(&devices, &devices.pc, "main-from-pc").await;
-    let landed = devices
-        .land(&work, &devices.pc, back(&devices.pc, &last))
-        .await
-        .unwrap();
-    assert_eq!(landed.folder, devices.pc);
-    assert_eq!(landed.branch, "main");
-    same_state(&there.folder, &devices.pc);
+        // The project folder itself, on the branch it was on.
+        let devices = Devices::set(autocrlf);
+        write(&devices.pc, "here.txt", "here\n");
+        let (last, work, there) = there_and_worked(&devices, &devices.pc, "main-from-pc").await;
+        let landed = devices
+            .land(&work, &devices.pc, back(&devices.pc, &last))
+            .await
+            .unwrap();
+        assert_eq!(landed.folder, devices.pc);
+        assert_eq!(landed.branch, "main");
+        same_state(&there.folder, &devices.pc);
+    }
 }
 
 #[tokio::test]
 async fn moving_back_to_a_changed_place_is_left_alone() {
-    let devices = Devices::new();
-    let session = devices.worktree("topic");
-    write(&session, "here.txt", "here\n");
-    let (last, work, there) = there_and_worked(&devices, &session, "topic").await;
-    write(&session, "since.txt", "the owner worked here since\n");
-    let before = (
-        files(&session),
-        status(&session),
-        git(&session, &["rev-parse", "HEAD"]),
-    );
-    let landed = devices
-        .land(&work, &devices.pc, back(&session, &last))
-        .await
-        .unwrap();
-    assert_ne!(landed.folder, session);
-    assert_eq!(
-        (landed.branch.as_str(), landed.made_branch),
-        ("topic-2", true)
-    );
-    same_state(&there.folder, &landed.folder);
-    let after = (
-        files(&session),
-        status(&session),
-        git(&session, &["rev-parse", "HEAD"]),
-    );
-    assert_eq!(before, after);
+    for autocrlf in LINE_ENDS {
+        let devices = Devices::set(autocrlf);
+        let session = devices.worktree("topic");
+        write(&session, "here.txt", "here\n");
+        let (last, work, there) = there_and_worked(&devices, &session, "topic").await;
+        write(&session, "since.txt", "the owner worked here since\n");
+        let before = (
+            files(&session),
+            status(&session),
+            git(&session, &["rev-parse", "HEAD"]),
+        );
+        let landed = devices
+            .land(&work, &devices.pc, back(&session, &last))
+            .await
+            .unwrap();
+        assert_ne!(landed.folder, session);
+        assert_eq!(
+            (landed.branch.as_str(), landed.made_branch),
+            ("topic-2", true)
+        );
+        same_state(&there.folder, &landed.folder);
+        let after = (
+            files(&session),
+            status(&session),
+            git(&session, &["rev-parse", "HEAD"]),
+        );
+        assert_eq!(before, after);
+    }
 }
 
 #[tokio::test]
@@ -1036,73 +1049,75 @@ async fn a_file_that_became_ignored_there_stays_here() {
 
 #[tokio::test]
 async fn undo_restores_a_fast_forwarded_branch_and_an_old_worktree() {
-    // A new worktree on a branch the laptop had.
-    let devices = Devices::with(starting_files, "false", "false");
-    git(&devices.laptop, &["branch", "topic"]);
-    let session = devices.worktree("topic");
-    every_state(&session);
-    let work = devices.send(&session, &devices.laptop).await;
-    let before = snapshot(&devices.laptop);
-    let landed = devices
-        .land(&work, &devices.laptop, new("topic"))
-        .await
-        .unwrap();
-    assert!(!landed.made_branch);
-    undo(&saved(&landed.undo)).await.unwrap();
-    assert!(before == snapshot(&devices.laptop));
-    assert!(
-        !devices
-            .laptop
-            .parent()
-            .unwrap()
-            .join(".feresa-worktrees")
-            .exists()
-    );
-    undo(&landed.undo).await.unwrap();
-    assert!(before == snapshot(&devices.laptop));
+    for autocrlf in LINE_ENDS {
+        // A new worktree on a branch the laptop had.
+        let devices = Devices::with(starting_files, autocrlf, autocrlf);
+        git(&devices.laptop, &["branch", "topic"]);
+        let session = devices.worktree("topic");
+        every_state(&session);
+        let work = devices.send(&session, &devices.laptop).await;
+        let before = snapshot(&devices.laptop);
+        let landed = devices
+            .land(&work, &devices.laptop, new("topic"))
+            .await
+            .unwrap();
+        assert!(!landed.made_branch);
+        undo(&saved(&landed.undo)).await.unwrap();
+        assert!(before == snapshot(&devices.laptop));
+        assert!(
+            !devices
+                .laptop
+                .parent()
+                .unwrap()
+                .join(".feresa-worktrees")
+                .exists()
+        );
+        undo(&landed.undo).await.unwrap();
+        assert!(before == snapshot(&devices.laptop));
 
-    // A new branch goes again.
-    let landed = devices
-        .land(&work, &devices.laptop, new("fresh"))
-        .await
-        .unwrap();
-    assert!(landed.made_branch);
-    undo(&landed.undo).await.unwrap();
-    assert!(before == snapshot(&devices.laptop));
+        // A new branch goes again.
+        let landed = devices
+            .land(&work, &devices.laptop, new("fresh"))
+            .await
+            .unwrap();
+        assert!(landed.made_branch);
+        undo(&landed.undo).await.unwrap();
+        assert!(before == snapshot(&devices.laptop));
 
-    // An old worktree moved back into.
-    let landed = devices
-        .land(&work, &devices.laptop, new("topic"))
-        .await
-        .unwrap();
-    std::fs::remove_file(landed.folder.join("changed.txt")).unwrap();
-    write(&landed.folder, "both.txt", "worked on there\n");
-    write(&landed.folder, "extra/there.txt", "there\n");
-    git(&landed.folder, &["add", "-A"]);
-    git(&landed.folder, &["commit", "-q", "-m", "there"]);
-    write(&landed.folder, "loose.txt", "loose\n");
-    let home = devices.send(&landed.folder, &devices.pc).await;
-    let state = || {
-        (
-            files(&session),
-            status(&session),
-            git(&session, &["ls-files", "-s"]),
-            git(&devices.pc, &["for-each-ref"]),
-        )
-    };
-    let before = state();
-    let landed = devices
-        .land(&home, &devices.pc, back(&session, &work))
-        .await
-        .unwrap();
-    assert_eq!(landed.folder, session);
-    assert!(before != state());
-    undo(&saved(&landed.undo)).await.unwrap();
-    assert_eq!(before, state());
-    assert!(!session.join("extra").exists());
-    assert!(saved_as(&session, &work).await.unwrap());
-    undo(&landed.undo).await.unwrap();
-    assert_eq!(before, state());
+        // An old worktree moved back into.
+        let landed = devices
+            .land(&work, &devices.laptop, new("topic"))
+            .await
+            .unwrap();
+        std::fs::remove_file(landed.folder.join("changed.txt")).unwrap();
+        write(&landed.folder, "both.txt", "worked on there\n");
+        write(&landed.folder, "extra/there.txt", "there\n");
+        git(&landed.folder, &["add", "-A"]);
+        git(&landed.folder, &["commit", "-q", "-m", "there"]);
+        write(&landed.folder, "loose.txt", "loose\n");
+        let home = devices.send(&landed.folder, &devices.pc).await;
+        let state = || {
+            (
+                files(&session),
+                status(&session),
+                git(&session, &["ls-files", "-s"]),
+                git(&devices.pc, &["for-each-ref"]),
+            )
+        };
+        let before = state();
+        let landed = devices
+            .land(&home, &devices.pc, back(&session, &work))
+            .await
+            .unwrap();
+        assert_eq!(landed.folder, session);
+        assert!(before != state());
+        undo(&saved(&landed.undo)).await.unwrap();
+        assert_eq!(before, state());
+        assert!(!session.join("extra").exists());
+        assert!(saved_as(&session, &work).await.unwrap());
+        undo(&landed.undo).await.unwrap();
+        assert_eq!(before, state());
+    }
 }
 
 /// The undo as it comes back from the file it was kept in.
@@ -1129,41 +1144,43 @@ async fn undo_leaves_a_branch_the_owner_moved() {
 
 #[tokio::test]
 async fn undo_leaves_a_folder_the_owner_worked_in() {
-    let devices = Devices::new();
-    let session = devices.worktree("topic");
-    write(&session, "here.txt", "here\n");
-    let (last, work, landed) = there_and_worked(&devices, &session, "topic").await;
-    write(&landed.folder, "owner.txt", "the owner's\n");
-    let before = files(&landed.folder);
-    let undone = undo(&landed.undo).await.unwrap();
-    assert_eq!(
-        undone.left,
-        [
-            the_folder(&landed.folder),
-            "the branch topic".into(),
-            "the settings Feresa keeps for topic".into(),
-        ]
-    );
-    assert_eq!(files(&landed.folder), before);
-    git(&devices.laptop, &["rev-parse", "--verify", "topic"]);
+    for autocrlf in LINE_ENDS {
+        let devices = Devices::set(autocrlf);
+        let session = devices.worktree("topic");
+        write(&session, "here.txt", "here\n");
+        let (last, work, landed) = there_and_worked(&devices, &session, "topic").await;
+        write(&landed.folder, "owner.txt", "the owner's\n");
+        let before = files(&landed.folder);
+        let undone = undo(&landed.undo).await.unwrap();
+        assert_eq!(
+            undone.left,
+            [
+                the_folder(&landed.folder),
+                "the branch topic".into(),
+                "the settings Feresa keeps for topic".into(),
+            ]
+        );
+        assert_eq!(files(&landed.folder), before);
+        git(&devices.laptop, &["rev-parse", "--verify", "topic"]);
 
-    let home = devices
-        .land(&work, &devices.pc, back(&session, &last))
-        .await
-        .unwrap();
-    write(&session, "owner.txt", "the owner's\n");
-    let before = files(&session);
-    let undone = undo(&home.undo).await.unwrap();
-    assert_eq!(
-        undone.left,
-        [
-            the_folder(&session),
-            "the branch topic".into(),
-            "the settings Feresa keeps for topic".into()
-        ]
-    );
-    assert_eq!(files(&session), before);
-    assert_eq!(git(&session, &["rev-parse", "HEAD"]), work.head);
+        let home = devices
+            .land(&work, &devices.pc, back(&session, &last))
+            .await
+            .unwrap();
+        write(&session, "owner.txt", "the owner's\n");
+        let before = files(&session);
+        let undone = undo(&home.undo).await.unwrap();
+        assert_eq!(
+            undone.left,
+            [
+                the_folder(&session),
+                "the branch topic".into(),
+                "the settings Feresa keeps for topic".into()
+            ]
+        );
+        assert_eq!(files(&session), before);
+        assert_eq!(git(&session, &["rev-parse", "HEAD"]), work.head);
+    }
 }
 
 fn the_folder(folder: &Path) -> String {
@@ -1212,13 +1229,17 @@ async fn the_first_record_undoes_a_landing_cut_off_at_any_point() {
 /// mixtures of new and old.
 #[tokio::test]
 async fn a_landing_or_undo_cut_off_in_an_old_place_is_undone() {
-    for cut in [
+    let cuts = [
         "one file",
         "between two files",
         "the files",
         "the files and the branch",
-    ] {
-        let devices = Devices::new();
+    ];
+    for (cut, autocrlf) in cuts
+        .into_iter()
+        .flat_map(|cut| LINE_ENDS.map(|autocrlf| (cut, autocrlf)))
+    {
+        let devices = Devices::set(autocrlf);
         let session = devices.worktree("topic");
         write(&session, "here.txt", "here\n");
         write(&session, "staged.txt", "staged\n");
@@ -1255,7 +1276,7 @@ async fn a_landing_or_undo_cut_off_in_an_old_place_is_undone() {
             );
             std::fs::write(&index, &staged).unwrap();
             if cut == "one file" {
-                write(&session, "readme.md", "hello\n");
+                write(&session, "readme.md", &before.0["readme.md"]);
                 write(&session, "here.txt", "here\n");
                 std::fs::remove_file(session.join("there.txt")).unwrap();
             }
@@ -1265,8 +1286,16 @@ async fn a_landing_or_undo_cut_off_in_an_old_place_is_undone() {
                 std::fs::remove_file(session.join("readme.md")).unwrap();
             }
             write(git_dir, "feresa-landing", &mark);
-            assert_eq!(undo(way_back).await.unwrap(), Undone::default(), "{cut}");
-            assert_eq!((files(&session), status(&session)), before, "{cut}");
+            assert_eq!(
+                undo(way_back).await.unwrap(),
+                Undone::default(),
+                "{cut}, {autocrlf}"
+            );
+            assert_eq!(
+                (files(&session), status(&session)),
+                before,
+                "{cut}, {autocrlf}"
+            );
             assert!(!git_dir.join(&scratch).exists());
             assert_eq!(git(&session, &["rev-parse", "topic"]), last.head);
         }
@@ -1314,36 +1343,38 @@ async fn a_file_another_program_holds_is_never_left_half_way() {
 /// The owner can be at work in the old place when the session comes back to it.
 #[tokio::test]
 async fn a_file_changed_while_landing_keeps_the_change() {
-    let devices = Devices::new();
-    let bundle = devices.bundle();
-    let session = devices.worktree("topic");
-    write(&session, "here.txt", "here\n");
-    let (last, work, _) = there_and_worked(&devices, &session, "topic").await;
-    for path in ["readme.md", "there.txt"] {
-        let to = Landing {
-            repo: devices.pc.clone(),
-            place: back(&session, &last),
-        };
-        let before = files(&session);
-        let edit = |_: &WorkUndo| {
-            write(&session, path, "the owner's\n");
-            Ok(())
-        };
-        assert!(install_recording(&bundle, &work, to, edit).await.is_err());
-        let mut now = files(&session);
-        assert_eq!(
-            now.insert(path.into(), Vec::new()).unwrap(),
-            b"the owner's\n"
-        );
-        let mut expected = before.clone();
-        expected.insert(path.into(), Vec::new());
-        assert_eq!(now, expected);
-        assert_eq!(git(&session, &["rev-parse", "HEAD"]), last.head);
-        match before.get(path) {
-            Some(bytes) => write(&session, path, bytes),
-            None => std::fs::remove_file(session.join(path)).unwrap(),
+    for autocrlf in LINE_ENDS {
+        let devices = Devices::set(autocrlf);
+        let bundle = devices.bundle();
+        let session = devices.worktree("topic");
+        write(&session, "here.txt", "here\n");
+        let (last, work, _) = there_and_worked(&devices, &session, "topic").await;
+        for path in ["readme.md", "there.txt"] {
+            let to = Landing {
+                repo: devices.pc.clone(),
+                place: back(&session, &last),
+            };
+            let before = files(&session);
+            let edit = |_: &WorkUndo| {
+                write(&session, path, "the owner's\n");
+                Ok(())
+            };
+            assert!(install_recording(&bundle, &work, to, edit).await.is_err());
+            let mut now = files(&session);
+            assert_eq!(
+                now.insert(path.into(), Vec::new()).unwrap(),
+                b"the owner's\n"
+            );
+            let mut expected = before.clone();
+            expected.insert(path.into(), Vec::new());
+            assert_eq!(now, expected);
+            assert_eq!(git(&session, &["rev-parse", "HEAD"]), last.head);
+            match before.get(path) {
+                Some(bytes) => write(&session, path, bytes),
+                None => std::fs::remove_file(session.join(path)).unwrap(),
+            }
+            assert!(saved_as(&session, &last).await.unwrap());
         }
-        assert!(saved_as(&session, &last).await.unwrap());
     }
 }
 
@@ -1835,25 +1866,28 @@ async fn undo_keeps_an_ignored_file_made_in_the_new_worktree() {
 
 #[tokio::test]
 async fn undo_of_a_cut_off_landing_touches_only_the_landings_files() {
-    let devices = Devices::with(with_env_ignored, "false", "false");
-    let session = devices.worktree("topic");
-    write(&session, "here.txt", "here\n");
-    let (last, work, _) = there_and_worked(&devices, &session, "topic").await;
-    let (_, record) = land_recorded(&devices, &work, &devices.pc, back(&session, &last)).await;
-    write(&session, "other.md", "the owner's\n");
-    write(&session, "mine.txt", "mine\n");
-    write(&session, "there-unsaved.txt", "edited since\n");
-    let undone = undo(&record).await.unwrap();
-    assert_eq!(undone.left.len(), 1);
-    assert!(undone.left[0].ends_with("there-unsaved.txt"));
-    let now = files(&session);
-    assert_eq!(now["other.md"], b"the owner's\n");
-    assert_eq!(now["mine.txt"], b"mine\n");
-    assert_eq!(now["there-unsaved.txt"], b"edited since\n");
-    assert_eq!(now["readme.md"], b"hello\n");
-    assert_eq!(now["here.txt"], b"here\n");
-    assert!(!now.contains_key("there.txt"));
-    assert_eq!(git(&session, &["rev-parse", "HEAD"]), last.head);
+    for autocrlf in LINE_ENDS {
+        let devices = Devices::with(with_env_ignored, autocrlf, autocrlf);
+        let session = devices.worktree("topic");
+        write(&session, "here.txt", "here\n");
+        let before = files(&session);
+        let (last, work, _) = there_and_worked(&devices, &session, "topic").await;
+        let (_, record) = land_recorded(&devices, &work, &devices.pc, back(&session, &last)).await;
+        write(&session, "other.md", "the owner's\n");
+        write(&session, "mine.txt", "mine\n");
+        write(&session, "there-unsaved.txt", "edited since\n");
+        let undone = undo(&record).await.unwrap();
+        assert_eq!(undone.left.len(), 1);
+        assert!(undone.left[0].ends_with("there-unsaved.txt"));
+        let now = files(&session);
+        assert_eq!(now["other.md"], b"the owner's\n");
+        assert_eq!(now["mine.txt"], b"mine\n");
+        assert_eq!(now["there-unsaved.txt"], b"edited since\n");
+        assert_eq!(now["readme.md"], before["readme.md"]);
+        assert_eq!(now["here.txt"], b"here\n");
+        assert!(!now.contains_key("there.txt"));
+        assert_eq!(git(&session, &["rev-parse", "HEAD"]), last.head);
+    }
 }
 
 #[tokio::test]

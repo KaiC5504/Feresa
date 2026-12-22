@@ -2,12 +2,13 @@
 //! is looked through and deleted, so nothing saved meanwhile can be in it.
 
 use std::collections::HashSet;
+use std::io::ErrorKind;
 use std::path::Path;
 
 use anyhow::Context;
 
 use super::folders::{Git, delete, files_in};
-use super::index::IndexLock;
+use super::index::{self, IndexLock};
 use super::landing::WorkUndo;
 use super::mark::{self, Step};
 use super::packing::Bench;
@@ -21,16 +22,17 @@ use crate::worktrees;
 
 pub(super) async fn undo_worktree(undo: &WorkUndo, undone: &mut Undone) -> anyhow::Result<()> {
     let (repo, folder) = (undo.repo.as_path(), undo.folder.as_path());
-    let Some(git_dir) = mark::find(&common_dir(repo).await?, &undo.id) else {
+    let Some(git_dir) = mark::find(&common_dir(repo).await?, &undo.id)? else {
         if folder.exists() && !worktrees::listed(repo, folder).await? {
             undone.left.push(the_folder(folder));
         }
         return Ok(());
     };
-    if mark::has(&git_dir, &undo.id, Step::Removing) {
+    if mark::has(&git_dir, &undo.id, Step::Removing)? {
+        stays(undo, Some(&git_dir), undone).await?;
         return remove_git_dir(&git_dir, &undo.id).await;
     }
-    if !undo.landed && !git_dir.join("gitdir").exists() {
+    if !undo.landed && !git_dir.join("gitdir").try_exists()? {
         // Git had not even noted where the worktree goes, so whatever is there is not from it.
         if folder.exists() && std::fs::remove_dir(folder).is_err() {
             undone.left.push(the_folder(folder));
@@ -39,48 +41,65 @@ pub(super) async fn undo_worktree(undo: &WorkUndo, undone: &mut Undone) -> anyho
         mark::step(&git_dir, &undo.id, Step::Removing)?;
         return remove_git_dir(&git_dir, &undo.id).await;
     }
+    index::free(&git_dir, &undo.id).await?;
+    let lock = IndexLock::take(&git_dir, &undo.id).await;
+    let done = take_away(undo, &git_dir, lock.is_ok(), undone).await;
+    if let Ok(lock) = lock {
+        undone.left.extend(lock.release().await);
+    }
+    done
+}
+
+/// Without git's lock on the index, git is at work there, and everything stays.
+async fn take_away(
+    undo: &WorkUndo,
+    git_dir: &Path,
+    locked: bool,
+    undone: &mut Undone,
+) -> anyhow::Result<()> {
+    let folder = undo.folder.as_path();
     // Named by the landing, so an undo that was cut off is found again.
     let aside = folder.with_file_name(format!(".feresa-undo-{}", undo.id));
-    // Git holding the lock is at work there, which counts as no.
-    let lock = IndexLock::take(&git_dir, &undo.id);
-    if lock.is_err() || !as_landed(undo, &git_dir).await? {
+    if !locked || !as_landed(undo, git_dir).await? {
         if aside.exists() {
-            return give_back(undo, &git_dir, &aside, undone).await;
+            return give_back(undo, git_dir, &aside, undone).await;
         }
-        return stays(undo, &git_dir, undone).await;
+        return stays(undo, Some(git_dir), undone).await;
     }
-    if !aside.exists() && folder.exists() {
+    if !aside.try_exists()? && folder.try_exists()? {
         let empty = files_in(folder, Git::File).is_ok_and(|files| files.is_empty());
-        if !(linked_to(folder, &git_dir) || empty)
-            || only_the_landing(undo, &git_dir, folder).await?.is_none()
+        if !(linked_to(folder, git_dir) || empty)
+            || only_the_landing(undo, git_dir, folder).await?.is_none()
             || patiently(|| Ok(()), || std::fs::rename(folder, &aside))
                 .await
                 .is_err()
         {
-            return stays(undo, &git_dir, undone).await;
+            return stays(undo, Some(git_dir), undone).await;
         }
     }
-    if aside.exists() {
-        let files = only_the_landing(undo, &git_dir, &aside).await?;
+    if aside.try_exists()? {
+        let files = only_the_landing(undo, git_dir, &aside).await?;
         // Once more and last, as a commit or a switch leaves no trace in the files.
         let gone = match files {
-            Some(files) if as_landed(undo, &git_dir).await? => {
+            Some(files) if as_landed(undo, git_dir).await? => {
                 delete(&aside, &files, Git::File).await?
             }
             _ => false,
         };
         if !gone {
-            return give_back(undo, &git_dir, &aside, undone).await;
+            return give_back(undo, git_dir, &aside, undone).await;
         }
     }
     if folder.exists() {
         undone.left.push(the_folder(folder));
     }
-    put_branch_back(undo, &git_dir, Some(&git_dir), undone).await?;
-    put_long_paths_back(undo, &git_dir, undone).await?;
+    // Without its branch, git may no longer have a log of `HEAD` to look through.
+    mark::step(git_dir, &undo.id, Step::Undoing)?;
+    put_branch_back(undo, git_dir, Some(git_dir), undone).await?;
+    put_long_paths_back(undo, git_dir, undone).await?;
     remove_new_parents(undo);
-    mark::step(&git_dir, &undo.id, Step::Removing)?;
-    remove_git_dir(&git_dir, &undo.id).await
+    mark::step(git_dir, &undo.id, Step::Removing)?;
+    remove_git_dir(git_dir, &undo.id).await
 }
 
 async fn give_back(
@@ -100,7 +119,7 @@ async fn give_back(
     if back.await.is_err() {
         undone.left.push(the_folder(aside));
     }
-    stays(undo, git_dir, undone).await
+    stays(undo, Some(git_dir), undone).await
 }
 
 /// Only empty ones go.
@@ -116,7 +135,7 @@ async fn remove_git_dir(git_dir: &Path, id: &str) -> anyhow::Result<()> {
     patiently(
         || {
             anyhow::ensure!(
-                mark::is_on(git_dir, id),
+                mark::is_on(git_dir, id)?,
                 "{} is no longer the landing's",
                 git_dir.display()
             );
@@ -140,17 +159,15 @@ async fn as_landed(undo: &WorkUndo, git_dir: &Path) -> anyhow::Result<bool> {
         return Ok(false);
     }
     // The landing's own lock is taken off early, so another is the owner's, against just this.
-    let locked = std::fs::read_to_string(git_dir.join("locked"));
-    if locked.is_ok_and(|reason| reason.lines().next() != Some(&undo.id))
-        || !only_landed_commits(undo, git_dir).await?
-    {
+    if mark::locked_by_others(git_dir, &undo.id)? || !only_landed_commits(undo, git_dir).await? {
         return Ok(false);
     }
     let branch = undo.reference();
     match head_of(git_dir).await {
         Some(head) if head == branch => {}
-        // Not on its branch yet.
-        head => return Ok(!undo.landed && head.is_none_or(|head| head == undo.head)),
+        // Not on its branch yet, or not even with a `HEAD`.
+        Some(head) => return Ok(!undo.landed && head == undo.head),
+        None => return Ok(!undo.landed && !git_dir.join("HEAD").try_exists()?),
     }
     let now = value_of(&undo.repo, &branch).await?;
     Ok(now == undo.branch_was
@@ -161,11 +178,16 @@ async fn only_landed_commits(undo: &WorkUndo, git_dir: &Path) -> anyhow::Result<
     // Read as a file first: once its branch is gone, git has no log to show for `HEAD`.
     let log = match std::fs::read_to_string(git_dir.join("logs/HEAD")) {
         Ok(log) => log,
-        Err(_) if !git_dir.join("HEAD").exists() => return Ok(true),
+        Err(err) if err.kind() != ErrorKind::NotFound => return Ok(false),
+        Err(_) if !git_dir.join("HEAD").try_exists()? => return Ok(true),
+        Err(_) if mark::has(git_dir, &undo.id, Step::Undoing)? => return Ok(true),
         Err(_) => {
             let at = format!("--git-dir={}", text(git_dir)?);
             let args = [&at, "log", "-g", "--format=- %H", "HEAD", "--"];
             let said = git::output(&undo.repo, &args).await?;
+            if !said.status.success() {
+                return Ok(false);
+            }
             String::from_utf8_lossy(&said.stdout).into_owned()
         }
     };
@@ -197,15 +219,14 @@ async fn only_the_landing(
         return Ok(None);
     };
     // Before git has filled its own folder there is nothing to ask it.
-    if files.is_empty() && !git_dir.join("index").exists() {
+    let has_index = git_dir.join("index").try_exists()?;
+    if files.is_empty() && !has_index {
         return Ok(Some(files));
     }
     let Ok(bench) = Bench::with(at, git_dir.to_path_buf()).await else {
         return Ok(None);
     };
-    if git_dir.join("index").exists()
-        && bench.staged().await.ok().as_ref() != Some(&undo.lands.staged)
-    {
+    if has_index && bench.staged().await.ok().as_ref() != Some(&undo.lands.staged) {
         return Ok(None);
     }
     let (Ok(landed), Ok(unlike)) = (

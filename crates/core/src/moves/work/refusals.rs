@@ -4,6 +4,8 @@ use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use anyhow::Context;
+
 use super::refs::{has_commit, on_branch};
 use super::settings::get;
 use super::{LONG, entries, line, on_disk, paths, run, settled};
@@ -74,12 +76,12 @@ async fn reason_against(folder: &Path) -> anyhow::Result<Option<String>> {
     if let Some(reason) = tokio::task::spawn_blocking(look).await? {
         return Ok(Some(reason));
     }
-    all.extend(untracked);
-    if uses_lfs(folder, &all).await? {
+    if uses_lfs(folder, &all, &untracked).await? {
         return Ok(Some(
             "This project uses Git LFS, and projects with Git LFS cannot be moved.".into(),
         ));
     }
+    all.extend(untracked);
     unsent_key(folder, &all).await
 }
 
@@ -141,7 +143,8 @@ pub(super) fn unfinished(git_dir: &Path) -> Option<&'static str> {
         ("BISECT_LOG", "bisect"),
     ]
     .into_iter()
-    .find(|(file, _)| git_dir.join(file).exists())
+    // One that cannot be told may be there.
+    .find(|(file, _)| git_dir.join(file).try_exists().unwrap_or(true))
     .map(|(_, what)| what)
 }
 
@@ -201,7 +204,13 @@ fn trouble_on_disk(folder: &Path, tracked: &[String], untracked: &[String]) -> O
     None
 }
 
-async fn uses_lfs(folder: &Path, files: &[String]) -> anyhow::Result<bool> {
+async fn uses_lfs(folder: &Path, tracked: &[String], untracked: &[String]) -> anyhow::Result<bool> {
+    let read = |file: &Path| match std::fs::read(file) {
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
+        text => text
+            .map(Some)
+            .with_context(|| format!("reading {}", file.display())),
+    };
     let mut rules = Vec::new();
     let info = [
         "rev-parse",
@@ -209,17 +218,16 @@ async fn uses_lfs(folder: &Path, files: &[String]) -> anyhow::Result<bool> {
         "--git-path",
         "info/attributes",
     ];
-    rules.extend(std::fs::read(line(folder, &info).await?).ok());
-    for path in files {
-        if path != ".gitattributes" && !path.ends_with("/.gitattributes") {
-            continue;
-        }
-        rules.push(match std::fs::read(folder.join(path)) {
-            Ok(text) => text,
-            Err(_) => settled(folder, &["cat-file", "blob", &format!(":{path}")])
-                .await
-                .unwrap_or_default(),
+    rules.extend(read(Path::new(&line(folder, &info).await?))?);
+    let is_rules = |path: &&String| *path == ".gitattributes" || path.ends_with("/.gitattributes");
+    for path in tracked.iter().filter(is_rules) {
+        rules.push(match read(&folder.join(path))? {
+            Some(text) => text,
+            None => settled(folder, &["cat-file", "blob", &format!(":{path}")]).await?,
         });
+    }
+    for path in untracked.iter().filter(is_rules) {
+        rules.extend(read(&folder.join(path))?);
     }
     Ok(rules.iter().any(|text| {
         String::from_utf8_lossy(text).lines().any(|line| {

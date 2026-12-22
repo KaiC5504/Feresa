@@ -10,12 +10,12 @@ use super::arriving::{ignored_with, tree_here};
 use super::index::IndexLock;
 use super::lineage::{self, Lineage};
 use super::mark::{self, Step};
-use super::packing::{Bench, Trees, notes_of, saved_as};
+use super::packing::{Bench, Notes, Trees, notes_of, saved_as};
 use super::refs::{self, git_dirs, has_commit, move_back, move_ref, used_elsewhere, value_of};
 use super::refusals::unfinished;
 use super::settings::{self, Setting};
-use super::swap::{Stamps, Swap};
-use super::undoing::undo;
+use super::swap::{Stamps, Swap, clean_up};
+use super::undoing::{Undone, undo};
 use super::upstream::{self, Fetched, fetch};
 use super::{
     FETCH, HEADS, LONG, MOVE_REFS, Work, common_dir, differences, files_of, is_object_id, on_disk,
@@ -46,6 +46,9 @@ pub struct Landed {
     /// `false` when the branch was there before.
     pub made_branch: bool,
     pub undo: WorkUndo,
+    /// What the landing made for itself and could not delete again, such as git's lock on the
+    /// index, which `clear_locks` deletes later.
+    pub left: Vec<String>,
 }
 
 /// What a landing changes, and how it was.
@@ -132,22 +135,29 @@ async fn install_it(
     receive(&to.repo, bundle, work).await?;
     let mut way_back = plan(work, to).await?;
     record(&way_back)?;
-    if let Err(err) = land(&way_back, work).await {
-        return Err(match undo(&way_back).await {
-            Ok(undone) if undone.left.is_empty() => err,
-            Ok(undone) => err.context(format!(
-                "the landing was undone, except for {}",
-                undone.left.join(", ")
-            )),
-            Err(left) => err.context(format!("the landing could not be undone ({left:#})")),
-        });
-    }
+    let left = match land(&way_back, work).await {
+        Ok(left) => left,
+        Err(err) => {
+            return Err(match undo(&way_back).await {
+                Ok(undone) if undone == Undone::default() => err,
+                Ok(Undone { mut left, kept }) => {
+                    left.extend(kept.iter().map(|kept| format!("what {kept} holds")));
+                    err.context(format!(
+                        "the landing was undone, except for {}",
+                        left.join(", ")
+                    ))
+                }
+                Err(left) => err.context(format!("the landing could not be undone ({left:#})")),
+            });
+        }
+    };
     way_back.landed = true;
     Ok(Landed {
         folder: way_back.folder.clone(),
         branch: way_back.branch.clone(),
         made_branch: way_back.branch_was.is_none(),
         undo: way_back,
+        left,
     })
 }
 
@@ -332,7 +342,7 @@ async fn held_by_a_rebase(repo: &Path) -> anyhow::Result<bool> {
     Ok(git_dirs(repo).await?.iter().any(|dir| {
         ["rebase-merge", "rebase-apply", "BISECT_LOG"]
             .iter()
-            .any(|file| dir.join(file).exists())
+            .any(|file| dir.join(file).try_exists().unwrap_or(true))
     }))
 }
 
@@ -365,7 +375,7 @@ async fn reusable(
         removed: Vec::new(),
         renamed: false,
         rewritten: false,
-        mark_was: mark::read(&there.git_dir),
+        mark_was: mark::read(&there.git_dir)?,
     };
     for (kind, path) in differences(repo, &last.work, tree).await? {
         match kind {
@@ -428,20 +438,37 @@ pub(super) async fn own_long_paths(repo: &Path) -> anyhow::Result<Option<String>
     settings::get(repo, &["--local", "core.longpaths"]).await
 }
 
-/// Carries out the plan. Each step fails rather than writes over what it does not expect.
-async fn land(plan: &WorkUndo, work: &Work) -> anyhow::Result<()> {
-    let (repo, folder) = (plan.repo.as_path(), plan.folder.as_path());
-    let notes = notes_of(repo, &work.work).await?;
+/// Carries out the plan, and names what it could not clear away behind it.
+async fn land(plan: &WorkUndo, work: &Work) -> anyhow::Result<Vec<String>> {
+    let notes = notes_of(&plan.repo, &work.work).await?;
     if plan.place.is_none() {
         add_worktree(plan).await?;
     }
-    let bench = Bench::new(folder).await?;
-    let lock = IndexLock::take(&bench.git_dir, &plan.id)?;
+    let bench = Bench::new(&plan.folder).await?;
+    let lock = IndexLock::take(&bench.git_dir, &plan.id).await?;
+    let landed = land_locked(plan, &notes, &bench, &lock).await;
+    let mut left = lock.release().await;
+    landed?;
+    left.extend(clean_up(&bench.git_dir, &plan.folder, &plan.id).await);
+    if !left.is_empty() {
+        tracing::warn!("a landing left {}", left.join(", "));
+    }
+    Ok(left)
+}
+
+/// Each step fails rather than writes over what it does not expect.
+async fn land_locked(
+    plan: &WorkUndo,
+    notes: &Notes,
+    bench: &Bench<'_>,
+    lock: &IndexLock,
+) -> anyhow::Result<()> {
+    let (repo, folder) = (plan.repo.as_path(), plan.folder.as_path());
     let mut stamps = None;
     if let Some(place) = &plan.place {
         // Before the mark, so that undo has nothing to say about a place never touched.
         stamps = Some(Stamps::take(folder, place.touched()));
-        still_as_planned(&bench, repo, place).await?;
+        still_as_planned(bench, repo, place).await?;
     }
     mark::write(&bench.git_dir, &plan.id)?;
     if let Some(setting) = &plan.long_paths {
@@ -466,7 +493,7 @@ async fn land(plan: &WorkUndo, work: &Work) -> anyhow::Result<()> {
             delete: &place.removed,
         };
         let unmoved = async || on_its_branch(repo, place, &bench.git_dir).await;
-        swap.run(&bench, unmoved).await?;
+        swap.run(bench, unmoved).await?;
     } else {
         git::run(repo, &["worktree", "unlock", text(folder)?]).await?;
         let files = files_of(repo, &plan.lands.work).await?;
@@ -481,7 +508,7 @@ async fn land(plan: &WorkUndo, work: &Work) -> anyhow::Result<()> {
     if let Some(path) = bench.unlike(&plan.lands.work).await?.iter().min() {
         anyhow::bail!("{path} did not arrive as it was sent");
     }
-    let index = bench.index_of(&plan.lands.staged, &notes).await?;
+    let index = bench.index_of(&plan.lands.staged, notes).await?;
     mark::step(&bench.git_dir, &plan.id, Step::Index)?;
     lock.replace_index(&index).await?;
     mark::step(&bench.git_dir, &plan.id, Step::Landed)?;
