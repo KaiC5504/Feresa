@@ -209,7 +209,7 @@ fn far() -> tokio::time::Instant {
 /// from the moment it is made.
 async fn listen(shared: Arc<Shared>, mut pipe: NamedPipeServer) -> Outcome {
     if pipe.connect().await.is_err() {
-        // A client that came and went before the connect; keep the loop from spinning.
+        // Keeps a connect that goes on failing from spinning the loop.
         tokio::time::sleep(Duration::from_millis(50)).await;
         return Outcome::Free(pipe);
     }
