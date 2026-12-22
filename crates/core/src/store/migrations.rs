@@ -145,6 +145,29 @@ pub const MIGRATIONS: &[&str] = &[
     "
     ALTER TABLE sessions ADD COLUMN more_issues_json TEXT;
     ",
+    // 10: the paired devices, every attempt to move a session between them, and which device
+    // each session runs on; an arriving session has a move before it has a row
+    "
+    CREATE TABLE devices (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        addresses_json TEXT NOT NULL,
+        last_seen_ms INTEGER,
+        paired_ms INTEGER NOT NULL
+    );
+    CREATE TABLE moves (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        outgoing INTEGER NOT NULL,
+        device_id TEXT NOT NULL,
+        state TEXT NOT NULL,
+        json TEXT NOT NULL,
+        created_ms INTEGER NOT NULL,
+        updated_ms INTEGER NOT NULL
+    );
+    ALTER TABLE sessions ADD COLUMN place_json TEXT;
+    ALTER TABLE sessions ADD COLUMN epoch INTEGER NOT NULL DEFAULT 0;
+    ",
 ];
 
 /// Brings the database up to the latest schema; returns how many migrations ran.
@@ -165,4 +188,63 @@ pub(crate) fn migrate(db: &mut Connection) -> anyhow::Result<usize> {
         tx.commit()?;
     }
     Ok(MIGRATIONS.len() - current)
+}
+
+#[cfg(test)]
+mod tests {
+    use feresa_protocol::{SessionId, SessionPlace, ThreadId};
+
+    use super::*;
+    use crate::store::{Store, drafts, sessions, threads};
+
+    #[tokio::test]
+    async fn schema_9_moves_up_with_every_session_here() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("feresa.db");
+        {
+            let db = Connection::open(&path).unwrap();
+            for (index, script) in MIGRATIONS[..9].iter().enumerate() {
+                db.execute_batch(script).unwrap();
+                db.pragma_update(None, "user_version", index as i64 + 1)
+                    .unwrap();
+            }
+            db.execute_batch(
+                r#"INSERT INTO projects (id, name, path, path_key, is_git, created_ms)
+                     VALUES ('p', 'app', 'C:\app', 'c:\app', 1, 0);
+                 INSERT INTO sessions (id, project_id, title, workdir, created_ms, updated_ms)
+                     VALUES ('a', 'p', 'First', 'C:\app', 0, 0), ('b', 'p', 'Second', 'C:\app', 0, 0);
+                 INSERT INTO threads (id, session_id, agent, title, status, created_ms, updated_ms)
+                     VALUES ('t', 'a', 'claude', 'Chat', 'running', 0, 0);
+                 INSERT INTO drafts VALUES ('d-aaaaaa', 'p', 't',
+                     '{"id":"d-aaaaaa","project_id":"p","thread_id":"t","title":"Tick","body":"","labels":[],"assignees":[],"state":"draft","created_ms":0,"updated_ms":0}',
+                     0, 0);"#,
+            )
+            .unwrap();
+        }
+        let store = Store::open(&path, None).unwrap();
+        store
+            .call(|db| {
+                let schema: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+                assert_eq!(schema, MIGRATIONS.len() as i64);
+                let sessions = sessions::list(db, None)?;
+                assert_eq!(
+                    sessions.iter().map(|s| &s.title).collect::<Vec<_>>(),
+                    ["First", "Second"]
+                );
+                for session in &sessions {
+                    assert_eq!(session.place, SessionPlace::Here);
+                    assert_eq!(
+                        sessions::place(db, &session.id)?,
+                        Some((SessionPlace::Here, 0))
+                    );
+                    assert!(sessions::runs_here(db, &session.id)?);
+                }
+                assert!(!sessions::runs_here(db, &SessionId("gone".into()))?);
+                assert_eq!(threads::under_way(db)?, [ThreadId("t".into())]);
+                assert_eq!(drafts::list(db, &sessions[0].project_id)?.len(), 1);
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
 }
