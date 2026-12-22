@@ -3,7 +3,7 @@
 
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -18,6 +18,7 @@ export const CORE = "feresa-core.exe";
 export const HELPER = "feresa-helper.exe";
 /** Where tools/update.ps1 -Dev builds. */
 export const BUILT = join(repo, "target", "next", "debug");
+export const FAKE = join(BUILT, "feresa-fake-claude.exe");
 
 export function ps(script) {
   return execFileSync("pwsh", ["-NoProfile", "-Command", script], { encoding: "utf8" }).trim();
@@ -41,6 +42,12 @@ export const processes = (image) => rows(`Name='${image}'`);
 
 /** The processes `pid` started that still run. */
 export const childrenOf = (pid) => rows(`ParentProcessId=${pid}`);
+
+/** The processes whose command line names `folder`, which a browser's all do with the one its data is in. */
+export function processesNaming(folder) {
+  const pattern = folder.replaceAll("\\", "\\\\").replaceAll("_", "[_]").replaceAll("'", "\\'");
+  return rows(`CommandLine LIKE '%${pattern}%' AND ProcessId<>$PID`);
+}
 
 export const running = (pid) => rows(`ProcessId=${pid}`).length > 0;
 
@@ -86,10 +93,17 @@ export function scratchLayout(prefix) {
   };
 }
 
+/** What a debug build holds while it runs, named after its identifier (`toast::app_id`); a release has another. */
+const DEV_LOCK = "dev.feresa.desktop-sim";
+
+export const feresaDevRuns = () =>
+  ps(`$lock = $null; [Threading.Mutex]::TryOpenExisting('${DEV_LOCK}', [ref]$lock)`) === "True";
+
 /** Refuses to run beside another Feresa Dev, which a new window would hand itself over to. */
 export function refuseBesideFeresaDev() {
-  const others = processes(DESKTOP).filter((p) => !p.path.toLowerCase().includes("\\release\\"));
-  if (others.length > 0) throw new Error(`close the running Feresa Dev first (pids ${others.map((p) => p.pid).join(", ")})`);
+  if (!feresaDevRuns()) return;
+  const open = processes(DESKTOP).map((p) => `${p.pid} ${p.path}`);
+  throw new Error(`close the running Feresa Dev first; the windows open now: ${open.join(", ")}`);
 }
 
 /** Builds the debug app into target\next with tools/update.ps1 -Dev; returns the folder it staged it in. */
@@ -99,6 +113,11 @@ export function buildDev(layout) {
   });
   if (build.status !== 0) throw new Error("tools/update.ps1 -Dev failed");
   return join(layout.scratch, "build", "update");
+}
+
+export function buildFakeClaude() {
+  const args = ["build", "-p", "feresa-agents", "--bin", "feresa-fake-claude", "--target-dir", join(repo, "target", "next")];
+  if (spawnSync("cargo", args, { stdio: "inherit", cwd: repo }).status !== 0) throw new Error("building the fake claude failed");
 }
 
 /** Copies the built programs from `built` into the scratch install folder; `helper: false` leaves the helper out. */
@@ -158,20 +177,76 @@ export function stage(layout, { desktop, core, helper = false, helperProtocol })
   return manifest;
 }
 
-/** Starts the installed window on the scratch folders, its page reachable on `port`. */
+/** A connection to the core as a native client: requests, and the events it is sent. */
+export class Core {
+  static async open(layout) {
+    const { port, token } = coreFile(layout);
+    const core = new Core(new WebSocket(`ws://127.0.0.1:${port}`, ["feresa.v1", `feresa.token.${token}`]));
+    await new Promise((done, failed) => {
+      core.ws.addEventListener("open", done, { once: true });
+      core.ws.addEventListener("error", () => failed(new Error("the core refused the connection")), { once: true });
+    });
+    await core.request("hello", { protocol_version: 4, client: "e2e" });
+    return core;
+  }
+
+  constructor(ws) {
+    this.ws = ws;
+    this.next = 1;
+    this.pending = new Map();
+    this.handlers = new Map();
+    ws.addEventListener("message", (event) => {
+      const frame = JSON.parse(String(event.data));
+      if ("event" in frame) {
+        for (const handler of this.handlers.get(frame.event) ?? []) handler(frame.data);
+        return;
+      }
+      const waiting = this.pending.get(frame.id);
+      this.pending.delete(frame.id);
+      if ("error" in frame) waiting?.failed(new Error(`${frame.error.code}: ${frame.error.message}`));
+      else waiting?.done(frame.result);
+    });
+    ws.addEventListener("close", () => {
+      for (const waiting of this.pending.values()) waiting.failed(new Error("the connection to the core closed"));
+      this.pending.clear();
+    });
+  }
+
+  request(method, params) {
+    const id = this.next++;
+    return new Promise((done, failed) => {
+      this.pending.set(id, { done, failed });
+      this.ws.send(JSON.stringify({ id, method, params }));
+    });
+  }
+
+  on(event, handler) {
+    if (!this.handlers.has(event)) this.handlers.set(event, new Set());
+    this.handlers.get(event).add(handler);
+  }
+
+  close() {
+    this.ws.close();
+  }
+}
+
+/** Starts the installed window on the scratch folders, its page reachable on `port`; what it says goes to `window.log`. */
 export function launch(layout, port, env = {}) {
+  const said = openSync(join(layout.scratch, "window.log"), "a");
   const app = spawn(join(layout.install, DESKTOP), [], {
     env: {
       ...process.env,
       FERESA_DATA_DIR: layout.dataDir,
       FERESA_BACKUP_DIR: layout.backupDir,
       FERESA_NO_FOCUS: "1",
+      FERESA_OFF_SCREEN: "1",
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
       ...env,
     },
-    stdio: "ignore",
+    stdio: ["ignore", "ignore", said],
     detached: true,
   });
+  closeSync(said);
   layout.started.add(app.pid);
   return app;
 }
