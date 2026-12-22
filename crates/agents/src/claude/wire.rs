@@ -315,6 +315,8 @@ pub enum System {
     TaskUpdated(TaskUpdatedLine),
     /// The whole set of tasks running in the background, sent whenever it changes.
     BackgroundTasks(BackgroundTasksLine),
+    /// The whole list of slash commands, sent when one is added, changed or removed.
+    CommandsChanged(Value),
     CompactBoundary(Value),
     ApiRetry(Value),
     /// Hooks, plugin interface traffic, progress counters, auto mode's check on each tool call
@@ -341,6 +343,7 @@ fn system(raw: Value) -> Result<System, ParseError> {
         "task_notification" => System::TaskNotification(fields(&kind, raw)?),
         "task_updated" => System::TaskUpdated(fields(&kind, raw)?),
         "background_tasks_changed" => System::BackgroundTasks(fields(&kind, raw)?),
+        "commands_changed" => System::CommandsChanged(raw),
         "compact_boundary" => System::CompactBoundary(raw),
         "api_retry" => System::ApiRetry(raw),
         "hook_started"
@@ -349,7 +352,6 @@ fn system(raw: Value) -> Result<System, ParseError> {
         | "ui_status"
         | "ui_invalidate"
         | "thinking_tokens"
-        | "commands_changed"
         | "files_persisted"
         | "bridge_state"
         | "permission_check_status"

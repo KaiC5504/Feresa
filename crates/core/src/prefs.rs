@@ -1,19 +1,25 @@
 //! What a new Claude chat starts on: the owner's last picks, and the models and efforts the
-//! last agent offered, so the pickers are full before the new chat's agent runs. Also how the
-//! last compaction went, which the next one's progress is estimated from.
+//! last agent offered, so the pickers are full before the new chat's agent runs. Also each
+//! project's slash commands, for a session not made yet, and how the last compaction went, which
+//! the next one's progress is estimated from.
 
-use feresa_protocol::{Choice, Compacted, ModelEfforts, ThreadId, ThreadMeta};
+use feresa_protocol::{
+    Choice, Compacted, ModelEfforts, ProjectId, SlashCommand, ThreadId, ThreadMeta,
+};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
-use crate::store::prefs;
+use crate::store::{prefs, projects};
 
 const PICKS: &str = "claude.picks";
 const CATALOG: &str = "claude.catalog";
+const COMMANDS: &str = "claude.commands";
 const LAST_COMPACTION: &str = "claude.last_compaction";
 const DEFAULT_MODE: &str = "auto";
 /// Plan is for the chat it was picked in; a new chat never starts in it.
 const PLAN_MODE: &str = "plan";
+/// The picker shows one line of a description, and some skills' run past a thousand characters.
+const DESCRIPTION_KEPT: usize = 200;
 
 /// What the owner picked; what the agent reports never changes these. A model moves on only to
 /// the newest of its family (`follow_model`).
@@ -95,6 +101,57 @@ pub fn choose_remote(db: &Connection, id: &ThreadId, on: bool) -> anyhow::Result
 
 pub fn remember_catalog(db: &Connection, catalog: &Catalog) -> anyhow::Result<()> {
     prefs::set(db, CATALOG, catalog)
+}
+
+fn commands_key(project: &ProjectId) -> String {
+    format!("{COMMANDS}.{}", project.0)
+}
+
+/// Claude Code ends a command's description with where it comes from: "(user)", "(project)",
+/// "(project, gitignored)".
+fn of_a_project(command: &SlashCommand) -> bool {
+    command
+        .description
+        .strip_suffix(')')
+        .and_then(|text| text.rsplit_once('('))
+        .is_some_and(|(_, source)| source == "project" || source.starts_with("project,"))
+}
+
+/// Keeps what Claude just listed in one of the project's chats: for the project, and without the
+/// project's own commands for projects where it has listed none yet.
+pub fn remember_commands(
+    db: &Connection,
+    project: &ProjectId,
+    commands: &[SlashCommand],
+) -> anyhow::Result<()> {
+    // A chat can still be ending after its project was removed.
+    if commands.is_empty() || projects::path(db, project)?.is_none() {
+        return Ok(());
+    }
+    let short = |command: &SlashCommand| SlashCommand {
+        name: command.name.clone(),
+        description: command.description.chars().take(DESCRIPTION_KEPT).collect(),
+    };
+    let all: Vec<SlashCommand> = commands.iter().map(short).collect();
+    let shared: Vec<SlashCommand> = commands
+        .iter()
+        .filter(|command| !of_a_project(command))
+        .map(short)
+        .collect();
+    prefs::set(db, &commands_key(project), &all)?;
+    prefs::set(db, COMMANDS, &shared)
+}
+
+/// The commands a new session in the project will have, as far as they are known.
+pub fn commands(db: &Connection, project: &ProjectId) -> anyhow::Result<Vec<SlashCommand>> {
+    if let Some(own) = prefs::get(db, &commands_key(project))? {
+        return Ok(own);
+    }
+    Ok(prefs::get(db, COMMANDS)?.unwrap_or_default())
+}
+
+pub fn forget_commands(db: &Connection, project: &ProjectId) -> anyhow::Result<()> {
+    prefs::remove(db, &commands_key(project))
 }
 
 pub fn last_compaction(db: &Connection) -> anyhow::Result<Option<Compacted>> {

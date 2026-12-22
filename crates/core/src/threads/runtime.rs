@@ -15,9 +15,9 @@ use feresa_helper_protocol::read_tape;
 use feresa_protocol::{
     AgentKind, AlertKind, Compacted, ContextReport, Decision, Empty, FileAttachment, ImageInput,
     ImageRef, Item, ItemBody, ItemId, NoticeKind, OnSessionChanged, OnThreadAlert, OnThreadChanged,
-    OnThreadEvent, ProjectId, RpcError, SessionId, ThreadAlert, ThreadEvent, ThreadEventData,
-    ThreadId, ThreadMeta, ThreadSendResult, ThreadSnapshot, ThreadState, ThreadStatus, TurnId,
-    TurnOutcome,
+    OnThreadEvent, ProjectId, RpcError, SessionId, SlashCommand, ThreadAlert, ThreadEvent,
+    ThreadEventData, ThreadId, ThreadMeta, ThreadSendResult, ThreadSnapshot, ThreadState,
+    ThreadStatus, TurnId, TurnOutcome,
 };
 use rusqlite::Connection;
 use tokio::sync::mpsc;
@@ -418,7 +418,9 @@ impl ThreadTask {
             | Output::Taken(_)
             | Output::Mark(_)
             | Output::Exited(_)
-            | Output::Program(_) => {}
+            | Output::Program(_)
+            // An older report than the ones other chats may have made since.
+            | Output::Commands(_) => {}
         }
     }
 
@@ -584,6 +586,7 @@ impl ThreadTask {
                     agent.version = Some(version);
                 }
             }
+            Some(Output::Commands(commands)) => self.remember_commands(commands).await,
             None => self.agent_gone(None).await,
         }
     }
@@ -1826,6 +1829,21 @@ impl ThreadTask {
             .await;
         if let Err(err) = saved {
             tracing::error!("saving the compaction's figures failed: {err:#}");
+        }
+    }
+
+    async fn remember_commands(&self, commands: Vec<SlashCommand>) {
+        if self.kind != AgentKind::Claude {
+            return;
+        }
+        let project = self.project_id.clone();
+        let saved = self
+            .core
+            .store
+            .call(move |db| prefs::remember_commands(db, &project, &commands))
+            .await;
+        if let Err(err) = saved {
+            tracing::error!("saving the commands Claude listed failed: {err:#}");
         }
     }
 

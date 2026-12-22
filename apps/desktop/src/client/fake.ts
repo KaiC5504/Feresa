@@ -17,6 +17,7 @@ import { PROTOCOL_VERSION } from "../protocol/methods";
 import type { PrPreview } from "../protocol/PrPreview";
 import type { Project } from "../protocol/Project";
 import type { Session } from "../protocol/Session";
+import type { SlashCommand } from "../protocol/SlashCommand";
 import type { Terminal } from "../protocol/Terminal";
 import type { Thread } from "../protocol/Thread";
 import type { ThreadSnapshot } from "../protocol/ThreadSnapshot";
@@ -64,6 +65,8 @@ export function createFakeConnection(seed: {
   snapshots: Record<string, ThreadSnapshot>;
   terminals?: Terminal[];
   files?: string[];
+  /** What `project.commands` answers per project; none unless given. */
+  commands?: Record<string, SlashCommand[]>;
   images?: Record<string, ImageInput>;
   /** What `github.image` answers with `full`; the page's copy otherwise. */
   fullImages?: Record<string, ImageInput>;
@@ -274,6 +277,11 @@ export function createFakeConnection(seed: {
       for (const [i, project] of next.entries()) if (project !== projects[i]) emit("project.changed", project);
       projects = next;
       return {};
+    },
+    "project.commands": ({ project_id }) => {
+      if (!projects.some((p) => p.id === project_id))
+        throw new RpcFailure("not_found", "That project is not in Feresa.");
+      return seed.commands?.[project_id] ?? [];
     },
     "session.list": ({ project_id }) =>
       sessions.filter((s) => project_id === undefined || s.project_id === project_id).map(withUnread),

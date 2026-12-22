@@ -551,6 +551,7 @@ fn method_names_are_unique_and_match_the_table() {
         "project.add",
         "project.remove",
         "project.reorder",
+        "project.commands",
         "project.update",
         "session.list",
         "session.create",
