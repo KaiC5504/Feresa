@@ -15,7 +15,7 @@ use crate::store::now_ms;
 use crate::store::sessions::{self as store, Place};
 use crate::store::{projects, threads};
 use crate::threads::Scope;
-use crate::worktrees::{FetchFailed, Removed};
+use crate::worktrees::{Agreed, FetchFailed, Removed};
 use crate::{Core, git, github, leftovers, worktrees};
 
 pub(super) async fn list(ctx: Ctx, params: SessionListParams) -> Result<Vec<Session>, RpcError> {
@@ -278,10 +278,15 @@ pub(super) async fn delete(
         .await
         .map_err(internal)?;
     let delete_branch = params.delete_branch && !reused;
+    let agreed = match params.agreed {
+        _ if params.force => Agreed::Anything,
+        Some(losses) => Agreed::Losses(losses),
+        None => Agreed::Nothing,
+    };
     let shared = shares_worktree(&ctx.core, &session).await?;
     // Refused before anything stops, so a refusal leaves running chats running.
     if !shared {
-        worktrees::ensure_nothing_lost(&session, delete_branch, params.force).await?;
+        worktrees::ensure_nothing_lost(&session, delete_branch, &agreed).await?;
     }
     // The agents and terminals working in the folder end before the folder goes.
     ctx.core
@@ -298,7 +303,7 @@ pub(super) async fn delete(
     let Removed { left, branch_stays } = if shared {
         Removed::default()
     } else {
-        worktrees::remove(&session, delete_branch, params.force).await?
+        worktrees::remove(&session, delete_branch, &agreed).await?
     };
     let id = params.session_id.clone();
     let has_leftover = left.is_some();

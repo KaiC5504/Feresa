@@ -653,29 +653,54 @@ async fn branch_state(repo: &Path, worktree: &Worktree) -> anyhow::Result<(u32, 
     Ok((unpushed, false))
 }
 
-/// Refuses, unless `force`, a delete that would lose work, or whose losses git cannot tell.
+/// What the owner agreed to lose with a delete.
+pub enum Agreed {
+    Nothing,
+    /// No more than this check found.
+    Losses(WorktreeCheck),
+    /// Whatever there is, also what git cannot tell.
+    Anything,
+}
+
+/// Refuses a delete that would lose more than was agreed to, or whose losses git cannot tell.
 pub async fn ensure_nothing_lost(
     session: &Session,
     delete_branch: bool,
-    force: bool,
+    agreed: &Agreed,
 ) -> Result<(), RpcError> {
-    if force {
-        return Ok(());
-    }
+    let agreed = match agreed {
+        Agreed::Anything => return Ok(()),
+        Agreed::Losses(agreed) => Some(agreed),
+        Agreed::Nothing => None,
+    };
     let Some(check) = check(session).await? else {
         return Ok(());
     };
-    if check.uncommitted > 0 {
-        return Err(conflict(
-            "This worktree has changes that are not committed.",
-        ));
+    let (uncommitted, unbranched) = agreed.map_or((0, 0), |a| (a.uncommitted, a.unbranched));
+    if check.uncommitted > uncommitted {
+        return Err(conflict(if uncommitted == 0 {
+            "This worktree has changes that are not committed."
+        } else {
+            "This worktree has more changes that are not committed than Feresa told you of."
+        }));
     }
-    if check.unbranched > 0 {
-        return Err(conflict(
-            "This worktree has commits that are nowhere else, so deleting it would lose them.",
-        ));
+    if check.unbranched > unbranched {
+        return Err(conflict(if unbranched == 0 {
+            "This worktree has commits that are nowhere else, so deleting it would lose them."
+        } else {
+            "This worktree has more commits that are nowhere else than Feresa told you of."
+        }));
     }
     if delete_branch && !check.merged {
+        if let Some(agreed) = agreed.filter(|agreed| !agreed.merged) {
+            if check.unpushed > agreed.unpushed {
+                return Err(conflict(format!(
+                    "The branch {} has more commits that are not pushed than Feresa told you of.",
+                    check.branch
+                )));
+            }
+            return Ok(());
+        }
         return Err(conflict(format!(
             "The branch {} is not merged, so deleting it would lose its commits.",
             check.branch
@@ -686,21 +711,21 @@ pub async fn ensure_nothing_lost(
 
 /// Removes the worktree Feresa made for the session, and its branch with `delete_branch`. A
 /// session in the project folder, or in a worktree someone else made, keeps every file. Once
-/// nothing would be lost, or with `force`, no trouble git has keeps the worktree.
+/// nothing more than `agreed` would be lost, no trouble git has keeps the worktree.
 pub async fn remove(
     session: &Session,
     delete_branch: bool,
-    force: bool,
+    agreed: &Agreed,
 ) -> Result<Removed, RpcError> {
     let Some(worktree) = made_by_feresa(session) else {
         return Ok(Removed::default());
     };
-    ensure_nothing_lost(session, delete_branch, force).await?;
+    ensure_nothing_lost(session, delete_branch, agreed).await?;
     let folder = Path::new(&session.workdir);
     let repo = match find(folder).await {
         Ok(Found::Gone) => return Ok(Removed::default()),
         Ok(Found::Listed(repo) | Found::Leftover(repo)) => Some(repo),
-        Err(err) if force => {
+        Err(err) if matches!(agreed, Agreed::Anything) => {
             tracing::warn!("deleting {} without git: {err:#}", session.workdir);
             project_repo(folder)
         }
@@ -1193,6 +1218,15 @@ mod tests {
         }
     }
 
+    async fn remove(session: &Session, branch: bool, force: bool) -> Result<Removed, RpcError> {
+        let agreed = if force {
+            Agreed::Anything
+        } else {
+            Agreed::Nothing
+        };
+        super::remove(session, branch, &agreed).await
+    }
+
     fn on_branch(session: &Session, branch: &str) -> Session {
         let mut session = session.clone();
         session.worktree.as_mut().unwrap().branch = branch.into();
@@ -1453,6 +1487,43 @@ mod tests {
         assert_eq!(refused.code, feresa_protocol::ErrorCode::Conflict);
         assert!(workdir.exists());
         remove(&session, false, true).await.unwrap();
+        assert!(!workdir.exists());
+    }
+
+    #[tokio::test]
+    async fn nothing_more_than_was_agreed_to_is_lost() {
+        let folders = tempfile::tempdir().unwrap();
+        let project = project_in(folders.path());
+        let session = worktree_session(&project).await;
+        let workdir = Path::new(&session.workdir);
+        let commit = || git_in(workdir, &["commit", "-q", "--allow-empty", "-m", "work"]);
+        let told = async || Agreed::Losses(check(&session).await.unwrap().unwrap());
+
+        // Merged when the owner was told, and not any more.
+        let agreed = told().await;
+        commit();
+        let refused = super::remove(&session, true, &agreed).await.unwrap_err();
+        assert!(refused.message.contains("is not merged"), "{refused:?}");
+
+        let agreed = told().await;
+        commit();
+        let refused = super::remove(&session, true, &agreed).await.unwrap_err();
+        assert!(refused.message.contains("not pushed"), "{refused:?}");
+        ensure_nothing_lost(&session, false, &agreed).await.unwrap();
+
+        let agreed = told().await;
+        std::fs::write(workdir.join("one.txt"), "new").unwrap();
+        assert!(super::remove(&session, true, &agreed).await.is_err());
+        let agreed = told().await;
+        std::fs::write(workdir.join("two.txt"), "new").unwrap();
+        let refused = super::remove(&session, true, &agreed).await.unwrap_err();
+        assert!(refused.message.contains("not committed"), "{refused:?}");
+        assert!(workdir.join("two.txt").exists());
+
+        // Losing less than was agreed to is fine.
+        let agreed = told().await;
+        std::fs::remove_file(workdir.join("one.txt")).unwrap();
+        super::remove(&session, true, &agreed).await.unwrap();
         assert!(!workdir.exists());
     }
 

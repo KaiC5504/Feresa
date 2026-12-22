@@ -18,6 +18,7 @@ import type { SessionDeleteParams } from "../protocol/SessionDeleteParams";
 import type { Terminal } from "../protocol/Terminal";
 import type { Thread } from "../protocol/Thread";
 import type { ThreadMeta } from "../protocol/ThreadMeta";
+import type { WorktreeCheck } from "../protocol/WorktreeCheck";
 import { createJournal, mergeReply } from "./journal";
 import { firstPosition, reorder } from "./order";
 import { createProjects } from "./projects";
@@ -38,6 +39,14 @@ export type GithubView = {
   open?: { kind: GithubKind; number: number };
   form?: "new_issue" | "new_pull" | { newPull: string };
 };
+
+export interface DeleteOptions {
+  deleteBranch: boolean;
+  /** Whatever would be lost, when git could not tell what that is. */
+  force?: boolean;
+  /** The losses the owner was told of and agreed to; the core refuses to lose more. */
+  agreed?: WorktreeCheck;
+}
 
 export interface AppState {
   connection: Connection["state"];
@@ -116,7 +125,7 @@ export interface AppState {
    * Takes the session out of the lists at once, then has the core delete it; it comes back when the
    * core would not. Answers why the branch that was to go is still there, if it is.
    */
-  deleteSession(sessionId: string, options?: { deleteBranch: boolean; force: boolean }): Promise<string | undefined>;
+  deleteSession(sessionId: string, options?: DeleteOptions): Promise<string | undefined>;
   /** How many deleted sessions the core has not answered for yet. */
   beingDeleted: Accessor<number>;
   /** What deleting the session would lose. */
@@ -1130,6 +1139,7 @@ export function createAppState(conn: Connection, covered: Accessor<boolean> = ()
       const params: SessionDeleteParams = { session_id: sessionId };
       if (options?.deleteBranch) params.delete_branch = true;
       if (options?.force) params.force = true;
+      if (options?.agreed !== undefined) params.agreed = options.agreed;
       const answer = conn.request("session.delete", params);
       batch(() => {
         const session = selectedSession();

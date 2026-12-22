@@ -758,6 +758,7 @@ async fn deleting_a_worktree_session_ends_its_terminals_before_the_folder_goes()
             session_id: session.id.clone(),
             delete_branch: true,
             force: true,
+            agreed: None,
         })
         .await
         .unwrap();

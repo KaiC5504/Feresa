@@ -1046,7 +1046,7 @@ describe("deleting a worktree session", () => {
     fireEvent.click(dialog.getByRole("button", { name: "Delete anyway" }));
     await settle();
     expect(called(conn, "session.delete").map((c) => c.params)).toEqual([
-      { session_id: "toast", delete_branch: true, force: true },
+      { session_id: "toast", delete_branch: true, agreed: check },
     ]);
     expect(view.queryByRole("option", { name: /Windows toast when done/ })).toBeNull();
 
@@ -1098,7 +1098,7 @@ describe("deleting a worktree session", () => {
     fireEvent.click(dialog.getByRole("button", { name: "Delete anyway" }));
     await settle();
     expect(called(conn, "session.delete").map((c) => c.params)).toEqual([
-      { session_id: "toast", delete_branch: true, force: true },
+      { session_id: "toast", delete_branch: true, agreed: check },
     ]);
   });
 

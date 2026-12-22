@@ -1,7 +1,7 @@
 import { createResource, createSignal, createUniqueId, type JSX, Show } from "solid-js";
 import type { DeleteCheck } from "../protocol/DeleteCheck";
 import type { Session } from "../protocol/Session";
-import { messageOf } from "../state/app";
+import { type DeleteOptions, messageOf } from "../state/app";
 import { Button } from "../ui/Button";
 import { Modal } from "./Modal";
 import "./flows.css";
@@ -156,7 +156,7 @@ const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : 
 export function DeleteWorktreeDialog(props: {
   session: Session;
   check(): Promise<DeleteCheck>;
-  onDelete(options: { deleteBranch: boolean; force: boolean }): void;
+  onDelete(options: DeleteOptions): void;
   onClose(): void;
 }) {
   const [check] = createResource(() => props.check());
@@ -178,7 +178,11 @@ export function DeleteWorktreeDialog(props: {
   const failed = () => (check.state === "errored" ? messageOf(check.error) : undefined);
 
   function confirm() {
-    props.onDelete({ deleteBranch: deletesBranch(), force: wouldLose() });
+    props.onDelete({
+      deleteBranch: deletesBranch(),
+      force: unknown(),
+      agreed: wouldLose() ? worktree() : undefined,
+    });
     props.onClose();
   }
 

@@ -907,6 +907,7 @@ async fn deleting_refuses_uncommitted_work_unless_forced() {
         session_id: id.clone(),
         delete_branch,
         force,
+        agreed: None,
     };
     let branch_exists = |branch: &str| {
         git_says(
@@ -975,6 +976,7 @@ async fn a_deleted_sessions_files_go_right_after_it() {
             session_id: session.id,
             delete_branch: true,
             force: true,
+            agreed: None,
         })
         .await
         .unwrap();
@@ -1011,6 +1013,7 @@ async fn a_session_whose_branch_was_renamed_deletes() {
             session_id: session.id.clone(),
             delete_branch: false,
             force: false,
+            agreed: None,
         })
         .await
         .unwrap();
@@ -1038,6 +1041,7 @@ async fn a_session_whose_project_folder_is_gone_deletes_once_forced() {
         session_id: session.id.clone(),
         delete_branch: false,
         force,
+        agreed: None,
     };
     let refused = assert_code(
         client.call::<SessionDelete>(delete(false)).await,
@@ -1078,6 +1082,7 @@ async fn a_folder_a_program_holds_does_not_keep_the_session_and_goes_later() {
         session_id: session.id.clone(),
         delete_branch: true,
         force: false,
+        agreed: None,
     })
     .await
     .unwrap();
@@ -1146,6 +1151,7 @@ async fn a_folder_another_session_works_in_is_never_deleted() {
         session_id: old.id.clone(),
         delete_branch: true,
         force: true,
+        agreed: None,
     })
     .await
     .unwrap();
@@ -1200,6 +1206,7 @@ async fn the_last_of_two_sessions_deleted_from_one_folder_takes_it() {
         session_id: session.id.clone(),
         delete_branch: false,
         force: false,
+        agreed: None,
     };
     let (one, two) = tokio::join!(
         a.call::<SessionDelete>(delete(&one)),
@@ -1256,6 +1263,7 @@ async fn deleting_a_folder_session_never_touches_files() {
             session_id: session.id,
             delete_branch: true,
             force: true,
+            agreed: None,
         })
         .await
         .unwrap();
@@ -1451,6 +1459,7 @@ async fn session_and_thread_records() {
             session_id: second.id.clone(),
             delete_branch: false,
             force: false,
+            agreed: None,
         })
         .await;
     assert_eq!(deleted.unwrap(), SessionDeleted { branch_stays: None });
@@ -1465,6 +1474,7 @@ async fn session_and_thread_records() {
         session_id: first.id.clone(),
         delete_branch: false,
         force: false,
+        agreed: None,
     })
     .await
     .unwrap();
@@ -1492,6 +1502,7 @@ async fn session_and_thread_records() {
             session_id: first.id,
             delete_branch: false,
             force: false,
+            agreed: None,
         })
         .await;
     assert_code(again, ErrorCode::NotFound);
@@ -2153,6 +2164,7 @@ async fn unknown_children_are_ended_at_start() {
             session_id: gone_session.id,
             delete_branch: false,
             force: false,
+            agreed: None,
         })
         .await
         .unwrap();
