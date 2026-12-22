@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { createSignal } from "solid-js";
+import type { BrowserShell } from "../browser/shell";
 import type {
   CoreEndpoint,
   DiskListing,
@@ -29,6 +30,35 @@ function subscribe<T>(event: string, handler: (payload: T) => void): () => void 
   return () => void stop.then((unlisten) => unlisten());
 }
 
+function createTauriBrowser(): BrowserShell {
+  return {
+    open: (id, address, scroll) => command("browser_open", { id, address, scroll }),
+    place: (id, area) => command("browser_place", { id, area }),
+    holes: (holes) => command("browser_holes", { holes }),
+    still: async (id) => (await command<string | null>("browser_still", { id })) ?? undefined,
+    go: (id, typed) => command("browser_go", { id, typed }),
+    act: (id, action) => command("browser_act", { id, action }),
+    find: (id, text, back) => command("browser_find", { id, text, back }),
+    endFind: (id) => command("browser_end_find", { id }),
+    close: (id) => command("browser_close", { id }),
+    localPages: (workdir, paths) => command("browser_local_pages", { workdir, paths }),
+    answer: (ask, allow) => command("browser_answer", { ask, allow }),
+    permissions: (site) => command("browser_permissions", { site }),
+    setPermission: (site, permission, allowed) => command("browser_set_permission", { site, permission, allowed }),
+    downloadAct: (id, action) => command("browser_download_act", { id, action }),
+    clearCookies: (site) => command("browser_clear_cookies", { site }),
+    settle: () => command("browser_settle"),
+    onState: (handler) => subscribe("feresa://browser/state", handler),
+    onOpened: (handler) => subscribe("feresa://browser/opened", handler),
+    onClosed: (handler) => subscribe("feresa://browser/closed", handler),
+    onKey: (handler) => subscribe("feresa://browser/key", handler),
+    onPressed: (handler) => subscribe<null>("feresa://browser/pressed", () => handler()),
+    onAsk: (handler) => subscribe("feresa://browser/ask", handler),
+    onDownload: (handler) => subscribe("feresa://browser/download", handler),
+    onNotice: (handler) => subscribe("feresa://browser/notice", handler),
+  };
+}
+
 export function createTauriHost(): Host {
   const appWindow = getCurrentWindow();
   const [isMaximized, setMaximized] = createSignal(false);
@@ -50,6 +80,7 @@ export function createTauriHost(): Host {
       close: () => void appWindow.close(),
       isMaximized,
     },
+    browser: createTauriBrowser(),
     coreEndpoint: () => invoke<CoreEndpoint>("core_endpoint"),
     openExternal: (url) => invoke<void>("open_external", { url }),
     hidesPointerWhileTyping: () => invoke<boolean>("hides_pointer_while_typing"),

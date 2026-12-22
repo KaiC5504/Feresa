@@ -1,3 +1,4 @@
+import type { BrowserShell } from "../browser/shell";
 import type { WindowControls } from "./window";
 import { createTauriHost } from "./tauriHost";
 
@@ -129,6 +130,7 @@ export interface PickerShell {
 /** What the page may ask of whatever window it runs in. */
 export interface Host extends AppShell, UpdateShell, FileDrops, PickerShell {
   window: WindowControls;
+  browser: BrowserShell;
   coreEndpoint(): Promise<CoreEndpoint>;
   openExternal(url: string): Promise<void>;
   /** Windows' "Hide pointer while typing" mouse setting. */
