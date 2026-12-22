@@ -168,8 +168,8 @@ impl TestCore {
         let parent = self.folder("repos");
         let origin = parent.join("origin.git");
         let app = parent.join("app");
-        copy_folder(&repos.dir.path().join("origin.git"), &origin);
-        copy_folder(&repos.dir.path().join("app"), &app);
+        copy_folder(&repos.dir.path().join("repos").join("origin.git"), &origin);
+        copy_folder(&repos.dir.path().join("repos").join("app"), &app);
         git(
             &app,
             &["remote", "set-url", "origin", origin.to_str().unwrap()],
@@ -292,7 +292,8 @@ async fn repos() -> Arc<Repos> {
 impl Repos {
     async fn make() -> Repos {
         let dir = tempfile::tempdir().unwrap();
-        let parent = dir.path();
+        // `git` writes a file beside the folder it runs in.
+        let parent = &dir.path().join("repos");
         let origin = parent.join("origin.git");
         std::fs::create_dir_all(&origin).unwrap();
         git(

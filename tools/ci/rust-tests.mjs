@@ -22,7 +22,9 @@ const SHARDS = {
   crates: { claims: ["*"], threads: 8, optimised: ["feresa-agents", "memchr", "serde_core", "serde_json"] },
 };
 // The longest programs start first, or one of them runs on alone at the end.
-const SLOW = ["feresa-agents:replay", "feresa-helper:server", "feresa-agents:claude_driver", "feresa-helper:engine", "feresa-agents:process"];
+const SLOW = ["feresa-helper:server", "feresa-agents:claude_driver", "feresa-helper:engine", "feresa-agents:process"];
+// Fills every core by itself, and others have time limits, so it runs after them.
+const ALONE = ["feresa-agents:replay"];
 // The program of feresa-agents some core tests start. Cargo builds a package's programs only for
 // its own integration tests, so a shard that needs it also builds this small one.
 const FAKE_CLAUDE = { pkg: "feresa-agents", bin: "feresa-fake-claude", via: "fake_claude_draft" };
@@ -42,7 +44,9 @@ const packages = JSON.parse(
     : execFileSync("cargo", ["metadata", "--no-deps", "--locked", "--format-version", "1"], { maxBuffer: 1 << 28 }),
 ).packages;
 const targets = packages.flatMap((pkg) =>
-  pkg.targets.filter((t) => t.test).map((t) => ({ pkg: pkg.name, name: t.name, kind: kindOf(t), doctest: t.doctest })),
+  pkg.targets
+    .filter((t) => t.test || t.doctest)
+    .map((t) => ({ pkg: pkg.name, name: t.name, kind: kindOf(t), test: t.test, doctest: t.doctest })),
 );
 checkWorkflow();
 const late = (t) => (SLOW.indexOf(`${t.pkg}:${t.name}`) + SLOW.length + 1) % (SLOW.length + 1);
@@ -50,7 +54,7 @@ const mine = targets.filter((t) => ownersOf(t).includes(name)).sort((a, b) => la
 if (!mine.length) fail(`shard ${name} has no tests`);
 
 const built = await build(buildArgs());
-const tests = mine.map((t) => {
+const tests = mine.filter((t) => t.test).map((t) => {
   const exe = built.find((b) => b.test && b.pkg === t.pkg && b.kind === t.kind && b.name === t.name);
   if (!exe) fail(`cargo built nothing for ${t.pkg} ${t.kind} ${t.name}`);
   return { ...t, ...exe };
@@ -66,13 +70,15 @@ if (shard.fakeClaude) {
 if (shard.threads) env.RUST_TEST_THREADS = String(shard.threads);
 const running = Date.now();
 const documented = [...new Set(mine.filter((t) => t.doctest).map((t) => t.pkg))];
+const alone = (t) => ALONE.includes(`${t.pkg}:${t.name}`);
 const jobs = [
-  ...tests.map((t) => () => runTest(t)),
+  ...tests.filter((t) => !alone(t)).map((t) => () => runTest(t)),
   ...(documented.length ? [() => runDoctests(documented)] : []),
 ];
 // Most of a test's time is spent waiting for the programs it starts, so whole test programs
 // side by side keep the runner's four cores busy.
 const results = await pool(jobs, Number(process.env.RUST_TEST_PROGRAMS ?? 4));
+for (const t of tests.filter(alone)) results.push(await runTest(t));
 try {
   rmSync(logs, { recursive: true, force: true });
 } catch {
@@ -116,7 +122,7 @@ function checkWorkflow() {
 function buildArgs() {
   const names = [...new Set(mine.map((t) => t.pkg))];
   const whole = targets.every((t) => !names.includes(t.pkg) || mine.includes(t));
-  const flags = mine.map((t) => (t.kind === "lib" ? "--lib" : `--${t.kind}=${t.name}`));
+  const flags = mine.filter((t) => t.test).map((t) => (t.kind === "lib" ? "--lib" : `--${t.kind}=${t.name}`));
   if (shard.fakeClaude) {
     names.push(FAKE_CLAUDE.pkg);
     flags.push(`--test=${FAKE_CLAUDE.via}`);

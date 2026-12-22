@@ -70,7 +70,14 @@ if (job === "web") {
     maxBuffer: 1 << 28,
   });
   writeFileSync(path.join(temp, "cargo-metadata.json"), metadata);
-  env.CI_BUILD_DIGEST = digest([version, ...compilers(), JSON.stringify(env), git("ls-tree", "HEAD", "tools/ci/")]);
+  env.CI_BUILD_DIGEST = digest([
+    version,
+    ...compilers(),
+    JSON.stringify(env),
+    git("ls-tree", "-r", "HEAD", "tools/ci/", ".cargo/"),
+    // How files land on disk, which their git ids say nothing about.
+    git("config", "--default", "", "--get", "core.autocrlf"),
+  ]);
 }
 
 appendFileSync(process.env.GITHUB_ENV, Object.entries(env).map(([k, v]) => `${k}=${v}\n`).join(""));

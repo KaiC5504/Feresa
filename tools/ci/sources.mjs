@@ -39,16 +39,20 @@ if (mode === "stamp") {
   const changed = new Set([...Object.keys(now), ...Object.keys(before)].filter((f) => now[f] !== before[f]));
   // Line endings on disk follow .gitattributes, so git's ids stop telling files apart.
   const attributes = [...changed].some((f) => path.posix.basename(f) === ".gitattributes");
+  const packages = Object.keys(now).filter((f) => path.posix.basename(f) === "Cargo.toml").map(folder);
+  const packageOf = (f) => packages.filter((dir) => f.startsWith(dir)).sort((a, b) => b.length - a.length)[0];
   // A build script or its macros may read any file beside it, and clippy's settings reach every
-  // file below them, without cargo knowing.
+  // file below them, without cargo knowing. Nor does it look for new files: a second file for a
+  // module is an error only once the package is compiled again.
   const renewed = [
+    ...[...changed].filter((f) => f.endsWith(".rs") && !(f in before)).map(packageOf),
     ...Object.keys(now)
       .filter((f) => path.posix.basename(f) === "build.rs")
       .map(folder)
       .filter((dir) => [...changed].some((f) => f.startsWith(dir))),
     ...[...changed].filter((f) => /^\.?clippy\.toml$/.test(path.posix.basename(f))).map(folder),
   ];
-  const same = attributes ? [] : Object.keys(now).filter((f) => !changed.has(f) && !renewed.some((d) => f.startsWith(d)));
+  const same = attributes ? [] : Object.keys(now).filter((f) => !changed.has(f) && !renewed.some((d) => d !== undefined && f.startsWith(d)));
   for (const file of same) utimesSync(file, LONG_AGO, LONG_AGO);
   // Other dependencies or features may need a cut-down package compiled again: cargo fetches it whole.
   if ([...changed].some((f) => /(^|\/)Cargo\.(toml|lock)$/.test(f)) && existsSync(TRIMMED)) {

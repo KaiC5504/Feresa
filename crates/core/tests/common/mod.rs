@@ -22,7 +22,11 @@ pub fn fake_claude() -> &'static Path {
         }
         if let Some(built) = std::env::var_os("FERESA_TEST_FAKE_CLAUDE") {
             let fake = PathBuf::from(built);
-            assert!(fake.is_file(), "no fake claude at {}", fake.display());
+            assert!(
+                fake.is_file() && fake.ends_with("feresa-fake-claude.exe"),
+                "no fake claude at {}",
+                fake.display()
+            );
             return fake;
         }
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());

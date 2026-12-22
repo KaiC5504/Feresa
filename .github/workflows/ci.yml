@@ -13,7 +13,6 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  actions: read
   contents: read
 
 # These jobs only read caches. ci-cache.yml makes them, from main alone. A cache is taken by age,
@@ -149,6 +148,7 @@ jobs:
               git init -q . || exit /b 1
               git -c protocol.version=2 fetch -q --no-tags --depth=1 https://x-access-token:%TOKEN%@github.com/%GITHUB_REPOSITORY% %GITHUB_SHA% || exit /b 1
               git -c advice.detachedHead=false checkout -q FETCH_HEAD || exit /b 1
+              set TOKEN=
               node tools/ci/setup.mjs web
           - name: Restore node_modules
             uses: actions/cache/restore@v6
@@ -185,26 +185,16 @@ jobs:
         working-directory: apps/desktop
         run: node --run typecheck
 
-  # Starts with the others and watches them: a job that `needs` them waits for a runner only once
-  # they are done. It passes only when every one of JOBS has succeeded.
   passed:
     name: CI passed
+    if: always()
+    needs: [rust, lint, web, typecheck]
     runs-on: ubuntu-slim
-    timeout-minutes: 40
+    timeout-minutes: 5
     steps:
       - name: Every job succeeded
         env:
-          GH_TOKEN: ${{ github.token }}
-          JOBS: 15
+          RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
-          short=0
-          while sleep $((SECONDS < 90 ? 1 : 2)); do
-            jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \
-              -q '.jobs[] | select(.name != "CI passed") | "\(.status) \(.conclusion) \(.name)"') || continue
-            bad=$(grep '^completed' <<<"$jobs" | grep -v '^completed success ' || true)
-            if [ -n "$bad" ]; then echo "$bad"; exit 1; fi
-            if grep -qv '^completed success ' <<<"$jobs"; then continue; fi
-            if [ "$(grep -c . <<<"$jobs")" = "$JOBS" ]; then echo "$jobs"; exit 0; fi
-            short=$((short + 1))
-            if [ $short -ge 10 ]; then echo "expected $JOBS jobs, found:"; echo "$jobs"; exit 1; fi
-          done
+          echo "$RESULTS"
+          [ "$RESULTS" = "success success success success" ]

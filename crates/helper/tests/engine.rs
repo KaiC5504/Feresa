@@ -172,12 +172,18 @@ struct Watch {
 
 impl Watch {
     fn open(pid: u32) -> Watch {
+        Watch::find(pid).unwrap_or_else(|| panic!("process {pid} is not running"))
+    }
+
+    fn find(pid: u32) -> Option<Watch> {
         // SAFETY: plain call with no pointers; a null result is checked below.
         let raw = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
-        assert!(!raw.is_null(), "process {pid} is not running");
+        if raw.is_null() {
+            return None;
+        }
         // SAFETY: `raw` is a handle just opened here and owned by nothing else.
         let process = unsafe { OwnedHandle::from_raw_handle(raw) };
-        Watch { process, pid }
+        Some(Watch { process, pid })
     }
 
     fn alive(&self) -> bool {
@@ -538,7 +544,8 @@ async fn the_exit_comes_after_the_last_output_with_the_stderr_tail() {
         pids(&stdout(of(seen, child))).len() == 1
     })
     .await;
-    let grandchild = Watch::open(pids(&stdout(of(&seen, child)))[0]);
+    // The engine may have ended it by now.
+    let grandchild = Watch::find(pids(&stdout(of(&seen, child)))[0]);
     until_exit(&mut outlet, &engine, &mut seen, child).await;
     assert!(started.elapsed() < Duration::from_secs(10));
 
@@ -555,7 +562,9 @@ async fn the_exit_comes_after_the_last_output_with_the_stderr_tail() {
     };
     assert_eq!(*code, Some(7));
     assert_eq!(stderr_tail, &stderr[stderr.len() - limits.stderr_tail..]);
-    assert!(grandchild.ended().await, "the rest of the tree ends");
+    if let Some(grandchild) = grandchild {
+        assert!(grandchild.ended().await, "the rest of the tree ends");
+    }
 }
 
 #[tokio::test]
@@ -670,16 +679,15 @@ fn start_while_others_start(
             }
         });
         let _done = SetOnDrop(&done);
-        (0..30)
-            .map(|i| {
-                // A busy machine can leave the other thread waiting for its first turn.
-                let deadline = Instant::now() + WAIT;
-                while i == 15 && others.count() < 2 && Instant::now() < deadline {
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-                start(engine)
-            })
-            .collect()
+        // A busy machine can leave the other thread waiting for its first turn.
+        let deadline = Instant::now() + WAIT;
+        let mut children = Vec::new();
+        while children.len() < 30
+            || (children.len() < 200 && others.count() < 2 && Instant::now() < deadline)
+        {
+            children.push(start(engine));
+        }
+        children
     });
     assert!(others.count() > 1, "programs were started meanwhile");
     children
