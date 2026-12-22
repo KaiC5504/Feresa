@@ -181,7 +181,8 @@ pub(crate) struct Found {
     pub holds: Result<Survey, Why>,
 }
 
-/// The session's own folders and the repositories in its temp folder, each once.
+/// The session's own folders and the repositories in its temp folder, each once. A temp folder
+/// without a file is left out.
 pub(crate) async fn found(core: &Core, id: &SessionId) -> anyhow::Result<Vec<Found>> {
     let mut found: Vec<Found> = Vec::new();
     let mut rows = present(core, id).await?;
@@ -196,7 +197,8 @@ pub(crate) async fn found(core: &Core, id: &SessionId) -> anyhow::Result<Vec<Fou
             found.push(Found { path, kind, holds });
             continue;
         }
-        for repo in repos_in(&path).await? {
+        let Contents { repos, any_file } = contents(&path).await?;
+        for repo in repos {
             let key = path_key(&repo);
             if !found.iter().any(|known| path_key(&known.path) == key) {
                 found.push(Found {
@@ -206,8 +208,10 @@ pub(crate) async fn found(core: &Core, id: &SessionId) -> anyhow::Result<Vec<Fou
                 });
             }
         }
-        let holds = Ok(worktrees::nothing_in(&path));
-        found.push(Found { path, kind, holds });
+        if any_file {
+            let holds = Ok(worktrees::nothing_in(&path));
+            found.push(Found { path, kind, holds });
+        }
     }
     Ok(found)
 }
@@ -328,7 +332,7 @@ async fn remove_temp(
 
 async fn repos_that_stay(scope: &Scope, temp: &Path) -> anyhow::Result<Vec<(PathBuf, Why)>> {
     let mut staying = Vec::new();
-    for repo in repos_in(temp).await? {
+    for repo in contents(temp).await?.repos {
         let survey = worktrees::survey_repo(&repo).await;
         if let Some(why) = holding(scope, &repo, survey) {
             staying.push((repo, why));
@@ -337,28 +341,34 @@ async fn repos_that_stay(scope: &Scope, temp: &Path) -> anyhow::Result<Vec<(Path
     Ok(staying)
 }
 
-/// The repositories and worktrees somewhere in the folder. Links are not followed.
-async fn repos_in(folder: &Path) -> anyhow::Result<Vec<PathBuf>> {
+struct Contents {
+    /// The repositories and worktrees somewhere in the folder.
+    repos: Vec<PathBuf>,
+    any_file: bool,
+}
+
+/// Looks through the whole folder. Links are not followed.
+async fn contents(folder: &Path) -> anyhow::Result<Contents> {
     let mut left = vec![folder.to_path_buf()];
     let (done, found) = tokio::sync::oneshot::channel();
     // Not `spawn_blocking`: the runtime waits for those before the core can exit.
     std::thread::Builder::new()
         .name("find-repos".into())
         .spawn(move || {
-            let mut repos = Vec::new();
+            let (mut repos, mut any_file) = (Vec::new(), false);
             while let Some(folder) = left.pop() {
                 for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
                     let path = entry.path();
+                    let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
+                    any_file |= !is_folder;
                     if entry.file_name() == ".git" {
                         repos.push(folder.clone());
-                    } else if entry.file_type().is_ok_and(|kind| kind.is_dir())
-                        && !worktrees::is_set_aside(&path)
-                    {
+                    } else if is_folder && !worktrees::is_set_aside(&path) {
                         left.push(path);
                     }
                 }
             }
-            let _ = done.send(repos);
+            let _ = done.send(Contents { repos, any_file });
         })?;
     Ok(found.await?)
 }

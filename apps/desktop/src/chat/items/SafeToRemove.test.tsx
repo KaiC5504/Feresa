@@ -1,0 +1,69 @@
+import { cleanup, fireEvent, within } from "@solidjs/testing-library";
+import { createSignal } from "solid-js";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { CHAT_SESSION_ID } from "../../dev/chatFixtures";
+import type { DraftsEnv } from "../../drafts/context";
+import type { Session } from "../../protocol/Session";
+import type { StepStatus } from "../../protocol/StepStatus";
+import { makeItem, renderChat, settle, stubLayout } from "../testing";
+
+beforeAll(stubLayout);
+afterEach(cleanup);
+
+const FACTS = ["All work is committed and merged into main", "2 extra worktrees removed, 9.1 GB freed"];
+
+const report = (id: string, status: StepStatus, facts = status === "done" ? FACTS : []) =>
+  makeItem(id, { type: "safe_to_remove", summary: "Added the PC load readout.", facts, status });
+
+async function show(items: ReturnType<typeof report>[], safe = true) {
+  const [marked, setMarked] = createSignal(safe);
+  const askDelete = vi.fn();
+  const drafts = {
+    repoOf: () => undefined,
+    openIssue: () => {},
+    sessions: () => [{ id: CHAT_SESSION_ID, title: "PC load", safe_to_remove: marked() } as unknown as Session],
+    leftover: () => false,
+    startingIn: () => false,
+    showSession: () => {},
+    askDelete,
+  } satisfies DraftsEnv;
+  const view = renderChat({ items, drafts });
+  await settle();
+  const row = (id: string) => within(view.container.querySelector<HTMLElement>(`[data-item-id="${id}"]`)!);
+  return { row, askDelete, setMarked };
+}
+
+describe("the card of a session that is safe to remove", () => {
+  it("shows what was checked, and its button asks before anything is deleted", async () => {
+    const { row, askDelete } = await show([report("r", "done")]);
+    const card = row("r");
+    card.getByText("Safe to remove this session");
+    card.getByText("Added the PC load readout.");
+    expect(card.getAllByRole("listitem").map((fact) => fact.textContent)).toEqual(FACTS);
+    fireEvent.click(card.getByRole("button", { name: "Delete session" }));
+    expect(askDelete.mock.calls).toEqual([[CHAT_SESSION_ID]]);
+  });
+
+  it("goes grey with no button once the session works again", async () => {
+    const { row, setMarked } = await show([report("r", "done")]);
+    setMarked(false);
+    const card = row("r");
+    card.getByText("Changed since this check");
+    expect(card.queryByRole("button")).toBeNull();
+    expect(card.queryByRole("listitem")).toBeNull();
+    expect(card.queryByText(/Safe to remove/)).toBeNull();
+  });
+
+  it("is only the last one when the session was checked twice", async () => {
+    const { row } = await show([report("first", "done"), report("second", "done"), report("third", "failed")]);
+    row("first").getByText("Changed since this check");
+    row("second").getByRole("button", { name: "Delete session" });
+  });
+
+  it("shows no card while it checks, nor when something is left", async () => {
+    const { row } = await show([report("now", "running"), report("left", "failed")]);
+    row("now").getByText("Checking whether this session can go…");
+    row("left").getByText("Not safe to remove yet");
+    for (const id of ["now", "left"]) expect(row(id).queryByRole("button")).toBeNull();
+  });
+});

@@ -11,6 +11,7 @@ import type { FileAttachment } from "../protocol/FileAttachment";
 import type { GithubKind } from "../protocol/GithubKind";
 import type { GithubLink } from "../protocol/GithubLink";
 import type { ImageInput } from "../protocol/ImageInput";
+import type { MadeSize } from "../protocol/MadeSize";
 import type { Methods } from "../protocol/methods";
 import type { Project } from "../protocol/Project";
 import type { Session } from "../protocol/Session";
@@ -129,6 +130,8 @@ export interface AppState {
   beingDeleted: Accessor<number>;
   /** What deleting the session would lose. */
   deleteCheck(sessionId: string): Promise<DeleteCheck>;
+  /** The sizes of the folders in the check's `made`; counting them can take seconds. */
+  madeSizes(sessionId: string): Promise<MadeSize[]>;
   newChat(sessionId: string, agent: AgentKind): Promise<void>;
   renameChat(threadId: string, title: string): Promise<void>;
   /** Selects the session and puts the chat in front; false when either is gone. */
@@ -1146,9 +1149,9 @@ export function createAppState(conn: Connection, covered: Accessor<boolean> = ()
         setGoing(sessionId, answer);
       });
       try {
-        const { branch_stays } = await answer;
+        const { branch_stays, folders_stay } = await answer;
         forgetSession(sessionId);
-        return branch_stays;
+        return [branch_stays, folders_stay].filter(Boolean).join("\n") || undefined;
       } catch (error) {
         // With the answer lost, only the core's lists tell whether the session went.
         if (error instanceof NotConnected) await new Promise<void>((done) => reloadWaiters.push(done));
@@ -1163,6 +1166,10 @@ export function createAppState(conn: Connection, covered: Accessor<boolean> = ()
 
     deleteCheck(sessionId) {
       return conn.request("session.delete_check", { session_id: sessionId });
+    },
+
+    madeSizes(sessionId) {
+      return conn.request("session.made_sizes", { session_id: sessionId });
     },
 
     newChat,

@@ -724,7 +724,8 @@ async fn a_worktree_inside_the_sessions_own_is_told_once() {
     std::fs::write(inner.join("new.txt"), "work").unwrap();
     assert_eq!(worktrees(&lab, &a).await, ["inner"]);
     let told = check(&mut client, &a).await;
-    assert!(told.made.iter().all(|one| one.kind == MadeKind::Temp));
+    // Nor is a temp folder nothing was put in.
+    assert_eq!(told.made, []);
     assert!(told.worktree.unwrap().uncommitted > 0);
     delete(&mut client, &a, told.id).await.unwrap();
     assert!(!inner.exists());

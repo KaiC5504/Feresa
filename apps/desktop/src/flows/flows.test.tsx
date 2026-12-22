@@ -9,6 +9,7 @@ import { fixtures } from "../dev/fixtures";
 import { pick } from "../picker/request";
 import { forgetHeldImages, keepFiles } from "../chat/draftImages";
 import { chatDraftKey, returnedTo } from "../chat/drafts";
+import type { MadeCheck } from "../protocol/MadeCheck";
 import type { Notification, ToastAction } from "../shell/host";
 
 const chat = vi.hoisted(() => ({ connection: undefined as Connection | undefined }));
@@ -1286,6 +1287,84 @@ describe("deleting a worktree session", () => {
     fireEvent.click(dialog.getByRole("button", { name: "Delete session" }));
     await settle();
     expect(called(conn, "session.delete").map((c) => c.params)).toEqual([{ session_id: "toast" }]);
+  });
+
+  const extra = (name: string, more: Partial<MadeCheck> = {}): MadeCheck => ({
+    path: `D:\\Repos\\Apps\\${name}`,
+    kind: "worktree",
+    uncommitted: 0,
+    unbranched: 0,
+    ...more,
+  });
+
+  it("what_the_session_made_is_listed_and_its_sizes_come_later", async () => {
+    const temp = extra("temp", { kind: "temp" });
+    const made = { toast: [extra("feresa-core"), extra("feresa-old", { stays: "it is locked, or a program works in it" }), temp] };
+    const madeSizes = {
+      toast: [
+        { path: extra("feresa-core").path, bytes: 9_771_050_598 },
+        { path: extra("feresa-old").path, bytes: 1024 },
+        { path: temp.path, bytes: 671_088_640 },
+      ],
+    };
+    const { conn, view } = show({ ...fixtures, made, madeSizes });
+    const release = hold(conn, "session.made_sizes");
+    await settle();
+    const dialog = await ask(view, /Windows toast when done/);
+    await settle();
+    const rows = () => dialog.getAllByRole("listitem").map((row) => row.textContent);
+    expect(rows()).toEqual(["feresa-core", "feresa-old stays: it is locked, or a program works in it", "Temp files"]);
+    expect(dialog.queryAllByRole("checkbox")).toHaveLength(1);
+    release();
+    await settle();
+    await settle();
+    expect(rows()).toEqual([
+      "feresa-core9.1 GB",
+      "feresa-old stays: it is locked, or a program works in it",
+      "Temp files640 MB",
+    ]);
+    fireEvent.click(dialog.getByRole("button", { name: "Delete session" }));
+    await settle();
+    expect(called(conn, "session.delete").map((c) => c.params)).toEqual([{ session_id: "toast", delete_branch: true }]);
+  });
+
+  it("unsaved_work_in_what_it_made_needs_delete_anyway_also_in_the_projects_folder", async () => {
+    const made = { "lock-after-sleep": [extra("lockbox-try", { uncommitted: 2, unbranched: 1 })] };
+    const { conn, view } = show({ ...fixtures, made });
+    await settle();
+    const dialog = await ask(view, /Lock again after sleep/);
+    dialog.getByText(/The folder and its files stay/);
+    dialog.getByText("2 files not committed, 1 commit found nowhere else");
+    expect(dialog.queryByRole("checkbox")).toBeNull();
+    fireEvent.click(dialog.getByRole("button", { name: "Delete anyway" }));
+    await settle();
+    expect(called(conn, "session.delete").map((c) => c.params)).toEqual([
+      { session_id: "lock-after-sleep", agreed: "check-lock-after-sleep" },
+    ]);
+  });
+
+  it("folders_that_stay_are_told_once_the_session_is_gone", async () => {
+    const { conn, view } = show(fixtures);
+    const request = conn.request.bind(conn);
+    conn.request = async (name, params) => {
+      const answer = await request(name, params);
+      return name === "session.delete" ? { ...answer, folders_stay: "Still there: x." } : answer;
+    };
+    await settle();
+    const dialog = await ask(view, /Windows toast when done/);
+    fireEvent.click(dialog.getByRole("button", { name: "Delete session" }));
+    await settle();
+    view.getByText("Still there: x.");
+  });
+
+  it("the_sidebars_bin_opens_the_same_dialog", async () => {
+    const sessions = fixtures.sessions.map((s) => (s.id === "toast" ? { ...s, safe_to_remove: true } : s));
+    const { conn, view } = show({ ...fixtures, sessions });
+    await settle();
+    fireEvent.click(view.getByRole("img", { name: "Safe to remove" }));
+    await settle();
+    within(view.getByRole("dialog", { name: /Windows toast when done/ })).getByRole("button", { name: "Delete session" });
+    expect(called(conn, "session.delete")).toHaveLength(0);
   });
 
   it("the_branch_tick_box_starts_on", async () => {

@@ -269,6 +269,45 @@
   display: none;
 }
 
+.dialog-made-label {
+  margin-top: 12px;
+}
+
+.dialog-made {
+  display: grid;
+  gap: 6px;
+  max-height: 180px;
+  margin: 6px 0 0;
+  padding: 0;
+  overflow-y: auto;
+  color: var(--text);
+  list-style: none;
+}
+
+.dialog-made li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 12px;
+}
+
+.dialog-made-name {
+  overflow-wrap: anywhere;
+}
+
+.dialog-made-size {
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.dialog-made-stays {
+  color: var(--text-3);
+}
+
+.dialog-made-lost {
+  grid-column: 1 / -1;
+  color: var(--warn);
+}
+
 .dialog-tick {
   display: flex;
   align-items: center;

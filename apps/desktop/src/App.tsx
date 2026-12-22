@@ -15,7 +15,7 @@ import { DraftList } from "./drafts/DraftList";
 import type { WsConnection } from "./client/ws";
 import { AddProject } from "./flows/AddProject";
 import { ConnectionBanner } from "./flows/ConnectionBanner";
-import { ConfirmDialog, DeleteWorktreeDialog, RenameDialog } from "./flows/Dialog";
+import { ConfirmDialog, DeleteSessionDialog, KEPT, RenameDialog } from "./flows/Dialog";
 import { EmptyState, LoadingState } from "./flows/EmptyState";
 import { Menu, type MenuEntry, type Point } from "./flows/Menu";
 import { agentNames, createNewChat, createNewTerminal, newTabEntries } from "./flows/NewChat";
@@ -78,7 +78,6 @@ function threadTabStatus(thread: Thread): TabStatus | undefined {
   return tabStatus[thread.status];
 }
 
-const KEPT = "The folder and its files stay as they are.";
 const PANEL_KEY = "feresa.panel";
 const PANEL_MIN_W = 1180;
 /** How long the word that Feresa updated stays while the window is in front; a window updated behind waits for the owner. */
@@ -230,6 +229,10 @@ export function App(props: {
     }
     openLink(href);
   };
+  const askDelete = (sessionId: string) => {
+    const session = state.sessions().find((s) => s.id === sessionId);
+    if (session !== undefined) setAsking({ kind: "delete", session });
+  };
   const draftsEnv: DraftsEnv = {
     repoOf,
     openIssue: (link, projectId) => openGithubLink(link, projectId),
@@ -242,6 +245,7 @@ export function App(props: {
       setStartIn();
       state.selectSession(sessionId);
     },
+    askDelete,
   };
   createEffect(
     on(startIn, (projectId) => {
@@ -612,6 +616,7 @@ export function App(props: {
             }}
             onNewSession={openStart}
             onSessionMenu={sessionMenu}
+            onRemoveSession={askDelete}
             onProjectMenu={projectMenu}
             onReorderSessions={(ids) =>
               void notice.attempt("Could not move the session.", () => state.reorderSessions(ids))
@@ -855,11 +860,12 @@ export function App(props: {
                 onClose={close}
               />
             );
-          if (ask.kind === "delete" && ask.session.worktree?.made_by_feresa)
+          if (ask.kind === "delete")
             return (
-              <DeleteWorktreeDialog
+              <DeleteSessionDialog
                 session={ask.session}
                 check={() => state.deleteCheck(ask.session.id)}
+                sizes={() => state.madeSizes(ask.session.id)}
                 onDelete={(options) => deleteSession(ask.session, options)}
                 onClose={close}
               />
@@ -901,16 +907,6 @@ export function App(props: {
                 body={`${ask.working === 1 ? "1 agent is" : `${ask.working} agents are`} still working. Quit stops them; they carry on next time Feresa starts.`}
                 action="Quit"
                 onConfirm={() => quit(shell!)}
-                onClose={close}
-              />
-            );
-          if (ask.kind === "delete")
-            return (
-              <ConfirmDialog
-                title={`Delete “${ask.session.title}”?`}
-                body={`Its chats are removed from Feresa. ${KEPT}`}
-                action="Delete session"
-                onConfirm={async () => deleteSession(ask.session)}
                 onClose={close}
               />
             );
