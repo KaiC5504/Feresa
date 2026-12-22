@@ -159,19 +159,23 @@ export function DeleteWorktreeDialog(props: {
   onDelete(options: { deleteBranch: boolean; force: boolean }): Promise<void>;
   onClose(): void;
 }) {
-  const [check] = createResource(() => props.check());
+  const [check, { refetch }] = createResource(() => props.check());
   const [deleteBranch, setDeleteBranch] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string>();
   const tickId = createUniqueId();
   const worktree = () => (check.state === "ready" ? check().worktree : undefined);
-  const branch = () => worktree()?.branch ?? props.session.worktree?.branch ?? "";
+  const unknown = () => check.state === "errored";
+  /** Empty when there is none left to delete. */
+  const branch = () =>
+    check.state === "ready" ? (check().worktree?.branch ?? "") : (props.session.worktree?.branch ?? "");
   // A tick made before the check answered stays set once the branch turns out to be the owner's.
-  const deletesBranch = () => deleteBranch() && !worktree()?.branch_kept && branch() !== "";
+  const deletesBranch = () => deleteBranch() && !unknown() && !worktree()?.branch_kept && branch() !== "";
   const wouldLose = () => {
+    if (unknown()) return true;
     const w = worktree();
     if (w === undefined) return false;
-    return w.uncommitted > 0 || (deletesBranch() && (!w.merged || w.unpushed > 0));
+    return w.uncommitted > 0 || w.unbranched > 0 || (deletesBranch() && (!w.merged || w.unpushed > 0));
   };
   const failed = () => (check.state === "errored" ? messageOf(check.error) : undefined);
 
@@ -184,6 +188,8 @@ export function DeleteWorktreeDialog(props: {
     } catch (failure) {
       setError(messageOf(failure));
       setBusy(false);
+      // What would be lost can have changed since, and the next press must agree to that.
+      void refetch();
     }
   }
 
@@ -213,6 +219,9 @@ export function DeleteWorktreeDialog(props: {
             <Show when={w().uncommitted > 0}>
               <li>{count(w().uncommitted, "file not committed", "files not committed")}</li>
             </Show>
+            <Show when={w().unbranched > 0}>
+              <li>{count(w().unbranched, "commit on no branch", "commits on no branch")}</li>
+            </Show>
             <Show when={w().unpushed > 0}>
               <li>{count(w().unpushed, "commit not pushed", "commits not pushed")}</li>
             </Show>
@@ -222,7 +231,7 @@ export function DeleteWorktreeDialog(props: {
           </ul>
         )}
       </Show>
-      <Show when={branch() !== ""}>
+      <Show when={!unknown() && branch() !== ""}>
         <Show
           when={!worktree()?.branch_kept}
           fallback={<p>Branch {branch()} stays: it was yours before this session.</p>}

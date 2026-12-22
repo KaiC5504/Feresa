@@ -63,6 +63,14 @@ function hold(conn: FakeConnection, method: string) {
   return () => waiting.splice(0).forEach((resolve) => resolve());
 }
 
+function fail(conn: FakeConnection, method: string, message: string) {
+  const request = conn.request.bind(conn);
+  conn.request = async (name, params) => {
+    if (name === method) throw new Error(message);
+    return request(name, params);
+  };
+}
+
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 const called = (conn: FakeConnection, method: string) => conn.calls.filter((c) => c.method === method);
 const press = (code: string, extra: Partial<KeyboardEventInit> = {}) =>
@@ -1025,7 +1033,7 @@ describe("deleting a worktree session", () => {
   };
 
   it("deleting_a_worktree_session_shows_what_would_be_lost", async () => {
-    const check = { path: "D:\\wt\\notify", branch: "notify", uncommitted: 3, unpushed: 2, merged: false, branch_kept: false };
+    const check = { path: "D:\\wt\\notify", branch: "notify", uncommitted: 3, unbranched: 0, unpushed: 2, merged: false, branch_kept: false };
     const { conn, view } = show({ ...fixtures, deleteChecks: { toast: check } });
     await settle();
     const dialog = await ask(view, /Windows toast when done/);
@@ -1050,7 +1058,7 @@ describe("deleting a worktree session", () => {
   });
 
   it("a_branch_that_was_the_owners_stays_and_has_no_tick_box", async () => {
-    const check = { path: "D:\wt\notify", branch: "notify", uncommitted: 0, unpushed: 1, merged: false, branch_kept: true };
+    const check = { path: "D:\wt\notify", branch: "notify", uncommitted: 0, unbranched: 0, unpushed: 1, merged: false, branch_kept: true };
     const { view } = show({ ...fixtures, deleteChecks: { toast: check } });
     await settle();
     const dialog = await ask(view, /Windows toast when done/);
@@ -1060,7 +1068,7 @@ describe("deleting a worktree session", () => {
   });
 
   it("a_branch_that_is_gone_is_not_offered_and_a_tick_made_before_does_not_count", async () => {
-    const check = { path: "D:\\wt\\notify", branch: "", uncommitted: 0, unpushed: 0, merged: true, branch_kept: false };
+    const check = { path: "D:\\wt\\notify", branch: "", uncommitted: 0, unbranched: 0, unpushed: 0, merged: true, branch_kept: false };
     const { conn, view } = show({ ...fixtures, deleteChecks: { toast: check } });
     const release = hold(conn, "session.delete_check");
     await settle();
@@ -1076,8 +1084,44 @@ describe("deleting a worktree session", () => {
     expect(called(conn, "session.delete").map((c) => c.params)).toEqual([{ session_id: "toast" }]);
   });
 
+  it("commits_on_no_branch_are_named_and_need_delete_anyway", async () => {
+    const check = { path: "D:\\wt\\notify", branch: "notify", uncommitted: 0, unbranched: 1, unpushed: 0, merged: true, branch_kept: false };
+    const { conn, view } = show({ ...fixtures, deleteChecks: { toast: check } });
+    await settle();
+    const dialog = await ask(view, /Windows toast when done/);
+    dialog.getByText("1 commit on no branch");
+    fireEvent.click(dialog.getByRole("button", { name: "Delete anyway" }));
+    await settle();
+    expect(called(conn, "session.delete").map((c) => c.params)).toEqual([{ session_id: "toast", force: true }]);
+  });
+
+  it("a_worktree_git_cannot_read_can_still_be_deleted_and_keeps_its_branch", async () => {
+    const { conn, view } = show(fixtures);
+    fail(conn, "session.delete_check", "Git could not read the worktree.");
+    await settle();
+    const dialog = await ask(view, /Windows toast when done/);
+    await settle();
+    dialog.getByText("Git could not read the worktree.");
+    expect(dialog.queryByRole("checkbox")).toBeNull();
+    fireEvent.click(dialog.getByRole("button", { name: "Delete anyway" }));
+    await settle();
+    expect(called(conn, "session.delete").map((c) => c.params)).toEqual([{ session_id: "toast", force: true }]);
+    expect(view.queryByRole("option", { name: /Windows toast when done/ })).toBeNull();
+  });
+
+  it("a_refused_delete_asks_again_what_would_be_lost", async () => {
+    const { conn, view } = show(fixtures);
+    await settle();
+    const dialog = await ask(view, /Windows toast when done/);
+    fail(conn, "session.delete", "This worktree has changes that are not committed.");
+    fireEvent.click(dialog.getByRole("button", { name: "Delete session" }));
+    await settle();
+    dialog.getByText("This worktree has changes that are not committed.");
+    expect(called(conn, "session.delete_check")).toHaveLength(2);
+  });
+
   it("a_tick_made_before_the_check_answers_does_not_delete_a_branch_that_stays", async () => {
-    const check = { path: "D:\\wt\\notify", branch: "notify", uncommitted: 0, unpushed: 1, merged: false, branch_kept: true };
+    const check = { path: "D:\\wt\\notify", branch: "notify", uncommitted: 0, unbranched: 0, unpushed: 1, merged: false, branch_kept: true };
     const { conn, view } = show({ ...fixtures, deleteChecks: { toast: check } });
     const release = hold(conn, "session.delete_check");
     await settle();
@@ -1094,7 +1138,7 @@ describe("deleting a worktree session", () => {
   });
 
   it("the_branch_tick_box_starts_off", async () => {
-    const check = { path: "D:\\wt\\notify", branch: "notify", uncommitted: 0, unpushed: 1, merged: true, branch_kept: false };
+    const check = { path: "D:\\wt\\notify", branch: "notify", uncommitted: 0, unbranched: 0, unpushed: 1, merged: true, branch_kept: false };
     const { view } = show({ ...fixtures, deleteChecks: { toast: check } });
     await settle();
     const dialog = await ask(view, /Windows toast when done/);
@@ -1108,7 +1152,7 @@ describe("deleting a worktree session", () => {
   });
 
   it("an_unmerged_branch_is_named_as_a_loss_when_it_would_be_deleted", async () => {
-    const check = { path: "D:\\wt\\notify", branch: "notify", uncommitted: 0, unpushed: 0, merged: false, branch_kept: false };
+    const check = { path: "D:\\wt\\notify", branch: "notify", uncommitted: 0, unbranched: 0, unpushed: 0, merged: false, branch_kept: false };
     const { view } = show({ ...fixtures, deleteChecks: { toast: check } });
     await settle();
     const dialog = await ask(view, /Windows toast when done/);

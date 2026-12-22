@@ -1,0 +1,70 @@
+//! Worktree folders a program still held when their session was deleted, kept in the database
+//! and deleted once nothing holds them.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use rusqlite::Connection;
+use tokio::time::MissedTickBehavior;
+
+use crate::store::{prefs, sessions};
+use crate::{Core, worktrees};
+
+const KEY: &str = "worktrees.leftover";
+const SWEEP_EVERY: Duration = Duration::from_secs(5 * 60);
+
+fn all(db: &Connection) -> anyhow::Result<Vec<String>> {
+    Ok(prefs::get(db, KEY)?.unwrap_or_default())
+}
+
+pub fn add(db: &Connection, folder: String) -> anyhow::Result<()> {
+    let mut folders = all(db)?;
+    if !folders.contains(&folder) {
+        folders.push(folder);
+        prefs::set(db, KEY, &folders)?;
+    }
+    Ok(())
+}
+
+fn settle(db: &Connection, folder: &str) -> anyhow::Result<()> {
+    let mut folders = all(db)?;
+    folders.retain(|left| left != folder);
+    if folders.is_empty() {
+        prefs::remove(db, KEY)
+    } else {
+        prefs::set(db, KEY, &folders)
+    }
+}
+
+pub async fn keep_sweeping(core: Arc<Core>) {
+    let mut every = tokio::time::interval(SWEEP_EVERY);
+    every.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        every.tick().await;
+        if let Err(err) = sweep(&core).await {
+            tracing::error!("deleting the worktree folders left behind failed: {err:#}");
+        }
+    }
+}
+
+async fn sweep(core: &Core) -> anyhow::Result<()> {
+    let folders = core.store.call(|db| all(db)).await?;
+    for folder in folders {
+        let path = folder.clone();
+        // A database put back from a backup can have the session again.
+        let in_use = core
+            .store
+            .call(move |db| {
+                let sessions = sessions::list(db, None)?;
+                Ok(sessions
+                    .iter()
+                    .any(|session| session.workdir.eq_ignore_ascii_case(&path)))
+            })
+            .await?;
+        if in_use || worktrees::delete_leftover(Path::new(&folder)).await? {
+            core.store.call(move |db| settle(db, &folder)).await?;
+        }
+    }
+    Ok(())
+}

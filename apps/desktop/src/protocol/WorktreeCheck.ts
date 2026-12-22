@@ -2,13 +2,17 @@
 
 export type WorktreeCheck = { path: string, 
 /**
- * The session's branch under the name it has now; empty when it no longer exists.
+ * The session's branch; empty when there is none any more.
  */
 branch: string, 
 /**
  * Files changed and not committed.
  */
 uncommitted: number, 
+/**
+ * Commits only the worktree has, on no branch and no remote.
+ */
+unbranched: number, 
 /**
  * Commits on the branch that no remote has.
  */

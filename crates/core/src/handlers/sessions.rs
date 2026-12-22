@@ -16,7 +16,7 @@ use crate::store::sessions::{self as store, Place};
 use crate::store::{projects, threads};
 use crate::threads::Scope;
 use crate::worktrees::FetchFailed;
-use crate::{Core, git, github, worktrees};
+use crate::{Core, git, github, leftovers, worktrees};
 
 pub(super) async fn list(ctx: Ctx, params: SessionListParams) -> Result<Vec<Session>, RpcError> {
     let mut sessions = ctx
@@ -238,6 +238,7 @@ pub(super) async fn delete_check(
     params: SessionDeleteCheckParams,
 ) -> Result<DeleteCheck, RpcError> {
     let session = ctx.core.session(&params.session_id).await?;
+    let session = with_its_branch(&ctx.core, session).await;
     let id = params.session_id;
     let kept = ctx
         .core
@@ -256,6 +257,7 @@ pub(super) async fn delete_check(
 
 pub(super) async fn delete(ctx: Ctx, params: SessionDeleteParams) -> Result<Empty, RpcError> {
     let session = ctx.core.session(&params.session_id).await?;
+    let session = with_its_branch(&ctx.core, session).await;
     let id = params.session_id.clone();
     let reused = ctx
         .core
@@ -275,13 +277,16 @@ pub(super) async fn delete(ctx: Ctx, params: SessionDeleteParams) -> Result<Empt
         .terminals
         .close_session(&ctx.core, &session.id)
         .await?;
-    worktrees::remove(&session, delete_branch, params.force).await?;
+    let left = worktrees::remove(&session, delete_branch, params.force).await?;
     let id = params.session_id.clone();
     let deleted = ctx
         .core
         .commit(move |db, out| {
             let threads = threads::list(db, &id)?;
             let deleted = store::delete(db, &id)?;
+            if let Some(left) = left {
+                leftovers::add(db, left.to_string_lossy().into_owned())?;
+            }
             if deleted {
                 out.broadcast::<OnSessionRemoved>(&SessionRemoved { session_id: id });
             }
@@ -342,10 +347,26 @@ pub(crate) async fn follow_title(core: &Core, session: &Session) {
     let Some(from) = session.worktree.as_ref().map(|w| w.branch.clone()) else {
         return;
     };
-    let id = session.id.clone();
+    save_branch(core, &session.id, from, renamed).await;
+}
+
+/// The session with the name its branch has now, which the agent may have changed.
+async fn with_its_branch(core: &Core, mut session: Session) -> Session {
+    let Some(name) = worktrees::renamed(&session).await else {
+        return session;
+    };
+    if let Some(worktree) = &mut session.worktree {
+        let from = std::mem::replace(&mut worktree.branch, name.clone());
+        save_branch(core, &session.id, from, name).await;
+    }
+    session
+}
+
+async fn save_branch(core: &Core, id: &SessionId, from: String, to: String) {
+    let id = id.clone();
     let saved = core
         .commit(move |db, out| {
-            if let Some(session) = store::rename_worktree_branch(db, &id, &from, &renamed)? {
+            if let Some(session) = store::rename_worktree_branch(db, &id, &from, &to)? {
                 out.broadcast::<OnSessionChanged>(&session);
             }
             Ok(())
