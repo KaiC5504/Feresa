@@ -8,9 +8,9 @@ use crate::{
     GithubItemParams, GithubLink, GithubListParams, GithubMeta, GithubPage, GithubPrPreviewParams,
     GithubProjectParams, GithubPull, GithubSetStateParams, GithubStatus, GithubSummary,
     GithubSummaryParams, GithubWriteIssueParams, GithubWriteIssueStopParams, IssueDraft, Item,
-    ItemId, PrPreview, Project, ProjectId, Session, SessionId, Terminal, TerminalAttach,
-    TerminalId, TerminalOutput, TerminalRemoved, Thread, ThreadAlert, ThreadEvent, ThreadId,
-    ThreadMeta, WrittenIssue,
+    ItemId, PrPreview, Project, ProjectId, Session, SessionId, SlashCommand, Terminal,
+    TerminalAttach, TerminalId, TerminalOutput, TerminalRemoved, Thread, ThreadAlert, ThreadEvent,
+    ThreadId, ThreadMeta, WrittenIssue,
 };
 
 pub trait Method {
@@ -147,6 +147,11 @@ pub struct ProjectUpdateParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub collapsed: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ProjectCommandsParams {
+    pub project_id: ProjectId,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -471,6 +476,10 @@ methods! {
     /// changed comes back as `project.changed`. Ids no longer in Feresa are left out; an id
     /// given twice answers `bad_request`.
     ProjectReorder = "project.reorder": ProjectReorderParams => Empty;
+    /// The slash commands Claude Code last listed in one of the project's chats; before it has in
+    /// any, the last it listed anywhere without those that belong to a project. Empty until it has
+    /// listed some.
+    ProjectCommands = "project.commands": ProjectCommandsParams => Vec<SlashCommand>;
     SessionList = "session.list": SessionListParams => Vec<Session>;
     SessionCreate = "session.create": SessionCreateParams => Session;
     SessionUpdate = "session.update": SessionUpdateParams => Session;

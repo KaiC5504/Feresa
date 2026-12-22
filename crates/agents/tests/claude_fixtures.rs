@@ -51,7 +51,7 @@ impl Replay {
                     self.events.push(event);
                 }
                 Effect::Session(id) => self.sessions.push(id),
-                Effect::Taken(_) | Effect::Program(_) => {}
+                Effect::Taken(_) | Effect::Program(_) | Effect::Commands(_) => {}
                 Effect::Context(report) => self.contexts.push(report),
                 Effect::Write(line) => written.push(serde_json::from_str(&line).unwrap()),
             }
@@ -1548,6 +1548,31 @@ fn a_turn_without_usage_keeps_the_last_known_context_figure() {
         replay.take(effects);
     }
     assert_eq!(contexts_at_turn_ends(&replay), [Some(44_012), Some(44_012)]);
+}
+
+/// `account.jsonl` has a list in the initialize reply and another in a later `commands_changed`.
+#[test]
+fn every_list_of_commands_is_reported_even_unchanged() {
+    let mut lines = records("account.jsonl");
+    let changed = lines
+        .iter()
+        .rfind(|record| record.line.contains("commands_changed"))
+        .unwrap()
+        .clone();
+    lines.push(changed);
+    let replay = replay_records("account.jsonl", lines);
+    let listed: Vec<_> = replay
+        .effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Commands(commands) => Some(commands),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(listed.len(), 3);
+    assert!(listed[0] != listed[1], "the recording's lists differ");
+    assert!(listed[1] == listed[2]);
+    assert!(replay.state.meta.slash_commands == *listed[2]);
 }
 
 #[test]

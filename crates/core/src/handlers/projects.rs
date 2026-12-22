@@ -1,13 +1,15 @@
 use std::path::Path;
 
 use feresa_protocol::{
-    Empty, OnProjectChanged, OnProjectRemoved, Project, ProjectAddParams, ProjectListParams,
-    ProjectRemoveParams, ProjectRemoved, ProjectReorderParams, ProjectUpdateParams, RpcError,
+    Empty, OnProjectChanged, OnProjectRemoved, Project, ProjectAddParams, ProjectCommandsParams,
+    ProjectListParams, ProjectRemoveParams, ProjectRemoved, ProjectReorderParams,
+    ProjectUpdateParams, RpcError, SlashCommand,
 };
 
 use super::{each_once, images};
 use crate::git;
 use crate::paths::{self, FolderError};
+use crate::prefs;
 use crate::router::{Ctx, bad_request, blocking, conflict, internal, not_found};
 use crate::store::projects::{self as store, NewProject};
 use crate::store::{sessions, threads};
@@ -78,6 +80,7 @@ pub(super) async fn remove(ctx: Ctx, params: ProjectRemoveParams) -> Result<Empt
             let threads = threads::in_project(db, &id)?;
             let removed = store::remove(db, &id)?;
             if removed {
+                prefs::forget_commands(db, &id)?;
                 out.broadcast::<OnProjectRemoved>(&ProjectRemoved { project_id: id });
             }
             Ok(removed.then_some(threads))
@@ -123,6 +126,23 @@ pub(super) async fn reorder(ctx: Ctx, params: ProjectReorderParams) -> Result<Em
         })
         .await
         .map_err(internal)
+}
+
+pub(super) async fn commands(
+    ctx: Ctx,
+    params: ProjectCommandsParams,
+) -> Result<Vec<SlashCommand>, RpcError> {
+    ctx.core
+        .store
+        .call(move |db| {
+            if store::path(db, &params.project_id)?.is_none() {
+                return Ok(None);
+            }
+            prefs::commands(db, &params.project_id).map(Some)
+        })
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| not_found("That project is not in Feresa."))
 }
 
 fn folder_error(path: &str, err: FolderError) -> RpcError {

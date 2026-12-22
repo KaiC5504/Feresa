@@ -22,3 +22,8 @@ pub fn set<T: Serialize>(db: &Connection, key: &str, value: &T) -> anyhow::Resul
     .execute([key, &json])?;
     Ok(())
 }
+
+pub fn remove(db: &Connection, key: &str) -> anyhow::Result<()> {
+    db.execute("DELETE FROM prefs WHERE key = ?1", [key])?;
+    Ok(())
+}

@@ -2,7 +2,7 @@ import { createSignal, Show } from "solid-js";
 import { useConnection } from "../client/connection";
 import { Composer, type ComposerStore, type Shown } from "../chat/Composer";
 import { ChatIcon } from "../chat/icons";
-import { latestMeta, rememberedCommands } from "../chat/metaCache";
+import { latestMeta } from "../chat/metaCache";
 import { IssueMark, PullMark } from "../drafts/icons";
 import { startText } from "../github/links";
 import type { AgentKind } from "../protocol/AgentKind";
@@ -73,13 +73,14 @@ export function StartPage(props: {
   onStart(start: Start): void;
   onLeave(): void;
 }) {
+  const conn = useConnection();
   const from = props.from;
   const draftKey = startDraftKey(props.project.id, from);
   if (from !== undefined && remembered(draftKey) === null) remember(draftKey, startText(from));
   const [branch, setBranch] = createSignal(from?.kind === "issue" ? `issue-${from.number}` : undefined);
   if (from?.kind === "pull") {
     const owner = props.project.github?.owner.toLowerCase();
-    useConnection()
+    conn
       .request("github.pull", { project_id: props.project.id, number: from.number })
       .then(
         (pull) =>
@@ -93,10 +94,12 @@ export function StartPage(props: {
   const [agent, setAgent] = createSignal<AgentKind>(pickedAgent());
   const [worktree, setWorktree] = createSignal(remembered(WORKTREE_KEY) === "true");
   // Picks stay on the page and go to the chat once it exists.
-  const [meta, setMeta] = createSignal<ThreadMeta>({
-    ...latestMeta(),
-    slash_commands: rememberedCommands(props.project.id),
-  });
+  const [meta, setMeta] = createSignal(latestMeta());
+  conn.request("project.commands", { project_id: props.project.id }).then(
+    (slash_commands) => setMeta((now) => ({ ...now, slash_commands })),
+    // The picker then says they appear once Claude starts.
+    () => {},
+  );
 
   const store: ComposerStore = {
     phase: () => "ready",
