@@ -29,7 +29,6 @@ image = { version = "0.25", default-features = false, features = ["gif", "jpeg",
 # Not the defaults: `fast-apple-datapath` uses private Apple calls, which the App Store refuses,
 # and `portmapper` opens ports on the router.
 iroh = { version = "1.7", default-features = false, features = ["tls-ring"] }
-iroh-mdns-address-lookup = "0.6.1"
 # iroh's own QUIC, for the one thing iroh cannot do: ask an address which key it has.
 noq = { version = "1.7", default-features = false, features = ["ring", "runtime-tokio", "rustls"] }
 # The same TLS as everything else, over the HTTP/2 that Apple's push service insists on.
@@ -40,6 +39,8 @@ rusqlite = { version = "0.44", features = ["backup", "bundled"] }
 # ring needs no build tools beyond the C compiler the bundled SQLite already uses.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 sha2 = "0.11"
+# Not `iroh-mdns-address-lookup` around it: that one cannot say which networks to use.
+swarm-discovery = "0.6.6"
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-tungstenite = "0.30"

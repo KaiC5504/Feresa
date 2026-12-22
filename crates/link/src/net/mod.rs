@@ -217,8 +217,6 @@ struct State {
     nearby: HashMap<PeerId, Nearby>,
     /// Counts the times discovery started.
     search: u64,
-    /// This search found a device there was no room for.
-    turned_away: bool,
     /// Wakes `tell_late`.
     late: Arc<Notify>,
     closing: Option<Shared<BoxFuture<'static, ()>>>,

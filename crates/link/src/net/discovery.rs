@@ -1,20 +1,24 @@
 //! Finding the other devices on this network, with mDNS.
 
+use std::collections::BTreeMap;
+use std::fmt;
 use std::future::pending;
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
-use futures_util::StreamExt;
-use iroh::Watcher;
-use iroh::address_lookup::{AddressLookup, EndpointData, EndpointInfo, UserData};
-use iroh_mdns_address_lookup::{DiscoveryEvent, MdnsAddressLookup};
+use iroh::address_lookup::{AddressLookup, EndpointData, UserData};
+use iroh::{EndpointId, Watcher};
+use swarm_discovery::{Discoverer, DropGuard, IpClass};
+use tokio::sync::mpsc;
 use tokio::time::{Duration, Instant, sleep};
 
 use super::{Bind, FIRST_RETRY, Inner, State};
 use crate::{LinkEvent, PeerId};
 
-/// The default asks the network every 0.7 seconds for as long as Feresa runs.
+/// What Feresa is called on the network.
+const SERVICE: &str = "feresa";
+/// Devices ask the network this often for as long as Feresa runs.
 const DISCOVERY: Duration = Duration::from_secs(3);
 /// How often discovery starts anew. One packet that is too long ends it for good on Windows, and
 /// nothing tells.
@@ -28,6 +32,8 @@ const NEARBY: usize = 64;
 /// nothing, and the core may be slow to take them in.
 const STANDS: Duration = Duration::from_secs(1);
 
+/// Where an announcement carries the user data.
+const USER_DATA: &str = "user-data";
 /// Marks a device with pairing open in what it announces.
 const PAIRING: &str = "feresa:";
 
@@ -67,7 +73,6 @@ impl State {
                 return;
             }
             if self.nearby.len() >= NEARBY && !self.peers.contains_key(&id) {
-                self.turned_away = true;
                 return;
             }
         }
@@ -120,13 +125,6 @@ impl State {
 
     fn start_search(&mut self) {
         self.search += 1;
-        self.turned_away = false;
-    }
-
-    /// Whether a device that was turned away would get in now. It is heard of again only in a new
-    /// search.
-    fn missed_one(&self) -> bool {
-        self.turned_away && self.nearby.len() < NEARBY
     }
 
     /// Forgets the devices only an earlier search found.
@@ -142,7 +140,7 @@ impl State {
 
 impl Inner {
     /// Announces this device and listens to what others announce. Starts anew now and then, and
-    /// whenever this device's addresses change: mDNS stays on the network it was started on.
+    /// whenever this device's addresses change: mDNS stays on the networks it was started on.
     pub(super) async fn discover(self: Arc<Self>) {
         self.spawn(self.clone().tell_late());
         let mut addresses = self.endpoint.watch_addr();
@@ -151,7 +149,7 @@ impl Inner {
             self.state().start_search();
             tokio::select! {
                 () = self.listen() => {}
-                () = self.missed_one() => {}
+                () = self.clear_up() => {}
                 () = sleep(LOOK_AGAIN) => {}
                 () = self.look_again.notified() => {}
                 // One change of network is several changes of address.
@@ -160,16 +158,11 @@ impl Inner {
         }
     }
 
-    /// Clears up after the last search, and waits until this one missed a device.
-    async fn missed_one(&self) {
-        loop {
-            sleep(SHOW_UP).await;
-            let mut state = self.state();
-            state.forget_missing();
-            if state.missed_one() {
-                return;
-            }
-        }
+    /// Forgets what the last search found and this one did not.
+    async fn clear_up(&self) {
+        sleep(SHOW_UP).await;
+        self.state().forget_missing();
+        pending().await
     }
 
     async fn tell_late(self: Arc<Self>) {
@@ -192,39 +185,81 @@ impl Inner {
     async fn search(&self) -> io::Result<()> {
         let lookup = self.endpoint.address_lookup().map_err(io::Error::other)?;
         lookup.clear();
-        let mdns = MdnsAddressLookup::builder()
-            .discovery_cadence(DISCOVERY)
-            .build(self.endpoint.id())
+        let (hear, mut heard) = mpsc::unbounded_channel();
+        let own = self.endpoint.id();
+        let mdns = Discoverer::new_interactive(SERVICE.into(), own.to_z32())
+            .with_cadence(DISCOVERY)
+            .with_ip_class(IpClass::V4Only)
+            .with_multicast_interfaces_v4(networks(self.endpoint.addr().ip_addrs()))
+            .with_callback(move |id, peer| {
+                let Ok(id) = EndpointId::from_z32(id) else {
+                    return;
+                };
+                if id == own {
+                    return;
+                }
+                let now = (!peer.is_expiry()).then(|| {
+                    let addresses = peer.addrs().iter().map(|&it| it.into());
+                    said(addresses, peer.txt_attribute(USER_DATA).flatten())
+                });
+                // Fails only when this search is over.
+                let _ = hear.send((PeerId(*id.as_bytes()), now));
+            })
+            .spawn(&self.runtime)
             .map_err(io::Error::other)?;
-        let mut events = mdns.subscribe().await;
         lookup.add(Announcer(mdns));
         if self.state().events.is_none() {
             // The link closed meanwhile, and may have cleared the lookups before this one came.
             lookup.clear();
         }
-        while let Some(event) = events.next().await {
-            let (id, now) = match event {
-                DiscoveryEvent::Discovered { endpoint_info, .. } => {
-                    (endpoint_info.endpoint_id, Some(said(&endpoint_info)))
-                }
-                DiscoveryEvent::Expired { endpoint_id } => (endpoint_id, None),
-                _ => continue,
-            };
-            self.state().announced(PeerId(*id.as_bytes()), now);
+        while let Some((id, now)) = heard.recv().await {
+            self.state().announced(id, now);
         }
         Ok(())
     }
 }
 
-/// Announces only. Looking a device up through mDNS too would keep its next announcement from
-/// the subscriber, and with it that the device opened pairing.
-#[derive(Debug)]
-struct Announcer(MdnsAddressLookup);
+/// Announces what the endpoint publishes, until it is dropped.
+struct Announcer(DropGuard);
 
 impl AddressLookup for Announcer {
     fn publish(&self, data: &EndpointData) {
-        self.0.publish(data);
+        self.0.remove_all();
+        let mut ports = BTreeMap::<u16, Vec<IpAddr>>::new();
+        for address in data.ip_addrs().filter(|it| Bind::Lan.reaches(it)) {
+            ports.entry(address.port()).or_default().push(address.ip());
+        }
+        for (port, ips) in ports {
+            self.0.add(port, ips);
+        }
+        if let Some(data) = data.user_data() {
+            let set = self
+                .0
+                .set_txt_attribute(USER_DATA.into(), Some(data.to_string()));
+            set.expect("user data fits in an attribute");
+        }
     }
+}
+
+impl fmt::Debug for Announcer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Announcer")
+    }
+}
+
+/// This device's own address on every network it is on. Windows alone would pick one of them, and
+/// with a VPN or a mobile hotspot that is not the Wi-Fi.
+fn networks<'a>(addresses: impl Iterator<Item = &'a SocketAddr>) -> Vec<Ipv4Addr> {
+    let reached = addresses.filter(|it| Bind::Lan.reaches(it));
+    let mut networks: Vec<_> = reached
+        .filter_map(|it| match it.ip() {
+            IpAddr::V4(ip) => Some(ip),
+            IpAddr::V6(_) => None,
+        })
+        .collect();
+    networks.sort_unstable();
+    networks.dedup();
+    networks
 }
 
 pub(super) fn announcement(name: &str) -> UserData {
@@ -234,20 +269,16 @@ pub(super) fn announcement(name: &str) -> UserData {
     data.expect("the name was cut to fit")
 }
 
-fn said(info: &EndpointInfo) -> Said {
-    let data = info.data.user_data();
-    let pairing = data.and_then(|it| it.as_ref().strip_prefix(PAIRING));
-    let addresses = info.data.ip_addrs().filter(|it| Bind::Lan.reaches(it));
+fn said(addresses: impl Iterator<Item = SocketAddr>, user_data: Option<&str>) -> Said {
+    let pairing = user_data.and_then(|it| it.strip_prefix(PAIRING));
     Said {
-        addresses: addresses.copied().collect(),
+        addresses: addresses.filter(|it| Bind::Lan.reaches(it)).collect(),
         pairing: pairing.map(str::to_owned),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use iroh::{SecretKey, TransportAddr};
-    use tokio::sync::mpsc;
     use tokio::time::advance;
 
     use super::super::Peer;
@@ -267,11 +298,8 @@ mod tests {
 
     /// What a device with this user data looks like to the others.
     fn seen(data: Option<&str>) -> Said {
-        let id = SecretKey::from_bytes(&[2; 32]).public();
         let public = ([8, 8, 8, 8], 20_000).into();
-        let mut info = EndpointData::from_iter([address(), public].map(TransportAddr::Ip));
-        info.set_user_data(data.map(|it| it.parse().unwrap()));
-        said(&EndpointInfo::from_parts(id, info))
+        said([address(), public].into_iter(), data)
     }
 
     fn made_up(number: u16) -> PeerId {
@@ -402,21 +430,33 @@ mod tests {
     }
 
     #[test]
-    fn a_device_turned_away_is_searched_for_once_there_is_room() {
+    fn every_network_in_the_house_is_searched_once() {
+        let addresses = [
+            ([100, 86, 9, 76], 20_000),
+            ([192, 168, 137, 1], 20_000),
+            ([192, 168, 0, 58], 20_000),
+            ([192, 168, 0, 58], 30_000),
+            ([8, 8, 8, 8], 20_000),
+        ]
+        .map(SocketAddr::from);
+        let searched = networks(addresses.iter());
+        assert_eq!(
+            searched,
+            [[192, 168, 0, 58], [192, 168, 137, 1]].map(Ipv4Addr::from)
+        );
+    }
+
+    #[test]
+    fn a_device_turned_away_gets_in_once_there_is_room() {
         let (mut state, _told) = state();
         for id in (0..NEARBY as u16).map(made_up) {
             state.announced(id, Some(seen(None)));
         }
-        state.announced(made_up(0), None);
-        assert!(!state.missed_one(), "nobody was turned away");
-        state.announced(made_up(0), Some(seen(None)));
-
         state.announced(PC, Some(seen(None)));
-        assert!(!state.missed_one(), "there is no room yet");
+        assert_eq!(state.addresses(PC), []);
         state.announced(made_up(0), None);
-        assert!(state.missed_one());
-        state.start_search();
-        assert!(!state.missed_one());
+        state.announced(PC, Some(seen(None)));
+        assert_eq!(state.addresses(PC), [address()]);
     }
 
     #[tokio::test]
