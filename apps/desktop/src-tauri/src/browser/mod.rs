@@ -4,6 +4,8 @@ mod address;
 mod area;
 mod cdp;
 mod cookies;
+#[cfg_attr(not(test), expect(dead_code))]
+mod fetch;
 mod files;
 mod find;
 mod keys;
