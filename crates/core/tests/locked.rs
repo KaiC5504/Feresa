@@ -2185,14 +2185,6 @@ async fn a_failed_read_of_the_place_neither_refuses_a_stop_nor_parks_a_turn() {
         })
         .await;
     lab.sql(&running, HIDE_PLACES).await;
-    client
-        .call::<ThreadStop>(ThreadStopParams {
-            thread_id: lab.thread.clone(),
-        })
-        .await
-        .unwrap();
-    agent.until_input(|input| *input == Input::Stop).await;
-
     agent.exits().await;
     let deadline = Instant::now() + TIMEOUT;
     while notices(&lab.stored(&running).await.1).is_empty() {
@@ -2206,8 +2198,18 @@ async fn a_failed_read_of_the_place_neither_refuses_a_stop_nor_parks_a_turn() {
         })
         .await
         .unwrap();
-    let next = script.agent().await;
+    let mut next = script.agent().await;
     assert!(next.spec.continue_interrupted);
+
+    lab.sql(&running, HIDE_PLACES).await;
+    client
+        .call::<ThreadStop>(ThreadStopParams {
+            thread_id: lab.thread.clone(),
+        })
+        .await
+        .unwrap();
+    next.until_input(|input| *input == Input::Stop).await;
+    lab.sql(&running, SHOW_PLACES).await;
     next.obey();
     running.stop(Stop::Quit).await;
 }

@@ -124,8 +124,9 @@ pub enum Output {
     Taken(ItemId),
     /// The agent dropped a message it was given before it started on it.
     Dropped(ItemId),
-    /// The owner stopped a message the agent had not started on, so no other agent is given it.
-    Stopped(ItemId),
+    /// The agent was given `Stop`. The message is the one its turn was for, when it had not started
+    /// on it; no other agent is given that one.
+    Stopped(Option<ItemId>),
     /// The agent's answer to a context report request, after each turn or when asked; `None`
     /// when it refused.
     Context(Option<ContextReport>),
