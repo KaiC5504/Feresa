@@ -791,6 +791,8 @@ fn devices_changed_event() {
     let devices = event::<OnDevicesChanged>("event_devices_changed.json");
     let online: Vec<_> = devices.devices.iter().map(|d| d.online).collect();
     assert_eq!(online, [true, false]);
+    let kinds: Vec<_> = devices.devices.iter().map(|d| d.kind).collect();
+    assert_eq!(kinds, [DeviceKind::Laptop, DeviceKind::Desktop]);
     let pairing = devices.pairing.expect("pairing is open");
     assert_eq!(pairing.failed, None);
     let confirm = pairing.confirm.expect("a device is picked");
@@ -814,6 +816,23 @@ fn move_changed_event() {
     assert!(matches!(failed, MovePhase::Failed { .. }));
     let handing: MovePhase = round_trip(&json!({ "type": "handing_over" }));
     assert_eq!(handing, MovePhase::HandingOver);
+}
+
+#[test]
+fn a_move_on_the_device_it_comes_to() {
+    let moving = event::<OnMoveChanged>("event_move_arriving.json");
+    let arriving = moving.arriving.expect("the session comes here");
+    assert_eq!(arriving.project_id, Some(ProjectId("p1".into())));
+
+    let sent_along: Arrival = round_trip(&json!({ "title": "Fix the login", "project": "Feresa" }));
+    assert_eq!(sent_along.project_id, None);
+}
+
+#[test]
+fn a_device_without_a_kind_reads_as_a_desktop() {
+    let device: Device =
+        serde_json::from_value(json!({ "id": "5f0c", "name": "Laptop", "online": true })).unwrap();
+    assert_eq!(device.kind, DeviceKind::Desktop);
 }
 
 #[test]

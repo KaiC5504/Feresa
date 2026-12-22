@@ -206,6 +206,37 @@ describe("fake connection", () => {
       await expect(conn.request("session.take", { session_id: "toast" })).rejects.toMatchObject({ code: "conflict" });
     });
 
+    it("says when a move came to its phase", async () => {
+      const { conn, laptop } = await open();
+      const started = await conn.request("session.move", { session_id: "toast", device_id: laptop.id });
+      expect(started.updated_ms).toBe(Date.now());
+      await vi.runAllTimersAsync();
+      expect((await conn.request("move.list", {}))[0]?.updated_ms).toBe(Date.now());
+    });
+
+    it("takes a session still on its way here", async () => {
+      const conn = createFakeConnection({
+        ...fixtures,
+        moves: [
+          {
+            id: "m1",
+            session_id: "from-pc",
+            device_id: "9b3e",
+            device: "PC",
+            phase: { type: "handing_over" },
+            updated_ms: 0,
+            left_out: [],
+            arriving: { title: "Fix the login", project: "Sona" },
+          },
+        ],
+      });
+      const taken = await conn.request("session.take", { session_id: "from-pc" });
+      expect(taken).toMatchObject({ id: "from-pc", title: "Fix the login" });
+      expect(taken.place).toBeUndefined();
+      expect((await conn.request("project.list", {})).find((p) => p.id === taken.project_id)?.name).toBe("Sona");
+      expect(await conn.request("move.list", {})).toMatchObject([{ id: "m1", phase: { type: "done" } }]);
+    });
+
     it("cancels a move only while it waits", async () => {
       const { conn, laptop } = await open();
       const phases: string[] = [];
