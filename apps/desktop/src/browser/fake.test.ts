@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createFakeBrowser } from "./fake";
-import type { Download, PageAsk, PageKey, PageState } from "./shell";
+import type { Download, OpenedPage, PageAsk, PageKey, PageState } from "./shell";
 
 const page: PageState = {
   id: "p1",
@@ -35,7 +35,7 @@ describe("fake browser", () => {
 
   it("each_event_reaches_its_handler_until_it_is_dropped", () => {
     const { emit, ...browser } = createFakeBrowser();
-    const opened = { id: "popup-1", opener: "p1", url: "https://example.com/", behind: false };
+    const opened: OpenedPage = { id: "popup-1", opener: "p1", url: "https://example.com/", behind: false };
     const key: PageKey = { page: "p1", code: "KeyT", ctrl: true, shift: false, alt: false };
     const ask: PageAsk = { id: 1, page: "p1", kind: "permission", site: "https://example.com", permission: "camera" };
     const download: Download = {
@@ -53,6 +53,7 @@ describe("fake browser", () => {
       [browser.onKey, () => emit.key(key), [key]],
       [browser.onPressed, () => emit.pressed(), []],
       [browser.onAsk, () => emit.ask(ask), [ask]],
+      [browser.onAskGone, () => emit.askGone(1), [1]],
       [browser.onDownload, () => emit.download(download), [download]],
       [browser.onNotice, () => emit.notice("Sign-ins put back."), ["Sign-ins put back."]],
     ];

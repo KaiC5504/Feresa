@@ -62,6 +62,8 @@ describe("tauri host", () => {
     await browser.open("p1", "localhost:5173", 340);
     await browser.place("p1", area);
     await browser.place(null);
+    await browser.focus("p1");
+    await browser.focus(null);
     await browser.holes([hole]);
     await browser.still("p1");
     await browser.go("p1", "example.com");
@@ -81,6 +83,8 @@ describe("tauri host", () => {
       ["browser_open", { id: "p1", address: "localhost:5173", scroll: 340 }],
       ["browser_place", { id: "p1", area }],
       ["browser_place", { id: null }],
+      ["browser_focus", { id: "p1" }],
+      ["browser_focus", { id: null }],
       ["browser_holes", { holes: [hole] }],
       ["browser_still", { id: "p1" }],
       ["browser_go", { id: "p1", typed: "example.com" }],
@@ -107,7 +111,7 @@ describe("tauri host", () => {
   it("browser_events_come_by_their_own_names", () => {
     listen.mockResolvedValue(() => {});
     const { browser } = createTauriHost();
-    const names = ["state", "opened", "closed", "key", "pressed", "ask", "download", "notice"];
+    const names = ["state", "opened", "closed", "key", "pressed", "ask", "ask_gone", "download", "notice"];
     const handlers = names.map(() => vi.fn());
 
     [
@@ -117,6 +121,7 @@ describe("tauri host", () => {
       browser.onKey,
       browser.onPressed,
       browser.onAsk,
+      browser.onAskGone,
       browser.onDownload,
       browser.onNotice,
     ].forEach((on, i) => on(handlers[i]!));

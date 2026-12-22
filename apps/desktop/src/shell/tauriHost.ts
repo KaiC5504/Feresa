@@ -34,6 +34,7 @@ function createTauriBrowser(): BrowserShell {
   return {
     open: (id, address, scroll) => command("browser_open", { id, address, scroll }),
     place: (id, area) => command("browser_place", { id, area }),
+    focus: (id) => command("browser_focus", { id }),
     holes: (holes) => command("browser_holes", { holes }),
     still: async (id) => (await command<string | null>("browser_still", { id })) ?? undefined,
     go: (id, typed) => command("browser_go", { id, typed }),
@@ -54,6 +55,7 @@ function createTauriBrowser(): BrowserShell {
     onKey: (handler) => subscribe("feresa://browser/key", handler),
     onPressed: (handler) => subscribe<null>("feresa://browser/pressed", () => handler()),
     onAsk: (handler) => subscribe("feresa://browser/ask", handler),
+    onAskGone: (handler) => subscribe("feresa://browser/ask_gone", handler),
     onDownload: (handler) => subscribe("feresa://browser/download", handler),
     onNotice: (handler) => subscribe("feresa://browser/notice", handler),
   };

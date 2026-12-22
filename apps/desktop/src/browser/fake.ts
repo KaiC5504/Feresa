@@ -1,15 +1,16 @@
-import type { BrowserShell, Download, PageAsk, PageKey, PageState } from "./shell";
+import type { BrowserShell, Download, OpenedPage, PageAsk, PageKey, PageState } from "./shell";
 
 export type FakeBrowser = BrowserShell & {
   /** Each call's method and arguments. */
   calls: [string, ...unknown[]][];
   emit: {
     state(state: PageState): void;
-    opened(page: { id: string; opener: string; url: string; behind: boolean }): void;
+    opened(page: OpenedPage): void;
     closed(id: string): void;
     key(key: PageKey): void;
     pressed(): void;
     ask(ask: PageAsk): void;
+    askGone(ask: number): void;
     download(download: Download): void;
     notice(text: string): void;
   };
@@ -46,11 +47,12 @@ function finished(id: string, url: string, can_go_back: boolean): PageState {
 export function createFakeBrowser(): FakeBrowser {
   const calls: FakeBrowser["calls"] = [];
   const state = channel<PageState>();
-  const opened = channel<{ id: string; opener: string; url: string; behind: boolean }>();
+  const opened = channel<OpenedPage>();
   const closed = channel<string>();
   const key = channel<PageKey>();
   const pressed = channel<void>();
   const ask = channel<PageAsk>();
+  const askGone = channel<number>();
   const download = channel<Download>();
   const notice = channel<string>();
 
@@ -69,6 +71,7 @@ export function createFakeBrowser(): FakeBrowser {
       key: key.emit,
       pressed: pressed.emit,
       ask: ask.emit,
+      askGone: askGone.emit,
       download: download.emit,
       notice: notice.emit,
     },
@@ -78,6 +81,9 @@ export function createFakeBrowser(): FakeBrowser {
     },
     async place(...args) {
       calls.push(["place", ...args]);
+    },
+    async focus(...args) {
+      calls.push(["focus", ...args]);
     },
     async holes(...args) {
       calls.push(["holes", ...args]);
@@ -133,6 +139,7 @@ export function createFakeBrowser(): FakeBrowser {
     onKey: key.on,
     onPressed: (handler) => pressed.on(() => handler()),
     onAsk: ask.on,
+    onAskGone: askGone.on,
     onDownload: download.on,
     onNotice: notice.on,
   };
