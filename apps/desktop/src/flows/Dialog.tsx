@@ -212,7 +212,12 @@ export function DeleteWorktreeDialog(props: {
         </>
       }
     >
-      <p>Its chats and its worktree folder are removed.</p>
+      <Show
+        when={check.state === "ready" && check().shared}
+        fallback={<p>Its chats and its worktree folder are removed.</p>}
+      >
+        <p>Its chats are removed. Its worktree folder stays: another session works in it.</p>
+      </Show>
       <Show when={worktree()}>
         {(w) => (
           <ul class="dialog-losses">

@@ -240,7 +240,10 @@ pub(super) async fn delete_check(
     let session = ctx.core.session(&params.session_id).await?;
     let session = with_its_branch(&ctx.core, session).await;
     if shares_worktree(&ctx.core, &session).await? {
-        return Ok(DeleteCheck { worktree: None });
+        return Ok(DeleteCheck {
+            worktree: None,
+            shared: true,
+        });
     }
     let id = params.session_id;
     let kept = ctx
@@ -255,7 +258,10 @@ pub(super) async fn delete_check(
             branch_kept: kept,
             ..check
         });
-    Ok(DeleteCheck { worktree })
+    Ok(DeleteCheck {
+        worktree,
+        shared: false,
+    })
 }
 
 pub(super) async fn delete(

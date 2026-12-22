@@ -1102,6 +1102,13 @@ async fn a_folder_another_session_works_in_is_never_deleted() {
 
     let second = start(config(), base_router()).await.unwrap();
     let mut b = client(second.port, &second.token).await;
+    let check = b
+        .call::<SessionDeleteCheck>(SessionDeleteCheckParams {
+            session_id: old.id.clone(),
+        })
+        .await
+        .unwrap();
+    assert!(check.shared && check.worktree.is_none());
     b.call::<SessionDelete>(SessionDeleteParams {
         session_id: old.id.clone(),
         delete_branch: true,

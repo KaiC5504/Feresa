@@ -1124,6 +1124,19 @@ describe("deleting a worktree session", () => {
     view.getByText("Its branch stays.");
   });
 
+  it("a_worktree_another_session_works_in_is_said_to_stay", async () => {
+    const { conn, view } = show(fixtures);
+    const request = conn.request.bind(conn);
+    conn.request = async (name, params) =>
+      name === "session.delete_check" ? { shared: true } : request(name, params);
+    await settle();
+    const dialog = await ask(view, /Windows toast when done/);
+    await settle();
+    dialog.getByText("Its chats are removed. Its worktree folder stays: another session works in it.");
+    expect(dialog.queryByRole("checkbox")).toBeNull();
+    dialog.getByRole("button", { name: "Delete session" });
+  });
+
   it("a_refused_delete_asks_again_what_would_be_lost", async () => {
     const { conn, view } = show(fixtures);
     await settle();

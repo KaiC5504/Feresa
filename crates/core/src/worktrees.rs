@@ -371,6 +371,11 @@ fn last_line(stderr: &[u8]) -> String {
         .rev()
         .map(str::trim)
         .find(|line| !line.is_empty())
+        .map(|line| {
+            line.strip_prefix("fatal: ")
+                .or_else(|| line.strip_prefix("error: "))
+                .unwrap_or(line)
+        })
         .unwrap_or("git gave no reason.")
         .to_owned()
 }
@@ -944,12 +949,17 @@ async fn delete_once(folder: &Path) -> anyhow::Result<std::io::Result<()>> {
 }
 
 /// Deletes a folder `remove` had to leave; `false` when it is still held. A folder that is a
-/// worktree again is someone's new one, and stays.
+/// worktree again, or a clone, is someone's new one, and stays.
 pub async fn delete_leftover(folder: &Path) -> anyhow::Result<bool> {
     if project_of(folder).is_none() {
         return Ok(true);
     }
-    if folder.join(".git").exists() {
+    let git = folder.join(".git");
+    // A worktree has a `.git` file; a folder there is a repository of its own.
+    if git.is_dir() {
+        return Ok(true);
+    }
+    if git.exists() {
         let Some(repo) = project_repo(folder) else {
             return Ok(false);
         };
@@ -1560,13 +1570,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_leftover_that_is_a_worktree_again_stays() {
+    async fn a_leftover_that_is_a_worktree_or_a_clone_again_stays() {
         let folders = tempfile::tempdir().unwrap();
         let project = project_in(folders.path());
         let session = worktree_session(&project).await;
         let workdir = Path::new(&session.workdir);
         assert!(delete_leftover(workdir).await.unwrap());
         assert!(workdir.join(".git").exists());
+
+        // Without git's record of it, it is what the delete left.
+        std::fs::write(workdir.join(".git"), "gitdir: nowhere").unwrap();
+        let root = Path::new(&project.path).join(".git").join("worktrees");
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(delete_leftover(workdir).await.unwrap());
+        assert!(!workdir.exists());
+
+        std::fs::create_dir_all(workdir).unwrap();
+        git_in(workdir, &["init", "-q"]);
+        std::fs::write(workdir.join("work.txt"), "mine").unwrap();
+        assert!(delete_leftover(workdir).await.unwrap());
+        assert!(workdir.join("work.txt").exists());
     }
 
     #[tokio::test]
