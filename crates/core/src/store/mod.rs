@@ -65,6 +65,7 @@ impl Store {
         };
         let migrated = migrations::migrate(&mut db)?;
         sessions::create_branch_table(&db)?;
+        sessions::create_left_active_table(&db)?;
         threads::create_background_table(&db)?;
         // A new database holds nothing worth a copy yet.
         let saved = !existed || (backed_up && migrated == 0);
@@ -245,6 +246,7 @@ pub(crate) mod testing {
         db.pragma_update(None, "foreign_keys", true).unwrap();
         migrations::migrate(&mut db).unwrap();
         sessions::create_branch_table(&db).unwrap();
+        sessions::create_left_active_table(&db).unwrap();
         threads::create_background_table(&db).unwrap();
         db
     }

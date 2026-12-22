@@ -7,11 +7,12 @@ import { type Activity, createActivity, quiet } from "./idle";
 import { countWorking, type Going } from "./sessions";
 
 /** "2 agents working, 1 session moving, 1 terminal", for the confirm before the core restarts. */
-export function runningSummary(agents: number, terminals: number, moves = 0): string {
+export function runningSummary(agents: number, terminals: number, moves = 0, deletes = 0): string {
   const parts: string[] = [];
   if (agents > 0) parts.push(`${agents} ${agents === 1 ? "agent" : "agents"} working`);
   if (moves > 0) parts.push(`${moves} ${moves === 1 ? "session" : "sessions"} moving`);
   if (terminals > 0) parts.push(`${terminals} ${terminals === 1 ? "terminal" : "terminals"}`);
+  if (deletes > 0) parts.push(`${deletes} ${deletes === 1 ? "session" : "sessions"} being deleted`);
   return parts.join(", ");
 }
 
@@ -106,6 +107,8 @@ export function createUpdater(
     activity?: Activity;
     /** The sessions on their way to another device or from one. */
     moving?: () => Going[];
+    /** Something the owner has yet to read that the next window would not show. */
+    unread?: () => boolean;
   } = {},
 ): Updater {
   const [ready, setReady] = createSignal<UpdateReady>();
@@ -194,7 +197,8 @@ export function createUpdater(
   createEffect(() => {
     if (!waiting()) return;
     const timer = setInterval(() => {
-      if (applying || !quiet(activity.moment())) return;
+      // How a delete ended is told only in this window.
+      if (applying || state.beingDeleted() > 0 || options.unread?.() || !quiet(activity.moment())) return;
       const built = ready()?.built_ms;
       // Once relaunched this window is on its way out, so it never tries again.
       applying = true;
@@ -218,7 +222,7 @@ export function createUpdater(
       sessions.map((s) => conn.request("terminal.list", { session_id: s.id }).catch(() => [])),
     );
     const terminals = lists.flat().filter((t) => t.status === "running").length;
-    return runningSummary(agents, terminals, moving().length);
+    return runningSummary(agents, terminals, moving().length, state.beingDeleted());
   }
 
   const nothingInTheWay = async () => (ready()?.seamless ? !breaksMove() : (await running()) === "");

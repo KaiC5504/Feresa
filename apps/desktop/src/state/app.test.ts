@@ -5,7 +5,7 @@ import { fixtures } from "../dev/fixtures";
 import type { Project } from "../protocol/Project";
 import type { Session } from "../protocol/Session";
 import type { Thread } from "../protocol/Thread";
-import { RpcFailure } from "../client/connection";
+import { NotConnected, RpcFailure } from "../client/connection";
 import { type AppState, createAppState, holdSends, StartFailed, type TabRef } from "./app";
 import { newTabEntries } from "../flows/NewChat";
 import { chatDraftKey, returnedTo } from "../chat/drafts";
@@ -826,6 +826,82 @@ describe("app state", () => {
     const used = state.sessions().find((s) => s.id === state.thread(threadId)?.session_id);
     expect(used?.id).not.toBe(left);
     expect(used?.archived).toBe(false);
+  });
+
+  it("a_start_waits_for_the_deletes_in_its_project_so_the_branch_name_is_free", async () => {
+    const issue = { kind: "issue" as const, number: 9, title: "Cleanup", url: "https://github.com/kaic/feresa/issues/9" };
+    const { conn, hold, release } = heldReplies(["session.delete"]);
+    const { state } = start(undefined, conn);
+    await settle();
+    hold();
+    const deleted = state.deleteSession("worktree-cleanup", { deleteBranch: true, force: false });
+    expect(state.sessions().some((s) => s.id === "worktree-cleanup")).toBe(false);
+    // As the core has it until the delete is done.
+    conn.emit("session.changed", fixtures.sessions.find((s) => s.id === "worktree-cleanup")!);
+    expect(state.sessions().some((s) => s.id === "worktree-cleanup")).toBe(false);
+
+    const picks = { worktree: true, agent: "claude" as const, text: "Hi", images: [], mentions: [] };
+    const again = state.startSession("feresa", { ...picks, from: issue });
+    const elsewhere = state.startSession("canvasalert", picks);
+    await elsewhere.made;
+    expect(called(conn, "session.create").map((c) => c.params)).toEqual([
+      expect.objectContaining({ project_id: "canvasalert" }),
+    ]);
+    release();
+    await deleted;
+    await (await again.made).sent;
+    expect(called(conn, "session.create")).toHaveLength(2);
+  });
+
+  it("a_start_never_reuses_a_session_being_deleted", async () => {
+    const conn = createFakeConnection({ projects: [project("p1", "Feresa")], sessions: [], threads: [], snapshots: {} });
+    const request = conn.request.bind(conn);
+    let refuse = true;
+    let release!: () => void;
+    conn.request = async (method, params) => {
+      if (method === "thread.create" && refuse) {
+        refuse = false;
+        throw new Error("No room");
+      }
+      if (method === "session.delete") await new Promise<void>((resolve) => (release = resolve));
+      return request(method, params);
+    };
+    const { state } = start(undefined, conn);
+    await settle();
+    const plain = { worktree: false, agent: "claude" as const, text: "Hi", images: [], mentions: [] };
+    await expect(state.startSession("p1", plain).made).rejects.toThrow("No room");
+    const left = state.sessions()[0]!.id;
+    const deleted = state.deleteSession(left);
+    const again = await state.startSession("p1", plain).made;
+    expect(again.sessionId).not.toBe(left);
+    release();
+    await deleted;
+    expect(state.sessions().map((s) => s.id)).toEqual([again.sessionId]);
+  });
+
+  it.each([true, false])("a_delete_whose_answer_is_lost_is_settled_by_the_next_lists", async (done) => {
+    const conn = createFakeConnection(fixtures);
+    const request = conn.request.bind(conn);
+    conn.request = async (method, params) => {
+      if (method !== "session.delete") return request(method, params);
+      if (done) await request(method, params);
+      conn.setState("connecting");
+      throw new NotConnected("the connection to the core dropped");
+    };
+    // The event is lost with the connection.
+    const on = conn.on.bind(conn);
+    conn.on = (event, handler) => (event === "session.removed" ? () => {} : on(event, handler));
+    const { state } = start(undefined, conn);
+    await settle();
+    const outcome = state.deleteSession("snooze").then(
+      () => "deleted",
+      (error: Error) => error.message,
+    );
+    await settle();
+    expect(state.sessions().some((s) => s.id === "snooze")).toBe(false);
+    conn.setState("open");
+    expect(await outcome).toBe(done ? "deleted" : "the connection to the core dropped");
+    expect(state.sessions().some((s) => s.id === "snooze")).toBe(!done);
   });
 
   it("a_plain_start_never_reuses_a_failed_start_from_an_issue", async () => {

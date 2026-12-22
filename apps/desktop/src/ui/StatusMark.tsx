@@ -63,7 +63,15 @@ export function StatusMark(props: {
         {(now) => {
           const changed = shown;
           shown = true;
-          return <g classList={{ "status-mark-changed": changed }}>{shapes[now]()}</g>;
+          return (
+            <g
+              classList={{ "status-mark-changed": changed }}
+              // Left on, it would play again whenever the row is moved in the page.
+              onAnimationEnd={(event) => event.currentTarget.classList.remove("status-mark-changed")}
+            >
+              {shapes[now]()}
+            </g>
+          );
         }}
       </Show>
     </svg>

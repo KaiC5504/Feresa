@@ -292,34 +292,41 @@ impl Client {
     }
 }
 
-/// Text without CSI and OSC sequences.
+/// Text without CSI and OSC sequences. Every wait runs it over the whole output again, so it
+/// copies the text between them in one go.
 fn plain(raw: &str) -> String {
     let mut text = String::with_capacity(raw.len());
-    let mut chars = raw.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c != '\x1b' {
-            text.push(c);
-            continue;
-        }
-        match chars.next() {
-            Some('[') => {
-                for c in chars.by_ref() {
-                    if ('\x40'..='\x7e').contains(&c) {
-                        break;
-                    }
-                }
-            }
-            Some(']') => {
-                while let Some(c) = chars.next() {
-                    if c == '\x07' || (c == '\x1b' && chars.next_if_eq(&'\\').is_some()) {
-                        break;
-                    }
-                }
-            }
-            _ => {}
-        }
+    let mut rest = raw;
+    while let Some(at) = rest.find('\x1b') {
+        text.push_str(&rest[..at]);
+        rest = after_sequence(&rest[at + 1..]);
     }
+    text.push_str(rest);
     text
+}
+
+/// What follows the escape sequence whose escape character stood right before `rest`.
+fn after_sequence(rest: &str) -> &str {
+    let mut chars = rest.chars();
+    match chars.next() {
+        Some('[') => {
+            chars.find(|c| ('\x40'..='\x7e').contains(c));
+        }
+        Some(']') => {
+            while let Some(c) = chars.next() {
+                if c == '\x07' {
+                    break;
+                }
+                if c == '\x1b'
+                    && let Some(after) = chars.as_str().strip_prefix('\\')
+                {
+                    return after;
+                }
+            }
+        }
+        _ => {}
+    }
+    chars.as_str()
 }
 
 fn make_dir(parent: &Path, name: &str) -> PathBuf {
@@ -751,6 +758,7 @@ async fn deleting_a_worktree_session_ends_its_terminals_before_the_folder_goes()
             session_id: session.id.clone(),
             delete_branch: true,
             force: true,
+            agreed: None,
         })
         .await
         .unwrap();

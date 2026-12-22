@@ -17,8 +17,9 @@ branch?: string, pinned: boolean, archived: boolean, status: SessionStatus,
  */
 unread: boolean, 
 /**
- * Its place among all sessions, which orders its project's list: lower comes first. A new
- * session comes before every other.
+ * Its place among all sessions, which orders each group (active, done, idle) of its project's
+ * list: lower comes first. A new session, and one that joins another group, comes before
+ * every other.
  */
 position: number, 
 /**

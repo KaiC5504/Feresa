@@ -478,6 +478,7 @@ impl ThreadTask {
             listed,
             version,
         });
+        self.restore_background().await;
         if listed_commands && self.carrying_on() {
             self.nothing_to_carry_on().await;
         } else {
@@ -1793,6 +1794,27 @@ impl ThreadTask {
         }
         self.set_idle(agents == 0);
         moves::turn_ended(&self.core, &self.session_id);
+    }
+
+    /// The count is kept only as long as a core runs, so one that takes an agent over sets it again.
+    async fn restore_background(&mut self) {
+        let agents = self.state.meta.background_agents;
+        if agents == 0 {
+            return;
+        }
+        let id = self.id.clone();
+        let saved = self
+            .core
+            .commit(move |db, out| {
+                if let Some(change) = threads::restore_background(db, &id, agents)? {
+                    change.announce(out);
+                }
+                Ok(())
+            })
+            .await;
+        if let Err(err) = saved {
+            tracing::error!(thread = %self.id.0, "restoring the chat's background agents failed: {err:#}");
+        }
     }
 
     /// Background agents and commands live in the agent's process, so they end with it.

@@ -1,7 +1,7 @@
-import { createResource, createSignal, createUniqueId, For, type JSX, Show } from "solid-js";
+import { createEffect, createResource, createSignal, createUniqueId, For, type JSX, on, onCleanup, Show } from "solid-js";
 import type { DeleteCheck } from "../protocol/DeleteCheck";
 import type { Session } from "../protocol/Session";
-import { messageOf } from "../state/app";
+import { type DeleteOptions, messageOf } from "../state/app";
 import { Button } from "../ui/Button";
 import { Modal } from "./Modal";
 import "./flows.css";
@@ -155,66 +155,99 @@ export function RenameDialog(props: {
 
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
-/** Deleting a session in a worktree Feresa made: says what would be lost before the folder goes. */
+/** A check quicker than this answers before anyone has aimed at the button. */
+const AIMED_MS = 300;
+/** How long "Delete anyway" takes no click after it replaced "Delete session" under the pointer. */
+const REREAD_MS = 600;
+
+/**
+ * Deleting a session in a worktree Feresa made: says what would be lost before the folder goes. A
+ * press before the check answers agrees to no loss, so the core refuses if there is any.
+ */
 export function DeleteWorktreeDialog(props: {
   session: Session;
   check(): Promise<DeleteCheck>;
-  onDelete(options: { deleteBranch: boolean; force: boolean }): Promise<void>;
+  onDelete(options: DeleteOptions): void;
   onClose(): void;
 }) {
-  const [check] = createResource(() => props.check());
-  const [deleteBranch, setDeleteBranch] = createSignal(false);
-  const [busy, setBusy] = createSignal(false);
-  const [error, setError] = createSignal<string>();
+  const [check, { refetch }] = createResource(() => props.check());
+  const [deleteBranch, setDeleteBranch] = createSignal(true);
   const tickId = createUniqueId();
   const worktree = () => (check.state === "ready" ? check().worktree : undefined);
-  const branch = () => worktree()?.branch ?? props.session.worktree?.branch ?? "";
-  // A tick made before the check answered stays set once the branch turns out to be the owner's.
-  const deletesBranch = () => deleteBranch() && !worktree()?.branch_kept;
+  const unreadable = () => (check.state === "ready" ? check().unreadable : undefined);
+  /** The check itself did not get through, so nothing is known to agree to. */
+  const unchecked = () => check.state === "errored";
+  const unknown = () => unchecked() || unreadable() !== undefined;
+  /** Empty when there is none left to delete. */
+  const branch = () =>
+    check.state === "ready" ? (check().worktree?.branch ?? "") : (props.session.worktree?.branch ?? "");
+  // The tick stays set when the branch turns out to be the owner's.
+  const deletesBranch = () => deleteBranch() && !unknown() && !worktree()?.branch_kept && branch() !== "";
   const wouldLose = () => {
+    if (unreadable() !== undefined) return true;
     const w = worktree();
     if (w === undefined) return false;
-    return w.uncommitted > 0 || (deletesBranch() && (!w.merged || w.unpushed > 0));
+    return w.uncommitted > 0 || w.unbranched > 0 || (deletesBranch() && (!w.merged || w.unpushed > 0));
   };
-  const failed = () => (check.state === "errored" ? messageOf(check.error) : undefined);
+  const failed = () => (check.state === "errored" ? messageOf(check.error) : unreadable());
 
-  async function confirm() {
-    setBusy(true);
-    setError(undefined);
-    try {
-      await props.onDelete({ deleteBranch: deletesBranch(), force: wouldLose() });
-      props.onClose();
-    } catch (failure) {
-      setError(messageOf(failure));
-      setBusy(false);
-    }
+  const opened = Date.now();
+  const [reread, setReread] = createSignal(false);
+  createEffect(
+    on(wouldLose, (loses) => {
+      const swapped = loses && Date.now() - opened >= AIMED_MS;
+      setReread(swapped);
+      if (!swapped) return;
+      const timer = setTimeout(() => setReread(false), REREAD_MS);
+      onCleanup(() => clearTimeout(timer));
+    }),
+  );
+
+  function confirm() {
+    props.onDelete({
+      deleteBranch: deletesBranch(),
+      force: unreadable() !== undefined,
+      agreed: wouldLose() && check.state === "ready" ? check().id : undefined,
+    });
+    props.onClose();
   }
 
   return (
     <Dialog
       title={`Delete “${props.session.title}”?`}
-      error={error() ?? failed()}
-      busy={busy()}
+      error={failed()}
+      busy={false}
       onClose={props.onClose}
       actions={
         <>
-          <Button disabled={busy()} onClick={props.onClose}>
-            Cancel
-          </Button>
+          <Button onClick={props.onClose}>Cancel</Button>
           <span class="dialog-danger">
-            <Button disabled={busy() || check.loading} onClick={() => void confirm()}>
-              {wouldLose() ? "Delete anyway" : "Delete session"}
-            </Button>
+            <Show
+              when={!unchecked()}
+              fallback={<Button onClick={() => void refetch()}>Check again</Button>}
+            >
+              <Button disabled={reread()} onClick={confirm}>
+                {wouldLose() ? "Delete anyway" : "Delete session"}
+              </Button>
+            </Show>
           </span>
         </>
       }
     >
-      <p>Its chats and its worktree folder are removed.</p>
+      <Show
+        when={check.state === "ready" && check().shared}
+        fallback={<p>Its chats and its worktree folder are removed.</p>}
+      >
+        <p>Its chats are removed. Its worktree folder stays: another session works in it.</p>
+      </Show>
       <Show when={worktree()}>
         {(w) => (
           <ul class="dialog-losses">
             <Show when={w().uncommitted > 0}>
               <li>{count(w().uncommitted, "file not committed", "files not committed")}</li>
+            </Show>
+            <Show when={w().unbranched > 0}>
+              <li>{count(w().unbranched, "commit found nowhere else", "commits found nowhere else")}</li>
             </Show>
             <Show when={w().unpushed > 0}>
               <li>{count(w().unpushed, "commit not pushed", "commits not pushed")}</li>
@@ -225,20 +258,21 @@ export function DeleteWorktreeDialog(props: {
           </ul>
         )}
       </Show>
-      <Show
-        when={!worktree()?.branch_kept}
-        fallback={<p>Branch {branch()} stays: it was yours before this session.</p>}
-      >
-        <label class="dialog-tick" for={tickId}>
-          <input
-            id={tickId}
-            type="checkbox"
-            checked={deleteBranch()}
-            disabled={busy()}
-            onChange={(event) => setDeleteBranch(event.currentTarget.checked)}
-          />
-          Also delete branch {branch()}
-        </label>
+      <Show when={!unknown() && branch() !== ""}>
+        <Show
+          when={!worktree()?.branch_kept}
+          fallback={<p>Branch {branch()} stays: it was yours before this session.</p>}
+        >
+          <label class="dialog-tick" for={tickId}>
+            <input
+              id={tickId}
+              type="checkbox"
+              checked={deleteBranch()}
+              onChange={(event) => setDeleteBranch(event.currentTarget.checked)}
+            />
+            Also delete branch {branch()}
+          </label>
+        </Show>
       </Show>
     </Dialog>
   );

@@ -1,0 +1,261 @@
+// Builds and runs one share of the workspace's Rust tests: node tools/ci/rust-tests.mjs <shard>
+// Every test target belongs to exactly one shard, and one no shard names falls to its package's
+// `*` shard or to `*`, so a new test file or crate can't be left out.
+import { execFileSync, spawn } from "node:child_process";
+import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
+import { constants, getPriority, setPriority, tmpdir } from "node:os";
+import path from "node:path";
+
+// `threads` is for tests that mostly wait: more of them at once than the runner has cores. The
+// tests that write databases wait on one disk, so their programs are spread over the shards.
+// Shards with the same claims share its tests out, each taking the `part` it names.
+// `optimised` are the packages some tests mostly compute in; overflow checks and debug assertions stay on.
+const SHARDS = {
+  window: { claims: ["feresa-desktop:*"], threads: 8 },
+  github: { claims: ["feresa-core:github"], fakeClaude: true, threads: 8 },
+  "chats-1": { claims: ["feresa-core:threads"], part: "1/2", fakeClaude: true, threads: 8 },
+  "chats-2": { claims: ["feresa-core:threads"], part: "2/2", fakeClaude: true, threads: 8 },
+  terminals: { claims: ["feresa-core:terminals"], threads: 8 },
+  server: { claims: ["feresa-core:server", "feresa-core:mcp", "feresa-core:drafts", "feresa-core:order", "feresa-core:save_point"], threads: 8 },
+  reattach: { claims: ["feresa-core:reattach", "feresa-core:backups", "feresa-core:changes"], fakeClaude: true, threads: 8 },
+  moves: { claims: ["feresa-core:moves", "feresa-core:locked", "feresa-core:carry_rest"], fakeClaude: true, threads: 8 },
+  "carry-1": { claims: ["feresa-core:carry_work"], part: "1/4", threads: 8 },
+  "carry-2": { claims: ["feresa-core:carry_work"], part: "2/4", threads: 8 },
+  "carry-3": { claims: ["feresa-core:carry_work"], part: "3/4", threads: 8 },
+  "carry-4": { claims: ["feresa-core:carry_work"], part: "4/4", threads: 8 },
+  core: { claims: ["feresa-core:*"], threads: 8 },
+  crates: { claims: ["*"], threads: 8, optimised: ["feresa-agents", "memchr", "serde_core", "serde_json"] },
+};
+// The longest programs start first, or one of them runs on alone at the end.
+const SLOW = ["feresa-helper:server", "feresa-agents:claude_driver", "feresa-helper:engine", "feresa-agents:process"];
+// Fills every core by itself, and others have time limits, so it runs after them.
+const ALONE = ["feresa-agents:replay"];
+// The program of feresa-agents some core tests start. Cargo builds a package's programs only for
+// its own integration tests, so a shard that needs it also builds this small one.
+const FAKE_CLAUDE = { pkg: "feresa-agents", bin: "feresa-fake-claude", via: "fake_claude_draft" };
+
+const [name, ...flags] = process.argv.slice(2);
+const shard = SHARDS[name];
+if (!shard) fail(`no shard "${name}"; there are ${Object.keys(SHARDS).join(", ")}`);
+const buildOnly = flags.includes("--build-only");
+const shuffle = flags.includes("--shuffle");
+
+const started = Date.now();
+// setup.mjs asks cargo ahead of time, while the cache is still on its way.
+const asked = path.join(process.env.RUNNER_TEMP ?? "", "cargo-metadata.json");
+const packages = JSON.parse(
+  process.env.CI_BUILD_DIGEST
+    ? readFileSync(asked, "utf8")
+    : execFileSync("cargo", ["metadata", "--no-deps", "--locked", "--format-version", "1"], { maxBuffer: 1 << 28 }),
+).packages;
+const targets = packages.flatMap((pkg) =>
+  pkg.targets
+    .filter((t) => t.test || t.doctest)
+    .map((t) => ({ pkg: pkg.name, name: t.name, kind: kindOf(t), test: t.test, doctest: t.doctest, needs: t["required-features"] ?? [] })),
+);
+checkWorkflow();
+const late = (t) => (SLOW.indexOf(`${t.pkg}:${t.name}`) + SLOW.length + 1) % (SLOW.length + 1);
+const mine = targets.filter((t) => ownersOf(t).includes(name)).sort((a, b) => late(a) - late(b));
+if (!mine.length) fail(`shard ${name} has no tests`);
+
+const built = await build(buildArgs());
+const tests = mine.filter((t) => t.test).flatMap((t) => {
+  const exe = built.find((b) => b.test && b.pkg === t.pkg && b.kind === t.kind && b.name === t.name);
+  if (exe) return [{ ...t, ...exe }];
+  const what = `${t.pkg} ${t.kind} ${t.name}`;
+  // Cargo leaves out, without a word, what requires a feature that is off. A program's author asked
+  // for that; a test file would never run anywhere.
+  if (!t.needs.length || t.kind === "test") {
+    fail(`cargo built nothing for ${what}${t.needs.length ? `, which requires ${t.needs.join(", ")}` : ""}`);
+  }
+  console.log(`rust-tests: ${what} is left out, it requires ${t.needs.join(", ")}`);
+  return [];
+});
+console.log(`rust-tests: ${name} built ${tests.length} test programs in ${seconds(started)}`);
+if (buildOnly) process.exit(0);
+
+const logs = mkdtempSync(path.join(tmpdir(), "rust-tests-"));
+const env = { ...process.env, CARGO: process.env.CARGO ?? "cargo" };
+if (shard.fakeClaude) {
+  env.FERESA_TEST_FAKE_CLAUDE = built.find((b) => !b.test && b.name === FAKE_CLAUDE.bin).exe;
+}
+if (shard.threads) env.RUST_TEST_THREADS = String(shard.threads);
+// GitHub starts a job's steps below normal priority, and whatever a test starts would take that over.
+const given = getPriority();
+setPriority(constants.priority.PRIORITY_NORMAL);
+console.log(`rust-tests: priority ${given}, now ${getPriority()}`);
+const running = Date.now();
+const documented = [...new Set(mine.filter((t) => t.doctest).map((t) => t.pkg))];
+const alone = (t) => ALONE.includes(`${t.pkg}:${t.name}`);
+const jobs = [
+  ...tests.filter((t) => !alone(t)).map((t) => () => runTest(t)),
+  ...(documented.length ? [() => runDoctests(documented)] : []),
+];
+// Most of a test's time is spent waiting for the programs it starts, so whole test programs
+// side by side keep the runner's four cores busy.
+const results = await pool(jobs, Number(process.env.RUST_TEST_PROGRAMS ?? 4));
+for (const t of tests.filter(alone)) results.push(await runTest(t));
+try {
+  rmSync(logs, { recursive: true, force: true });
+} catch {
+  // A program a test left behind can still hold its log open.
+}
+const failed = results.filter((r) => !r.ok);
+console.log(`rust-tests: ${name} ran in ${seconds(running)}, ${sum("passed")} passed, ${sum("failed")} failed, ${sum("ignored")} ignored`);
+if (failed.length) fail(`failed: ${failed.map((r) => r.label).join(", ")}`);
+
+function kindOf(target) {
+  return ["bin", "test", "example", "bench"].find((k) => target.kind.includes(k)) ?? "lib";
+}
+
+function ownersOf(target) {
+  for (const claim of [`${target.pkg}:${target.kind === "test" ? target.name : "*"}`, `${target.pkg}:*`, "*"]) {
+    const owners = Object.keys(SHARDS).filter((s) => SHARDS[s].claims.includes(claim));
+    if (!owners.length) continue;
+    const parts = owners.map((s) => SHARDS[s].part ?? "1/1").sort();
+    const whole = owners.map((_, i) => `${i + 1}/${owners.length}`);
+    if (parts.join() !== whole.join()) fail(`${owners.join(", ")} do not add up to all of ${claim}`);
+    return owners;
+  }
+  return fail(`no shard takes ${target.pkg} ${target.name}`);
+}
+
+/** A shard missing from the workflow, or a claimed test that was renamed, would go unrun. */
+function checkWorkflow() {
+  const workflow = readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
+  const listed = /rust-shards: \[(.*)\]/.exec(workflow)?.[1].split(",").map((s) => s.trim()) ?? [];
+  const missing = Object.keys(SHARDS).filter((s) => !listed.includes(s));
+  if (missing.length) fail(`ci.yml does not run ${missing.join(", ")}`);
+  for (const claim of Object.values(SHARDS).flatMap((s) => s.claims)) {
+    const [pkg, target] = claim.split(":");
+    if (claim !== "*" && !targets.some((t) => t.pkg === pkg && (target === "*" || t.name === target))) {
+      fail(`a shard names ${claim}, which does not exist`);
+    }
+  }
+}
+
+/** One command for the whole shard: packages built apart can need their dependencies twice. */
+function buildArgs() {
+  const names = [...new Set(mine.map((t) => t.pkg))];
+  const whole = targets.every((t) => !names.includes(t.pkg) || mine.includes(t));
+  const flags = mine.filter((t) => t.test).map((t) => {
+    if (t.kind === "lib") return "--lib";
+    // Asked for by name, a program whose features are off is an error.
+    return t.needs.length && t.kind !== "test" ? `--${t.kind}s` : `--${t.kind}=${t.name}`;
+  });
+  if (shard.fakeClaude) {
+    names.push(FAKE_CLAUDE.pkg);
+    flags.push(`--test=${FAKE_CLAUDE.via}`);
+  }
+  return [...names.flatMap((n) => ["-p", n]), ...(whole && !shard.fakeClaude ? [] : new Set(flags))];
+}
+
+function build(args) {
+  const all = ["test", "--locked", "--no-run", "--message-format=json-render-diagnostics", ...config(), ...args];
+  console.log(`cargo ${all.join(" ")}`);
+  const child = spawn("cargo", all, { stdio: ["ignore", "pipe", "inherit"] });
+  let out = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk) => (out += chunk));
+  return new Promise((resolve) =>
+    child.on("close", (code) => {
+      if (code !== 0) fail("the Rust tests did not build");
+      const artifacts = out
+        .split("\n")
+        .filter((line) => line.startsWith('{"reason":"compiler-artifact"'))
+        .map((line) => JSON.parse(line))
+        .filter((a) => a.executable);
+      resolve(
+        artifacts.map((a) => ({
+          pkg: packages.find((p) => p.manifest_path === a.manifest_path)?.name,
+          dir: path.dirname(a.manifest_path),
+          kind: kindOf(a.target),
+          name: a.target.name,
+          test: a.profile.test,
+          exe: a.executable,
+        })),
+      );
+    }),
+  );
+}
+
+function config() {
+  return (shard.optimised ?? []).flatMap((p) => ["--config", `profile.dev.package.${p}.opt-level=1`]);
+}
+
+function runTest(test) {
+  const pkg = packages.find((p) => p.name === test.pkg);
+  const args = shuffle ? ["-Z", "unstable-options", "--shuffle"] : [];
+  if (shard.part) args.push("--exact", ...partOf(test));
+  return run(`${test.pkg} ${test.kind} ${test.name}`, test.exe, args, test.dir, {
+    ...env,
+    ...(shuffle && { RUSTC_BOOTSTRAP: "1" }),
+    CARGO_MANIFEST_DIR: test.dir,
+    CARGO_MANIFEST_PATH: pkg.manifest_path,
+    CARGO_PKG_NAME: pkg.name,
+    CARGO_PKG_VERSION: pkg.version,
+  });
+}
+
+/** This shard's share of the tests one program lists. */
+function partOf(test) {
+  const [part, parts] = shard.part.split("/").map(Number);
+  const listed = execFileSync(test.exe, ["--list", "--format=terse"], { cwd: test.dir, encoding: "utf8" });
+  const names = [...listed.matchAll(/^(.+): test$/gm)].map((m) => m[1]).sort();
+  const share = names.filter((_, i) => i % parts === part - 1);
+  if (!share.length) fail(`${test.name} has nothing for part ${shard.part}`);
+  return share;
+}
+
+/** All at once: packages asked for one by one can need their dependencies built another way. */
+function runDoctests(names) {
+  return run(`${names.join(", ")} doctests`, "cargo", ["test", "--locked", "--doc", ...config(), ...names.flatMap((n) => ["-p", n])], process.cwd(), env, names.length);
+}
+
+/** Output goes to a file: a pipe stays open for as long as any program a test left behind. */
+function run(label, exe, args, cwd, childEnv, summaries = 1) {
+  const from = Date.now();
+  const log = path.join(logs, `${label.replace(/\W+/g, "-")}.txt`);
+  const file = openSync(log, "w");
+  const child = spawn(exe, args, { cwd, env: childEnv, stdio: ["ignore", file, file] });
+  closeSync(file);
+  return new Promise((resolve) => {
+    const done = (code) => {
+      const out = readFileSync(log, "utf8");
+      const totals = [...out.matchAll(/^test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored/gm)];
+      const count = (i) => totals.reduce((n, t) => n + Number(t[i]), 0);
+      // Without its summary a program has not run all its tests, whatever its exit code.
+      const ok = code === 0 && totals.length >= summaries;
+      const result = { label, ok, passed: count(1), failed: count(2), ignored: count(3) };
+      console.log(`::group::${ok ? "" : "FAILED "}${label}: ${result.passed} passed in ${seconds(from)}`);
+      console.log(out.trimEnd());
+      console.log("::endgroup::");
+      if (!ok) console.log(`::error::${label} failed (exit ${code})`);
+      resolve(result);
+    };
+    child.on("error", done);
+    child.on("exit", done);
+  });
+}
+
+async function pool(tasks, size) {
+  const results = [];
+  let next = 0;
+  const worker = async () => {
+    while (next < tasks.length) results.push(await tasks[next++]());
+  };
+  await Promise.all(Array.from({ length: size }, worker));
+  return results;
+}
+
+function sum(key) {
+  return results.reduce((n, r) => n + r[key], 0);
+}
+
+function seconds(from) {
+  return `${((Date.now() - from) / 1000).toFixed(1)}s`;
+}
+
+function fail(message) {
+  console.error(`rust-tests: ${message}`);
+  process.exit(1);
+}

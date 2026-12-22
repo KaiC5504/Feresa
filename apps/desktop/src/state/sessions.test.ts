@@ -43,4 +43,56 @@ describe("grouping the sidebar", () => {
     expect(groups.pinned.map((s) => s.id)).toEqual(["first-pinned", "first-in-project"]);
     expect(groups.projects[0]!.sessions.map((s) => s.id)).toEqual(["unpinned"]);
   });
+
+  it("puts a project's active first, then the done, then the idle, each by place", () => {
+    const groups = groupSessions(
+      [project],
+      [
+        session("idle", { position: 0 }),
+        session("failed-seen", { position: 1, status: "failed" }),
+        session("failed", { position: 2, status: "failed", unread: true }),
+        session("finished", { position: 3, unread: true }),
+        session("needs-you", { position: 4, status: "needs_you", unread: true }),
+        session("running", { position: 5, status: "running" }),
+      ],
+    );
+    expect(groups.projects[0]!.sessions.map((s) => s.id)).toEqual([
+      "needs-you",
+      "running",
+      "failed",
+      "finished",
+      "idle",
+      "failed-seen",
+    ]);
+  });
+
+  it("counts one on its way out as active, and one that has moved away as idle whatever its last turn was", () => {
+    const device = { device_id: "d1", device: "Laptop" };
+    const groups = groupSessions(
+      [project],
+      [
+        session("moved", { position: 0, status: "running", place: { type: "moved", ...device } }),
+        session("here", { position: 1 }),
+        session("moving", { position: 2, place: { type: "moving", device: "Laptop" } }),
+      ],
+    );
+    expect(groups.projects[0]!.sessions.map((s) => s.id)).toEqual(["moving", "moved", "here"]);
+  });
+
+  it("leaves the pinned out of the groups", () => {
+    const groups = groupSessions(
+      [project],
+      [
+        session("idle", { pinned: true, pinned_position: 0 }),
+        session("running", { pinned: true, pinned_position: 1, status: "running" }),
+      ],
+    );
+    expect(groups.pinned.map((s) => s.id)).toEqual(["idle", "running"]);
+  });
+
+  it("goes by what the sidebar shows as unread", () => {
+    const seen = session("watched", { position: 0, unread: true });
+    const groups = groupSessions([project], [seen, session("done", { position: 1, unread: true })], (s) => s.id === "done");
+    expect(groups.projects[0]!.sessions.map((s) => s.id)).toEqual(["done", "watched"]);
+  });
 });

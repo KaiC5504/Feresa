@@ -1,4 +1,4 @@
-import { children, createEffect, createMemo, createSignal, createUniqueId, For, type JSX, on, onCleanup, onMount, Show } from "solid-js";
+import { children, createEffect, createMemo, createSignal, createUniqueId, For, type JSX, on, onCleanup, onMount, Show, untrack } from "solid-js";
 import type { DeviceKind } from "../protocol/DeviceKind";
 import type { Project } from "../protocol/Project";
 import type { Session } from "../protocol/Session";
@@ -7,13 +7,14 @@ import { useNow } from "../state/clock";
 import { PullMark, stateWord } from "../drafts/icons";
 import { GithubMark } from "../github/icons";
 import { refOf } from "../github/links";
+import { groupOf, type SessionGroup } from "../state/order";
 import { groupSessions, isComingProject, type SessionGroups, statusHere } from "../state/sessions";
 import { Icon } from "../ui/Icon";
 import { StatusMark } from "../ui/StatusMark";
 import { finPaths } from "./fin";
 import { prefersReducedMotion } from "./panelMotion";
 import { SidebarSky } from "./SidebarSky";
-import { createSortable, step } from "./sortable";
+import { createSortable, keepFocus, slideFrom, step } from "./sortable";
 import "./Sidebar.css";
 
 type Point = { x: number; y: number };
@@ -31,6 +32,8 @@ const hiddenFinished = { status: "idle", label: "A session finished" } as const;
 export const FOLD_MS = 420;
 
 const sameIds = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((id, i) => id === b[i]);
+/** Whether two different orders hold the same rows. */
+const regrouped = (a: readonly string[], b: readonly string[]) => a.length === b.length && b.every((id) => a.includes(id));
 
 export function Sidebar(props: {
   projects: Project[];
@@ -58,7 +61,10 @@ export function Sidebar(props: {
   deviceKind?(deviceId: string): DeviceKind;
 }) {
   const action = children(() => props.action);
-  const groups = createMemo(() => groupSessions(props.projects, props.sessions));
+  const groups = createMemo(() => {
+    const unread = props.unread;
+    return groupSessions(props.projects, props.sessions, (s) => unread?.has(s.id) ?? false);
+  });
   const projectIds = createMemo(() => groups().projects.map((g) => g.project.id), [], { equals: sameIds });
   const groupById = createMemo(() => new Map(groups().projects.map((g) => [g.project.id, g])));
   const now = useNow();
@@ -73,13 +79,18 @@ export function Sidebar(props: {
     saying = setTimeout(() => setSaid(text), 100);
   }
   let list!: HTMLDivElement;
+  const [heldList, setHeldList] = createSignal<HTMLElement>();
+  // A move by hand slides its own rows.
+  let byHand = false;
 
   const nameOf = (kind: string, id: string) =>
     kind === "projects" ? groupById().get(id)?.project.name : props.sessions.find((s) => s.id === id)?.title;
 
   function reorder(kind: string, ids: string[], moved: string) {
+    byHand = true;
     if (kind === "projects") props.onReorderProjects?.(ids);
     else props.onReorderSessions?.(ids);
+    byHand = false;
     say(`${nameOf(kind, moved) ?? "Moved"}: ${ids.indexOf(moved) + 1} of ${ids.length}.`);
   }
 
@@ -104,6 +115,11 @@ export function Sidebar(props: {
       reduced: prefersReducedMotion,
       onReorder: reorder,
       onCancel: (kind, id) => say(`${nameOf(kind, id) ?? "It"} put back.`),
+      onHold: (held) => {
+        byHand = true;
+        setHeldList(held);
+        byHand = false;
+      },
     });
     onCleanup(() => sortable.dispose());
   });
@@ -177,6 +193,7 @@ export function Sidebar(props: {
                 unread={props.unread}
                 now={now()}
                 movable={props.onReorderSessions !== undefined}
+                grouped={{ held: heldList(), byHand: () => byHand }}
                 onSelect={props.onSelect}
                 onMenu={props.onSessionMenu}
                 onMoveKeys={moveKeys}
@@ -287,6 +304,8 @@ function Section(props: {
   unread?: ReadonlySet<string>;
   now: number;
   movable: boolean;
+  /** Its rows are sorted by status: the list a row is held in now, and whether the owner is moving one. */
+  grouped?: { held: HTMLElement | undefined; byHand(): boolean };
   onSelect(id: string): void;
   onMenu?(sessionId: string, at: Point): void;
   onMoveKeys(event: KeyboardEvent): void;
@@ -296,9 +315,37 @@ function Section(props: {
 }) {
   const headingId = createUniqueId();
   const rowsId = createUniqueId();
-  const ids = createMemo(() => props.sessions.map((s) => s.id), [], { equals: sameIds });
-  const byId = createMemo(() => new Map(props.sessions.map((s) => [s.id, s])));
+  let rows: HTMLDivElement | undefined;
+  let settle: (() => void) | undefined;
   const collapsed = () => props.project?.collapsed === true;
+  const ids = createMemo<string[]>(
+    (last) => {
+      const next = props.sessions.map((s) => s.id);
+      // A held row was measured among the others, so they keep their places until it lands.
+      if (rows !== undefined && props.grouped?.held === rows) return last;
+      if (sameIds(last, next)) return last;
+      // The rows are still where they were; the effect below runs once they have moved.
+      if (rows !== undefined && regrouped(last, next)) {
+        const refocus = keepFocus();
+        const still = props.grouped?.byHand() !== false || untrack(collapsed) || prefersReducedMotion();
+        const slide = slideFrom([...rows.children] as HTMLElement[], still);
+        settle = () => {
+          slide();
+          refocus();
+        };
+      }
+      return next;
+    },
+    [],
+    { equals: sameIds },
+  );
+  createEffect(
+    on(ids, () => {
+      settle?.();
+      settle = undefined;
+    }),
+  );
+  const byId = createMemo(() => new Map(props.sessions.map((s) => [s.id, s])));
   const folding = createFold(collapsed);
   // Folded away, nothing about its sessions may hide: the most pressing status, whether any is
   // unread, and whether the session in front is among them.
@@ -396,7 +443,7 @@ function Section(props: {
           data-moving={folding() ? "" : undefined}
           inert={collapsed()}
         >
-          <div id={rowsId} class="sidebar-rows" role="listbox" aria-labelledby={headingId} data-sort-list="sessions">
+          <div ref={rows} id={rowsId} class="sidebar-rows" role="listbox" aria-labelledby={headingId} data-sort-list="sessions">
             <For each={ids()}>
               {(id, index) => {
                 const session = createMemo<Session>((last) => byId().get(id) ?? last!);
@@ -408,6 +455,7 @@ function Section(props: {
                     unread={props.unread?.has(id) ?? false}
                     now={props.now}
                     movable={props.movable}
+                    group={props.grouped ? groupOf(statusHere(session()), props.unread?.has(id) ?? false) : undefined}
                     onSelect={props.onSelect}
                     onMenu={props.onMenu}
                     onMoveKeys={props.onMoveKeys}
@@ -431,6 +479,7 @@ function Row(props: {
   unread: boolean;
   now: number;
   movable: boolean;
+  group?: SessionGroup;
   onSelect(id: string): void;
   onMenu?(sessionId: string, at: Point): void;
   onMoveKeys(event: KeyboardEvent): void;
@@ -459,6 +508,7 @@ function Row(props: {
       aria-selected={props.selected}
       aria-keyshortcuts={props.movable ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
       data-sort-id={props.movable ? props.session.id : undefined}
+      data-sort-group={props.group}
       data-sort-handle={props.movable ? "" : undefined}
       onClick={() => props.onSelect(props.session.id)}
       onKeyDown={(event) => props.onMoveKeys(event)}

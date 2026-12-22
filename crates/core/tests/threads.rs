@@ -2696,6 +2696,7 @@ async fn deleting_a_session_lets_go_of_its_open_thread() {
             session_id: h.session.id.clone(),
             delete_branch: false,
             force: false,
+            agreed: None,
         });
         tokio::pin!(delete);
         tokio::select! {
@@ -2758,6 +2759,7 @@ async fn deleting_a_session_or_project_deletes_its_images() {
         session_id: h.session.id.clone(),
         delete_branch: false,
         force: false,
+        agreed: None,
     })
     .await
     .unwrap();

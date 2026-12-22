@@ -193,6 +193,10 @@
   color: var(--text);
 }
 
+.banner-failure span {
+  white-space: pre-line;
+}
+
 .banner-failure::before {
   content: "";
   flex: none;

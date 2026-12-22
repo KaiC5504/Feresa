@@ -408,11 +408,12 @@ async fn delete_check(lab: &mut Lab) -> WorktreeCheck {
     checked.await.unwrap().worktree.unwrap()
 }
 
-async fn delete(lab: &mut Lab) -> Result<Empty, RpcError> {
+async fn delete(lab: &mut Lab) -> Result<SessionDeleted, RpcError> {
     let deleted = lab.pc.client.call::<SessionDelete>(SessionDeleteParams {
         session_id: lab.session.clone(),
         delete_branch: true,
         force: false,
+        agreed: None,
     });
     deleted.await
 }
@@ -464,4 +465,25 @@ async fn deleting_a_moved_session_changed_since_still_refuses() {
     let refused = delete(&mut lab).await.unwrap_err();
     assert_eq!(refused.code, ErrorCode::Conflict);
     assert_eq!(read(Path::new(&folder), "new.txt"), "changed here since\n");
+}
+
+/// An ignored folder is no part of a move, so what an agent's own worktree in there holds is
+/// nowhere else.
+#[tokio::test]
+async fn deleting_a_moved_session_still_tells_of_a_worktree_inside_it() {
+    let mut lab = moved_with_changes().await;
+    let folder = lab.session_at(&lab.pc).await.unwrap().workdir;
+    let folder = Path::new(&folder);
+    let exclude = lab.root.join("pc/app/.git/info/exclude");
+    std::fs::write(exclude, "/inner/\n").unwrap();
+    git(folder, &["worktree", "add", "-q", "-b", "inner", "inner"]);
+    write(&folder.join("inner"), "found.txt", "only here\n");
+    let check = delete_check(&mut lab).await;
+    assert_eq!(
+        (check.uncommitted, check.unpushed, check.merged),
+        (1, 0, true)
+    );
+    let refused = delete(&mut lab).await.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Conflict);
+    assert_eq!(read(&folder.join("inner"), "found.txt"), "only here\n");
 }

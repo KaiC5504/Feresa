@@ -63,6 +63,7 @@ import type { Session } from "./Session";
 import type { SessionCreateParams } from "./SessionCreateParams";
 import type { SessionDeleteCheckParams } from "./SessionDeleteCheckParams";
 import type { SessionDeleteParams } from "./SessionDeleteParams";
+import type { SessionDeleted } from "./SessionDeleted";
 import type { SessionListParams } from "./SessionListParams";
 import type { SessionMoveCancelParams } from "./SessionMoveCancelParams";
 import type { SessionMoveCheckParams } from "./SessionMoveCheckParams";
@@ -121,7 +122,7 @@ export interface Methods {
   "session.create": { params: SessionCreateParams; result: Session };
   "session.update": { params: SessionUpdateParams; result: Session };
   "session.reorder": { params: SessionReorderParams; result: Empty };
-  "session.delete": { params: SessionDeleteParams; result: Empty };
+  "session.delete": { params: SessionDeleteParams; result: SessionDeleted };
   "session.delete_check": { params: SessionDeleteCheckParams; result: DeleteCheck };
   "thread.list": { params: ThreadListParams; result: Array<Thread> };
   "thread.create": { params: ThreadCreateParams; result: Thread };
