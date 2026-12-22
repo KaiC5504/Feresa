@@ -20,8 +20,7 @@ use crate::{LinkEvent, PeerId};
 const SERVICE: &str = "feresa";
 /// Devices ask the network this often for as long as Feresa runs.
 const DISCOVERY: Duration = Duration::from_secs(3);
-/// How often discovery starts anew. One packet that is too long ends it for good on Windows, and
-/// nothing tells.
+/// How often discovery starts anew: nothing tells when it no longer hears anyone.
 const LOOK_AGAIN: Duration = Duration::from_secs(5 * 60);
 /// How long devices found before have to show up again once it did.
 const SHOW_UP: Duration = Duration::from_secs(15);
@@ -174,12 +173,15 @@ impl Inner {
         }
     }
 
+    /// Returns when the search should start anew.
     async fn listen(&self) {
         if let Err(err) = self.search().await {
             // Without it devices still meet at their known addresses.
             tracing::warn!("cannot look for devices on this network: {err}");
+            pending().await
         }
-        pending().await
+        // One packet that is too long ends a search on Windows.
+        sleep(DISCOVERY).await;
     }
 
     async fn search(&self) -> io::Result<()> {

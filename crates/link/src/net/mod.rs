@@ -341,7 +341,7 @@ impl Inner {
         self.endpoint.set_user_data_for_address_lookup(announced);
         state.set_pairing(open);
         if open {
-            // Discovery may have died or been drowned since it started, and neither shows.
+            // Discovery may have been drowned since it started, which does not show.
             self.look_again.notify_one();
         }
     }
