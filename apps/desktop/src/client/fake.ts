@@ -276,7 +276,8 @@ export function createFakeConnection(seed: {
   };
 
   const openPairing = () => {
-    if (devices.pairing === undefined) throw new RpcFailure("conflict", "Press Pair a device on both devices first.");
+    if (devices.pairing === undefined || devices.pairing.failed !== undefined)
+      throw new RpcFailure("conflict", "Press Pair a device on both devices first.");
     return devices.pairing;
   };
 
@@ -777,6 +778,12 @@ export function createFakeConnection(seed: {
       if (check.problem !== undefined) throw new RpcFailure("bad_request", check.problem);
       if (check.running.length > 0 && running === undefined)
         throw new RpcFailure("bad_request", "Something is still running: wait for it or stop it.");
+      const refusing = check.running.find((thing) => (running === "wait" ? !thing.can_wait : !thing.can_stop));
+      if (refusing !== undefined)
+        throw new RpcFailure(
+          "bad_request",
+          running === "wait" ? `${refusing.name} does not end by itself.` : `${refusing.name} can only be waited for.`,
+        );
       if (check.missing_project !== undefined && project_folder === undefined)
         throw new RpcFailure("bad_request", "The project is not there yet: say which folder it goes in.");
       const move = saveMove({
