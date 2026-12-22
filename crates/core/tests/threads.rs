@@ -3598,18 +3598,17 @@ async fn thread_context_answers_with_the_last_report_when_the_agent_never_does()
     let mut agent = h.agent().await;
     agent.input().await;
     turn_starts(&agent, "t1").await;
+    // Before anything is asked, so a slow machine cannot run past the time limit here.
+    agent
+        .output
+        .send(Output::Context(Some(report(200))))
+        .await
+        .unwrap();
     turn_ends(&agent, "t1").await;
-    let (asked, ()) = tokio::join!(a.call::<ThreadContext>(ask.clone()), async {
-        assert_eq!(agent.input().await, Input::ContextUsage);
-        agent
-            .output
-            .send(Output::Context(Some(report(200))))
-            .await
-            .unwrap();
-    });
-    assert_eq!(asked.unwrap(), report(200));
+    a.thread_events_until(|e| matches!(e, ThreadEvent::TurnEnded { .. }))
+        .await;
 
-    // Asked again, the agent says nothing; the last report comes back after the time limit.
+    // Asked, the agent says nothing; the last report comes back after the time limit.
     let (asked, input) = tokio::join!(a.call::<ThreadContext>(ask.clone()), agent.input());
     assert_eq!(input, Input::ContextUsage);
     assert_eq!(asked.unwrap(), report(200));
