@@ -1,0 +1,430 @@
+//! One page: its window, what the interface was told of it, and what it would lose.
+
+use std::time::{Duration, Instant};
+
+use tauri::Url;
+use webview2_com::Microsoft::Web::WebView2::Win32::{
+    ICoreWebView2, ICoreWebView2_3, ICoreWebView2_8,
+};
+use webview2_com::TrySuspendCompletedHandler;
+use windows::Win32::UI::WindowsAndMessaging::{
+    HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+};
+use windows::core::{HSTRING, Interface, Result};
+use wry::dpi::{PhysicalPosition, PhysicalSize};
+use wry::{Rect, WebView, WebViewExtWindows};
+
+use super::area::{Cut, Rounded};
+use super::files::Servers;
+use super::find::Finder;
+use super::view::{flag, text};
+use super::watch::Watched;
+use super::{Holds, PageState};
+
+const BLANK: &str = "about:blank";
+const SUSPEND_AFTER: Duration = Duration::from_secs(10 * 60);
+/// A page that has not answered by then may have lost the question.
+const ANSWERS_WITHIN: Duration = Duration::from_secs(10);
+
+/// Waiting for the page's `NavigationStarting`, which names the real one.
+const ASKED: u64 = 0;
+
+#[derive(Default)]
+pub struct Page {
+    /// None once the browser's process has died, until the page is made again.
+    pub view: Option<WebView>,
+    pub servers: Servers,
+    pub opener: Option<String>,
+    /// What the shell was asked to load, while the page itself is still blank.
+    asked: Option<String>,
+    navigation: Option<u64>,
+    pub scroll_to: Option<f64>,
+    pub icon: Option<String>,
+    pub gone: bool,
+    pub hung: bool,
+    /// Something else shows than its address: an error page, or nothing.
+    failed: bool,
+    /// The shell left it blank instead of loading its address.
+    left_blank: bool,
+    /// The last file that was refused to this load, for the page itself or a frame.
+    refused_file: Option<Url>,
+    pub downloading: bool,
+    pub watched: Watched,
+    looking: Option<Instant>,
+    /// The sessions of its frames that run in processes of their own.
+    pub frames: Vec<String>,
+    pub finder: Option<Finder>,
+    pub visible: bool,
+    hidden_since: Option<Instant>,
+    laid: Option<(windows::Win32::Foundation::RECT, Cut)>,
+    /// As the interface last heard it.
+    pub told: Option<PageState>,
+}
+
+impl Page {
+    pub fn new(view: Option<WebView>, servers: Servers, opener: Option<String>) -> Self {
+        Self {
+            view,
+            servers,
+            opener,
+            hidden_since: Some(Instant::now()),
+            ..Self::default()
+        }
+    }
+
+    pub fn core(&self) -> Option<ICoreWebView2> {
+        self.view.as_ref().map(WebViewExtWindows::webview)
+    }
+
+    /// What the page's own window shows, `about:blank` before anything loaded.
+    pub fn source(&self) -> String {
+        self.core()
+            .map(|core| text(|to| unsafe { core.Source(to) }))
+            .unwrap_or_default()
+    }
+
+    pub fn is_blank(&self) -> bool {
+        matches!(self.source().as_str(), "" | BLANK)
+    }
+
+    pub fn url(&self) -> String {
+        let source = self.source();
+        if !matches!(source.as_str(), "" | BLANK) {
+            return source;
+        }
+        self.asked.clone().unwrap_or(source)
+    }
+
+    pub fn will_load(&mut self, address: String) {
+        self.asked = Some(address);
+        self.left_blank = false;
+        self.navigation = Some(ASKED);
+    }
+
+    pub fn is_asked_for(&self, address: &Url) -> bool {
+        self.asked.as_deref() == Some(address.as_str())
+    }
+
+    /// The asked address, if the page is blank instead of showing it.
+    pub fn unopened(&self) -> Option<Url> {
+        let asked = Url::parse(self.asked.as_deref()?).ok()?;
+        (self.is_blank() && self.navigation.is_none() && asked.as_str() != BLANK).then_some(asked)
+    }
+
+    pub fn navigate(&mut self, address: &str) -> Result<()> {
+        let Some(core) = self.core() else {
+            return Ok(());
+        };
+        // SAFETY: a live page, called on the main thread, as in the rest of this file.
+        let started = unsafe { core.Navigate(&HSTRING::from(address)) };
+        if started.is_err() {
+            self.navigation = None;
+        }
+        started
+    }
+
+    /// Leaves the page empty at the address it was asked for, `refused` or empty itself.
+    pub fn stay_blank(&mut self, refused: bool) {
+        self.navigation = None;
+        self.left_blank = refused;
+        self.failed = refused;
+        if !self.is_blank() {
+            self.navigation = Some(ASKED);
+            let _ = self.navigate(BLANK);
+        }
+    }
+
+    pub fn navigation_started(&mut self, navigation: u64) {
+        self.navigation = Some(navigation);
+        self.refused_file = None;
+        self.gone = false;
+        self.hung = false;
+        if let Some(finder) = &mut self.finder {
+            finder.forget();
+        }
+    }
+
+    /// Comes only when a document takes the page over: not for a navigation that was cancelled or
+    /// became a download.
+    pub fn content_loading(&mut self, is_error_page: bool) {
+        let is_refused = self.refused_file.as_ref().is_some_and(|refused| {
+            Url::parse(&self.source()).is_ok_and(|mut shown| {
+                shown.set_fragment(None);
+                shown == *refused
+            })
+        });
+        self.failed = if self.is_blank() {
+            self.left_blank
+        } else {
+            is_error_page || is_refused
+        };
+        self.watched = Watched::default();
+        if is_error_page {
+            // Nothing more comes, and the word that it ended can stay away on a busy computer.
+            self.navigation = None;
+        }
+    }
+
+    pub fn file_refused(&mut self, mut url: Url) {
+        url.set_fragment(None);
+        self.refused_file = Some(url);
+    }
+
+    /// False for one that another has replaced.
+    pub fn navigation_ended(&mut self, navigation: u64) -> bool {
+        let is_last = self.navigation == Some(navigation);
+        if is_last {
+            self.navigation = None;
+        }
+        is_last
+    }
+
+    pub fn source_changed(&mut self) {
+        if !self.is_blank() {
+            self.asked = None;
+        }
+    }
+
+    /// Its window is no use any more; what the interface sees stays.
+    pub fn lose_view(&mut self) {
+        self.asked = Some(self.url());
+        self.view = None;
+        self.finder = None;
+        self.frames.clear();
+        self.navigation = None;
+        self.visible = false;
+        self.laid = None;
+        self.looking = None;
+        self.scroll_to = Some(self.scroll());
+        self.gone = true;
+        self.hung = false;
+        self.failed = false;
+    }
+
+    /// How far down it is, or will be once it has loaded.
+    pub fn scroll(&self) -> f64 {
+        self.scroll_to.unwrap_or(self.watched.scroll)
+    }
+
+    /// It was never made, and does not load either.
+    pub fn not_made(&mut self) {
+        self.navigation = None;
+        self.gone = true;
+    }
+
+    /// What it would lose. A dead one has lost it; one that hangs may yet come back.
+    fn holds(&self, opener_is_open: bool) -> Option<Holds> {
+        if self.gone && !self.hung {
+            return None;
+        }
+        first_reason(
+            self.downloading,
+            self.watched.playing || self.is_playing_sound(),
+            self.watched.typed,
+            opener_is_open,
+        )
+    }
+
+    pub fn is_playing_sound(&self) -> bool {
+        self.core()
+            .and_then(|core| core.cast::<ICoreWebView2_8>().ok())
+            .is_some_and(|core| flag(|to| unsafe { core.IsDocumentPlayingAudio(to) }))
+    }
+
+    pub fn state(&self, id: &str, opener_is_open: bool) -> PageState {
+        let mut zoom = 1.0;
+        if let Some(view) = &self.view {
+            let _ = unsafe { view.controller().ZoomFactor(&mut zoom) };
+        }
+        let is = |read: fn(&ICoreWebView2, *mut windows::core::BOOL) -> Result<()>| {
+            self.core().is_some_and(|core| flag(|to| read(&core, to)))
+        };
+        let title = match self.core() {
+            Some(_) if self.failed => String::new(),
+            Some(_) if self.is_blank() && self.asked.is_some() => String::new(),
+            Some(core) => text(|to| unsafe { core.DocumentTitle(to) }),
+            None => self
+                .told
+                .as_ref()
+                .map(|told| told.title.clone())
+                .unwrap_or_default(),
+        };
+        PageState {
+            id: id.into(),
+            url: self.url(),
+            title,
+            icon: self.icon.clone(),
+            loading: self.navigation.is_some(),
+            can_go_back: is(|core, to| unsafe { core.CanGoBack(to) }),
+            can_go_forward: is(|core, to| unsafe { core.CanGoForward(to) }),
+            zoom,
+            full_screen: is(|core, to| unsafe { core.ContainsFullScreenElement(to) }),
+            gone: self.gone,
+            failed: self.failed,
+            holds: self.holds(opener_is_open),
+        }
+    }
+
+    pub fn show(&mut self, area: &Rounded, holes: &[Rounded], scale: f64) {
+        let Some(view) = &self.view else { return };
+        let at = area.in_pixels(scale);
+        let cut = Cut::new(area, holes, scale);
+        let laid = self.laid.as_ref();
+        if laid.is_none_or(|(was, _)| *was != at) {
+            let _ = view.set_bounds(Rect {
+                position: PhysicalPosition::new(at.left, at.top).into(),
+                size: PhysicalSize::new(at.right - at.left, at.bottom - at.top).into(),
+            });
+        }
+        if laid.is_none_or(|(_, was)| *was != cut) {
+            cut.apply(view.hwnd());
+        }
+        self.laid = Some((at, cut));
+        if !self.visible {
+            let _ = view.set_visible(true);
+            let raise = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+            let _ = unsafe { SetWindowPos(view.hwnd(), Some(HWND_TOP), 0, 0, 0, 0, raise) };
+            self.visible = true;
+            self.hidden_since = None;
+        }
+    }
+
+    pub fn hide(&mut self) {
+        if let Some(view) = &self.view {
+            let _ = view.set_visible(false);
+        }
+        self.visible = false;
+        self.hidden_since = Some(Instant::now());
+    }
+
+    pub fn is_suspended(&self) -> bool {
+        self.core()
+            .and_then(|core| core.cast::<ICoreWebView2_3>().ok())
+            .is_some_and(|core| flag(|to| unsafe { core.IsSuspended(to) }))
+    }
+
+    pub fn suspend_if_forgotten(&self) {
+        let long_hidden = self
+            .hidden_since
+            .is_some_and(|since| since.elapsed() >= SUSPEND_AFTER);
+        if !long_hidden || self.watched.playing || self.is_playing_sound() || self.is_suspended() {
+            return;
+        }
+        if let Some(core) = self.core()
+            && let Ok(core) = core.cast::<ICoreWebView2_3>()
+        {
+            let done = TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(())));
+            let _ = unsafe { core.TrySuspend(&done) };
+        }
+    }
+
+    /// Whether to ask the page how it is: not a sleeping one, nor one that still owes an answer.
+    pub fn may_look(&mut self) -> bool {
+        let owes = self
+            .looking
+            .is_some_and(|since| since.elapsed() < ANSWERS_WITHIN);
+        let may = self.view.is_some() && !owes && !self.is_suspended();
+        if may {
+            self.looking = Some(Instant::now());
+        }
+        may
+    }
+
+    pub fn looked(&mut self, watched: Option<Watched>) {
+        self.looking = None;
+        let Some(watched) = watched else { return };
+        self.watched = watched;
+        if self.hung {
+            self.hung = false;
+            self.gone = false;
+        }
+    }
+}
+
+fn first_reason(
+    downloading: bool,
+    playing: bool,
+    typed: bool,
+    opener_is_open: bool,
+) -> Option<Holds> {
+    let reasons = [
+        (downloading, Holds::Downloading),
+        (playing, Holds::Playing),
+        (typed, Holds::Typed),
+        (opener_is_open, Holds::Popup),
+    ];
+    reasons
+        .into_iter()
+        .find_map(|(holds, reason)| holds.then_some(reason))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_with_two_reasons_reports_the_first() {
+        assert_eq!(
+            first_reason(true, true, true, true),
+            Some(Holds::Downloading)
+        );
+        assert_eq!(first_reason(false, true, true, true), Some(Holds::Playing));
+        assert_eq!(first_reason(false, false, true, true), Some(Holds::Typed));
+        assert_eq!(first_reason(false, false, false, true), Some(Holds::Popup));
+        assert_eq!(first_reason(false, false, false, false), None);
+    }
+
+    #[test]
+    fn a_dead_page_holds_nothing_and_a_hanging_one_still_does() {
+        let mut page = Page {
+            gone: true,
+            hung: true,
+            watched: Watched {
+                typed: true,
+                ..Watched::default()
+            },
+            ..Page::default()
+        };
+        assert_eq!(page.holds(true), Some(Holds::Typed));
+        page.lose_view();
+        assert_eq!(page.holds(true), None);
+    }
+
+    #[test]
+    fn a_page_keeps_its_place_until_it_is_there_again() {
+        let mut page = Page {
+            watched: Watched {
+                scroll: 300.0,
+                ..Watched::default()
+            },
+            ..Page::default()
+        };
+        page.navigation_started(1);
+        assert_eq!(page.scroll(), 300.0);
+        page.lose_view();
+        assert_eq!(page.scroll(), 300.0);
+        page.content_loading(true);
+        assert_eq!(page.scroll(), 300.0);
+    }
+
+    #[test]
+    fn what_a_page_lacks_is_left_out_and_never_null() {
+        let state = Page::default().state("a", false);
+        assert_eq!(
+            serde_json::to_value(state).unwrap(),
+            serde_json::json!({
+                "id": "a", "url": "", "title": "", "loading": false, "can_go_back": false,
+                "can_go_forward": false, "zoom": 1.0, "full_screen": false, "gone": false,
+            })
+        );
+        let held = Page {
+            icon: Some("data:,".into()),
+            ..Page::default()
+        };
+        let state = serde_json::to_value(held.state("a", true)).unwrap();
+        assert_eq!(
+            (&state["icon"], &state["holds"]),
+            (&"data:,".into(), &"popup".into())
+        );
+    }
+}

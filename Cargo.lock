@@ -1021,8 +1021,11 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tauri-winrt-notification",
  "tempfile",
+ "uuid",
+ "webview2-com",
  "windows",
  "windows-sys 0.61.2",
+ "wry",
 ]
 
 [[package]]

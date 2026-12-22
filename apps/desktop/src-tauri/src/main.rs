@@ -12,7 +12,7 @@ mod tray;
 mod update;
 mod updater;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,8 +24,8 @@ use tauri::plugin::TauriPlugin;
 use tauri::utils::config::WindowConfig;
 use tauri::webview::NewWindowResponse;
 use tauri::{
-    AppHandle, Manager, PhysicalRect, State, Url, WebviewWindow, WebviewWindowBuilder, WindowEvent,
-    Wry,
+    AppHandle, Manager, PhysicalRect, RunEvent, State, Url, WebviewWindow, WebviewWindowBuilder,
+    WindowEvent, Wry,
 };
 
 use crate::core_link::Endpoint;
@@ -217,6 +217,7 @@ pub(crate) fn reveal(window: &WebviewWindow) {
     if !no_focus() {
         let _ = window.set_focus();
     }
+    browser::window_changed();
 }
 
 fn show(window: &WebviewWindow) {
@@ -297,6 +298,16 @@ fn data_dir() -> PathBuf {
     local.join(app_name())
 }
 
+/// Beside the data folder, never inside it, as the core has it for the database's backups.
+fn backup_dir(data_dir: &Path) -> PathBuf {
+    if let Some(dir) = env_var("FERESA_BACKUP_DIR") {
+        return dir.into();
+    }
+    let mut name = data_dir.file_name().unwrap_or_default().to_os_string();
+    name.push(" Backups");
+    data_dir.with_file_name(name)
+}
+
 fn core_exe() -> PathBuf {
     let beside_app = std::env::current_exe()
         .ok()
@@ -370,17 +381,38 @@ fn main() {
             updater::update_swap,
             updater::update_undo,
             updater::update_relaunch,
-            updater::update_settled
+            updater::update_settled,
+            browser::browser_open,
+            browser::browser_go,
+            browser::browser_place,
+            browser::browser_focus,
+            browser::browser_holes,
+            browser::browser_still,
+            browser::browser_act,
+            browser::browser_find,
+            browser::browser_end_find,
+            browser::browser_close,
+            browser::browser_local_pages,
+            browser::browser_clear_cookies,
+            browser::browser_settle
         ])
         // The shell lives on in the tray so it can show notifications; Quit is in the tray menu.
         .on_window_event(|window, event| match event {
             WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
                 let _ = window.hide();
+                browser::window_changed();
             }
-            WindowEvent::ScaleFactorChanged { .. } => icons::ask_redraw(),
-            WindowEvent::Focused(true) if takeover::tell_on_focus() => {
-                let _ = window.show();
+            WindowEvent::Resized(_) => browser::window_changed(),
+            WindowEvent::ScaleFactorChanged { .. } => {
+                icons::ask_redraw();
+                browser::window_changed();
+            }
+            WindowEvent::Focused(true) => {
+                if takeover::tell_on_focus() {
+                    let _ = window.show();
+                }
+                browser::window_in_front();
             }
             WindowEvent::DragDrop(event) => dropped::on_drag_drop(window, event),
             _ => {}
@@ -448,8 +480,17 @@ fn main() {
             });
             Ok(())
         })
-        .run(context)
-        .expect("Feresa could not start");
+        .build(context)
+        .expect("Feresa could not start")
+        .run(|_, event| match event {
+            RunEvent::ExitRequested { api, code, .. }
+                if browser::waits_for_sign_ins(code.unwrap_or(0)) =>
+            {
+                api.prevent_exit();
+            }
+            RunEvent::Exit => browser::shut(),
+            _ => {}
+        });
 }
 
 #[cfg(test)]

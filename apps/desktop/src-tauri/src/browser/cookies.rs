@@ -55,6 +55,37 @@ impl Kept {
     }
 }
 
+/// The cookies in an answer of `Network.getAllCookies`. One kept apart for a page without an address
+/// of its own is left out: the protocol does not say which page, and without that it would come back
+/// as every page's.
+pub fn listed(answer: &Value) -> Result<Vec<Cookie>, Unreadable> {
+    let mut cookies = Vec::<Cookie>::deserialize(&answer["cookies"]).map_err(|_| Unreadable)?;
+    cookies.retain(|cookie| cookie.0["partitionKeyOpaque"] != true);
+    Ok(cookies)
+}
+
+/// Whether `host` gets this cookie, at any path. A dot in front stands for every name under it.
+pub fn is_sent_to(cookie: &Cookie, host: &str) -> bool {
+    let domain = cookie.0["domain"].as_str().unwrap_or_default();
+    match domain.strip_prefix('.') {
+        Some(parent) => host
+            .strip_suffix(parent)
+            .is_some_and(|rest| rest.is_empty() || rest.ends_with('.')),
+        None => host == domain,
+    }
+}
+
+/// What `Network.deleteCookies` needs to delete this cookie and no other.
+pub fn delete_params(cookie: &Cookie) -> Value {
+    let mut params = json!({});
+    for key in ["name", "domain", "path", "partitionKey"] {
+        if let Some(value) = cookie.0.get(key) {
+            params[key] = value.clone();
+        }
+    }
+    params
+}
+
 pub fn ends_with_browser(cookie: &Cookie) -> bool {
     cookie.0["session"] == true
 }
@@ -555,5 +586,47 @@ mod tests {
         let kept = Kept::new(Path::new(r"C:\data"), Path::new(r"C:\backups"));
         assert_eq!(kept.sessions, Path::new(r"C:\data\browser\sign-ins.bin"));
         assert_eq!(kept.copy, Path::new(r"C:\backups\sign-ins.bin"));
+    }
+
+    #[test]
+    fn a_site_is_sent_its_own_cookies_and_its_parents() {
+        let sent = |domain: &str| is_sent_to(&cookie(json!({ "domain": domain })), "www.a.com");
+        for domain in ["www.a.com", ".www.a.com", ".a.com"] {
+            assert!(sent(domain), "{domain}");
+        }
+        for domain in [
+            "a.com",
+            ".b.www.a.com",
+            "b.a.com",
+            ".w.a.com",
+            ".ww.a.com",
+            "a",
+            "",
+        ] {
+            assert!(!sent(domain), "{domain}");
+        }
+    }
+
+    #[test]
+    fn a_list_leaves_out_what_could_not_be_put_back_and_an_error_is_not_an_empty_list() {
+        let answer = json!({ "cookies": [
+            cookie(json!({ "partitionKeyOpaque": true })).0,
+            cookie(json!({ "partitionKeyOpaque": false })).0,
+            cookie(json!({})).0,
+        ]});
+        assert_eq!(listed(&answer).unwrap().len(), 2);
+        assert_eq!(listed(&json!({ "cookies": [] })).unwrap(), []);
+        assert_eq!(listed(&json!({})), Err(Unreadable));
+        assert_eq!(listed(&Value::Null), Err(Unreadable));
+    }
+
+    #[test]
+    fn deleting_names_the_cookie_and_never_its_value() {
+        let key = json!({ "topLevelSite": "https://b.com", "hasCrossSiteAncestor": true });
+        let params = delete_params(&cookie(json!({ "path": "/in", "partitionKey": key })));
+        assert_eq!(
+            params,
+            json!({ "name": "made-up-name", "domain": "a.com", "path": "/in", "partitionKey": key })
+        );
     }
 }

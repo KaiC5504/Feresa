@@ -133,25 +133,42 @@ pub fn local_page(workdir: &Path, path: &str) -> Option<Url> {
 /// Whether a page may load `url`: a file this computer's drives hold, whatever its kind. Asking
 /// for one on a server would send the owner's sign-in there, as in `local_page`.
 pub fn stays_on_this_pc(url: &Url) -> bool {
-    // An encoded slash is part of a name to some readers and splits the path for others.
-    let encoded_slash = |path: &str| path.contains("%2f") || path.contains("%5c");
-    if url.scheme() != "file" || encoded_slash(&url.path().to_ascii_lowercase()) {
+    if url.scheme() != "file" || has_encoded_slash(url) {
         return false;
     }
     let Some(path) = url.to_file_path().ok().and_then(|path| on_a_drive(&path)) else {
         return false;
-    };
-    // The browser engine loads what a shortcut points to, which can be on a server.
-    let is_shortcut = |name: &OsStr| {
-        name.to_string_lossy()
-            .to_ascii_lowercase()
-            .ends_with(".lnk")
     };
     if path.file_name().is_some_and(is_shortcut) {
         return false;
     }
     let mut links = Links::default();
     without_error_boxes(|| links.follow(&path)).is_some() && !links.ambiguous
+}
+
+/// Whether `url` is a file of `server` itself: a shortcut there can lead to any other server.
+/// Works on the text alone.
+pub fn is_on(server: &str, url: &Url) -> bool {
+    let spelled_out = |path: PathBuf| {
+        !path.file_name().is_some_and(is_shortcut) && !path.components().any(|part| unclear(&part))
+    };
+    url.scheme() == "file"
+        && url.host_str() == Some(server)
+        && !has_encoded_slash(url)
+        && url.to_file_path().is_ok_and(spelled_out)
+}
+
+/// An encoded slash is part of a name to some readers and splits the path for others.
+fn has_encoded_slash(url: &Url) -> bool {
+    let path = url.path().to_ascii_lowercase();
+    path.contains("%2f") || path.contains("%5c")
+}
+
+/// The browser engine loads what a shortcut points to, which can be on a server.
+fn is_shortcut(name: &OsStr) -> bool {
+    name.to_string_lossy()
+        .to_ascii_lowercase()
+        .ends_with(".lnk")
 }
 
 fn page(workdir: &Path, path: &str) -> Option<Url> {
@@ -179,17 +196,7 @@ fn on_a_drive(path: &Path) -> Option<PathBuf> {
         return None;
     };
     let rest = parts.as_path();
-    // Windows drops a space or dot at the end of a path but keeps it inside one and in a link's
-    // target, so `off ` can be two different folders. A colon names a stream hidden in a file,
-    // `a.txt:b.html`.
-    let unclear = |part| match part {
-        Component::Normal(name) => {
-            let name = name.to_string_lossy();
-            name.ends_with([' ', '.']) || name.contains(':')
-        }
-        _ => false,
-    };
-    if !path.is_absolute() || rest.components().any(unclear) {
+    if !path.is_absolute() || rest.components().any(|part| unclear(&part)) {
         return None;
     }
     let mut whole = OsString::from(format!("{}:", char::from(letter)));
@@ -198,6 +205,18 @@ fn on_a_drive(path: &Path) -> Option<PathBuf> {
     // A folder can be called `nul`, but asking about it by itself asks about the device.
     let is_itself = |path: &Path| std::path::absolute(path).is_ok_and(|own| own == path);
     whole.ancestors().all(is_itself).then_some(whole)
+}
+
+/// Windows drops a space or dot at the end of a path but keeps it inside one and in a link's target,
+/// so `off ` can be two different folders. A colon names a stream hidden in a file, `a.txt:b.html`.
+fn unclear(part: &Component) -> bool {
+    match part {
+        Component::Normal(name) => {
+            let name = name.to_string_lossy();
+            name.ends_with([' ', '.']) || name.contains(':')
+        }
+        _ => false,
+    }
 }
 
 /// Resolves the links in a path one by one, never passing through one that leads off the drives.
@@ -710,6 +729,32 @@ mod tests {
         ] {
             let url = Url::parse(address).unwrap();
             assert!(!stays_on_this_pc(&url), "{address}");
+        }
+    }
+
+    #[test]
+    fn a_typed_server_gives_its_own_files_and_no_shortcut() {
+        let is_on = |url: &str| is_on("server", &Url::parse(url).unwrap());
+        for url in [
+            "file://server/share/a.html",
+            "file://SERVER/share/a%20b/c.js?v=1#x",
+            "file://server/share/a.lnk/c.js",
+        ] {
+            assert!(is_on(url), "{url}");
+        }
+        for url in [
+            "file://other/share/a.html",
+            "file://server.other/share/a.html",
+            "file:///D:/a.html",
+            "http://server/share/a.html",
+            "file://server/share/a.LNK",
+            "file://server/share/a%2elnk",
+            "file://server/share/a.lnk%20",
+            "file://server/share/a.lnk.",
+            "file://server/share/a%2Fb.lnk",
+            "file://server/share/a.txt:b.html",
+        ] {
+            assert!(!is_on(url), "{url}");
         }
     }
 }

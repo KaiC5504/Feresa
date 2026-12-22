@@ -1,0 +1,516 @@
+//! Makes a page's native window and passes on what happens in it.
+
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use tauri::{AppHandle, Manager, Url};
+use webview2_com::Microsoft::Web::WebView2::Win32::*;
+use webview2_com::*;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_MENU, VK_NUMPAD0, VK_SHIFT,
+};
+use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+use windows::Win32::UI::WindowsAndMessaging::{
+    WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_NCDESTROY, WM_PARENTNOTIFY, WM_POINTERDOWN, WM_RBUTTONDOWN,
+    WM_XBUTTONDOWN,
+};
+use windows::core::{BOOL, HSTRING, Interface, PWSTR, Result};
+use wry::{
+    NewWindowResponse, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows,
+    WebViewExtWindows,
+};
+
+use super::files::{self, Servers};
+use super::main_thread::soon;
+use super::pages::{Pages, here};
+use super::{PageAction, PageKey, cdp, keys, tell_notice, tell_pressed, watch};
+
+/// Left to itself wry turns SmartScreen off. The two others hide Edge's own floating menus.
+const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI";
+/// A click opens its page within this time.
+const CLICK_OPENS_WITHIN: Duration = Duration::from_secs(1);
+const NOTICE_AGAIN_AFTER: Duration = Duration::from_secs(5);
+
+/// The page that starts the browser and answers for its cookies. Nobody sees it, and it stays while
+/// the others come and go.
+pub fn keeper(app: &AppHandle, folder: PathBuf) -> std::result::Result<WebView, String> {
+    let mut context = WebContext::new(Some(folder));
+    let builder = WebViewBuilder::new_with_web_context(&mut context)
+        .with_additional_browser_args(BROWSER_ARGS);
+    let view = build(app, builder)?;
+    let app = app.clone();
+    let failed = ProcessFailedEventHandler::create(Box::new(move |_, args| {
+        if failure(args) == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED {
+            soon(&app, || here(|pages| pages.browser_died()));
+        }
+        Ok(())
+    }));
+    // SAFETY: a live page, called on the main thread.
+    unsafe { view.webview().add_ProcessFailed(&failed, &mut 0) }.map_err(readable)?;
+    Ok(view)
+}
+
+pub fn page(
+    app: &AppHandle,
+    env: &ICoreWebView2Environment,
+    id: &str,
+    servers: Servers,
+) -> std::result::Result<WebView, String> {
+    let asked = Rc::new(RefCell::new(VecDeque::new()));
+    let builder = WebViewBuilder::new()
+        .with_environment(env.clone())
+        .with_new_window_req_handler(new_windows(app, id, asked.clone()));
+    let view = build(app, builder)?;
+    let press = Rc::new(Cell::new(None));
+    watch_presses(app, view.hwnd(), press.clone());
+    attach(app, &view, id, servers, asked, press).map_err(readable)?;
+    Ok(view)
+}
+
+fn build(app: &AppHandle, builder: WebViewBuilder) -> std::result::Result<WebView, String> {
+    let window = app
+        .get_webview_window("main")
+        .ok_or("Feresa's window is gone.")?;
+    builder
+        .with_visible(false)
+        .with_focused(false)
+        .with_devtools(true)
+        .with_hotkeys_zoom(true)
+        .with_general_autofill_enabled(false)
+        .build_as_child(&window)
+        .map_err(|err| err.to_string())
+}
+
+fn readable(err: windows::core::Error) -> String {
+    err.to_string()
+}
+
+pub fn text(read: impl FnOnce(*mut PWSTR) -> Result<()>) -> String {
+    let mut text = PWSTR::null();
+    match read(&mut text) {
+        Ok(()) => take_pwstr(text),
+        Err(_) => String::new(),
+    }
+}
+
+pub fn flag(read: impl FnOnce(*mut BOOL) -> Result<()>) -> bool {
+    let mut flag = BOOL::default();
+    read(&mut flag).is_ok() && flag.as_bool()
+}
+
+fn failure(args: Option<ICoreWebView2ProcessFailedEventArgs>) -> COREWEBVIEW2_PROCESS_FAILED_KIND {
+    let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND_UNKNOWN_PROCESS_EXITED;
+    if let Some(args) = args {
+        let _ = unsafe { args.ProcessFailedKind(&mut kind) };
+    }
+    kind
+}
+
+/// `refreshes!(view, id; add_X with XEventHandler, …)`: events after which the page is read again.
+macro_rules! refreshes {
+    ($view:expr, $id:expr; $($add:ident with $handler:ident),+ $(,)?) => {$({
+        let id = $id.to_string();
+        $view.$add(&$handler::create(Box::new(move |_, _| {
+            let id = id.clone();
+            here(move |pages| pages.refresh(&id));
+            Ok(())
+        })), &mut 0)?;
+    })+};
+}
+
+fn attach(
+    app: &AppHandle,
+    view: &WebView,
+    id: &str,
+    servers: Servers,
+    asked: Rc<RefCell<VecDeque<NewWindow>>>,
+    press: Rc<Cell<Option<Press>>>,
+) -> Result<()> {
+    let (page, controller) = (view.webview(), view.controller());
+    // SAFETY: a live page, called on the main thread, as are its events.
+    unsafe {
+        let settings = page.Settings()?;
+        settings.SetIsWebMessageEnabled(false)?;
+        settings.SetAreHostObjectsAllowed(false)?;
+        settings
+            .cast::<ICoreWebView2Settings4>()?
+            .SetIsPasswordAutosaveEnabled(false)?;
+        settings
+            .cast::<ICoreWebView2Settings8>()?
+            .SetIsReputationCheckingRequired(true)?;
+        // A page could make itself a title bar that drags Feresa's window.
+        settings
+            .cast::<ICoreWebView2Settings9>()?
+            .SetIsNonClientRegionSupportEnabled(false)?;
+        files::guard(app, &page, &view.environment(), id, servers)?;
+        grant_nothing(&page)?;
+
+        refreshes!(page, id;
+            add_SourceChanged with SourceChangedEventHandler,
+            add_HistoryChanged with HistoryChangedEventHandler,
+            add_DocumentTitleChanged with DocumentTitleChangedEventHandler,
+            add_ContainsFullScreenElementChanged with ContainsFullScreenElementChangedEventHandler,
+        );
+        let page_8 = page.cast::<ICoreWebView2_8>()?;
+        refreshes!(page_8, id;
+            add_IsDocumentPlayingAudioChanged with IsDocumentPlayingAudioChangedEventHandler,
+        );
+
+        let own = id.to_string();
+        let starting = NavigationStartingEventHandler::create(Box::new(move |_, args| {
+            let mut navigation = 0;
+            if let Some(args) = args {
+                args.NavigationId(&mut navigation)?;
+            }
+            let id = own.clone();
+            here(move |pages| pages.navigation_started(&id, navigation));
+            Ok(())
+        }));
+        page.add_NavigationStarting(&starting, &mut 0)?;
+        let own = id.to_string();
+        let completed = NavigationCompletedEventHandler::create(Box::new(move |_, args| {
+            let mut navigation = 0;
+            if let Some(args) = args {
+                args.NavigationId(&mut navigation)?;
+            }
+            let id = own.clone();
+            here(move |pages| pages.navigation_ended(&id, navigation));
+            Ok(())
+        }));
+        page.add_NavigationCompleted(&completed, &mut 0)?;
+        let own = id.to_string();
+        let content = ContentLoadingEventHandler::create(Box::new(move |_, args| {
+            let is_error_page = args.is_some_and(|args| flag(|to| args.IsErrorPage(to)));
+            let id = own.clone();
+            here(move |pages| pages.content_loading(&id, is_error_page));
+            Ok(())
+        }));
+        page.add_ContentLoading(&content, &mut 0)?;
+        let own = id.to_string();
+        let zoomed = ZoomFactorChangedEventHandler::create(Box::new(move |_, _| {
+            let id = own.clone();
+            here(move |pages| pages.zoomed_by_owner(&id));
+            Ok(())
+        }));
+        controller.add_ZoomFactorChanged(&zoomed, &mut 0)?;
+
+        let own = id.to_string();
+        let icons = page.cast::<ICoreWebView2_15>()?;
+        let icon = FaviconChangedEventHandler::create(Box::new(move |_, _| {
+            let id = own.clone();
+            here(move |pages| pages.fetch_icon(&id));
+            Ok(())
+        }));
+        icons.add_FaviconChanged(&icon, &mut 0)?;
+
+        let (own, handle) = (id.to_string(), app.clone());
+        let failed = ProcessFailedEventHandler::create(Box::new(move |_, args| {
+            let (id, kind) = (own.clone(), failure(args));
+            soon(&handle, move || {
+                here(move |pages| match kind {
+                    COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED => pages.browser_died(),
+                    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED => {
+                        pages.page_failed(&id, false);
+                    }
+                    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE => {
+                        pages.page_failed(&id, true);
+                    }
+                    _ => {}
+                });
+            });
+            Ok(())
+        }));
+        page.add_ProcessFailed(&failed, &mut 0)?;
+
+        let (own, handle) = (id.to_string(), app.clone());
+        let closed = WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
+            let id = own.clone();
+            soon(&handle, move || here(move |pages| pages.closed_itself(&id)));
+            Ok(())
+        }));
+        page.add_WindowCloseRequested(&closed, &mut 0)?;
+
+        for got in [true, false] {
+            let own = id.to_string();
+            let focus = FocusChangedEventHandler::create(Box::new(move |_, _| {
+                let id = own.clone();
+                here(move |pages| pages.keyboard_moved(&id, got));
+                Ok(())
+            }));
+            if got {
+                controller.add_GotFocus(&focus, &mut 0)?;
+            } else {
+                controller.add_LostFocus(&focus, &mut 0)?;
+            }
+        }
+        controller.add_AcceleratorKeyPressed(&pressed_keys(id), &mut 0)?;
+
+        let window = NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
+            let by_owner = args.is_some_and(|args| flag(|to| args.IsUserInitiated(to)));
+            let middle = press.get().is_some_and(|press| {
+                press.button == WM_MBUTTONDOWN && press.at.elapsed() < CLICK_OPENS_WITHIN
+            });
+            asked.borrow_mut().push_back(NewWindow {
+                by_owner,
+                behind: middle || (is_down(VK_CONTROL) && !is_down(VK_SHIFT)),
+            });
+            Ok(())
+        }));
+        page.add_NewWindowRequested(&window, &mut 0)?;
+    }
+    watch_frames(&page, id)
+}
+
+/// WebView2 would ask in a window of its own, or allow without asking.
+///
+/// # Safety
+/// `page` must be live, and this the main thread.
+unsafe fn grant_nothing(page: &ICoreWebView2) -> Result<()> {
+    unsafe {
+        let permission = PermissionRequestedEventHandler::create(Box::new(|_, args| {
+            let Some(args) = args else { return Ok(()) };
+            args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY)?;
+            args.cast::<ICoreWebView2PermissionRequestedEventArgs3>()?
+                .SetSavesInProfile(false)
+        }));
+        page.add_PermissionRequested(&permission, &mut 0)?;
+        let screen = ScreenCaptureStartingEventHandler::create(Box::new(|_, args| {
+            args.map_or(Ok(()), |args| args.SetCancel(true))
+        }));
+        page.cast::<ICoreWebView2_27>()?
+            .add_ScreenCaptureStarting(&screen, &mut 0)?;
+        let program = LaunchingExternalUriSchemeEventHandler::create(Box::new(|_, args| {
+            args.map_or(Ok(()), |args| args.SetCancel(true))
+        }));
+        page.cast::<ICoreWebView2_18>()?
+            .add_LaunchingExternalUriScheme(&program, &mut 0)?;
+        let download = DownloadStartingEventHandler::create(Box::new(|_, args| {
+            let Some(args) = args else { return Ok(()) };
+            args.SetCancel(true)?;
+            args.SetHandled(true)
+        }));
+        page.cast::<ICoreWebView2_4>()?
+            .add_DownloadStarting(&download, &mut 0)
+    }
+}
+
+fn is_down(key: VIRTUAL_KEY) -> bool {
+    // SAFETY: reads this thread's own key state, which the page's window shares.
+    unsafe { GetKeyState(i32::from(key.0)) < 0 }
+}
+
+fn pressed_keys(id: &str) -> ICoreWebView2AcceleratorKeyPressedEventHandler {
+    let own = id.to_string();
+    AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else { return Ok(()) };
+        let (mut kind, mut key) = (COREWEBVIEW2_KEY_EVENT_KIND::default(), 0);
+        let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
+        // SAFETY: the arguments of a running event.
+        unsafe {
+            args.KeyEventKind(&mut kind)?;
+            args.VirtualKey(&mut key)?;
+            args.PhysicalKeyStatus(&mut status)?;
+        }
+        if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN {
+            return Ok(());
+        }
+        let (ctrl, shift, alt) = (is_down(VK_CONTROL), is_down(VK_SHIFT), is_down(VK_MENU));
+        let first = !status.WasKeyDown.as_bool();
+        let page = own.clone();
+        if let Some(code) = keys::feresas(status.ScanCode, ctrl, shift, alt) {
+            unsafe { args.SetHandled(true)? };
+            if first {
+                let key = PageKey {
+                    page,
+                    code,
+                    ctrl,
+                    shift,
+                    alt,
+                };
+                here(move |pages| pages.key_pressed(key));
+            }
+        } else if ctrl && !alt && (key == u32::from(b'0') || key == u32::from(VK_NUMPAD0.0)) {
+            // WebView2 would go back to the site's remembered zoom, not to 100 %.
+            unsafe { args.SetHandled(true)? };
+            if first {
+                here(move |pages| pages.act(&page, PageAction::ZoomReset));
+            }
+        }
+        Ok(())
+    }))
+}
+
+/// A page asked for a new window. wry tells its address but not these.
+struct NewWindow {
+    by_owner: bool,
+    behind: bool,
+}
+
+/// The answer to each new window: a page of its own that keeps its link to this one.
+fn new_windows(
+    app: &AppHandle,
+    opener: &str,
+    asked: Rc<RefCell<VecDeque<NewWindow>>>,
+) -> impl Fn(String, wry::NewWindowFeatures) -> NewWindowResponse + 'static {
+    let (app, opener) = (app.clone(), opener.to_string());
+    let told = Cell::new(None::<Instant>);
+    move |url, features| {
+        let Some(ask) = asked.borrow_mut().pop_front() else {
+            return NewWindowResponse::Deny;
+        };
+        if !ask.by_owner {
+            // A script can ask a hundred times a second.
+            if told
+                .get()
+                .is_none_or(|at| at.elapsed() > NOTICE_AGAIN_AFTER)
+            {
+                told.set(Some(Instant::now()));
+                let from = text(|to| unsafe { features.opener.webview.Source(to) });
+                tell_notice(&app, format!("{} tried to open a page.", site_name(&from)));
+            }
+            return NewWindowResponse::Deny;
+        }
+        if !is_a_page(&url) {
+            return NewWindowResponse::Deny;
+        }
+        let id = uuid::Uuid::now_v7().to_string();
+        let servers = Servers::default();
+        match page(&app, &features.opener.environment, &id, servers.clone()) {
+            Ok(view) => {
+                let webview = view.webview();
+                let opener = opener.clone();
+                here(move |pages| pages.opened_by(opener, id, url, ask.behind, view, servers));
+                NewWindowResponse::Create { webview }
+            }
+            Err(err) => {
+                eprintln!("a page's new window could not be made: {err}");
+                NewWindowResponse::Deny
+            }
+        }
+    }
+}
+
+/// Another program's address in a new window would leave an empty page behind.
+fn is_a_page(url: &str) -> bool {
+    match Url::parse(url) {
+        Ok(url) => matches!(
+            url.scheme(),
+            "http" | "https" | "file" | "about" | "blob" | "data"
+        ),
+        Err(_) => url.is_empty(),
+    }
+}
+
+fn site_name(url: &str) -> String {
+    let url = Url::parse(url).ok();
+    let web = url.filter(|url| matches!(url.scheme(), "http" | "https"));
+    web.and_then(|url| url.host_str().map(str::to_string))
+        .unwrap_or_else(|| "A local page".into())
+}
+
+#[derive(Clone, Copy)]
+struct Press {
+    button: u32,
+    at: Instant,
+}
+
+struct Presses {
+    app: AppHandle,
+    last: Rc<Cell<Option<Press>>>,
+}
+
+/// Windows tells every window above the one that was clicked, also across processes. The page's own
+/// windows are the browser's.
+fn watch_presses(app: &AppHandle, window: HWND, last: Rc<Cell<Option<Press>>>) {
+    let presses = Box::new(Presses {
+        app: app.clone(),
+        last,
+    });
+    // SAFETY: the window is this thread's; it frees the box when it is destroyed.
+    unsafe {
+        let _ = SetWindowSubclass(
+            window,
+            Some(presses_proc),
+            1,
+            Box::into_raw(presses) as usize,
+        );
+    }
+}
+
+unsafe extern "system" fn presses_proc(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    data: usize,
+) -> LRESULT {
+    let presses = data as *mut Presses;
+    unsafe {
+        if message == WM_NCDESTROY {
+            drop(Box::from_raw(presses));
+        } else if message == WM_PARENTNOTIFY {
+            let button = (wparam.0 & 0xffff) as u32;
+            if matches!(
+                button,
+                WM_LBUTTONDOWN | WM_MBUTTONDOWN | WM_RBUTTONDOWN | WM_XBUTTONDOWN | WM_POINTERDOWN
+            ) {
+                (*presses).last.set(Some(Press {
+                    button,
+                    at: Instant::now(),
+                }));
+                here(Pages::pressed);
+                tell_pressed(&(*presses).app);
+            }
+        }
+        DefSubclassProc(window, message, wparam, lparam)
+    }
+}
+
+/// Keeps the sessions of the frames that run in processes of their own, for `watch::look`.
+fn watch_frames(page: &ICoreWebView2, id: &str) -> Result<()> {
+    for (event, there) in [
+        ("Target.attachedToTarget", true),
+        ("Target.detachedFromTarget", false),
+    ] {
+        let (own, view) = (id.to_string(), page.clone());
+        let handler =
+            DevToolsProtocolEventReceivedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                // SAFETY: the arguments of a running event.
+                let told = text(|to| unsafe { args.ParameterObjectAsJson(to) });
+                let told: Value = serde_json::from_str(&told).unwrap_or_default();
+                if let Some(session) = told["sessionId"].as_str() {
+                    if there {
+                        attach_frames(&view, session);
+                    }
+                    let (id, session) = (own.clone(), session.to_string());
+                    here(move |pages| pages.frame_moved(&id, session, there));
+                }
+                Ok(())
+            }));
+        // SAFETY: a live page, called on the main thread.
+        unsafe {
+            page.GetDevToolsProtocolEventReceiver(&HSTRING::from(event))?
+                .add_DevToolsProtocolEventReceived(&handler, &mut 0)?;
+        }
+    }
+    attach_frames(page, "");
+    Ok(())
+}
+
+fn attach_frames(page: &ICoreWebView2, session: &str) {
+    watch::listen(page, session);
+    let ask = json!({
+        "autoAttach": true,
+        "waitForDebuggerOnStart": false,
+        "flatten": true,
+        "filter": [{ "type": "iframe" }],
+    });
+    cdp::call_in(page, session, "Target.setAutoAttach", ask, |_| ());
+}

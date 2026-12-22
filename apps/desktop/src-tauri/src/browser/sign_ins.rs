@@ -1,0 +1,369 @@
+//! When the sign-ins are read, saved and cleared. The files wait for the disk on other threads, one
+//! save at a time for each.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+use tauri::AppHandle;
+
+use super::cookies::{self, Cookie, Kept};
+use super::main_thread::aside;
+use super::pages;
+
+const COPY_EVERY: Duration = Duration::from_secs(30 * 60);
+
+type Done = Box<dyn FnOnce(bool)>;
+
+/// What the files held when the browser started.
+pub struct Found {
+    pub cookies: Vec<Cookie>,
+    pub from_copy: bool,
+    pub unreadable: bool,
+    /// The unreadable file is still in place, and the next save would destroy it.
+    sessions_in_the_way: bool,
+    copy_in_the_way: bool,
+    copy_age: Option<Duration>,
+}
+
+/// Reads the sign-ins to put back. Comes before anything makes the browser folder: the copy is only
+/// for when that is gone.
+pub fn find(kept: &Kept) -> Found {
+    let folder_is_there = kept.sessions.parent().is_some_and(Path::exists);
+    let path = if folder_is_there {
+        &kept.sessions
+    } else {
+        &kept.copy
+    };
+    let read = cookies::load(path);
+    let unreadable = read.is_err();
+    let in_the_way = unreadable && cookies::set_aside(path).is_err();
+    let cookies = read.unwrap_or_default();
+    let saved = fs::metadata(&kept.copy).and_then(|meta| meta.modified());
+    Found {
+        from_copy: !folder_is_there && !cookies.is_empty(),
+        cookies,
+        unreadable,
+        sessions_in_the_way: in_the_way && folder_is_there,
+        copy_in_the_way: in_the_way && !folder_is_there,
+        copy_age: saved.ok().and_then(|at| at.elapsed().ok()),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Which {
+    Sessions,
+    Copy,
+}
+
+/// What to do with a file next. No cookies means no file.
+struct Work {
+    cookies: Option<Vec<Cookie>>,
+    /// Also delete the unreadable one set aside: it may hold what is being cleared.
+    clear_aside: bool,
+}
+
+impl Work {
+    fn run(&self, path: &Path, in_the_way: bool) -> io::Result<()> {
+        if self.clear_aside {
+            remove(&cookies::aside(path))?;
+        }
+        let Some(cookies) = &self.cookies else {
+            return remove(path);
+        };
+        if in_the_way {
+            if self.clear_aside {
+                remove(path)?;
+            } else {
+                cookies::set_aside(path)?;
+            }
+        }
+        cookies::save(path, cookies)
+    }
+}
+
+fn remove(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(err) if err.kind() != io::ErrorKind::NotFound => Err(err),
+        _ => Ok(()),
+    }
+}
+
+struct File {
+    path: PathBuf,
+    /// What it holds, once this run has written it.
+    held: Option<Vec<Cookie>>,
+    in_the_way: bool,
+    running: bool,
+    next: Option<Work>,
+}
+
+impl File {
+    fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            held: None,
+            in_the_way: false,
+            running: false,
+            next: None,
+        }
+    }
+
+    fn is_busy(&self) -> bool {
+        self.running || self.next.is_some()
+    }
+}
+
+pub struct SignIns {
+    sessions: File,
+    copy: File,
+    copied: Option<Instant>,
+    waiting: Vec<Done>,
+    failed: bool,
+}
+
+impl SignIns {
+    pub fn new(kept: Kept) -> Self {
+        Self {
+            sessions: File::new(kept.sessions),
+            copy: File::new(kept.copy),
+            copied: None,
+            waiting: Vec::new(),
+            failed: false,
+        }
+    }
+
+    pub fn kept(&self) -> Kept {
+        Kept {
+            sessions: self.sessions.path.clone(),
+            copy: self.copy.path.clone(),
+        }
+    }
+
+    pub fn found(&mut self, found: &Found) {
+        self.sessions.in_the_way = found.sessions_in_the_way;
+        self.copy.in_the_way = found.copy_in_the_way;
+        self.copied = found
+            .copy_age
+            .and_then(|age| Instant::now().checked_sub(age));
+    }
+
+    /// Saves what an answer of `Network.getAllCookies` lists and the files do not hold. `clearing`
+    /// writes both now, over all they held. `then` learns whether everything is on the disk.
+    pub fn save(
+        &mut self,
+        app: &AppHandle,
+        answer: Result<Value, String>,
+        clearing: bool,
+        then: impl FnOnce(bool) + 'static,
+    ) {
+        let lists = answer.ok().and_then(|answer| {
+            let mut sessions = cookies::listed(&answer).ok()?;
+            sessions.retain(cookies::ends_with_browser);
+            Some((sessions, cookies::listed(&answer).ok()?))
+        });
+        let Some((sessions, all)) = lists else {
+            then(false);
+            return;
+        };
+        self.waiting.push(Box::new(then));
+        let work = |cookies| Work {
+            cookies: Some(cookies),
+            clear_aside: clearing,
+        };
+        if clearing || self.sessions.held.as_ref() != Some(&sessions) {
+            self.queue(app, Which::Sessions, work(sessions));
+        }
+        let due = self.copied.is_none_or(|at| at.elapsed() >= COPY_EVERY);
+        if clearing || (due && self.copy.held.as_ref() != Some(&all)) {
+            self.copied = Some(Instant::now());
+            self.queue(app, Which::Copy, work(all));
+        }
+        self.tell_if_done();
+    }
+
+    /// Deletes both files, and the unreadable ones set aside.
+    pub fn delete(&mut self, app: &AppHandle, then: impl FnOnce(bool) + 'static) {
+        self.waiting.push(Box::new(then));
+        for which in [Which::Sessions, Which::Copy] {
+            let work = Work {
+                cookies: None,
+                clear_aside: true,
+            };
+            self.queue(app, which, work);
+        }
+    }
+
+    fn file(&mut self, which: Which) -> &mut File {
+        match which {
+            Which::Sessions => &mut self.sessions,
+            Which::Copy => &mut self.copy,
+        }
+    }
+
+    fn queue(&mut self, app: &AppHandle, which: Which, mut work: Work) {
+        let file = self.file(which);
+        if file.running {
+            work.clear_aside |= file.next.take().is_some_and(|next| next.clear_aside);
+            file.next = Some(work);
+            return;
+        }
+        file.running = true;
+        let (path, in_the_way) = (file.path.clone(), file.in_the_way);
+        let again = app.clone();
+        aside(
+            app,
+            move || (work.run(&path, in_the_way), work),
+            move |(result, work)| {
+                pages::here(move |pages| pages.sign_ins.ran(&again, which, result, work));
+            },
+        );
+    }
+
+    fn ran(&mut self, app: &AppHandle, which: Which, result: io::Result<()>, work: Work) {
+        let file = self.file(which);
+        file.running = false;
+        let next = file.next.take();
+        match &result {
+            Ok(()) => {
+                file.in_the_way = false;
+                file.held = Some(work.cookies.unwrap_or_default());
+            }
+            Err(err) => eprintln!("the browser's sign-ins could not be saved: {err}"),
+        }
+        self.failed |= result.is_err();
+        if let Some(next) = next {
+            self.queue(app, which, next);
+        }
+        self.tell_if_done();
+    }
+
+    fn tell_if_done(&mut self) {
+        if self.sessions.is_busy() || self.copy.is_busy() {
+            return;
+        }
+        let saved = !std::mem::take(&mut self.failed);
+        for then in self.waiting.drain(..) {
+            then(saved);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::File as Opened;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    use serde_json::json;
+    use tempfile::TempDir;
+
+    use super::*;
+
+    fn kept() -> (TempDir, Kept) {
+        let dir = tempfile::tempdir().unwrap();
+        let kept = Kept::new(&dir.path().join("data"), &dir.path().join("backups"));
+        (dir, kept)
+    }
+
+    fn cookies(names: &[&str]) -> Vec<Cookie> {
+        let list: Vec<_> = names
+            .iter()
+            .map(|name| json!({ "name": name, "domain": "a.com", "session": true }))
+            .collect();
+        cookies::listed(&json!({ "cookies": list })).unwrap()
+    }
+
+    fn damage(path: &Path) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "damaged").unwrap();
+    }
+
+    #[test]
+    fn the_copy_is_read_only_when_the_browser_folder_is_gone() {
+        let (_dir, kept) = kept();
+        let found = find(&kept);
+        assert!(found.cookies.is_empty() && !found.from_copy && !found.unreadable);
+        assert_eq!(found.copy_age, None);
+
+        cookies::save(&kept.copy, &cookies(&["copied"])).unwrap();
+        let found = find(&kept);
+        assert_eq!(found.cookies, cookies(&["copied"]));
+        assert!(found.from_copy && found.copy_age.is_some());
+
+        fs::create_dir_all(kept.sessions.parent().unwrap()).unwrap();
+        let found = find(&kept);
+        assert!(found.cookies.is_empty() && !found.from_copy);
+
+        cookies::save(&kept.sessions, &cookies(&["own"])).unwrap();
+        assert_eq!(find(&kept).cookies, cookies(&["own"]));
+    }
+
+    #[test]
+    fn an_unreadable_file_is_set_aside_before_the_first_save() {
+        for folder_is_there in [true, false] {
+            let (_dir, kept) = kept();
+            let path = if folder_is_there {
+                &kept.sessions
+            } else {
+                &kept.copy
+            };
+            damage(path);
+            let found = find(&kept);
+            assert!(found.unreadable && found.cookies.is_empty() && !found.from_copy);
+            assert!(!found.sessions_in_the_way && !found.copy_in_the_way);
+            assert!(!path.exists());
+            assert_eq!(fs::read(cookies::aside(path)).unwrap(), b"damaged");
+        }
+    }
+
+    #[test]
+    fn nothing_is_saved_over_an_unreadable_file_that_cannot_be_moved() {
+        let (_dir, kept) = kept();
+        damage(&kept.sessions);
+        let held = Opened::options()
+            .read(true)
+            .share_mode(1)
+            .open(&kept.sessions)
+            .unwrap();
+        assert!(find(&kept).sessions_in_the_way);
+        let work = Work {
+            cookies: Some(cookies(&["new"])),
+            clear_aside: false,
+        };
+        assert!(work.run(&kept.sessions, true).is_err());
+        drop(held);
+        assert_eq!(fs::read(&kept.sessions).unwrap(), b"damaged");
+
+        work.run(&kept.sessions, true).unwrap();
+        assert_eq!(cookies::load(&kept.sessions).unwrap(), cookies(&["new"]));
+        assert_eq!(
+            fs::read(cookies::aside(&kept.sessions)).unwrap(),
+            b"damaged"
+        );
+    }
+
+    #[test]
+    fn clearing_leaves_no_older_file_behind() {
+        let (_dir, kept) = kept();
+        for in_the_way in [true, false] {
+            for cookies in [None, Some(cookies(&["left"]))] {
+                damage(&kept.copy);
+                damage(&cookies::aside(&kept.copy));
+                let work = Work {
+                    cookies,
+                    clear_aside: true,
+                };
+                work.run(&kept.copy, in_the_way).unwrap();
+                assert!(!cookies::aside(&kept.copy).exists());
+                match &work.cookies {
+                    None => assert!(!kept.copy.exists()),
+                    Some(left) => assert_eq!(&cookies::load(&kept.copy).unwrap(), left),
+                }
+                // Nothing there is nothing to clear.
+                work.run(&kept.copy, in_the_way).unwrap();
+            }
+        }
+    }
+}
