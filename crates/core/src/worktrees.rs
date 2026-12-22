@@ -605,6 +605,26 @@ impl Losses {
         self.files.extend(folder.files);
         self.loose.extend(folder.loose);
     }
+
+    /// Adds files and folders named as in `folder`.
+    pub(crate) fn add_files(&mut self, folder: &Path, names: &[String]) {
+        self.files
+            .extend(names.iter().map(|name| spelled(&folder.join(name))));
+    }
+}
+
+impl Survey {
+    /// Adds what a repository inside the folder holds.
+    pub(crate) fn add(&mut self, inner: Survey) {
+        self.losses.add(inner.losses);
+        self.check.uncommitted = many(&self.losses.files);
+        self.check.unbranched = many(&self.losses.loose);
+    }
+}
+
+/// A path the same whether git or Windows told of it.
+fn spelled(path: &Path) -> String {
+    path.to_string_lossy().replace('/', "\\")
 }
 
 /// What deleting the session would lose; `None` when nothing is left of its worktree and branch,
@@ -781,7 +801,7 @@ async fn uncommitted_in(
         // The path follows two letters of state and a space.
         for path in printed.split('\0').filter_map(|entry| entry.get(3..)) {
             let path = folder.join(path);
-            files.insert(path.to_string_lossy().into_owned());
+            files.insert(spelled(&path));
             let git = path.join(".git");
             if git.is_dir() {
                 loose.extend(commits_of_clone(&path).await?);
@@ -795,13 +815,34 @@ async fn uncommitted_in(
     Ok(())
 }
 
+/// What git ignores in the folder, files first; a folder ends in a slash and stands for all in it.
+pub(crate) async fn ignored_in(folder: &Path) -> anyhow::Result<Vec<String>> {
+    let args = [
+        "status",
+        "--porcelain",
+        "-z",
+        "--ignored",
+        "--untracked-files=normal",
+    ];
+    let printed = finished(folder, &args).await?;
+    let ignored = printed
+        .split('\0')
+        .filter_map(|entry| entry.strip_prefix("!! "));
+    let mut ignored: Vec<String> = ignored.map(str::to_owned).collect();
+    ignored.sort_by_key(|name| name.ends_with('/'));
+    Ok(ignored)
+}
+
 /// Commits that go with a repository of its own inside the worktree, as no remote has them.
 async fn commits_of_clone(clone: &Path) -> anyhow::Result<HashSet<String>> {
     let mut found = submodule_commits(clone).await?;
-    let mut revisions = vec!["--all", "--not", "--remotes"];
+    // `--all` has only the newest stash.
+    let stashes = finished(clone, &["stash", "list", "--format=%H"]).await?;
+    let mut revisions: Vec<&str> = stashes.lines().collect();
     if commit_exists(clone, "HEAD").await? {
-        revisions.insert(0, "HEAD");
+        revisions.push("HEAD");
     }
+    revisions.extend(["--all", "--not", "--remotes"]);
     found.extend(commits(clone, &revisions).await?);
     Ok(found)
 }

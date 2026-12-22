@@ -380,7 +380,14 @@ async fn clear_temp(
         .map(|one| path_key(&one.path))
         .collect();
     let mut outcomes = Vec::new();
-    for (repo, why) in repos_that_stay(scope, path).await? {
+    let repos = contents(path).await?.repos;
+    let mut worktrees = Vec::new();
+    for repo in repos.iter().filter(|repo| is_worktree(repo)) {
+        if let Ok(main) = worktrees::main_repo(repo).await {
+            worktrees.push((main, repo.clone()));
+        }
+    }
+    for (repo, why) in those_that_stay(scope, repos).await {
         let key = path_key(&repo);
         if !staying.contains(&key) {
             staying.push(key);
@@ -411,29 +418,39 @@ async fn clear_temp(
         }
         None => Some(0),
     };
+    // Git would otherwise keep their branches as in use.
+    for (main, worktree) in worktrees {
+        if main.exists() && !worktree.exists() {
+            worktrees::forget_worktree(&main, &worktree).await;
+        }
+    }
     outcomes.push(temp_outcome(path, freed, None));
     Ok(outcomes)
 }
 
-async fn repos_that_stay(scope: &Scope, temp: &Path) -> anyhow::Result<Vec<(PathBuf, Why)>> {
+fn is_worktree(folder: &Path) -> bool {
+    git_dir(folder).is_some_and(|git| git.join("gitdir").is_file())
+}
+
+async fn those_that_stay(scope: &Scope, repos: Vec<PathBuf>) -> Vec<(PathBuf, Why)> {
     let mut staying = Vec::new();
-    for repo in contents(temp).await?.repos {
+    for repo in repos {
         let survey = worktrees::survey_repo(&repo).await;
         if let Some(why) = holding(scope, &repo, survey) {
             staying.push((repo, why));
         }
     }
-    Ok(staying)
+    staying
 }
 
-struct Contents {
-    /// The repositories and worktrees somewhere in the folder.
-    repos: Vec<PathBuf>,
+pub(super) struct Contents {
+    /// The repositories and worktrees somewhere in the folder, itself among them.
+    pub repos: Vec<PathBuf>,
     any_file: bool,
 }
 
 /// Looks through the whole folder. Links are not followed.
-async fn contents(folder: &Path) -> anyhow::Result<Contents> {
+pub(super) async fn contents(folder: &Path) -> anyhow::Result<Contents> {
     let mut left = vec![folder.to_path_buf()];
     let (done, found) = tokio::sync::oneshot::channel();
     // Not `spawn_blocking`: the runtime waits for those before the core can exit.

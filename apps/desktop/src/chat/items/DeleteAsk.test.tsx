@@ -47,6 +47,14 @@ describe("the card that asks to delete folders", () => {
     expect(row(THEIRS).queryByRole("button")).toBeNull();
   });
 
+  it("names what git ignores in a project", async () => {
+    const few = folder("few", { ignored: [".env"] });
+    const many = folder("many", { ignored: [".env", "data.db", "dist/", "node_modules/", "target/"] });
+    const { row } = await show([few, many]);
+    row(few).getByText("Git ignores .env: deleted too");
+    row(many).getByText("Git ignores .env, data.db, dist/ and 2 more: deleted too");
+  });
+
   it("deletes only the folder whose button is clicked, agreeing to what was shown", async () => {
     const { conn, row } = await show([CORE, SHELL]);
     const deletes = () => conn.calls.filter((call) => call.method === "folder.delete");

@@ -150,6 +150,10 @@ pub struct FolderCheck {
     pub uncommitted: u32,
     /// Commits only this folder has.
     pub unbranched: u32,
+    /// What a project's folder holds that git ignores: files, and folders with a slash at the end.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub ignored: Vec<String>,
     /// Why it cannot be deleted, whatever the owner agrees to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

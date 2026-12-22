@@ -119,8 +119,12 @@ impl Agent {
     }
 
     pub async fn ran(&mut self, call: &str, command: &str) -> HookAnswer {
+        self.ran_saying(call, command, "").await
+    }
+
+    pub async fn ran_saying(&mut self, call: &str, command: &str, stdout: &str) -> HookAnswer {
         let input = json!({ "command": command });
-        let output = json!({ "stdout": "", "stderr": "" });
+        let output = json!({ "stdout": stdout, "stderr": "" });
         self.ask(HookPoint::AfterTool, call, input, output).await
     }
 

@@ -7,7 +7,7 @@ use feresa_protocol::{
     FolderCheck, FoldersAsked, OnProjectRemoved, Project, ProjectRemoved, RpcError, Session,
 };
 
-use super::remove::{holds, inside, is_link, read};
+use super::remove::{contents, holds, inside, is_link, read};
 use super::{Listed, SIZE_TIMEOUT, entry, git_dir, list, present, size};
 use crate::router::{conflict, internal, not_found};
 use crate::store::{made, projects, refused, sessions};
@@ -21,6 +21,8 @@ struct Folder {
     project: Option<Project>,
     /// A worktree's repository.
     of: Option<PathBuf>,
+    /// What a project holds that git ignores, which is in no repository.
+    ignored: Vec<String>,
     holds: Result<Survey, Stays>,
 }
 
@@ -48,6 +50,7 @@ async fn look(core: &Core, session: &Session, path: &Path) -> anyhow::Result<Opt
         whose: String::new(),
         project: None,
         of: None,
+        ignored: Vec::new(),
         holds: Err(Stays::Someones(
             "it is neither a worktree nor a project".into(),
         )),
@@ -125,6 +128,12 @@ async fn look(core: &Core, session: &Session, path: &Path) -> anyhow::Result<Opt
         return Ok(Some(folder));
     }
     folder.holds = survey(path, its_entry.is_some()).await;
+    if folder.project.is_some()
+        && let Ok(survey) = &mut folder.holds
+    {
+        folder.ignored = worktrees::ignored_in(path).await?;
+        survey.losses.add_files(path, &folder.ignored);
+    }
     if its_entry.is_some() {
         folder.of = worktrees::main_repo(path).await.ok();
     }
@@ -159,13 +168,28 @@ async fn survey(path: &Path, worktree: bool) -> Result<Survey, Stays> {
     } else {
         worktrees::survey_repo(path).await
     };
-    read(path, survey).map_err(|why| {
+    let mut survey = read(path, survey).map_err(|why| {
         Stays::Unsafe(
             why.stays()
                 .unwrap_or("Feresa cannot tell whose it is")
                 .into(),
         )
-    })
+    })?;
+    // `git status` tells of no repository in a folder git ignores.
+    let Ok(within) = contents(path).await else {
+        return stays("Feresa cannot look through it");
+    };
+    for repo in within.repos {
+        if path_key(&repo) == path_key(path) {
+            continue;
+        }
+        let Ok(inner) = worktrees::survey_repo(&repo).await else {
+            let name = repo.display();
+            return stays(&format!("Feresa cannot tell what {name} in it holds"));
+        };
+        survey.add(inner);
+    }
+    Ok(survey)
 }
 
 /// The folders Claude was stopped from deleting that are still there and are nobody's.
@@ -251,6 +275,7 @@ pub(crate) async fn check(
             gone: folder.is_none(),
             uncommitted: 0,
             unbranched: 0,
+            ignored: Vec::new(),
             stays: None,
         };
         if let Some(folder) = folder {
@@ -259,6 +284,7 @@ pub(crate) async fn check(
                 Ok(survey) => {
                     check.uncommitted = survey.check.uncommitted;
                     check.unbranched = survey.check.unbranched;
+                    check.ignored = folder.ignored;
                     losses.add(survey.losses);
                     if !is_asked(core, session, Path::new(&check.path)).await? {
                         check.stays = Some("Claude has to ask about it again".into());

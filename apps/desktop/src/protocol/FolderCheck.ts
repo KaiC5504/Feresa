@@ -17,6 +17,10 @@ uncommitted: number,
  */
 unbranched: number, 
 /**
+ * What a project's folder holds that git ignores: files, and folders with a slash at the end.
+ */
+ignored?: Array<string>, 
+/**
  * Why it cannot be deleted, whatever the owner agrees to.
  */
 stays?: string, };

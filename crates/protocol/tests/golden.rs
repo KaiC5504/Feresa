@@ -785,7 +785,10 @@ fn a_finish_answer_gives_its_facts_back_only_when_safe() {
         report(true).still_here
     );
     assert_eq!(finish_facts_in(&report(false).text()), None);
-    assert!(report(false).text().contains("- A file is not committed."));
+    let unsafe_text = report(false).text();
+    assert!(unsafe_text.contains("- A file is not committed."));
+    assert_eq!(finish_still_here_in(&unsafe_text), report(false).still_here);
+    assert!(unsafe_text.find("Sort these out") < unsafe_text.find("Still here"));
 }
 
 #[test]

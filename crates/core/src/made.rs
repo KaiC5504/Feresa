@@ -21,6 +21,7 @@ use crate::load::drive_of;
 use crate::store::made as store;
 pub use crate::store::made::Kind;
 use crate::worktrees::path_key;
+use remove::holds;
 pub use remove::{Agreed, Outcome, Scope, Why, remove};
 pub(crate) use remove::{Found, drop_temp, found, in_temp, kept_by, remove_alone};
 
@@ -250,8 +251,13 @@ impl Commands {
                 .into_iter()
                 .partition(|worktree| worktree.named_by(&ended.adds));
             if ended.adds.iter().any(Added::is_unnamed) {
-                let worked = ask.point == HookPoint::AfterTool && !said_fatal(&ask.output);
-                added.extend(the_unnamed(&ended, unnamed, &mut running).filter(|_| worked));
+                let temp = path_key(&temp_dir(core, &ended.session));
+                let only = the_unnamed(&ended, unnamed, &mut running);
+                added.extend(only.filter(|one| {
+                    // The command's own can be gone again, or be in another repository.
+                    let is_its = holds(&temp, &one.key) || says_it_added(&ask.output, one);
+                    is_its && ask.point == HookPoint::AfterTool && !said_fatal(&ask.output)
+                }));
             }
             added.retain(|worktree| {
                 let shared = running.iter().any(|other| {
@@ -321,18 +327,28 @@ fn the_unnamed(ended: &Running, mut new: Vec<Listed>, running: &mut [Running]) -
 }
 
 fn said_fatal(output: &Value) -> bool {
-    says(output, |line| line.starts_with("fatal:"))
+    says(output, &|line| line.starts_with("fatal:"))
+}
+
+/// Whether git told of adding a worktree on this one's branch, as no two are on the same.
+fn says_it_added(output: &Value, worktree: &Listed) -> bool {
+    worktree.branch.as_ref().is_some_and(|branch| {
+        let branch = format!("'{branch}'");
+        says(output, &|line| {
+            line.starts_with("Preparing worktree (") && line.contains(&branch)
+        })
+    })
 }
 
 /// Whether git refused to add a worktree as its folder or branch was there already: one that
 /// showed up meanwhile is then someone else's.
 fn was_in_the_way(output: &Value) -> bool {
-    says(output, |line| {
+    says(output, &|line| {
         line.starts_with("fatal:") && line.contains(" already ")
     })
 }
 
-fn says(output: &Value, what: fn(&str) -> bool) -> bool {
+fn says(output: &Value, what: &dyn Fn(&str) -> bool) -> bool {
     match output {
         Value::String(text) => text.lines().any(|line| what(line.trim_start())),
         Value::Object(fields) => fields.values().any(|field| says(field, what)),

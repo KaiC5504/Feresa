@@ -428,6 +428,22 @@ async fn a_refused_folder_is_named_and_goes_only_on_the_owners_click() {
     }
     let (told, check) = on.look(&owners).await;
     assert_eq!(check.uncommitted, 1);
+    let mut shell = std::process::Command::new("cmd");
+    shell
+        .args(["/c", "echo in & set /p wait="])
+        .current_dir(&owners)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped());
+    let mut shell = feresa_agents::spawn_alone_std(&mut shell).unwrap();
+    std::io::Read::read_exact(shell.stdout.as_mut().unwrap(), &mut [0; 2]).unwrap();
+    let refused = on.click(&owners, Some(told.clone())).await.unwrap_err();
+    assert!(
+        refused.message.contains("A program works in"),
+        "{refused:?}"
+    );
+    assert!(owners.join("new.txt").exists());
+    drop(shell.stdin.take());
+    shell.wait().unwrap();
     on.click(&owners, Some(told)).await.unwrap();
     assert!(!owners.exists());
     assert!(!on.lab.git_says(&["worktree", "list"]).contains("owners"));
@@ -511,10 +527,30 @@ async fn a_project_goes_with_its_folder_only_while_it_has_no_session() {
     };
     on.client.call::<SessionDelete>(params).await.unwrap();
     assert_eq!(on.ask(&[&folder]).await.shown, [text(&folder)]);
-    let (told, check) = on.look(&folder).await;
-    assert_eq!(check.unbranched, 1, "no remote has its commit");
+    // Git tells nothing of a clone in a folder it ignores.
+    std::fs::write(folder.join(".gitignore"), ".env\nvendor/\n").unwrap();
+    git(&folder, &["add", "."]);
+    git(&folder, &["commit", "-q", "-m", "two"]);
+    let clone = folder.join("vendor").join("clone");
+    std::fs::create_dir_all(&clone).unwrap();
+    git(&clone, &["init", "-q"]);
+    for stashed in ["a", "b"] {
+        git(&clone, &["commit", "-q", "--allow-empty", "-m", stashed]);
+        std::fs::write(clone.join(stashed), "x").unwrap();
+        git(&clone, &["stash", "-q", "--include-untracked"]);
+    }
+    std::fs::write(clone.join("new.txt"), "x").unwrap();
+    let (before, check) = on.look(&folder).await;
+    // Each stash is three commits: what was staged, what was untracked, and itself.
+    assert_eq!(check.unbranched, 2 + 2 + 2 * 3, "no remote has its commits");
+    assert_eq!(check.uncommitted, 1);
+    assert_eq!(check.ignored, ["vendor/"]);
     assert!(check.whose.contains("The project tried"));
+    std::fs::write(folder.join(".env"), "KEY=1").unwrap();
+    on.click(&folder, Some(before)).await.unwrap_err();
     on.click(&folder, None).await.unwrap_err();
+    let (told, check) = on.look(&folder).await;
+    assert_eq!(check.ignored, [".env", "vendor/"]);
     assert!(folder.join(".git").exists());
     on.click(&folder, Some(told)).await.unwrap();
     assert!(!folder.exists() && used.exists());

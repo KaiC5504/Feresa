@@ -12,6 +12,8 @@ use crate::store::{made, prefs, projects, sessions};
 use crate::{Core, worktrees};
 
 const KEY: &str = "worktrees.leftover";
+/// The temp folders whose session may only be missing from the database.
+const UNSURE: &str = "temps.unsure";
 const SWEEP_EVERY: Duration = Duration::from_secs(5 * 60);
 
 fn all(db: &Connection) -> anyhow::Result<Vec<String>> {
@@ -61,10 +63,12 @@ async fn drop_forgotten(core: &Core) -> anyhow::Result<()> {
         return Ok(());
     }
     let sessions = core.store.call(|db| sessions::list(db, None)).await?;
-    // An empty database can also be one that lost its sessions.
-    if sessions.is_empty() {
-        return Ok(());
-    }
+    let mut unsure: Vec<String> = core
+        .store
+        .call(|db| Ok(prefs::get(db, UNSURE)?.unwrap_or_default()))
+        .await?;
+    // A backup lacks the newest sessions, and an empty database can be one that lost them all.
+    let lost_some = sessions.is_empty() || core.restored_from_ms.is_some();
     let kept: Vec<_> = sessions
         .iter()
         .map(|session| crate::made::temp_dir(core, &session.id))
@@ -77,9 +81,19 @@ async fn drop_forgotten(core: &Core) -> anyhow::Result<()> {
         let (folder, name) = (entry.path(), entry.file_name());
         let name = name.to_string_lossy();
         let is_a_sessions = name.len() == 12 && name.chars().all(|c| c.is_ascii_hexdigit());
-        if is_a_sessions && !kept.contains(&folder) {
+        if !is_a_sessions || kept.contains(&folder) || unsure.iter().any(|one| *one == name) {
+            continue;
+        }
+        if lost_some {
+            unsure.push(name.into_owned());
+        } else {
             crate::made::drop_temp(core, &folder, worktrees::Agreed::Nothing).await?;
         }
+    }
+    if lost_some && !unsure.is_empty() {
+        core.store
+            .call(move |db| prefs::set(db, UNSURE, &unsure))
+            .await?;
     }
     Ok(())
 }

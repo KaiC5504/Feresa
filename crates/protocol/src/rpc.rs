@@ -310,8 +310,12 @@ impl FinishReport {
         if !self.facts.is_empty() {
             text += &format!("\nDone:{}", dashed(&self.facts));
         }
-        text += &still_here;
-        text + "\nSort these out, asking the owner where it is theirs to decide, and call finish_session again."
+        text += "\nSort these out, asking the owner where it is theirs to decide, and call finish_session again.";
+        if !still_here.is_empty() {
+            text +=
+                &format!("{still_here}\nThose do not keep the session from being safe to remove.");
+        }
+        text
     }
 }
 

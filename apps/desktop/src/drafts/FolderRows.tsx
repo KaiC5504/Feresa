@@ -1,7 +1,7 @@
 import { createResource, createSignal, For, Match, Show, Switch } from "solid-js";
 import { useConnection } from "../client/connection";
 import { REREAD_MS } from "../flows/Dialog";
-import { lostIn, nameOf } from "../flows/losses";
+import { ignoredIn, lostIn, nameOf } from "../flows/losses";
 import { shownSize } from "../picker/listing";
 import { messageOf } from "../state/app";
 import { Button } from "../ui/Button";
@@ -59,6 +59,7 @@ export function FolderRows(props: { folders: string[]; threadId: string }) {
                       <Show when={check()?.whose}>{(whose) => <span>{whose()}</span>}</Show>
                       <Show when={sizeOf(path)}>{(size) => <span>{size()}</span>}</Show>
                       <Show when={check()?.stays}>{(why) => <span class="folder-stays">{why()}</span>}</Show>
+                      <Show when={check()?.ignored}>{(names) => <span>{ignoredIn(names())}</span>}</Show>
                       <Show when={lost()}>{(text) => <span class="folder-lost">{text()}</span>}</Show>
                     </Show>
                   </div>

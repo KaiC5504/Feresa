@@ -184,6 +184,19 @@ impl CoreConfig {
     }
 }
 
+#[cfg(test)]
+mod config_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_core_with_temp_folders_of_its_own_owns_them() {
+        let elsewhere = || PathBuf::from(r"Q:\data");
+        assert!(CoreConfig::new(elsewhere(), true).owns_temps());
+        assert!(!CoreConfig::new(elsewhere(), false).owns_temps());
+        assert!(CoreConfig::new(paths::default_data_dir(false), false).owns_temps());
+    }
+}
+
 pub struct Core {
     pub config: CoreConfig,
     pub store: Store,
