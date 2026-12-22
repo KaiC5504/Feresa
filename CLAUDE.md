@@ -33,8 +33,8 @@ CI runs the Rust tests through `tools/ci/rust-tests.mjs`, which splits them into
 - A program (`[[bin]]`) whose `required-features` are off is left out by the script, which says so in its log. A test file like that fails, as it would never run.
 - GitHub starts a job below normal Windows priority. The script puts the Rust tests back at normal, as they run here, so a test need not work around it.
 - Commit `Cargo.lock` with every dependency change: CI builds with `--locked`.
-- New dependencies make a pull request's CI slower (minutes, not 45 seconds) until it is merged, since only `main` writes the caches. That is no fault to fix.
+- New dependencies make a pull request's CI slower (several minutes more) until it is merged, since only `main` writes the caches. That is no fault to fix.
 
 ## Build every finished change for the owner
 
-Once a change is merged into `main`, fast-forward the main checkout (`D:\Repos\Apps\Feresa`) to `origin/main` and run `tools\update.ps1` there. It only stages the release in `%LOCALAPPDATA%\Feresa\update` and must not touch the owner's current work: never press Update for them, quit Feresa or stop its programs. The owner clicks Update. Say in the report that it is staged and whether it will go in by itself or wait for that click (`docs/progress.md`, "Updating": window-only and handed-over updates stop nothing and go in by themselves; a restart waits for Update).
+Once a change is merged into `main`, fast-forward the main checkout (`D:\Repos\Apps\Feresa`) to `origin/main` and run `tools\update.ps1 -AfterCI` there, in the background: it builds while CI runs and stages only once CI has passed on that commit. It only stages the release in `%LOCALAPPDATA%\Feresa\update` and must not touch the owner's current work: never press Update for them, quit Feresa or stop its programs. The owner clicks Update. Say in the report that it is staged and whether it will go in by itself or wait for that click (`docs/progress.md`, "Updating": window-only and handed-over updates stop nothing and go in by themselves; a restart waits for Update).

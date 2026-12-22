@@ -14,8 +14,11 @@ The app's data folder; %LOCALAPPDATA%\Feresa by default, %LOCALAPPDATA%\Feresa D
 
 .PARAMETER Dev
 Builds and stages the debug app, Feresa Dev, instead.
+
+.PARAMETER AfterCI
+Builds while CI runs on the commit checked out here, and stages only once it has passed.
 #>
-param([string]$DataDir, [switch]$Dev)
+param([string]$DataDir, [switch]$Dev, [switch]$AfterCI)
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
@@ -23,6 +26,11 @@ $target = Join-Path $repo 'target\next'
 $profileName = if ($Dev) { 'debug' } else { 'release' }
 $built = Join-Path $target $profileName
 if (-not $DataDir) { $DataDir = Join-Path $env:LOCALAPPDATA ($Dev ? 'Feresa Dev' : 'Feresa') }
+
+if ($AfterCI) {
+    $commit = git -C $repo rev-parse HEAD
+    if (git -C $repo status --porcelain) { throw 'The checkout has changes CI has not seen, so nothing was built.' }
+}
 
 $withHelper = Test-Path (Join-Path $repo 'crates\helper\Cargo.toml')
 $cargoArgs = @('build', '-p', 'feresa-core', '--target-dir', $target, '--manifest-path', (Join-Path $repo 'Cargo.toml'))
@@ -66,6 +74,14 @@ $manifest = [ordered]@{
 }
 if ($withHelper) { $manifest.helper = Get-Stamp $helper }
 if ($line[4]) { $manifest.helper_protocol = @([int]$line[4], [int]$line[5]) }
+
+if ($AfterCI) {
+    pwsh -NoProfile -File (Join-Path $PSScriptRoot 'ci\wait.ps1') -Commit $commit
+    if ($LASTEXITCODE -ne 0) { throw 'Nothing was staged: CI has not passed.' }
+    # Another change may have come in meanwhile, and into the build with it.
+    git -C $repo diff --quiet $commit -- . ':!docs' ':!*.md'
+    if ($LASTEXITCODE -ne 0) { throw 'Nothing was staged: the code here changed while CI ran. The newer change stages itself.' }
+}
 
 $update = Join-Path $DataDir 'update'
 New-Item -ItemType Directory -Force $update | Out-Null
