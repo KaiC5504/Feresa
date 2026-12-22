@@ -6,7 +6,7 @@ import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { createEffect, createSignal, on, onCleanup, onMount, Show } from "solid-js";
 import { onFileDrag, pointIsOn } from "../chat/fileDrop";
-import { openLink } from "../chat/links";
+import { useOpenUrl } from "../chat/linksContext";
 import { useConnection } from "../client/connection";
 import { FindBar } from "./FindBar";
 import { keepSliderLength } from "./sliderLength";
@@ -32,6 +32,7 @@ const token = (name: string) => getComputedStyle(document.documentElement).getPr
 /** One terminal of the core. It keeps running when this view goes; only this window stops following it. */
 export function TerminalView(props: { terminalId: string }) {
   const conn = useConnection();
+  const openUrl = useOpenUrl();
   const [finding, setFinding] = createSignal(false);
   let screen!: HTMLDivElement;
   let term: Terminal | undefined;
@@ -44,9 +45,15 @@ export function TerminalView(props: { terminalId: string }) {
   onMount(() => {
     const id = props.terminalId;
     const font = token("--font-code") || "monospace";
+    const follow = (event: MouseEvent, uri: string) => {
+      // xterm reports every button's click on a link.
+      if (event.button === 0) openUrl(uri, { outside: event.ctrlKey });
+    };
     term = new Terminal({
       fontFamily: font,
       fontSize: FONT_SIZE,
+      // For links a program marks itself (OSC 8); xterm's own way opens a window, which Feresa refuses.
+      linkHandler: { activate: follow },
       // xterm sizes its scrollbar, and the fit addon its columns, by the overview ruler's width.
       overviewRuler: { width: parseFloat(token("--scroll-w")) || 10 },
       theme: {
@@ -64,7 +71,7 @@ export function TerminalView(props: { terminalId: string }) {
     search = new SearchAddon();
     term.loadAddon(fit);
     term.loadAddon(search);
-    term.loadAddon(new WebLinksAddon((_event, uri) => openLink(uri)));
+    term.loadAddon(new WebLinksAddon(follow));
 
     // Output can arrive before the attach reply; it follows the scrollback, so it waits for it.
     let held: string[] | undefined = [];

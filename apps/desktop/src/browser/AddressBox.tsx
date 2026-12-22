@@ -119,7 +119,7 @@ export function AddressBox(props: {
         value={props.pages.typed(props.id) ?? url()}
         onInput={() => void onInput()}
         onFocus={() => {
-          props.pages.takeKeyboard();
+          props.pages.focused();
           props.browsing.dismiss();
         }}
         onBlur={endSuggestions}

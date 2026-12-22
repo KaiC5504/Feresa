@@ -1,4 +1,4 @@
-import { createEffect, Match, onCleanup, onMount, Switch } from "solid-js";
+import { createEffect, Match, onCleanup, onMount, Show, Switch } from "solid-js";
 import { EmptyState } from "../flows/EmptyState";
 import type { Attempt } from "../flows/Notice";
 import { Button } from "../ui/Button";
@@ -151,6 +151,29 @@ export function PageTab(props: {
         </Switch>
       </div>
     </section>
+  );
+}
+
+/** The page in front as it last looked, exactly where it was, for a dialog to dim. */
+export function PagePicture(props: { pages: Pages }) {
+  return (
+    <Show when={props.pages.picture()}>
+      {(picture) => (
+        <img
+          class="page-still"
+          src={picture().src}
+          alt=""
+          decoding="sync"
+          style={{
+            left: `${picture().at.x}px`,
+            top: `${picture().at.y}px`,
+            width: `${picture().at.width}px`,
+            height: `${picture().at.height}px`,
+            "border-radius": `0 0 ${picture().at.radius}px ${picture().at.radius}px`,
+          }}
+        />
+      )}
+    </Show>
   );
 }
 

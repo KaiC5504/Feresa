@@ -1,6 +1,7 @@
-import { batch, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import { batch, createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js";
 import { type AppState, messageOf } from "../state/app";
 import { tabKey } from "../state/tabs";
+import { borrowsKeyboard, createCover } from "./cover";
 import type { Area, BrowserShell, PageAction, PageKey, PageState } from "./shell";
 
 /** What a key asks of the page in front; the rest are Feresa's own shortcuts. */
@@ -69,6 +70,8 @@ export function createPages(shell: BrowserShell | undefined, state: AppState) {
   let placed: { id: string; at: Area } | undefined;
   /** The page that takes the keyboard once it shows, and what had the focus when it was picked. */
   let awaited: { id: string; from: Element | null } | undefined;
+  /** The page the keyboard is in, or was until a menu or dialog borrowed it, and what had the focus before. */
+  let typedIn: { id: string; from: Element | null } | undefined;
 
   const without = <T>(all: ReadonlyMap<string, T>, id: string) => new Map([...all].filter(([other]) => other !== id));
   const setDraft = (id: string, draft?: Draft) =>
@@ -95,6 +98,19 @@ export function createPages(shell: BrowserShell | undefined, state: AppState) {
     const tab = state.shownTab();
     return tab?.kind === "page" ? tab.id : undefined;
   });
+
+  /** The page in front that can be shown, and where it goes: its tab's area, or in full screen all of the window. */
+  const target = createMemo(
+    () => {
+      const id = front();
+      const page = id === undefined ? undefined : states()[id];
+      if (page === undefined || page.gone || made().get(page.id) !== "open") return undefined;
+      return { id: page.id, at: page.full_screen ? screen() : area() };
+    },
+    undefined,
+    { equals: (a, b) => a?.id === b?.id && sameArea(a?.at, b?.at) },
+  );
+  const cover = shell && createCover(shell, () => target()?.at);
 
   function open(shell: BrowserShell, id: string, address: string, typed: boolean): Promise<void> {
     asked.set(id, { address, typed });
@@ -130,8 +146,14 @@ export function createPages(shell: BrowserShell | undefined, state: AppState) {
     return made().get(id) === "open";
   }
 
+  function giveKeyboard(shell: BrowserShell, id: string) {
+    typedIn = { id, from: document.activeElement };
+    // Otherwise it gets the keyboard when the menu or dialog that has it closes.
+    if (!cover?.keyboard()) quietly(shell.focus(id));
+  }
+
   function focusPage(shell: BrowserShell, id: string) {
-    if (placed?.id === id) quietly(shell.focus(id));
+    if (placed?.id === id) giveKeyboard(shell, id);
     else awaited = { id, from: document.activeElement };
   }
 
@@ -144,7 +166,14 @@ export function createPages(shell: BrowserShell | undefined, state: AppState) {
   /** Takes the keyboard from the page, for one of Feresa's own controls. */
   function takeKeyboard() {
     awaited = undefined;
+    typedIn = undefined;
     if (placed !== undefined) quietly(shell!.focus(null));
+  }
+
+  /** One of Feresa's own controls got the focus. */
+  function focused() {
+    // From a menu or dialog that hands it back as it closes: the page may have had the keyboard before.
+    if (!cover?.keyboard()) takeKeyboard();
   }
 
   async function go(id: string, typed: string) {
@@ -170,7 +199,7 @@ export function createPages(shell: BrowserShell | undefined, state: AppState) {
     if (await ready(id)) await shell.act(id, action);
   }
 
-  if (shell !== undefined) {
+  if (shell !== undefined && cover !== undefined) {
     createEffect(() => {
       const id = front();
       const address = id === undefined ? undefined : state.page(id)?.url;
@@ -180,8 +209,9 @@ export function createPages(shell: BrowserShell | undefined, state: AppState) {
     createEffect(() => {
       const id = front();
       if (awaited?.id !== id) awaited = undefined;
-      const page = id === undefined ? undefined : states()[id];
-      if (page === undefined || page.gone || made().get(page.id) !== "open") {
+      const page = target();
+      untrack(() => cover.turnTo(page?.id));
+      if (page === undefined || cover.hides()) {
         if (placed === undefined) return;
         placed = undefined;
         quietly(shell.place(null));
@@ -189,14 +219,22 @@ export function createPages(shell: BrowserShell | undefined, state: AppState) {
         quietly(shell.focus(null));
         return;
       }
-      const at = page.full_screen ? screen() : area();
+      const { at } = page;
       if (at === undefined || (placed?.id === page.id && sameArea(placed.at, at))) return;
       placed = { id: page.id, at };
-      quietly(shell.place(page.id, at));
+      const answered = cover.placing();
+      void shell.place(page.id, at).then(answered, answered);
       if (awaited?.id !== page.id) return;
       awaited = undefined;
-      quietly(shell.focus(page.id));
+      giveKeyboard(shell, page.id);
     });
+
+    createEffect(
+      on(cover.keyboard, (borrowed, before) => {
+        if (borrowed) quietly(shell.focus(null));
+        else if (before && typedIn !== undefined && typedIn.id === front()) focusPage(shell, typedIn.id);
+      }),
+    );
 
     createEffect(() => {
       for (const id of new Set([...made().keys(), ...drafts().keys()])) {
@@ -214,9 +252,15 @@ export function createPages(shell: BrowserShell | undefined, state: AppState) {
     // The window coming back to the front gives its focus to the element that had it, which is nobody moving on.
     const onFocusIn = (event: FocusEvent) => {
       if (awaited !== undefined && event.target !== awaited.from) awaited = undefined;
+      if (typedIn !== undefined && event.target !== typedIn.from && !borrowsKeyboard(event.target)) typedIn = undefined;
     };
     document.addEventListener("focusin", onFocusIn);
     onCleanup(() => document.removeEventListener("focusin", onFocusIn));
+    onCleanup(
+      shell.onPressed(() => {
+        if (placed !== undefined) typedIn = { id: placed.id, from: document.activeElement };
+      }),
+    );
     const onResize = () => setScreen(wholeWindow());
     window.addEventListener("resize", onResize);
     onCleanup(() => window.removeEventListener("resize", onResize));
@@ -274,11 +318,18 @@ export function createPages(shell: BrowserShell | undefined, state: AppState) {
     /** Where the page in front goes, as `PageTab` lays it out. */
     area,
     setArea,
+    /** What stands in for the page in front while a dialog is over it, and where. */
+    picture: () => {
+      const src = cover?.still();
+      const at = target()?.at;
+      return src === undefined || at === undefined ? undefined : { src, at };
+    },
     /** Loads what was typed, an address or words to search for, and hands the page the keyboard. */
     go,
     act,
     focusFront,
     takeKeyboard,
+    focused,
   };
 }
 

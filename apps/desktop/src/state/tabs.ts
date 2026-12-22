@@ -137,6 +137,8 @@ export function nextFront(tabs: TabRef[], closing: TabRef, front: TabRef | undef
 /** Which tabs each session has open, kept in localStorage. */
 export function createTabMemory() {
   const [memory, setMemory] = createSignal<TabMemory>(readTabMemory());
+  /** The pages opened behind the tab they came from, which queue up after it in the order they were opened. */
+  const openedBehind = new Set<string>();
 
   function save(next: TabMemory) {
     const saved = Object.entries(next).map(([id, entry]) => [id, { ...entry, pages: entry.pages.map(toSave) }]);
@@ -184,11 +186,17 @@ export function createTabMemory() {
       }
       return undefined;
     },
-    /** Adds a page right after the tab it stands behind, ahead of any page already there. */
+    /**
+     * Adds a page right after the tab it stands behind, ahead of any page already there; one not put
+     * in front goes after those opened behind that tab before it.
+     */
     addPage(sessionId: string, page: PageEntry, inFront: boolean) {
+      if (!inFront) openedBehind.add(page.id);
       remember(sessionId, (entry) => {
-        const next = entry.pages.findIndex((other) => other.after === page.after);
-        const at = next < 0 ? entry.pages.length : next;
+        const besides = (other: PageEntry) => other.after === page.after;
+        const last = inFront ? -1 : entry.pages.findLastIndex((other) => besides(other) && openedBehind.has(other.id));
+        const next = entry.pages.findIndex(besides);
+        const at = last >= 0 ? last + 1 : next < 0 ? entry.pages.length : next;
         return {
           ...entry,
           front: inFront ? tabKey({ kind: "page", id: page.id }) : entry.front,
