@@ -679,17 +679,13 @@ fn start_while_others_start(
             }
         });
         let _done = SetOnDrop(&done);
+        let mut children: Vec<u64> = (0..15).map(|_| start(engine)).collect();
+        // Starts right after each other can keep the other thread from its first turn.
         let deadline = Instant::now() + WAIT;
-        let mut children = Vec::new();
-        while children.len() < 30
-            || (children.len() < 200 && others.count() < 2 && Instant::now() < deadline)
-        {
-            if children.len() >= 30 {
-                // Starts right after each other can keep the other thread from its first turn.
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            children.push(start(engine));
+        while others.count() < 2 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
         }
+        children.extend((0..15).map(|_| start(engine)));
         children
     });
     assert!(others.count() > 1, "programs were started meanwhile");
