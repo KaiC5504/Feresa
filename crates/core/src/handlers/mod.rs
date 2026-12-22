@@ -26,7 +26,7 @@ use feresa_protocol::{
     ThreadSetModel, ThreadStop, ThreadStopTask,
 };
 
-use crate::router::{Router, bad_request, internal};
+use crate::router::{Router, bad_request};
 
 pub(crate) fn register(router: &mut Router) {
     router.on::<Hello, _, _>(hello::hello);
@@ -98,15 +98,6 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<DraftUpdate, _, _>(drafts::update);
     router.on::<DraftDiscard, _, _>(drafts::discard);
     router.on::<DraftPost, _, _>(drafts::post);
-}
-
-/// Runs blocking work (file system checks) off the async threads.
-pub(crate) async fn blocking<T: Send + 'static>(
-    f: impl FnOnce() -> T + Send + 'static,
-) -> Result<T, RpcError> {
-    tokio::task::spawn_blocking(f)
-        .await
-        .map_err(|err| internal(err.into()))
 }
 
 /// A reorder names each id once.

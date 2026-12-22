@@ -6,8 +6,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use feresa_protocol::{ImageGetParams, ImageInput, ImageRef, RpcError, ThreadId};
 
-use super::blocking;
-use crate::router::{Ctx, bad_request, internal, not_found};
+use crate::router::{Ctx, bad_request, blocking, internal, not_found};
 use crate::store::new_id;
 
 /// What an agent accepts, and the extension each is stored with.

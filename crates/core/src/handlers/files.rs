@@ -1,24 +1,22 @@
 use std::path::{Component, Path};
 
-use feresa_protocol::{FileSearchParams, FilesExistParams, RpcError, SessionId};
+use feresa_protocol::{FileSearchParams, FilesExistParams, RpcError};
 use ignore::WalkBuilder;
 
-use super::blocking;
-use crate::router::{Ctx, internal, not_found};
-use crate::store::sessions;
+use crate::router::{Ctx, blocking, not_found};
 
 const MAX_RESULTS: u32 = 1000;
 /// Enough for very large repositories; past it a search answers with what it has seen.
 const MAX_WALKED: usize = 200_000;
 
 pub(super) async fn search(ctx: Ctx, params: FileSearchParams) -> Result<Vec<String>, RpcError> {
-    let workdir = workdir_of(&ctx, params.session_id).await?;
+    let workdir = ctx.core.session(&params.session_id).await?.workdir;
     let limit = params.limit.min(MAX_RESULTS) as usize;
     blocking(move || find(Path::new(&workdir), &params.query, limit)).await?
 }
 
 pub(super) async fn exist(ctx: Ctx, params: FilesExistParams) -> Result<Vec<bool>, RpcError> {
-    let workdir = workdir_of(&ctx, params.session_id).await?;
+    let workdir = ctx.core.session(&params.session_id).await?.workdir;
     blocking(move || {
         let root = Path::new(&workdir);
         params
@@ -34,17 +32,6 @@ pub(super) async fn exist(ctx: Ctx, params: FilesExistParams) -> Result<Vec<bool
             .collect()
     })
     .await
-}
-
-async fn workdir_of(ctx: &Ctx, session_id: SessionId) -> Result<String, RpcError> {
-    let session = ctx
-        .core
-        .store
-        .call(move |db| sessions::get(db, &session_id))
-        .await
-        .map_err(internal)?
-        .ok_or_else(|| not_found("That session does not exist."))?;
-    Ok(session.workdir)
 }
 
 /// Files under `root` whose path, with `/` between folders, holds the query's characters in

@@ -3,9 +3,9 @@
 
 mod parse;
 
-use std::collections::HashSet;
-use std::fs::File;
-use std::io::{self, BufRead, BufReader, Read};
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader, Cursor, Read};
 use std::path::{Path, PathBuf};
 
 use feresa_protocol::{
@@ -14,17 +14,19 @@ use feresa_protocol::{
 
 use self::parse::Limit;
 use crate::git;
-use crate::handlers::blocking;
-use crate::router::{bad_request, internal};
+use crate::router::{bad_request, blocking, internal};
 
 const LIMIT: Limit = Limit {
     lines: 5_000,
     bytes: 2 * 1024 * 1024,
 };
+/// The most of one file's patch read from git: the text kept, and room for the file's header and
+/// for a sign, a line end and a hunk header with every line.
+const MAX_PATCH_BYTES: usize = LIMIT.bytes + LIMIT.lines * 160 + 64 * 1024;
 /// Untracked files past this size are listed without counting their lines.
 const MAX_COUNTED_BYTES: u64 = 1024 * 1024;
 /// A NUL byte this early marks a binary file, as git itself decides.
-const BINARY_SNIFF_BYTES: u64 = 8 * 1024;
+const BINARY_SNIFF_BYTES: u64 = 8_000;
 
 pub(crate) async fn list(session: &Session) -> Result<Changes, RpcError> {
     Ok(match listed(session).await? {
@@ -71,19 +73,30 @@ pub(crate) async fn diff(session: &Session, path: &str) -> Result<FileDiff, RpcE
         file.path.as_str(),
     ];
     args.extend(file.old_path.as_deref());
-    let out = git::run(&dir, &args).await.map_err(internal)?;
-    let found = parse::parse(&String::from_utf8_lossy(&out), LIMIT)
+    let (mut out, more) = git::run_up_to(&dir, &args, MAX_PATCH_BYTES)
+        .await
+        .map_err(internal)?;
+    if more {
+        // The last line may be cut short.
+        let whole = out.iter().rposition(|byte| *byte == b'\n');
+        out.truncate(whole.map_or(0, |end| end + 1));
+    }
+    let hunks = parse::parse(&String::from_utf8_lossy(&out), LIMIT)
         .into_iter()
         .find(|diff| diff.path == file.path);
-    Ok(found.unwrap_or_else(|| FileDiff {
-        path: file.path,
-        old_path: file.old_path,
-        change: file.change,
-        added: file.added,
-        removed: file.removed,
-        hunks: Vec::new(),
-        truncated: false,
-    }))
+    Ok(match hunks {
+        Some(diff) if !more => diff,
+        // The patch did not say how much it adds and removes in all; the list did.
+        cut => FileDiff {
+            path: file.path,
+            old_path: file.old_path,
+            change: file.change,
+            added: file.added,
+            removed: file.removed,
+            hunks: cut.map(|diff| diff.hunks).unwrap_or_default(),
+            truncated: more,
+        },
+    })
 }
 
 /// The hunks of one file's patch as GitHub sends it (hunks only, no headers), kept within the
@@ -97,13 +110,13 @@ pub(crate) fn patch_hunks(patch: &str) -> (Vec<Hunk>, bool) {
         .unwrap_or_default()
 }
 
-/// Puts a file with uncommitted changes back as `HEAD` has it; a file `HEAD` does not have
-/// goes to the Recycle Bin.
+/// Puts a file with uncommitted changes back as `HEAD` has it, under the name `HEAD` has it by; a
+/// file `HEAD` does not have goes to the Recycle Bin.
 pub(crate) async fn discard(session: &Session, path: &str) -> Result<(), RpcError> {
     let dir = PathBuf::from(&session.workdir);
     let (_, entries) = listed(session).await?.ok_or_else(not_listed)?;
     let entry = entries
-        .into_iter()
+        .iter()
         .find(|entry| entry.file.path == path)
         .ok_or_else(not_listed)?;
     if !entry.file.uncommitted {
@@ -114,37 +127,38 @@ pub(crate) async fn discard(session: &Session, path: &str) -> Result<(), RpcErro
     if entry.untracked {
         return to_recycle_bin(&dir, path).await;
     }
-    let in_head = git::output(&dir, &["cat-file", "-e", &format!("HEAD:{path}")])
-        .await
-        .map_err(internal)?
-        .status
-        .success();
     let mut restore = Vec::new();
-    if in_head {
-        restore.push(path);
-    } else {
-        // Restoring from HEAD would delete a file HEAD does not have, for good. `--force`
-        // because the file may have been edited since it was staged.
-        git::run(
-            &dir,
-            &[
-                "--literal-pathspecs",
-                "rm",
-                "--cached",
-                "--force",
-                "--quiet",
-                "--",
-                path,
-            ],
-        )
-        .await
-        .map_err(internal)?;
-        to_recycle_bin(&dir, path).await?;
-    }
-    // A rename committed earlier leaves its old path in neither HEAD nor the index, and git
-    // refuses a path it does not know.
-    if entry.old_path_uncommitted {
-        restore.extend(entry.file.old_path.as_deref());
+    for path in &entry.uncommitted {
+        let in_head = git::output(&dir, &["cat-file", "-e", &format!("HEAD:{path}")])
+            .await
+            .map_err(internal)?
+            .status
+            .success();
+        if in_head {
+            restore.push(path.as_str());
+            // Git would write over a new file made where the old one was.
+            if entries.iter().any(|e| e.untracked && e.file.path == *path) {
+                to_recycle_bin(&dir, path).await?;
+            }
+        } else {
+            // Restoring from HEAD would delete a file HEAD does not have, for good. `--force`
+            // because the file may have been edited since it was staged.
+            git::run(
+                &dir,
+                &[
+                    "--literal-pathspecs",
+                    "rm",
+                    "--cached",
+                    "--force",
+                    "--quiet",
+                    "--",
+                    path,
+                ],
+            )
+            .await
+            .map_err(internal)?;
+            to_recycle_bin(&dir, path).await?;
+        }
     }
     if !restore.is_empty() {
         let mut args = vec![
@@ -161,11 +175,15 @@ pub(crate) async fn discard(session: &Session, path: &str) -> Result<(), RpcErro
     Ok(())
 }
 
+/// Does nothing when the file is already gone.
 async fn to_recycle_bin(dir: &Path, path: &str) -> Result<(), RpcError> {
     let file = in_folder(dir, path);
-    blocking(move || trash::delete(&file))
-        .await?
-        .map_err(|err| internal(err.into()))
+    blocking(move || match fs::symlink_metadata(&file) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        _ => trash::delete(&file),
+    })
+    .await?
+    .map_err(|err| internal(err.into()))
 }
 
 fn not_listed() -> RpcError {
@@ -177,6 +195,8 @@ struct Base {
     rev: String,
     /// What the owner is shown.
     name: String,
+    /// A commit the branch started from, which `HEAD` may have moved on from.
+    behind_head: bool,
 }
 
 struct Scan {
@@ -188,30 +208,81 @@ struct Scan {
 struct Entry {
     file: ChangedFile,
     untracked: bool,
-    /// A rename's old path has changes not yet committed too, as a staged rename does.
-    old_path_uncommitted: bool,
+    /// Every path whose uncommitted changes make up this one, which discarding it puts back.
+    uncommitted: Vec<String>,
+}
+
+/// What is not committed yet, as `git status` has it.
+#[derive(Default)]
+struct Status {
+    /// A rename's both paths among them.
+    paths: HashSet<String>,
+    /// Paths that are no longer in the folder, though `HEAD` or the index has them.
+    gone: HashSet<String>,
+    /// Staged renames, from and to.
+    renames: Vec<(String, String)>,
+}
+
+impl Status {
+    /// The uncommitted paths behind `file`. `committed` holds the renames between the base and
+    /// `HEAD`, by old path, and `listed` the paths of all changed files. A path the list leaves
+    /// out, having come and gone since the base, belongs to the file it was or became.
+    fn behind(
+        &self,
+        file: &ChangedFile,
+        committed: &HashMap<String, String>,
+        listed: &HashSet<String>,
+    ) -> Vec<String> {
+        let mut paths = vec![file.path.clone()];
+        paths.extend(file.old_path.clone());
+        let left = match file.change {
+            FileChange::Deleted => Some(&file.path),
+            _ => file.old_path.as_ref(),
+        };
+        paths.extend(
+            left.and_then(|left| committed.get(left))
+                .filter(|moved| self.gone.contains(*moved))
+                .cloned(),
+        );
+        for path in paths.clone() {
+            for (from, to) in &self.renames {
+                if *from == path && self.gone.contains(to) {
+                    paths.push(to.clone());
+                }
+                if *to == path && !listed.contains(from) {
+                    paths.push(from.clone());
+                }
+            }
+        }
+        let mut seen = HashSet::new();
+        paths.retain(|path| self.paths.contains(path) && seen.insert(path.clone()));
+        paths
+    }
 }
 
 /// Every changed file, by path; `None` when the folder is not a repository.
 async fn listed(session: &Session) -> Result<Option<(Base, Vec<Entry>)>, RpcError> {
     let dir = PathBuf::from(&session.workdir);
-    let (scan, uncommitted) = tokio::try_join!(scan(session), uncommitted(&dir))?;
+    let (scan, status) = tokio::try_join!(scan(session), status(&dir))?;
     let Some(scan) = scan else {
         return Ok(None);
     };
+    let committed = if status.gone.is_empty() || !scan.base.behind_head {
+        HashMap::new()
+    } else {
+        committed_renames(&dir, &scan.base.rev).await?
+    };
+    let listed: HashSet<String> = scan.tracked.iter().map(|file| file.path.clone()).collect();
     let mut entries: Vec<Entry> = scan
         .tracked
         .into_iter()
         .map(|mut file| {
-            let old_path_uncommitted = file
-                .old_path
-                .as_ref()
-                .is_some_and(|old| uncommitted.contains(old));
-            file.uncommitted = old_path_uncommitted || uncommitted.contains(&file.path);
+            let uncommitted = status.behind(&file, &committed, &listed);
+            file.uncommitted = !uncommitted.is_empty();
             Entry {
                 file,
                 untracked: false,
-                old_path_uncommitted,
+                uncommitted,
             }
         })
         .collect();
@@ -226,7 +297,7 @@ async fn listed(session: &Session) -> Result<Option<(Base, Vec<Entry>)>, RpcErro
     entries.extend(untracked.into_iter().map(|file| Entry {
         file,
         untracked: true,
-        old_path_uncommitted: false,
+        uncommitted: Vec::new(),
     }));
     entries.sort_by(|a, b| a.file.path.cmp(&b.file.path));
     Ok(Some((scan.base, entries)))
@@ -273,6 +344,7 @@ async fn base(session: &Session) -> anyhow::Result<Base> {
             return Ok(Base {
                 rev: String::from_utf8_lossy(&found.stdout).trim().to_owned(),
                 name: worktree.base.clone(),
+                behind_head: true,
             });
         }
         tracing::warn!(
@@ -292,40 +364,86 @@ async fn base(session: &Session) -> anyhow::Result<Base> {
     Ok(Base {
         rev,
         name: "HEAD".to_owned(),
+        behind_head: false,
     })
 }
 
-/// Paths with changes not yet committed, a rename's both paths among them.
-async fn uncommitted(dir: &Path) -> Result<HashSet<String>, RpcError> {
+async fn status(dir: &Path) -> Result<Status, RpcError> {
     if !git::is_repo(dir) {
-        return Ok(HashSet::new());
+        return Ok(Status::default());
     }
     let out = git::run(
         dir,
-        &["status", "--porcelain=v1", "-z", "--untracked-files=no"],
+        &[
+            // The owner's own setting may turn renames off, or copies on.
+            "-c",
+            "status.renames=true",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=no",
+        ],
+    )
+    .await
+    .map_err(internal)?;
+    Ok(read_status(&String::from_utf8_lossy(&out)))
+}
+
+fn read_status(out: &str) -> Status {
+    let mut fields = out.split('\0').filter(|field| !field.is_empty());
+    let mut status = Status::default();
+    while let Some(record) = fields.next() {
+        let (Some(code), Some(path)) = (record.get(..2), record.get(3..)) else {
+            continue;
+        };
+        // `DD`, `DU` and `UD` are conflicts, where the file may still be there.
+        if matches!(code, "D " | " D" | "MD" | "TD" | "AD" | "RD") {
+            status.gone.insert(path.to_owned());
+        }
+        // A rename is followed by the path it came from.
+        if code.contains('R')
+            && let Some(from) = fields.next()
+        {
+            status.gone.insert(from.to_owned());
+            status.paths.insert(from.to_owned());
+            status.renames.push((from.to_owned(), path.to_owned()));
+        }
+        status.paths.insert(path.to_owned());
+    }
+    status
+}
+
+/// Files renamed between `base` and `HEAD`, by their old path.
+async fn committed_renames(dir: &Path, base: &str) -> Result<HashMap<String, String>, RpcError> {
+    let out = git::run(
+        dir,
+        &[
+            "diff",
+            "--name-status",
+            "-z",
+            "-M",
+            "--diff-filter=R",
+            base,
+            "HEAD",
+        ],
     )
     .await
     .map_err(internal)?;
     let out = String::from_utf8_lossy(&out);
     let mut fields = out.split('\0').filter(|field| !field.is_empty());
-    let mut paths = HashSet::new();
-    while let Some(record) = fields.next() {
-        let status = record.get(..2).unwrap_or_default();
-        paths.extend(record.get(3..).map(str::to_owned));
-        // A rename or copy is followed by the path it came from.
-        if status.contains(['R', 'C']) {
-            paths.extend(fields.next().map(str::to_owned));
-        }
+    let mut renames = HashMap::new();
+    while let (Some(_), Some(from), Some(to)) = (fields.next(), fields.next(), fields.next()) {
+        renames.insert(from.to_owned(), to.to_owned());
     }
-    Ok(paths)
+    Ok(renames)
 }
 
-/// Reads `git diff --raw --numstat -z -M`: every raw record first, then the numstat records
-/// in the same order.
+/// Reads `git diff --raw --numstat -z -M`: every raw record first, then the numstat records,
+/// which name their files too.
 fn tracked_files(out: &str) -> Vec<ChangedFile> {
     let mut fields = out.split('\0').filter(|field| !field.is_empty());
-    let mut files = Vec::new();
-    let mut counted = 0;
+    let mut files: Vec<ChangedFile> = Vec::new();
+    let mut at = HashMap::new();
     while let Some(field) = fields.next() {
         if let Some(raw) = field.strip_prefix(':') {
             let status = raw.rsplit(' ').next().unwrap_or_default();
@@ -343,6 +461,7 @@ fn tracked_files(out: &str) -> Vec<ChangedFile> {
                 Some(b'C') => FileChange::Added,
                 _ => FileChange::Modified,
             };
+            at.insert(path.clone(), files.len());
             files.push(ChangedFile {
                 path,
                 old_path: old_path.filter(|_| change == FileChange::Renamed),
@@ -356,15 +475,17 @@ fn tracked_files(out: &str) -> Vec<ChangedFile> {
         }
         let mut parts = field.splitn(3, '\t');
         let (added, removed, path) = (parts.next(), parts.next(), parts.next());
-        // A rename's numstat names its paths in the next two fields.
-        if path == Some("") {
-            fields.next();
-            fields.next();
-        }
-        let Some(file) = files.get_mut(counted) else {
-            break;
+        // A rename's numstat names its old and new paths in the next two fields.
+        let path = match path {
+            Some("") => fields.nth(1),
+            path => path,
         };
-        counted += 1;
+        let Some(file) = path
+            .and_then(|path| at.get(path))
+            .and_then(|&at| files.get_mut(at))
+        else {
+            continue;
+        };
         match (
             added.and_then(|n| n.parse().ok()),
             removed.and_then(|n| n.parse().ok()),
@@ -395,10 +516,20 @@ fn untracked_file(dir: &Path, path: String) -> ChangedFile {
     }
 }
 
+/// A file's size and content as git sees them: a symbolic link is the path it points to, never
+/// the file there, which can be anywhere on the PC.
+fn content(path: &Path) -> io::Result<(u64, Box<dyn Read>)> {
+    if fs::symlink_metadata(path)?.is_symlink() {
+        let target = fs::read_link(path)?.to_string_lossy().replace('\\', "/");
+        return Ok((target.len() as u64, Box::new(Cursor::new(target))));
+    }
+    let file = File::open(path)?;
+    Ok((file.metadata()?.len(), Box::new(file)))
+}
+
 /// A file's lines (when it is small enough to count) and whether it is binary.
 fn measure(path: &Path) -> io::Result<(u32, bool)> {
-    let mut file = File::open(path)?;
-    let size = file.metadata()?.len();
+    let (size, mut file) = content(path)?;
     let mut bytes = Vec::new();
     (&mut file)
         .take(BINARY_SNIFF_BYTES)
@@ -426,7 +557,7 @@ fn untracked_diff(path: &Path, name: String) -> io::Result<FileDiff> {
         hunks: Vec::new(),
         truncated: false,
     };
-    let mut reader = BufReader::new(File::open(path)?);
+    let mut reader = BufReader::new(content(path)?.1);
     if reader
         .fill_buf()?
         .iter()
@@ -500,4 +631,51 @@ fn count_lines(reader: &mut impl BufRead, mut last: Option<u8>) -> io::Result<u3
 fn in_folder(dir: &Path, path: &str) -> PathBuf {
     path.split('/')
         .fold(dir.to_path_buf(), |dir, part| dir.join(part))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_go_to_the_file_they_name() {
+        let files = tracked_files(
+            ":100644 100644 1 0 M\0a.txt\0:100644 100644 1 0 R090\0old.txt\0new.txt\0\
+             :100644 100644 1 0 M\0image.png\0\
+             -\t-\timage.png\x005\t6\t\0old.txt\0new.txt\x009\t9\tnobody.txt\x001\t2\ta.txt\0",
+        );
+        let counts: Vec<_> = files
+            .iter()
+            .map(|file| (file.path.as_str(), file.added, file.removed, file.binary))
+            .collect();
+        assert_eq!(
+            counts,
+            [
+                ("a.txt", 1, 2, false),
+                ("new.txt", 5, 6, false),
+                ("image.png", 0, 0, true),
+            ]
+        );
+    }
+
+    /// A junction, since a symbolic link takes a right a PC may not give.
+    #[cfg(windows)]
+    #[test]
+    fn a_link_reads_as_the_path_it_points_to() {
+        let temp = tempfile::tempdir().unwrap();
+        let (target, link) = (temp.path().join("target"), temp.path().join("link"));
+        fs::create_dir(&target).unwrap();
+        let mut mklink = std::process::Command::new("cmd");
+        mklink.args(["/c", "mklink", "/J"]).arg(&link).arg(&target);
+        let made = feresa_agents::spawn_alone_std(&mut mklink)
+            .unwrap()
+            .wait()
+            .unwrap();
+        assert!(made.success());
+
+        assert_eq!(measure(&link).unwrap(), (1, false));
+        let diff = untracked_diff(&link, "link".into()).unwrap();
+        let text = &diff.hunks[0].lines[0].text;
+        assert!(text.ends_with("/target"), "{text}");
+    }
 }

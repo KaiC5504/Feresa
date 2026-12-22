@@ -12,7 +12,7 @@ use feresa_protocol::{
 use serde_json::json;
 
 use super::{NO_REMOTE, gql, item_vars, missing_item, parse, queries, repo_of, rest, unreadable};
-use crate::router::{bad_request, conflict, github_unavailable, internal, not_found, unavailable};
+use crate::router::{bad_request, conflict, github_unavailable, internal, unavailable};
 use crate::store::sessions;
 use crate::worktrees::PullHead;
 use crate::{Core, git};
@@ -112,13 +112,7 @@ async fn session_and_repo(
     core: &Core,
     session_id: &SessionId,
 ) -> Result<(Session, GithubRepo), RpcError> {
-    let id = session_id.clone();
-    let session = core
-        .store
-        .call(move |db| sessions::get(db, &id))
-        .await
-        .map_err(internal)?
-        .ok_or_else(|| not_found("That session does not exist."))?;
+    let session = core.session(session_id).await?;
     let (_, repo) = repo_of(core, &session.project_id).await?;
     Ok((session, repo))
 }

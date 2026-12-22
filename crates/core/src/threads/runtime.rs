@@ -628,8 +628,11 @@ impl ThreadTask {
             // sends nothing more before the exit.
             ThreadEvent::Status { .. } => {
                 let lived_on = std::mem::take(&mut self.cut_off);
-                if lived_on && !self.busy && self.agent.is_some() {
-                    self.set_idle(true);
+                if lived_on {
+                    self.unqueue(None).await;
+                    if !self.busy && self.agent.is_some() {
+                        self.set_idle(true);
+                    }
                 }
             }
             _ => {}
@@ -648,7 +651,10 @@ impl ThreadTask {
 
     async fn turn_done(&mut self, outcome: TurnOutcome) {
         self.busy = false;
-        self.unqueue(None).await;
+        // A turn cut off by its program's death took in none of the messages behind it.
+        if !self.cut_off {
+            self.unqueue(None).await;
+        }
         self.save().await;
         if outcome == TurnOutcome::Completed {
             let text = self.last_answer_line();
@@ -875,6 +881,7 @@ impl ThreadTask {
             Cut::CoreClosed => notices::resuming_after_restart(kind),
             Cut::Updated => notices::updated_mid_answer(),
         };
+        self.unqueue(None).await;
         self.notice(NoticeKind::Resumed, message).await;
         self.resumes += 1;
         self.busy = true;
@@ -893,6 +900,7 @@ impl ThreadTask {
             })
             .await;
         }
+        self.unqueue(None).await;
         let was_busy = std::mem::replace(&mut self.busy, false);
         self.resumes = 0;
         self.notice(NoticeKind::Info, notices::conversation_gone(self.kind))
@@ -921,6 +929,9 @@ impl ThreadTask {
         }
         self.busy = false;
         self.resumes = 0;
+        if !resumable {
+            self.requeue().await;
+        }
         self.notice(NoticeKind::Error, message.clone()).await;
         // Stored before the status, so a thread stored as failed always has its own answer.
         self.resumable = resumable;
@@ -1221,6 +1232,8 @@ impl ThreadTask {
             if !self.launch(&driver, false).await {
                 return Ok(ThreadSendResult { item_id });
             }
+            // This message started over from any that no agent took in.
+            self.unqueue(None).await;
         }
         let input = Input::Send {
             item_id: item_id.clone(),
@@ -1357,60 +1370,104 @@ impl ThreadTask {
         let driver = self.driver().await?;
         self.resumes = 0;
         if std::mem::take(&mut self.resumable) && self.agent_session_id.is_some() {
+            self.unqueue(None).await;
             self.notice(NoticeKind::Resumed, notices::retrying(self.kind))
                 .await;
             self.busy = true;
             self.launch(&driver, true).await;
             return Ok(Empty {});
         }
-        let waiting = match self.waiting_message() {
-            Some((item_id, text, refs)) => {
-                let loaded = images::load(&self.core.config.data_dir, &self.id, &refs).await?;
-                if loaded.len() < refs.len() {
-                    self.notice(NoticeKind::Info, notices::image_missing())
-                        .await;
-                }
-                Some(Input::Send {
-                    item_id,
-                    text,
-                    images: loaded,
-                    uuid: uuid::Uuid::now_v7().to_string(),
-                })
+        let mut waiting = Vec::new();
+        for (item_id, text, refs) in self.waiting_messages() {
+            let loaded = images::load(&self.core.config.data_dir, &self.id, &refs).await?;
+            if loaded.len() < refs.len() {
+                self.notice(NoticeKind::Info, notices::image_missing())
+                    .await;
             }
-            None => None,
-        };
+            waiting.push(Input::Send {
+                item_id,
+                text,
+                images: loaded,
+                uuid: uuid::Uuid::now_v7().to_string(),
+            });
+        }
+        // The first starts the turn; the rest wait behind it, as when they were sent.
+        if let Some(Input::Send { item_id, .. }) = waiting.first() {
+            self.unqueue(Some(item_id)).await;
+        }
         if !self.launch(&driver, false).await {
             return Ok(Empty {});
         }
-        if let Some(input) = waiting {
-            self.busy = true;
-            if let Err(err) = self.pass(input) {
-                self.busy = false;
-                self.set_status(ThreadStatus::Idle).await;
-                self.set_idle(true);
-                return Err(err);
-            }
+        if waiting.is_empty() {
+            self.set_status(ThreadStatus::Idle).await;
+            self.set_idle(true);
             return Ok(Empty {});
         }
-        self.set_status(ThreadStatus::Idle).await;
-        self.set_idle(true);
+        self.busy = true;
+        for input in waiting {
+            if let Err(err) = self.pass(input) {
+                tracing::warn!(thread = %self.id.0, "the agent did not take a message sent again: {}", err.message);
+                self.kill_agent().await;
+                self.fail(notices::not_taken(self.kind), false).await;
+                break;
+            }
+        }
         Ok(Empty {})
     }
 
-    /// The owner's last message when only notices followed it, so no agent ever answered it.
-    /// A turn that started is no answer: the Claude driver starts one the moment it is given a
-    /// message, before Claude Code has read it.
-    fn waiting_message(&self) -> Option<(ItemId, String, Vec<ImageRef>)> {
-        for item in self.state.items.iter().rev() {
-            match &item.body {
-                ItemBody::UserMessage { text, images, .. } => {
-                    return Some((item.id.clone(), text.clone(), images.clone()));
-                }
-                ItemBody::Notice { .. } => {}
-                _ => return None,
-            }
+    /// The messages at the end of the chat, past any notices, that no agent took in, oldest
+    /// first. A turn that started is no answer: the Claude driver starts one the moment it is
+    /// given a message, before Claude Code has read it.
+    fn waiting_messages(&self) -> Vec<(ItemId, String, Vec<ImageRef>)> {
+        let mut last: Vec<_> = self.last_messages().collect();
+        if last.iter().any(|(_, queued)| *queued) {
+            last.retain(|(_, queued)| *queued);
+        } else {
+            // A chat stored as failed with none of them marked has only the last to go by.
+            last.truncate(1);
         }
-        None
+        last.iter()
+            .rev()
+            .filter_map(|(item, _)| match &item.body {
+                ItemBody::UserMessage { text, images, .. } => {
+                    Some((item.id.clone(), text.clone(), images.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The owner's messages that only notices follow, newest first, and whether each is queued.
+    fn last_messages(&self) -> impl Iterator<Item = (&Item, bool)> {
+        self.state
+            .items
+            .iter()
+            .rev()
+            .take_while(|item| {
+                matches!(
+                    item.body,
+                    ItemBody::UserMessage { .. } | ItemBody::Notice { .. }
+                )
+            })
+            .filter_map(|item| match item.body {
+                ItemBody::UserMessage { queued, .. } => Some((item, queued)),
+                _ => None,
+            })
+    }
+
+    /// Marks the message whose turn has failed as queued again, when nothing answered it, so
+    /// Retry sends it with those still behind it.
+    async fn requeue(&mut self) {
+        let sent = self
+            .last_messages()
+            .find(|(_, queued)| !queued)
+            .map(|(item, _)| item.clone());
+        if let Some(mut item) = sent {
+            if let ItemBody::UserMessage { queued, .. } = &mut item.body {
+                *queued = true;
+            }
+            self.emit(ThreadEvent::Upsert { item }).await;
+        }
     }
 
     fn send_now(&self, item_id: ItemId) -> Result<Empty, RpcError> {

@@ -24,10 +24,9 @@ use tokio::time::Instant;
 
 use crate::Core;
 use crate::events::{Conn, ConnId, event_frame};
-use crate::handlers::blocking;
 use crate::live::terminal_tag;
-use crate::router::{bad_request, internal, not_found};
-use crate::store::{sessions, terminals as store};
+use crate::router::{bad_request, blocking, internal, not_found};
+use crate::store::terminals as store;
 
 /// At most one `terminal.output` per terminal this often, so a 144-240 Hz screen gets fresh
 /// output every frame...
@@ -554,15 +553,7 @@ impl Term {
         // The shell before, if any, is saved through its exit, so the host forgets it.
         let term = self.clone();
         blocking(move || term.save()).await?;
-        let session_id = self.session_id.clone();
-        let workdir = core
-            .store
-            .call(move |db| sessions::get(db, &session_id))
-            .await
-            .map_err(internal)?
-            .ok_or_else(|| not_found("That session does not exist."))?
-            .workdir;
-        let workdir = PathBuf::from(workdir);
+        let workdir = PathBuf::from(core.session(&self.session_id).await?.workdir);
         let exists = {
             let workdir = workdir.clone();
             blocking(move || workdir.is_dir()).await?

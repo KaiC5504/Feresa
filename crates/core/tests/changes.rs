@@ -705,6 +705,146 @@ async fn discard_undoes_an_edit_to_a_file_renamed_on_the_branch() {
     core.stop().await;
 }
 
+async fn staged(folder: &Path) -> String {
+    git(folder, &["diff", "--cached", "--name-status"]).await
+}
+
+/// A worktree of `repo` on its own branch, where `old.txt` was renamed to `new.txt` and committed.
+async fn worktree_with_a_rename(temp: &Path) -> (PathBuf, PathBuf) {
+    let repo = git_repo(temp, "repo").await;
+    write(&repo, "old.txt", "a\nb\nc\nd\n");
+    commit_all(&repo, "first").await;
+    let worktree = temp.join("worktree");
+    let path = worktree.to_str().unwrap();
+    git(
+        &repo,
+        &["worktree", "add", "-q", "-b", "feresa/x", path, "main"],
+    )
+    .await;
+    git(&worktree, &["mv", "old.txt", "new.txt"]).await;
+    git(&worktree, &["commit", "-q", "-m", "rename"]).await;
+    (repo, worktree)
+}
+
+#[tokio::test]
+async fn discard_brings_back_a_deleted_file_that_was_renamed_on_the_branch() {
+    let temp = tempfile::tempdir().unwrap();
+    let (repo, worktree) = worktree_with_a_rename(temp.path()).await;
+    std::fs::remove_file(worktree.join("new.txt")).unwrap();
+
+    let mut core = TestCore::start().await;
+    let session = core.session_in(&repo).await;
+    core.make_worktree_session(&session, &worktree, "feresa/x", "main")
+        .await;
+    let changes = core.list(&session).await;
+    assert_eq!(paths(&changes), ["old.txt"]);
+    let deleted = file(&changes, "old.txt");
+    assert_eq!(
+        (deleted.change, deleted.uncommitted),
+        (FileChange::Deleted, true)
+    );
+    core.discard(&session, "old.txt").await.unwrap();
+    assert_eq!(read(&worktree, "new.txt"), "a\nb\nc\nd\n");
+    assert!(!worktree.join("old.txt").exists());
+    assert_eq!(staged(&worktree).await, "");
+    core.stop().await;
+}
+
+#[tokio::test]
+async fn discard_undoes_a_second_rename_of_a_file_renamed_on_the_branch() {
+    let temp = tempfile::tempdir().unwrap();
+    let (repo, worktree) = worktree_with_a_rename(temp.path()).await;
+    git(&worktree, &["mv", "new.txt", "newer.txt"]).await;
+
+    let mut core = TestCore::start().await;
+    let session = core.session_in(&repo).await;
+    core.make_worktree_session(&session, &worktree, "feresa/x", "main")
+        .await;
+    let changes = core.list(&session).await;
+    assert_eq!(paths(&changes), ["newer.txt"]);
+    core.discard(&session, "newer.txt").await.unwrap();
+    assert_eq!(take_from_recycle_bin(&worktree), ["newer.txt"]);
+    assert_eq!(read(&worktree, "new.txt"), "a\nb\nc\nd\n");
+    assert_eq!(staged(&worktree).await, "");
+    let after = core.list(&session).await;
+    assert_eq!(paths(&after), ["new.txt"]);
+    assert!(!file(&after, "new.txt").uncommitted);
+    core.stop().await;
+}
+
+#[tokio::test]
+async fn discard_leaves_nothing_staged_of_a_rename_moved_on_by_hand() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = git_repo(temp.path(), "repo").await;
+    write(&repo, "one.txt", "a\nb\nc\nd\n");
+    commit_all(&repo, "first").await;
+    git(&repo, &["mv", "one.txt", "two.txt"]).await;
+    std::fs::rename(repo.join("two.txt"), repo.join("three.txt")).unwrap();
+
+    let mut core = TestCore::start().await;
+    let session = core.session_in(&repo).await;
+    assert_eq!(
+        paths(&core.list(&session).await),
+        ["one.txt", "three.txt"],
+        "git no longer sees where the file went"
+    );
+    core.discard(&session, "one.txt").await.unwrap();
+    assert_eq!(read(&repo, "one.txt"), "a\nb\nc\nd\n");
+    assert_eq!(staged(&repo).await, "");
+    core.discard(&session, "three.txt").await.unwrap();
+    assert_eq!(take_from_recycle_bin(&repo), ["three.txt"]);
+    assert_eq!(core.list(&session).await.files, []);
+    core.stop().await;
+}
+
+#[tokio::test]
+async fn discard_keeps_a_new_file_made_under_the_old_name() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = git_repo(temp.path(), "repo").await;
+    write(&repo, "old.txt", "a\nb\nc\nd\n");
+    commit_all(&repo, "first").await;
+    git(&repo, &["mv", "old.txt", "new.txt"]).await;
+    write(&repo, "old.txt", "feresa discard test, a new file\n");
+
+    let mut core = TestCore::start().await;
+    let session = core.session_in(&repo).await;
+    core.discard(&session, "new.txt").await.unwrap();
+    assert_eq!(read(&repo, "old.txt"), "a\nb\nc\nd\n");
+    assert_eq!(take_from_recycle_bin(&repo), ["new.txt", "old.txt"]);
+    core.stop().await;
+}
+
+/// Making a symbolic link takes a right that CI has and a PC may not.
+#[tokio::test]
+async fn an_untracked_symlink_is_not_followed() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = git_repo(temp.path(), "repo").await;
+    write(&repo, "kept.txt", "kept\n");
+    commit_all(&repo, "first").await;
+    write(temp.path(), "outside.txt", "one\ntwo\nthree\n");
+    let link = repo.join("link.txt");
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_file("../outside.txt", &link);
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink("../outside.txt", &link);
+    if let Err(err) = made {
+        assert!(std::env::var_os("CI").is_none(), "{err}");
+        eprintln!("skipped: {err}");
+        return;
+    }
+
+    let mut core = TestCore::start().await;
+    let session = core.session_in(&repo).await;
+    assert_eq!(file(&core.list(&session).await, "link.txt").added, 1);
+    let diff = core.diff(&session, "link.txt").await.unwrap();
+    assert_eq!(lines(&diff), [(LineKind::Add, "../outside.txt")]);
+    core.discard(&session, "link.txt").await.unwrap();
+    assert!(std::fs::symlink_metadata(&link).is_err());
+    assert_eq!(read(temp.path(), "outside.txt"), "one\ntwo\nthree\n");
+    take_from_recycle_bin(&repo);
+    core.stop().await;
+}
+
 #[tokio::test]
 async fn discard_refuses_a_path_outside_the_list() {
     let temp = tempfile::tempdir().unwrap();
