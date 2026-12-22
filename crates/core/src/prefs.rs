@@ -108,21 +108,25 @@ fn commands_key(project: &ProjectId) -> String {
 }
 
 /// Claude Code ends a command's description with where it comes from: "(user)", "(project)",
-/// "(project, gitignored)".
+/// "(project, gitignored)", "(project:folder)".
 fn of_a_project(command: &SlashCommand) -> bool {
     command
         .description
         .strip_suffix(')')
         .and_then(|text| text.rsplit_once('('))
-        .is_some_and(|(_, source)| source == "project" || source.starts_with("project,"))
+        .is_some_and(|(_, source)| {
+            source == "project" || source.starts_with("project,") || source.starts_with("project:")
+        })
 }
 
 /// Keeps what Claude just listed in one of the project's chats: for the project, and without the
-/// project's own commands for projects where it has listed none yet.
+/// project's own commands for projects where it has listed none yet. A list given `long_ago` only
+/// fills in where none is kept.
 pub fn remember_commands(
     db: &Connection,
     project: &ProjectId,
     commands: &[SlashCommand],
+    long_ago: bool,
 ) -> anyhow::Result<()> {
     // A chat can still be ending after its project was removed.
     if commands.is_empty() || projects::path(db, project)?.is_none() {
@@ -138,8 +142,12 @@ pub fn remember_commands(
         .filter(|command| !of_a_project(command))
         .map(short)
         .collect();
-    prefs::set(db, &commands_key(project), &all)?;
-    prefs::set(db, COMMANDS, &shared)
+    for (key, list) in [(commands_key(project).as_str(), all), (COMMANDS, shared)] {
+        if !long_ago || prefs::get::<Vec<SlashCommand>>(db, key)?.is_none() {
+            prefs::set(db, key, &list)?;
+        }
+    }
+    Ok(())
 }
 
 /// The commands a new session in the project will have, as far as they are known.

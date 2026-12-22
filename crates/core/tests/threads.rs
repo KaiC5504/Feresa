@@ -3943,6 +3943,7 @@ async fn a_project_has_the_commands_claude_last_listed_in_any_of_its_chats() {
     let mine = command("mine", "A skill of the owner's (user)");
     let ship = command("ship", "Ship a change (project)");
     let local = command("local", "Not shared (project, gitignored)");
+    let nested = command("nested", "In a subfolder (project:web)");
     assert_eq!(commands_of(&mut a, &project).await, []);
 
     // No client has either chat open.
@@ -3956,11 +3957,11 @@ async fn a_project_has_the_commands_claude_last_listed_in_any_of_its_chats() {
         .await
         .unwrap();
     let newer = h.agent().await;
-    let all = [compact.clone(), mine.clone(), ship, local];
+    let all = [compact.clone(), mine.clone(), ship, local, nested];
     list_commands(&newer, &all).await;
     commands_become(&mut a, &project, &all).await;
 
-    // The older chat's Claude lists them after `ship` and `local` were removed.
+    // The older chat's Claude lists them after the project's own were removed.
     let left = [compact.clone(), mine.clone()];
     list_commands(&older, &left).await;
     commands_become(&mut a, &project, &left).await;

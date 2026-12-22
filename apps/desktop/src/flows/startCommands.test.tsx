@@ -2,8 +2,8 @@ import { cleanup, fireEvent, render, within } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { App } from "../App";
 import { stubLayout } from "../chat/testing";
-import { ConnectionContext } from "../client/connection";
-import { createFakeConnection } from "../client/fake";
+import { ConnectionContext, RpcFailure } from "../client/connection";
+import { createFakeConnection, type FakeConnection } from "../client/fake";
 import { fixtures } from "../dev/fixtures";
 
 const compact = { name: "compact", description: "Shorten the conversation" };
@@ -18,9 +18,10 @@ afterEach(cleanup);
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-async function openApp() {
+async function openApp(prepare: (conn: FakeConnection) => void = () => {}) {
   const commands = { feresa: [compact, review, ship], lockbox: [compact, review] };
   const conn = createFakeConnection({ ...structuredClone(fixtures), commands });
+  prepare(conn);
   const view = render(() => (
     <ConnectionContext.Provider value={conn}>
       <App />
@@ -50,6 +51,17 @@ describe("commands on the start page", () => {
     expect(none.names).toEqual([]);
     none.list.getByText("No commands match.");
     expect((await typed("Lockbox", "/")).names).toEqual(["/compact", "/review"]);
+  });
+
+  it("say_the_same_when_an_older_core_does_not_know_the_request", async () => {
+    const typed = await openApp((conn) => {
+      const request = conn.request.bind(conn);
+      conn.request = async (method, params) => {
+        if (method === "project.commands") throw new RpcFailure("bad_request", "Unknown method project.commands.");
+        return request(method, params);
+      };
+    });
+    (await typed("Feresa", "/")).list.getByText("Commands appear once Claude starts.");
   });
 
   it("say_when_they_will_show_if_none_are_known", async () => {

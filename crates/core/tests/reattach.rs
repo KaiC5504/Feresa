@@ -556,8 +556,22 @@ async fn reattach_does_not_bring_back_the_commands_listed_long_ago() {
     let mut chat = b.open(&lab.thread).await;
     b.send(&lab.thread, "hello again").await;
     b.until(&mut chat, |s| idle(s) && oks(s) == 2).await;
-    assert_eq!(b.call::<ProjectCommands>(asked).await.unwrap(), newer);
-    lab.finish(second).await;
+    let kept = b.call::<ProjectCommands>(asked.clone()).await.unwrap();
+    assert_eq!(kept, newer);
+    lab.hand_over(second).await;
+
+    // A core from before the lists were kept leaves none, and the tape's is better than none.
+    Connection::open(lab.dir.path().join("feresa.db"))
+        .unwrap()
+        .execute("DELETE FROM prefs WHERE key LIKE 'claude.commands%'", [])
+        .unwrap();
+    let third = lab.start().await;
+    let mut c = Client::connect(&third).await;
+    let mut chat = c.open(&lab.thread).await;
+    c.send(&lab.thread, "hello once more").await;
+    c.until(&mut chat, |s| idle(s) && oks(s) == 3).await;
+    assert_eq!(c.call::<ProjectCommands>(asked).await.unwrap(), listed);
+    lab.finish(third).await;
 }
 
 #[tokio::test]

@@ -369,6 +369,14 @@ impl ThreadTask {
             Output::Program(version) => Some(version.clone()),
             _ => None,
         });
+        let commands = silent.iter().rev().find_map(|output| match output {
+            Output::Commands(commands) => Some(commands.clone()),
+            _ => None,
+        });
+        if let Some(commands) = commands {
+            // Other chats may have had newer ones since.
+            self.remember_commands(commands, true).await;
+        }
         for output in silent {
             self.silent(output).await;
         }
@@ -419,7 +427,6 @@ impl ThreadTask {
             | Output::Mark(_)
             | Output::Exited(_)
             | Output::Program(_)
-            // An older report than the ones other chats may have made since.
             | Output::Commands(_) => {}
         }
     }
@@ -586,7 +593,7 @@ impl ThreadTask {
                     agent.version = Some(version);
                 }
             }
-            Some(Output::Commands(commands)) => self.remember_commands(commands).await,
+            Some(Output::Commands(commands)) => self.remember_commands(commands, false).await,
             None => self.agent_gone(None).await,
         }
     }
@@ -1832,7 +1839,7 @@ impl ThreadTask {
         }
     }
 
-    async fn remember_commands(&self, commands: Vec<SlashCommand>) {
+    async fn remember_commands(&self, commands: Vec<SlashCommand>, long_ago: bool) {
         if self.kind != AgentKind::Claude {
             return;
         }
@@ -1840,7 +1847,7 @@ impl ThreadTask {
         let saved = self
             .core
             .store
-            .call(move |db| prefs::remember_commands(db, &project, &commands))
+            .call(move |db| prefs::remember_commands(db, &project, &commands, long_ago))
             .await;
         if let Err(err) = saved {
             tracing::error!("saving the commands Claude listed failed: {err:#}");
