@@ -873,7 +873,7 @@ async fn a_message_started_on_between_two_cores_is_not_given_again() {
     lab.finish(second).await;
 }
 
-/// The same, with the core stopped in between.
+/// Both messages behind the first turn show as sent once it is over, and only the second has a turn.
 #[tokio::test]
 async fn a_taken_over_turn_of_a_message_that_waited_is_carried_on() {
     let (mut lab, first, mut a) = Lab::new().await;
@@ -923,6 +923,49 @@ async fn a_taken_over_turn_of_a_message_that_waited_is_carried_on() {
         matches!(&item.body, ItemBody::Notice { text, .. } if text.contains("in the middle"))
     });
     assert!(carried_on, "{:#?}", chat.items);
+    drop(next);
+    lab.finish(second).await;
+}
+
+/// The next core hears of the answer only as something the saved chat already shows.
+#[tokio::test]
+async fn a_message_answered_before_a_core_change_does_not_count_as_unanswered() {
+    let (mut lab, first, mut a) = Lab::new().await;
+    a.open(&lab.thread).await;
+    a.send(&lab.thread, "Build it").await;
+    let mut agent = lab.agent().await;
+    let Input::Send { item_id, .. } = agent.input().await else {
+        panic!("only messages come");
+    };
+    let turn = [
+        Output::Event(turn_started("t1")),
+        Output::Taken(item_id),
+        Output::Event(ThreadEvent::Upsert {
+            item: text("a1", "Building"),
+        }),
+    ];
+    agent.send(Output::AgentSession("session-1".into())).await;
+    for output in turn.clone() {
+        agent.send(output).await;
+    }
+    agent.mark(at(1)).await;
+    lab.saved_at(at(1)).await;
+    lab.hand_over(first, agent).await;
+
+    *lab.driver.silent.lock().unwrap() = turn.to_vec();
+    let second = lab.start().await;
+    let mut client = Client::connect(&second).await;
+    client.open(&lab.thread).await;
+    lab.agent().await.exits().await;
+    let mut next = lab.agent().await;
+    next.send(Output::Commands(Vec::new())).await;
+    client.send(&lab.thread, "Then test it").await;
+    assert_eq!(next.message().await, "Then test it");
+    let chat = client.open(&lab.thread).await;
+    let refused = chat.items.iter().any(|item| {
+        matches!(&item.body, ItemBody::Notice { text, .. } if text.contains("before it answered"))
+    });
+    assert!(!refused, "{:#?}", chat.items);
     drop(next);
     lab.finish(second).await;
 }

@@ -350,6 +350,7 @@ fn output(effect: Effect) -> Option<Output> {
         Effect::Session(id) => Output::AgentSession(id),
         Effect::Taken(item_id) => Output::Taken(item_id),
         Effect::Dropped(item_id) => Output::Dropped(item_id),
+        Effect::Stopped(item_id) => Output::Stopped(item_id),
         Effect::Context(report) => Output::Context(report),
         Effect::Program(version) => Output::Program(version),
         Effect::Commands(commands) => Output::Commands(commands),

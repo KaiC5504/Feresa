@@ -7,7 +7,7 @@ use feresa_protocol::{
 };
 use serde_json::{Map, Value, json};
 
-use super::map::{Effect, HostRequest, Mapper, PendingKind};
+use super::map::{Effect, HostRequest, Mapper, PendingKind, Waiting};
 use crate::driver::Input;
 
 /// A deny's message reaches the model as the tool's result, so without the user's own words it
@@ -205,9 +205,9 @@ impl Mapper {
 
     fn interrupt(&mut self, out: &mut Vec<Effect>) {
         if let Some(turn) = self.turn.as_mut() {
-            turn.stop_requested = true;
+            turn.interrupted = true;
         }
-        let waiting = self.waiting.iter().map(|(uuid, _)| uuid.clone()).collect();
+        let waiting = self.waiting.iter().map(|m| m.uuid.clone()).collect();
         let id = self.host_request(HostRequest::Interrupt { waiting });
         out.push(Effect::Write(request(&id, json!({"subtype": "interrupt"}))));
     }
@@ -223,17 +223,25 @@ impl Mapper {
                 uuid,
             } => {
                 out.push(Effect::Write(user_message(&uuid, &text, &images)));
-                self.waiting.push((uuid, item_id));
+                self.waiting.push(Waiting {
+                    uuid,
+                    item_id,
+                    command: text.starts_with('/'),
+                });
                 // Sent during a turn, the CLI folds it into that turn.
                 if self.turn.is_none() {
-                    self.start_turn(&mut out);
+                    let first = self.waiting.first().map(|m| m.uuid.clone());
+                    self.start_turn(first, &mut out);
                 }
             }
-            Input::Stop => self.interrupt(&mut out),
+            Input::Stop => {
+                self.stop_turn(&mut out);
+                self.interrupt(&mut out);
+            }
             // The CLI keeps its queued messages through an interrupt and starts on the first of
             // them at once; a message it has already taken in needs nothing.
             Input::SendNow { item_id } => {
-                if self.turn.is_some() && self.waiting.iter().any(|(_, id)| *id == item_id) {
+                if self.turn.is_some() && self.waiting.iter().any(|m| m.item_id == item_id) {
                     self.interrupt(&mut out);
                 }
             }

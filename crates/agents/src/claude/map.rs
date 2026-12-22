@@ -56,6 +56,8 @@ pub enum Effect {
     Taken(ItemId),
     /// The CLI dropped a message before it started on it.
     Dropped(ItemId),
+    /// The owner stopped the turn opened for a message before the CLI started on it.
+    Stopped(ItemId),
     /// The CLI's context report, or `None` when it refused to give one.
     Context(Option<ContextReport>),
     /// The version of Claude Code running, from its reply to initialize.
@@ -111,7 +113,24 @@ pub(super) struct Pending {
 #[derive(Debug, Clone)]
 pub(super) struct Turn {
     pub id: TurnId,
-    pub stop_requested: bool,
+    /// The uuid of the message it was opened for as that was written, which the CLI may start on
+    /// only later.
+    message: Option<String>,
+    /// The CLI said that it started on a message in it.
+    begun: bool,
+    /// An interrupt was sent in it, for the owner's stop or to get on to a message behind it.
+    pub interrupted: bool,
+    /// The owner stopped it, so nobody carries it on.
+    stopped: bool,
+}
+
+/// A message written to the CLI that it has not started on.
+#[derive(Debug, Clone)]
+pub(super) struct Waiting {
+    pub uuid: String,
+    pub item_id: ItemId,
+    /// A slash command, which waits for the turn to end while texts are folded into it.
+    pub command: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,9 +157,9 @@ pub struct Mapper {
     serials: BTreeMap<&'static str, u64>,
     /// Requests this side sent that the CLI has not answered, oldest first.
     asked: VecDeque<(String, HostRequest)>,
-    /// Messages written to the CLI that it has not started on, by the uuid sent with each. One
-    /// written during a turn waits for the turn's next tool call to end, or for the turn to end.
-    pub(super) waiting: Vec<(String, ItemId)>,
+    /// Oldest first. A message written during a turn waits for the turn's next tool call to end, or
+    /// for the turn to end.
+    pub(super) waiting: Vec<Waiting>,
     /// Those of them an interrupt's reply no longer counted as queued. The CLI may just have
     /// started on one, so they count as dropped only once the turn is over.
     doubted: Vec<String>,
@@ -267,7 +286,7 @@ impl Mapper {
     pub fn exited(&mut self, at_ms: i64) -> Vec<Effect> {
         let mut out = Vec::new();
         let outcome = match &self.turn {
-            Some(turn) if turn.stop_requested => TurnOutcome::Stopped,
+            Some(turn) if turn.stopped => TurnOutcome::Stopped,
             _ => TurnOutcome::Failed,
         };
         self.close_turn(outcome, None, &mut out);
@@ -368,7 +387,8 @@ impl Mapper {
         }
     }
 
-    pub(super) fn start_turn(&mut self, out: &mut Vec<Effect>) {
+    /// Opens a turn, for a `message` the CLI has yet to start on or because the CLI is in one.
+    pub(super) fn start_turn(&mut self, message: Option<String>, out: &mut Vec<Effect>) {
         self.turns += 1;
         let id = TurnId(format!("{}-t{}", self.prefix, self.turns));
         out.push(Effect::Event(ThreadEvent::TurnStarted {
@@ -376,21 +396,57 @@ impl Mapper {
         }));
         self.turn = Some(Turn {
             id,
-            stop_requested: false,
+            begun: message.is_none(),
+            message,
+            interrupted: false,
+            stopped: false,
         });
         self.sync_status(out);
     }
 
-    /// The CLI starts on messages in the order they were written, so with this one it is done with
-    /// those before it too.
+    /// The owner stops the running turn, and with it the message it was opened for.
+    pub(super) fn stop_turn(&mut self, out: &mut Vec<Effect>) {
+        let Some(turn) = self.turn.as_mut() else {
+            return;
+        };
+        turn.stopped = true;
+        let own = |m: &Waiting| !turn.begun && turn.message.as_ref() == Some(&m.uuid);
+        if let Some(at) = self.waiting.iter().position(own) {
+            out.push(Effect::Stopped(self.waiting.remove(at).item_id));
+        }
+    }
+
+    /// The CLI started on a message. When it is another than the turn was opened for, the CLI let go
+    /// of that one, and a stop or an interrupt was for that one only.
+    fn begun(&mut self, uuid: &str) {
+        let waits = self.waiting.iter().any(|m| m.uuid == uuid);
+        let Some(turn) = self.turn.as_mut().filter(|turn| !turn.begun) else {
+            return;
+        };
+        let own = turn.message.as_deref() == Some(uuid);
+        if waits && !own {
+            turn.interrupted = false;
+            turn.stopped = false;
+        }
+        turn.begun = own || waits;
+    }
+
+    /// The CLI starts on texts in the order they were written, and on slash commands likewise, so
+    /// with this one it is done with those of its kind before it too.
     fn taken_through(&mut self, at: usize, out: &mut Vec<Effect>) {
-        let (uuid, _) = &self.waiting[at];
-        self.doubted.retain(|doubted| doubted != uuid);
-        for (uuid, item_id) in self.waiting.drain(..=at) {
-            out.push(if self.doubted.contains(&uuid) {
-                Effect::Dropped(item_id)
+        let command = self.waiting[at].command;
+        self.taken(at, |m| m.command == command, out);
+    }
+
+    /// The message at `at` and `those` before it wait no longer.
+    fn taken(&mut self, at: usize, those: impl Fn(&Waiting) -> bool, out: &mut Vec<Effect>) {
+        let last = &self.waiting[at].uuid;
+        self.doubted.retain(|doubted| doubted != last);
+        for message in self.waiting.extract_if(..=at, |m| those(m)) {
+            out.push(if self.doubted.contains(&message.uuid) {
+                Effect::Dropped(message.item_id)
             } else {
-                Effect::Taken(item_id)
+                Effect::Taken(message.item_id)
             });
         }
     }
@@ -398,10 +454,10 @@ impl Mapper {
     /// The turn an interrupt ended is over, and what the CLI had not started on by then it dropped.
     fn drop_doubted(&mut self, out: &mut Vec<Effect>) {
         let doubted = std::mem::take(&mut self.doubted);
-        self.waiting.retain(|(uuid, item_id)| {
-            let dropped = doubted.contains(uuid);
+        self.waiting.retain(|message| {
+            let dropped = doubted.contains(&message.uuid);
             if dropped {
-                out.push(Effect::Dropped(item_id.clone()));
+                out.push(Effect::Dropped(message.item_id.clone()));
             }
             !dropped
         });
@@ -409,7 +465,7 @@ impl Mapper {
 
     /// Messages written to the CLI that it has not started on, oldest first.
     pub fn unread(&self) -> Vec<ItemId> {
-        self.waiting.iter().map(|(_, id)| id.clone()).collect()
+        self.waiting.iter().map(|m| m.item_id.clone()).collect()
     }
 
     fn next_id(&mut self, kind: &'static str) -> String {
@@ -431,18 +487,20 @@ impl Mapper {
             Line::CommandLifecycle(lifecycle) => {
                 self.tells = true;
                 // A message folded into the running turn starts too; that is no new turn.
-                if lifecycle.state == "started" && self.turn.is_none() {
-                    self.start_turn(out);
+                if lifecycle.state == "started" {
+                    if self.turn.is_none() {
+                        self.start_turn(None, out);
+                    }
+                    self.begun(&lifecycle.command_uuid);
                 }
                 let at = self
                     .waiting
                     .iter()
-                    .position(|(uuid, _)| *uuid == lifecycle.command_uuid);
+                    .position(|m| m.uuid == lifecycle.command_uuid);
                 match (at, lifecycle.state.as_str()) {
                     (Some(at), "started" | "completed") => self.taken_through(at, out),
                     (Some(at), "cancelled") => {
-                        let (_, item_id) = self.waiting.remove(at);
-                        out.push(Effect::Dropped(item_id));
+                        out.push(Effect::Dropped(self.waiting.remove(at).item_id));
                     }
                     _ => {}
                 }
@@ -1025,12 +1083,15 @@ impl Mapper {
             if gone {
                 return;
             }
-            self.start_turn(out);
+            self.start_turn(None, out);
         }
         if let Some(session) = line.session_id.clone() {
             self.set_session(session, out);
         }
-        let stopped = self.turn.as_ref().is_some_and(|t| t.stop_requested)
+        let stopped = self
+            .turn
+            .as_ref()
+            .is_some_and(|t| t.interrupted || t.stopped)
             || line
                 .terminal_reason
                 .as_deref()
@@ -1078,7 +1139,7 @@ impl Mapper {
         };
         if !self.tells && !gone && !self.waiting.is_empty() {
             // Nothing will say when it starts on one, so the turn's end has to do.
-            self.taken_through(self.waiting.len() - 1, out);
+            self.taken(self.waiting.len() - 1, |_| true, out);
         }
         self.drop_doubted(out);
         // The turn's last word on context and limits goes out before the turn ends.
@@ -1476,9 +1537,13 @@ impl Mapper {
             HostRequest::StopTask { .. } => {}
             HostRequest::Interrupt { waiting } => {
                 if let Some(queued) = payload.get("still_queued").and_then(Value::as_array) {
-                    let missing = waiting
-                        .into_iter()
-                        .filter(|uuid| !queued.iter().any(|q| q.as_str() == Some(uuid)));
+                    let is_queued = |uuid: &String| queued.iter().any(|q| q.as_str() == Some(uuid));
+                    if let Some(turn) = self.turn.as_mut()
+                        && turn.message.as_ref().is_some_and(is_queued)
+                    {
+                        turn.interrupted = false;
+                    }
+                    let missing = waiting.into_iter().filter(|uuid| !is_queued(uuid));
                     self.doubted.extend(missing);
                 }
             }
@@ -2561,6 +2626,137 @@ mod tests {
         assert_eq!(left(&effects), [("second", true), ("third", true)]);
         assert_eq!(left(&mapper.line(&result_line(), 3)), [("fourth", false)]);
         assert_eq!(mapper.unread(), [ItemId("later".into())]);
+    }
+
+    /// A mapper given these messages, which Claude Code has not started on.
+    fn given(messages: &[&str]) -> Mapper {
+        let mut mapper = Mapper::new(&ThreadStart::default(), "t");
+        for id in messages {
+            mapper.input(message(id));
+            mapper.line(&lifecycle(id, "queued"), 1);
+        }
+        mapper
+    }
+
+    fn send_now(id: &str) -> Input {
+        Input::SendNow {
+            item_id: ItemId(id.into()),
+        }
+    }
+
+    /// Claude Code's answer to the interrupt it was just sent.
+    fn still_queued(effects: &[Effect], ids: &[&str]) -> String {
+        let asked = effects.iter().find_map(|effect| match effect {
+            Effect::Write(line) => Some(serde_json::from_str::<Value>(line).unwrap()),
+            _ => None,
+        });
+        let queued: Vec<String> = ids.iter().map(|id| format!("uuid-{id}")).collect();
+        serde_json::json!({"type": "control_response", "response": {
+            "subtype": "success",
+            "request_id": asked.unwrap()["request_id"],
+            "response": {"still_queued": queued},
+        }})
+        .to_string()
+    }
+
+    fn failed_line() -> String {
+        serde_json::json!({"type": "result", "subtype": "success", "is_error": true,
+            "terminal_reason": "api_error", "result": "Overloaded"})
+        .to_string()
+    }
+
+    fn outcome(effects: &[Effect]) -> Option<TurnOutcome> {
+        effects.iter().find_map(|effect| match effect {
+            Effect::Event(ThreadEvent::TurnEnded { outcome, .. }) => Some(*outcome),
+            _ => None,
+        })
+    }
+
+    fn stopped(effects: &[Effect]) -> Vec<&str> {
+        effects
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::Stopped(id) => Some(id.0.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn only_a_stop_makes_a_turn_the_exit_cuts_off_a_stopped_one() {
+        for begins in [false, true] {
+            for (input, ends) in [
+                (send_now("second"), TurnOutcome::Failed),
+                (Input::Stop, TurnOutcome::Stopped),
+            ] {
+                let mut mapper = given(&["first", "second"]);
+                mapper.input(input);
+                if begins {
+                    mapper.line(&lifecycle("first", "started"), 2);
+                }
+                assert_eq!(outcome(&mapper.exited(3)), Some(ends), "begins: {begins}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_stop_takes_only_the_message_its_turn_was_opened_for_and_not_started_on() {
+        let mut mapper = given(&["first", "second"]);
+        assert_eq!(stopped(&mapper.input(send_now("second"))), [""; 0]);
+        assert_eq!(stopped(&mapper.input(Input::Stop)), ["first"]);
+        assert_eq!(mapper.unread(), [ItemId("second".into())]);
+        assert_eq!(stopped(&mapper.input(Input::Stop)), [""; 0]);
+
+        let mut mapper = in_a_turn(&["second"]);
+        assert_eq!(stopped(&mapper.input(Input::Stop)), [""; 0]);
+        assert_eq!(mapper.unread(), [ItemId("second".into())]);
+
+        // A turn Claude Code opened by itself is for none of them.
+        let mut mapper = Mapper::new(&ThreadStart::default(), "t");
+        mapper.line(&lifecycle("its own", "started"), 1);
+        mapper.input(message("first"));
+        assert_eq!(stopped(&mapper.input(Input::Stop)), [""; 0]);
+        assert_eq!(mapper.unread(), [ItemId("first".into())]);
+    }
+
+    #[test]
+    fn a_stop_ends_with_the_message_it_was_for() {
+        let mut mapper = given(&["first", "second"]);
+        mapper.input(Input::Stop);
+        mapper.line(&lifecycle("second", "started"), 2);
+        assert_eq!(outcome(&mapper.exited(3)), Some(TurnOutcome::Failed));
+
+        // Folded into the turn that was stopped.
+        let mut mapper = in_a_turn(&["second"]);
+        mapper.input(Input::Stop);
+        mapper.line(&lifecycle("second", "started"), 2);
+        assert_eq!(outcome(&mapper.exited(3)), Some(TurnOutcome::Stopped));
+    }
+
+    #[test]
+    fn a_turn_an_interrupt_came_too_early_for_can_still_fail() {
+        let mut mapper = given(&["first", "second"]);
+        let asked = mapper.input(send_now("second"));
+        mapper.line(&still_queued(&asked, &["first", "second"]), 2);
+        mapper.line(&lifecycle("first", "started"), 2);
+        let effects = mapper.line(&failed_line(), 3);
+        assert_eq!(outcome(&effects), Some(TurnOutcome::Failed));
+
+        let mut mapper = in_a_turn(&["second"]);
+        let asked = mapper.input(send_now("second"));
+        mapper.line(&still_queued(&asked, &["second"]), 2);
+        let effects = mapper.line(&failed_line(), 3);
+        assert_eq!(outcome(&effects), Some(TurnOutcome::Stopped));
+    }
+
+    #[test]
+    fn a_slash_command_waits_on_while_a_later_text_is_folded_in() {
+        let mut mapper = in_a_turn(&["/compact", "second", "/cost"]);
+        let effects = mapper.line(&lifecycle("second", "started"), 2);
+        assert_eq!(left(&effects), [("second", true)]);
+        mapper.line(&result_line(), 3);
+        let effects = mapper.line(&lifecycle("/cost", "started"), 4);
+        assert_eq!(left(&effects), [("/compact", true), ("/cost", true)]);
     }
 
     /// Nothing else would ever say that it has them.

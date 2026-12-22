@@ -226,6 +226,13 @@ pub(super) fn not_taken(kind: AgentKind) -> String {
     )
 }
 
+pub(super) fn not_answered(kind: AgentKind) -> String {
+    format!(
+        "{} stopped before it answered your message, and may have done part of it. {RETRY}",
+        agent_name(kind)
+    )
+}
+
 pub(super) fn image_missing() -> String {
     "An image from this message is missing; sent the text without it.".to_owned()
 }

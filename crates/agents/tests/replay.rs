@@ -1011,3 +1011,31 @@ fn a_replay_through_the_exit_names_what_the_exit_lost() {
         assert_eq!(rebuilt.given, [ItemId("u1".into())], "{saved:?}");
     }
 }
+
+/// Said again to the core that takes the child over, which goes by the chat as it was saved.
+#[test]
+fn a_replay_says_which_message_was_stopped_before_claude_started_on_it() {
+    let mut live = Live::new(&text_turn(), SMALL);
+    let init = live.feed.initialize();
+    live.input(Vec::new(), init);
+    let (effects, outgoing) = live.feed.input(Input::Send {
+        item_id: ItemId("u1".into()),
+        text: "Build it".into(),
+        images: vec![],
+        uuid: "uuid-u1".into(),
+    });
+    live.input(effects, outgoing);
+    let sent = live.feed.position();
+    let (effects, outgoing) = live.feed.input(Input::Stop);
+    live.input(effects, outgoing);
+    let run = live.finish();
+    let stopped = Effect::Stopped(ItemId("u1".into()));
+
+    let rebuilt = replay(&run.tag, &run.records, sent).unwrap();
+    assert_eq!(rebuilt.given, [ItemId("u1".into())]);
+    assert!(rebuilt.live.contains(&stopped), "{:?}", rebuilt.live);
+
+    let rebuilt = replay(&run.tag, &run.records, run.end).unwrap();
+    assert_eq!(rebuilt.given, []);
+    assert!(rebuilt.silent.contains(&stopped), "{:?}", rebuilt.silent);
+}

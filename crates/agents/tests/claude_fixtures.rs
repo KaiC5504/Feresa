@@ -53,6 +53,7 @@ impl Replay {
                 Effect::Session(id) => self.sessions.push(id),
                 Effect::Taken(_)
                 | Effect::Dropped(_)
+                | Effect::Stopped(_)
                 | Effect::Program(_)
                 | Effect::Commands(_) => {}
                 Effect::Context(report) => self.contexts.push(report),

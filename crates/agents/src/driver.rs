@@ -53,7 +53,7 @@ pub enum Input {
     /// Ends the running turn and the tool call it is in; background tasks carry on.
     Stop,
     /// Gets a message sent during a turn, which the agent has not taken in yet, to the agent at
-    /// once: the running turn stops, as with `Stop`, and the message is answered next.
+    /// once: the running turn is cut short, and the message is answered next.
     SendNow {
         item_id: ItemId,
     },
@@ -102,8 +102,8 @@ pub enum Input {
 /// - While the program lives, a `TurnEnded` is followed by a `Status` saying what the agent
 ///   does next (normally `Idle`).
 /// - When the program ends while a turn is open, the driver closes that turn itself with
-///   `TurnEnded { outcome: Failed, usage: None }` (`Stopped` if it was asked to stop), sends no
-///   `Status`, and then `Exited`.
+///   `TurnEnded { outcome: Failed, usage: None }` (`Stopped` once it was given `Stop`), sends
+///   no `Status`, and then `Exited`.
 /// - So an `Exited` that comes after a failed turn without usage, with no `Status` or
 ///   `TurnStarted` in between, means the program died in the middle of that turn, and the
 ///   receiver may start it again to carry the turn on. A failed turn without usage followed by
@@ -124,6 +124,8 @@ pub enum Output {
     Taken(ItemId),
     /// The agent dropped a message it was given before it started on it.
     Dropped(ItemId),
+    /// The owner stopped a message the agent had not started on, so no other agent is given it.
+    Stopped(ItemId),
     /// The agent's answer to a context report request, after each turn or when asked; `None`
     /// when it refused.
     Context(Option<ContextReport>),

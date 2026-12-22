@@ -64,7 +64,7 @@ impl ThreadTask {
     /// them. Each stays queued until the agent starts on it.
     pub(super) async fn pass_waiting(&mut self) {
         self.clogged = None;
-        if self.asleep || self.agent.is_none() || self.work == Work::CarryOn {
+        if self.asleep || self.agent.is_none() || self.carrying_on() {
             return;
         }
         for id in self.ungiven() {
@@ -87,8 +87,21 @@ impl ThreadTask {
     }
 
     /// The agent started to carry a turn on has none: Claude Code starts on it before it lists
-    /// its commands.
+    /// its commands. A message of that turn which got no answer waits for the owner, since the
+    /// agent before may have done part of it.
     pub(super) async fn nothing_to_carry_on(&mut self) {
+        let unanswered = match &self.work {
+            Work::CarryOn(unanswered) => unanswered.clone(),
+            _ => None,
+        };
+        if let Some(id) = unanswered {
+            if self.asleep {
+                // The device that runs the session next finds it so again.
+                return;
+            }
+            self.set_waiting(&id, true, false).await;
+            return self.fail(notices::not_answered(self.kind), false).await;
+        }
         self.work = Work::None;
         self.pass_waiting().await;
         if !self.busy() && self.unread.is_empty() && self.clogged.is_none() {
@@ -120,32 +133,35 @@ impl ThreadTask {
 
     pub(super) async fn dropped(&mut self, id: &ItemId) {
         self.unread.retain(|unread| unread != id);
-        // The turn's end says whether the owner stopped the one it was for.
-        if self.work != Work::Asked(id.clone()) {
-            self.set_waiting(id, true, false).await;
-        }
+        self.set_waiting(id, true, false).await;
         if !self.busy() {
             self.pass_waiting().await;
         }
     }
 
+    /// The owner stopped the message the turn was opened for before the agent started on it.
+    pub(super) async fn stopped(&mut self, id: &ItemId) {
+        self.unread.retain(|unread| unread != id);
+        if self.work == Work::Asked(id.clone()) {
+            self.work = Work::Turn(None);
+        }
+        self.unqueue(Some(id)).await;
+    }
+
     /// The turn is over and its agent lives on, with the messages behind it.
     pub(super) async fn turn_over(&mut self, outcome: TurnOutcome) {
         let work = std::mem::replace(&mut self.work, Work::None);
-        if let Work::Asked(id) = work {
-            if outcome == TurnOutcome::Stopped {
-                // Stopped by the owner before the agent started on it, so no other gets it.
-                self.unread.retain(|unread| *unread != id);
-            } else if !self.unread.contains(&id) {
-                self.set_waiting(&id, true, false).await;
-                if self.asleep {
-                    return;
-                }
-                return self.fail(notices::not_taken(self.kind), false).await;
-            }
-        }
         if self.asleep {
             return;
+        }
+        // An interrupted turn with others behind it was to get on to one of them, so the agent
+        // gets the message it dropped for that again. Dropped otherwise, it could be without end.
+        let made_way = outcome == TurnOutcome::Stopped && !self.unread.is_empty();
+        if let Work::Asked(id) = work
+            && !self.unread.contains(&id)
+            && !made_way
+        {
+            return self.fail(notices::not_taken(self.kind), false).await;
         }
         for id in self.unread.clone() {
             self.set_waiting(&id, false, false).await;
@@ -185,11 +201,15 @@ impl ThreadTask {
         let first = self.unread.first();
         let sent = first.filter(|id| !self.queued().contains(id)).cloned();
         match (&self.work, status, sent) {
+            // What has been said to it since is in the chat alone.
+            (Work::Turn(Some(_)), ..) => self.work = Work::Turn(self.unanswered()),
             (Work::Turn(None), _, Some(id))
             | (Work::None, ThreadStatus::Starting | ThreadStatus::Resuming, Some(id)) => {
                 self.work = Work::Asked(id);
             }
-            (Work::None, ThreadStatus::Resuming, None) => self.work = Work::CarryOn,
+            (Work::None, ThreadStatus::Resuming, None) => {
+                self.work = Work::CarryOn(self.unanswered());
+            }
             _ => {}
         }
         if status == ThreadStatus::Starting && self.unread.is_empty() && !self.busy() {
@@ -269,6 +289,13 @@ impl ThreadTask {
                 ItemBody::UserMessage { queued, .. } => Some((item, queued)),
                 _ => None,
             })
+    }
+
+    /// The message the agent's turn has said nothing to yet, going by the chat.
+    pub(super) fn unanswered(&self) -> Option<ItemId> {
+        self.last_messages()
+            .find(|(item, queued)| !queued && !self.unread.contains(&item.id))
+            .map(|(item, _)| item.id.clone())
     }
 
     /// Queues the last message no agent answered, which was being given to one as the core stopped.

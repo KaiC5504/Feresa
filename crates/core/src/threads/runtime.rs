@@ -97,8 +97,9 @@ enum Work {
     /// To start on this message. A turn that started is no answer to it: the Claude driver starts
     /// one the moment it is given a message.
     Asked(ItemId),
-    /// To carry on a cut-off turn, which it has not started on yet.
-    CarryOn,
+    /// To carry on a cut-off turn, which it has not started on yet, with the message that turn had
+    /// said nothing to.
+    CarryOn(Option<ItemId>),
     /// In a turn, with the message it has said nothing to yet.
     Turn(Option<ItemId>),
 }
@@ -123,7 +124,7 @@ struct ThreadTask {
     /// The messages on their way to the agent, or given to it, that it has not started on, oldest
     /// first. They are lost with the agent, so whatever ends it takes them back.
     unread: Vec<ItemId>,
-    /// Since when the agent has had messages and nothing else to do.
+    /// Since when the agent has had messages, nothing else to do, and nothing to say.
     unread_since: Option<Instant>,
     /// The message an agent was ended for not starting on.
     passed_over: Option<ItemId>,
@@ -359,7 +360,8 @@ impl ThreadTask {
         if !turn || !has_session {
             self.put_back_last(turn).await;
         }
-        self.carry_on(cut, turn).await;
+        let unanswered = self.unanswered();
+        self.carry_on(cut, turn, unanswered).await;
     }
 
     /// Rebuilds the agent a previous core left running from its child's records, and carries
@@ -463,7 +465,7 @@ impl ThreadTask {
             listed,
             version,
         });
-        if listed_commands && self.work == Work::CarryOn {
+        if listed_commands && self.carrying_on() {
             self.nothing_to_carry_on().await;
         } else {
             self.pass_waiting().await;
@@ -510,6 +512,7 @@ impl ThreadTask {
             }
             Output::Event(_)
             | Output::Dropped(_)
+            | Output::Stopped(_)
             | Output::Mark(_)
             | Output::Exited(_)
             | Output::Program(_)
@@ -527,7 +530,11 @@ impl ThreadTask {
 
     /// In a turn that is carried on should the agent end now.
     fn mid_turn(&self) -> bool {
-        matches!(self.work, Work::Turn(_) | Work::CarryOn)
+        matches!(self.work, Work::Turn(_) | Work::CarryOn(_))
+    }
+
+    fn carrying_on(&self) -> bool {
+        matches!(self.work, Work::CarryOn(_))
     }
 
     async fn command(&mut self, command: Command) {
@@ -594,7 +601,8 @@ impl ThreadTask {
             Command::Stop { reply } => {
                 let result = match self.agent {
                     Some(_) => {
-                        if self.work == Work::CarryOn {
+                        if self.carrying_on() {
+                            self.work = Work::CarryOn(None);
                             self.unqueue(None).await;
                         }
                         self.pass(Input::Stop)
@@ -718,10 +726,14 @@ impl ThreadTask {
             self.unmarked = true;
         }
         match output {
-            Some(Output::Event(event)) => self.driver_event(event).await,
+            Some(Output::Event(event)) => {
+                self.unread_since = None;
+                self.driver_event(event).await;
+            }
             Some(Output::AgentSession(id)) => self.remember_session(Some(id)).await,
             Some(Output::Taken(item_id)) => self.taken(&item_id).await,
             Some(Output::Dropped(item_id)) => self.dropped(&item_id).await,
+            Some(Output::Stopped(item_id)) => self.stopped(&item_id).await,
             Some(Output::Context(report)) => {
                 if report.is_some() {
                     self.context = report;
@@ -739,7 +751,7 @@ impl ThreadTask {
                 self.remember_commands(commands, false).await;
                 // Claude Code starts on the turn it carries on before it lists them, so without
                 // one it has none.
-                if self.work == Work::CarryOn {
+                if self.carrying_on() {
                     self.nothing_to_carry_on().await;
                 }
             }
@@ -776,8 +788,10 @@ impl ThreadTask {
                 if std::mem::take(&mut self.cut_off) {
                     self.work = Work::None;
                 }
-                if matches!(self.work, Work::None | Work::CarryOn) {
-                    self.work = Work::Turn(None);
+                match &mut self.work {
+                    Work::None => self.work = Work::Turn(None),
+                    Work::CarryOn(unanswered) => self.work = Work::Turn(unanswered.take()),
+                    Work::Asked(_) | Work::Turn(_) => {}
                 }
                 self.set_idle(false);
             }
@@ -969,6 +983,10 @@ impl ThreadTask {
     async fn agent_ended(&mut self, cut: Cut<'_>, conversation_gone: bool) {
         let was_busy = self.busy();
         let turn = self.mid_turn();
+        let unanswered = match &self.work {
+            Work::Turn(unanswered) | Work::CarryOn(unanswered) => unanswered.clone(),
+            Work::None | Work::Asked(_) => None,
+        };
         let waiting = if conversation_gone {
             self.unread.clear();
             false
@@ -987,7 +1005,7 @@ impl ThreadTask {
             return self.start_afresh(was_busy).await;
         }
         if turn || waiting {
-            return self.carry_on(cut, turn).await;
+            return self.carry_on(cut, turn, unanswered).await;
         }
         if !matches!(self.state.status, ThreadStatus::Idle | ThreadStatus::Failed) {
             self.set_status(ThreadStatus::Idle).await;
@@ -1026,8 +1044,9 @@ impl ThreadTask {
     }
 
     /// Starts the agent again, to finish a `turn` that was cut off or else on the messages none has
-    /// started on, and says so in the chat; or gives up when starting again cannot help.
-    async fn carry_on(&mut self, cut: Cut<'_>, turn: bool) {
+    /// started on, and says so in the chat; or gives up when starting again cannot help. The turn
+    /// had said nothing to the `unanswered` message.
+    async fn carry_on(&mut self, cut: Cut<'_>, turn: bool, unanswered: Option<ItemId>) {
         // When the place cannot be read, the start asks again and says why it failed.
         if matches!(self.not_here().await, Ok(Some(_))) {
             return if turn {
@@ -1085,7 +1104,7 @@ impl ThreadTask {
         self.notice(NoticeKind::Resumed, message).await;
         self.resumes += 1;
         if turn {
-            self.work = Work::CarryOn;
+            self.work = Work::CarryOn(unanswered);
             self.launch(&driver, true).await;
         } else {
             self.send_again(&driver, waiting).await;
@@ -1467,7 +1486,7 @@ impl ThreadTask {
         self.name_after(typed).await;
 
         self.set_idle(false);
-        if behind && (self.work == Work::CarryOn || self.ungiven().len() > 1) {
+        if behind && (self.carrying_on() || self.ungiven().len() > 1) {
             // It goes to the agent after the ones queued before it.
             return Ok(ThreadSendResult { item_id });
         }
@@ -1615,7 +1634,7 @@ impl ThreadTask {
         if std::mem::take(&mut self.resumable) && self.agent_session_id.is_some() {
             self.notice(NoticeKind::Resumed, notices::retrying(self.kind))
                 .await;
-            self.work = Work::CarryOn;
+            self.work = Work::CarryOn(self.unanswered());
             self.launch(&driver, true).await;
             return Ok(Empty {});
         }
