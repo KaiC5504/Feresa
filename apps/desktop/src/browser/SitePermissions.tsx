@@ -1,9 +1,8 @@
-import { createSignal, For, onMount, Show } from "solid-js";
+import { createEffect, createSignal, For, on, Show } from "solid-js";
 import type { Browsing } from "./browsing";
-import { Middle } from "./Entry";
 import { Popup } from "./Popup";
 import type { SitePermission } from "./shell";
-import { shownSite } from "./site";
+import { shownOrigin } from "./site";
 import "./SitePermissions.css";
 
 const NAMES: Record<SitePermission, string> = {
@@ -22,9 +21,18 @@ const CHOICES = [
 /** What the site may use, as the owner answered it, and a way to change each answer. */
 export function SitePermissions(props: { site: string; browsing: Browsing; anchor(): HTMLElement }) {
   const [answers, setAnswers] = createSignal<{ permission: SitePermission; allowed: boolean | null }[]>();
-  onMount(() =>
-    props.browsing.permissions(props.site).then(setAnswers, () => setAnswers([])),
-  );
+  const [failed, setFailed] = createSignal(false);
+  let asked = 0;
+
+  async function read() {
+    const mine = ++asked;
+    const now = await props.browsing.permissions(props.site).catch(() => undefined);
+    if (mine !== asked) return;
+    setAnswers(now);
+    setFailed(now === undefined);
+  }
+  // A card can be answered while this is open.
+  createEffect(on(props.browsing.answered, () => void read()));
 
   const change = (permission: SitePermission, allowed: boolean | null) =>
     props.browsing.attempt("The permission was not changed.", async () => {
@@ -35,10 +43,13 @@ export function SitePermissions(props: { site: string; browsing: Browsing; ancho
   return (
     <Popup label="Site permissions" class="page-pop-site" anchor={props.anchor} browsing={props.browsing}>
       <h2 class="page-pop-head page-pop-title">
-        <Middle text={shownSite(props.site)} host />
+        {shownOrigin(props.site)}
       </h2>
       <Show when={answers()?.length === 0}>
         <p class="entry-none">This site has asked for nothing yet.</p>
+      </Show>
+      <Show when={failed()}>
+        <p class="entry-none">The permissions could not be read.</p>
       </Show>
       <For each={answers()?.map((answer) => answer.permission)}>
         {(permission) => (

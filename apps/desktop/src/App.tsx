@@ -121,7 +121,7 @@ export function App(props: {
   const { lastError, hello, rolledBack } = conn as Partial<Pick<WsConnection, "lastError" | "hello" | "rolledBack">>;
   const [rollbackDismissed, setRollbackDismissed] = createSignal(false);
   const notice = createNotice();
-  const browsing = props.browser && createBrowsing(props.browser, conn, pages, notice.attempt);
+  const browsing = props.browser && createBrowsing(props.browser, conn, pages, notice);
   const restored = createRestoredNotice(() => hello?.());
   const newChat = createNewChat(state, notice.attempt);
   const newTerminal = createNewTerminal(state, notice.attempt);

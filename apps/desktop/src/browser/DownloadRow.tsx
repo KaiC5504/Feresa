@@ -35,7 +35,7 @@ export function DownloadRow(props: { download: ListedDownload; browsing: Browsin
     <div class="download" role="group" aria-label={name()}>
       <Icon name={goesOn(props.download) ? "download" : "file"} />
       <div class="download-what">
-        <span class="download-name">
+        <span class="download-name" title={name()}>
           <Middle text={name()} />
         </span>
         <Show when={goesOn(props.download)} fallback={<span class="download-says">{outcome()}</span>}>

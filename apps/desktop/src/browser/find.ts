@@ -9,7 +9,7 @@ type Found = { at: number; of: number };
 export function createFind(shell: BrowserShell, pages: Pages) {
   const [page, setPage] = createSignal<string>();
   const [text, setText] = createSignal("");
-  const [found, setFound] = createSignal<Found>();
+  const [found, setFound] = createSignal<Found | "failed">();
   let asked = 0;
 
   const box = () => document.querySelector<HTMLInputElement>(".page-find-box");
@@ -28,7 +28,7 @@ export function createFind(shell: BrowserShell, pages: Pages) {
     const id = page();
     const mine = ++asked;
     if (id === undefined || text() === "") return;
-    const answer = await shell.find(id, text(), back).catch(() => undefined);
+    const answer = await shell.find(id, text(), back).catch(() => "failed" as const);
     if (mine === asked) setFound(answer);
   }
 

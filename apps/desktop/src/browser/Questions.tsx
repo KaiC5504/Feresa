@@ -1,7 +1,7 @@
 import { Match, Switch } from "solid-js";
 import { ConfirmDialog } from "../flows/Dialog";
 import type { Browsing } from "./browsing";
-import { shownSite } from "./site";
+import { shownOrigin } from "./site";
 
 /** What the browser asks before it clears anything. */
 export function BrowserQuestions(props: { browsing: Browsing | undefined }) {
@@ -35,7 +35,7 @@ export function BrowserQuestions(props: { browsing: Browsing | undefined }) {
             body={
               site === undefined
                 ? "This signs you out of every site."
-                : `This signs you out there. Clear them for ${shownSite(site)} only, or for all sites?`
+                : `This signs you out there. Clear them for ${shownOrigin(site)} only, or for all sites?`
             }
             action="All sites"
             onConfirm={() => props.browsing!.clearCookies(null)}

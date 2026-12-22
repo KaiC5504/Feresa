@@ -6,7 +6,7 @@ import { createFakeConnection } from "../client/fake";
 import { fixtures } from "../dev/fixtures";
 import { pickRequest } from "../picker/request";
 import { createFakeBrowser, type FakeBrowser } from "./fake";
-import type { Download, PageState } from "./shell";
+import type { Download, PageAsk, PageState } from "./shell";
 
 vi.mock("../chat/ChatView", () => ({
   ChatView: () => document.createElement("section"),
@@ -59,6 +59,29 @@ const download = (change: Partial<Download> = {}): Download => ({
   ...change,
 });
 
+type PermissionAsk = Extract<PageAsk, { kind: "permission" }>;
+const ask = (id: number, change: Partial<PermissionAsk> = {}): PageAsk => ({
+  id,
+  page: "a",
+  kind: "permission",
+  site: `https://site${id}.test`,
+  permission: "camera",
+  ...change,
+});
+
+/** Lays the cards under each other, which jsdom does not. */
+function stackCards() {
+  const measured = Element.prototype.getBoundingClientRect;
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    if (!this.matches(".page-note")) return measured.call(this);
+    return { x: 0, y: 60 * stacked().indexOf(this), width: 440, height: 50 } as DOMRect;
+  });
+}
+const stacked = () => {
+  const order = (card: HTMLElement) => Number(card.style.order || 0);
+  return [...document.querySelectorAll<HTMLElement>(".page-note")].sort((a, b) => order(a) - order(b)) as Element[];
+};
+
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 /** The app with a page at example.com in front, or with a new page. */
@@ -73,7 +96,7 @@ async function show(opts: { fresh?: boolean; browser?: FakeBrowser; wrap?(conn: 
       <App browser={browser} />
     </ConnectionContext.Provider>
   ));
-  await view.findByRole("textbox", { name: "Address" });
+  await view.findByRole("combobox", { name: "Address" });
   await settle();
   const click = (name: string | RegExp, role = "button") => fireEvent.click(view.getByRole(role, { name }));
   const menu = (item: string) => {
@@ -90,12 +113,15 @@ async function show(opts: { fresh?: boolean; browser?: FakeBrowser; wrap?(conn: 
       await settle();
       return within(view.getAllByRole("region", { name: list }).find((el) => el.matches(".page-pop"))!);
     },
-    address: () => view.getByRole("textbox", { name: "Address" }) as HTMLInputElement,
+    address: () => view.getByRole("combobox", { name: "Address" }) as HTMLInputElement,
     calls: (method: string) => browser.calls.filter(([name]) => name === method),
     lastCall: (method: string) => browser.calls.findLast(([name]) => name === method),
     asked: (method: string) => conn.calls.filter((call) => call.method === method).map((call) => call.params),
   };
 }
+
+/** Long enough for a question to take an answer. */
+const seen = () => new Promise((resolve) => setTimeout(resolve, 550));
 
 const rows = (list: ReturnType<typeof within>) =>
   (list.queryAllByRole("button") as HTMLElement[]).filter((el) => el.matches(".entry-page")).map((el) => el.querySelector(".entry-title")?.textContent);
@@ -132,6 +158,20 @@ describe("the new page", () => {
     await settle();
     expect(app.calls("go")).toEqual([["go", "a", "https://news.test/"]]);
     expect(app.queryByRole("region", { name: "Recent sites" })).toBeNull();
+  });
+
+  it("what_is_taken_out_of_the_history_leaves_the_new_page", async () => {
+    const app = await show({ fresh: true });
+    const list = await app.open("History");
+    fireEvent.click(list.getByRole("button", { name: "Remove from history: News" }));
+    await settle();
+    const sites = () => rows(within(app.getByRole("region", { name: "Recent sites" })));
+    expect(sites()).toEqual(["Grid layout"]);
+    fireEvent.click(list.getByRole("button", { name: "Clear" }));
+    fireEvent.click(within(app.getByRole("dialog")).getByRole("button", { name: "Clear" }));
+    await settle();
+    expect(sites()).toEqual([]);
+    expect(app.queryByRole("region", { name: "On this PC" })).toBeNull();
   });
 
   it("with_no_own_page_the_first_section_is_left_out", async () => {
@@ -197,6 +237,33 @@ describe("the address row", () => {
     expect(app.queryByRole("listbox", { name: "Suggestions" })).toBeNull();
   });
 
+  it("new_suggestions_forget_which_one_was_picked", async () => {
+    const waiting: (() => void)[] = [];
+    const app = await show({
+      wrap: (conn) => ({
+        ...conn,
+        request: async (method, params) => {
+          if (method === "browser.suggest") await new Promise<void>((resolve) => waiting.push(resolve));
+          return conn.request(method, params);
+        },
+      }),
+    });
+    const box = app.address();
+    box.focus();
+    fireEvent.input(box, { target: { value: "layout" } });
+    waiting[0]!();
+    await settle();
+    expect(box.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.input(box, { target: { value: "news" } });
+    fireEvent.keyDown(box, { key: "ArrowDown" });
+    waiting[1]!();
+    await settle();
+    fireEvent.submit(box.form!);
+    await settle();
+    expect(app.lastCall("go")).toEqual(["go", "a", "news"]);
+    expect(box.getAttribute("aria-expanded")).toBe("false");
+  });
+
   it("the_star_adds_and_removes_the_page", async () => {
     const app = await show();
     const star = () => app.getByRole("button", { name: "Bookmark" }).getAttribute("aria-pressed");
@@ -238,6 +305,30 @@ describe("the address row", () => {
       ["setPermission", "https://example.com", "camera", true],
       ["setPermission", "https://example.com", "camera", null],
     ]);
+  });
+
+  it("permissions_that_cannot_be_read_are_not_called_none", async () => {
+    const browser = createFakeBrowser();
+    vi.spyOn(browser, "permissions").mockRejectedValue(new Error("no browser"));
+    const app = await show({ browser });
+    app.click("Site permissions");
+    await settle();
+    app.getByText("The permissions could not be read.");
+    expect(app.queryByText("This site has asked for nothing yet.")).toBeNull();
+  });
+
+  it("the_site_pop_up_follows_an_answer_given_on_a_card", async () => {
+    const browser = createFakeBrowser();
+    const permissions = vi.spyOn(browser, "permissions").mockResolvedValue([]);
+    const app = await show({ browser });
+    browser.emit.ask(ask(1, { site: "https://example.com" }));
+    app.click("Site permissions");
+    await seen();
+    app.getByText("This site has asked for nothing yet.");
+    permissions.mockResolvedValue([{ permission: "camera", allowed: true }]);
+    app.getAllByRole("button", { name: "Allow" }).at(-1)!.click();
+    await settle();
+    expect(within(app.getByRole("group", { name: "Camera" })).getByRole("button", { pressed: true }).textContent).toBe("Allow");
   });
 
   it("a_file_has_no_site_to_ask_about", async () => {
@@ -385,7 +476,9 @@ describe("the cards over a page", () => {
     ]);
     // Neither takes the keyboard from the page.
     expect(app.browser.calls.slice(before)).toEqual([]);
+    await seen();
     fireEvent.click(within(cards()[0]!).getByRole("button", { name: "Allow" }));
+    await seen();
     fireEvent.click(within(cards()[0]!).getByRole("button", { name: "Block" }));
     await settle();
     expect(app.calls("answer")).toEqual([
@@ -397,6 +490,84 @@ describe("the cards over a page", () => {
     app.browser.emit.ask({ id: 4, page: "a", kind: "permission", site: "https://other.test", permission: "clipboard" });
     app.browser.emit.askGone(4);
     expect(cards()).toEqual([]);
+  });
+
+  it("a_double_click_answers_only_the_question_it_was_aimed_at", async () => {
+    const app = await show();
+    stackCards();
+    vi.useFakeTimers();
+    for (const id of [1, 2, 3, 4]) app.browser.emit.ask(ask(id));
+    const allow = () => fireEvent.click(app.getAllByRole("button", { name: "Allow" })[0]!);
+    const answered = () => app.calls("answer").map((call) => call[1]);
+    allow();
+    expect(answered()).toEqual([]);
+    vi.advanceTimersByTime(600);
+    allow();
+    vi.advanceTimersByTime(150);
+    allow();
+    expect(answered()).toEqual([1]);
+    vi.advanceTimersByTime(500);
+    allow();
+    expect(answered()).toEqual([1, 2]);
+  });
+
+  it("a_question_that_moves_or_is_uncovered_takes_no_answer_at_first", async () => {
+    const app = await show();
+    stackCards();
+    vi.useFakeTimers();
+    for (const id of [1, 2]) app.browser.emit.ask(ask(id));
+    const press = (name: string) => {
+      const buttons = app.getAllByRole("button", { name });
+      fireEvent.click(buttons[buttons.length - 1]!);
+    };
+    vi.advanceTimersByTime(600);
+    app.browser.emit.askGone(1);
+    press("Allow");
+    expect(app.calls("answer")).toEqual([]);
+
+    vi.advanceTimersByTime(600);
+    app.click("Browser menu");
+    vi.advanceTimersByTime(600);
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    press("Block");
+    expect(app.calls("answer")).toEqual([]);
+
+    // Whatever a click closes could have stood over the card: a suggestion, a dialog.
+    vi.advanceTimersByTime(600);
+    fireEvent.pointerDown(app.address());
+    vi.advanceTimersByTime(100);
+    const block = app.getByRole("button", { name: "Block" });
+    fireEvent.pointerDown(block);
+    fireEvent.click(block);
+    expect(app.calls("answer")).toEqual([]);
+    vi.advanceTimersByTime(600);
+    fireEvent.pointerDown(block);
+    fireEvent.click(block);
+    expect(app.calls("answer")).toEqual([["answer", 2, false]]);
+  });
+
+  it("a_new_question_does_not_push_a_download_out_from_under_the_pointer", async () => {
+    const app = await show();
+    app.browser.emit.ask(ask(1));
+    app.browser.emit.download(download());
+    const says = () => stacked().map((card) => /site\d|photos/.exec(card.textContent!)![0]);
+    fireEvent.pointerEnter(app.getByRole("group", { name: "photos.zip" }).closest(".page-notes-downloads")!);
+    app.browser.emit.ask(ask(2));
+    expect(says()).toEqual(["site1", "photos", "site2"]);
+    fireEvent.pointerLeave(document.querySelector(".page-notes-downloads")!);
+    expect(says()).toEqual(["site1", "site2", "photos"]);
+  });
+
+  it("a_question_shows_its_whole_site", async () => {
+    const app = await show();
+    const long = "secure-login-for-the-customers-of-wellsfargo.com";
+    for (const [id, site] of [`https://${long}`, "http://plain.test", "http://localhost:3000", "file://"].entries())
+      app.browser.emit.ask(ask(id, { site }));
+    const sites = () => app.getAllByRole("group", { name: "Question from the page" }).map((card) => card.querySelector("b")!);
+    expect(sites().map((site) => site.textContent)).toEqual([long, "http://plain.test", "localhost:3000"]);
+    expect(sites()[0]!.querySelector(".middle, .host")).toBeNull();
+    app.browser.emit.askGone(0);
+    expect(sites().at(-1)!.textContent).toBe("A local page");
   });
 
   it("a_running_download_can_be_cancelled_and_a_finished_one_opened", async () => {
@@ -462,6 +633,21 @@ describe("the cards over a page", () => {
     expect(names.at(-1)).toBe("old.pdf");
   });
 
+  it("a_download_from_before_a_restart_has_no_time_until_it_ends", async () => {
+    const browser = createFakeBrowser();
+    const paused = download({ id: "before", state: "paused", speed: undefined });
+    vi.spyOn(browser, "downloads").mockResolvedValue([paused]);
+    const app = await show({ browser });
+    app.browser.emit.download(download({ id: "now", path: "D:\\Downloads\\now.zip" }));
+    const names = (await app.open("Downloads")).getAllByRole("group").map((el) => el.getAttribute("aria-label"));
+    expect(names).toEqual(["now.zip", "photos.zip", "old.pdf"]);
+    const ended = Date.now();
+    app.browser.emit.download({ ...paused, state: "done" });
+    const [record] = app.asked("browser.add_download") as { id: string; started_ms: number }[];
+    expect(record!.id).toBe("before");
+    expect(record!.started_ms).toBeGreaterThanOrEqual(ended);
+  });
+
   it("a_download_is_kept_once_it_ends", async () => {
     const app = await show();
     app.browser.emit.download(download());
@@ -499,6 +685,15 @@ describe("the cards over a page", () => {
     expect(app.lastCall("focus")).toEqual(["focus", "a"]);
   });
 
+  it("find_says_that_it_failed", async () => {
+    const browser = createFakeBrowser();
+    vi.spyOn(browser, "find").mockRejectedValue(new Error("no page"));
+    const app = await show({ browser });
+    app.menu("Find");
+    fireEvent.input(app.getByRole("textbox", { name: "Find in page" }), { target: { value: "kite" } });
+    await app.findByText("Find failed");
+  });
+
   it("find_ends_when_its_page_goes_elsewhere", async () => {
     const app = await show();
     app.menu("Find");
@@ -529,6 +724,21 @@ describe("what is kept of a page", () => {
     app.browser.emit.state(pageState({ title: "(1) Page a" }));
     await new Promise((resolve) => setTimeout(resolve, 600));
     expect(app.asked("browser.visit")).toHaveLength(1);
+  });
+
+  it("an_error_page_is_neither_kept_nor_pictured", async () => {
+    const app = await show();
+    vi.useFakeTimers();
+    app.browser.emit.state(pageState({ url: "http://localhost:9999/", title: "localhost refused to connect", failed: true }));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(app.asked("browser.visit")).toEqual([]);
+    expect(app.calls("still")).toEqual([]);
+  });
+
+  it("a_notice_from_the_shell_shows_as_the_apps_own", async () => {
+    const app = await show();
+    app.browser.emit.notice("Your sign-ins were put back from their backup.");
+    expect(app.getByRole("alert").textContent).toContain("Your sign-ins were put back");
   });
 
   it("only_an_own_page_in_front_is_pictured", async () => {

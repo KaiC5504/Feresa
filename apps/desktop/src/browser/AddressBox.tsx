@@ -1,11 +1,11 @@
-import { createSignal, For, Show } from "solid-js";
+import { batch, createSignal, For, Show } from "solid-js";
 import type { PageSuggestion } from "../protocol/PageSuggestion";
 import { Icon } from "../ui/Icon";
 import type { Browsing } from "./browsing";
-import { SiteIcon } from "./Entry";
+import { Address, SiteIcon, Title } from "./Entry";
 import type { Pages } from "./pages";
 import { SitePermissions } from "./SitePermissions";
-import { shownAddress, shownTitle, siteOf } from "./site";
+import { siteOf } from "./site";
 import "./AddressBox.css";
 
 const MOST_SUGGESTED = 6;
@@ -39,7 +39,11 @@ export function AddressBox(props: {
     if (query === "") return endSuggestions();
     const mine = ++asked;
     const found = await props.browsing.records.suggest(query, MOST_SUGGESTED);
-    if (mine === asked) setSuggested(found);
+    if (mine !== asked) return;
+    batch(() => {
+      setActive(-1);
+      setSuggested(found);
+    });
   }
 
   function go(address: string) {
@@ -102,9 +106,11 @@ export function AddressBox(props: {
         }}
         class="page-address"
         type="text"
+        role="combobox"
         aria-label="Address"
         aria-keyshortcuts="Control+L"
         aria-autocomplete="list"
+        aria-expanded={suggested().length > 0}
         aria-controls={suggested().length > 0 ? LIST_ID : undefined}
         aria-activedescendant={active() < 0 ? undefined : `${LIST_ID}-${active()}`}
         placeholder="Search or type an address"
@@ -142,12 +148,8 @@ export function AddressBox(props: {
                 onClick={() => go(page.url)}
               >
                 <SiteIcon page={page} browsing={props.browsing} />
-                <span class="entry-title" data-truncate>
-                  {shownTitle(page)}
-                </span>
-                <span class="entry-address" data-truncate>
-                  {shownAddress(page.url)}
-                </span>
+                <Title page={page} />
+                <Address page={page} />
                 <Show when={page.bookmarked}>
                   <Icon name="star" />
                 </Show>

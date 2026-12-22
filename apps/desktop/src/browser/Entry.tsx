@@ -1,37 +1,80 @@
 import { type JSX, Show } from "solid-js";
 import { Icon } from "../ui/Icon";
 import type { Browsing } from "./browsing";
-import { isLocal, shownAddress, shownSite, shownTitle, siteOf } from "./site";
+import { isLocal, plain, shownAddress, shownSite, shownTitle, siteOf } from "./site";
 import "./Entry.css";
 
 /** How much of the end always shows. */
 const TAIL = 14;
-const MOST_TAIL = 32;
+/** Less than this is no shorter as "…". */
+const LEAST_CUT = 3;
+
+/** Text whose end always shows; its start gives way where it does not fit. */
+function Cut(props: { text: string; tail: number; host?: boolean }) {
+  const letters = () => [...props.text];
+  return (
+    <span class="cut" classList={{ "cut-host": props.host }}>
+      <span class="cut-head" data-truncate>
+        {letters().slice(0, -props.tail).join("")}
+      </span>
+      <span class="cut-tail">{letters().slice(-props.tail).join("")}</span>
+    </span>
+  );
+}
+
+/** A file's name or path, whose end says what type it is. */
+export const Middle = (props: { text: string }) => <Cut text={props.text} tail={TAIL} />;
 
 /**
- * Text from outside, cut in its middle when it does not fit: its end says what type a file is, and
- * whose a host is. Of a `host` no name between dots is cut in two, as half of one can read as another.
+ * A host, whose end says whose it is: cut only before a dot, as half of a name can read as another,
+ * and never in its last two names.
  */
-export function Middle(props: { text: string; host?: boolean }) {
-  const letters = () => [...props.text];
+export function Host(props: { text: string }) {
   const tail = () => {
-    const dot = props.host ? letters().lastIndexOf(".", -TAIL) : -1;
-    return dot < 0 ? TAIL : Math.min(letters().length - dot, MOST_TAIL);
+    const letters = [...props.text];
+    const dot = Math.min(letters.lastIndexOf(".", -TAIL), letters.lastIndexOf(".", letters.lastIndexOf(".") - 1));
+    return dot >= LEAST_CUT ? letters.length - dot : letters.length;
   };
+  return <Cut text={props.text} tail={tail()} host />;
+}
+
+type Page = { url: string; title: string };
+const untitled = (page: Page) => plain(page.title).trim() === "";
+
+/** A page's address, whose path gives way before its host. The host is left out where the title is only that. */
+export function Address(props: { page: Page }) {
+  const shown = () => shownAddress(props.page.url);
+  const host = () => shown().split(/[/?#]/, 1)[0]!;
   return (
-    <span class="middle" title={props.text}>
-      <span class="middle-head" data-truncate>
-        {letters().slice(0, -tail()).join("")}
-      </span>
-      <span class="middle-tail" data-truncate>
-        {letters().slice(-tail()).join("")}
-      </span>
+    <span class="entry-address">
+      <Show when={!props.page.url.startsWith("file:")} fallback={<Middle text={shown()} />}>
+        <Show when={!untitled(props.page)}>
+          <Host text={host()} />
+        </Show>
+        <span class="address-path" data-truncate>
+          {shown().slice(host().length)}
+        </span>
+      </Show>
+    </span>
+  );
+}
+
+/** What a page calls itself, or the name of its file or site when it does not say. */
+export function Title(props: { page: Page }) {
+  const text = () => shownTitle(props.page);
+  return (
+    <span class="entry-title" data-truncate>
+      <Show when={untitled(props.page)} fallback={text()}>
+        <Show when={props.page.url.startsWith("file:")} fallback={<Host text={text()} />}>
+          <Middle text={text()} />
+        </Show>
+      </Show>
     </span>
   );
 }
 
 /** The site's icon, or a letter for it until one is known: its page's for a server on this PC, else its own. */
-export function SiteIcon(props: { page: { url: string; title: string }; browsing: Browsing }) {
+export function SiteIcon(props: { page: Page; browsing: Browsing }) {
   const site = () => siteOf(props.page.url);
   const letter = (at: string) =>
     (isLocal(at) ? shownTitle(props.page) : (new URL(at).hostname.split(".").at(-2) ?? shownSite(at))).charAt(0).toUpperCase();
@@ -57,7 +100,7 @@ export function SiteIcon(props: { page: { url: string; title: string }; browsing
 
 /** One page of a list: its icon, title and address, and what stands at the end of the row. */
 export function Entry(props: {
-  page: { url: string; title: string };
+  page: Page;
   browsing: Browsing;
   when?: string;
   /** Takes the page out of the list, under this name. */
@@ -69,12 +112,8 @@ export function Entry(props: {
     <div class="entry" classList={{ "entry-removable": props.remove !== undefined }}>
       <button type="button" class="entry-page" title={shownAddress(props.page.url)} onClick={() => props.onPick()}>
         <SiteIcon page={props.page} browsing={props.browsing} />
-        <span class="entry-title" data-truncate>
-          {title()}
-        </span>
-        <span class="entry-address" data-truncate>
-          {shownAddress(props.page.url)}
-        </span>
+        <Title page={props.page} />
+        <Address page={props.page} />
         <Show when={props.when}>
           <time class="entry-when">{props.when}</time>
         </Show>

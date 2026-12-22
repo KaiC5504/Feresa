@@ -1,6 +1,6 @@
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 /** Controls, and the marks that turn text around: `exe.gpj` could otherwise show as a picture's name. */
-const UNSEEN = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
+const UNSEEN = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
 
 /** Text a page or server picked, as it is safe to show. */
 export const plain = (text: string) => text.replace(UNSEEN, "");
@@ -25,6 +25,12 @@ export function siteOf(url: string): string | undefined {
 
 /** A site, or an address on the web, as the owner reads it: `localhost:5173`. */
 export const shownSite = (site: string) => plain(site.replace(/^https?:\/\//, "").replace(/\/$/, ""));
+
+/** The site in a question or its permissions, which says when anyone on the way could be answering for it. */
+export function shownOrigin(site: string): string {
+  if (site.startsWith("file:")) return "A local page";
+  return site.startsWith("http:") && !isLocal(site) ? plain(site.replace(/\/$/, "")) : shownSite(site);
+}
 
 function filePath(url: string): string {
   const path = pageOf(url).replace(/^file:\/\/(?:\/(?=[a-z]:))?/i, "");

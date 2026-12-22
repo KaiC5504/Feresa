@@ -170,6 +170,7 @@ export function DownloadList(props: ListProps) {
       .filter((download) => fileName(download.path).toLowerCase().includes(wanted))
       .map((download) => download.id);
   };
+  const when = (started_ms?: number) => (started_ms === undefined ? undefined : shownWhen(started_ms));
   const [loaded, setLoaded] = createSignal(false);
   onMount(() => void downloads().load().then(() => setLoaded(true)));
 
@@ -186,7 +187,7 @@ export function DownloadList(props: ListProps) {
         {(id) => (
           <Show when={downloads().list().find((download) => download.id === id)}>
             {(download) => (
-              <DownloadRow download={download()} browsing={props.browsing} when={shownWhen(download().started_ms)} />
+              <DownloadRow download={download()} browsing={props.browsing} when={when(download().started_ms)} />
             )}
           </Show>
         )}

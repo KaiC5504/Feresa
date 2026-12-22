@@ -1,8 +1,8 @@
 import { createResource, For, Show } from "solid-js";
 import type { PageVisit } from "../protocol/PageVisit";
 import type { Browsing } from "./browsing";
-import { Entry, Section, SiteIcon } from "./Entry";
-import { isLocal, pageOf, shownAddress, shownTitle, shownWhen, siteOf } from "./site";
+import { Entry, Section, SiteIcon, Title } from "./Entry";
+import { isLocal, pageOf, shownAddress, shownWhen, siteOf } from "./site";
 import "./NewPage.css";
 
 /** How far back it looks for the owner's own pages among everything else they opened. */
@@ -18,8 +18,8 @@ function firstOfEach(visits: PageVisit[], key: (visit: PageVisit) => string | un
 
 /** What a page tab shows before it has an address: the owner's own pages, then their bookmarks and recent sites. */
 export function NewPage(props: { browsing: Browsing }) {
-  const [history] = createResource(() => props.browsing.records.history(LOOKED_AT));
-  const visits = () => history() ?? [];
+  const [history] = createResource(props.browsing.forgotten, () => props.browsing.records.history(LOOKED_AT));
+  const visits = () => history.latest ?? [];
   const local = () => firstOfEach(visits().filter((v) => isLocal(v.url)), (v) => pageOf(v.url), MOST_LOCAL);
   const sites = () => firstOfEach(visits().filter((v) => !isLocal(v.url)), (v) => siteOf(v.url), MOST_LISTED);
   const bookmarks = () => [...props.browsing.records.bookmarks()].reverse().slice(0, MOST_LISTED);
@@ -28,7 +28,7 @@ export function NewPage(props: { browsing: Browsing }) {
   return (
     <div class="new-page">
       {/* Nothing until the history is in, so the lists do not jump down when the pictures come above them. */}
-      <Show when={!history.loading}>
+      <Show when={history.latest}>
         <div class="new-page-column">
           <Show when={local().length > 0}>
             <section aria-label="On this PC">
@@ -47,9 +47,7 @@ export function NewPage(props: { browsing: Browsing }) {
                       </span>
                       <span class="page-card-name">
                         <SiteIcon page={page} browsing={props.browsing} />
-                        <span class="entry-title" data-truncate>
-                          {shownTitle(page)}
-                        </span>
+                        <Title page={page} />
                       </span>
                     </button>
                   )}

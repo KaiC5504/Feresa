@@ -4,15 +4,17 @@ import { Icon, type IconName } from "../ui/Icon";
 import type { Browsing } from "./browsing";
 import { DownloadRow } from "./DownloadRow";
 import { goesOn, type ListedDownload } from "./downloads";
-import { Middle } from "./Entry";
 import type { PageAsk, SitePermission } from "./shell";
-import { plain, shownSite } from "./site";
+import { plain, shownOrigin } from "./site";
 import "./Cards.css";
 
 const DONE_MS = 6_000;
 const MOST_ASKS = 3;
 const MOST_DOWNLOADS = 3;
 const MOST_SCHEME = 24;
+/** Long enough that a press meant for something else, or the second of a double-click, answers nothing. */
+const STEADY_MS = 500;
+const LOOK_MS = 100;
 
 const WANTS: Record<SitePermission, { icon: IconName; to: string }> = {
   camera: { icon: "camera", to: "use your camera" },
@@ -32,6 +34,9 @@ export function Cards(props: { page: string; browsing: Browsing }) {
     const popup = props.browsing.popup();
     return popup !== undefined && popup !== "site";
   };
+  /** The questions that stood above the downloads when the pointer came to these, while it stays there. */
+  const [above, setAbove] = createSignal<PageAsk[]>();
+  const waits = (ask: PageAsk) => downloads().cards().length > 0 && above()?.includes(ask) === false;
   return (
     <div class="page-notes">
       <Show when={props.browsing.find.shown()}>
@@ -39,23 +44,29 @@ export function Cards(props: { page: string; browsing: Browsing }) {
       </Show>
       <div class="page-notes-asks" role="status">
         <Show when={!covered()}>
-          <For each={asks()}>{(ask) => <AskCard ask={ask} browsing={props.browsing} />}</For>
+          <For each={asks()}>{(ask) => <AskCard ask={ask} last={waits(ask)} browsing={props.browsing} />}</For>
         </Show>
       </div>
-      <Show when={!covered()}>
-        <For each={downloads().cards().slice(0, MOST_DOWNLOADS)}>
-          {(id) => (
-            <Show when={downloads().of(id)}>
-              {(download) => <DownloadCard download={download()} browsing={props.browsing} />}
-            </Show>
-          )}
-        </For>
-        <Show when={more() > 0}>
-          <button type="button" class="popover page-note page-note-more" onClick={() => props.browsing.open("downloads")}>
-            and {more()} more
-          </button>
+      <div
+        class="page-notes-downloads"
+        onPointerEnter={() => setAbove(asks())}
+        onPointerLeave={() => setAbove()}
+      >
+        <Show when={!covered()}>
+          <For each={downloads().cards().slice(0, MOST_DOWNLOADS)}>
+            {(id) => (
+              <Show when={downloads().of(id)}>
+                {(download) => <DownloadCard download={download()} browsing={props.browsing} />}
+              </Show>
+            )}
+          </For>
+          <Show when={more() > 0}>
+            <button type="button" class="popover page-note page-note-more" onClick={() => props.browsing.open("downloads")}>
+              and {more()} more
+            </button>
+          </Show>
         </Show>
-      </Show>
+      </div>
     </div>
   );
 }
@@ -81,6 +92,7 @@ function FindCard(props: { browsing: Browsing }) {
   const count = () => {
     const found = find().found();
     if (found === undefined) return "";
+    if (found === "failed") return "Find failed";
     return found.of === 0 ? "No match" : `${found.at} of ${found.of}`;
   };
   onMount(() => box.focus());
@@ -119,7 +131,44 @@ function FindCard(props: { browsing: Browsing }) {
   );
 }
 
-function AskCard(props: { ask: PageAsk; browsing: Browsing }) {
+/** Whether the card has been in view at one place for long enough that a press on it is meant for it. */
+function createSteady(card: () => HTMLElement) {
+  let since = performance.now();
+  let place = "";
+  const look = () => {
+    const { x, y, width, height } = card().getBoundingClientRect();
+    const now = `${x} ${y} ${width} ${height}`;
+    if (now !== place) since = performance.now();
+    place = now;
+  };
+  // What a press or a key elsewhere closes could have stood over the card.
+  const elsewhere = (event: Event) => {
+    if (!card().contains(event.target as Node)) since = performance.now();
+  };
+  onMount(() => {
+    look();
+    const timer = setInterval(look, LOOK_MS);
+    document.addEventListener("pointerdown", elsewhere, true);
+    document.addEventListener("keydown", elsewhere, true);
+    onCleanup(() => {
+      clearInterval(timer);
+      document.removeEventListener("pointerdown", elsewhere, true);
+      document.removeEventListener("keydown", elsewhere, true);
+    });
+  });
+  return () => {
+    look();
+    return performance.now() - since >= STEADY_MS;
+  };
+}
+
+/** `last` puts it under the downloads. */
+function AskCard(props: { ask: PageAsk; last: boolean; browsing: Browsing }) {
+  let card!: HTMLDivElement;
+  const steady = createSteady(() => card);
+  const answer = (allow: boolean) => {
+    if (steady()) props.browsing.answer(props.ask, allow);
+  };
   const says = (): { icon: IconName; wants: string } => {
     const { ask } = props;
     if (ask.kind === "permission") {
@@ -131,18 +180,22 @@ function AskCard(props: { ask: PageAsk; browsing: Browsing }) {
     return { icon: "program", wants: `wants to open another program (${shown}:)` };
   };
   return (
-    <div class="popover page-note" role="group" aria-label="Question from the page">
+    <div
+      ref={card}
+      class="popover page-note"
+      role="group"
+      aria-label="Question from the page"
+      style={{ order: props.last ? 1 : undefined }}
+    >
       <Icon name={says().icon} />
       <p class="page-note-text">
-        <b>
-          <Middle text={shownSite(props.ask.site)} host />
-        </b>{" "}
+        <b>{shownOrigin(props.ask.site)}</b>{" "}
         <span>{says().wants}</span>
       </p>
-      <Button size="sm" onClick={() => props.browsing.answer(props.ask, false)}>
+      <Button size="sm" onClick={() => answer(false)}>
         Block
       </Button>
-      <Button size="sm" kind="primary" onClick={() => props.browsing.answer(props.ask, true)}>
+      <Button size="sm" kind="primary" onClick={() => answer(true)}>
         Allow
       </Button>
     </div>

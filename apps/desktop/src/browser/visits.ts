@@ -32,8 +32,8 @@ export function keepVisits(shell: BrowserShell, pages: Pages, records: Records, 
   };
 
   onCleanup(
-    shell.onState(({ id, url, loading, gone, icon }) => {
-      if (pages.of(id) === undefined || loading || gone || url === "") return drop(id);
+    shell.onState(({ id, url, loading, gone, failed, icon }) => {
+      if (pages.of(id) === undefined || loading || gone || failed || url === "") return drop(id);
       const site = siteOf(url);
       if (icon !== undefined && site !== undefined && pictures.icons.of(site) !== icon)
         void pictures.icons.keep(site, icon);
@@ -51,7 +51,7 @@ export function keepVisits(shell: BrowserShell, pages: Pages, records: Records, 
     () => {
       const id = pages.front();
       const page = id === undefined ? undefined : pages.of(id);
-      if (page === undefined || page.loading || page.gone || page.full_screen) return undefined;
+      if (page === undefined || page.loading || page.gone || page.failed || page.full_screen) return undefined;
       if (pages.problem(page.id) !== undefined) return undefined;
       return isLocal(page.url) ? { id: page.id, url: pageOf(page.url) } : undefined;
     },

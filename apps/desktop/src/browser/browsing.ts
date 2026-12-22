@@ -1,6 +1,6 @@
 import { createEffect, createSignal, on, onCleanup } from "solid-js";
 import type { Connection } from "../client/connection";
-import type { Attempt } from "../flows/Notice";
+import type { createNotice } from "../flows/Notice";
 import { pick } from "../picker/request";
 import { createDownloads } from "./downloads";
 import { createFind } from "./find";
@@ -16,7 +16,12 @@ export type Popup = "menu" | "history" | "bookmarks" | "downloads" | "site";
 export type BrowserQuestion = { kind: "forget" } | { kind: "cookies"; site?: string };
 
 /** Everything around the pages: what is kept of them, their questions, downloads and Find. Call inside a reactive root. */
-export function createBrowsing(shell: BrowserShell, conn: Connection, pages: Pages, attempt: Attempt) {
+export function createBrowsing(
+  shell: BrowserShell,
+  conn: Connection,
+  pages: Pages,
+  { attempt, tell }: Pick<ReturnType<typeof createNotice>, "attempt" | "tell">,
+) {
   const records = createRecords(conn);
   const pictures = createPictures();
   const downloads = createDownloads(shell, records);
@@ -26,9 +31,13 @@ export function createBrowsing(shell: BrowserShell, conn: Connection, pages: Pag
   const [popup, setPopup] = createSignal<Popup>();
   const [question, setQuestion] = createSignal<BrowserQuestion>();
   const [asks, setAsks] = createSignal<PageAsk[]>([]);
+  /** Changes whenever something leaves the history, and whenever the shell has taken an answer. */
+  const [forgotten, setForgotten] = createSignal({});
+  const [answered, setAnswered] = createSignal({});
   const askGone = (id: number) => setAsks((all) => all.filter((ask) => ask.id !== id));
   onCleanup(shell.onAsk((ask) => setAsks((all) => [...all, ask])));
   onCleanup(shell.onAskGone(askGone));
+  onCleanup(shell.onNotice(tell));
   createEffect(on(pages.front, () => setPopup(), { defer: true }));
 
   /** Hands the keyboard back to the page, or to the address of one that is still new. */
@@ -94,12 +103,15 @@ export function createBrowsing(shell: BrowserShell, conn: Connection, pages: Pag
       setQuestion();
       giveBack();
     },
+    forgotten,
     async forgetPage(url: string) {
       await records.forgetPage(url);
+      setForgotten({});
       await pictures.stills.forget((key) => key === pageOf(url));
     },
     async forgetAll() {
       await records.forgetAll();
+      setForgotten({});
       downloads.forgetEnded();
       const starred = new Set(records.bookmarks().map((bookmark) => siteOf(bookmark.url)));
       await Promise.all([pictures.stills.forget(() => true), pictures.icons.forget((site) => !starred.has(site))]);
@@ -108,10 +120,14 @@ export function createBrowsing(shell: BrowserShell, conn: Connection, pages: Pag
 
     /** The questions of one page, oldest first. */
     asksOf: (page: string) => asks().filter((ask) => ask.page === page),
+    answered,
     answer(ask: PageAsk, allow: boolean) {
       askGone(ask.id);
       giveBack();
-      void attempt("The answer did not reach the page.", () => shell.answer(ask.id, allow));
+      void attempt("The answer did not reach the page.", async () => {
+        await shell.answer(ask.id, allow);
+        setAnswered({});
+      });
     },
     permissions: (site: string) => shell.permissions(site),
     setPermission: (site: string, permission: SitePermission, allowed: boolean | null) =>
