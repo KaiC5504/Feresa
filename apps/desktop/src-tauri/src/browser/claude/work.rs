@@ -23,6 +23,8 @@ struct Request {
 #[derive(Default)]
 pub struct Work {
     pub is_on: bool,
+    /// Counts the times Claude was sent away. What it began before that goes no further.
+    pub turn: u64,
     /// Its window's events reach this already.
     pub is_heard: bool,
     /// A dialog that asks something gets a yes.
@@ -41,6 +43,7 @@ impl Work {
     pub fn lose_view(&mut self) {
         *self = Self {
             next_ref: self.next_ref,
+            turn: self.turn,
             ..Self::default()
         };
     }

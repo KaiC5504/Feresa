@@ -5,7 +5,6 @@
     const refs = new Map();
     const names = new WeakMap();
     let seen = new Set();
-    let typedBefore = new Set();
     let changedAt = performance.now();
     let pointer;
 
@@ -366,14 +365,6 @@
           })
           .filter(({ kind, status }) => status >= 400 || ["document", "fetch", "xhr"].includes(kind)),
       size: () => ({ width: innerWidth, height: innerHeight }),
-      begin() {
-        typedBefore = new Set(globalThis.feresa?.typed);
-      },
-      // What Claude typed is no reason for an update to wait.
-      end() {
-        const typed = globalThis.feresa?.typed;
-        for (const field of typed ?? []) if (!typedBefore.has(field)) typed.delete(field);
-      },
       focus(ref) {
         const el = found(ref);
         const name = described(el);

@@ -65,6 +65,7 @@ impl Pages {
         if !std::mem::take(&mut page.work.is_on) {
             return;
         }
+        page.work.turn += 1;
         if let Some(core) = page.core() {
             call_hand(&core, page.work.next_ref, "rest()", |_| ());
             for (method, params) in [
@@ -165,7 +166,10 @@ impl Pages {
 fn answer_dialog(page: &mut crate::browser::page::Page, core: &ICoreWebView2, told: &Value) {
     let kind = told["type"].as_str().unwrap_or_default();
     let accept = kind == "alert" || page.work.says_yes;
-    let said = crate::browser::claude::short(told["message"].as_str().unwrap_or_default(), 500);
+    // On one line and in its quotes, so that a page cannot write words that seem to be Feresa's.
+    let said = told["message"].as_str().unwrap_or_default();
+    let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
+    let said = crate::browser::claude::short(&said.replace('"', "'"), 500);
     page.work.note(match (kind, accept) {
         ("alert", _) => format!("The page said: \"{said}\"."),
         ("beforeunload", false) => "The page warned that something on it is not saved, and was kept open. To leave it all the same, do it again with text yes.".into(),

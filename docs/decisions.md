@@ -326,12 +326,12 @@ The owner checks dev servers, local pages and some everyday sites without leavin
 **Claude at work in a page**: "Small live preview, best, so I know claude is working and I can view in full screen". Picked from samples: the preview card of §9, a card in the page's top right corner, and Claude's orange pointer in the page. Where the browser shows Claude at work, "✦ should display real claude logo".
 
 - **Its tools** are on Feresa's own MCP server (§3): open a page, read it as text with a mark on each thing that can be pressed, act (click, type, keys, scroll, choose, files, wait), take a picture, run a script, and read the console and the requests.
-- **Permission**: "permission ok or slightly more freedom can be allowed". Opening, reading, pictures and the log never ask; acting and scripts follow the chat's mode.
+- **Permission**: "permission ok or slightly more freedom can be allowed". Opening, reading, pictures and the log never ask; acting and scripts follow the chat's mode. Of files only HTML pages on this PC open for it; any other file is left to Claude Code's own tools, which ask.
 - **Which pages**: only page tabs of its own session. Pages it opens stand behind the owner's tab and never take the keyboard.
-- **Sign-ins**: Claude and the owner share one set, which Claude "may use freely, but only limited to what it needs"; the server's instructions say so. "Cookies hidden, its only used for me to login": no tool gives a cookie, and scripts Claude runs find none.
-- **The card on the page** has the logo, what Claude is doing, Take over and Stop. After **Take over** Claude's tools are refused on that page until **Give back**, and its other work goes on. **Stop** is the chat's Stop.
+- **Sign-ins**: Claude and the owner share one set, which Claude "may use freely, but only limited to what it needs"; the server's instructions say so. "Cookies hidden, its only used for me to login": a script finds none where cookies are read, and the value of any cookie that could sign somebody in is cut from every answer.
+- **The card on the page** has the logo, what Claude is doing, Take over and Stop. After **Take over** what Claude was doing there stops, and its tools are refused on that page until **Give back**, also after its turn; its other work goes on. **Stop** is the chat's Stop.
 - **Out of view** the page stays live, also with Feresa minimised or in the tray, and the preview gets at most about four pictures a second. With several pages it shows the one used last. When Claude's turn ends the preview goes and the tab stays.
-- **What a page asks while Claude works in it**: a message box is closed, and a question is answered No unless Claude said yes beforehand. Site permissions and other programs' links still ask the owner. Downloads go through Feresa's downloader as ever.
+- **What a page asks while Claude works in it**: a message box is closed, and a question is answered No unless Claude said yes with that very click. Site permissions and other programs' links still ask the owner. Downloads go through Feresa's downloader as ever.
 - **Limits**: a script sees the page's elements but not the page's own variables, and what is inside a frame from another site can only be clicked by its place in a picture.
 - An update waits while Claude uses a page (§14).
 

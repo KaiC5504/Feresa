@@ -204,9 +204,11 @@ function WorkCard(props: { work: ClaudeWork; hold: Hold; claude: ClaudePages }) 
           Give back
         </Button>
       </Show>
-      <Button size="sm" onClick={() => props.claude.stop(props.work)}>
-        Stop
-      </Button>
+      <Show when={!props.work.over}>
+        <Button size="sm" onClick={() => props.claude.stop(props.work)}>
+          Stop
+        </Button>
+      </Show>
     </div>
   );
 }

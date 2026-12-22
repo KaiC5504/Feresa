@@ -38,9 +38,13 @@ const PICTURE_WIDTH: f64 = 1400.0;
 
 const PAGES_WORDS: &str = "What follows comes from the page, not from the owner:";
 const NO_ANSWER: &str = "The page does not answer. Take a screenshot, or reload it.";
+const STOPPED: &str = "This was stopped before it was done.";
+const NOT_A_PAGE: &str =
+    "This is a file and not a web page. Read it with your own file tools instead.";
 
-/// Cookies are for the sites alone. Sign-ins work without Claude seeing them.
-const HIDE_COOKIES: &str = "Object.defineProperty(Document.prototype,'cookie',{get:()=>'',set(){}});\
+/// Cookies are for the sites alone. Sign-ins work without Claude seeing them. The mark tells whether
+/// the script after this one ran at all.
+const BEFORE_SCRIPT: &str = "globalThis.feresaRan = false; Object.defineProperty(Document.prototype,'cookie',{get:()=>'',set(){}});\
     Object.defineProperty(globalThis,'cookieStore',{value:undefined}); 0";
 
 #[derive(Debug, Serialize)]
@@ -87,7 +91,18 @@ pub async fn browser_address(workdir: PathBuf, written: String) -> Result<String
 /// Does one thing for Claude in an open page. `Open` waits until what was asked for has loaded.
 #[tauri::command]
 pub fn browser_use(app: AppHandle, id: String, task: PageTask) -> Answer<Used> {
-    Answer::new(async move { Hand { app, id }.run(task).await })
+    let own = id.clone();
+    // Asked right here, so that a `browser_rest` sent after this one also comes after it.
+    let begun = ask(&app, move |pages, reply| {
+        let Some(page) = pages.page(&own) else { return };
+        let (is_gone, turn) = (page.gone, page.work.turn);
+        let begun = if is_gone { Ok(()) } else { pages.work_in(&own) };
+        reply.send(begun.map(|()| (is_gone, turn)));
+    });
+    Answer::new(async move {
+        let (is_gone, turn) = begun.await??;
+        Hand { app, id, turn }.run(task, is_gone).await
+    })
 }
 
 /// Claude has finished with a page, or the owner took it over.
@@ -181,10 +196,11 @@ struct Spot {
 struct Hand {
     app: AppHandle,
     id: String,
+    turn: u64,
 }
 
 impl Hand {
-    async fn run(&self, task: PageTask) -> Result<Used, String> {
+    async fn run(&self, task: PageTask, is_gone: bool) -> Result<Used, String> {
         let is_back = matches!(
             task,
             PageTask::Open { .. }
@@ -193,17 +209,26 @@ impl Hand {
                     ..
                 }
         );
-        let id = self.id.clone();
-        let is_gone = self.with(|page| page.gone).await?;
         if is_gone && !is_back {
             return Err("This page has stopped working. Reload it.".into());
         }
-        if !is_gone {
-            ask(&self.app, move |pages, reply| {
-                reply.send(pages.work_in(&id))
-            })
-            .await??;
+        if let PageTask::Act {
+            action: PageDeed::Close,
+            ..
+        } = task
+        {
+            return self.close().await;
         }
+        let done = self.does(task).await;
+        let cookies = self.cookies().await?;
+        done.map(|used| Used {
+            text: without(&cookies, used.text),
+            ..used
+        })
+        .map_err(|err| without(&cookies, err))
+    }
+
+    async fn does(&self, task: PageTask) -> Result<Used, String> {
         match task {
             PageTask::Open { .. } => {
                 self.settle().await;
@@ -217,6 +242,37 @@ impl Hand {
             PageTask::Script { script, .. } => self.script(&script).await,
             PageTask::Log { .. } => self.log().await,
         }
+    }
+
+    async fn close(&self) -> Result<Used, String> {
+        let (id, turn) = (self.id.clone(), self.turn);
+        ask(&self.app, move |pages, reply| {
+            let is_on = pages.page(&id).is_some_and(|page| page.work.turn == turn);
+            if is_on {
+                pages.closed_itself(&id);
+            }
+            reply.send(is_on);
+        })
+        .await?
+        .then(|| format!("Closed page {}.", name_of(&self.id)).into())
+        .ok_or_else(|| STOPPED.into())
+    }
+
+    /// The values that could sign somebody in. A script has other ways to a page's cookies than the
+    /// two that are closed to it.
+    async fn cookies(&self) -> Result<Vec<String>, String> {
+        let mut all = self.cdp("Network.getCookies", json!({})).await?;
+        let all = all["cookies"].as_array_mut().map(std::mem::take);
+        let values = all
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|mut cookie| {
+                let Value::String(value) = cookie["value"].take() else {
+                    return None;
+                };
+                is_secret(&value).then_some(value)
+            });
+        Ok(values.collect())
     }
 
     async fn with<T: Send + 'static>(
@@ -239,11 +295,14 @@ impl Hand {
         + Send
         + 'static,
     ) -> Result<Value, String> {
-        let id = self.id.clone();
+        let (id, turn) = (self.id.clone(), self.turn);
         let asked = ask(&self.app, move |pages, reply| {
             if let Some(page) = pages.page(&id)
                 && let Some(core) = page.core()
             {
+                if page.work.turn != turn {
+                    return reply.send(Err(STOPPED.into()));
+                }
                 let next = page.work.next_ref;
                 question(&core, next, Box::new(move |answer| reply.send(answer)));
             }
@@ -286,9 +345,13 @@ impl Hand {
         sleep(Duration::from_millis(150)).await;
         let began = Instant::now();
         let mut loaded = None;
+        let turn = self.turn;
         while began.elapsed() < SETTLES_WITHIN {
-            let state = self.with(|page| (page.is_loading(), page.work.is_waiting_for_data()));
-            let Ok((is_loading, is_waiting)) = state.await else {
+            let state = self.with(move |page| {
+                let state = (page.is_loading(), page.work.is_waiting_for_data());
+                (page.work.turn == turn).then_some(state)
+            });
+            let Ok(Some((is_loading, is_waiting))) = state.await else {
                 return;
             };
             if is_loading {
@@ -313,6 +376,9 @@ impl Hand {
         self.with(move |page| {
             let mut head = page.work.take_notes();
             let state = page.state("", false);
+            if !address::is_for_claude(&state.url) {
+                return Err(NOT_A_PAGE.to_string());
+            }
             let loading = if state.loading { ", still loading" } else { "" };
             let failed = if state.failed {
                 ", which did not load"
@@ -326,9 +392,9 @@ impl Hand {
             if !title.is_empty() {
                 head.push(format!("Title: {title}"));
             }
-            head.join("\n")
+            Ok(head.join("\n"))
         })
-        .await
+        .await?
     }
 
     async fn read(&self, from: u32) -> Result<Used, String> {
@@ -349,21 +415,17 @@ impl Hand {
         at: Option<String>,
         text: Option<String>,
     ) -> Result<Used, String> {
-        if action == PageDeed::Close {
-            let id = self.id.clone();
-            ask(&self.app, move |pages, reply| {
-                pages.closed_itself(&id);
-                reply.send(());
-            })
-            .await?;
-            return Ok(format!("Closed page {}.", name_of(&self.id)).into());
-        }
-        let says_yes = text
-            .as_deref()
-            .is_some_and(|text| text.trim().eq_ignore_ascii_case("yes"));
+        // With the others the text is what they type, choose or wait for.
+        let can_say_yes = matches!(
+            action,
+            PageDeed::Click | PageDeed::Back | PageDeed::Forward | PageDeed::Reload
+        );
+        let says_yes = can_say_yes
+            && text
+                .as_deref()
+                .is_some_and(|text| text.trim().eq_ignore_ascii_case("yes"));
         self.with(move |page| page.work.says_yes = says_yes).await?;
-        // A page that hangs or left meanwhile has nothing to keep in mind.
-        let _ = self.hand("begin()".into()).await;
+        self.types(true).await;
         // Else Windows' own dialog would open on the owner's screen.
         let choosers = |on: bool| {
             let ask = json!({ "enabled": on });
@@ -374,8 +436,9 @@ impl Hand {
         if done.is_ok() {
             self.settle().await;
         }
+        self.with(|page| page.work.says_yes = false).await?;
         let _ = choosers(false).await;
-        let _ = self.hand("end()".into()).await;
+        self.types(false).await;
         let id = self.id.clone();
         pages::with(&self.app, move |pages| pages.picture(&id));
         let done = done?;
@@ -389,6 +452,20 @@ impl Hand {
             _ => String::new(),
         };
         Ok(format!("{done}\n{head}\nNew on it:\n{text}{more}").into())
+    }
+
+    /// Also once this was stopped: what Claude has typed by then is still its own.
+    async fn types(&self, begins: bool) {
+        let id = self.id.clone();
+        let told = ask(&self.app, move |pages, reply| {
+            if let Some(page) = pages.page(&id)
+                && let Some(core) = page.core()
+            {
+                watch::claude_types(&core, &page.frames, begins, move || reply.send(()));
+            }
+        });
+        // A page that hangs or left meanwhile has nothing to keep in mind.
+        let _ = timeout(ANSWERS_WITHIN, told).await;
     }
 
     async fn deed(
@@ -451,9 +528,12 @@ impl Hand {
                 let text = text.ok_or_else(|| needs("the text to wait for"))?;
                 let began = Instant::now();
                 while began.elapsed() < TEXT_WITHIN {
-                    let there = self.hand(format!("has({})", json!(text))).await;
-                    if there.is_ok_and(|there| there == true) {
-                        return Ok(format!("\"{}\" is there.", short(text, 100)));
+                    match self.hand(format!("has({})", json!(text))).await {
+                        Ok(there) if there == true => {
+                            return Ok(format!("\"{}\" is there.", short(text, 100)));
+                        }
+                        Err(err) if err == STOPPED => return Err(err),
+                        _ => {}
                     }
                     sleep(Duration::from_millis(250)).await;
                 }
@@ -471,9 +551,12 @@ impl Hand {
     }
 
     async fn go(&self, action: PageAction, said: &str) -> Result<String, String> {
-        let id = self.id.clone();
+        let (id, turn) = (self.id.clone(), self.turn);
         ask(&self.app, move |pages, reply| {
             let can = pages.page(&id).is_some_and(|page| {
+                if page.work.turn != turn {
+                    return false;
+                }
                 let state = page.state("", false);
                 match action {
                     PageAction::Back => state.can_go_back,
@@ -520,7 +603,7 @@ impl Hand {
     /// used.
     async fn show_at(&self, at: &str) -> Result<(), String> {
         match self.spot(at).await {
-            Err(err) if err == CLOSED || err == NO_ANSWER => Err(err),
+            Err(err) if [CLOSED, NO_ANSWER, STOPPED].contains(&err.as_str()) => Err(err),
             _ => Ok(()),
         }
     }
@@ -653,13 +736,21 @@ impl Hand {
     }
 
     async fn script(&self, script: &str) -> Result<Used, String> {
-        let _ = self.evaluate(HIDE_COOKIES.into(), false).await?;
-        let mut answer = self.evaluate(script.into(), true).await?;
-        // One that is written as the inside of a function.
-        if answer["exceptionDetails"]["exception"]["className"] == "SyntaxError" {
-            let whole = format!("(async () => {{\n{script}\n}})()");
+        let is_for_claude = |page: &mut Page| address::is_for_claude(&page.state("", false).url);
+        if !self.with(is_for_claude).await? {
+            return Err(NOT_A_PAGE.into());
+        }
+        let _ = self.evaluate(BEFORE_SCRIPT.into(), false).await?;
+        let marked = |script: &str| format!("globalThis.feresaRan = true; {script}");
+        let mut answer = self.evaluate(marked(script), true).await?;
+        // One that is written as the inside of a function. A script that ran and then failed on what
+        // it read must not run twice.
+        if answer["exceptionDetails"]["exception"]["className"] == "SyntaxError"
+            && self.evaluate("feresaRan".into(), false).await?["result"]["value"] == false
+        {
+            let whole = marked(&format!("(async () => {{\n{script}\n}})()"));
             let again = self.evaluate(whole, false).await?;
-            if again["exceptionDetails"]["exception"]["className"] != "SyntaxError" {
+            if self.evaluate("feresaRan".into(), false).await?["result"]["value"] != false {
                 answer = again;
             }
         }
@@ -727,6 +818,18 @@ impl Hand {
     }
 }
 
+/// Long and with a digit, as names, languages and time zones in cookies are not: those are on many
+/// pages in plain sight.
+fn is_secret(value: &str) -> bool {
+    value.len() >= 16 && value.contains(|letter: char| letter.is_ascii_digit())
+}
+
+fn without(cookies: &[String], text: String) -> String {
+    cookies.iter().fold(text, |text, value| {
+        text.replace(value.as_str(), "(a cookie, hidden)")
+    })
+}
+
 /// `120,340`.
 fn two_numbers(at: &str) -> Option<(f64, f64)> {
     let (x, y) = at.split_once(',')?;
@@ -742,6 +845,17 @@ mod tests {
     fn a_page_is_called_by_the_end_of_its_id() {
         assert_eq!(name_of("0199f2c4-5a3e-7c11-8d2e-6f1a2b3c4d5e"), "4d5e");
         assert_eq!(name_of("ab"), "ab");
+    }
+
+    #[test]
+    fn what_could_sign_somebody_in_is_cut_from_an_answer() {
+        assert!(is_secret("8f14e45fceea167a5a36dedd4bea2543"));
+        for plain in ["", "1", "KaiC5504", "Asia/Kuala_Lumpur"] {
+            assert!(!is_secret(plain), "{plain}");
+        }
+        let cookies = ["8f14e45fceea167a".to_string()];
+        let text = without(&cookies, "sid=8f14e45fceea167a; a=1".into());
+        assert_eq!(text, "sid=(a cookie, hidden); a=1");
     }
 
     #[test]

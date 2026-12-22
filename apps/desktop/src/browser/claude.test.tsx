@@ -151,7 +151,43 @@ describe("Claude's pages", () => {
     await settle();
     vi.spyOn(performance, "now").mockReturnValue(1e6);
     fireEvent.click(app.getByRole("button", { name: "Take over" }));
-    for (const id of [first, second]) expect(await app.answer(id)).toMatchObject({ failed: true });
+    expect(await app.answer(first)).toMatchObject({ failed: true, text: expect.stringContaining("may have been done") });
+    expect(await app.answer(second)).toMatchObject({ failed: true, text: expect.stringContaining("Nothing was done") });
+  });
+
+  it("a_page_the_owner_took_stays_theirs_after_the_turn_until_they_give_it_back", async () => {
+    const app = await show();
+    await app.use({ tool: "open", url: "http://localhost:5173/" });
+    fireEvent.click(within(app.preview()!).getByRole("button", { name: "Open the page" }));
+    vi.spyOn(performance, "now").mockReturnValue(1e6);
+    fireEvent.click(app.getByRole("button", { name: "Take over" }));
+    await app.ends();
+    app.conn.setState("closed");
+    app.conn.setState("open");
+    const card = within(app.getByRole("group", { name: "Claude on this page" }));
+    expect(card.queryByRole("button", { name: "Stop" })).toBeNull();
+    expect(await app.use({ tool: "read" })).toMatchObject({ failed: true });
+    fireEvent.click(card.getByRole("button", { name: "Give back" }));
+    expect(app.queryByRole("group", { name: "Claude on this page" })).toBeNull();
+    expect((await app.use({ tool: "read" })).failed).toBeUndefined();
+  });
+
+  it("what_waits_when_the_chat_stops_is_never_done", async () => {
+    const app = await show();
+    let loaded = () => {};
+    vi.spyOn(app.browser, "open").mockReturnValue(new Promise<void>((resolve) => (loaded = resolve)));
+    const opening = app.start({ tool: "open", url: "http://localhost:5173/" });
+    await waitFor(() => expect(app.browser.open).toHaveBeenCalled());
+    const next = app.start({ tool: "act", action: "click", at: "e1" });
+    await settle();
+    await app.ends();
+    loaded();
+    for (const id of [opening, next]) {
+      expect(await app.answer(id)).toMatchObject({ failed: true, text: expect.stringContaining("Nothing was done") });
+    }
+    await settle();
+    expect(app.calls("use")).toEqual([]);
+    expect(app.preview()).toBeNull();
   });
 
   it("only_pages_of_its_own_session_can_be_named_and_a_remembered_one_loads_first", async () => {

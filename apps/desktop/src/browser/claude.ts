@@ -19,12 +19,23 @@ export type ClaudeWork = {
   session: string;
   /** What it does, or did last. */
   what: string;
-  /** The owner has it for now. */
+  /** The owner has it, until they give it back. */
   taken: boolean;
+  /** The turn that used it has ended. Only a page that is still taken stays on. */
+  over: boolean;
 };
 
-const TAKEN = "The owner took this page over, so nothing was done on it. Go on with something else, or end your turn and say what you wait for.";
+/** Something a chat's Claude asked for and has no answer to yet. */
+type Ask = { thread: string; page?: string; begun: boolean; refused?: string; refuse(why: string): void };
+
+const TAKEN = "The owner took this page over.";
 const STOPPED = "The owner stopped this.";
+const LATE = "The page took too long.";
+const NOT_DONE = "Nothing was done on it.";
+const MAYBE_DONE = "What you asked for may have been done: read the page before you do it again.";
+const GO_ON = "Go on with something else, or end your turn and say what you wait for.";
+/** Before the core gives up on an answer, which would leave what waits here to go on by itself. */
+const ANSWERS_WITHIN = 45_000;
 
 /** How Claude names a page, as the shell does. */
 const nameOf = (id: string) => id.slice(-4);
@@ -101,16 +112,24 @@ export function createClaudePages(shell: BrowserShell, conn: Connection, state: 
   const lastUsed = new Map<string, string>();
   /** One thing at a time in each page. */
   const queues = new Map<string, Promise<unknown>>();
-  /** Answers what is under way in a page with a refusal. */
-  const refusals = new Map<string, (why: string) => void>();
+  const asks = new Set<Ask>();
 
   const workIn = (page: string) => works().find((work) => work.page === page);
   const change = (page: string, to: Partial<ClaudeWork>) =>
     setWorks((all) => all.map((work) => (work.page === page ? { ...work, ...to } : work)));
 
-  function rest(done: (work: ClaudeWork) => boolean) {
-    for (const { page } of works().filter(done)) void shell.rest(page).catch(() => {});
-    setWorks((all) => all.filter((work) => !done(work)));
+  /** Calls off what is asked for, also what waits its turn. */
+  function refuse(which: (ask: Ask) => boolean, why: string) {
+    for (const ask of [...asks]) if (which(ask)) ask.refuse(why);
+  }
+
+  /** The turns of these chats have ended. */
+  function rest(ended: (thread: string) => boolean) {
+    refuse(({ thread }) => ended(thread), STOPPED);
+    for (const { page, thread } of works()) if (ended(thread)) void shell.rest(page).catch(() => {});
+    setWorks((all) =>
+      all.flatMap((work) => (!ended(work.thread) ? [work] : work.taken ? [{ ...work, over: true }] : [])),
+    );
   }
 
   function find(task: PageTask, thread: string, session: string): string {
@@ -129,28 +148,58 @@ export function createClaudePages(shell: BrowserShell, conn: Connection, state: 
 
   function use(page: string, thread: string, session: string, task: PageTask) {
     lastUsed.set(thread, page);
-    const work = { page, thread, session, what: doing(task), taken: false };
+    const work = { page, thread, session, what: doing(task), taken: false, over: false };
     setWorks((all) => [...all.filter((other) => other.page !== page), work]);
   }
 
-  /** `act` on the page once what came before is done, unless the owner takes the page meanwhile. */
-  function inTurn(page: string, act: () => Promise<PageAnswer>): Promise<PageAnswer> {
+  /** `act` on the page once what came before is done, unless it is called off meanwhile. */
+  function inTurn(page: string, ask: Ask, act: () => Promise<PageAnswer>): Promise<PageAnswer> {
     const before = queues.get(page) ?? Promise.resolve();
     const done = before.then(() => {
-      if (workIn(page)?.taken) throw new Error(TAKEN);
-      const refused = new Promise<never>((_, reject) => refusals.set(page, (why) => reject(new Error(why))));
-      return Promise.race([act(), refused]).finally(() => refusals.delete(page));
+      goOn(ask);
+      return act();
     });
     queues.set(page, done.catch(() => {}));
     return done;
   }
 
-  async function run({ thread_id: thread, session_id: session, task }: BrowserAsked): Promise<PageAnswer> {
+  function goOn(ask: Ask) {
+    if (ask.refused !== undefined) throw new Error(ask.refused);
+    if (workIn(ask.page!)?.taken) throw new Error(`${TAKEN} ${NOT_DONE} ${GO_ON}`);
+  }
+
+  function answer(asked: BrowserAsked): Promise<PageAnswer> {
+    return new Promise((resolve, reject) => {
+      const ask: Ask = {
+        thread: asked.thread_id,
+        begun: false,
+        refuse(why) {
+          ask.refused = `${why} ${ask.begun ? MAYBE_DONE : NOT_DONE}${why === TAKEN ? ` ${GO_ON}` : ""}`;
+          asks.delete(ask);
+          reject(new Error(ask.refused));
+        },
+      };
+      asks.add(ask);
+      const late = setTimeout(() => {
+        ask.refuse(LATE);
+        if (ask.begun) void shell.rest(ask.page!).catch(() => {});
+      }, ANSWERS_WITHIN);
+      void run(asked, ask)
+        .then(resolve, reject)
+        .finally(() => {
+          clearTimeout(late);
+          asks.delete(ask);
+        });
+    });
+  }
+
+  async function run({ thread_id: thread, session_id: session, task }: BrowserAsked, ask: Ask): Promise<PageAnswer> {
     let page: string;
     let address: string | undefined;
     if (task.tool === "open") {
       const workdir = state.sessions().find(({ id }) => id === session)?.workdir ?? "";
       address = await shell.address(workdir, task.url);
+      if (ask.refused !== undefined) throw new Error(ask.refused);
       page =
         task.page === undefined
           ? state.openPage(session, address, { behind: true, after: tabKey({ kind: "chat", id: thread }) })
@@ -158,14 +207,18 @@ export function createClaudePages(shell: BrowserShell, conn: Connection, state: 
       if (!state.hasPage(page)) throw new Error("This session can take no page now.");
     } else page = find(task, thread, session);
 
-    if (workIn(page)?.taken) throw new Error(TAKEN);
-    return inTurn(page, async () => {
+    ask.page = page;
+    goOn(ask);
+    return inTurn(page, ask, async () => {
       use(page, thread, session, task);
       if (address === undefined) await pages.wake(page);
       else await pages.load(page, address);
+      goOn(ask);
       const problem = pages.problem(page);
       if (problem !== undefined) throw new Error(problem);
+      ask.begun = true;
       const used = await shell.use(page, task);
+      goOn(ask);
       if (task.tool === "act") change(page, { what: plain(used.text.split("\n", 1)[0]!).replace(/\.$/, "") });
       return { text: used.text, ...(used.picture === undefined ? {} : { image: await fitted(used.picture) }) };
     });
@@ -173,7 +226,7 @@ export function createClaudePages(shell: BrowserShell, conn: Connection, state: 
 
   onCleanup(
     conn.on("browser.asked", (asked) => {
-      void run(asked)
+      void answer(asked)
         .catch((error: unknown): PageAnswer => ({ text: messageOf(error), failed: true }))
         .then((answer) => conn.request("browser.answer", { id: asked.id, answer }))
         // The core gave up on it, and has told Claude so.
@@ -189,7 +242,7 @@ export function createClaudePages(shell: BrowserShell, conn: Connection, state: 
   );
   onCleanup(
     conn.on("thread.changed", (thread) => {
-      if (!isWorking(thread)) rest((work) => work.thread === thread.id);
+      if (!isWorking(thread)) rest((id) => id === thread.id);
     }),
   );
   createEffect(() => {
@@ -204,7 +257,7 @@ export function createClaudePages(shell: BrowserShell, conn: Connection, state: 
   /** The page the preview shows: the one Claude used last in the session in view. */
   const previewed = createMemo(() => {
     const session = state.selectedSession()?.id;
-    return works().findLast((work) => work.session === session);
+    return works().findLast((work) => work.session === session && !work.over);
   });
   const pictured = createMemo(() => (previews() > 0 && inView() ? previewed()?.page : undefined));
   createEffect(
@@ -234,14 +287,18 @@ export function createClaudePages(shell: BrowserShell, conn: Connection, state: 
     },
     takeOver(page: string) {
       change(page, { taken: true, what: "You have this page" });
-      refusals.get(page)?.(TAKEN);
+      refuse((ask) => ask.page === page, TAKEN);
       void shell.rest(page).catch(() => {});
       pages.focusFront();
     },
-    giveBack: (page: string) => change(page, { taken: false, what: "Has the page back" }),
+    giveBack(page: string) {
+      if (workIn(page)?.over) setWorks((all) => all.filter((work) => work.page !== page));
+      else change(page, { taken: false, what: "Has the page back" });
+    },
     /** The chat's own Stop. */
     stop({ thread }: ClaudeWork) {
-      for (const work of works()) if (work.thread === thread) refusals.get(work.page)?.(STOPPED);
+      refuse((ask) => ask.thread === thread, STOPPED);
+      for (const work of works()) if (work.thread === thread) void shell.rest(work.page).catch(() => {});
       void attempt("The chat did not stop.", async () => {
         await conn.request("thread.stop", { thread_id: thread });
       });

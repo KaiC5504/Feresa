@@ -26,13 +26,31 @@ pub fn read(typed: &str) -> Url {
         .unwrap_or_else(|| search(typed))
 }
 
-/// The address Claude means, never one on a server's files and never a search. The path of a file
-/// is looked at as `local_page` does.
+/// The address Claude means, never a search, and of files only what `local_page` lets open.
 pub fn written(workdir: &Path, address: &str) -> Option<Url> {
     let address = address.trim();
-    let url = whole_address(address).filter(|url| url.scheme() != "file" || stays_on_this_pc(url));
-    url.or_else(|| local_page(workdir, address))
-        .or_else(|| site(address).filter(|_| !is_page_file(address)))
+    let Some(url) = whole_address(address) else {
+        return local_page(workdir, address)
+            .or_else(|| site(address).filter(|_| !is_page_file(address)));
+    };
+    if url.scheme() != "file" {
+        return Some(url);
+    }
+    if url.host_str().is_some() || has_encoded_slash(&url) {
+        return None;
+    }
+    let mut real = page(workdir, url.to_file_path().ok()?.to_str()?)?;
+    real.set_query(url.query());
+    real.set_fragment(url.fragment());
+    Some(real)
+}
+
+/// Whether Claude may see what is at `url`. Its page tools ask nothing, so any other file is left to
+/// the tools of its own, which do.
+pub fn is_for_claude(url: &str) -> bool {
+    Url::parse(url).map_or(true, |url| {
+        url.scheme() != "file" || url.to_file_path().is_ok_and(|path| is_html(&path))
+    })
 }
 
 fn is_page_file(name: &str) -> bool {
@@ -307,6 +325,43 @@ mod tests {
             assert_eq!(read(typed).as_str(), *address, "{typed}");
             assert_eq!(read(address).as_str(), *address, "{typed}, read again");
         }
+    }
+
+    #[test]
+    fn claude_opens_sites_and_html_files_and_no_other_file() {
+        let folder = TempDir::new().unwrap();
+        let repo = fs::canonicalize(folder.path()).unwrap();
+        let repo = on_a_drive(&repo).unwrap();
+        for name in ["a.html", "key.txt"] {
+            std::fs::write(repo.join(name), "").unwrap();
+        }
+        let here = Url::from_file_path(&repo).unwrap();
+        let opens = |address: &str| written(&repo, address).map(String::from);
+        for (address, url) in [
+            ("localhost:5173", "http://localhost:5173/".into()),
+            ("example.com/a", "https://example.com/a".into()),
+            ("a.html", format!("{here}/a.html")),
+            (
+                &format!("{here}/a.html?x=1#top"),
+                format!("{here}/a.html?x=1#top"),
+            ),
+        ] {
+            assert_eq!(opens(address), Some(url), "{address}");
+        }
+        let whole = repo.join("key.txt").display().to_string();
+        for address in [
+            &whole,
+            &format!("{here}/key.txt"),
+            here.as_str(),
+            "file:///C:/",
+            "file://server/share/a.html",
+            "javascript:alert(1)",
+            "two words",
+        ] {
+            assert_eq!(opens(address), None, "{address}");
+        }
+        assert!(is_for_claude("https://a.com/key.txt") && is_for_claude("file:///C:/a.html"));
+        assert!(!is_for_claude("file:///C:/key.txt") && !is_for_claude("file:///C:/"));
     }
 
     #[test]
