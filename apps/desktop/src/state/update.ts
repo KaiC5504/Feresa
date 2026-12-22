@@ -291,12 +291,13 @@ export function createUpdater(
     });
 
   async function running() {
-    const sessions = state.sessions().filter((s) => !s.archived);
-    const agents = sessions.filter((s) => s.status === "running" || s.status === "needs_you").length;
+    const sessions = () => state.sessions().filter((s) => !s.archived);
     const lists = await Promise.all(
-      sessions.map((s) => conn.request("terminal.list", { session_id: s.id }).catch(() => [])),
+      sessions().map((s) => conn.request("terminal.list", { session_id: s.id }).catch(() => [])),
     );
     const terminals = lists.flat().filter((t) => t.status === "running").length;
+    // Only now, so one that started while the lists came counts too.
+    const agents = sessions().filter((s) => s.status === "running" || s.status === "needs_you").length;
     return runningSummary(agents, terminals);
   }
 

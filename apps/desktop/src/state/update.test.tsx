@@ -993,6 +993,21 @@ describe("an update with pages open", () => {
     expect(steps.slice(5)).toEqual(["swap with core", "shutdown", "take over"]);
   });
 
+  it("an_agent_that_starts_while_the_terminals_are_listed_counts_as_running", async () => {
+    const { steps, view, updates, conn } = await leftUntilQuiet("Chat");
+    const request = conn.request.bind(conn);
+    onSwap(updates, () => {
+      conn.request = async (method, params) => {
+        const answer = await request(method, params);
+        if (method === "terminal.list") conn.emit("session.changed", session("s1", "running"));
+        return answer;
+      };
+    });
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(steps).toEqual(["settled", "swap with core", "undo"]);
+    view.getByText("Update waits until nothing is running");
+  });
+
   it("an_agent_started_during_the_swap_is_handed_over", async () => {
     const { steps, updates, stage, conn } = await leftUntilQuiet("Chat");
     stage(seamless);
