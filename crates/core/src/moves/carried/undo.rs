@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 
 use super::disk::{
-    There, copy_file, gone, is_real_folder, link_on_the_way, no_link_on_the_way, patiently,
-    remove_while, rename_while, state,
+    There, copy_file, gone, is_real_folder, link_on_the_way, no_link_on_the_way, numbered,
+    patiently, remove_while, rename_while, state,
 };
 use super::{BEGUN, Entry, FilesUndo, FilesUndone, OUTCOME, PLACING, Placed, TAKEN_OUT, step};
 
@@ -100,7 +100,7 @@ impl FilesUndo {
         };
         // One kept just before a crash is there without having been written down.
         for at in 0..self.files.len() {
-            for kept in self.changed(at) {
+            for kept in self.changed(at)? {
                 add(&mut undone.left, self.files[at].path.clone());
                 add(&mut undone.kept, kept);
             }
@@ -256,7 +256,7 @@ impl FilesUndo {
             let is_copy = |there: There| matches!(there, There::File(now) if now == hash);
             // A run cut off right here has copied it before.
             let mut kept = None;
-            for changed in self.changed(at) {
+            for changed in self.changed(at)? {
                 if is_copy(state(&changed)?) {
                     kept = Some(changed);
                 }
@@ -264,8 +264,12 @@ impl FilesUndo {
             let kept = match kept {
                 Some(kept) => kept,
                 None => {
-                    let n = self.changed(at).count() + 1;
-                    let kept = self.aside.join(format!("{at}.changed-{n}"));
+                    let mut n = 1;
+                    let mut kept = self.aside.join(format!("{at}.changed-{n}"));
+                    while kept.exists() {
+                        n += 1;
+                        kept = self.aside.join(format!("{at}.changed-{n}"));
+                    }
                     patiently(|| fs::rename(&copy, &kept))?;
                     kept
                 }
@@ -289,10 +293,8 @@ impl FilesUndo {
     }
 
     /// The versions of a file kept because they were changed while it was taken out.
-    pub(super) fn changed(&self, at: usize) -> impl Iterator<Item = PathBuf> {
-        (1..)
-            .map(move |n| self.aside.join(format!("{at}.changed-{n}")))
-            .take_while(|kept| kept.exists())
+    pub(super) fn changed(&self, at: usize) -> anyhow::Result<Vec<PathBuf>> {
+        numbered(&self.aside, &format!("{at}.changed-"))
     }
 }
 

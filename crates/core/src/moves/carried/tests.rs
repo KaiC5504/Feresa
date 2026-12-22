@@ -599,7 +599,7 @@ fn every_version_written_while_undo_was_cut_off_is_named() {
         fs::write(&held, "written late").unwrap();
         write(&place.root(), "notes.txt", "in its place");
         let cut_off = cut_off_at(cut, || undo.undo().map(drop));
-        if undo.changed(2).count() == 1 && held.exists() {
+        if undo.changed(2).unwrap().len() == 1 && held.exists() {
             seen += 1;
             fs::write(&held, "written later").unwrap();
             let (left, kept) = told(&undo.undo().unwrap());
@@ -811,4 +811,74 @@ fn an_install_or_undo_cut_off_is_not_finished() {
     assert!(cut_off_at(1, || undo.undo().map(drop)));
     assert!(undo.finish(&place.path("data"), &id).is_err());
     assert_eq!(told(&undo.undo().unwrap()).1, ["KEY=old"]);
+}
+
+/// An undone install whose undo had to keep two later versions of the notes and the older one.
+fn undone_with_three_versions() -> (Place, FilesUndo) {
+    for cut in 0.. {
+        let place = Place::new();
+        let undo = place.install().unwrap();
+        let held = undo.waiting().join("2");
+        for n in 0.. {
+            assert!(cut_off_at(n, || undo.undo().map(drop)), "never taken out");
+            if held.exists() {
+                break;
+            }
+        }
+        fs::write(&held, "written late").unwrap();
+        write(&place.root(), "notes.txt", "in its place");
+        assert!(
+            cut_off_at(cut, || undo.undo().map(drop)),
+            "no cut hit the moment between copying and deleting"
+        );
+        if undo.aside.join("2.changed-1").exists() && held.exists() {
+            fs::write(&held, "written later").unwrap();
+            undo.undo().unwrap();
+            return (place, undo);
+        }
+    }
+    unreachable!()
+}
+
+#[test]
+fn a_finish_cut_off_between_two_versions_still_finds_the_second() {
+    for cut in 0.. {
+        let (place, undo) = undone_with_three_versions();
+        let (id, data) = (a_move(), place.path("data"));
+        let cut_off = cut_off_at(cut, || undo.finish(&data, &id).map(drop));
+        for _ in 0..2 {
+            let kept = undo
+                .finish(&data, &id)
+                .unwrap_or_else(|err| panic!("{cut}: {err:#}"));
+            let expected = ["old notes", "written late", "written later"];
+            assert_eq!(texts(&kept), expected, "{cut}");
+            assert_eq!(snapshot(&place.path("aside")).len(), 0, "{cut}");
+        }
+        if !cut_off {
+            return;
+        }
+    }
+}
+
+#[test]
+fn a_finish_leaves_and_names_what_it_did_not_put_aside() {
+    let place = Place::new();
+    let undo = place.install().unwrap();
+    write(&undo.aside, "mine.txt", "mine");
+    let (id, data) = (a_move(), place.path("data"));
+    for _ in 0..2 {
+        let kept = undo.finish(&data, &id).unwrap();
+        assert_eq!(texts(&kept), ["KEY=old", "mine", "old notes"]);
+        assert_eq!(kept.last().unwrap(), &undo.aside.join("mine.txt"));
+    }
+}
+
+/// The owner may take one of the kept versions away.
+#[test]
+fn a_kept_version_is_named_also_without_the_one_before_it() {
+    let (place, undo) = undone_with_three_versions();
+    let (id, data) = (a_move(), place.path("data"));
+    let kept = undo.finish(&data, &id).unwrap();
+    fs::remove_file(&kept[0]).unwrap();
+    assert_eq!(undo.finish(&data, &id).unwrap(), kept[1..]);
 }

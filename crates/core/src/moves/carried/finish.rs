@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use feresa_protocol::MoveId;
 
-use super::disk::{There, gone, link_on_the_way, patiently, remove_while, rename_while, state};
+use super::disk::{
+    There, gone, link_on_the_way, names_in, numbered, patiently, remove_while, rename_while, state,
+};
 use super::{BEGUN, FINISHED, FilesUndo, FilesUndone, OUTCOME, PLACING, TAKEN_OUT, step};
 use crate::store::is_id;
 
@@ -18,22 +20,33 @@ impl FilesUndo {
     /// Deletes what was set aside, after the go or after an undo, and answers where the files
     /// are now that must not go: under `<data_dir>\kept\<move>`. Those are, after the go, an
     /// older conversation that the one in its place does not go on from, and after an undo what
-    /// that named as kept. Nothing can be undone from then on. After an error it can be run
-    /// again, and a second time it only answers the same again. Blocks.
+    /// that named as kept. A file in the folder set aside that none of this put there stays
+    /// where it is and is named too. Nothing can be undone from then on. After an error it can
+    /// be run again, and a second time it only answers the same again. Blocks.
     pub fn finish(&self, data_dir: &Path, id: &MoveId) -> anyhow::Result<Vec<PathBuf>> {
         anyhow::ensure!(is_id(&id.0), "the move's id is not one Feresa made");
         let kept = data_dir.join(KEPT_DIR).join(&id.0);
+        let mut not_ours = Vec::new();
         if self.aside.exists() {
             for (at, file) in self.must_stay()? {
                 self.keep(at, &file, &kept)?;
                 step()?;
             }
-            self.clear_aside()?;
+            not_ours = self.clear_aside()?;
         }
         let mut all = Vec::new();
         for placed in &self.files {
-            all.extend(places(&kept, &placed.path).take_while(|place| place.exists()));
+            let first = kept.join(&placed.path);
+            let (Some(folder), Some(name)) = (first.parent(), first.file_name()) else {
+                continue;
+            };
+            let others = numbered(folder, &format!("{}-", name.to_string_lossy()))?;
+            if first.exists() {
+                all.push(first);
+            }
+            all.extend(others);
         }
+        all.extend(not_ours);
         Ok(all)
     }
 
@@ -65,7 +78,8 @@ impl FilesUndo {
                 continue;
             }
             stay.extend(
-                self.changed(at)
+                self.changed(at)?
+                    .into_iter()
                     .chain([older])
                     .filter(|file| undone.kept.contains(file) && file.exists())
                     .map(|file| (at, file)),
@@ -132,19 +146,33 @@ impl FilesUndo {
         Ok(())
     }
 
-    /// Deletes what install and undo put aside, by name. Anything else there, and with it the
-    /// folder, stays.
-    fn clear_aside(&self) -> anyhow::Result<()> {
-        let copies = (0..self.files.len()).flat_map(|at| [at.to_string(), format!("{at}.copying")]);
-        let marks = [PLACING, TAKEN_OUT, OUTCOME, FINISHED].map(str::to_owned);
-        for name in copies.chain([format!("{OUTCOME}.new")]).chain(marks) {
-            let file = self.aside.join(name);
-            patiently(|| gone(fs::remove_file(&file)))
-                .with_context(|| format!("deleting {}", file.display()))?;
-            step()?;
+    /// Deletes what install and undo put aside, by name, and answers what else is there. While
+    /// there is something, the marks and the outcome stay, by which a later run knows its way.
+    fn clear_aside(&self) -> anyhow::Result<Vec<PathBuf>> {
+        for at in 0..self.files.len() {
+            self.delete_aside(&at.to_string())?;
+            self.delete_aside(&format!("{at}.copying"))?;
+        }
+        self.delete_aside(&format!("{OUTCOME}.new"))?;
+        let marks = [PLACING, TAKEN_OUT, OUTCOME, FINISHED];
+        let mut others = names_in(&self.aside)?;
+        others.retain(|name| !marks.iter().any(|mark| name == mark));
+        if !others.is_empty() {
+            return Ok(others.iter().map(|name| self.aside.join(name)).collect());
+        }
+        for mark in marks {
+            self.delete_aside(mark)?;
         }
         patiently(|| gone(fs::remove_dir(&self.aside)))
-            .with_context(|| format!("deleting {}", self.aside.display()))
+            .with_context(|| format!("deleting {}", self.aside.display()))?;
+        Ok(Vec::new())
+    }
+
+    fn delete_aside(&self, name: &str) -> anyhow::Result<()> {
+        let file = self.aside.join(name);
+        patiently(|| gone(fs::remove_file(&file)))
+            .with_context(|| format!("deleting {}", file.display()))?;
+        step()
     }
 }
 

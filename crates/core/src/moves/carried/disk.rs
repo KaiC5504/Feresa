@@ -1,8 +1,9 @@
 //! Reading, comparing and renaming single files where other programs may be at them too.
 
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::Context;
@@ -207,6 +208,31 @@ pub(super) fn make_folders(root: &Path, path: &str) -> anyhow::Result<()> {
         }
     }
     no_link_on_the_way(root, path)
+}
+
+/// The files in a folder named `before` and a number, in the order of those.
+pub(super) fn numbered(folder: &Path, before: &str) -> anyhow::Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    for name in names_in(folder)? {
+        let number = name.to_str().and_then(|name| name.strip_prefix(before));
+        if let Some(n) = number.and_then(|n| n.parse::<u32>().ok()) {
+            found.push((n, folder.join(name)));
+        }
+    }
+    found.sort();
+    Ok(found.into_iter().map(|(_, file)| file).collect())
+}
+
+/// What is in a folder; nothing when it is not there.
+pub(super) fn names_in(folder: &Path) -> anyhow::Result<Vec<OsString>> {
+    let reading = || format!("reading {}", folder.display());
+    let entries = match fs::read_dir(folder) {
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries.with_context(reading)?,
+    };
+    entries
+        .map(|entry| Ok(entry.with_context(reading)?.file_name()))
+        .collect()
 }
 
 /// Fails for a path that could mean anything but a file below the folder it is joined to.
