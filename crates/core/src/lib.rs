@@ -25,6 +25,7 @@ mod worktrees;
 
 pub use threads::{Drivers, Policy};
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
@@ -133,6 +134,8 @@ pub struct Core {
     pub live: Mutex<Option<LiveChildren>>,
     pub github_images: github::Images,
     pub(crate) pull_lookups: github::PullLookups,
+    /// The last delete checks by id, newest first: what "Delete anyway" agrees to.
+    pub(crate) told_losses: Mutex<VecDeque<(String, worktrees::Losses)>>,
     /// Held from finding out whether a deleted session's folder is shared until its row is gone.
     pub(crate) worktree_removals: tokio::sync::Mutex<()>,
     /// Woken when a deleted session leaves its worktree folder to be deleted.
@@ -371,6 +374,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         live: Mutex::new(Some(live)),
         github_images,
         pull_lookups: github::PullLookups::default(),
+        told_losses: Mutex::default(),
         worktree_removals: tokio::sync::Mutex::new(()),
         leftover_added: Notify::new(),
         claude_updates,

@@ -1046,7 +1046,7 @@ describe("deleting a worktree session", () => {
     fireEvent.click(dialog.getByRole("button", { name: "Delete anyway" }));
     await settle();
     expect(called(conn, "session.delete").map((c) => c.params)).toEqual([
-      { session_id: "toast", delete_branch: true, force: true },
+      { session_id: "toast", delete_branch: true, agreed: "check-toast" },
     ]);
     expect(view.queryByRole("option", { name: /Windows toast when done/ })).toBeNull();
 
@@ -1098,13 +1098,15 @@ describe("deleting a worktree session", () => {
     fireEvent.click(dialog.getByRole("button", { name: "Delete anyway" }));
     await settle();
     expect(called(conn, "session.delete").map((c) => c.params)).toEqual([
-      { session_id: "toast", delete_branch: true, force: true },
+      { session_id: "toast", delete_branch: true, agreed: "check-toast" },
     ]);
   });
 
   it("a_worktree_git_cannot_read_can_still_be_deleted_and_keeps_its_branch", async () => {
     const { conn, view } = show(fixtures);
-    fail(conn, "session.delete_check", "Git could not read the worktree.");
+    const request = conn.request.bind(conn);
+    conn.request = async (name, params) =>
+      name === "session.delete_check" ? { unreadable: "Git could not read the worktree." } : request(name, params);
     await settle();
     const dialog = await ask(view, /Windows toast when done/);
     await settle();
@@ -1114,6 +1116,27 @@ describe("deleting a worktree session", () => {
     await settle();
     expect(called(conn, "session.delete").map((c) => c.params)).toEqual([{ session_id: "toast", force: true }]);
     expect(view.queryByRole("option", { name: /Windows toast when done/ })).toBeNull();
+  });
+
+  it("a_check_that_did_not_get_through_is_asked_again_and_never_deletes_unseen", async () => {
+    const check = { path: "D:\\wt\\notify", branch: "notify", uncommitted: 3, unbranched: 0, unpushed: 0, merged: true, branch_kept: false };
+    const { conn, view } = show({ ...fixtures, deleteChecks: { toast: check } });
+    const request = conn.request.bind(conn);
+    let dropped = true;
+    conn.request = async (name, params) => {
+      if (name === "session.delete_check" && dropped) throw new NotConnected("the connection to the core dropped");
+      return request(name, params);
+    };
+    await settle();
+    const dialog = await ask(view, /Windows toast when done/);
+    await settle();
+    dialog.getByText(/core is not answering/);
+    expect(dialog.queryByRole("button", { name: /^Delete/ })).toBeNull();
+    dropped = false;
+    fireEvent.click(dialog.getByRole("button", { name: "Check again" }));
+    await settle();
+    dialog.getByText("3 files not committed");
+    dialog.getByRole("button", { name: "Delete anyway" });
   });
 
   it("a_branch_git_would_not_delete_is_told_once_the_session_is_gone", async () => {

@@ -907,6 +907,7 @@ async fn deleting_refuses_uncommitted_work_unless_forced() {
         session_id: id.clone(),
         delete_branch,
         force,
+        agreed: None,
     };
     let branch_exists = |branch: &str| {
         git_says(
@@ -961,6 +962,57 @@ async fn deleting_refuses_uncommitted_work_unless_forced() {
 }
 
 #[tokio::test]
+async fn a_delete_agrees_only_to_what_its_check_told() {
+    let core = TestCore::start().await;
+    let folders = tempfile::tempdir().unwrap();
+    let mut client = core.client().await;
+    let repo = repo_with_a_commit(folders.path(), "app").await;
+    let project = client.add_project(&repo).await.unwrap();
+    let session = worktree_session(&mut client, &project.id).await;
+    let workdir = PathBuf::from(&session.workdir);
+    std::fs::write(workdir.join("one.txt"), "new").unwrap();
+    let check = async |client: &mut Client| {
+        client
+            .call::<SessionDeleteCheck>(SessionDeleteCheckParams {
+                session_id: session.id.clone(),
+            })
+            .await
+            .unwrap()
+    };
+    let delete = |agreed: Option<String>| SessionDeleteParams {
+        session_id: session.id.clone(),
+        delete_branch: true,
+        force: false,
+        agreed,
+    };
+
+    let first = check(&mut client).await;
+    std::fs::write(workdir.join("two.txt"), "new").unwrap();
+    let refused = client.call::<SessionDelete>(delete(first.id.clone())).await;
+    let refused = assert_code(refused, ErrorCode::Conflict);
+    assert!(refused.message.contains("files"), "{}", refused.message);
+    assert!(workdir.join("two.txt").exists());
+    assert_eq!(listed(&mut client, &session.id).await.id, session.id);
+
+    // An older answer still agrees only to what it told, and an unknown one to nothing.
+    let second = check(&mut client).await;
+    assert_eq!(second.worktree.unwrap().uncommitted, 2);
+    let stale = client.call::<SessionDelete>(delete(first.id)).await;
+    assert_code(stale, ErrorCode::Conflict);
+    let unknown = client
+        .call::<SessionDelete>(delete(Some("gone".into())))
+        .await;
+    let unknown = assert_code(unknown, ErrorCode::Conflict);
+    assert!(unknown.message.contains("check it again"));
+    client
+        .call::<SessionDelete>(delete(second.id))
+        .await
+        .unwrap();
+    assert!(!workdir.exists());
+    core.stop().await;
+}
+
+#[tokio::test]
 async fn a_deleted_sessions_files_go_right_after_it() {
     let core = TestCore::start().await;
     let folders = tempfile::tempdir().unwrap();
@@ -975,6 +1027,7 @@ async fn a_deleted_sessions_files_go_right_after_it() {
             session_id: session.id,
             delete_branch: true,
             force: true,
+            agreed: None,
         })
         .await
         .unwrap();
@@ -1011,6 +1064,7 @@ async fn a_session_whose_branch_was_renamed_deletes() {
             session_id: session.id.clone(),
             delete_branch: false,
             force: false,
+            agreed: None,
         })
         .await
         .unwrap();
@@ -1038,7 +1092,15 @@ async fn a_session_whose_project_folder_is_gone_deletes_once_forced() {
         session_id: session.id.clone(),
         delete_branch: false,
         force,
+        agreed: None,
     };
+    let check = client
+        .call::<SessionDeleteCheck>(SessionDeleteCheckParams {
+            session_id: session.id.clone(),
+        })
+        .await
+        .unwrap();
+    assert!(check.unreadable.unwrap().contains(&session.workdir));
     let refused = assert_code(
         client.call::<SessionDelete>(delete(false)).await,
         ErrorCode::Unavailable,
@@ -1078,6 +1140,7 @@ async fn a_folder_a_program_holds_does_not_keep_the_session_and_goes_later() {
         session_id: session.id.clone(),
         delete_branch: true,
         force: false,
+        agreed: None,
     })
     .await
     .unwrap();
@@ -1146,6 +1209,7 @@ async fn a_folder_another_session_works_in_is_never_deleted() {
         session_id: old.id.clone(),
         delete_branch: true,
         force: true,
+        agreed: None,
     })
     .await
     .unwrap();
@@ -1200,6 +1264,7 @@ async fn the_last_of_two_sessions_deleted_from_one_folder_takes_it() {
         session_id: session.id.clone(),
         delete_branch: false,
         force: false,
+        agreed: None,
     };
     let (one, two) = tokio::join!(
         a.call::<SessionDelete>(delete(&one)),
@@ -1256,6 +1321,7 @@ async fn deleting_a_folder_session_never_touches_files() {
             session_id: session.id,
             delete_branch: true,
             force: true,
+            agreed: None,
         })
         .await
         .unwrap();
@@ -1451,6 +1517,7 @@ async fn session_and_thread_records() {
             session_id: second.id.clone(),
             delete_branch: false,
             force: false,
+            agreed: None,
         })
         .await;
     assert_eq!(deleted.unwrap(), SessionDeleted { branch_stays: None });
@@ -1465,6 +1532,7 @@ async fn session_and_thread_records() {
         session_id: first.id.clone(),
         delete_branch: false,
         force: false,
+        agreed: None,
     })
     .await
     .unwrap();
@@ -1492,6 +1560,7 @@ async fn session_and_thread_records() {
             session_id: first.id,
             delete_branch: false,
             force: false,
+            agreed: None,
         })
         .await;
     assert_code(again, ErrorCode::NotFound);
@@ -2153,6 +2222,7 @@ async fn unknown_children_are_ended_at_start() {
             session_id: gone_session.id,
             delete_branch: false,
             force: false,
+            agreed: None,
         })
         .await
         .unwrap();

@@ -46,7 +46,7 @@ import { createPanelSize, RightPanel } from "./shell/RightPanel";
 import { Sidebar } from "./shell/Sidebar";
 import { type TabStatus, TabStrip } from "./shell/TabStrip";
 import { TitleBar } from "./shell/TitleBar";
-import { createAppState, holdSends, messageOf, StartFailed, type TabRef } from "./state/app";
+import { createAppState, type DeleteOptions, holdSends, messageOf, StartFailed, type TabRef } from "./state/app";
 import { createNotifier } from "./state/notify";
 import { createUpdater, takeHandover } from "./state/update";
 import { parseTabKey, tabKey } from "./state/tabs";
@@ -469,7 +469,7 @@ export function App(props: {
     return tab?.kind === "chat" ? state.thread(tab.id) : undefined;
   };
 
-  function deleteSession(session: Session, options?: { deleteBranch: boolean; force: boolean }) {
+  function deleteSession(session: Session, options?: DeleteOptions) {
     state.deleteSession(session.id, options).then(
       (stays) => stays !== undefined && notice.tell(stays),
       (error: unknown) => notice.tell(`“${session.title}” could not be deleted. ${messageOf(error)}`),

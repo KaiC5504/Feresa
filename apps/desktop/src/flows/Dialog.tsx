@@ -1,7 +1,7 @@
 import { createResource, createSignal, createUniqueId, type JSX, Show } from "solid-js";
 import type { DeleteCheck } from "../protocol/DeleteCheck";
 import type { Session } from "../protocol/Session";
-import { messageOf } from "../state/app";
+import { type DeleteOptions, messageOf } from "../state/app";
 import { Button } from "../ui/Button";
 import { Modal } from "./Modal";
 import "./flows.css";
@@ -156,29 +156,36 @@ const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : 
 export function DeleteWorktreeDialog(props: {
   session: Session;
   check(): Promise<DeleteCheck>;
-  onDelete(options: { deleteBranch: boolean; force: boolean }): void;
+  onDelete(options: DeleteOptions): void;
   onClose(): void;
 }) {
-  const [check] = createResource(() => props.check());
+  const [check, { refetch }] = createResource(() => props.check());
   const [deleteBranch, setDeleteBranch] = createSignal(true);
   const tickId = createUniqueId();
   const worktree = () => (check.state === "ready" ? check().worktree : undefined);
-  const unknown = () => check.state === "errored";
+  const unreadable = () => (check.state === "ready" ? check().unreadable : undefined);
+  /** The check itself did not get through, so nothing is known to agree to. */
+  const unchecked = () => check.state === "errored";
+  const unknown = () => unchecked() || unreadable() !== undefined;
   /** Empty when there is none left to delete. */
   const branch = () =>
     check.state === "ready" ? (check().worktree?.branch ?? "") : (props.session.worktree?.branch ?? "");
   // The tick stays set when the branch turns out to be the owner's.
   const deletesBranch = () => deleteBranch() && !unknown() && !worktree()?.branch_kept && branch() !== "";
   const wouldLose = () => {
-    if (unknown()) return true;
+    if (unreadable() !== undefined) return true;
     const w = worktree();
     if (w === undefined) return false;
     return w.uncommitted > 0 || w.unbranched > 0 || (deletesBranch() && (!w.merged || w.unpushed > 0));
   };
-  const failed = () => (check.state === "errored" ? messageOf(check.error) : undefined);
+  const failed = () => (check.state === "errored" ? messageOf(check.error) : unreadable());
 
   function confirm() {
-    props.onDelete({ deleteBranch: deletesBranch(), force: wouldLose() });
+    props.onDelete({
+      deleteBranch: deletesBranch(),
+      force: unreadable() !== undefined,
+      agreed: wouldLose() && check.state === "ready" ? check().id : undefined,
+    });
     props.onClose();
   }
 
@@ -192,9 +199,14 @@ export function DeleteWorktreeDialog(props: {
         <>
           <Button onClick={props.onClose}>Cancel</Button>
           <span class="dialog-danger">
-            <Button disabled={check.loading} onClick={confirm}>
-              {wouldLose() ? "Delete anyway" : "Delete session"}
-            </Button>
+            <Show
+              when={!unchecked()}
+              fallback={<Button onClick={() => void refetch()}>Check again</Button>}
+            >
+              <Button disabled={check.loading} onClick={confirm}>
+                {wouldLose() ? "Delete anyway" : "Delete session"}
+              </Button>
+            </Show>
           </span>
         </>
       }

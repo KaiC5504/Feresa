@@ -2824,6 +2824,7 @@ impl TestCore {
                 session_id: session.id.clone(),
                 delete_branch,
                 force,
+                agreed: None,
             })
             .await
             .unwrap();

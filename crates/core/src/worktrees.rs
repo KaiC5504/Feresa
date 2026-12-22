@@ -3,6 +3,7 @@
 //! `issues-<a>-<b>-…` for several issues, or a pull request's head, which may be a branch the
 //! owner already had and which the session then keeps.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -492,9 +493,27 @@ pub async fn renamed(session: &Session) -> Option<String> {
     (name != worktree.branch).then(|| name.to_owned())
 }
 
+/// What a delete would lose, as the owner is told it and item by item.
+pub struct Survey {
+    pub check: WorktreeCheck,
+    pub losses: Losses,
+}
+
+/// Each thing a delete would lose, so one that turned up later is told apart.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Losses {
+    /// Paths changed and not committed.
+    files: HashSet<String>,
+    /// Commits only the worktree has.
+    loose: HashSet<String>,
+    /// The branch's commits that are on neither its base nor a remote.
+    branch: HashSet<String>,
+    unmerged: bool,
+}
+
 /// What deleting the session would lose; `None` when nothing is left of its worktree and branch,
 /// or Feresa did not make them.
-pub async fn check(session: &Session) -> Result<Option<WorktreeCheck>, RpcError> {
+pub async fn survey(session: &Session) -> Result<Option<Survey>, RpcError> {
     look(session)
         .await
         .map_err(|err| unreadable(&session.workdir, &err))
@@ -507,7 +526,7 @@ fn unreadable(folder: &str, err: &anyhow::Error) -> RpcError {
     ))
 }
 
-async fn look(session: &Session) -> anyhow::Result<Option<WorktreeCheck>> {
+async fn look(session: &Session) -> anyhow::Result<Option<Survey>> {
     let Some(worktree) = made_by_feresa(session) else {
         return Ok(None);
     };
@@ -519,7 +538,7 @@ async fn look(session: &Session) -> anyhow::Result<Option<WorktreeCheck>> {
     };
     let worktrees = worktrees_of(&repo).await?;
     let key = path_key(folder);
-    let (mut uncommitted, mut unbranched) = (0u32, 0u32);
+    let (mut files, mut loose) = (HashSet::new(), HashSet::new());
     if listed {
         // Agents make worktrees of their own inside the session's, which go with it, and which
         // `git status` does not show where they are ignored.
@@ -528,14 +547,14 @@ async fn look(session: &Session) -> anyhow::Result<Option<WorktreeCheck>> {
             .iter()
             .filter(|other| other.key.starts_with(&inside) && other.path.join(".git").exists());
         for folder in [folder].into_iter().chain(nested.map(|other| &*other.path)) {
-            uncommitted = uncommitted.saturating_add(uncommitted_in(folder).await?);
-            unbranched = unbranched.saturating_add(unbranched_in(folder).await?);
+            uncommitted_in(folder, &mut files, &mut loose).await?;
+            loose.extend(unbranched_in(folder).await?);
         }
     } else if let Some(gone) = worktrees.iter().find(|other| other.key == key)
         && commit_exists(&repo, &gone.head).await?
     {
         // The folder went without git, whose record still keeps what a detached HEAD made.
-        unbranched = count(&repo, &[&[gone.head.as_str()][..], &ELSEWHERE].concat()).await?;
+        loose = commits(&repo, &[&[gone.head.as_str()][..], &ELSEWHERE].concat()).await?;
     }
     // Git never deletes a branch another worktree is on.
     let reference = format!("refs/heads/{}", worktree.branch);
@@ -543,47 +562,98 @@ async fn look(session: &Session) -> anyhow::Result<Option<WorktreeCheck>> {
         && !worktrees
             .iter()
             .any(|other| other.key != key && other.branch.as_ref() == Some(&reference));
-    if !there && uncommitted == 0 && unbranched == 0 {
+    if !there && files.is_empty() && loose.is_empty() {
         return Ok(None);
     }
     let (unpushed, merged) = if there {
         branch_state(&repo, worktree).await?
     } else {
-        (0, true)
+        (HashSet::new(), true)
     };
-    Ok(Some(WorktreeCheck {
+    let check = WorktreeCheck {
         path: session.workdir.clone(),
         branch: if there {
             worktree.branch.clone()
         } else {
             String::new()
         },
-        uncommitted,
-        unbranched,
-        unpushed,
+        uncommitted: many(&files),
+        unbranched: many(&loose),
+        unpushed: many(&unpushed),
         merged,
         branch_kept: false,
-    }))
+    };
+    let losses = Losses {
+        files,
+        loose,
+        branch: unpushed,
+        unmerged: !merged,
+    };
+    Ok(Some(Survey { check, losses }))
 }
 
-async fn uncommitted_in(folder: &Path) -> anyhow::Result<u32> {
+fn many(items: &HashSet<String>) -> u32 {
+    u32::try_from(items.len()).unwrap_or(u32::MAX)
+}
+
+/// Adds the files not committed in `folder`, and what the repositories inside it hold: git's
+/// status has one line for a changed submodule or a clone, whatever is in it.
+async fn uncommitted_in(
+    folder: &Path,
+    files: &mut HashSet<String>,
+    loose: &mut HashSet<String>,
+) -> anyhow::Result<()> {
     let args = [
         "status",
         "--porcelain",
-        "--untracked-files=normal",
+        "-z",
+        // A renamed file would otherwise be a path no earlier status had.
+        "--no-renames",
+        // Each file of a new folder, which git otherwise names only as the folder.
+        "--untracked-files=all",
         "--ignore-submodules=none",
     ];
-    let output = git::output_within(folder, &args, STATUS_TIMEOUT).await?;
+    let mut folders = vec![folder.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        let printed = finished(&folder, &args).await?;
+        // The path follows two letters of state and a space.
+        for path in printed.split('\0').filter_map(|entry| entry.get(3..)) {
+            let path = folder.join(path);
+            files.insert(path.to_string_lossy().into_owned());
+            let git = path.join(".git");
+            if git.is_dir() {
+                loose.extend(commits_of_clone(&path).await?);
+            }
+            // A submodule has a `.git` file; its commits are counted with the worktree's.
+            if git.exists() {
+                folders.push(path);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Commits that go with a repository of its own inside the worktree, as no remote has them.
+async fn commits_of_clone(clone: &Path) -> anyhow::Result<HashSet<String>> {
+    let mut found = submodule_commits(clone).await?;
+    let mut revisions = vec!["--all", "--not", "--remotes"];
+    if commit_exists(clone, "HEAD").await? {
+        revisions.insert(0, "HEAD");
+    }
+    found.extend(commits(clone, &revisions).await?);
+    Ok(found)
+}
+
+/// What git printed, once it finished well within the time a big worktree takes.
+async fn finished(folder: &Path, args: &[&str]) -> anyhow::Result<String> {
+    let output = git::output_within(folder, args, STATUS_TIMEOUT).await?;
     anyhow::ensure!(
         output.status.success(),
-        "git status failed: {}",
+        "git {} failed: {}",
+        args[0],
         last_line(&output.stderr)
     );
-    let files = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter(|line| !line.is_empty())
-        .count();
-    Ok(u32::try_from(files).unwrap_or(u32::MAX))
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 /// Leaves out the commits that stay when a worktree goes.
@@ -591,50 +661,48 @@ const ELSEWHERE: [&str; 4] = ["--not", "--branches", "--remotes", "--tags"];
 
 /// Commits only the worktree has: made on a detached HEAD, or in a submodule, whose repository
 /// goes with the worktree, and on no remote.
-async fn unbranched_in(folder: &Path) -> anyhow::Result<u32> {
-    let mut commits = 0;
+async fn unbranched_in(folder: &Path) -> anyhow::Result<HashSet<String>> {
+    let mut found = submodule_commits(folder).await?;
     if commit_exists(folder, "HEAD").await? {
-        commits += count(folder, &[&["HEAD"][..], &ELSEWHERE].concat()).await?;
+        found.extend(commits(folder, &[&["HEAD"][..], &ELSEWHERE].concat()).await?);
     }
-    if folder.join(".gitmodules").exists() {
-        let args = [
-            "submodule",
-            "foreach",
-            "--quiet",
-            "--recursive",
-            "git rev-list HEAD --all --not --remotes --tags",
-        ];
-        let output = git::output_within(folder, &args, STATUS_TIMEOUT).await?;
-        anyhow::ensure!(
-            output.status.success(),
-            "git submodule foreach failed: {}",
-            last_line(&output.stderr)
-        );
-        let lines = String::from_utf8_lossy(&output.stdout).lines().count();
-        commits = commits.saturating_add(u32::try_from(lines).unwrap_or(u32::MAX));
-    }
-    Ok(commits)
+    Ok(found)
 }
 
-async fn count(folder: &Path, revisions: &[&str]) -> anyhow::Result<u32> {
+async fn submodule_commits(folder: &Path) -> anyhow::Result<HashSet<String>> {
+    if !folder.join(".gitmodules").exists() {
+        return Ok(HashSet::new());
+    }
+    let args = [
+        "submodule",
+        "foreach",
+        "--quiet",
+        "--recursive",
+        "git rev-list HEAD --all --not --remotes --tags",
+    ];
+    let printed = finished(folder, &args).await?;
+    Ok(printed.lines().map(str::to_owned).collect())
+}
+
+async fn commits(folder: &Path, revisions: &[&str]) -> anyhow::Result<HashSet<String>> {
     // The closing `--` keeps git from taking a branch for the file or folder of the same name.
-    let args = [&["rev-list", "--count"][..], revisions, &["--"]].concat();
+    let args = [&["rev-list"][..], revisions, &["--"]].concat();
     let printed = git::run(folder, &args).await?;
-    String::from_utf8_lossy(&printed)
-        .trim()
-        .parse()
-        .context("git rev-list --count printed something other than a number")
+    Ok(String::from_utf8_lossy(&printed)
+        .lines()
+        .map(str::to_owned)
+        .collect())
 }
 
-/// How many commits of the session's branch are on neither its base nor a remote, and whether
+/// The commits of the session's branch that are on neither its base nor a remote, and whether
 /// the branch is merged into its base.
-async fn branch_state(repo: &Path, worktree: &Worktree) -> anyhow::Result<(u32, bool)> {
+async fn branch_state(repo: &Path, worktree: &Worktree) -> anyhow::Result<(HashSet<String>, bool)> {
     let branch = format!("refs/heads/{}", worktree.branch);
     let mut revisions = vec![branch.as_str(), "--not", "--remotes"];
     if commit_exists(repo, &worktree.base).await? {
         revisions.push(&worktree.base);
     }
-    let unpushed = count(repo, &revisions).await?;
+    let unpushed = commits(repo, &revisions).await?;
     // A session started on a detached HEAD has a bare commit as its base, which keeps nothing.
     for base in [
         format!("refs/heads/{}", worktree.base),
@@ -653,54 +721,81 @@ async fn branch_state(repo: &Path, worktree: &Worktree) -> anyhow::Result<(u32, 
     Ok((unpushed, false))
 }
 
-/// Refuses, unless `force`, a delete that would lose work, or whose losses git cannot tell.
+/// What the owner agreed to lose with a delete.
+pub enum Agreed {
+    Nothing,
+    /// These, and nothing that turned up since.
+    Losses(Losses),
+    /// Whatever there is, also what git cannot tell.
+    Anything,
+}
+
+/// Refuses a delete that would lose more than was agreed to, or whose losses git cannot tell.
 pub async fn ensure_nothing_lost(
     session: &Session,
     delete_branch: bool,
-    force: bool,
+    agreed: &Agreed,
 ) -> Result<(), RpcError> {
-    if force {
-        return Ok(());
-    }
-    let Some(check) = check(session).await? else {
+    let agreed = match agreed {
+        Agreed::Anything => return Ok(()),
+        Agreed::Losses(agreed) => Some(agreed),
+        Agreed::Nothing => None,
+    };
+    let Some(Survey { check, losses }) = survey(session).await? else {
         return Ok(());
     };
-    if check.uncommitted > 0 {
-        return Err(conflict(
-            "This worktree has changes that are not committed.",
-        ));
-    }
-    if check.unbranched > 0 {
-        return Err(conflict(
-            "This worktree has commits that are nowhere else, so deleting it would lose them.",
-        ));
-    }
-    if delete_branch && !check.merged {
-        return Err(conflict(format!(
-            "The branch {} is not merged, so deleting it would lose its commits.",
-            check.branch
-        )));
-    }
-    Ok(())
+    let Some(agreed) = agreed else {
+        if check.uncommitted > 0 {
+            return Err(conflict(
+                "This worktree has changes that are not committed.",
+            ));
+        }
+        if check.unbranched > 0 {
+            return Err(conflict(
+                "This worktree has commits that are nowhere else, so deleting it would lose them.",
+            ));
+        }
+        if delete_branch && !check.merged {
+            return Err(conflict(format!(
+                "The branch {} is not merged, so deleting it would lose its commits.",
+                check.branch
+            )));
+        }
+        return Ok(());
+    };
+    let new = if !losses.files.is_subset(&agreed.files) {
+        "files that are not committed"
+    } else if !losses.loose.is_subset(&agreed.loose)
+        || delete_branch
+            && losses.unmerged
+            && !(agreed.unmerged && losses.branch.is_subset(&agreed.branch))
+    {
+        "commits"
+    } else {
+        return Ok(());
+    };
+    Err(conflict(format!(
+        "It has {new} that were not there when Feresa checked. Delete it again to see all it would lose."
+    )))
 }
 
 /// Removes the worktree Feresa made for the session, and its branch with `delete_branch`. A
 /// session in the project folder, or in a worktree someone else made, keeps every file. Once
-/// nothing would be lost, or with `force`, no trouble git has keeps the worktree.
+/// nothing more than `agreed` would be lost, no trouble git has keeps the worktree.
 pub async fn remove(
     session: &Session,
     delete_branch: bool,
-    force: bool,
+    agreed: &Agreed,
 ) -> Result<Removed, RpcError> {
     let Some(worktree) = made_by_feresa(session) else {
         return Ok(Removed::default());
     };
-    ensure_nothing_lost(session, delete_branch, force).await?;
+    ensure_nothing_lost(session, delete_branch, agreed).await?;
     let folder = Path::new(&session.workdir);
     let repo = match find(folder).await {
         Ok(Found::Gone) => return Ok(Removed::default()),
         Ok(Found::Listed(repo) | Found::Leftover(repo)) => Some(repo),
-        Err(err) if force => {
+        Err(err) if matches!(agreed, Agreed::Anything) => {
             tracing::warn!("deleting {} without git: {err:#}", session.workdir);
             project_repo(folder)
         }
@@ -1193,6 +1288,19 @@ mod tests {
         }
     }
 
+    async fn check(session: &Session) -> Result<Option<WorktreeCheck>, RpcError> {
+        Ok(survey(session).await?.map(|survey| survey.check))
+    }
+
+    async fn remove(session: &Session, branch: bool, force: bool) -> Result<Removed, RpcError> {
+        let agreed = if force {
+            Agreed::Anything
+        } else {
+            Agreed::Nothing
+        };
+        super::remove(session, branch, &agreed).await
+    }
+
     fn on_branch(session: &Session, branch: &str) -> Session {
         let mut session = session.clone();
         session.worktree.as_mut().unwrap().branch = branch.into();
@@ -1457,6 +1565,101 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn nothing_more_than_was_agreed_to_is_lost() {
+        let folders = tempfile::tempdir().unwrap();
+        let project = project_in(folders.path());
+        let session = worktree_session(&project).await;
+        let workdir = Path::new(&session.workdir);
+        let commit = || git_in(workdir, &["commit", "-q", "--allow-empty", "-m", "work"]);
+        let told = async || Agreed::Losses(survey(&session).await.unwrap().unwrap().losses);
+
+        let refused = async |agreed: &Agreed, what: &str| {
+            let refused = super::remove(&session, true, agreed).await.unwrap_err();
+            assert!(refused.message.contains(what), "{refused:?}");
+            assert!(workdir.exists());
+        };
+
+        // Merged when the owner was told, and not any more.
+        let agreed = told().await;
+        commit();
+        refused(&agreed, "commits").await;
+
+        // As many commits as before, but another one.
+        let agreed = told().await;
+        git_in(
+            workdir,
+            &["commit", "-q", "--amend", "--allow-empty", "-m", "other"],
+        );
+        refused(&agreed, "commits").await;
+        ensure_nothing_lost(&session, false, &agreed).await.unwrap();
+
+        // A second file in a folder that is itself new.
+        let folder = workdir.join("new");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("one.txt"), "new").unwrap();
+        let agreed = told().await;
+        std::fs::write(folder.join("two.txt"), "new").unwrap();
+        refused(&agreed, "files").await;
+        assert_eq!(check(&session).await.unwrap().unwrap().uncommitted, 2);
+
+        // As many files as before, but another one.
+        let agreed = told().await;
+        std::fs::rename(folder.join("two.txt"), folder.join("three.txt")).unwrap();
+        refused(&agreed, "files").await;
+
+        let agreed = told().await;
+        git_in(workdir, &["switch", "-q", "--detach"]);
+        commit();
+        refused(&agreed, "commits").await;
+
+        // Losing less than was agreed to is fine, and so is a listed file changed further.
+        let agreed = told().await;
+        std::fs::remove_file(folder.join("one.txt")).unwrap();
+        std::fs::write(folder.join("three.txt"), "newer").unwrap();
+        super::remove(&session, true, &agreed).await.unwrap();
+        assert!(!workdir.exists());
+    }
+
+    #[tokio::test]
+    async fn work_in_a_clone_inside_the_worktree_counts() {
+        let folders = tempfile::tempdir().unwrap();
+        let project = project_in(folders.path());
+        let session = worktree_session(&project).await;
+        let workdir = Path::new(&session.workdir);
+        let clone = workdir.join("clone");
+        std::fs::create_dir(&clone).unwrap();
+        git_in(&clone, &["init", "-q"]);
+        git_in(&clone, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        let told = async || Agreed::Losses(survey(&session).await.unwrap().unwrap().losses);
+
+        assert_eq!(check(&session).await.unwrap().unwrap().unbranched, 1);
+        let agreed = told().await;
+        git_in(&clone, &["commit", "-q", "--allow-empty", "-m", "two"]);
+        assert!(super::remove(&session, false, &agreed).await.is_err());
+        let agreed = told().await;
+        std::fs::write(clone.join("notes.txt"), "new").unwrap();
+        assert!(super::remove(&session, false, &agreed).await.is_err());
+        let agreed = told().await;
+        super::remove(&session, false, &agreed).await.unwrap();
+        assert!(!workdir.exists());
+    }
+
+    #[tokio::test]
+    async fn staging_a_rename_loses_nothing_new() {
+        let folders = tempfile::tempdir().unwrap();
+        let project = project_in(folders.path());
+        let session = worktree_session(&project).await;
+        let workdir = Path::new(&session.workdir);
+        std::fs::write(workdir.join("old.txt"), "the same words\n").unwrap();
+        git_in(workdir, &["add", "."]);
+        git_in(workdir, &["commit", "-q", "-m", "old"]);
+        std::fs::rename(workdir.join("old.txt"), workdir.join("new.txt")).unwrap();
+        let agreed = Agreed::Losses(survey(&session).await.unwrap().unwrap().losses);
+        git_in(workdir, &["add", "-A"]);
+        super::remove(&session, false, &agreed).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn a_branch_based_on_a_bare_commit_never_counts_as_merged() {
         let folders = tempfile::tempdir().unwrap();
         let project = project_in(folders.path());
@@ -1511,6 +1714,18 @@ mod tests {
         );
         git_in(workdir, &["commit", "-q", "-m", "library"]);
         assert_eq!(check(&session).await.unwrap().unwrap().unbranched, 0);
+        // Files not committed inside the submodule are told apart, not only that it changed.
+        let library = workdir.join("library");
+        std::fs::write(library.join("one.txt"), "new").unwrap();
+        let told = survey(&session).await.unwrap().unwrap().losses;
+        std::fs::write(library.join("two.txt"), "new").unwrap();
+        assert!(
+            super::remove(&session, false, &Agreed::Losses(told))
+                .await
+                .is_err()
+        );
+        std::fs::remove_file(library.join("one.txt")).unwrap();
+        std::fs::remove_file(library.join("two.txt")).unwrap();
         // A commit only the submodule's own repository has goes with the worktree.
         let inside = workdir.join("library");
         git_in(&inside, &["commit", "-q", "--allow-empty", "-m", "mine"]);

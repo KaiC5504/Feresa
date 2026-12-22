@@ -346,6 +346,7 @@ export function createFakeConnection(seed: {
       const worktree = session.worktree;
       if (!worktree?.made_by_feresa) return {};
       return {
+        id: `check-${session_id}`,
         worktree: seed.deleteChecks?.[session_id] ?? {
           path: session.workdir,
           branch: worktree.branch,
