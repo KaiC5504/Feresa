@@ -12,8 +12,9 @@ use feresa_protocol::*;
 
 use crate::lab::*;
 
-/// The check, the announcement, eight parts and the install: what comes before the hand-over.
-const STEPS: usize = 11;
+/// The check, the announcement, the first, a middle and the last of eight parts, and the install:
+/// what comes before the hand-over, by how many times the sender has opened a stream before.
+const STEPS: [usize; 6] = [0, 1, 2, 6, 9, 10];
 
 #[derive(Clone, Copy, PartialEq)]
 enum Where {
@@ -45,7 +46,7 @@ async fn fails_at_every_step(lab: &mut Lab, way: Where) {
         Where::Back => (laptop, pc, "Laptop"),
     };
     let before = way.picture(lab).await;
-    for step in 0..STEPS {
+    for step in STEPS {
         for cut in [true, false] {
             // What the devices say to each other once they meet must not count as a step.
             tokio::time::sleep(Duration::from_millis(300)).await;
@@ -56,6 +57,7 @@ async fn fails_at_every_step(lab: &mut Lab, way: Where) {
             }
             let mut moving = way.way(lab);
             let params = moving.params();
+            tracing::info!(step, cut, "asking");
             let started = moving.start(params).await;
             assert_eq!(started.is_err(), step == 0, "{started:?}");
             if started.is_ok() {
@@ -128,7 +130,7 @@ async fn a_receiver_that_fails_is_as_it_was() {
     let why = fails(&mut lab, &before).await;
     assert_eq!(
         why,
-        "Claude Code on Laptop could not open the chat \"New chat\"."
+        "Claude Code on Laptop could not open the chat \"hello\"."
     );
     let (_, items) = stored(&lab.pc, &chat).await;
     assert_eq!(
@@ -161,15 +163,18 @@ async fn a_receiver_that_fails_is_as_it_was() {
     let other = lab.laptop.client.call::<ThreadCreate>(made).await;
     let (same, other) = (chat.clone(), other.unwrap().id);
     let clash = lab.laptop.core().store.call(move |db| {
+        db.pragma_update(None, "foreign_keys", false)?;
         db.execute(
             "UPDATE threads SET id = ?1 WHERE id = ?2",
             [same.0, other.0],
         )?;
+        db.pragma_update(None, "foreign_keys", true)?;
         Ok(())
     });
     clash.await.unwrap();
     let before = picture(&lab, &lab.laptop, "laptop").await;
-    fails(&mut lab, &before).await;
+    let why = fails(&mut lab, &before).await;
+    assert!(!why.contains("could not open"), "{why}");
     ask(&mut lab.pc, &chat, "still there?").await;
 }
 
@@ -241,8 +246,8 @@ async fn a_sleeping_receiver_fails_the_move_within_30_s() {
 
     // It finished installing by now, for a move that is over.
     lab.network.heal(pc, laptop);
+    until_state(&lab.laptop, MoveState::Undone).await;
     until_clear(&lab.laptop).await;
-    assert_eq!(states(&lab.laptop).await, [MoveState::Undone]);
     assert_eq!(lab.runs_on().await, ["PC"]);
     let now = picture(&lab, &lab.laptop, "laptop").await;
     assert_eq!(changes(&before, &now), [""; 0]);

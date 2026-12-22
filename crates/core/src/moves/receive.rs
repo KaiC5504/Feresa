@@ -417,6 +417,7 @@ async fn land(core: &Arc<Core>, coming: &mut Coming, arriving: &Arriving) -> Res
         folder: landed.folder,
         branch: landed.branch,
         made_branch: landed.made_branch,
+        left: landed.left,
     });
     let mut saving = coming.clone();
     let saved = core.commit(move |db, out| {
@@ -642,6 +643,7 @@ pub(super) async fn arrive(core: &Arc<Core>, coming: Coming, above: u64) -> anyh
             folder: landed.folder,
             branch: landed.branch,
             made_branch: landed.made_branch,
+            left: landed.left,
             undo: record.get().work.context("the landing left no record")?,
         };
         let to_wake = coming.clone();

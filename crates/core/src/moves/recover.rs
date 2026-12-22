@@ -1,5 +1,6 @@
 //! Moves that a core left unfinished, and which of two devices keeps a session that both have.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,8 +16,9 @@ use super::receive::{arrive, go, wake};
 use super::send::{self, OUTGOING_DIR, call_off, goes_on, tell_of_the_end, tell_to_go};
 use super::undo::{give_up, keep_undoing, tidy};
 use super::wire::{Answer, Ask};
-use super::{delete_folder, plan};
+use super::{delete_folder, plan, work};
 use crate::Core;
+use crate::git;
 use crate::router::{conflict, internal, not_found};
 use crate::session_work::not_here;
 use crate::store::moves::{self as store, MoveRow, MoveState};
@@ -44,15 +46,30 @@ pub(crate) async fn recover(core: &Arc<Core>) {
             if let Some(leaving) = read::<plan::Outgoing>(row) {
                 take_up(core, leaving).await;
             }
-        } else if row.state == MoveState::Receiving
-            || read::<plan::Incoming>(row.clone()).is_some_and(|it| it.plan.undoing)
-        {
-            // Without it being ready here the other device cannot have handed the session over.
-            keep_undoing(core, &row.id);
+        } else if let Some(coming) = read::<plan::Incoming>(row) {
+            if let Some(target) = &coming.plan.target {
+                clear_locks(target.repo()).await;
+            }
+            // Before it is ready here the other device cannot have handed the session over.
+            if coming.state == MoveState::Receiving || coming.plan.undoing {
+                keep_undoing(core, &coming.id);
+            }
         }
     }
     if let Err(err) = tidy(core).await {
         tracing::error!("cannot clear what is left of earlier moves: {err:#}");
+    }
+}
+
+/// Gives git back what a landing cut off had locked.
+async fn clear_locks(repo: &Path) {
+    if !git::is_repo(repo) {
+        return;
+    }
+    match work::clear_locks(repo).await {
+        Ok(left) if left.is_empty() => {}
+        Ok(left) => tracing::warn!("a move left {}", left.join(", ")),
+        Err(err) => tracing::warn!("cannot look for what a move locked: {err:#}"),
     }
 }
 

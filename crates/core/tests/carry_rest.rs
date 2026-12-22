@@ -889,6 +889,7 @@ fn same(landed: &Landed) -> Landed {
         folder: landed.folder.clone(),
         branch: landed.branch.clone(),
         made_branch: landed.made_branch,
+        left: Vec::new(),
         undo: landed.undo.clone(),
     }
 }

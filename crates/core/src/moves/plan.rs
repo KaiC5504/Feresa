@@ -79,6 +79,9 @@ pub(super) struct Landed {
     pub folder: PathBuf,
     pub branch: String,
     pub made_branch: bool,
+    /// What the landing could not clear away after itself.
+    #[serde(default)]
+    pub left: Vec<String>,
 }
 
 /// A move with what this side keeps of it.

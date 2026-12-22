@@ -419,7 +419,7 @@ pub async fn picture(lab: &Lab, device: &Device, name: &str) -> BTreeMap<String,
     let rows = device.core().store.call(|db| {
         let mut rows = Vec::new();
         for table in ["projects", "sessions", "threads", "items", "terminals"] {
-            let mut read = db.prepare(&format!("SELECT * FROM {table} ORDER BY id"))?;
+            let mut read = db.prepare(&format!("SELECT * FROM {table} ORDER BY 1, 2"))?;
             let columns = read.column_count();
             let found = read.query_map([], |row| {
                 let values = (0..columns).map(|at| row.get_ref(at).map(|it| format!("{it:?}")));
@@ -619,10 +619,14 @@ pub fn git(folder: &Path, args: &[&str]) -> String {
         )
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_OPTIONAL_LOCKS", "0")
-        .stdin(Stdio::null());
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
-    let output = command.output().unwrap();
+    // Its pipes would otherwise go to an agent that starts at the same moment, and stay open.
+    let git = feresa_agents::spawn_alone_std(&mut command).unwrap();
+    let output = git.wait_with_output().unwrap();
     assert!(
         output.status.success(),
         "git {args:?}: {}",

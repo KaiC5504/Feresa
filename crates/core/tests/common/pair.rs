@@ -17,7 +17,8 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
-const TIMEOUT: Duration = Duration::from_secs(20);
+/// For a machine at its limit: nothing waits this long otherwise.
+const TIMEOUT: Duration = Duration::from_secs(60);
 
 /// One of the owner's devices: a core on a data folder of its own, and a window on it.
 pub struct Device {

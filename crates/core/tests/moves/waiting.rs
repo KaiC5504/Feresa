@@ -5,8 +5,10 @@ use feresa_protocol::*;
 use crate::lab::*;
 use crate::pair::Device;
 
-/// A turn of ten seconds that asks nothing.
-const A_WHILE: &str = "compact slowly";
+/// A turn of twenty seconds that asks nothing.
+const A_WHILE: &str = "compact slowly 80";
+/// One that only a stop ends in time.
+const FOR_LONG: &str = "compact slowly 4000";
 /// A turn that soon asks to run a command, and waits for the answer.
 const ASKS: &str = "count to 500 slowly";
 
@@ -55,7 +57,8 @@ async fn other_chats_wait_or_stop() {
         ask(&mut lab.pc, &asks, "hello").await;
         let other = lab.new_chat().await;
         ask(&mut lab.pc, &other, "hello").await;
-        send(&mut lab.pc, &other, A_WHILE).await;
+        let waits = running == MoveRunning::Wait;
+        send(&mut lab.pc, &other, if waits { A_WHILE } else { FOR_LONG }).await;
         until_status(&lab.pc, &other, ThreadStatus::Running).await;
 
         let mut way = lab.there();
@@ -72,7 +75,6 @@ async fn other_chats_wait_or_stop() {
 
         params.running = Some(running);
         let begun = way.start(params).await.unwrap();
-        let waits = running == MoveRunning::Wait;
         assert_eq!(begun.phase == MovePhase::Waiting, waits, "{begun:?}");
         way.until(MovePhase::Done).await;
         let items = stored_until(&lab.laptop, &other, "it never rested", |status, _| {

@@ -100,7 +100,7 @@ async fn a_sender_that_ends_before_the_hand_over_keeps_the_session() {
 async fn a_waiting_move_ends_with_the_core() {
     let mut lab = answered_once().await;
     let chat = lab.thread.clone();
-    let sent = send(&mut lab.pc, &chat, "count to 8 slowly").await;
+    let sent = send(&mut lab.pc, &chat, "count to 30 slowly").await;
     let mut way = lab.there();
     let mut params = way.params();
     params.running = Some(MoveRunning::Wait);

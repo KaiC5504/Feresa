@@ -6,7 +6,7 @@
 //! 10 it asks to run `echo hi` and counts on while the answer is out; once answered it runs the
 //! command and starts a background agent that ends `FAKE_CLAUDE_TASK_MS` (20,000) after it
 //! started. The turn ends at `N` once the answer has come. `compact slowly` compacts the
-//! conversation, which takes 40 intervals. `draft an issue` calls `draft_issue` on the `feresa`
+//! conversation, which takes 40 intervals, or N with `compact slowly N`. `draft an issue` calls `draft_issue` on the `feresa`
 //! server of `--mcp-config`, as Claude Code would, and shows the call and its answer;
 //! `propose a batch` calls `propose_issue_batch` there with issues 1 and 2. Any other
 //! message is answered `ok`, as is the turn a resumed process carries on by itself, which starts
@@ -308,6 +308,15 @@ fn exchange(
     let mut line = String::new();
     stdout.read_line(&mut line)?;
     serde_json::from_str(&line).map_err(io::Error::other)
+}
+
+/// How many intervals `compact slowly` takes.
+fn compaction(text: &str) -> Option<u32> {
+    let text = text.trim().to_ascii_lowercase();
+    match text.strip_prefix("compact slowly")?.trim() {
+        "" => Some(COMPACT_TICKS),
+        ticks => ticks.parse().ok(),
+    }
 }
 
 /// `count to 30 slowly` gives 30.
@@ -617,14 +626,14 @@ impl Fake {
             "index": 0,
             "content_block": {"type": "text", "text": ""},
         })));
-        if message.text.trim().eq_ignore_ascii_case("compact slowly") {
+        if let Some(ticks) = compaction(&message.text) {
             emit(&json!({
                 "type": "system",
                 "subtype": "status",
                 "status": "compacting",
                 "session_id": self.session,
             }));
-            self.compact = Some((turn, Instant::now() + self.interval * COMPACT_TICKS));
+            self.compact = Some((turn, Instant::now() + self.interval * ticks));
             return;
         }
         match count_to(&message.text) {

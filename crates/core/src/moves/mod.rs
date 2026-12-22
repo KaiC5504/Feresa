@@ -44,7 +44,7 @@ const TELL_EVERY: Duration = Duration::from_millis(250);
 pub(crate) async fn answer(core: Arc<Core>, from: DeviceId, ask: Ask) -> Answer {
     match ask {
         Ask::Check(check) => check::answer(&core, check).await,
-        Ask::Prepare(prepare) => receive::prepare(&core, from, prepare).await,
+        Ask::Prepare(prepare) => receive::prepare(&core, from, *prepare).await,
         Ask::Install { move_id } => receive::install(&core, &from, &move_id).await,
         Ask::Go { move_id } => receive::go(&core, &from, &move_id).await,
         Ask::Cancel { move_id } => undo::cancel(&core, &from, &move_id).await,

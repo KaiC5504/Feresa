@@ -388,7 +388,7 @@ async fn carry(
     core.moving.track(leaving.shown());
 
     let prepare = packed.prepare(leaving);
-    match ask(core, leaving, Ask::Prepare(prepare)).await? {
+    match ask(core, leaving, Ask::Prepare(Box::new(prepare))).await? {
         Answer::Prepared(_) => {}
         Answer::Refused(why) => return stopped(why),
         _ => return stopped(format!("{name} gave an answer that makes no sense.")),
