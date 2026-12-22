@@ -1167,6 +1167,55 @@ describe("deleting a worktree session", () => {
     dialog.getByRole("button", { name: "Delete session" });
   });
 
+  it("a_press_before_the_check_answers_deletes_at_once_and_agrees_to_no_loss", async () => {
+    const check = { path: "D:\\wt\\notify", branch: "notify", uncommitted: 3, unbranched: 0, unpushed: 0, merged: true, branch_kept: false };
+    const { conn, view } = show({ ...fixtures, deleteChecks: { toast: check } });
+    hold(conn, "session.delete_check");
+    await settle();
+    const dialog = await ask(view, /Windows toast when done/);
+    fireEvent.click(dialog.getByRole("button", { name: "Delete session" }));
+    expect(view.queryByRole("dialog")).toBeNull();
+    await settle();
+    expect(called(conn, "session.delete").map((c) => c.params)).toEqual([{ session_id: "toast", delete_branch: true }]);
+  });
+
+  it("a_press_aimed_at_delete_session_does_not_land_on_delete_anyway", async () => {
+    const check = { path: "D:\\wt\\notify", branch: "notify", uncommitted: 3, unbranched: 0, unpushed: 0, merged: true, branch_kept: false };
+    const { conn, view } = show({ ...fixtures, deleteChecks: { toast: check } });
+    const release = hold(conn, "session.delete_check");
+    await settle();
+    const dialog = await ask(view, /Windows toast when done/);
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    release();
+    await settle();
+    await settle();
+    const anyway = dialog.getByRole("button", { name: "Delete anyway" }) as HTMLButtonElement;
+    fireEvent.click(anyway);
+    expect(called(conn, "session.delete")).toHaveLength(0);
+    await waitFor(() => expect(anyway.disabled).toBe(false));
+    fireEvent.click(anyway);
+    await settle();
+    expect(called(conn, "session.delete").map((c) => c.params)).toEqual([
+      { session_id: "toast", delete_branch: true, agreed: "check-toast" },
+    ]);
+  });
+
+  it("unticking_the_branch_right_after_its_warning_leaves_the_button_working", async () => {
+    const check = { path: "D:\\wt\\notify", branch: "notify", uncommitted: 0, unbranched: 0, unpushed: 1, merged: false, branch_kept: false };
+    const { conn, view } = show({ ...fixtures, deleteChecks: { toast: check } });
+    const release = hold(conn, "session.delete_check");
+    await settle();
+    const dialog = await ask(view, /Windows toast when done/);
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    release();
+    await settle();
+    await settle();
+    fireEvent.click(dialog.getByRole("checkbox"));
+    fireEvent.click(dialog.getByRole("button", { name: "Delete session" }));
+    await settle();
+    expect(called(conn, "session.delete").map((c) => c.params)).toEqual([{ session_id: "toast" }]);
+  });
+
   it("the_dialog_and_the_session_go_on_the_click", async () => {
     const { conn, view } = show(fixtures);
     const release = hold(conn, "session.delete");

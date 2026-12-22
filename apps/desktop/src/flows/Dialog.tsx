@@ -1,4 +1,4 @@
-import { createResource, createSignal, createUniqueId, type JSX, Show } from "solid-js";
+import { createEffect, createResource, createSignal, createUniqueId, type JSX, on, onCleanup, Show } from "solid-js";
 import type { DeleteCheck } from "../protocol/DeleteCheck";
 import type { Session } from "../protocol/Session";
 import { type DeleteOptions, messageOf } from "../state/app";
@@ -152,7 +152,15 @@ export function RenameDialog(props: {
 
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
-/** Deleting a session in a worktree Feresa made: says what would be lost before the folder goes. */
+/** A check quicker than this answers before anyone has aimed at the button. */
+const AIMED_MS = 300;
+/** How long "Delete anyway" takes no click after it replaced "Delete session" under the pointer. */
+const REREAD_MS = 600;
+
+/**
+ * Deleting a session in a worktree Feresa made: says what would be lost before the folder goes. A
+ * press before the check answers agrees to no loss, so the core refuses if there is any.
+ */
 export function DeleteWorktreeDialog(props: {
   session: Session;
   check(): Promise<DeleteCheck>;
@@ -180,6 +188,18 @@ export function DeleteWorktreeDialog(props: {
   };
   const failed = () => (check.state === "errored" ? messageOf(check.error) : unreadable());
 
+  const opened = Date.now();
+  const [reread, setReread] = createSignal(false);
+  createEffect(
+    on(wouldLose, (loses) => {
+      const swapped = loses && Date.now() - opened >= AIMED_MS;
+      setReread(swapped);
+      if (!swapped) return;
+      const timer = setTimeout(() => setReread(false), REREAD_MS);
+      onCleanup(() => clearTimeout(timer));
+    }),
+  );
+
   function confirm() {
     props.onDelete({
       deleteBranch: deletesBranch(),
@@ -203,7 +223,7 @@ export function DeleteWorktreeDialog(props: {
               when={!unchecked()}
               fallback={<Button onClick={() => void refetch()}>Check again</Button>}
             >
-              <Button disabled={check.loading} onClick={confirm}>
+              <Button disabled={reread()} onClick={confirm}>
                 {wouldLose() ? "Delete anyway" : "Delete session"}
               </Button>
             </Show>
