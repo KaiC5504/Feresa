@@ -7,7 +7,7 @@ use std::time::Duration;
 use anyhow::Context;
 
 use super::carried::{
-    self, FilesUndo, Hashes, Install, Limits, MB, Packed, Replaces, link_on_the_way,
+    self, FilesUndo, Hashes, Install, Limits, MB, Packed, Replaces, is_waiting, link_on_the_way,
 };
 use super::is_signing_key;
 use crate::git;
@@ -54,6 +54,10 @@ pub async fn pick(folder: &Path) -> anyhow::Result<Picked> {
     let listed = String::from_utf8_lossy(&said.stdout);
     let listed: Vec<_> = listed.split('\0').filter(|path| !path.is_empty()).collect();
     for path in &listed {
+        // What an install or an undo is doing here, or had to leave.
+        if path.split('/').next().is_some_and(is_waiting) {
+            continue;
+        }
         if let Some(name) = path.strip_suffix('/') {
             // Git also lists a folder that merely has nothing but ignored files in it, and then
             // those one by one.

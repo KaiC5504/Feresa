@@ -10,6 +10,7 @@ use super::disk::{
     There, copy_file, delete, gone, is, is_real_folder, is_same, link_on_the_way, look, names_in,
     no_link_on_the_way, numbered, patiently, state,
 };
+use super::waiting::{clear_leftovers, close, is_waiting};
 use super::{
     BEGUN, Entry, FilesUndo, FilesUndone, LINKS, MovedOut, OUTCOME, PLACING, Placed, TAKEN_OUT,
     step,
@@ -19,10 +20,19 @@ use crate::moves::exchange::{patiently_blocking, put, there};
 impl FilesUndo {
     /// Puts everything back as it was, except for what was changed since. After an install that
     /// never began it does nothing, and a second time it only answers the same again; after an
-    /// error it can be run again.
+    /// error it can be run again. Like every run it first clears away folders that undos of
+    /// earlier moves had to leave in the root, and names those it cannot.
     pub fn undo(&self) -> anyhow::Result<FilesUndone> {
-        let mut undone = self.outcome()?;
+        let leftovers = clear_leftovers(&self.root)?;
         let begun = self.aside.join(BEGUN);
+        if !begun.exists() {
+            // Empty when the run that cleared it was cut off right at the end.
+            let _ = fs::remove_dir(self.waiting());
+        }
+        let mut undone = self.outcome()?;
+        for folder in leftovers {
+            add(&mut undone.left, folder.display().to_string());
+        }
         if !begun.exists() {
             return Ok(undone);
         }
@@ -62,11 +72,6 @@ impl FilesUndo {
             }
         }
         Ok(now)
-    }
-
-    /// Where files are before they are in place, on the same drive as that.
-    pub(super) fn waiting(&self) -> PathBuf {
-        self.root.join(format!(".feresa-{}", self.id))
     }
 
     /// Where a new file is until it is in place.
@@ -121,6 +126,12 @@ impl FilesUndo {
             Err(err) if err.kind() == ErrorKind::NotFound => FilesUndone::default(),
             Err(err) => return Err(err).with_context(|| format!("reading {}", saved.display())),
         };
+        // Folders a later run cleared away.
+        undone.left.retain(|left| {
+            let left = Path::new(left);
+            let name = left.file_name().and_then(|name| name.to_str());
+            !left.is_absolute() || !name.is_some_and(is_waiting) || there(left)
+        });
         // One kept just before a crash is there without having been written down.
         for at in 0..self.files.len() {
             for kept in self.changed(at)? {
@@ -185,13 +196,12 @@ impl FilesUndo {
             }
         }
         let _ = fs::remove_dir(&trial);
-        match patiently(|| gone(fs::remove_dir(&waiting))) {
-            Err(err) if is(&err, ErrorKind::DirectoryNotEmpty) => {
-                add(&mut undone.left, waiting.display().to_string());
-                self.save(undone)
-            }
-            done => done.with_context(|| format!("deleting {}", waiting.display())),
+        if !close(&waiting)? {
+            add(&mut undone.left, waiting.display().to_string());
+            self.save(undone)?;
+            self.leave_waiting()?;
         }
+        Ok(())
     }
 
     fn take_out(&self, at: usize, undone: &mut FilesUndone) -> anyhow::Result<()> {
@@ -201,7 +211,7 @@ impl FilesUndo {
         if link_on_the_way(&self.root, &placed.path)?.is_some() {
             return self.leave(at, undone);
         }
-        if is_same(&ours, &file)? {
+        if self.is_second_name(&ours, &file)? {
             // In place, only cut off before its first name was taken away.
             if delete(&ours).is_err() {
                 return self.leave(at, undone);
@@ -215,7 +225,7 @@ impl FilesUndo {
                 (Some(There::Nothing), None) => return Ok(()),
                 _ => return self.leave(at, undone),
             }
-            fs::create_dir_all(self.waiting())?;
+            self.open_waiting()?;
             if let Some(was) = &placed.was
                 && !there(&self.replaced(at))
             {
@@ -280,6 +290,10 @@ impl FilesUndo {
         }
     }
 
+    fn is_second_name(&self, one: &Path, other: &Path) -> anyhow::Result<bool> {
+        Ok(self.has_links() && is_same(one, other)?)
+    }
+
     fn is_ours(&self, at: usize, there: &There) -> bool {
         matches!(there, There::File(hash) if *hash == self.files[at].sha256)
     }
@@ -308,7 +322,7 @@ impl FilesUndo {
         let path = &self.files[at].path;
         let file = self.root.join(path);
         // A run cut off may have done it before.
-        if !is_same(from, &file)? {
+        if !self.is_second_name(from, &file)? {
             if link_on_the_way(&self.root, path)?.is_some()
                 || !file.parent().is_some_and(is_real_folder)
             {
