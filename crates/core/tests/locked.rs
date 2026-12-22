@@ -1020,8 +1020,8 @@ async fn an_agent_and_a_shell_left_running_in_a_locked_session_are_ended_by_the_
     let (lab, running, mut client) = Lab::fake().await;
     client.send(&lab.thread, "count to 500 slowly").await;
     client
-        .chat_until(&lab.thread, "the count starts", |chat| {
-            chat.thread.status == ThreadStatus::Running
+        .chat_until(&lab.thread, "the count asks", |chat| {
+            chat.thread.status == ThreadStatus::NeedsApproval
         })
         .await;
     client.terminal(&lab.session).await;
@@ -1035,7 +1035,7 @@ async fn an_agent_and_a_shell_left_running_in_a_locked_session_are_ended_by_the_
     let (status, _) = lab.stored(&running).await;
     assert_eq!(
         status,
-        ThreadStatus::Running,
+        ThreadStatus::NeedsApproval,
         "the turn is left to carry on"
     );
     running.stop(Stop::Quit).await;
