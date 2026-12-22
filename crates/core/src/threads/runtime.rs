@@ -84,6 +84,18 @@ enum Cut<'a> {
     Locked,
 }
 
+/// The owner's message as it is sent again: its text and the images stored with it.
+type Message = (ItemId, String, Vec<ImageRef>);
+
+fn message(item: &Item) -> Option<Message> {
+    match &item.body {
+        ItemBody::UserMessage { text, images, .. } => {
+            Some((item.id.clone(), text.clone(), images.clone()))
+        }
+        _ => None,
+    }
+}
+
 struct ThreadTask {
     core: Arc<Core>,
     id: ThreadId,
@@ -313,16 +325,12 @@ impl ThreadTask {
     }
 
     /// Nothing the chat shows as going on outlived its agent; a turn that was under way carries
-    /// on, and a message a lock held back is sent.
+    /// on.
     async fn pick_up(&mut self, cut: Cut<'_>) {
         let interrupted = threads::UNDER_WAY.contains(&self.state.status);
         self.agent_state_ended().await;
         if interrupted {
             self.carry_on(cut).await;
-        } else if self.state.status == ThreadStatus::Idle
-            && self.last_messages().any(|(_, queued)| queued)
-        {
-            self.send_held_back().await;
         }
     }
 
@@ -485,6 +493,14 @@ impl ThreadTask {
                 Err(err) if works && self.asleep => return command.refuse(err),
                 // Whatever reaches the agent still does, a stop above all; a start asks again.
                 Err(_) => {}
+            }
+        }
+        // Not as the chat loads: the command it loads for may be the stop.
+        if (works || reads) && !self.asleep && self.agent.is_none() {
+            if matches!(command, Command::Stop { .. }) {
+                self.take_back_held().await;
+            } else {
+                self.send_held_back().await;
             }
         }
         match command {
@@ -700,7 +716,7 @@ impl ThreadTask {
             ThreadEvent::Status { .. } => {
                 let lived_on = std::mem::take(&mut self.cut_off);
                 if lived_on {
-                    self.unqueue(None).await;
+                    self.passed_on().await;
                     if !self.busy && self.agent.is_some() {
                         self.set_idle(true);
                     }
@@ -724,7 +740,7 @@ impl ThreadTask {
         self.busy = false;
         // A turn cut off by its program's death took in none of the messages behind it.
         if !self.cut_off {
-            self.unqueue(None).await;
+            self.passed_on().await;
         }
         self.save().await;
         if outcome == TurnOutcome::Completed {
@@ -734,6 +750,10 @@ impl ThreadTask {
         // Off the thread's task, so git and gh never hold up the chat.
         let (core, session_id) = (self.core.clone(), self.session_id.clone());
         tokio::spawn(async move {
+            // Both write to the session, whose row is packed once it is locked.
+            let Ok((_, _working)) = core.work_in(&session_id).await else {
+                return;
+            };
             if let Err(err) = session_handlers::refresh_branch(&core, session_id.clone()).await {
                 tracing::warn!("reading the session's branch failed: {err:#}");
             }
@@ -958,7 +978,7 @@ impl ThreadTask {
         self.notice(NoticeKind::Resumed, message).await;
         self.resumes += 1;
         self.busy = true;
-        self.launch(&driver, true).await;
+        self.launch(&driver, true, &[]).await;
     }
 
     /// The agent no longer has its side of the conversation, so resuming cannot work. Feresa's
@@ -1021,8 +1041,14 @@ impl ThreadTask {
         self.alert(AlertKind::Failed, None, message).await;
     }
 
-    /// Starts the agent; when it cannot start, the thread is failed and says why.
-    async fn launch(&mut self, driver: &Arc<dyn AgentDriver>, continue_interrupted: bool) -> bool {
+    /// Starts the agent, to be given `messages`; when it cannot start, the thread is failed and
+    /// says why.
+    async fn launch(
+        &mut self,
+        driver: &Arc<dyn AgentDriver>,
+        continue_interrupted: bool,
+        messages: &[ItemId],
+    ) -> bool {
         let status = if continue_interrupted {
             ThreadStatus::Resuming
         } else {
@@ -1039,7 +1065,7 @@ impl ThreadTask {
                 false
             }
             Err(NotStarted::NotHere(_)) => {
-                self.hold_back().await;
+                self.wait_for_session(messages).await;
                 false
             }
             Err(NotStarted::Failed(err)) => {
@@ -1322,6 +1348,7 @@ impl ThreadTask {
                 mentions,
                 attachments,
                 queued: behind,
+                held_back: false,
             },
         };
         // Attachments follow the typed text after a blank line, as `@` references; a name made
@@ -1338,7 +1365,8 @@ impl ThreadTask {
         self.set_idle(false);
         if self.agent.is_none() {
             self.resumes = 0;
-            if !self.launch(&driver, false).await {
+            let message = std::slice::from_ref(&item_id);
+            if !self.launch(&driver, false, message).await {
                 return Ok(ThreadSendResult { item_id });
             }
         }
@@ -1353,6 +1381,8 @@ impl ThreadTask {
             if !was_busy && self.agent.is_some() {
                 self.set_idle(true);
             }
+            // The owner has the text back, to send again.
+            self.unqueue(Some(&item_id)).await;
             return Err(err);
         }
         // This message starts over from any that no agent took in.
@@ -1479,17 +1509,23 @@ impl ThreadTask {
             self.notice(NoticeKind::Resumed, notices::retrying(self.kind))
                 .await;
             self.busy = true;
-            self.launch(&driver, true).await;
+            self.launch(&driver, true, &[]).await;
             return Ok(Empty {});
         }
-        self.send_waiting(&driver).await?;
+        let waiting = self.waiting_messages();
+        self.send_again(&driver, waiting).await?;
         Ok(Empty {})
     }
 
-    /// Starts the agent on the messages no agent took in.
-    async fn send_waiting(&mut self, driver: &Arc<dyn AgentDriver>) -> Result<(), RpcError> {
+    /// Starts the agent on `messages`, oldest first, which no agent took in.
+    async fn send_again(
+        &mut self,
+        driver: &Arc<dyn AgentDriver>,
+        messages: Vec<Message>,
+    ) -> Result<(), RpcError> {
+        let ids: Vec<ItemId> = messages.iter().map(|(id, ..)| id.clone()).collect();
         let mut waiting = Vec::new();
-        for (item_id, text, refs) in self.waiting_messages() {
+        for (item_id, text, refs) in messages {
             let loaded = images::load(&self.core.config.data_dir, &self.id, &refs).await?;
             if loaded.len() < refs.len() {
                 self.notice(NoticeKind::Info, notices::image_missing())
@@ -1503,10 +1539,10 @@ impl ThreadTask {
             });
         }
         // The first starts the turn; the rest wait behind it, as when they were sent.
-        if let Some(Input::Send { item_id, .. }) = waiting.first() {
-            self.unqueue(Some(item_id)).await;
+        for (place, id) in ids.iter().enumerate() {
+            self.set_waiting(id, place > 0, false).await;
         }
-        if !self.launch(driver, false).await {
+        if !self.launch(driver, false, &ids).await {
             return Ok(());
         }
         if waiting.is_empty() {
@@ -1529,7 +1565,7 @@ impl ThreadTask {
     /// The messages at the end of the chat, past any notices, that no agent took in, oldest
     /// first. A turn that started is no answer: the Claude driver starts one the moment it is
     /// given a message, before Claude Code has read it.
-    fn waiting_messages(&self) -> Vec<(ItemId, String, Vec<ImageRef>)> {
+    fn waiting_messages(&self) -> Vec<Message> {
         let mut last: Vec<_> = self.last_messages().collect();
         if last.iter().any(|(_, queued)| *queued) {
             last.retain(|(_, queued)| *queued);
@@ -1539,12 +1575,7 @@ impl ThreadTask {
         }
         last.iter()
             .rev()
-            .filter_map(|(item, _)| match &item.body {
-                ItemBody::UserMessage { text, images, .. } => {
-                    Some((item.id.clone(), text.clone(), images.clone()))
-                }
-                _ => None,
-            })
+            .filter_map(|(item, _)| message(item))
             .collect()
     }
 
@@ -1572,12 +1603,9 @@ impl ThreadTask {
         let sent = self
             .last_messages()
             .find(|(_, queued)| !queued)
-            .map(|(item, _)| item.clone());
-        if let Some(mut item) = sent {
-            if let ItemBody::UserMessage { queued, .. } = &mut item.body {
-                *queued = true;
-            }
-            self.emit(ThreadEvent::Upsert { item }).await;
+            .map(|(item, _)| item.id.clone());
+        if let Some(id) = sent {
+            self.set_waiting(&id, true, false).await;
         }
     }
 
@@ -1897,18 +1925,40 @@ impl ThreadTask {
     /// Follow-ups sent during a turn have reached the agent once it ends, or `only` one has
     /// when the agent says it took it in.
     async fn unqueue(&mut self, only: Option<&ItemId>) {
-        let queued: Vec<Item> = self
+        let mut waiting = self.queued();
+        waiting.retain(|id| only.is_none_or(|only| id == only));
+        for id in waiting {
+            self.set_waiting(&id, false, false).await;
+        }
+    }
+
+    fn queued(&self) -> Vec<ItemId> {
+        self.state
+            .items
+            .iter()
+            .filter(|item| matches!(item.body, ItemBody::UserMessage { queued: true, .. }))
+            .map(|item| item.id.clone())
+            .collect()
+    }
+
+    /// Whether the message waits for the agent, and whether that is for a session that does not
+    /// run here.
+    async fn set_waiting(&mut self, id: &ItemId, queue: bool, hold: bool) {
+        let Some(mut item) = self
             .state
             .items
             .iter()
-            .filter(|item| only.is_none_or(|id| item.id == *id))
-            .filter(|item| matches!(item.body, ItemBody::UserMessage { queued: true, .. }))
+            .rfind(|item| item.id == *id)
             .cloned()
-            .collect();
-        for mut item in queued {
-            if let ItemBody::UserMessage { queued, .. } = &mut item.body {
-                *queued = false;
-            }
+        else {
+            return;
+        };
+        if let ItemBody::UserMessage {
+            queued, held_back, ..
+        } = &mut item.body
+            && (*queued, *held_back) != (queue, hold)
+        {
+            (*queued, *held_back) = (queue, hold);
             self.emit(ThreadEvent::Upsert { item }).await;
         }
     }

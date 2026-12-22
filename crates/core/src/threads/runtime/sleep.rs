@@ -3,10 +3,10 @@
 
 use feresa_agents::Input;
 use feresa_agents::driver::Output;
-use feresa_protocol::{RpcError, RunningKind, ThreadStatus};
+use feresa_protocol::{ItemBody, ItemId, RpcError, RunningKind, ThreadStatus};
 use tokio::time::Instant;
 
-use super::{KILL_WAIT, ThreadTask, is_waiting};
+use super::{KILL_WAIT, Message, ThreadTask, is_waiting, message};
 use crate::live::Owner;
 use crate::router::{internal, not_found};
 use crate::session_work::not_here;
@@ -40,18 +40,17 @@ impl ThreadTask {
     /// Saves the chat and ends its agent, leaving a turn this cuts off for whichever device runs
     /// the session next. False when the chat could not be saved.
     pub(super) async fn freeze(&mut self) -> bool {
+        let asleep = std::mem::replace(&mut self.asleep, true);
         self.end_agent().await;
         let mid_turn = self.busy || self.cut_off;
         self.set_idle(false);
         self.agent_state_ended().await;
         if mid_turn {
             self.lay_aside().await;
-        } else if !self.asleep
-            && !matches!(self.state.status, ThreadStatus::Idle | ThreadStatus::Failed)
+        } else if !asleep && !matches!(self.state.status, ThreadStatus::Idle | ThreadStatus::Failed)
         {
             self.set_status(ThreadStatus::Idle).await;
         }
-        self.asleep = true;
         self.save().await
     }
 
@@ -88,21 +87,66 @@ impl ThreadTask {
         }
     }
 
-    /// Queues the message a lock kept from the agent again, to be sent once the session may work.
-    pub(super) async fn hold_back(&mut self) {
+    /// The lock kept `messages` from the agent: they are sent once the session runs here.
+    pub(super) async fn wait_for_session(&mut self, messages: &[ItemId]) {
         self.busy = false;
         self.asleep = true;
-        self.requeue().await;
+        self.hold_back(messages).await;
         self.set_status(ThreadStatus::Idle).await;
         self.save().await;
     }
 
+    async fn hold_back(&mut self, messages: &[ItemId]) {
+        for id in messages {
+            self.set_waiting(id, true, true).await;
+        }
+    }
+
+    /// A turn is over, and its agent goes on with the messages behind it, unless a freeze is
+    /// ending that agent.
+    pub(super) async fn passed_on(&mut self) {
+        if self.asleep {
+            let behind = self.queued();
+            self.hold_back(&behind).await;
+        } else {
+            self.unqueue(None).await;
+        }
+    }
+
+    /// Only by the mark: a message queued without one is the owner's to send again.
+    fn held_back(&self) -> Vec<Message> {
+        self.state
+            .items
+            .iter()
+            .filter(|item| {
+                matches!(
+                    item.body,
+                    ItemBody::UserMessage {
+                        held_back: true,
+                        ..
+                    }
+                )
+            })
+            .filter_map(message)
+            .collect()
+    }
+
+    pub(super) async fn take_back_held(&mut self) {
+        for (id, ..) in self.held_back() {
+            self.unqueue(Some(&id)).await;
+        }
+    }
+
     pub(super) async fn send_held_back(&mut self) {
+        let held = self.held_back();
+        if held.is_empty() || self.state.status != ThreadStatus::Idle {
+            return;
+        }
         let Ok(driver) = self.driver().await else {
             return;
         };
         self.resumes = 0;
-        if let Err(err) = self.send_waiting(&driver).await {
+        if let Err(err) = self.send_again(&driver, held).await {
             tracing::warn!(thread = %self.id.0, "a message held back was not sent: {}", err.message);
         }
     }

@@ -90,13 +90,17 @@ impl Agent {
         .await;
     }
 
-    async fn turn_ends(&self) {
+    async fn turn_ends_as(&self, outcome: TurnOutcome) {
         self.say(Output::Event(ThreadEvent::TurnEnded {
             turn_id: TurnId("t1".into()),
-            outcome: TurnOutcome::Completed,
+            outcome,
             usage: None,
         }))
         .await;
+    }
+
+    async fn turn_ends(&self) {
+        self.turn_ends_as(TurnOutcome::Completed).await;
         self.say(Output::Event(ThreadEvent::Status {
             status: ThreadStatus::Idle,
         }))
@@ -766,6 +770,12 @@ fn queued(items: &[Item], id: &ItemId) -> Option<bool> {
         ItemBody::UserMessage { queued, .. } if item.id == *id => Some(*queued),
         _ => None,
     })
+}
+
+fn none_queued(items: &[Item]) -> bool {
+    !items
+        .iter()
+        .any(|item| matches!(item.body, ItemBody::UserMessage { queued: true, .. }))
 }
 
 fn notices(items: &[Item]) -> Vec<&str> {
@@ -1760,10 +1770,8 @@ async fn a_chat_starts_no_agent_beside_one_it_let_go_of() {
     running.stop(Stop::Quit).await;
 }
 
-/// The message was accepted, so it is neither lost nor shown as a failure: it is sent once the
-/// session may work again.
-#[tokio::test]
-async fn a_message_caught_by_the_lock_waits_for_the_session() {
+/// A session frozen while its chat looked for the agent's program to send this message.
+async fn caught_by_the_lock() -> (Lab, Script, RunningCore, ItemId) {
     let (driver, mut script) = Script::new();
     let (looking, found) = (Arc::new(Semaphore::new(0)), Arc::new(Semaphore::new(0)));
     let claude = Claude::Sought {
@@ -1785,16 +1793,211 @@ async fn a_message_caught_by_the_lock_waits_for_the_session() {
     assert_eq!(status, ThreadStatus::Idle);
     assert_eq!(queued(&items, &sent), Some(true));
     assert_eq!(items.len(), 1, "{items:#?}");
+    // For the cores after this one, which look for the program again.
+    found.add_permits(100);
+    (lab, script, running, sent)
+}
 
-    lab.put(&running, SessionPlace::Here).await;
-    let mut client = Client::connect(&running).await;
-    client.open(&lab.thread).await;
+/// The next agent starts on this message rather than on a turn cut off.
+async fn agent_is_sent(script: &mut Script, message: &ItemId) {
     let mut agent = script.agent().await;
     assert!(!agent.spec.continue_interrupted);
     agent
-        .until_input(|input| matches!(input, Input::Send { item_id, .. } if *item_id == sent))
+        .until_input(|input| matches!(input, Input::Send { item_id, .. } if item_id == message))
         .await;
     agent.obey();
+}
+
+/// The message was accepted, so it is neither lost nor shown as a failure: it is sent once the
+/// session may work again.
+#[tokio::test]
+async fn a_message_caught_by_the_lock_waits_for_the_session() {
+    let (lab, mut script, running, sent) = caught_by_the_lock().await;
+    lab.put(&running, SessionPlace::Here).await;
+    let mut client = Client::connect(&running).await;
+    client.open(&lab.thread).await;
+    agent_is_sent(&mut script, &sent).await;
+    running.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn a_message_caught_by_the_lock_is_still_sent_by_a_later_core() {
+    let (lab, mut script, running, sent) = caught_by_the_lock().await;
+    running.stop(Stop::Quit).await;
+    let running = lab.start().await;
+    let mut client = Client::connect(&running).await;
+    let chat = client.open(&lab.thread).await;
+    assert_eq!(queued(&chat.items, &sent), Some(true));
+    script.no_new_agent();
+    lab.put(&running, SessionPlace::Here).await;
+    client.open(&lab.thread).await;
+    agent_is_sent(&mut script, &sent).await;
+    running.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn a_stop_takes_back_a_message_a_lock_held() {
+    // With the chat open since before the unlock, and with it loaded by the stop.
+    for watched in [true, false] {
+        let (lab, mut script, running, sent) = caught_by_the_lock().await;
+        let mut client = Client::connect(&running).await;
+        if watched {
+            client.open(&lab.thread).await;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        lab.put(&running, SessionPlace::Here).await;
+        client
+            .call::<ThreadStop>(ThreadStopParams {
+                thread_id: lab.thread.clone(),
+            })
+            .await
+            .unwrap();
+        let chat = client.open(&lab.thread).await;
+        assert_eq!(queued(&chat.items, &sent), Some(false), "{watched}");
+        assert_eq!(chat.thread.status, ThreadStatus::Idle);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        script.no_new_agent();
+        running.stop(Stop::Quit).await;
+    }
+}
+
+/// The owner is told to try again and gets the text back, so it is not sent behind their back.
+#[tokio::test]
+async fn a_message_refused_as_the_agent_dies_is_not_sent_later() {
+    let (lab, mut script, running, mut client) = Lab::scripted().await;
+    client.send(&lab.thread, "Take your time").await;
+    let Agent { input, output, .. } = {
+        let agent = script.agent().await;
+        agent.turn_starts().await;
+        agent.turn_ends_as(TurnOutcome::Failed).await;
+        agent
+            .say(Output::Event(ThreadEvent::Upsert {
+                item: Item {
+                    id: ItemId("n1".into()),
+                    turn_id: None,
+                    parent_id: None,
+                    at_ms: 1,
+                    body: ItemBody::Notice {
+                        kind: NoticeKind::Info,
+                        text: "The turn is over".into(),
+                        compacted: None,
+                    },
+                },
+            }))
+            .await;
+        agent
+    };
+    client
+        .chat_until(&lab.thread, "the turn ends", |chat| {
+            !notices(&chat.items).is_empty()
+        })
+        .await;
+    drop(input);
+    let refused = client
+        .call::<ThreadSend>(message(&lab.thread, "And then this"))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused.message,
+        "The agent has just stopped. Try again in a moment."
+    );
+    let _ = output
+        .send(Output::Exited(Exit {
+            code: Some(1),
+            stderr_tail: String::new(),
+        }))
+        .await;
+    let chat = client
+        .chat_until(&lab.thread, "the agent is gone", |chat| {
+            chat.thread.status == ThreadStatus::Idle
+        })
+        .await;
+    assert!(none_queued(&chat.items), "{:#?}", chat.items);
+    running.stop(Stop::Quit).await;
+
+    let running = lab.start().await;
+    Client::connect(&running).await.open(&lab.thread).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    script.no_new_agent();
+    running.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn a_chat_stored_idle_with_a_queued_message_sends_nothing_by_itself() {
+    let (lab, mut script, running, mut client) = Lab::scripted().await;
+    client.send(&lab.thread, "Take your time").await;
+    let agent = script.agent().await;
+    agent.turn_starts().await;
+    let behind = client.send(&lab.thread, "And then this").await;
+    agent.obey();
+    lab.put(&running, moving()).await;
+    lab.freeze(&running).await.unwrap();
+    running.stop(Stop::Quit).await;
+
+    let running = lab.start().await;
+    lab.sql(&running, "UPDATE threads SET status = 'idle'")
+        .await;
+    lab.put(&running, SessionPlace::Here).await;
+    let mut client = Client::connect(&running).await;
+    let chat = client.open(&lab.thread).await;
+    assert_eq!(chat.thread.status, ThreadStatus::Idle);
+    assert_eq!(queued(&chat.items, &behind), Some(true));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    script.no_new_agent();
+    running.stop(Stop::Quit).await;
+}
+
+/// Stop, Send now or the turn's own end: the agent would go on with the message behind the turn,
+/// but is ended first.
+#[tokio::test]
+async fn a_message_behind_a_turn_that_ends_as_the_agent_is_ended_is_held_back() {
+    for outcome in [TurnOutcome::Stopped, TurnOutcome::Completed] {
+        let (lab, mut script, running, mut client) = Lab::scripted().await;
+        client.send(&lab.thread, "Take your time").await;
+        let mut agent = script.agent().await;
+        agent.turn_starts().await;
+        let behind = client.send(&lab.thread, "And then this").await;
+        lab.put(&running, moving()).await;
+        let freezing = lab.freezing(&running);
+        agent.until_input(|input| *input == Input::Kill).await;
+        agent.turn_ends_as(outcome).await;
+        agent.exits().await;
+        assert!(!freezing.await.unwrap().unwrap()[0].cut_off);
+        let (status, items) = lab.stored(&running).await;
+        assert_eq!(status, ThreadStatus::Idle);
+        assert_eq!(queued(&items, &behind), Some(true), "{outcome:?}");
+
+        lab.put(&running, SessionPlace::Here).await;
+        client.open(&lab.thread).await;
+        agent_is_sent(&mut script, &behind).await;
+        running.stop(Stop::Quit).await;
+    }
+}
+
+#[tokio::test]
+async fn a_turn_a_freeze_ends_starts_no_lookup_of_the_branch() {
+    let (lab, mut script, running, mut client) = Lab::scripted().await;
+    client.send(&lab.thread, "Take your time").await;
+    let mut agent = script.agent().await;
+    agent.turn_starts().await;
+    git(&lab.folder, &["checkout", "-q", "-b", "other"]);
+    lab.put(&running, moving()).await;
+    let freezing = lab.freezing(&running);
+    agent.until_input(|input| *input == Input::Kill).await;
+    agent.turn_ends_as(TurnOutcome::Stopped).await;
+    agent.exits().await;
+    freezing.await.unwrap().unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    // Not from a list of the sessions, which reads the branch itself.
+    let id = lab.session.clone();
+    let session = running
+        .core
+        .store
+        .call(move |db| sessions::get(db, &id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(session.branch.as_deref(), Some("main"));
     running.stop(Stop::Quit).await;
 }
 
