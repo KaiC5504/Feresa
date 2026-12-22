@@ -57,6 +57,16 @@ pub struct Way {
     pub is_top: bool,
 }
 
+/// What a page was asked to open.
+#[derive(Clone)]
+pub struct Asked {
+    pub id: String,
+    pub url: Url,
+    /// The owner typed or picked this address, which may then be a file on a server.
+    pub typed: bool,
+    pub scroll: Option<f64>,
+}
+
 #[derive(Default)]
 pub struct Page {
     /// None once the browser's process has died, until the page is made again.
@@ -65,6 +75,9 @@ pub struct Page {
     pub opener: Option<String>,
     /// What the shell was asked to load, until a document has taken the page over.
     asked: Option<String>,
+    /// Set until a document comes or its navigation ends, and only for a first try: a browser that
+    /// dies meanwhile is asked for it once more.
+    pub on_its_way: Option<Asked>,
     /// Another page can write into what shows here: nothing has loaded yet, or the page left for an
     /// empty one. It then has no address, lest one site's words stand under another's name.
     is_open_to_others: bool,
@@ -193,6 +206,7 @@ impl Page {
 
     /// Leaves the page empty at the address it was asked for, `refused` or empty itself.
     pub fn stay_blank(&mut self, refused: bool) {
+        self.on_its_way = None;
         self.navigation = None;
         self.left_blank = refused;
         self.failed = refused;
@@ -219,6 +233,9 @@ impl Page {
             Url::parse(&self.source()).is_ok_and(|shown| whole(&shown) == *refused)
         });
         let is_blank = self.is_blank();
+        if !is_blank {
+            self.on_its_way = None;
+        }
         self.has_guests = false;
         self.has_shown |= !is_blank;
         self.is_open_to_others = is_blank && !self.left_blank;
@@ -310,8 +327,19 @@ impl Page {
         let is_last = self.navigation == Some(navigation);
         if is_last {
             self.navigation = None;
+            self.on_its_way = None;
         }
         is_last
+    }
+
+    /// Its browser died. Gives what has to be asked for once more, and looks as if it still loads.
+    pub fn browser_died(&mut self) -> Option<Asked> {
+        self.lose_view();
+        let asked = self.on_its_way.take()?;
+        self.will_load(&asked.url);
+        self.scroll_to = asked.scroll;
+        self.gone = false;
+        Some(asked)
     }
 
     /// Its window is no use any more; what the interface sees stays.
@@ -726,6 +754,35 @@ mod tests {
             (page.address().as_str(), page.url().as_str()),
             (address, "http://b.example/")
         );
+    }
+
+    #[test]
+    fn a_page_on_its_way_is_asked_for_once_more_when_its_browser_dies() {
+        let asked = Asked {
+            id: "p".into(),
+            url: Url::parse("https://a.example/#b").unwrap(),
+            typed: true,
+            scroll: Some(40.0),
+        };
+        let on_its_way = || {
+            let mut page = Page::new(None, Servers::default(), None);
+            page.on_its_way = Some(asked.clone());
+            page.will_load(&asked.url);
+            page
+        };
+        let mut page = on_its_way();
+        let again = page.browser_died().expect("asked once more");
+        assert_eq!((again.url, again.typed), (asked.url.clone(), true));
+        let state = page.state("p", false);
+        assert_eq!((state.gone, state.loading), (false, true));
+        assert_eq!(page.scroll(), 40.0);
+        assert!(page.browser_died().is_none(), "not for ever");
+        assert!(page.state("p", false).gone);
+
+        let mut there = on_its_way();
+        there.navigation_ended(ASKED);
+        assert!(there.browser_died().is_none(), "it waits for a reload");
+        assert!(there.gone);
     }
 
     #[test]

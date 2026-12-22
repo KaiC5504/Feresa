@@ -34,7 +34,7 @@ use super::files::Servers;
 use super::find::Finder;
 use super::keyboard::Keyboard;
 use super::main_thread::{Reply, after, aside};
-use super::page::Page;
+use super::page::{Asked, Page};
 use super::process::Process;
 use super::sign_ins::SignIns;
 use super::view::Name;
@@ -78,21 +78,14 @@ enum Browser {
     },
 }
 
-/// What a page was asked to open.
-struct Asked {
-    id: String,
-    url: Url,
-    /// The owner typed or picked this address, which may then be a file on a server.
-    typed: bool,
-    scroll: Option<f64>,
-}
-
 pub struct Pages {
     app: AppHandle,
     folder: PathBuf,
     browser: Browser,
     /// The number of its last start, by which a late word of an earlier one is known.
     start: u64,
+    /// The one that died, which can take a moment to be gone.
+    ending: Option<Process>,
     pages: HashMap<String, Page>,
     front: Option<String>,
     area: Option<Rounded>,
@@ -144,6 +137,7 @@ impl Pages {
             folder,
             browser: Browser::Off,
             start: 0,
+            ending: None,
             pages: HashMap::new(),
             front: None,
             area: None,
@@ -236,7 +230,7 @@ impl Pages {
         }
         match made {
             Ok(()) => {
-                self.load(asked);
+                self.load(asked, again);
                 reply.send(Ok(()));
             }
             Err(err) => self.not_opened(&asked.id, err, &reply),
@@ -270,16 +264,17 @@ impl Pages {
         Ok(())
     }
 
-    fn load(&mut self, asked: Asked) {
+    fn load(&mut self, asked: Asked, again: bool) {
+        let Some(page) = self.pages.get_mut(&asked.id) else {
+            return;
+        };
+        page.on_its_way = again.then(|| asked.clone());
         let Asked {
             id,
             url,
             typed,
             scroll,
         } = asked;
-        let Some(page) = self.pages.get_mut(&id) else {
-            return;
-        };
         page.will_load(&url);
         page.scroll_to = scroll.filter(|down| *down > 0.0);
         page.gone = false;

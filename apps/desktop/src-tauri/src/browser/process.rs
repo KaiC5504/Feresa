@@ -56,6 +56,12 @@ impl Process {
     pub fn is_running(&self) -> bool {
         is_running(self.0.as_raw_handle())
     }
+
+    /// Never on the main thread.
+    pub fn wait_for_end(&self, within: Duration) {
+        // SAFETY: the handle is open as long as `self`.
+        unsafe { WaitForSingleObject(self.0.as_raw_handle(), within.as_millis() as u32) };
+    }
 }
 
 fn is_running(process: HANDLE) -> bool {

@@ -6,19 +6,21 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
+use tauri::async_runtime;
 use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2;
 use wry::WebViewExtWindows;
 
 use super::{Browser, Pages, here};
 use crate::browser::cookies::{self, Cookie};
 use crate::browser::downloads::Downloads;
-use crate::browser::main_thread::{Last, after, aside};
+use crate::browser::main_thread::{Last, Reply, after, aside};
 use crate::browser::process::{self, Process};
 use crate::browser::sign_ins::{self, Found};
 use crate::browser::zoom::Zooms;
 use crate::browser::{cdp, tell_notice, view};
 
 const RESTORES_WITHIN: Duration = Duration::from_secs(10);
+const ENDS_WITHIN: Duration = Duration::from_secs(5);
 
 const PUT_BACK: &str = "Your sign-ins were put back from their backup.";
 const SIGN_IN_AGAIN: &str = "Some sites may ask you to sign in again.";
@@ -41,10 +43,14 @@ impl Pages {
                 let start = NEXT.fetch_add(1, Ordering::Relaxed);
                 self.start = start;
                 let (kept, zooms) = (self.sign_ins.kept(), self.zoom_file());
-                let folder = self.folder.clone();
+                let (folder, ending) = (self.folder.clone(), self.ending.take());
                 aside(
                     &self.app,
                     move || {
+                        if let Some(process) = ending {
+                            // A new one would join it and die with it.
+                            process.wait_for_end(ENDS_WITHIN);
+                        }
                         let found = sign_ins::find(&kept);
                         (found, Zooms::read(&zooms), process::can_live_in(&folder))
                     },
@@ -164,22 +170,34 @@ impl Pages {
         }
     }
 
-    /// Every page went with it. Each is made again when it is reloaded.
+    /// Every page went with it. Each is made again when it is reloaded, and at once if it was still
+    /// on its way: the browser can take a page while it ends.
     fn browser_died(&mut self) {
-        match &self.browser {
-            Browser::Off => return,
-            Browser::Starting { .. } => return self.not_started("The browser stopped."),
-            Browser::On { .. } => self.browser = Browser::Off,
+        if matches!(self.browser, Browser::Starting { .. }) {
+            return self.not_started("The browser stopped.");
         }
+        let Browser::On { process, .. } = std::mem::replace(&mut self.browser, Browser::Off) else {
+            return;
+        };
+        self.ending = Some(process);
+        let mut lost = Vec::new();
         let ids: Vec<String> = self.pages.keys().cloned().collect();
         for id in ids {
             self.end_asks(&id);
             if let Some(page) = self.pages.get_mut(&id) {
-                page.lose_view();
+                if self.exiting {
+                    page.lose_view();
+                } else {
+                    lost.extend(page.browser_died());
+                }
             }
             self.refresh(&id);
         }
         self.with_downloads(Downloads::browser_died);
+        for asked in lost {
+            let nobody = Reply::new(async_runtime::channel(1).0);
+            self.when_on(move |pages, on| pages.open_on(on, asked, false, nobody));
+        }
     }
 }
 
