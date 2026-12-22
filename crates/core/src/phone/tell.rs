@@ -10,7 +10,7 @@ use futures_util::future::join_all;
 use tokio::sync::watch;
 
 use super::cards::Plan;
-use super::push::{Apple, Push, PushError};
+use super::push::{Push, PushError};
 use super::secrets::AppleKey;
 use super::{PushPhone, PushTo};
 use crate::Core;
@@ -234,7 +234,12 @@ pub(crate) async fn test(core: &Arc<Core>) -> Result<Empty, RpcError> {
             continue;
         };
         let push = Push::test(&phone.key.0);
-        match core.phones.apple().send(key, &phone.app, token, &push).await {
+        match core
+            .phones
+            .apple()
+            .send(key, &phone.app, token, &push)
+            .await
+        {
             Ok(()) => reached = true,
             Err(err) => {
                 if err == PushError::Gone {
@@ -243,7 +248,7 @@ pub(crate) async fn test(core: &Arc<Core>) -> Result<Empty, RpcError> {
                 if let PushError::KeyRefused(why) = &err {
                     core.phones.set_push_problem(core, Some(why.clone())).await;
                 }
-                return Err(unavailable(&err.to_string()));
+                return Err(unavailable(err.to_string()));
             }
         }
     }

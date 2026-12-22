@@ -154,7 +154,8 @@ pub const MIGRATIONS: &[&str] = &[
         app_json TEXT NOT NULL,
         push_json TEXT NOT NULL,
         paired_ms INTEGER NOT NULL,
-        last_seen_ms INTEGER
+        last_seen_ms INTEGER,
+        told_json TEXT
     );
     CREATE TABLE phone_sends (
         id TEXT PRIMARY KEY,

@@ -7,12 +7,15 @@ use feresa_agents::host::LocalHost;
 use feresa_agents::{ClaudeDriver, Input, find_claude};
 use feresa_core::{CoreConfig, PhoneNet, Stop, TAPES_DIR};
 use feresa_phone_protocol::{
-    Answer, Answered, AskState, Event, Group, HomeSession, Mark, Reply, Request, Row, RowBody,
+    Answer, Answered, AskState, Event, Group, HomeSession, Mark, PushSetup, Reply, Request, Row,
+    RowBody,
 };
 use feresa_protocol::*;
 
 use super::common::fake_claude;
+use super::keys::{NAMED, new_key, set};
 use super::lab::{Agent, Lab, Link, Phone, Window, item, permission, read_code, start_core, text};
+use super::pushes::{DEVICE, FakeApple, setup, tell_pc};
 
 fn waiting(home: &[HomeSession]) -> Vec<&str> {
     let asks = home.iter().flat_map(HomeSession::waiting);
@@ -443,16 +446,20 @@ async fn older_rows_come_page_by_page() {
     lab.stop().await;
 }
 
-/// The agents live on in the host while one core hands over to the next, as in an update.
+/// The agents live on in the host while one core hands over to the next, as in an update, and
+/// the phone is not told of the same ask again.
 #[tokio::test]
 async fn asks_survive_a_restart_of_the_core() {
     let install = find_claude(Some(fake_claude())).await.unwrap();
     let dir = tempfile::tempdir().unwrap();
     let folders = tempfile::tempdir().unwrap();
     let host = LocalHost::new(Some(dir.path().join(TAPES_DIR)));
+    let mut apple = FakeApple::start().await;
+    let base = apple.base.clone();
     let config = || {
         let mut config = CoreConfig::new(dir.path().to_path_buf(), true);
         config.phone_net = PhoneNet::Local;
+        config.apple_push = Some(base.clone());
         config.host = Some(host.clone());
         let driver: Arc<dyn AgentDriver> = Arc::new(ClaudeDriver {
             install: install.clone(),
@@ -469,12 +476,22 @@ async fn asks_survive_a_restart_of_the_core() {
     let mut phone = Phone::new(&code).await;
     phone.pair(&code).await.unwrap();
     let mut link = phone.link().await;
+    set(&mut window, folders.path(), NAMED, &new_key(), None)
+        .await
+        .unwrap();
+    let push = PushSetup {
+        show_card: false,
+        ..setup()
+    };
+    tell_pc(&mut link, push).await;
     let mut home = link.watch_home().await;
     let thread = window.new_chat(&project.id, "Counts").await;
     window.send(&thread.id, "count to 12 slowly").await;
     link.home_until(&mut home, |home| !waiting(home).is_empty())
         .await;
     let ask = waiting(&home)[0].to_owned();
+    assert_eq!(apple.next().await.token, DEVICE);
+    apple.is_quiet().await;
     first.stop(Stop::Handover).await;
     assert_ne!(link.closed().await, super::NOT_PAIRED);
 
@@ -486,6 +503,7 @@ async fn asks_survive_a_restart_of_the_core() {
     let mut home = link.watch_home().await;
     link.home_until(&mut home, |home| waiting(home) == [ask.as_str()])
         .await;
+    apple.is_quiet().await;
     let reply = link.ask(give("a", &thread, &ask, Answer::Allow)).await;
     assert_eq!(reply, answered(AskState::Allowed, true));
     link.home_until(&mut home, |home| waiting(home).is_empty())

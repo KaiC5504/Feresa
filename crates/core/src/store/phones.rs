@@ -74,6 +74,24 @@ pub fn remove(db: &mut Connection, id: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// What a phone has been told, as `keep_plan` was given it.
+pub fn plan(db: &Connection, id: &str) -> anyhow::Result<Option<String>> {
+    let kept = db
+        .prepare_cached("SELECT told_json FROM phones WHERE id = ?1")?
+        .query_row([id], |row| row.get(0))
+        .optional()?;
+    Ok(kept.flatten())
+}
+
+/// A phone removed meanwhile stays removed.
+pub fn keep_plan(db: &Connection, id: &str, json: &str) -> anyhow::Result<()> {
+    db.execute(
+        "UPDATE phones SET told_json = ?2 WHERE id = ?1",
+        params![id, json],
+    )?;
+    Ok(())
+}
+
 /// What the answer kept under `id`, a phone's id and the answer's own with `/` between, came to.
 pub fn sent(db: &Connection, id: &str) -> anyhow::Result<Option<Answered>> {
     let json: Option<String> = db
@@ -122,6 +140,7 @@ mod tests {
             last_seen_ms: None,
         };
         save(&db, &phone).unwrap();
+        keep_plan(&db, "one", "told").unwrap();
         let renamed = Phone {
             name: "Mine".into(),
             last_seen_ms: Some(2),
@@ -129,6 +148,7 @@ mod tests {
         };
         save(&db, &renamed).unwrap();
         assert_eq!(list(&db).unwrap(), [renamed]);
+        assert_eq!(plan(&db, "one").unwrap().as_deref(), Some("told"));
         let result = Answered {
             state: AskState::Allowed,
             yours: true,
@@ -139,6 +159,8 @@ mod tests {
         keep_sent(&db, "oneother/c", &result, KEEP_SENDS_MS + 1).unwrap();
         assert_eq!(sent(&db, "one/a").unwrap(), None);
         remove(&mut db, "one").unwrap();
+        keep_plan(&db, "one", "late").unwrap();
+        assert_eq!(plan(&db, "one").unwrap(), None);
         assert!(list(&db).unwrap().is_empty());
         assert_eq!(sent(&db, "one/b").unwrap(), None);
         assert_eq!(sent(&db, "oneother/c").unwrap(), Some(result));

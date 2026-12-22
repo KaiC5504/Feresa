@@ -13,6 +13,7 @@ mod push;
 mod rows;
 mod secrets;
 mod talk;
+mod tell;
 
 use std::future::Future;
 use std::path::Path;
@@ -22,7 +23,7 @@ use std::time::Duration;
 use anyhow::Context;
 use feresa_phone_protocol::{AppInfo, CLOSE_NOT_PAIRED, PushSetup};
 use feresa_protocol::{
-    AlertKind, Empty, EventKind, Method, OnPhoneChanged, OnProjectChanged, OnProjectRemoved,
+    AlertKind, EventKind, Method, OnPhoneChanged, OnProjectChanged, OnProjectRemoved,
     OnSessionChanged, OnSessionRemoved, OnThreadAlert, OnThreadChanged, OnThreadEvent, PairedPhone,
     PhoneLink, PhoneStatus, Project, ProjectId, ProjectRemoved, PushKey, RpcError, ServerFrame,
     Session, SessionId, SessionRemoved, Thread, ThreadAlert, ThreadEventData, ThreadId,
@@ -41,8 +42,10 @@ use crate::store::{now_ms, phones as store};
 use awake::StayAwake;
 use home::Home;
 use pairing::Code;
+use push::Apple;
 pub(crate) use secrets::{AppleKey, is_apple_key};
 use secrets::{Key, Secrets};
+pub(crate) use tell::test as push_test;
 
 /// How long changes are gathered before a phone is told, so text that streams is not sent word
 /// by word.
@@ -80,6 +83,9 @@ pub(crate) struct Phones {
     home: watch::Sender<Home>,
     push_to: watch::Sender<Arc<PushTo>>,
     answering: answers::Answering,
+    /// Stands in for Apple's push service.
+    apple_base: Option<String>,
+    apple: OnceLock<Apple>,
 }
 
 #[derive(Default)]
@@ -114,7 +120,6 @@ pub(crate) struct PushTo {
 }
 
 #[derive(Clone)]
-#[expect(dead_code, reason = "phone/push.rs and phone/cards.rs read it")]
 pub(crate) struct PushPhone {
     pub id: String,
     pub app: AppInfo,
@@ -124,7 +129,7 @@ pub(crate) struct PushPhone {
 }
 
 impl Phones {
-    pub(crate) fn new(net: PhoneNet, code_life: Duration) -> Phones {
+    pub(crate) fn new(net: PhoneNet, code_life: Duration, apple_base: Option<String>) -> Phones {
         Phones {
             net,
             code_life,
@@ -137,6 +142,8 @@ impl Phones {
             home: watch::Sender::new(None),
             push_to: watch::Sender::default(),
             answering: answers::Answering::default(),
+            apple_base,
+            apple: OnceLock::new(),
         }
     }
 
@@ -165,6 +172,7 @@ impl Phones {
         self.tell_pushes();
         let settling = core.clone();
         self.spawn(async move { settling.phones.settle(&settling).await });
+        self.spawn(tell::keep(core.clone()));
         Ok(())
     }
 
@@ -423,13 +431,11 @@ impl Phones {
     }
 
     /// The owner's Apple key and every paired phone's push setup, whenever any of it changes.
-    #[expect(dead_code, reason = "phone/push.rs calls it")]
     pub(crate) fn push_to(&self) -> watch::Receiver<Arc<PushTo>> {
         self.push_to.subscribe()
     }
 
     /// Drops a token Apple says is gone; the phone sends a new one when it is next opened.
-    #[expect(dead_code, reason = "phone/push.rs calls it")]
     pub(crate) async fn drop_token(&self, core: &Arc<Core>, phone: &str, token: &str) {
         self.change_phone(core, phone, |phone| {
             let push = &mut phone.push;
@@ -442,7 +448,6 @@ impl Phones {
     }
 
     /// What Apple said is wrong with the owner's key, or that it now works.
-    #[expect(dead_code, reason = "phone/push.rs calls it")]
     pub(crate) async fn set_push_problem(&self, core: &Arc<Core>, problem: Option<String>) {
         let changed = {
             let mut state = self.lock();
@@ -453,6 +458,11 @@ impl Phones {
         if changed {
             self.announce(core).await;
         }
+    }
+
+    fn apple(&self) -> &Apple {
+        self.apple
+            .get_or_init(|| Apple::new(self.apple_base.clone()))
     }
 
     fn tell_pushes(&self) {
@@ -525,11 +535,6 @@ impl State {
     fn known(&mut self, id: &str) -> Option<&mut Known> {
         self.phones.iter_mut().find(|known| known.phone.id == id)
     }
-}
-
-/// Sends every paired phone a notification to show that pushes work.
-pub(crate) async fn push_test(_core: &Arc<Core>) -> Result<Empty, RpcError> {
-    Err(unavailable("Feresa cannot send notifications yet."))
 }
 
 /// The keys, and whether what was there could not be read. Then they start over: a link that

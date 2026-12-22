@@ -91,6 +91,8 @@ pub struct CoreConfig {
     pub phone_net: PhoneNet,
     /// How long a code to pair a phone with may be used.
     pub phone_code_life: Duration,
+    /// Stands in for Apple's push service; `None` is Apple itself.
+    pub apple_push: Option<String>,
 }
 
 impl CoreConfig {
@@ -119,6 +121,7 @@ impl CoreConfig {
             claude_releases: None,
             phone_net: PhoneNet::Off,
             phone_code_life: PHONE_CODE_LIFE,
+            apple_push: None,
         }
     }
 
@@ -363,7 +366,11 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
     let terminals = Terminals::new(config.data_dir.join(TERMINALS_DIR));
     let github_images = github::Images::new(config.data_dir.join("cache").join("github-images"));
     let claude_updates = ClaudeUpdates::new(config.claude_releases.clone());
-    let phones = Phones::new(config.phone_net, config.phone_code_life);
+    let phones = Phones::new(
+        config.phone_net,
+        config.phone_code_life,
+        config.apple_push.clone(),
+    );
     let core = Arc::new(Core {
         config,
         store,

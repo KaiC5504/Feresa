@@ -19,6 +19,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::cards::TOKEN_WAIT_MS;
+use super::secrets::AppleKey;
 
 /// Apple's limit on a push's body, in bytes.
 pub const MAX_BODY: usize = 4096;
@@ -33,12 +34,6 @@ const EXPIRED: &str = "ExpiredProviderToken";
 const NOTE_CHARS: usize = 500;
 const NOTE_LINES: usize = 12;
 const NOTE_TITLE_CHARS: usize = 60;
-
-/// The owner's push key, as Apple's developer site gives it out.
-pub struct AppleKey {
-    pub key_id: String,
-    pub pem: String,
-}
 
 /// Apple's push service, over one connection that is kept.
 pub struct Apple {
@@ -408,10 +403,32 @@ impl Push {
             "item": ask.item_id,
             "sealed": seal_json(key, &note),
         });
+        Push::for_banner(collapse_id(&ask.item_id), &body)
+    }
+
+    /// Shows the owner that notifications arrive; opening it leads nowhere in particular.
+    pub fn test(key: &[u8; 32]) -> Push {
+        let note = Note {
+            title: "Feresa".to_owned(),
+            body: "Notifications from your PC arrive here.".to_owned(),
+        };
+        let body = json!({
+            "aps": {
+                "alert": { "title": "Feresa", "body": "Notifications arrive" },
+                "category": NOTE_OPEN,
+                "mutable-content": 1,
+                "sound": "default",
+            },
+            "sealed": seal_json(key, &note),
+        });
+        Push::for_banner("test".to_owned(), &body)
+    }
+
+    fn for_banner(collapse_id: String, body: &Value) -> Push {
         Push {
             for_card: false,
             priority: 10,
-            collapse_id: Some(collapse_id(&ask.item_id)),
+            collapse_id: Some(collapse_id),
             expires_s: None,
             body: body.to_string().into_bytes(),
         }
@@ -611,6 +628,7 @@ mod tests {
             .collect();
         AppleKey {
             key_id: "KEY".into(),
+            file_name: "key.p8".into(),
             pem: format!(
                 "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----",
                 lines.join("\n")
@@ -945,6 +963,7 @@ mod tests {
         }
         let broken = AppleKey {
             key_id: "KEY".into(),
+            file_name: "key.p8".into(),
             pem: "not a key".into(),
         };
         let fake = Fake::start(&[]).await;

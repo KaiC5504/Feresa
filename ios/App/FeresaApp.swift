@@ -94,9 +94,9 @@ final class Delegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterD
     func userNotificationCenter(
         _ center: UNUserNotificationCenter, willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
-        let thread = notification.request.content.userInfo["thread"] as? String
+        guard let thread = notification.request.content.userInfo["thread"] as? String else { return [.banner, .sound] }
         // Home and the chat itself already show what it says.
-        let shown = Model.shared.path.last.map { page in thread.map(page.isAbout) ?? false } ?? true
+        let shown = Model.shared.path.last.map { $0.isAbout(thread) } ?? true
         return shown ? [] : [.banner, .sound]
     }
 }

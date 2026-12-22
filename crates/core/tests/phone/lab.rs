@@ -33,6 +33,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 pub const TIMEOUT: Duration = Duration::from_secs(20);
 const SOON: Duration = Duration::from_secs(5);
+pub const PUSH_KEY: [u8; 32] = [7; 32];
 
 pub async fn within<T>(what: &str, work: impl Future<Output = T>) -> T {
     match tokio::time::timeout(TIMEOUT, work).await {
@@ -274,7 +275,7 @@ impl Phone {
             version: VERSION,
             secret: code.secret.clone(),
             name: "Test phone".into(),
-            push_key: URL_SAFE_NO_PAD.encode([7; 32]),
+            push_key: URL_SAFE_NO_PAD.encode(PUSH_KEY),
             app: app(),
         };
         tx.write_all(&encode(&request).unwrap()).await.unwrap();

@@ -5,6 +5,7 @@ mod chats;
 mod common;
 mod keys;
 mod lab;
+mod pushes;
 
 use std::net::UdpSocket;
 use std::time::Duration;
