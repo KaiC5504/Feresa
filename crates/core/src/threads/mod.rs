@@ -102,6 +102,13 @@ pub(crate) enum Command {
         tail: Option<u32>,
         reply: Reply<ThreadSnapshot>,
     },
+    /// As `Open`, but nobody is looking at the chat: it is not marked read, and it still turns
+    /// unread by itself.
+    Watch {
+        conn: Conn,
+        tail: u32,
+        reply: Reply<ThreadSnapshot>,
+    },
     Unsubscribe {
         conn: ConnId,
     },

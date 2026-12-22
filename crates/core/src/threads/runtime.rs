@@ -15,7 +15,7 @@ use feresa_helper_protocol::read_tape;
 use feresa_protocol::{
     AgentKind, AlertKind, Compacted, ContextReport, Decision, Empty, FileAttachment, ImageInput,
     ImageRef, Item, ItemBody, ItemId, NoticeKind, OnSessionChanged, OnThreadAlert, OnThreadChanged,
-    OnThreadEvent, ProjectId, RpcError, SessionId, SlashCommand, ThreadAlert, ThreadEvent,
+    OnThreadEvent, ProjectId, RpcError, SessionId, SlashCommand, Thread, ThreadAlert, ThreadEvent,
     ThreadEventData, ThreadId, ThreadMeta, ThreadSendResult, ThreadSnapshot, ThreadState,
     ThreadStatus, TurnId, TurnOutcome,
 };
@@ -74,6 +74,8 @@ struct ThreadTask {
     state: ThreadState,
     storage: Storage,
     subscribers: HashMap<ConnId, Conn>,
+    /// Get every event as subscribers do, without the chat counting as looked at.
+    watchers: HashMap<ConnId, Conn>,
     agent: Option<Agent>,
     /// From a send, or a turn the agent starts itself, until the turn ends: an agent that
     /// exits in between exited mid-turn.
@@ -197,7 +199,9 @@ fn refuse(
     commands.close();
     while let Ok(command) = commands.try_recv() {
         match command {
-            Command::Open { reply, .. } => drop(reply.send(Err(err.clone()))),
+            Command::Open { reply, .. } | Command::Watch { reply, .. } => {
+                drop(reply.send(Err(err.clone())))
+            }
             Command::Items { reply, .. } => drop(reply.send(Err(err.clone()))),
             Command::Send { reply, .. } => drop(reply.send(Err(err.clone()))),
             Command::Context { reply } => drop(reply.send(Err(err.clone()))),
@@ -257,6 +261,7 @@ impl ThreadTask {
             storage: Storage::new(&state, stored.agent),
             state,
             subscribers: HashMap::new(),
+            watchers: HashMap::new(),
             agent: None,
             busy: false,
             cut_off: false,
@@ -432,7 +437,10 @@ impl ThreadTask {
     }
 
     fn unloadable(&self) -> bool {
-        self.subscribers.is_empty() && self.agent.is_none() && !self.busy
+        self.subscribers.is_empty()
+            && self.watchers.is_empty()
+            && self.agent.is_none()
+            && !self.busy
     }
 
     async fn command(&mut self, command: Command) {
@@ -440,8 +448,12 @@ impl ThreadTask {
             Command::Open { conn, tail, reply } => {
                 let _ = reply.send(self.open(conn, tail).await);
             }
+            Command::Watch { conn, tail, reply } => {
+                let _ = reply.send(self.watch(conn, tail).await);
+            }
             Command::Unsubscribe { conn } => {
                 self.subscribers.remove(&conn);
+                self.watchers.remove(&conn);
             }
             Command::Items {
                 start,
@@ -1179,17 +1191,33 @@ impl ThreadTask {
                 return Err(err);
             }
         };
+        Ok(self.snapshot(thread, tail.unwrap_or(DEFAULT_TAIL)))
+    }
+
+    async fn watch(&mut self, conn: Conn, tail: u32) -> Result<ThreadSnapshot, RpcError> {
+        let id = self.id.clone();
+        let thread = self
+            .core
+            .store
+            .call(move |db| threads::get(db, &id))
+            .await
+            .map_err(internal)?
+            .ok_or_else(|| not_found("That chat does not exist."))?;
+        self.watchers.insert(conn.id(), conn);
+        Ok(self.snapshot(thread, tail))
+    }
+
+    fn snapshot(&self, thread: Thread, tail: u32) -> ThreadSnapshot {
         let total = self.state.items.len();
-        let tail = tail.unwrap_or(DEFAULT_TAIL).min(MAX_PAGE);
-        let first = total.saturating_sub(tail as usize);
-        Ok(ThreadSnapshot {
+        let first = total.saturating_sub(tail.min(MAX_PAGE) as usize);
+        ThreadSnapshot {
             thread,
             seq: self.state.seq,
             total_items: total as u32,
             first_index: first as u32,
             items: self.state.items[first..].to_vec(),
             meta: self.state.meta.clone(),
-        })
+        }
     }
 
     fn items(&self, start: u32, limit: u32) -> Vec<Item> {
@@ -1618,13 +1646,15 @@ impl ThreadTask {
 
     /// A subscriber that has fallen behind is dropped here and must open the thread again.
     fn publish(&mut self, data: ThreadEventData) {
-        if self.subscribers.is_empty() {
+        if self.subscribers.is_empty() && self.watchers.is_empty() {
             return;
         }
         let Some(frame) = event_frame::<OnThreadEvent>(&data) else {
             return;
         };
-        self.subscribers.retain(|_, conn| conn.offer(frame.clone()));
+        for conns in [&mut self.subscribers, &mut self.watchers] {
+            conns.retain(|_, conn| conn.offer(frame.clone()));
+        }
     }
 
     async fn set_status(&mut self, status: ThreadStatus) {

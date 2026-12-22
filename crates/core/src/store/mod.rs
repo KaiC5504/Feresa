@@ -1,6 +1,7 @@
 pub mod drafts;
 pub mod items;
 pub mod migrations;
+pub mod phones;
 pub mod prefs;
 pub mod projects;
 pub mod sessions;

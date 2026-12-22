@@ -29,6 +29,7 @@ image = { version = "0.25", default-features = false, features = ["gif", "jpeg",
 iroh = { version = "1.7", default-features = false, features = ["tls-ring"] }
 # The same TLS as everything else, over the HTTP/2 that Apple's push service insists on.
 reqwest = { version = "0.13", default-features = false, features = ["http2", "rustls-no-provider"] }
+qrcodegen = "1.8"
 ring = "0.17"
 rusqlite = { version = "0.44", features = ["backup", "bundled"] }
 # ring needs no build tools beyond the C compiler the bundled SQLite already uses.

@@ -5,6 +5,7 @@ mod files;
 mod github;
 mod hello;
 pub(crate) mod images;
+mod phone;
 mod projects;
 pub(crate) mod sessions;
 mod terminals;
@@ -17,11 +18,12 @@ use feresa_protocol::{
     FileSearch, FilesExist, GithubCommentAdd, GithubCountsGet, GithubCreateIssue, GithubCreatePr,
     GithubImage, GithubIssueGet, GithubList, GithubMetaGet, GithubPrPreview, GithubPullFiles,
     GithubPullGet, GithubSetState, GithubStatusGet, GithubSummaryGet, GithubWriteIssue,
-    GithubWriteIssueStop, Hello, ImageGet, PlanAnswer, ProjectAdd, ProjectCommands, ProjectList,
-    ProjectRemove, ProjectReorder, ProjectUpdate, QuestionAnswer, RpcError, SessionCreate,
-    SessionDelete, SessionDeleteCheck, SessionList, SessionReorder, SessionUpdate, TerminalClose,
-    TerminalCreate, TerminalDetach, TerminalInput, TerminalList, TerminalResize, ThreadClose,
-    ThreadContext, ThreadCreate, ThreadItems, ThreadList, ThreadMarkRead, ThreadOpen,
+    GithubWriteIssueStop, Hello, ImageGet, PhonePairStart, PhonePairStop, PhoneRemove,
+    PhoneSetPushKey, PhoneStatusGet, PhoneTestPush, PlanAnswer, ProjectAdd, ProjectCommands,
+    ProjectList, ProjectRemove, ProjectReorder, ProjectUpdate, QuestionAnswer, RpcError,
+    SessionCreate, SessionDelete, SessionDeleteCheck, SessionList, SessionReorder, SessionUpdate,
+    TerminalClose, TerminalCreate, TerminalDetach, TerminalInput, TerminalList, TerminalResize,
+    ThreadClose, ThreadContext, ThreadCreate, ThreadItems, ThreadList, ThreadMarkRead, ThreadOpen,
     ThreadPrewarm, ThreadRemoteControl, ThreadRename, ThreadRetry, ThreadSend, ThreadSendNow,
     ThreadSetMode, ThreadSetModel, ThreadStop, ThreadStopTask,
 };
@@ -99,6 +101,12 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<DraftUpdate, _, _>(drafts::update);
     router.on::<DraftDiscard, _, _>(drafts::discard);
     router.on::<DraftPost, _, _>(drafts::post);
+    router.on::<PhoneStatusGet, _, _>(phone::status);
+    router.on::<PhonePairStart, _, _>(phone::pair_start);
+    router.on::<PhonePairStop, _, _>(phone::pair_stop);
+    router.on::<PhoneRemove, _, _>(phone::remove);
+    router.on::<PhoneSetPushKey, _, _>(phone::set_push_key);
+    router.on::<PhoneTestPush, _, _>(phone::test_push);
 }
 
 /// A reorder names each id once.

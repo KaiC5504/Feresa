@@ -1,0 +1,642 @@
+//! One paired phone's connection: its requests answered side by side, and what it watches sent
+//! as it changes.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::sync::Arc;
+use std::time::Duration;
+
+use feresa_phone_protocol::{
+    AppInfo, CLOSE_NOT_PAIRED, ChatPage, Event, Failure, HomeSession, MAX_FRAME, PcFrame, Reply,
+    Request, VERSION, decode_request,
+};
+use feresa_protocol::{
+    RpcError, Thread, ThreadClose, ThreadCloseParams, ThreadEventData, ThreadId, ThreadMarkRead,
+    ThreadMarkReadParams,
+};
+use futures_util::StreamExt;
+use futures_util::future::BoxFuture;
+use futures_util::stream::FuturesUnordered;
+use iroh::endpoint::{Connection, RecvStream, SendStream};
+use tokio::sync::{OwnedSemaphorePermit, mpsc, oneshot, watch};
+use tokio::time::Instant;
+
+use super::answers::{self, Given, refused};
+use super::chat::{self, Chat, Missed};
+use super::home::{self, Home};
+use super::link::read_frame;
+use super::out::{Behind, Out};
+use super::pages::{self, Opened};
+use super::{CLOSE_TRY_AGAIN, Client, GATHER, Heard, close, link, pc_name};
+use crate::Core;
+use crate::events::OUTBOUND_QUEUE;
+use crate::router::internal;
+
+const STREAM_WAIT: Duration = Duration::from_secs(15);
+/// With more than this unsent, changes keep gathering instead of queueing.
+const BUSY_BYTES: usize = 256 << 10;
+/// Requests answered at once; the next is read when one is done.
+const AT_ONCE: usize = 64;
+const HOME_WAIT: Duration = Duration::from_secs(10);
+const LAST_WORDS: Duration = Duration::from_secs(2);
+const HEARD_EVERY: Duration = Duration::from_millis(250);
+
+/// Answers a paired phone until either side goes; a stranger is turned away before a byte of
+/// its is read.
+pub(super) async fn serve(core: Arc<Core>, conn: Connection, unknown: OwnedSemaphorePermit) {
+    let phone = conn.remote_id().to_string();
+    if !core.phones.connected(&phone, &conn) {
+        close(&conn, CLOSE_NOT_PAIRED, "This iPhone is not paired.");
+        return;
+    }
+    drop(unknown);
+    core.phones.announce(&core).await;
+    let stream = tokio::time::timeout(STREAM_WAIT, conn.accept_bi()).await;
+    if let Ok(Ok((tx, rx))) = stream {
+        let end = Talk::run(&core, &conn, &phone, tx, rx).await;
+        let (code, reason) = match &end {
+            End::Gone => (CLOSE_TRY_AGAIN, ""),
+            End::Behind => (CLOSE_TRY_AGAIN, "Too far behind."),
+            End::Unpaired => (CLOSE_NOT_PAIRED, "Unpaired."),
+        };
+        close(&conn, code, reason);
+    } else {
+        close(&conn, CLOSE_TRY_AGAIN, "Nothing was asked.");
+    }
+    core.phones.disconnected(&core, &phone, &conn).await;
+}
+
+enum End {
+    Gone,
+    Behind,
+    /// The phone asked to be forgotten.
+    Unpaired,
+}
+
+impl From<Behind> for End {
+    fn from(Behind: Behind) -> End {
+        End::Behind
+    }
+}
+
+struct Talk {
+    core: Arc<Core>,
+    conn: Connection,
+    phone: String,
+    client: Client,
+    out: Out,
+    said_hello: bool,
+    work: FuturesUnordered<BoxFuture<'static, Done>>,
+    chats: HashMap<ThreadId, Open>,
+    opened: u64,
+    /// Home as it was last sent, once it is watched.
+    home: Option<Arc<Vec<HomeSession>>>,
+    home_changes: watch::Receiver<Home>,
+    home_changed: bool,
+    due: Option<Instant>,
+}
+
+/// A chat the phone asked for: on its way, with the events that came meanwhile, or open.
+enum Open {
+    Asked {
+        turn: u64,
+        held: Vec<ThreadEventData>,
+        thread: Option<Thread>,
+    },
+    Ready(Box<Chat>),
+}
+
+enum Done {
+    Reply(u64, Reply),
+    Home(u64, Option<Arc<Vec<HomeSession>>>),
+    Opened {
+        id: u64,
+        turn: u64,
+        thread_id: ThreadId,
+        opened: Result<Box<Opened>, RpcError>,
+    },
+    Older {
+        id: u64,
+        thread_id: ThreadId,
+        before: u32,
+        page: Result<ChatPage, RpcError>,
+    },
+    Read(ThreadId),
+    Unpaired(u64),
+}
+
+impl Talk {
+    async fn run(
+        core: &Arc<Core>,
+        conn: &Connection,
+        phone: &str,
+        tx: SendStream,
+        rx: RecvStream,
+    ) -> End {
+        let (frames, mut queue) = mpsc::channel(OUTBOUND_QUEUE);
+        let client = Client::open(core, frames);
+        core.events.said_hello(&client.conn);
+        let (out, writing) = Out::open(tx);
+        let mut writing = Box::pin(writing);
+        let (asked, mut requests) = mpsc::channel(1);
+        let mut reading = Box::pin(read(rx, asked));
+        let mut talk = Talk {
+            core: core.clone(),
+            conn: conn.clone(),
+            phone: phone.to_owned(),
+            client,
+            out,
+            said_hello: false,
+            work: FuturesUnordered::new(),
+            chats: HashMap::new(),
+            opened: 0,
+            home: None,
+            home_changes: core.phones.home(),
+            home_changed: false,
+            due: None,
+        };
+        let stalled = talk.client.conn.clone();
+        let mut paths = conn.path_events();
+        let mut link = link::link_of(conn);
+        let mut read_all = false;
+        loop {
+            let went = tokio::select! {
+                () = &mut reading, if !read_all => {
+                    read_all = true;
+                    Ok(())
+                }
+                () = &mut writing => return End::Behind,
+                body = requests.recv(), if talk.work.len() < AT_ONCE => match body {
+                    Some(body) => talk.request(&body),
+                    None => return End::Gone,
+                },
+                Some(done) = talk.work.next(), if !talk.work.is_empty() => match done {
+                    Done::Unpaired(id) => {
+                        let _ = talk.reply(id, Reply::Done);
+                        let Talk { out, .. } = talk;
+                        drop(out);
+                        let _ = tokio::time::timeout(LAST_WORDS, async {
+                            writing.as_mut().await;
+                            conn.closed().await;
+                        })
+                        .await;
+                        return End::Unpaired;
+                    }
+                    done => talk.done(done),
+                },
+                Some(message) = queue.recv() => match Heard::parse(&message) {
+                    Some(heard) => talk.hear(heard),
+                    None => Ok(()),
+                },
+                Ok(()) = talk.home_changes.changed(), if talk.home.is_some() => {
+                    talk.home_changed = true;
+                    talk.due = Some(Instant::now());
+                    Ok(())
+                }
+                () = tokio::time::sleep_until(talk.due.unwrap_or_else(Instant::now)), if talk.due.is_some() => {
+                    talk.tell()
+                }
+                Some(_) = paths.next() => {
+                    let now = link::link_of(conn);
+                    if now != std::mem::replace(&mut link, now) {
+                        core.phones.announce(core).await;
+                    }
+                    Ok(())
+                }
+                () = stalled.stalled() => return End::Behind,
+                _ = conn.closed() => return End::Gone,
+            };
+            if let Err(end) = went {
+                return end;
+            }
+        }
+    }
+
+    fn reply(&mut self, id: u64, reply: Reply) -> Result<(), End> {
+        Ok(self.out.send(&PcFrame::Reply { id, body: reply })?)
+    }
+
+    fn fail(&mut self, id: u64, code: Failure, message: &str) -> Result<(), End> {
+        let message = message.to_owned();
+        self.reply(id, Reply::Failed { code, message })
+    }
+
+    /// Starts on a request. What it asks of a chat is on its way when this returns, so requests
+    /// about one chat are taken in the order they were sent.
+    fn request(&mut self, body: &[u8]) -> Result<(), End> {
+        let Ok((id, request)) = decode_request(body) else {
+            return Err(End::Gone);
+        };
+        let Some(request) = request else {
+            return self.fail(id, Failure::Unsupported, "Update Feresa on your PC.");
+        };
+        if self.core.handing_over() {
+            return self.fail(id, Failure::Unavailable, "Feresa is updating.");
+        }
+        if !self.said_hello && !matches!(request, Request::Hello { .. }) {
+            return self.fail(id, Failure::Other, "Say hello first.");
+        }
+        match request {
+            Request::Hello { version, app } => {
+                self.said_hello = true;
+                self.reply(
+                    id,
+                    Reply::Welcome {
+                        version: VERSION.min(version),
+                        pc_name: pc_name(),
+                        core_version: env!("CARGO_PKG_VERSION").into(),
+                    },
+                )?;
+                self.greeted(app);
+            }
+            Request::WatchHome => {
+                let mut home = self.core.phones.home();
+                self.work.push(Box::pin(async move {
+                    let known = home.wait_for(Option::is_some);
+                    let known = tokio::time::timeout(HOME_WAIT, known).await;
+                    let home = known
+                        .ok()
+                        .and_then(Result::ok)
+                        .and_then(|home| home.clone());
+                    Done::Home(id, home)
+                }));
+            }
+            Request::OpenChat { thread_id, items } => self.open(id, ThreadId(thread_id), items),
+            Request::OlderRows {
+                thread_id,
+                before,
+                items,
+            } => self.older(id, ThreadId(thread_id), before, items),
+            Request::CloseChat { thread_id } => {
+                let thread_id = ThreadId(thread_id);
+                self.chats.remove(&thread_id);
+                self.leave(&thread_id);
+                self.reply(id, Reply::Done)?;
+            }
+            Request::Answer {
+                answer_id,
+                thread_id,
+                item_id,
+                answer,
+            } => {
+                let given = Given {
+                    answer_id,
+                    thread_id,
+                    item_id,
+                    answer,
+                };
+                let answered = answers::give(&self.core, &self.phone, given);
+                self.work
+                    .push(Box::pin(async move { Done::Reply(id, answered.await) }));
+            }
+            Request::SetPush { push } => {
+                let (core, phone) = (self.core.clone(), self.phone.clone());
+                self.see_through(id, async move {
+                    let change = core
+                        .phones
+                        .change_phone(&core, &phone, |phone| phone.push = push);
+                    change.await;
+                    Done::Reply(id, Reply::Done)
+                });
+            }
+            Request::Unpair => {
+                let (core, phone, conn) =
+                    (self.core.clone(), self.phone.clone(), self.conn.clone());
+                self.see_through(id, async move {
+                    let conns = match core.phones.forget(&core, &phone).await {
+                        Ok(conns) => conns,
+                        Err(err) => return Done::Reply(id, refused(internal(err))),
+                    };
+                    let others = conns.into_iter().flatten();
+                    for other in others.filter(|other| other.stable_id() != conn.stable_id()) {
+                        close(&other, CLOSE_NOT_PAIRED, "Unpaired.");
+                    }
+                    Done::Unpaired(id)
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn greeted(&self, app: AppInfo) {
+        let (core, phone) = (self.core.clone(), self.phone.clone());
+        self.core.phones.spawn(async move {
+            let now = crate::store::now_ms();
+            let greeted = core.phones.change_phone(&core, &phone, |phone| {
+                phone.app = app;
+                phone.last_seen_ms = Some(now);
+            });
+            greeted.await;
+        });
+    }
+
+    fn open(&mut self, id: u64, thread_id: ThreadId, asked: u32) {
+        self.opened += 1;
+        let turn = self.opened;
+        let waiting = Open::Asked {
+            turn,
+            held: Vec::new(),
+            thread: None,
+        };
+        self.chats.insert(thread_id.clone(), waiting);
+        let opening = pages::open(&self.core, &self.client.conn, thread_id.clone(), asked);
+        self.work.push(Box::pin(async move {
+            Done::Opened {
+                id,
+                turn,
+                thread_id,
+                opened: opening.await.map(Box::new),
+            }
+        }));
+    }
+
+    fn older(&mut self, id: u64, thread_id: ThreadId, before: u32, asked: u32) {
+        let conn = &self.client.conn;
+        let page = pages::older(&self.core, conn, thread_id.clone(), before, asked);
+        self.work.push(Box::pin(async move {
+            Done::Older {
+                id,
+                thread_id,
+                before,
+                page: page.await,
+            }
+        }));
+    }
+
+    fn done(&mut self, done: Done) -> Result<(), End> {
+        match done {
+            Done::Reply(id, reply) => self.reply(id, reply),
+            Done::Home(id, None) => {
+                self.fail(id, Failure::Unavailable, "Feresa is still starting.")
+            }
+            Done::Home(id, Some(home)) => {
+                let sessions = home.to_vec();
+                self.home = Some(home);
+                // It may have changed since it was read.
+                self.home_changed = true;
+                self.due = Some(Instant::now());
+                self.reply(id, Reply::Home { sessions })
+            }
+            Done::Opened {
+                id,
+                turn,
+                thread_id,
+                opened,
+            } => self.opened(id, turn, thread_id, opened),
+            Done::Older {
+                id,
+                thread_id,
+                before,
+                page,
+            } => match page {
+                Ok(page) => {
+                    if let Some(Open::Ready(chat)) = self.chats.get_mut(&thread_id) {
+                        chat.older_sent(before, page.rows.last());
+                    }
+                    self.reply(id, Reply::Chat { page })
+                }
+                Err(err) => self.reply(id, refused(err)),
+            },
+            Done::Read(thread_id) => {
+                if let Some(Open::Ready(chat)) = self.chats.get_mut(&thread_id) {
+                    chat.reading = false;
+                    if std::mem::take(&mut chat.read_again) {
+                        self.read_along(&thread_id);
+                    }
+                }
+                Ok(())
+            }
+            Done::Unpaired(_) => Err(End::Unpaired),
+        }
+    }
+
+    fn opened(
+        &mut self,
+        id: u64,
+        turn: u64,
+        thread_id: ThreadId,
+        opened: Result<Box<Opened>, RpcError>,
+    ) -> Result<(), End> {
+        let mine = match self.chats.get(&thread_id) {
+            Some(Open::Asked { turn: asked, .. }) => *asked == turn,
+            Some(Open::Ready(_)) => false,
+            None => {
+                // Closed meanwhile, but looking further back may have subscribed after that.
+                self.leave(&thread_id);
+                false
+            }
+        };
+        let Opened {
+            snapshot,
+            session,
+            project,
+        } = match opened {
+            Ok(opened) => *opened,
+            Err(err) => {
+                if mine {
+                    self.chats.remove(&thread_id);
+                }
+                return self.reply(id, refused(err));
+            }
+        };
+        let place = chat::place_of(&snapshot.thread, &session, project.as_ref());
+        let (mut chat, page) = Chat::new(snapshot, &session, place);
+        self.reply(id, Reply::Chat { page })?;
+        if !mine {
+            return Ok(());
+        }
+        if let Some(Open::Asked { held, thread, .. }) = self.chats.remove(&thread_id) {
+            for data in &held {
+                chat.apply(data).map_err(|Missed| End::Behind)?;
+            }
+            if let Some(thread) = thread.filter(|t| t.updated_ms >= chat.thread.updated_ms) {
+                chat.thread = thread;
+            }
+        }
+        chat.changed = true;
+        let unread = chat.thread.unread;
+        self.chats
+            .insert(thread_id.clone(), Open::Ready(Box::new(chat)));
+        if unread {
+            self.read_along(&thread_id);
+        }
+        self.soon();
+        Ok(())
+    }
+
+    fn hear(&mut self, heard: Heard) -> Result<(), End> {
+        match heard {
+            Heard::Event(data) => match self.chats.get_mut(&data.thread_id) {
+                Some(Open::Asked { held, .. }) => held.push(data),
+                Some(Open::Ready(chat)) => {
+                    chat.apply(&data).map_err(|Missed| End::Behind)?;
+                    chat.changed = true;
+                    self.soon();
+                }
+                None => {}
+            },
+            Heard::Thread(now) => {
+                let id = now.id.clone();
+                match self.chats.get_mut(&id) {
+                    Some(Open::Asked { thread, .. }) => *thread = Some(now),
+                    Some(Open::Ready(chat)) => {
+                        let unread = now.unread;
+                        chat.thread = now;
+                        chat.changed = true;
+                        if unread {
+                            self.read_along(&id);
+                        }
+                        self.soon();
+                    }
+                    None => {}
+                }
+            }
+            Heard::Session(session) => {
+                for open in self.chats.values_mut() {
+                    if let Open::Ready(chat) = open
+                        && chat.place.session_id == session.id.0
+                        && chat.place.session_title != session.title
+                    {
+                        chat.place.session_title.clone_from(&session.title);
+                        chat.changed = true;
+                        self.due.get_or_insert_with(|| Instant::now() + GATHER);
+                    }
+                }
+            }
+            Heard::SessionGone(id) => self.gone(|chat| chat.place.session_id == id.0)?,
+            Heard::ProjectGone(id) => self.gone(|chat| chat.project_id == id)?,
+            Heard::Project(_) | Heard::Ended { .. } => {}
+        }
+        Ok(())
+    }
+
+    fn gone(&mut self, went: impl Fn(&Chat) -> bool) -> Result<(), End> {
+        let gone: Vec<ThreadId> = self
+            .chats
+            .iter()
+            .filter(|(_, open)| matches!(open, Open::Ready(chat) if went(chat)))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in gone {
+            self.chats.remove(&id);
+            self.out.event(Event::ChatGone { thread_id: id.0 })?;
+        }
+        Ok(())
+    }
+
+    /// The phone shows this chat, so what ends in it has been seen. Only once the phone has been
+    /// heard from since: iOS may have stopped the app without the connection knowing yet.
+    fn read_along(&mut self, thread_id: &ThreadId) {
+        let Some(Open::Ready(chat)) = self.chats.get_mut(thread_id) else {
+            return;
+        };
+        if std::mem::replace(&mut chat.reading, true) {
+            chat.read_again = true;
+            return;
+        }
+        let (core, phone, conn) = (
+            self.core.clone(),
+            self.conn.clone(),
+            self.client.conn.clone(),
+        );
+        let thread_id = thread_id.clone();
+        self.work.push(Box::pin(async move {
+            if is_there(&phone).await {
+                let params = ThreadMarkReadParams {
+                    thread_id: thread_id.clone(),
+                };
+                let read = core
+                    .phones
+                    .call::<ThreadMarkRead>(&core, &conn, params)
+                    .await;
+                if let Err(err) = read {
+                    tracing::debug!("a chat a phone shows was not marked read: {}", err.message);
+                }
+            }
+            Done::Read(thread_id)
+        }));
+    }
+
+    fn leave(&self, thread_id: &ThreadId) {
+        let params = ThreadCloseParams {
+            thread_id: thread_id.clone(),
+        };
+        // It has done its work by the time it is called; the answer says nothing.
+        drop(
+            self.core
+                .phones
+                .call::<ThreadClose>(&self.core, &self.client.conn, params),
+        );
+    }
+
+    fn soon(&mut self) {
+        self.due.get_or_insert_with(|| Instant::now() + GATHER);
+    }
+
+    /// Sends what has changed since the last time.
+    fn tell(&mut self) -> Result<(), End> {
+        self.due = None;
+        if self.out.unsent() > BUSY_BYTES {
+            self.soon();
+            return Ok(());
+        }
+        for open in self.chats.values_mut() {
+            if let Open::Ready(chat) = open
+                && std::mem::take(&mut chat.changed)
+            {
+                for event in chat.changes() {
+                    self.out.event(event)?;
+                }
+            }
+        }
+        if let Some(told) = &self.home
+            && std::mem::take(&mut self.home_changed)
+        {
+            let now = self.home_changes.borrow_and_update().clone();
+            if let Some(now) = now {
+                let (changed, removed) = home::difference(told, &now);
+                self.home = Some(now);
+                if !changed.is_empty() || !removed.is_empty() {
+                    self.out.event(Event::Home { changed, removed })?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Runs `work` to its end even when the phone goes away meanwhile.
+    fn see_through(&mut self, id: u64, work: impl Future<Output = Done> + Send + 'static) {
+        let (done, result) = oneshot::channel();
+        self.core.phones.spawn(async move {
+            let _ = done.send(work.await);
+        });
+        self.work.push(Box::pin(async move {
+            result.await.unwrap_or_else(|_| {
+                let message = "Feresa is stopping.".into();
+                let code = Failure::Unavailable;
+                Done::Reply(id, Reply::Failed { code, message })
+            })
+        }));
+    }
+}
+
+async fn read(mut rx: RecvStream, asked: mpsc::Sender<Vec<u8>>) {
+    while let Some(body) = read_frame(&mut rx, MAX_FRAME).await {
+        if asked.send(body).await.is_err() {
+            return;
+        }
+    }
+}
+
+/// Whether anything comes from the phone from now on. Its system answers for as long as the app
+/// runs, so this takes a moment, not the owner.
+async fn is_there(conn: &Connection) -> bool {
+    let before = conn.stats().udp_rx.datagrams;
+    while conn.close_reason().is_none() {
+        tokio::time::sleep(HEARD_EVERY).await;
+        if conn.stats().udp_rx.datagrams > before {
+            return true;
+        }
+    }
+    false
+}

@@ -1,0 +1,467 @@
+//! A chat's items as the phone's rows: the window's own rows, with runs of steps told in the
+//! words of `apps/desktop/src/chat/runs.ts`.
+
+use feresa_phone_protocol::{
+    Ask, AskKind, AskState, Mark, Prompt, PromptOption, Row, RowBody, Step, StepState,
+};
+use feresa_protocol::{
+    Decision, FileAttachment, Item, ItemBody, NoticeKind, StepStatus, Thread, ThreadStatus,
+    ToolKind, ToolStep,
+};
+
+const TITLE_CHARS: usize = 120;
+/// Past this a text is cut, so one row cannot fill a frame.
+const TEXT_CHARS: usize = 60_000;
+const STEP_CHARS: usize = 2_000;
+
+/// Where a chat is, as an ask names it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(super) struct Place {
+    pub session_id: String,
+    pub thread_id: String,
+    pub session_title: String,
+    pub project: String,
+}
+
+/// The rows of `items`, oldest first. Steps a sub-agent took are its own business, but what it
+/// asks is the owner's.
+pub(super) fn rows(items: &[Item], place: &Place) -> Vec<Row> {
+    let mut rows = Vec::new();
+    let mut run: Vec<&Item> = Vec::new();
+    for item in items {
+        if is_folded(&item.body) {
+            if item.parent_id.is_none() {
+                run.push(item);
+            }
+            continue;
+        }
+        if matches!(item.body, ItemBody::Other { .. })
+            || (item.parent_id.is_some() && ask_state(&item.body).is_none())
+        {
+            continue;
+        }
+        rows.extend(steps(&std::mem::take(&mut run)));
+        rows.push(single(item, place));
+    }
+    rows.extend(steps(&run));
+    rows
+}
+
+fn single(item: &Item, place: &Place) -> Row {
+    let (title, body) = match &item.body {
+        ItemBody::UserMessage {
+            text,
+            images,
+            attachments,
+            queued,
+            ..
+        } => {
+            let text = typed(text, attachments);
+            let title = match (line(text), images.len()) {
+                (Some(line), _) => line,
+                (None, 1) => "A picture".into(),
+                (None, 0) => "Files".into(),
+                (None, _) => "Pictures".into(),
+            };
+            let body = RowBody::You {
+                text: cut(text, TEXT_CHARS),
+                pictures: images.len() as u32,
+                files: attachments.iter().map(|file| file.path.clone()).collect(),
+                queued: *queued,
+            };
+            (title, body)
+        }
+        ItemBody::AssistantText { text, streaming } => (
+            line(text).unwrap_or_else(|| "Reply".into()),
+            RowBody::Reply {
+                text: cut(text, TEXT_CHARS),
+                streaming: *streaming,
+            },
+        ),
+        ItemBody::Notice { kind, text, .. } => (
+            line(text).unwrap_or_else(|| "Notice".into()),
+            RowBody::Notice {
+                text: cut(text, TEXT_CHARS),
+                error: *kind == NoticeKind::Error,
+            },
+        ),
+        ItemBody::IssueDraft { title, .. } => (
+            cut(&format!("Draft issue: {title}"), TITLE_CHARS),
+            RowBody::Unknown,
+        ),
+        ItemBody::IssueBatch { issues, .. } => {
+            let numbers: Vec<String> = issues.iter().map(|n| format!("#{n}")).collect();
+            let title = format!("Issues for one session: {}", numbers.join(", "));
+            (cut(&title, TITLE_CHARS), RowBody::Unknown)
+        }
+        _ => match ask(item, place) {
+            Some(ask) => (ask_title(&ask.kind), RowBody::Ask { ask }),
+            None => (String::new(), RowBody::Unknown),
+        },
+    };
+    Row {
+        id: item.id.0.clone(),
+        at_ms: item.at_ms,
+        title,
+        body,
+    }
+}
+
+/// A run of steps as one row; none for an empty run.
+fn steps(run: &[&Item]) -> Option<Row> {
+    let first = run.first()?;
+    Some(Row {
+        id: first.id.0.clone(),
+        at_ms: first.at_ms,
+        title: summary(run.iter().map(|item| &item.body)),
+        body: RowBody::Steps {
+            steps: run.iter().filter_map(|item| step(&item.body)).collect(),
+        },
+    })
+}
+
+fn is_folded(body: &ItemBody) -> bool {
+    tally(body).is_some()
+}
+
+/// The kinds a run counts, in the order the counts are read in.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Tally {
+    Command,
+    Read,
+    Edit,
+    Search,
+    Web,
+    Issue,
+    Draft,
+    Mcp,
+    Tool,
+    Message,
+    Agent,
+    Thought,
+    Plan,
+}
+
+// The titles the core gives Claude's calls to Feresa's own post_issue and update_draft_issue.
+const POSTED: &str = "Posted issue";
+const DRAFTED: &str = "Changed a draft";
+
+fn tally(body: &ItemBody) -> Option<Tally> {
+    Some(match body {
+        ItemBody::Thinking { .. } => Tally::Thought,
+        ItemBody::Subagent { .. } => Tally::Agent,
+        ItemBody::Todo { .. } => Tally::Plan,
+        ItemBody::ToolStep(step) => match (step.title.as_str(), step.kind) {
+            (POSTED, _) => Tally::Issue,
+            (DRAFTED, _) => Tally::Draft,
+            (_, ToolKind::Command) => Tally::Command,
+            (_, ToolKind::Read) => Tally::Read,
+            (_, ToolKind::Edit | ToolKind::Write) => Tally::Edit,
+            (_, ToolKind::Search) => Tally::Search,
+            (_, ToolKind::WebFetch | ToolKind::WebSearch) => Tally::Web,
+            (_, ToolKind::Mcp) => Tally::Mcp,
+            ("SendMessage", ToolKind::Other) => Tally::Message,
+            (_, ToolKind::Other) => Tally::Tool,
+        },
+        _ => return None,
+    })
+}
+
+fn counted(tally: Tally, n: usize) -> String {
+    let (verb, one, many) = match tally {
+        Tally::Command => ("ran", "command", "commands"),
+        Tally::Read => ("read", "file", "files"),
+        Tally::Edit => ("edited", "file", "files"),
+        Tally::Search => ("searched", "time", "times"),
+        Tally::Web => ("looked at", "web page", "web pages"),
+        Tally::Issue => ("posted", "issue", "issues"),
+        Tally::Draft => ("changed", "draft", "drafts"),
+        Tally::Mcp => ("used", "MCP tool", "MCP tools"),
+        Tally::Tool => ("used", "tool", "tools"),
+        Tally::Message => ("messaged", "agent", "agents"),
+        Tally::Agent => ("started", "agent", "agents"),
+        Tally::Thought => ("thought", "time", "times"),
+        Tally::Plan if n == 1 => return "updated the plan".into(),
+        Tally::Plan => ("updated the plan", "time", "times"),
+    };
+    format!("{verb} {n} {}", if n == 1 { one } else { many })
+}
+
+/// Finished steps counted by kind, how many failed, and the latest one still running.
+fn summary<'a>(run: impl Iterator<Item = &'a ItemBody>) -> String {
+    let mut counts = std::collections::BTreeMap::<Tally, usize>::new();
+    let mut failures = 0;
+    let mut now = None;
+    for body in run {
+        let Some(tally) = tally(body) else { continue };
+        match running(body) {
+            Some(going) => now = Some(going),
+            None => *counts.entry(tally).or_default() += 1,
+        }
+        if step_state(body) == StepState::Failed {
+            failures += 1;
+        }
+    }
+    let mut phrases: Vec<String> = counts.into_iter().map(|(t, n)| counted(t, n)).collect();
+    if failures > 0 {
+        phrases.push(format!("{failures} failed"));
+    }
+    let text = capitalised(&phrases.join(", "));
+    match now {
+        None => text,
+        Some(now) if text.is_empty() => capitalised(&now),
+        Some(now) => format!("{text} · {now}"),
+    }
+}
+
+/// What a step is doing while it runs, in the words of a run's line.
+fn running(body: &ItemBody) -> Option<String> {
+    match body {
+        ItemBody::Thinking { streaming, .. } => streaming.then(|| "thinking".into()),
+        // A background agent's step is over once it has started.
+        ItemBody::Subagent {
+            label,
+            status: StepStatus::Running,
+            background: false,
+            ..
+        } => Some(format!("running {label}")),
+        ItemBody::ToolStep(step) if is_running(step) => Some(match step.title.as_str() {
+            POSTED => "posting an issue".into(),
+            DRAFTED => "changing a draft".into(),
+            title => format!("running {}", first_line(command(step).unwrap_or(title))),
+        }),
+        _ => None,
+    }
+}
+
+/// What Home says a chat does while this item is the latest one going on.
+pub(super) fn doing(body: &ItemBody) -> Option<String> {
+    let text = match body {
+        ItemBody::AssistantText {
+            streaming: true, ..
+        } => "Writing".into(),
+        ItemBody::ToolStep(step) if is_running(step) => doing_step(step),
+        _ => capitalised(&running(body)?),
+    };
+    Some(cut(&text, TITLE_CHARS))
+}
+
+fn doing_step(step: &ToolStep) -> String {
+    let title = first_line(&step.title);
+    match step.kind {
+        _ if step.title == POSTED => "Posting an issue".into(),
+        _ if step.title == DRAFTED => "Changing a draft".into(),
+        ToolKind::Command => format!("Running {}", first_line(command(step).unwrap_or(title))),
+        ToolKind::Read => format!("Reading {title}"),
+        ToolKind::Edit | ToolKind::Write => format!("Editing {title}"),
+        ToolKind::Search => format!("Searching for {title}"),
+        ToolKind::WebFetch => format!("Looking at {title}"),
+        ToolKind::WebSearch => format!("Searching the web for {title}"),
+        ToolKind::Mcp | ToolKind::Other => format!("Using {title}"),
+    }
+}
+
+fn did_step(step: &ToolStep) -> String {
+    let title = first_line(&step.title);
+    match step.kind {
+        _ if step.title == POSTED || step.title == DRAFTED => title.into(),
+        // Claude's own words for what the command does; the command itself is the detail.
+        ToolKind::Command => title.into(),
+        ToolKind::Read => format!("Read {title}"),
+        ToolKind::Edit => format!("Edited {title}"),
+        ToolKind::Write => format!("Wrote {title}"),
+        ToolKind::Search => format!("Searched for {title}"),
+        ToolKind::WebFetch => format!("Looked at {title}"),
+        ToolKind::WebSearch => format!("Searched the web for {title}"),
+        ToolKind::Mcp | ToolKind::Other => format!("Used {title}"),
+    }
+}
+
+fn step(body: &ItemBody) -> Option<Step> {
+    let state = step_state(body);
+    let (title, detail) = match body {
+        ItemBody::Thinking { streaming, .. } => {
+            let title = if *streaming { "Thinking" } else { "Thought" };
+            (title.to_owned(), None)
+        }
+        ItemBody::Subagent { label, summary, .. } => (label.clone(), summary.clone()),
+        ItemBody::Todo { .. } => ("Updated the plan".into(), None),
+        ItemBody::ToolStep(step) => {
+            let title = if is_running(step) && step.kind != ToolKind::Command {
+                doing_step(step)
+            } else {
+                did_step(step)
+            };
+            (title, step.detail.clone())
+        }
+        _ => return None,
+    };
+    Some(Step {
+        title: cut(&title, TITLE_CHARS),
+        detail: detail.map(|detail| cut(&detail, STEP_CHARS)),
+        state,
+    })
+}
+
+fn step_state(body: &ItemBody) -> StepState {
+    if running(body).is_some() {
+        return StepState::Running;
+    }
+    match body {
+        ItemBody::ToolStep(ToolStep { status, .. }) | ItemBody::Subagent { status, .. }
+            if matches!(status, StepStatus::Failed | StepStatus::Denied) =>
+        {
+            StepState::Failed
+        }
+        _ => StepState::Done,
+    }
+}
+
+fn is_running(step: &ToolStep) -> bool {
+    matches!(step.status, StepStatus::Running | StepStatus::Pending)
+}
+
+fn command(step: &ToolStep) -> Option<&str> {
+    match step.kind {
+        ToolKind::Command => step.detail.as_deref(),
+        _ => None,
+    }
+}
+
+/// The item as something that waits for the owner, or did; `None` for any other item.
+pub(super) fn ask(item: &Item, place: &Place) -> Option<Ask> {
+    let kind = match &item.body {
+        ItemBody::Approval(approval) => AskKind::Permission {
+            title: approval.title.clone(),
+            detail: approval.detail.clone(),
+            can_allow_for_session: approval.can_allow_for_session,
+        },
+        ItemBody::Question(question) => AskKind::Question {
+            prompts: question
+                .prompts
+                .iter()
+                .map(|prompt| Prompt {
+                    header: prompt.header.clone(),
+                    question: prompt.question.clone(),
+                    multi_select: prompt.multi_select,
+                    options: prompt
+                        .options
+                        .iter()
+                        .map(|option| PromptOption {
+                            label: option.label.clone(),
+                            description: option.description.clone(),
+                        })
+                        .collect(),
+                })
+                .collect(),
+            answers: question.answers.clone(),
+        },
+        ItemBody::PlanProposal { markdown, .. } => AskKind::Plan {
+            markdown: markdown.clone(),
+        },
+        _ => return None,
+    };
+    Some(Ask {
+        session_id: place.session_id.clone(),
+        thread_id: place.thread_id.clone(),
+        item_id: item.id.0.clone(),
+        session_title: place.session_title.clone(),
+        project: place.project.clone(),
+        at_ms: item.at_ms,
+        state: ask_state(&item.body)?,
+        kind,
+    })
+}
+
+/// How a permission, question or plan stands; `None` for any other item.
+pub(super) fn ask_state(body: &ItemBody) -> Option<AskState> {
+    let decision = match body {
+        ItemBody::Approval(approval) => approval.state,
+        ItemBody::Question(question) => question.state,
+        ItemBody::PlanProposal { state, .. } => *state,
+        _ => return None,
+    };
+    Some(match decision {
+        Decision::Pending => AskState::Pending,
+        Decision::Allowed => AskState::Allowed,
+        Decision::AllowedForSession => AskState::AllowedForSession,
+        Decision::Denied => AskState::Denied,
+        Decision::Expired => AskState::Expired,
+    })
+}
+
+fn ask_title(kind: &AskKind) -> String {
+    let (title, otherwise) = match kind {
+        AskKind::Permission { title, .. } => (Some(title.as_str()), "Permission"),
+        AskKind::Question { prompts, .. } => {
+            let question = prompts.first().map(|prompt| prompt.question.as_str());
+            (question, "Question")
+        }
+        AskKind::Plan { .. } | AskKind::Unknown => (None, "Plan"),
+    };
+    title.and_then(line).unwrap_or_else(|| otherwise.into())
+}
+
+/// A chat's mark, as the window draws it.
+pub(super) fn mark(thread: &Thread) -> Mark {
+    match thread.status {
+        ThreadStatus::NeedsApproval | ThreadStatus::NeedsAnswer => Mark::NeedsYou,
+        _ if thread.background_agents > 0 => Mark::Running,
+        ThreadStatus::Starting | ThreadStatus::Running | ThreadStatus::Resuming => Mark::Running,
+        ThreadStatus::Failed => Mark::Failed,
+        ThreadStatus::Idle if thread.unread => Mark::Finished,
+        ThreadStatus::Idle => Mark::Idle,
+    }
+}
+
+/// How a chat that has stopped ended: why it failed, or the first line of its last reply.
+pub(super) fn ending(items: &[Item], failed: bool) -> Option<String> {
+    items.iter().rev().find_map(|item| match &item.body {
+        ItemBody::Notice {
+            kind: NoticeKind::Error,
+            text,
+            ..
+        } if failed => line(text),
+        ItemBody::AssistantText { text, .. } if !failed && item.parent_id.is_none() => line(text),
+        _ => None,
+    })
+}
+
+/// The message without the references its attachments were sent as, which follow it.
+fn typed<'a>(text: &'a str, attachments: &[FileAttachment]) -> &'a str {
+    if attachments.is_empty() {
+        return text;
+    }
+    match text.rsplit_once("\n\n") {
+        Some((typed, _)) => typed,
+        None if text.starts_with('@') => "",
+        None => text,
+    }
+}
+
+fn line(text: &str) -> Option<String> {
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+    Some(cut(line, TITLE_CHARS))
+}
+
+fn first_line(text: &str) -> &str {
+    text.lines().next().unwrap_or_default()
+}
+
+fn cut(text: &str, chars: usize) -> String {
+    match text.char_indices().nth(chars) {
+        Some((at, _)) => format!("{}…", &text[..at]),
+        None => text.to_owned(),
+    }
+}
+
+fn capitalised(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests;
