@@ -2352,7 +2352,7 @@ async fn a_session_that_sets_off_while_its_project_is_removed_costs_no_terminals
     let removed = removing.await.unwrap();
     assert!(set_off.is_none(), "the session set off");
     removed.unwrap();
-    assert_eq!(lab.children_alive(), 0);
+    wait_until("both shells end", || lab.children_alive() == 0).await;
     running.stop(Stop::Quit).await;
 }
 

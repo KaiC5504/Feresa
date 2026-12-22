@@ -201,8 +201,16 @@ fn hold_lock(
     until: impl FnOnce() + Send + 'static,
 ) -> std::thread::JoinHandle<()> {
     use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
+    };
     let lock = git_dir.join("index.lock");
-    std::thread::spawn(move || {
+    let (ready, started) = std::sync::mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        // The lock is there only for a moment, which a busy machine would let pass.
+        // SAFETY: the handle stands for this very thread and needs no closing.
+        unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
+        ready.send(()).unwrap();
         let held = loop {
             let open = std::fs::File::options()
                 .access_mode(0x8000_0000)
@@ -215,7 +223,9 @@ fn hold_lock(
         };
         until();
         drop(held);
-    })
+    });
+    started.recv().unwrap();
+    holder
 }
 
 #[cfg(windows)]
@@ -262,12 +272,17 @@ async fn a_lock_that_will_not_go_is_named_and_cleared_later() {
 
         let hold = || {
             let (let_go, told) = std::sync::mpsc::channel::<()>();
-            let holder = hold_lock(&git_dir, share, move || told.recv().unwrap());
-            (let_go, holder)
+            let (has_it, held) = std::sync::mpsc::channel::<()>();
+            let holder = hold_lock(&git_dir, share, move || {
+                has_it.send(()).unwrap();
+                told.recv().unwrap();
+            });
+            (let_go, holder, held)
         };
-        let (let_go, holder) = hold();
+        let (let_go, holder, held) = hold();
         let home = devices.land(&work, pc, back(&session, &last)).await;
         let home = home.unwrap();
+        held.try_recv().expect("the lock was held");
         assert_eq!(home.left, [&*lock]);
         assert!(!git_output(&session, &commit).status.success());
         assert_eq!(clear_locks(pc).await.unwrap(), [&*lock]);
@@ -276,8 +291,10 @@ async fn a_lock_that_will_not_go_is_named_and_cleared_later() {
         holder.join().unwrap();
         assert_eq!(clear_locks(pc).await.unwrap(), [""; 0]);
 
-        let (let_go, holder) = hold();
-        assert_eq!(undo(&home.undo).await.unwrap().left, [&*lock]);
+        let (let_go, holder, held) = hold();
+        let undone = undo(&home.undo).await.unwrap();
+        held.try_recv().expect("the lock was held");
+        assert_eq!(undone.left, [&*lock]);
         assert_eq!(files(&session), before);
         let_go.send(()).unwrap();
         holder.join().unwrap();

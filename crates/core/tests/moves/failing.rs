@@ -132,7 +132,11 @@ async fn a_receiver_that_fails_is_as_it_was() {
         why,
         "Claude Code on Laptop could not open the chat \"hello\"."
     );
-    let (_, items) = stored(&lab.pc, &chat).await;
+    // The chat is told once the session is unlocked.
+    let items = stored_until(&lab.pc, &chat, "the chat was not told", |_, items| {
+        !notices(items).is_empty()
+    })
+    .await;
     assert_eq!(
         notices(&items),
         [format!(
