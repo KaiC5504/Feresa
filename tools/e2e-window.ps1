@@ -22,6 +22,8 @@ public static class Seen {
     [DllImport("user32")] static extern bool GetWindowRect(IntPtr window, out Rect rect);
     [DllImport("user32")] static extern bool ScreenToClient(IntPtr window, ref Spot spot);
     [DllImport("user32")] static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32")] static extern bool IsIconic(IntPtr window);
+    [DllImport("user32")] static extern bool ShowWindow(IntPtr window, int how);
     [DllImport("user32")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32")] static extern bool PrintWindow(IntPtr window, IntPtr dc, uint flags);
     [DllImport("user32")] static extern IntPtr GetDC(IntPtr window);
@@ -38,6 +40,7 @@ public static class Seen {
     [DllImport("user32")] static extern bool PostMessage(IntPtr window, uint message, IntPtr wparam, IntPtr lparam);
 
     const uint ClientWithChildren = 3, NoMoveNoOrderNoActivate = 0x16, ParentNotify = 0x210, MouseMove = 0x200, LeftButtonDown = 0x201, LeftButtonUp = 0x202;
+    const int ShowNoActivate = 4;
 
     public static void InPixels() { SetThreadDpiAwarenessContext(new IntPtr(-4)); }
 
@@ -76,6 +79,8 @@ public static class Seen {
     /// Hands `look` the window as it is drawn, or nothing when Windows refuses, as it does now and then.
     static bool Look(long of, Action<IntPtr, Rect> look, Action<IntPtr> take = null) {
         var window = new IntPtr(of);
+        // The owner's Show desktop minimises it too, off screen as it is.
+        if (IsIconic(window)) ShowWindow(window, ShowNoActivate);
         GetClientRect(window, out Rect size);
         var screen = GetDC(IntPtr.Zero);
         var dc = CreateCompatibleDC(screen);

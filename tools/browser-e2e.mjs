@@ -39,6 +39,8 @@ import {
 
 const SITE = [10, 200, 30];
 const FILE = [200, 20, 120];
+const DOWNLOAD = "numbers.csv";
+const DOWNLOADED = Buffer.from(Array.from({ length: 300_000 }, (_, i) => `${i},${i * i}\n`).join(""));
 /** The debugging ports, each written into the browser's own folder, reach the interface and the pages apart. */
 const BROWSER_ARGS = "--remote-debugging-port=0 --mute-audio";
 /** Longer than an update waits once the window is left alone. */
@@ -65,12 +67,18 @@ function serve() {
     `<!doctype html><title>${title}</title><body style="margin:0;background:rgb(${SITE});${style}">${body}`;
   const server = createServer((request, response) => {
     const { port } = server.address();
+    if (request.url === `/${DOWNLOAD}`) {
+      response.writeHead(200, { "Content-Type": "text/csv", "Content-Disposition": "attachment", "Content-Length": DOWNLOADED.length });
+      response.end(DOWNLOADED);
+      return;
+    }
     const pages = {
       "/": [flat("Site", "needle <b>and</b> another needle")],
       "/tall": [flat("Tall", "", "height:4000px")],
       "/form": [flat("Form", "<input id=field>")],
       "/opener": [flat("Opener")],
       "/popup": [flat("Popup")],
+      "/files": [flat("Files", `<a id=link href="/${DOWNLOAD}">numbers</a>`)],
       "/sign-in": [
         flat("Signed in", `<iframe src="http://localhost:${port}/framed"></iframe>`),
         "a-session=1; Path=/",
@@ -238,6 +246,15 @@ class Feresa {
     return menu;
   }
 
+  /** The download stands in the list, finished. */
+  async isListed() {
+    await this.menu("Downloads");
+    const row = this.page.locator(".page-pop").getByRole("group", { name: DOWNLOAD });
+    await row.getByRole("button", { name: "Open" }).waitFor({ timeout: 15_000 });
+    await this.page.keyboard.press("Escape");
+    await this.page.locator(".page-pop").waitFor({ state: "detached", timeout: 5_000 });
+  }
+
   box(selector) {
     return this.page.locator(selector).first().boundingBox();
   }
@@ -343,6 +360,17 @@ async function popUp() {
   return "a pop-up opens beside its opener, keeps the link to it, and gives the front back when it closes itself";
 }
 
+async function download() {
+  await app.visit(`${web}/files`, "Files");
+  await run(`${web}/files`, "link.click(); 1", true);
+  await app.isListed();
+  const path = join(layout.dataDir, "downloads", DOWNLOAD);
+  if (!readFileSync(path).equals(DOWNLOADED)) fail("the downloaded file is not what the server sent");
+  const mark = readFileSync(`${path}:Zone.Identifier`, "utf8");
+  if (!mark.includes("ZoneId=3")) fail(`the mark of the web reads ${JSON.stringify(mark)}`);
+  return "a file downloads whole from a page, with the mark of the web, and stands in the list";
+}
+
 async function restart() {
   const name = web.replace("127.0.0.1", "feresa-test.localhost");
   const localhost = web.replace("127.0.0.1", "localhost");
@@ -364,7 +392,8 @@ async function restart() {
   await isSignedIn();
   same("the pages loaded after the restart", (await madePages()).map(({ url }) => url), [echo]);
   await app.isInPlace();
-  return "a restart brings the tabs back in place, loads only the one in front, and keeps all 8 kinds of cookie";
+  await app.isListed();
+  return "a restart brings the tabs back in place, loads only the one in front, and keeps the download and all 8 kinds of cookie";
 }
 
 async function isSignedIn() {
@@ -473,9 +502,9 @@ async function cardsOverAPage() {
   await app.page.keyboard.press("Enter");
   await app.page.getByText("2 of 2", { exact: true }).waitFor({ timeout: 5_000 });
   const { url } = (await madePages()).find((page) => page.title === "Site");
-  const asked = { id: 7, page: await frontPage(), kind: "permission", site: new URL(url).origin, permission: "location" };
-  await app.emit("feresa://browser/ask", asked);
-  await app.page.getByRole("group", { name: "Question from the page" }).waitFor();
+  await run(url, "navigator.geolocation.getCurrentPosition(() => {}, ({ code }) => (window.refused = code)); 1", true);
+  const question = app.page.getByRole("group", { name: "Question from the page" });
+  await question.getByText("wants to know your location").waitFor({ timeout: 10_000 });
   const cards = await app.page.locator(".page-note").evaluateAll((all) =>
     all.map((card) => {
       const { x, y, width, height } = card.getBoundingClientRect();
@@ -499,19 +528,16 @@ async function cardsOverAPage() {
   await app.shows("both over the page in full screen", [[2, 2, SITE], [20, 200, SITE], ...over]);
   await run(url, "document.exitFullscreen(); 1");
   await app.isInPlace();
-  await app.emit("feresa://browser/ask_gone", 7);
+  // A card takes no press until it has stood at its place for half a second.
+  await sleep(700);
+  await question.getByRole("button", { name: "Block" }).click();
+  await question.waitFor({ state: "detached", timeout: 5_000 });
+  await until("the page to hear No", 5_000, () => run(url, "window.refused === 1"));
   await app.page.getByRole("textbox", { name: "Find in page" }).press("Escape");
   await app.page.locator(".page-note").first().waitFor({ state: "detached", timeout: 5_000 });
   await app.shows("the page where the cards were", cards.map(({ x, y, height }) => [x + 6, y + height / 2, SITE]));
-  return "Find and a question show as cards over the page, also in full screen, with the page between them";
+  return "Find and a page's question show as cards over the page, also in full screen, and Block reaches the page";
 }
-
-/** The id of the page in front, as the interface remembers its tab. */
-const frontPage = () =>
-  app.page.evaluate(() => {
-    const [entry] = Object.values(JSON.parse(localStorage.getItem("feresa.tabs")));
-    return entry.front.replace("page:", "");
-  });
 
 async function updateHeldByText() {
   const staged = async () => (await app.page.evaluate(() => window.__TAURI_INTERNALS__.invoke("update_status"))) !== null;
@@ -565,6 +591,7 @@ const steps = [
   nothingBeforeAPage,
   linksInAChat,
   popUp,
+  download,
   restart,
   typeAndStage,
   inTheWindow,
