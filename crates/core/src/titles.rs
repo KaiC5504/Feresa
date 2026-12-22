@@ -83,6 +83,14 @@ pub fn clean_title(raw: &str) -> Option<String> {
     Some(title)
 }
 
+/// What a slash command was given, or the whole message when it is no command or was given nothing.
+pub(crate) fn without_command(text: &str) -> &str {
+    match text.split_once(char::is_whitespace) {
+        Some((command, given)) if command.starts_with('/') && !given.trim().is_empty() => given,
+        _ => text,
+    }
+}
+
 /// Asks for a title in the background for a chat just named `cut` after its first message;
 /// `session` is its session when that was named `cut` along with it.
 pub(crate) fn start(

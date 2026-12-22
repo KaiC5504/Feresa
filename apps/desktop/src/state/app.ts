@@ -4,7 +4,7 @@ import { latestMeta, rememberPick } from "../chat/metaCache";
 import { createStandInStore, firstTitle } from "../chat/standIn";
 import { seedFirstMessage, type ThreadStore } from "../chat/threadStore";
 import { type Connection, NotConnected, RpcFailure } from "../client/connection";
-import { issuesOf, startTextFor } from "../github/links";
+import { issuesOf, startTextFor, withEfficient } from "../github/links";
 import type { AgentKind } from "../protocol/AgentKind";
 import type { DeleteCheck } from "../protocol/DeleteCheck";
 import type { FileAttachment } from "../protocol/FileAttachment";
@@ -1195,12 +1195,13 @@ export function createAppState(
       // number is made last, so it lands at the top of the sidebar as it is at the top of the list.
       const groups = together ? [sorted] : sorted.map((issue) => [issue]);
       const failed: StartFailure[] = [];
+      const commands = await conn.request("project.commands", { project_id: projectId }).catch(() => []);
       for (const group of groups) {
         try {
           const { session, thread } = await makeWithChat(projectId, group, true, picks.agent);
           try {
             tabMemory.show(session.id, { kind: "chat", id: thread.id });
-            const text = startTextFor(group);
+            const text = withEfficient(startTextFor(group), commands);
             const first = { ...picks, worktree: true, text, images: [], mentions: [] };
             sendFirst(thread.id, first).catch((error: unknown) => onUnsent(thread.id, text, error));
           } finally {

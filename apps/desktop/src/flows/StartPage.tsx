@@ -4,7 +4,7 @@ import { Composer, type ComposerStore, type Shown } from "../chat/Composer";
 import { ChatIcon } from "../chat/icons";
 import { latestMeta } from "../chat/metaCache";
 import { IssueMark, PullMark } from "../drafts/icons";
-import { startText } from "../github/links";
+import { startText, withEfficient } from "../github/links";
 import type { AgentKind } from "../protocol/AgentKind";
 import type { FileAttachment } from "../protocol/FileAttachment";
 import type { GithubKind } from "../protocol/GithubKind";
@@ -95,8 +95,14 @@ export function StartPage(props: {
   const [worktree, setWorktree] = createSignal(remembered(WORKTREE_KEY) === "true");
   // Picks stay on the page and go to the chat once it exists.
   const [meta, setMeta] = createSignal(latestMeta());
+  const [redraft, setRedraft] = createSignal<{ from: string; to: string }>();
   conn.request("project.commands", { project_id: props.project.id }).then(
-    (slash_commands) => setMeta((now) => ({ ...now, slash_commands })),
+    (slash_commands) => {
+      setMeta((now) => ({ ...now, slash_commands }));
+      if (from?.kind !== "issue") return;
+      const text = startText(from);
+      setRedraft({ from: text, to: withEfficient(text, slash_commands) });
+    },
     // The picker then says they appear once Claude starts.
     () => {},
   );
@@ -177,6 +183,7 @@ export function StartPage(props: {
       <Composer
         store={store}
         draftKey={draftKey}
+        redraft={redraft()}
         placeholder="Ask Claude anything. @ for files, / for commands"
         remote={false}
         where={

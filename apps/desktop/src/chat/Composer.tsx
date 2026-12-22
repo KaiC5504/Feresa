@@ -132,6 +132,8 @@ export function Composer(props: {
   remote?: boolean;
   /** While set, the box takes nothing and says this instead; what is typed in it stays. */
   locked?: string;
+  /** Once set, `to` takes the draft's place if that is still exactly `from`. */
+  redraft?: { from: string; to: string };
   /** A message was sent from the box. */
   onSent?(): void;
 }) {
@@ -224,6 +226,17 @@ export function Composer(props: {
       setProblem(back.problem);
     });
   });
+  createEffect(
+    on(
+      () => props.redraft,
+      (change) => {
+        if (change === undefined || draft() !== change.from) return;
+        box.value = change.to;
+        setDraft(change.to);
+        save();
+      },
+    ),
+  );
   // A new chat has nothing to read yet, so it opens ready for typing.
   createEffect(
     on(

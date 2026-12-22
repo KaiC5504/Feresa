@@ -2116,6 +2116,7 @@ impl ThreadTask {
     /// A thread still called `New chat` is named after its first message, and so is its
     /// session if that is still `New session`; then Claude is asked for a shorter title.
     async fn name_after(&mut self, text: &str) {
+        let text = titles::without_command(text);
         let mut title = String::new();
         for word in text.split_whitespace() {
             if title.chars().count() >= TITLE_CHARS {

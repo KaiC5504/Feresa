@@ -67,8 +67,9 @@ const pull = (head: string, head_owner?: string): GithubPull => ({
   checks: [],
 });
 
-function show(from: GithubLink, pulls: Record<number, GithubPull> = {}) {
-  const conn = createFakeConnection({ projects: [project], sessions: [], threads: [], snapshots: {}, github: { pulls } });
+function show(from: GithubLink, pulls: Record<number, GithubPull> = {}, skills: string[] = []) {
+  const commands = { feresa: skills.map((name) => ({ name, description: "" })) };
+  const conn = createFakeConnection({ projects: [project], sessions: [], threads: [], snapshots: {}, github: { pulls }, commands });
   const started: Start[] = [];
   const view = render(() => (
     <ConnectionContext.Provider value={conn}>
@@ -105,6 +106,27 @@ describe("the start page from GitHub", () => {
     });
     // The plain start page keeps its own draft.
     expect(localStorage.getItem("feresa.newSession.draft.feresa")).toBeNull();
+  });
+
+  it("start_page_from_issue_opens_with_the_efficient_skill_where_there_is_one", async () => {
+    const plain = "Work on issue #58: Terminal loses its scrollback after a core update\nhttps://github.com/KaiC5504/Feresa/issues/58";
+    const { started, box } = show(issue, {}, ["efficient"]);
+    await settle();
+    expect(box().value).toBe(`/efficient ${plain}`);
+    fireEvent.keyDown(box(), { key: "Enter" });
+    await settle();
+    expect(started[0]).toMatchObject({ text: `/efficient ${plain}` });
+  });
+
+  it("the_skill_leaves_a_changed_draft_and_a_pull_request_alone", async () => {
+    const edited = show(issue, {}, ["efficient"]);
+    fireEvent.input(edited.box(), { target: { value: "Only look into it" } });
+    await settle();
+    expect(edited.box().value).toBe("Only look into it");
+    cleanup();
+    const fromPull = show(pullLink, { 59: pull("keep-scrollback") }, ["efficient"]);
+    await settle();
+    expect(fromPull.box().value).toMatch(/^Work on pull request #59/);
   });
 
   it("start_page_from_pull_names_the_pull_request", async () => {

@@ -129,6 +129,18 @@ describe("starting several issues from the list", () => {
     expect(order.indexOf(57)).toBeLessThan(order.indexOf(55));
   });
 
+  it("several_issues_start_with_the_efficient_skill_where_there_is_one", async () => {
+    const page = await open({ seed: { ...seed(), commands: { feresa: [{ name: "efficient", description: "" }] } } });
+    fireEvent.click(page.box(57));
+    fireEvent.click(page.box(55));
+    fireEvent.click(within(page.bar()!).getByRole("button", { name: "One session" }));
+    await page.findByText("Started one session for 2 issues");
+    await settle();
+    expect(callsOf(page.conn, "thread.send").map((c) => c.text)).toEqual([
+      `/efficient ${startTextFor([linkOf(57), linkOf(55)])}`,
+    ]);
+  });
+
   it("start_together_makes_one_session", async () => {
     const page = await open();
     fireEvent.click(page.box(57));

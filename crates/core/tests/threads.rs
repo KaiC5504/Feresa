@@ -4117,6 +4117,23 @@ async fn the_first_message_gets_claudes_title() {
 }
 
 #[tokio::test]
+async fn a_command_ahead_of_the_first_message_stays_out_of_the_title() {
+    let (h, mut asks) = titled_harness().await;
+    let mut a = h.client().await;
+    a.send(&h.thread.id, "/efficient Work on issue #58").await;
+    assert_eq!(title_ask(&mut asks).await.text, "Work on issue #58");
+    assert_eq!(
+        titles(&mut a, &h).await,
+        ("Work on issue #58".into(), "Work on issue #58".into())
+    );
+
+    let other = h.new_thread(&mut a, AgentKind::Claude).await;
+    a.send(&other.id, "/compact").await;
+    assert_eq!(title_ask(&mut asks).await.text, "/compact");
+    h.stop().await;
+}
+
+#[tokio::test]
 async fn a_chat_renamed_before_the_title_arrives_keeps_its_name() {
     let (h, mut asks) = titled_harness().await;
     let mut a = h.client().await;
