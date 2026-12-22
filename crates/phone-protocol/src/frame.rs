@@ -11,7 +11,8 @@ use crate::{Answer, Answered, AppInfo, ChatPage, HomeSession, Mark, PushSetup, R
 /// The most one frame may hold.
 pub const MAX_FRAME: usize = 4 << 20;
 
-/// The first request is `Hello`.
+/// The first request is `Hello`. Those with nothing to say have braces all the same: without, an older
+/// side could not read them once they gain a field.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum Request {
@@ -20,7 +21,7 @@ pub enum Request {
         app: AppInfo,
     },
     /// Answers `Home`, then `Event::Home` follows for as long as the connection lasts.
-    WatchHome,
+    WatchHome {},
     /// Marks the chat read, answers `Chat`, then its events follow until `CloseChat`.
     OpenChat {
         thread_id: String,
@@ -47,7 +48,7 @@ pub enum Request {
     SetPush {
         push: PushSetup,
     },
-    Unpair,
+    Unpair {},
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -65,7 +66,7 @@ pub enum Reply {
         page: ChatPage,
     },
     Answered(Answered),
-    Done,
+    Done {},
     Failed {
         code: Failure,
         message: String,
@@ -207,14 +208,14 @@ mod tests {
     fn a_frame_survives_the_wire_and_a_huge_one_is_refused() {
         let frame = RequestFrame {
             id: 7,
-            request: Request::WatchHome,
+            request: Request::WatchHome {},
         };
         let bytes = encode(&frame).unwrap();
         let length = body_length(bytes[..4].try_into().unwrap()).unwrap();
         assert_eq!(length, bytes.len() - 4);
         assert_eq!(
             decode_request(&bytes[4..]).unwrap(),
-            (7, Some(Request::WatchHome))
+            (7, Some(Request::WatchHome {}))
         );
         assert!(body_length([0xff; 4]).is_err());
     }
@@ -252,7 +253,7 @@ mod tests {
         for frame in [
             PcFrame::Reply {
                 id: 1,
-                body: Reply::Done,
+                body: Reply::Done {},
             },
             PcFrame::Event {
                 body: Event::ChatGone {

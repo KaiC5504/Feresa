@@ -5,8 +5,8 @@ use feresa_phone_protocol::{
     Ask, AskKind, AskState, Mark, Prompt, PromptOption, Row, RowBody, Step, StepState,
 };
 use feresa_protocol::{
-    Decision, FileAttachment, Item, ItemBody, NoticeKind, StepStatus, Thread, ThreadStatus,
-    ToolKind, ToolStep,
+    Approval, Decision, FileAttachment, Item, ItemBody, NoticeKind, StepStatus, Thread,
+    ThreadStatus, ToolKind, ToolStep,
 };
 
 const TITLE_CHARS: usize = 120;
@@ -332,8 +332,9 @@ fn command(step: &ToolStep) -> Option<&str> {
 pub(super) fn ask(item: &Item, place: &Place) -> Option<Ask> {
     let kind = match &item.body {
         ItemBody::Approval(approval) => AskKind::Permission {
-            title: approval.title.clone(),
+            title: asks_to(approval),
             detail: approval.detail.clone(),
+            command: approval.kind == ToolKind::Command && approval.detail.is_some(),
             can_allow_for_session: approval.can_allow_for_session,
         },
         ItemBody::Question(question) => AskKind::Question {
@@ -388,6 +389,23 @@ pub(super) fn ask_state(body: &ItemBody) -> Option<AskState> {
         Decision::Denied => AskState::Denied,
         Decision::Expired => AskState::Expired,
     })
+}
+
+/// The PC's own card stands under the step it is about; the phone's has to say what is done.
+fn asks_to(approval: &Approval) -> String {
+    let title = &approval.title;
+    let verb = match approval.kind {
+        // Claude Code can ask in a whole sentence of its own.
+        _ if title.starts_with("Claude ") => return title.clone(),
+        ToolKind::Read => "Read",
+        ToolKind::Edit => "Edit",
+        ToolKind::Write => "Write",
+        ToolKind::Search => "Search for",
+        ToolKind::WebFetch => "Open",
+        ToolKind::WebSearch => "Search the web for",
+        ToolKind::Command | ToolKind::Mcp | ToolKind::Other => return title.clone(),
+    };
+    format!("{verb} {title}")
 }
 
 fn ask_title(kind: &AskKind) -> String {

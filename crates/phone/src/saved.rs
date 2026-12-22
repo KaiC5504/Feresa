@@ -9,6 +9,7 @@ use std::time::{Duration, SystemTime};
 use feresa_phone_protocol::{Answer, ChatPage, HomeSession, PushSetup};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::state::{Shared, State};
@@ -64,10 +65,22 @@ pub struct Saved {
 }
 
 pub fn load(dir: &Path) -> Saved {
+    // iOS can end the app halfway through forgetting a pairing.
+    if matches!(dir.join(PAIRING).try_exists(), Ok(false)) {
+        for file in [HOME, OUTBOX] {
+            let _ = fs::remove_file(dir.join(file));
+        }
+        let _ = fs::remove_dir_all(dir.join(CHATS));
+    }
+    let outbox: Vec<Value> = read(&dir.join(OUTBOX)).unwrap_or_default();
     Saved {
         pairing: read(&dir.join(PAIRING)),
         home: read(&dir.join(HOME)).unwrap_or_default(),
-        outbox: read(&dir.join(OUTBOX)).unwrap_or_default(),
+        // One by one, so that an answer this version does not know takes no other with it.
+        outbox: outbox
+            .into_iter()
+            .filter_map(|kept| serde_json::from_value(kept).ok())
+            .collect(),
         push: read(&dir.join(PUSH)),
     }
 }

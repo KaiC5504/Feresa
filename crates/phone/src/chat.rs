@@ -55,18 +55,8 @@ impl Chat {
         Some(page.first_item)
     }
 
-    /// The PC's last rows. Rows before them stay when the two join up.
-    pub fn take_page(&mut self, mut page: ChatPage) {
-        let old = self.page.take().filter(|_| self.live);
-        if let (Some(mut old), Some(first)) = (old, page.rows.first())
-            && old.first_item < page.first_item
-            && let Some(joint) = old.rows.iter().position(|row| row.id == first.id)
-        {
-            old.rows.truncate(joint);
-            old.rows.append(&mut page.rows);
-            page.rows = old.rows;
-            page.first_item = old.first_item;
-        }
+    /// The PC's last rows. Earlier ones held here go: the PC would not tell of their changes.
+    pub fn take_page(&mut self, page: ChatPage) {
         self.live = self.open;
         self.page = Some(page);
     }
@@ -224,7 +214,7 @@ mod tests {
     }
 
     #[test]
-    fn earlier_rows_come_in_front_and_stay_when_the_chat_is_asked_for_again() {
+    fn earlier_rows_come_in_front_until_the_chat_is_asked_for_again() {
         let mut chat = opened(120, &["c", "d"]);
         chat.take_older(120, page(60, &["a", "b", "c"]));
         assert_eq!(ids(&chat), ["a", "b", "c", "d"]);
@@ -233,11 +223,8 @@ mod tests {
         assert_eq!(chat.items(), 2 * ITEMS);
 
         chat.take_page(page(90, &["b", "c", "d", "e"]));
-        assert_eq!(ids(&chat), ["a", "b", "c", "d", "e"]);
-        assert_eq!(chat.first_item(), Some(60));
-
-        chat.take_page(page(300, &["far", "on"]));
-        assert_eq!((ids(&chat).len(), chat.first_item()), (2, Some(300)));
+        assert_eq!(ids(&chat), ["b", "c", "d", "e"]);
+        assert_eq!(chat.first_item(), Some(90));
     }
 
     #[test]

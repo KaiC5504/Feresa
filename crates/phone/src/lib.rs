@@ -95,6 +95,7 @@ impl Phone {
             link: LinkState::Connecting,
             pc_name: String::new(),
             seen_ms: None,
+            current: false,
         })
     }
 
@@ -126,6 +127,7 @@ impl Phone {
                 if state.link_state == LinkState::Away {
                     state.set_link_state(LinkState::Connecting);
                 }
+                state.send_due();
             });
         });
     }
@@ -135,6 +137,7 @@ impl Phone {
         safely(|| {
             self.shared.with(|state| {
                 state.front = false;
+                state.leave_chats();
                 state.unsaved.home |= state.pairing.is_some();
                 state.unsaved.urgent = true;
             });
@@ -221,23 +224,27 @@ impl Phone {
         .unwrap_or_else(|| Err(broken()))
     }
 
-    /// Tells the PC if it can be reached within 3 seconds, then forgets everything.
-    pub async fn unpair(&self) {
+    /// Tells the PC if it can be reached within 3 seconds, then forgets everything. `false` when
+    /// the PC does not know, and so keeps this phone on its list.
+    pub async fn unpair(&self) -> bool {
         let shared = self.shared.clone();
         self.run(async move {
+            let mut told = true;
             if shared.lock().pairing.is_some() {
                 let _need = shared.need();
                 let goodbye = async {
                     let link = shared.until(|state| state.link.clone()).await;
                     let (tx, rx) = oneshot::channel();
-                    link.ask(Request::Unpair, What::Unpair(tx));
-                    let _ = rx.await;
+                    link.ask(Request::Unpair {}, What::Unpair(tx));
+                    rx.await.is_ok()
                 };
-                let _ = timeout(GOODBYE, goodbye).await;
+                told = timeout(GOODBYE, goodbye).await.unwrap_or(false);
             }
             shared.with(|state| state.forget());
+            told
         })
-        .await;
+        .await
+        .unwrap_or(false)
     }
 }
 
@@ -362,6 +369,9 @@ async fn tell_news(shared: Arc<Shared>, listener: Arc<dyn Listener>) {
         if news.link {
             let link = shared.lock().link_state;
             safely(|| listener.link_changed(link));
+        }
+        for (thread_id, item_id, error) in news.refused {
+            safely(|| listener.answer_refused(thread_id, item_id, error));
         }
         if news.home {
             let home = shared.lock().home_view(shared.now_ms());

@@ -147,6 +147,33 @@ fn only_what_a_sub_agent_asks_gets_a_row_and_raw_items_get_none() {
 }
 
 #[test]
+fn a_permission_says_what_would_be_done() {
+    let title = |kind, title: &str| {
+        let body = ItemBody::Approval(Approval {
+            tool_item_id: None,
+            kind,
+            title: title.into(),
+            detail: Some("x".into()),
+            can_allow_for_session: false,
+            state: Decision::Pending,
+        });
+        match ask(&item("a", body), &place()).unwrap().kind {
+            AskKind::Permission { title, command, .. } => (title, command),
+            other => panic!("expected a permission, got {other:?}"),
+        }
+    };
+    let is = |text: &str, command| (text.to_owned(), command);
+    assert_eq!(title(ToolKind::Command, "Run it"), is("Run it", true));
+    assert_eq!(title(ToolKind::Write, "a.rs"), is("Write a.rs", false));
+    assert_eq!(
+        title(ToolKind::WebFetch, "https://a.b"),
+        is("Open https://a.b", false)
+    );
+    let own = "Claude wants to read a.rs";
+    assert_eq!(title(ToolKind::Read, own), is(own, false));
+}
+
+#[test]
 fn a_message_leaves_out_the_references_its_files_were_sent_as() {
     let message = |text: &str| {
         let body = ItemBody::UserMessage {

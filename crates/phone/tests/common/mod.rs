@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
-use feresa_phone::{HomeView, LinkState, Listener, Phone, Surroundings, new_key};
+use feresa_phone::{HomeView, LinkState, Listener, Phone, PhoneError, Surroundings, new_key};
 use feresa_phone_protocol::{
     Answer, Answered, AppInfo, AppleService, Ask, AskKind, AskState, CLOSE_NOT_PAIRED, ChatPage,
     Event, Failure, Group, HomeSession, Mark, PAIR_ALPN, PHONE_ALPN, PairCode, PairReply,
@@ -52,6 +52,7 @@ pub enum OnAnswer {
     Nothing,
     /// Asks the phone to try again soon, once.
     Busy,
+    Refuse,
 }
 
 impl Pc {
@@ -215,8 +216,8 @@ impl Pc {
                 pc_name: "Desk".into(),
                 core_version: "1".into(),
             },
-            Request::WatchHome if !said.tells_home => return None,
-            Request::WatchHome => Reply::Home {
+            Request::WatchHome {} if !said.tells_home => return None,
+            Request::WatchHome {} => Reply::Home {
                 sessions: said.home.clone(),
             },
             Request::OpenChat { thread_id, items } => match said.chats.get(&thread_id) {
@@ -238,6 +239,7 @@ impl Pc {
             Request::Answer { answer_id, .. } => {
                 match said.on_answer {
                     OnAnswer::Nothing => return None,
+                    OnAnswer::Refuse => return Some(failed(Failure::NotFound)),
                     OnAnswer::Busy => {
                         said.on_answer = OnAnswer::Confirm;
                         return Some(failed(Failure::Unavailable));
@@ -258,7 +260,9 @@ impl Pc {
                 }
                 Reply::Answered(said.answers[&answer_id].clone())
             }
-            Request::CloseChat { .. } | Request::SetPush { .. } | Request::Unpair => Reply::Done,
+            Request::CloseChat { .. } | Request::SetPush { .. } | Request::Unpair {} => {
+                Reply::Done {}
+            }
         })
     }
 }
@@ -315,6 +319,7 @@ pub fn ask(item_id: &str, at_ms: i64) -> Ask {
         kind: AskKind::Permission {
             title: "Run a command".into(),
             detail: Some("cargo test".into()),
+            command: true,
             can_allow_for_session: false,
         },
     }
@@ -340,6 +345,7 @@ pub struct Ears {
     pub pages: Mutex<Vec<(Instant, ChatPage)>>,
     pub gone: Mutex<Vec<String>>,
     pub links: Mutex<Vec<LinkState>>,
+    pub refused: Mutex<Vec<(String, PhoneError)>>,
 }
 
 impl Listener for Ears {
@@ -354,6 +360,9 @@ impl Listener for Ears {
     }
     fn link_changed(&self, link: LinkState) {
         self.links.lock().unwrap().push(link);
+    }
+    fn answer_refused(&self, _: String, item_id: String, error: PhoneError) {
+        self.refused.lock().unwrap().push((item_id, error));
     }
 }
 
@@ -435,7 +444,7 @@ impl TestPhone {
             .fetch_add(time.as_millis() as u64, Ordering::Relaxed);
     }
 
-    pub async fn allow(&self, within_ms: u64) -> Result<Answered, feresa_phone::PhoneError> {
+    pub async fn allow(&self, within_ms: u64) -> Result<Answered, PhoneError> {
         soon(self.answer("chat".into(), "item".into(), Answer::Allow, within_ms)).await
     }
 

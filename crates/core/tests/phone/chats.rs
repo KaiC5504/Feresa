@@ -171,7 +171,7 @@ async fn a_closed_chat_turns_unread_again() {
     let thread_id = thread.id.0.clone();
     assert_eq!(
         link.ask(Request::CloseChat { thread_id }).await,
-        Reply::Done
+        Reply::Done {}
     );
     agent.ends("turn").await;
     let unread = |changed: &Thread| changed.unread;

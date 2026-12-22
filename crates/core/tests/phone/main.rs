@@ -148,7 +148,7 @@ async fn a_removed_phone_is_cut_off_at_once() {
 async fn a_phone_can_unpair_itself() {
     let mut lab = Lab::new().await;
     let (_phone, mut link) = lab.phone().await;
-    assert_eq!(link.ask(Request::Unpair).await, Reply::Done);
+    assert_eq!(link.ask(Request::Unpair {}).await, Reply::Done {});
     link.conn.close(0u32.into(), b"");
     let nobody = |status: &PhoneStatus| status.phones.is_empty();
     lab.window.event::<OnPhoneChanged>(nobody).await;
@@ -163,7 +163,7 @@ async fn a_paired_phone_is_known_after_a_restart() {
         device_token: Some("aa".into()),
         ..PushSetup::default()
     };
-    assert_eq!(link.ask(Request::SetPush { push }).await, Reply::Done);
+    assert_eq!(link.ask(Request::SetPush { push }).await, Reply::Done {});
     let first = lab.code().await;
 
     let mut lab = lab.restart().await;
@@ -176,17 +176,17 @@ async fn a_paired_phone_is_known_after_a_restart() {
 }
 
 #[tokio::test]
-async fn an_older_phone_is_answered_in_its_version() {
+async fn a_phone_of_any_version_hears_the_pcs() {
     let mut lab = Lab::new().await;
     let (phone, _) = lab.phone().await;
-    for (theirs, ours) in [(0, 0), (VERSION, VERSION), (VERSION + 7, VERSION)] {
+    for theirs in [0, VERSION, VERSION + 7] {
         let mut link = phone.silent_link().await;
         let hello = Request::Hello {
             version: theirs,
             app: app(),
         };
         match link.ask(hello).await {
-            Reply::Welcome { version, .. } => assert_eq!(version, ours),
+            Reply::Welcome { version, .. } => assert_eq!(version, VERSION),
             other => panic!("expected Welcome, got {other:?}"),
         }
         let id = link

@@ -37,6 +37,9 @@ pub enum AskKind {
         /// The full command, path or tool name, as the PC's own card shows it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
+        /// `detail` is the command itself, which says all that `title` does.
+        #[serde(default)]
+        command: bool,
         #[serde(default)]
         can_allow_for_session: bool,
     },

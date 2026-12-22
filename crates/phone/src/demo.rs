@@ -76,6 +76,7 @@ pub fn demo(scene: String) -> Demo {
             link,
             pc_name: "Studio".into(),
             seen_ms: Some(seen_ms),
+            current: matches!(link, LinkState::Connected { .. }),
         },
         chat,
     }
@@ -125,6 +126,7 @@ fn permission(now: i64) -> Ask {
     let kind = AskKind::Permission {
         title: "Run a command".into(),
         detail: Some("cargo test -p uploads retry".into()),
+        command: true,
         can_allow_for_session: true,
     };
     ask("queue", QUEUE, now - 2 * MINUTE, kind)
@@ -187,8 +189,9 @@ A test with a server that fails twice, and one that never answers.";
 fn also_waiting(now: i64) -> Vec<HomeSession> {
     let name = ("Move the settings page", "Harbor");
     let kind = AskKind::Permission {
-        title: "Edit a file".into(),
+        title: "Edit layout.tsx".into(),
         detail: Some("src/settings/layout.tsx".into()),
+        command: false,
         can_allow_for_session: true,
     };
     vec![HomeSession {

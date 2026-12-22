@@ -19,7 +19,7 @@ pub use push::*;
 #[cfg(feature = "uniffi")]
 uniffi::setup_scaffolding!();
 
-/// Both sides say theirs and use the lower one.
+/// Each side says its own, so the older one knows that it is.
 pub const VERSION: u32 = 1;
 /// Open only while the PC shows a code.
 pub const PAIR_ALPN: &[u8] = b"feresa/phone-pair/1";

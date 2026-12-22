@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use feresa_agents::Input;
-use feresa_phone::{HomeView, LinkState, Listener, Phone, Surroundings, new_key};
+use feresa_phone::{HomeView, LinkState, Listener, Phone, PhoneError, Surroundings, new_key};
 use feresa_phone_protocol::{Answer, AskState, ChatPage, HomeSession, RowBody};
 use feresa_protocol::*;
 
@@ -17,6 +17,7 @@ impl Listener for NoEars {
     fn chat_changed(&self, _: ChatPage) {}
     fn chat_gone(&self, _: String) {}
     fn link_changed(&self, _: LinkState) {}
+    fn answer_refused(&self, _: String, _: String, _: PhoneError) {}
 }
 
 async fn until(what: &str, is: impl Fn() -> bool) {

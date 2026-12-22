@@ -7,10 +7,10 @@ use crate::{Ask, AskKind, Group, HomeSession};
 
 /// The `ActivityAttributes` type's name in the app.
 pub const ATTRIBUTES: &str = "FeresaCard";
-/// What the lock screen shows of a command in full: past this it is cut, and cannot be allowed
-/// from the card.
-pub const DETAIL_CHARS: usize = 120;
-pub const DETAIL_LINES: usize = 3;
+/// What the lock screen shows of an ask in full, on the narrowest iPhone: past this it is cut, and
+/// cannot be allowed from the card.
+const DETAIL_COLUMNS: usize = 38;
+const DETAIL_LINES: usize = 3;
 const TITLE_CHARS: usize = 60;
 const LINE_CHARS: usize = 60;
 const WORKING_SHOWN: usize = 2;
@@ -126,7 +126,7 @@ pub fn content(home: &[HomeSession]) -> Option<Card> {
         }
         (None, None) => return None,
     };
-    let (detail, cut) = cut(&detail, DETAIL_CHARS, DETAIL_LINES);
+    let (detail, cut) = shown(&detail);
     Some(Card {
         kind,
         thread_id: thread_id.clone(),
@@ -146,10 +146,19 @@ pub fn content(home: &[HomeSession]) -> Option<Card> {
 /// How the card treats an ask, and what it says in full.
 pub fn asked(ask: &Ask) -> (CardKind, String) {
     match &ask.kind {
-        AskKind::Permission { title, detail, .. } => (
-            CardKind::Permission,
-            detail.clone().unwrap_or_else(|| title.clone()),
-        ),
+        AskKind::Permission {
+            title,
+            detail,
+            command,
+            ..
+        } => {
+            let text = match detail {
+                Some(detail) if *command => detail.clone(),
+                Some(detail) => titled(title, detail),
+                None => title.clone(),
+            };
+            (CardKind::Permission, text)
+        }
         AskKind::Question { prompts, .. } => (
             CardKind::Open,
             prompts
@@ -163,6 +172,77 @@ pub fn asked(ask: &Ask) -> (CardKind, String) {
             "Open Feresa on your PC to answer".to_owned(),
         ),
     }
+}
+
+/// "Edit main.rs" over "src/main.rs" is one line, "Edit src/main.rs"; anything else is two.
+fn titled(title: &str, detail: &str) -> String {
+    let name = detail.rsplit(['\\', '/']).next().unwrap_or(detail);
+    match title.strip_suffix(name) {
+        Some(verb) if !name.is_empty() => format!("{verb}{detail}"),
+        _ => format!("{title}\n{detail}"),
+    }
+}
+
+/// As much of what is asked as the lock screen draws, and whether anything was left out. Lines are
+/// counted as they wrap there: text the card cuts by itself would be allowed unseen.
+pub fn shown(text: &str) -> (String, bool) {
+    let text = visible(text.trim());
+    let (mut line, mut column) = (1, 0);
+    let mut end = text.len();
+    let mut at = 0;
+    for word in text.split_inclusive(char::is_whitespace) {
+        let letters = word.trim_end_matches(char::is_whitespace);
+        let width: usize = letters.chars().map(columns).sum();
+        // A word that does not fit starts on a line of its own, and is broken only when longer.
+        if column > 0 && column + width > DETAIL_COLUMNS {
+            (line, column) = (line + 1, 0);
+        }
+        for (offset, c) in word.char_indices() {
+            let width = columns(c);
+            if c != '\n' && !c.is_whitespace() && column + width > DETAIL_COLUMNS {
+                (line, column) = (line + 1, 0);
+            }
+            if line > DETAIL_LINES {
+                end = end.min(at + offset);
+                break;
+            }
+            match c {
+                '\n' => (line, column) = (line + 1, 0),
+                _ => column += width,
+            }
+        }
+        if line > DETAIL_LINES && end < text.len() {
+            break;
+        }
+        at += word.len();
+    }
+    if end == text.len() {
+        return (text, false);
+    }
+    let mut kept: Vec<char> = text[..end].trim_end().chars().collect();
+    kept.pop();
+    (format!("{}…", kept.iter().collect::<String>()), true)
+}
+
+fn columns(c: char) -> usize {
+    match c {
+        '\n' => 0,
+        '\t' => 8,
+        // From here on come the scripts and emoji that are drawn twice as wide.
+        '\u{1100}'.. => 2,
+        _ => 1,
+    }
+}
+
+/// Shows characters that would hide text or draw it in another order.
+pub fn visible(text: &str) -> String {
+    let hides = |c: char| match c {
+        '\n' | '\t' => false,
+        '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2060}' | '\u{feff}' => true,
+        '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => true,
+        _ => c.is_control(),
+    };
+    text.replace("\r\n", "\n").replace(hides, "\u{fffd}")
 }
 
 /// At most `chars` characters on at most `lines` lines, and whether anything was left out.
@@ -197,6 +277,7 @@ mod tests {
             kind: AskKind::Permission {
                 title: "Run a command".into(),
                 detail: Some(command.into()),
+                command: true,
                 can_allow_for_session: false,
             },
         }
@@ -218,15 +299,63 @@ mod tests {
 
     #[test]
     fn a_long_command_is_cut_and_says_so() {
-        for long in ["x".repeat(DETAIL_CHARS + 1), "a\nb\nc\nd".to_owned()] {
+        let room = DETAIL_COLUMNS * DETAIL_LINES;
+        // Three words of 30 leave no room beside each other, so a fourth starts a fourth line.
+        let words = |n: usize| vec!["x".repeat(30); n].join(" ");
+        for long in [
+            "x".repeat(room + 1),
+            "字".repeat(room / 2 + 1),
+            "a\nb\nc\nd".to_owned(),
+            words(4),
+            format!("{}\nrm -rf /", "x".repeat(room - DETAIL_COLUMNS + 1)),
+        ] {
             let card = content(&[session(Group::NeedsYou, vec![ask("i", 1, &long)])]).unwrap();
             assert!(card.cut, "{long}");
             assert!(card.text.detail.ends_with('…'));
         }
-        let fits = "x".repeat(DETAIL_CHARS);
-        let card = content(&[session(Group::NeedsYou, vec![ask("i", 1, &fits)])]).unwrap();
-        assert!(!card.cut);
-        assert_eq!(card.text.detail, fits);
+        for fits in ["x".repeat(room), "字".repeat(room / 2), words(3)] {
+            let card = content(&[session(Group::NeedsYou, vec![ask("i", 1, &fits)])]).unwrap();
+            assert!(!card.cut, "{fits}");
+            assert_eq!(card.text.detail, fits);
+        }
+    }
+
+    #[test]
+    fn a_permission_says_all_that_is_asked() {
+        let text = |title: &str, detail: Option<&str>, command| {
+            let kind = AskKind::Permission {
+                title: title.into(),
+                detail: detail.map(String::from),
+                command,
+                can_allow_for_session: false,
+            };
+            asked(&Ask {
+                kind,
+                ..ask("i", 1, "")
+            })
+            .1
+        };
+        assert_eq!(
+            text("Run the tests", Some("cargo test"), true),
+            "cargo test"
+        );
+        assert_eq!(text("github: merge", None, false), "github: merge");
+        assert_eq!(
+            text("Edit main.rs", Some("D:\\app\\main.rs"), false),
+            "Edit D:\\app\\main.rs"
+        );
+        assert_eq!(
+            text("Open https://a.b", Some("Sum it up"), false),
+            "Open https://a.b\nSum it up"
+        );
+    }
+
+    #[test]
+    fn nothing_hides_in_what_is_shown() {
+        assert_eq!(
+            shown("a\u{202e}b\u{200b}c\u{1b}").0,
+            "a\u{fffd}b\u{fffd}c\u{fffd}"
+        );
     }
 
     #[test]

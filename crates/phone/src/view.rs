@@ -11,6 +11,8 @@ pub trait Listener: Send + Sync {
     fn chat_changed(&self, page: ChatPage);
     fn chat_gone(&self, thread_id: String);
     fn link_changed(&self, link: LinkState);
+    /// An answer that was kept and sent again is lost: the PC would not take it.
+    fn answer_refused(&self, thread_id: String, item_id: String, error: PhoneError);
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -21,6 +23,8 @@ pub struct HomeView {
     pub pc_name: String,
     /// When the PC last said that this is how things are; `None` until it first has.
     pub seen_ms: Option<i64>,
+    /// The PC tells of every change, so this is how things are now.
+    pub current: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]

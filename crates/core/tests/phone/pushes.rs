@@ -140,7 +140,7 @@ pub fn setup() -> PushSetup {
 }
 
 pub async fn tell_pc(link: &mut Link, push: PushSetup) {
-    assert_eq!(link.ask(Request::SetPush { push }).await, Reply::Done);
+    assert_eq!(link.ask(Request::SetPush { push }).await, Reply::Done {});
 }
 
 async fn give_key(lab: &mut Lab) {

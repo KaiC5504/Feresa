@@ -403,7 +403,7 @@ impl Link {
     }
 
     pub async fn watch_home(&mut self) -> Vec<HomeSession> {
-        match self.ask(Request::WatchHome).await {
+        match self.ask(Request::WatchHome {}).await {
             Reply::Home { sessions } => sessions,
             other => panic!("expected Home, got {other:?}"),
         }

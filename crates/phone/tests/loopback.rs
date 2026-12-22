@@ -279,7 +279,64 @@ async fn home_is_not_seen_before_the_pc_has_told_it() {
     let phone = TestPhone::paired(dir.path(), &new_key(), &pc).await;
     soon(phone.connect()).await;
     until("the phone is connected", || phone.is_connected()).await;
-    assert_eq!(phone.home().seen_ms, None);
+    let home = phone.home();
+    assert_eq!((home.seen_ms, home.current), (None, false));
+}
+
+#[tokio::test]
+async fn a_saved_home_is_not_current_until_the_pc_has_told_it_again() {
+    let (dir, pc, key) = (tempdir().unwrap(), Pc::new().await, new_key());
+    let phone = TestPhone::connected(dir.path(), &key, &pc).await;
+    assert!(phone.home().current);
+    drop(phone);
+    pc.said().tells_home = false;
+    let phone = TestPhone::new(dir.path(), &key);
+    soon(phone.connect()).await;
+    until("the phone is connected", || phone.is_connected()).await;
+    let home = phone.home();
+    assert_eq!((home.sessions.len(), home.current), (1, false));
+}
+
+#[tokio::test]
+async fn a_chat_is_not_opened_while_nobody_looks() {
+    let (dir, pc) = (tempdir().unwrap(), Pc::new().await);
+    let phone = TestPhone::connected(dir.path(), &new_key(), &pc).await;
+    soon(phone.open_chat("chat".into())).await.unwrap();
+    phone.rest();
+    until("the connection is let go", || pc.said().open_now == 0).await;
+    let closed = |r: &Request| matches!(r, Request::CloseChat { .. });
+    soon(phone.set_push(PushSetup::default())).await.unwrap();
+    phone.allow(10_000).await.unwrap();
+    assert_eq!((pc.count(is_open), pc.said().connections > 1), (1, true));
+    assert!(pc.count(closed) <= 1);
+
+    let more = vec![reply("a", "one"), reply("b", "2"), reply("c", "3")];
+    pc.said().chats.insert("chat".into(), more);
+    soon(phone.connect()).await;
+    until("the chat is there again", || {
+        phone.row_texts("chat") == ["one", "2", "3"]
+    })
+    .await;
+    assert_eq!(pc.count(is_open), 2);
+}
+
+#[tokio::test]
+async fn a_kept_answer_the_pc_refuses_is_told() {
+    let (dir, pc) = (tempdir().unwrap(), Pc::new().await);
+    let phone = TestPhone::connected(dir.path(), &new_key(), &pc).await;
+    pc.said().on_answer = OnAnswer::Refuse;
+    assert_eq!(phone.allow(5_000).await, Err(PhoneError::NotFound));
+    assert!(phone.ears.refused.lock().unwrap().is_empty());
+
+    pc.said().on_answer = OnAnswer::Nothing;
+    assert_eq!(phone.allow(300).await, Err(PhoneError::OutOfReach));
+    pc.said().on_answer = OnAnswer::Refuse;
+    phone.sleep_for(Duration::from_secs(60));
+    until("the listener knows", || {
+        *phone.ears.refused.lock().unwrap() == [("item".to_owned(), PhoneError::NotFound)]
+    })
+    .await;
+    assert!(phone.unsent().is_empty());
 }
 
 #[tokio::test]
@@ -311,6 +368,10 @@ async fn a_damaged_save_is_started_over() {
     let (dir, pc, key) = (tempdir().unwrap(), Pc::new().await, new_key());
     let phone = TestPhone::connected(dir.path(), &key, &pc).await;
     drop(phone);
+    let unknown = r#"[{"answer_id":"x","thread_id":"chat","item_id":"i","answer":{"type":"later"},"at_ms":9999999999999},
+        {"answer_id":"y","thread_id":"chat","item_id":"j","answer":{"type":"deny"},"at_ms":9999999999999}]"#;
+    fs::write(dir.path().join("outbox.json"), unknown).unwrap();
+    assert_eq!(TestPhone::new(dir.path(), &key).unsent()[0].item_id, "j");
     for file in ["home.json", "outbox.json", "push.json"] {
         fs::write(dir.path().join(file), b"{\"sessions\": [{").unwrap();
     }
@@ -322,6 +383,10 @@ async fn a_damaged_save_is_started_over() {
 
     fs::write(dir.path().join("pairing.json"), b"\0\0\0").unwrap();
     assert!(!TestPhone::new(dir.path(), &key).is_paired());
+
+    fs::remove_file(dir.path().join("pairing.json")).unwrap();
+    drop(TestPhone::new(dir.path(), &key));
+    assert!(!dir.path().join("home.json").exists());
 }
 
 #[tokio::test]
@@ -380,7 +445,7 @@ async fn after_a_break_home_and_open_chats_are_asked_for_again() {
         .map(|(_, request)| request)
         .collect();
     assert!(matches!(again[0], Request::Hello { .. }));
-    assert!(again.contains(&&Request::WatchHome));
+    assert!(again.contains(&&Request::WatchHome {}));
     assert_eq!(again.iter().filter(|r| is_open(r)).count(), 2);
 }
 
@@ -550,8 +615,8 @@ async fn unpairing_tells_the_pc_and_forgets_everything() {
     let (dir, pc, key) = (tempdir().unwrap(), Pc::new().await, new_key());
     let phone = TestPhone::connected(dir.path(), &key, &pc).await;
     soon(phone.open_chat("chat".into())).await.unwrap();
-    soon(phone.unpair()).await;
-    assert_eq!(pc.count(|r| *r == Request::Unpair), 1);
+    assert!(soon(phone.unpair()).await);
+    assert_eq!(pc.count(|r| *r == Request::Unpair {}), 1);
     assert!(!phone.is_paired() && phone.home().sessions.is_empty());
     until("the listener knows", || {
         phone.ears.links.lock().unwrap().last() == Some(&LinkState::Unpaired)
@@ -570,7 +635,7 @@ async fn unpairing_does_not_wait_long_for_a_pc_that_is_gone() {
     let phone = TestPhone::paired(dir.path(), &new_key(), &pc).await;
     soon(pc.endpoint.close()).await;
     let start = Instant::now();
-    soon(phone.unpair()).await;
+    assert!(!soon(phone.unpair()).await);
     assert!(start.elapsed() < Duration::from_secs(4));
     assert!(!phone.is_paired());
 }

@@ -59,6 +59,8 @@ pub struct News {
     pub home: bool,
     pub chats: Vec<String>,
     pub gone: Vec<String>,
+    /// Answers nobody waits for any more, by chat and item, and why the PC would not take them.
+    pub refused: Vec<(String, String, PhoneError)>,
 }
 
 pub struct State {
@@ -246,13 +248,18 @@ impl State {
                 .map(|pairing| pairing.name.clone())
                 .unwrap_or_default(),
             seen_ms: self.seen(now_ms),
+            current: self.is_current(),
         }
     }
 
+    fn is_current(&self) -> bool {
+        self.home_told && matches!(self.link_state, LinkState::Connected { .. })
+    }
+
     fn seen(&self, now_ms: i64) -> Option<i64> {
-        match self.link_state {
-            LinkState::Connected { .. } if self.home_told => Some(now_ms),
-            _ => self.seen_ms,
+        match self.is_current() {
+            true => Some(now_ms),
+            false => self.seen_ms,
         }
     }
 
@@ -323,7 +330,7 @@ impl State {
         self.home_told = false;
         self.drop_old_answers(now_ms);
         self.send_due();
-        self.ask(Request::WatchHome, What::Home);
+        self.ask(Request::WatchHome {}, What::Home);
     }
 
     /// `last_ms` is when the PC was surely still there.
@@ -399,7 +406,9 @@ impl State {
             link.ask(request, What::Push(push.version));
         }
         for (thread_id, chat) in &mut self.chats {
-            if ready(chat.due) {
+            // The PC counts a chat it sends as read, and with the app away nobody reads it.
+            let looked_at = self.front || !chat.waiters.is_empty();
+            if looked_at && ready(chat.due) {
                 chat.due = Due::Sent;
                 let request = Request::OpenChat {
                     thread_id: thread_id.clone(),
@@ -479,6 +488,14 @@ impl State {
         self.unsaved.urgent = true;
         if let Ok(answered) = &result {
             self.set_ask_state(&kept.saved.item_id, answered.state);
+        }
+        if let Err(error) = &result
+            && kept.waiters.iter().all(oneshot::Sender::is_closed)
+        {
+            let SavedAnswer {
+                thread_id, item_id, ..
+            } = kept.saved;
+            self.news.refused.push((thread_id, item_id, error.clone()));
         }
         tell(kept.waiters, &result);
     }
@@ -593,6 +610,18 @@ impl State {
         }
         self.send_due();
         rx
+    }
+
+    /// The app left the front: its open chats are asked for again once it is back.
+    pub fn leave_chats(&mut self) {
+        let mut left = Vec::new();
+        for (thread_id, chat) in self.chats.iter_mut().filter(|(_, chat)| chat.open) {
+            chat.due = Due::Now;
+            left.push(thread_id.clone());
+        }
+        for thread_id in left {
+            self.ask(Request::CloseChat { thread_id }, What::Nothing);
+        }
     }
 
     pub fn close_chat(&mut self, thread_id: &str) {
@@ -810,7 +839,7 @@ impl State {
                 if let Some(push) = self.push.as_mut().filter(same) {
                     match (reply, soon) {
                         (_, Some(due)) => push.due = due,
-                        (Reply::Done, _) => {
+                        (Reply::Done {}, _) => {
                             push.due = Due::Done;
                             push.saved.confirmed = true;
                             self.unsaved.push = true;
@@ -882,7 +911,11 @@ impl State {
 
 impl News {
     pub fn any(&self) -> bool {
-        self.link || self.home || !self.chats.is_empty() || !self.gone.is_empty()
+        self.link
+            || self.home
+            || !self.chats.is_empty()
+            || !self.gone.is_empty()
+            || !self.refused.is_empty()
     }
 
     fn chat(&mut self, thread_id: &str) {

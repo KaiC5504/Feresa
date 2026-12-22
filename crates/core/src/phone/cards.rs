@@ -366,6 +366,7 @@ pub(super) mod samples {
         let kind = AskKind::Permission {
             title: "Run a command".into(),
             detail: Some(command.into()),
+            command: true,
             can_allow_for_session: false,
         };
         ask(item, at_ms, kind)

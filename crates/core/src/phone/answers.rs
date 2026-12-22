@@ -76,7 +76,7 @@ async fn decide(core: &Arc<Core>, key: &str, given: Given) -> Reply {
         Ok(earlier) => earlier,
         Err(err) => {
             tracing::error!("reading a phone's kept answer failed: {err:#}");
-            return failed(Failure::Other, "Feresa could not keep that answer.");
+            return failed(Failure::Unavailable, "Feresa could not keep that answer.");
         }
     };
     if let Some(done) = earlier

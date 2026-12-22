@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
-use feresa_phone_protocol::card::{self, ATTRIBUTES, Card, CardKind, CardLine, CardText};
+use feresa_phone_protocol::card::{self, ATTRIBUTES, Card, CardKind, CardLine, CardText, visible};
 use feresa_phone_protocol::{AppInfo, AppleService, Ask, NOTE_ASK, NOTE_OPEN, Note};
 use reqwest::{Client, StatusCode, redirect};
 use ring::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
@@ -378,7 +378,7 @@ impl Push {
     /// An ordinary notification. A repeat takes the place of the one before it.
     pub fn note(ask: &Ask, alert: Alert, key: &[u8; 32]) -> Push {
         let (kind, asked) = card::asked(ask);
-        let whole = !card::cut(&asked, card::DETAIL_CHARS, card::DETAIL_LINES).1;
+        let whole = !card::shown(&asked).1;
         let category = match kind {
             CardKind::Permission if whole => NOTE_ASK,
             _ => NOTE_OPEN,
@@ -473,14 +473,6 @@ fn card_alert(alert: Alert) -> Value {
         value["sound"] = "default".into();
     }
     value
-}
-
-/// Control characters show as nothing on the phone and take six bytes each in JSON.
-fn visible(text: &str) -> String {
-    text.replace(
-        |c: char| c.is_control() && c != '\n' && c != '\t',
-        "\u{fffd}",
-    )
 }
 
 fn collapse_id(item_id: &str) -> String {
@@ -795,7 +787,7 @@ mod tests {
                 .to_owned()
         };
         assert_eq!(category(&permission("i", 1, "cargo test")), "ASK");
-        let long = "x".repeat(card::DETAIL_CHARS + 1);
+        let long = "x".repeat(200);
         assert_eq!(category(&permission("i", 1, &long)), "OPEN");
         assert_eq!(category(&permission("i", 1, "a\nb\nc\nd")), "OPEN");
         let question = AskKind::Question {

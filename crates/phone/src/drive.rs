@@ -74,18 +74,7 @@ impl Driver {
             let nudges = shared.lock().nudges;
             let end = self.connection(epoch, &pairing).await;
             match end {
-                End::Unwanted => {
-                    if !shared.with(|state| {
-                        state.failures = 0;
-                        // Said ahead of time, so that the app never comes back to a stale "away".
-                        if state.epoch == epoch && state.link_state == LinkState::Away {
-                            state.set_link_state(LinkState::Connecting);
-                        }
-                        state.wants(state.epoch)
-                    }) {
-                        self.let_go().await;
-                    }
-                }
+                End::Unwanted => {}
                 End::Paused(_) => self.let_go().await,
                 End::NotPaired => {
                     shared.with(|state| {
@@ -99,6 +88,21 @@ impl Driver {
                 End::Failed | End::Lost { lasted: false } => {
                     self.wait_after_failure(epoch, nudges).await;
                 }
+            }
+            let wanted = shared.with(|state| {
+                if state.wants(epoch) {
+                    return true;
+                }
+                state.failures = 0;
+                // Said ahead of time, so that the app never comes back to a stale "away".
+                if state.epoch == epoch && state.link_state == LinkState::Away {
+                    state.set_link_state(LinkState::Connecting);
+                }
+                state.wants(state.epoch)
+            });
+            // iOS may pause the app before it is next wanted, which its sockets do not survive.
+            if !wanted {
+                self.let_go().await;
             }
         }
     }
@@ -150,11 +154,17 @@ impl Driver {
         link.ask(hello, What::Hello);
         let began = tokio::time::Instant::now();
         let now_ms = self.shared.now_ms();
-        self.shared.with(|state| {
-            if state.wants(epoch) {
+        let wanted = self.shared.with(|state| {
+            let wanted = state.wants(epoch);
+            if wanted {
                 state.link_up(link.clone(), now_ms);
             }
+            wanted
         });
+        if !wanted {
+            conn.close(VarInt::from_u32(0), b"");
+            return End::Unwanted;
+        }
 
         let end = tokio::select! {
             () = read(&self.shared, epoch, &link, rx) => None,

@@ -172,7 +172,7 @@ impl Talk {
                 },
                 Some(done) = talk.work.next(), if !talk.work.is_empty() => match done {
                     Done::Unpaired(id) => {
-                        let _ = talk.reply(id, Reply::Done);
+                        let _ = talk.reply(id, Reply::Done {});
                         let Talk { out, .. } = talk;
                         drop(out);
                         let _ = tokio::time::timeout(LAST_WORDS, async {
@@ -237,19 +237,19 @@ impl Talk {
             return self.fail(id, Failure::Other, "Say hello first.");
         }
         match request {
-            Request::Hello { version, app } => {
+            Request::Hello { app, .. } => {
                 self.said_hello = true;
                 self.reply(
                     id,
                     Reply::Welcome {
-                        version: VERSION.min(version),
+                        version: VERSION,
                         pc_name: pc_name(),
                         core_version: env!("CARGO_PKG_VERSION").into(),
                     },
                 )?;
                 self.greeted(app);
             }
-            Request::WatchHome => {
+            Request::WatchHome {} => {
                 let mut home = self.core.phones.home();
                 self.work.push(Box::pin(async move {
                     let known = home.wait_for(Option::is_some);
@@ -271,7 +271,7 @@ impl Talk {
                 let thread_id = ThreadId(thread_id);
                 self.chats.remove(&thread_id);
                 self.leave(&thread_id);
-                self.reply(id, Reply::Done)?;
+                self.reply(id, Reply::Done {})?;
             }
             Request::Answer {
                 answer_id,
@@ -296,10 +296,10 @@ impl Talk {
                         .phones
                         .change_phone(&core, &phone, |phone| phone.push = push);
                     change.await;
-                    Done::Reply(id, Reply::Done)
+                    Done::Reply(id, Reply::Done {})
                 });
             }
-            Request::Unpair => {
+            Request::Unpair {} => {
                 let (core, phone, conn) =
                     (self.core.clone(), self.phone.clone(), self.conn.clone());
                 self.see_through(id, async move {
