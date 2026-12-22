@@ -15,6 +15,7 @@ use crate::commands::{Shell, split};
 use crate::made::{CLAUDES_OWN, Kind, list, present};
 use crate::store::{made as store, projects, sessions};
 use crate::worktrees::path_key;
+pub(crate) use reader::Added;
 use reader::Reader;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,9 +132,9 @@ impl Protected {
             .filter_map(|other| other.worktree.as_ref())
             .map(|worktree| worktree.branch.clone())
             .collect();
-        let inside = format!("{}/", path_key(&workdir));
         for worktree in &listed {
-            if own.contains(&worktree.key) || worktree.key.starts_with(&inside) {
+            let mut its = own.iter().map(|own| parts(own));
+            if its.any(|own| parts(&worktree.key).starts_with(&own)) {
                 continue;
             }
             branches.extend(worktree.branch.clone());
@@ -174,6 +175,24 @@ pub(crate) async fn refuses(core: &Core, id: &SessionId, ask: &HookAsk) -> Optio
             "Feresa could not tell what this command deletes, so it did not run. Try again.".into(),
         )
     })
+}
+
+/// The worktrees a command adds. A name the text does not tell is left out, so that nobody else's
+/// is taken for the command's.
+pub(crate) fn worktrees_added(
+    command: &str,
+    shell: Shell,
+    cwd: &str,
+    temp: Option<PathBuf>,
+) -> Vec<Added> {
+    if !command.contains("worktree") {
+        return Vec::new();
+    }
+    let nothing = Protected {
+        temp,
+        ..Protected::default()
+    };
+    Reader::new(shell, cwd, &nothing).adds(&split(command, shell))
 }
 
 /// Why the command must not run, for Claude to read.
@@ -288,6 +307,17 @@ mod tests {
             "mv ../issue-8/a.txt .",
             "robocopy empty ..\\\\issue-8 //MIR",
             "x=$(rm -rf ../issue-8)",
+            "for w in $(git worktree list --porcelain | awk '/^worktree /{print $2}' | grep i); do git worktree remove -f -f \"$w\"; done",
+            "p=$(git worktree list --porcelain | grep x | cut -d' ' -f2); git worktree remove \"$p\"",
+            "git worktree list | awk '{print $1}' | while read -r w; do git worktree remove \"$w\"; done",
+            "while read -r w _; do rm -rf \"$w\"; done < <(git worktree list)",
+            "rm -rf $(ls -d ../issue-*)",
+            "for d in $(ls ..); do rm -rf \"../$d\"; done",
+            "git worktree remove issue-8",
+            "git worktree remove --force app/issue-8",
+            "cd /q && git worktree remove owners",
+            "(cd a && ls); (cd b && rm -rf ../../issue-8)",
+            "find .. -maxdepth 1 -name 'issue-*' -exec rm -rf {} +",
         ] {
             assert!(
                 judged(command, Shell::Bash, &protected).is_some(),
@@ -314,6 +344,19 @@ mod tests {
             r"Rename-Item ..\issue-8 old",
             r"robocopy empty ..\issue-8 /MIR",
             r"Invoke-Expression 'rm ..\issue-8'",
+            r"$out = git worktree remove --force ..\issue-8 2>&1",
+            r"$null = Remove-Item ..\issue-8 -Recurse",
+            r"$d = Join-Path .. 'issue-8'; Remove-Item $d",
+            r"$d=Join-Path .. 'issue-8'; Remove-Item $d",
+            r"$d = '..\issue' + '-8'; Remove-Item $d",
+            r"Remove-Item (Join-Path .. 'issue-8') -Recurse",
+            r#"Remove-Item -Recurse -Force (Get-ChildItem .. -Filter "issue-*").FullName"#,
+            r"$dirs = @('..\issue-7','..\issue-8'); foreach ($d in $dirs) { Remove-Item $d }",
+            r"foreach ($d in @('..\issue-7', '..\issue-8')) { Remove-Item $d }",
+            r"foreach ($d in (Get-ChildItem ..)) { Remove-Item $d.FullName }",
+            r"'..\issue-7', '..\issue-8' | Remove-Item -Recurse",
+            r"$dirs = Get-ChildItem ..; $dirs | Remove-Item -Recurse",
+            r"$dirs = Get-ChildItem ..; $dirs | % { Remove-Item $_.FullName }",
         ] {
             assert!(
                 judged(command, Shell::PowerShell, &protected).is_some(),
@@ -364,6 +407,13 @@ mod tests {
             "mv a.txt b.txt",
             "rm -rf node_modules # not ../issue-8",
             "rm x 2>../issue-8/log",
+            "d=$(mktemp -d); rm -rf \"$d\"",
+            "root=$(git rev-parse --show-toplevel); rm -rf \"$root/target\"",
+            "rm -f $(ls -t *.log | tail -n +3)",
+            "for d in $(ls target); do rm -rf \"target/$d\"; done",
+            "(cd ../issue-8 && ls); (rm -rf target)",
+            "git worktree remove issue-47-core",
+            "find \"$TEMP\" -maxdepth 1 -name 'x-*' -exec rm -rf {} +",
         ] {
             assert_eq!(judged(command, Shell::Bash, &protected), None, "{command}");
         }
@@ -374,6 +424,12 @@ mod tests {
             r"Get-ChildItem . -Recurse -Filter *.log | Remove-Item",
             r"Write-Output 'Remove-Item ..\issue-8'",
             r"rd /s /q target",
+            r#"$base = Join-Path $env:TEMP "u2"; if (Test-Path $base) { Remove-Item -Recurse $base }"#,
+            r"Remove-Item (Join-Path $PWD 'target') -Recurse",
+            r"Remove-Item ($env:TEMP + '\x') -Recurse",
+            r"$dirs = Get-ChildItem $env:TEMP -Filter .tmp*; foreach ($d in $dirs) { Remove-Item $d.FullName }",
+            r"Get-ChildItem $env:TEMP -Filter x-* | Remove-Item -Recurse",
+            r#"$n = (Get-Date).Ticks; Remove-Item "$env:TEMP\x$n""#,
         ] {
             assert_eq!(
                 judged(command, Shell::PowerShell, &protected),
@@ -405,6 +461,60 @@ mod tests {
             "git clean -ffdx",
         ] {
             assert!(judged(command).is_some(), "{command}");
+        }
+    }
+
+    #[test]
+    fn the_worktrees_a_command_adds_are_named() {
+        let added = |folder: &str, branch: &str| {
+            let given = |name: &str| (!name.is_empty()).then(|| name.to_owned());
+            Added {
+                folder: given(folder),
+                branch: given(branch),
+            }
+        };
+        let temp = || Some(PathBuf::from(r"T:\temps\aaa"));
+        let bash = |line: &str| worktrees_added(line, Shell::Bash, r"Q:\r\here", temp());
+        assert_eq!(bash("git worktree add ../x-core"), [added("x-core", "")]);
+        assert_eq!(
+            bash("cd /d/r && git -C /d/r worktree add -b feat --no-track '/d/w/x y/' main && ls"),
+            [added("x y", "feat")]
+        );
+        assert_eq!(
+            bash("git worktree add -b a \"$W_UNSET/a\"; git worktree add -B b $(pwd)-b"),
+            [added("a", "a"), added("here-b", "b")]
+        );
+        assert_eq!(
+            bash("git worktree add 2>/dev/null ../x main"),
+            [added("x", "")]
+        );
+        assert_eq!(
+            bash("B=\"$TEMP/f23/base\"; git worktree add --detach \"$B\" HEAD"),
+            [added("base", "")]
+        );
+        assert_eq!(
+            bash("for l in one two; do git worktree add \"../lanes/$l\"; done"),
+            [added("one", ""), added("two", "")]
+        );
+        assert_eq!(
+            worktrees_added(
+                r"$w = Join-Path .. 'x-core'; git worktree add $w -b x",
+                Shell::PowerShell,
+                "",
+                None
+            ),
+            [added("x-core", "x")]
+        );
+        for nothing in [
+            "git worktree list",
+            "git worktree add \"$W_UNSET\"",
+            "git worktree add $(ls -d ../*)",
+            "git worktree add .",
+            "echo \"git worktree add ../x\"",
+            "./add-worktrees.sh ../x",
+            "git worktree remove ../x",
+        ] {
+            assert_eq!(bash(nothing), [], "{nothing}");
         }
     }
 

@@ -641,7 +641,11 @@ impl ThreadTask {
         match output {
             Some(Output::Event(event)) => self.driver_event(event).await,
             Some(Output::AgentSession(id)) => self.remember_session(Some(id)).await,
-            Some(Output::Taken(item_id)) => self.unqueue(Some(&item_id)).await,
+            Some(Output::Taken(item_id)) => {
+                // `finish_session` may have run after the message was sent.
+                self.no_longer_safe().await;
+                self.unqueue(Some(&item_id)).await;
+            }
             Some(Output::Context(report)) => {
                 if report.is_some() {
                     self.context = report;
@@ -679,7 +683,7 @@ impl ThreadTask {
                     HookAnswer::Refuse(reason)
                 } else {
                     core.commands
-                        .begin(&self.session_id, &self.id, workdir, &ask)
+                        .begin(&core, &self.session_id, &self.id, workdir, &ask)
                         .await;
                     HookAnswer::Nothing
                 }

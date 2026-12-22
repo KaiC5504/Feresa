@@ -791,6 +791,15 @@ async fn branch_state(repo: &Path, worktree: &Worktree) -> anyhow::Result<(HashS
     Ok((unpushed, false))
 }
 
+pub(crate) async fn is_merged(folder: &Path, branch: &str, base: &str) -> anyhow::Result<bool> {
+    let worktree = Worktree {
+        branch: branch.to_owned(),
+        base: base.to_owned(),
+        made_by_feresa: false,
+    };
+    Ok(branch_state(folder, &worktree).await?.1)
+}
+
 /// What the owner agreed to lose with a delete.
 #[derive(Clone)]
 pub enum Agreed {

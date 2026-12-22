@@ -172,6 +172,24 @@ async fn unsaved_work_is_told_and_nothing_goes() {
 }
 
 #[tokio::test]
+async fn branches_that_stay_unmerged_are_named() {
+    let mut on = Finishing::new(true).await;
+    let extra = on.add_worktree("x-core").await;
+    on.add_worktree("x-clean").await;
+    git(&extra, &["commit", "-q", "--allow-empty", "-m", "extra"]);
+    git(on.workdir(), &["switch", "-q", "-c", "other"]);
+    on.commit();
+    let report = on.finish().await;
+    assert!(report.safe, "{report:?}");
+    assert_eq!(report.facts[0], "All work is committed");
+    assert_eq!(
+        report.facts[1],
+        "The branches other and x-core stay, not merged into main"
+    );
+    on.lab.stop().await;
+}
+
+#[tokio::test]
 async fn work_still_running_is_told() {
     let mut on = Finishing::new(true).await;
     std::fs::write(on.temp().join("notes"), "x").unwrap();
@@ -260,6 +278,16 @@ async fn the_mark_goes_once_a_chat_of_the_session_works_again() {
     assert!(on.finish().await.safe && on.marked().await);
     on.client.send(&other).await;
     assert!(!on.marked().await);
+
+    // One sent while the turn went on, which it only takes in once it has asked.
+    let chat = on.chat.clone();
+    on.client.send(&chat).await;
+    second.emit(ended("t3")).await;
+    second.shell("ls", || {}).await;
+    assert!(on.finish().await.safe && on.marked().await);
+    on.agent.takes(ItemId("message".into())).await;
+    on.agent.shell("ls", || {}).await;
+    assert!(!on.marked().await);
     on.lab.stop().await;
 }
 
@@ -286,6 +314,9 @@ async fn a_chat_may_not_delete_what_is_not_its_sessions() {
     let their_temp = folder(&second.spec.temp.unwrap());
     let their_branch = theirs.worktree.as_ref().unwrap().branch.clone();
     let their_folder = folder(Path::new(&theirs.workdir));
+    // Added where Feresa cannot tell, but in a folder that is the session's.
+    let in_temp = folder(&on.temp().join("scripted"));
+    on.lab.git(&["worktree", "add", "-q", &in_temp]);
 
     for command in [
         format!("rm -rf '{their_folder}'"),
@@ -303,6 +334,7 @@ async fn a_chat_may_not_delete_what_is_not_its_sessions() {
     }
     for command in [
         format!("rm -rf '{at}/mine'"),
+        "git worktree remove \"$TEMP/scripted\"".into(),
         format!("rm -f '{at}/app/.git/worktrees/mine/index.lock'"),
         "rm -rf target \"$TEMP/x\"".into(),
         format!("ls '{their_folder}'"),

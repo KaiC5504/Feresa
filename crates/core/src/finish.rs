@@ -7,10 +7,10 @@ use std::path::Path;
 use feresa_protocol::{FinishReport, OnSessionChanged, RpcError, Session, ThreadId, WorktreeCheck};
 
 use crate::handlers::sessions::{shares_worktree, with_its_branch};
-use crate::made::{self, Kind, Outcome, Scope, Why};
+use crate::made::{self, Agreed, Kind, Outcome, Scope, Why};
 use crate::router::{internal, not_found};
 use crate::store::{sessions, threads};
-use crate::{Core, worktrees};
+use crate::{Core, git, worktrees};
 
 pub(crate) async fn finish(core: &Core, chat: ThreadId) -> Result<FinishReport, RpcError> {
     let id = chat.clone();
@@ -31,12 +31,19 @@ pub(crate) async fn finish(core: &Core, chat: ThreadId) -> Result<FinishReport, 
         Ok(fact) => facts.push(fact),
         Err(unsaved) => left.extend(unsaved),
     }
-    for (path, why) in made::unsaved(core, &session.id).await.map_err(internal)? {
-        left.extend(told(&path, &why));
+    let mut branches = Vec::new();
+    for folder in made::found(core, &session.id).await.map_err(internal)? {
+        if let Ok(survey) = &folder.holds {
+            branches.push(survey.check.branch.clone());
+        }
+        if let Some(why) = made::kept_by(&Agreed::Nothing, folder.holds) {
+            left.extend(told(&folder.path, &why));
+        }
     }
     if !left.is_empty() {
         return Ok(not_safe(left, Vec::new()));
     }
+    facts.extend(unmerged(&session, branches).await);
 
     let outcomes = made::remove(core, &session.id, Scope::Finish)
         .await
@@ -71,6 +78,40 @@ pub(crate) async fn finish(core: &Core, chat: ThreadId) -> Result<FinishReport, 
         left: Vec::new(),
         facts,
     })
+}
+
+/// Names the branches that stay and hold work the session's base does not have.
+async fn unmerged(session: &Session, mut branches: Vec<String>) -> Option<String> {
+    let folder = Path::new(&session.workdir);
+    let on = git::branch(folder).await;
+    let base = match &session.worktree {
+        Some(worktree) => {
+            branches.splice(0..0, on.filter(|on| *on != worktree.branch));
+            worktree.base.clone()
+        }
+        None => on?,
+    };
+    let mut staying: Vec<String> = Vec::new();
+    for branch in branches {
+        if branch.is_empty() || staying.contains(&branch) {
+            continue;
+        }
+        match worktrees::is_merged(folder, &branch, &base).await {
+            Ok(true) => {}
+            Ok(false) => staying.push(branch),
+            Err(err) => tracing::warn!("cannot tell whether {branch} is merged: {err:#}"),
+        }
+    }
+    let last = staying.pop()?;
+    let (names, stay) = if staying.is_empty() {
+        (format!("The branch {last}"), "stays")
+    } else {
+        (
+            format!("The branches {} and {last}", staying.join(", ")),
+            "stay",
+        )
+    };
+    Some(format!("{names} {stay}, not merged into {base}"))
 }
 
 fn not_safe(left: Vec<String>, facts: Vec<String>) -> FinishReport {
@@ -162,7 +203,9 @@ async fn own_place(
             "All work is committed, and the branch {} stays",
             worktree.branch
         )
-    } else if check.branch.is_empty() {
+    } else if check.branch.is_empty()
+        || git::branch(Path::new(&session.workdir)).await.as_ref() != Some(&worktree.branch)
+    {
         "All work is committed".into()
     } else {
         format!("All work is committed and merged into {base}")
@@ -180,7 +223,7 @@ fn unsaved(check: &WorktreeCheck) -> Vec<String> {
     }
     if check.unbranched > 0 {
         left.push(format!(
-            "{} in {} on no branch or remote.",
+            "{} in {} saved nowhere else.",
             count(check.unbranched, "commit"),
             check.path
         ));

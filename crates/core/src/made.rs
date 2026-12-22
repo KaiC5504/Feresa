@@ -14,13 +14,14 @@ use feresa_protocol::{Session, SessionId, ThreadId};
 use serde_json::Value;
 
 use crate::Core;
-use crate::commands::{Added, Shell, worktrees_added};
+use crate::commands::Shell;
+use crate::guard::{Added, worktrees_added};
 use crate::load::drive_of;
 use crate::store::made as store;
 pub use crate::store::made::Kind;
 use crate::worktrees::path_key;
 pub use remove::{Agreed, Outcome, Scope, Why, remove};
-pub(crate) use remove::{Found, found, remove_alone, unsaved};
+pub(crate) use remove::{Found, found, kept_by, remove_alone};
 
 /// Holds the session's id, in git's own folder for a worktree the session made.
 const MARK: &str = "feresa-session";
@@ -189,10 +190,24 @@ impl Listed {
 }
 
 impl Commands {
-    pub async fn begin(&self, session: &SessionId, chat: &ThreadId, workdir: &str, ask: &HookAsk) {
-        let Some((call, adds)) = adding(ask) else {
+    pub async fn begin(
+        &self,
+        core: &Core,
+        session: &SessionId,
+        chat: &ThreadId,
+        workdir: &str,
+        ask: &HookAsk,
+    ) {
+        let command = ask.input.get("command").and_then(Value::as_str);
+        let (Some(call), Some(command)) = (ask.call.clone(), command) else {
             return;
         };
+        let cwd = ask.cwd.to_string_lossy();
+        let temp = temp_dir(core, session);
+        let adds = worktrees_added(command, Shell::of(&ask.tool), &cwd, Some(temp));
+        if adds.is_empty() {
+            return;
+        }
         let Some(listed) = list(Path::new(workdir)).await else {
             return;
         };
@@ -207,7 +222,8 @@ impl Commands {
 
     /// Records the worktrees the command added.
     pub async fn end(&self, core: &Core, chat: &ThreadId, workdir: &str, ask: &HookAsk) {
-        if adding(ask).is_none() {
+        let is_it = |one: &Running| one.chat == *chat && Some(&one.call) == ask.call.as_ref();
+        if !self.running().iter().any(is_it) {
             return;
         }
         if ask.input["run_in_background"] == true {
@@ -217,9 +233,7 @@ impl Commands {
         let listed = list(Path::new(workdir)).await;
         let (session, added) = {
             let mut running = self.running();
-            let at = running
-                .iter()
-                .position(|one| one.chat == *chat && Some(&one.call) == ask.call.as_ref());
+            let at = running.iter().position(is_it);
             let Some(ended) = at.map(|at| running.swap_remove(at)) else {
                 return;
             };
@@ -274,13 +288,6 @@ impl Commands {
     fn running(&self) -> MutexGuard<'_, Vec<Running>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
-}
-
-fn adding(ask: &HookAsk) -> Option<(String, Vec<Added>)> {
-    let call = ask.call.clone()?;
-    let command = ask.input.get("command")?.as_str()?;
-    let adds = worktrees_added(command, Shell::of(&ask.tool));
-    (!adds.is_empty()).then_some((call, adds))
 }
 
 /// Whether git refused to add a worktree as its folder or branch was there already: one that

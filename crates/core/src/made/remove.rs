@@ -212,17 +212,6 @@ pub(crate) async fn found(core: &Core, id: &SessionId) -> anyhow::Result<Vec<Fou
     Ok(found)
 }
 
-/// What finishing the session would leave because of what it holds, without removing anything.
-pub(crate) async fn unsaved(core: &Core, id: &SessionId) -> anyhow::Result<Vec<(PathBuf, Why)>> {
-    let found = found(core, id).await?;
-    Ok(found
-        .into_iter()
-        .filter_map(|Found { path, holds, .. }| {
-            kept_by(&Agreed::Nothing, holds).map(|why| (path, why))
-        })
-        .collect())
-}
-
 /// Why the folder is not the session's to remove, as the database has it now.
 async fn objection(
     core: &Core,
@@ -261,7 +250,8 @@ fn read(path: &Path, survey: anyhow::Result<Survey>) -> Result<Survey, Why> {
     })
 }
 
-fn kept_by(agreed: &Agreed, holds: Result<Survey, Why>) -> Option<Why> {
+/// Why a folder stays, given what it holds and what the owner agreed to lose.
+pub(crate) fn kept_by(agreed: &Agreed, holds: Result<Survey, Why>) -> Option<Why> {
     match holds {
         Ok(survey) => (!agreed.covers(&survey.losses)).then_some(Why::Unsaved(survey.check)),
         Err(why) => Some(why),

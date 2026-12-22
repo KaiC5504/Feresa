@@ -25,6 +25,8 @@ pub struct Word {
     pub text: String,
     /// Holds a variable or a command's output, so the text is not what the program gets.
     pub open: bool,
+    /// Starts with a quote, which makes it a text and no command to PowerShell.
+    pub quoted: bool,
 }
 
 /// One program and its arguments, without quotes. Redirections are left out.
@@ -33,8 +35,8 @@ pub struct Command {
     pub words: Vec<Word>,
     /// The same for the commands of one pipeline.
     pub pipeline: usize,
-    /// How many subshells it is in.
-    pub depth: usize,
+    /// The subshells it is in, the innermost last.
+    pub within: Vec<usize>,
 }
 
 /// The simple commands of a line, the ones in a `$(…)` before the one that takes their output.
@@ -53,13 +55,18 @@ struct Splitter<'a> {
     /// The next word is where output goes or input comes from.
     redirected: bool,
     pipeline: usize,
-    depth: usize,
+    within: Vec<usize>,
+    subshells: usize,
     /// Open PowerShell script blocks, which belong to the pipeline they are in.
     blocks: usize,
     /// What ends each heredoc whose text starts at the next line.
     heredocs: Vec<String>,
 }
 
+/// What PowerShell has brackets after that are not an argument.
+const KEYWORDS: [&str; 10] = [
+    "if", "elseif", "while", "until", "foreach", "for", "switch", "param", "catch", "return",
+];
 const SHELLS: [&str; 7] = ["bash", "sh", "zsh", "dash", "pwsh", "powershell", "cmd"];
 
 /// The name of the program a word starts, without its folder and `.exe`.
@@ -83,7 +90,8 @@ impl<'a> Splitter<'a> {
             word: None,
             redirected: false,
             pipeline: 0,
-            depth: 0,
+            within: Vec::new(),
+            subshells: 0,
             blocks: 0,
             heredocs: Vec::new(),
         }
@@ -132,13 +140,15 @@ impl<'a> Splitter<'a> {
                         self.next_pipeline();
                     }
                 }
+                '(' if powershell && self.at_argument() => self.bracketed(),
                 '(' => {
                     self.end_command();
-                    self.depth += 1;
+                    self.subshells += 1;
+                    self.within.push(self.subshells);
                 }
                 ')' => {
                     self.end_command();
-                    self.depth = self.depth.saturating_sub(1);
+                    self.within.pop();
                 }
                 '{' if powershell => {
                     self.end_command();
@@ -163,8 +173,39 @@ impl<'a> Splitter<'a> {
         self.word().text.push(c);
     }
 
+    fn start_quoted(&mut self) {
+        let quoted = self.word.is_none();
+        self.word().quoted |= quoted;
+    }
+
+    fn at_argument(&self) -> bool {
+        let before = self.words.first().or(self.word.as_ref());
+        let more = self.words.len() + usize::from(self.word.is_some()) > 1;
+        before.is_some_and(|first| {
+            more || !KEYWORDS.contains(&&*first.text.to_lowercase()) || first.quoted
+        })
+    }
+
+    /// PowerShell's `(…)` and `@(…)` in an argument, which stand for the output as `$(…)` does.
+    fn bracketed(&mut self) {
+        let word = self.word();
+        if word.text.ends_with('@') {
+            word.text.pop();
+        }
+        let inner = self.until_closed('(', ')');
+        self.output_of(&inner);
+    }
+
+    fn output_of(&mut self, inner: &str) {
+        let commands = split(inner, self.shell);
+        self.take_in(commands);
+        let word = self.word();
+        word.open = true;
+        word.text.push_str(&format!("$({inner})"));
+    }
+
     fn single_quoted(&mut self) {
-        self.word();
+        self.start_quoted();
         while let Some(c) = self.chars.next() {
             if c != '\'' {
                 self.push(c);
@@ -177,7 +218,7 @@ impl<'a> Splitter<'a> {
     }
 
     fn double_quoted(&mut self, escape: char) {
-        self.word();
+        self.start_quoted();
         let powershell = self.shell == Shell::PowerShell;
         while let Some(c) = self.chars.next() {
             match c {
@@ -213,13 +254,13 @@ impl<'a> Splitter<'a> {
         } else {
             None
         };
+        if let Some(inner) = command {
+            self.output_of(&inner);
+            return;
+        }
         self.word().open = true;
         self.push('$');
-        if let Some(inner) = command {
-            let commands = split(&inner, self.shell);
-            self.take_in(commands);
-            self.word().text.push_str(&format!("({inner})"));
-        } else if self.chars.next_if_eq(&'{').is_some() {
+        if self.chars.next_if_eq(&'{').is_some() {
             let name = self.until_closed('{', '}');
             self.word().text.push_str(&format!("{{{name}}}"));
         }
@@ -246,13 +287,26 @@ impl<'a> Splitter<'a> {
     fn take_in(&mut self, commands: Vec<Command>) {
         let base = self.commands.iter().map(|command| command.pipeline).max();
         let base = base.unwrap_or(0).max(self.pipeline) + 1;
-        let depth = self.depth + 1;
-        self.commands
-            .extend(commands.into_iter().map(|command| Command {
+        self.subshells += 1;
+        let outer = self.subshells;
+        for command in commands {
+            let inner = command.within.iter().map(|subshell| outer + subshell);
+            let within: Vec<usize> = self
+                .within
+                .iter()
+                .copied()
+                .chain([outer])
+                .chain(inner)
+                .collect();
+            self.subshells = self
+                .subshells
+                .max(within.iter().copied().max().unwrap_or(0));
+            self.commands.push(Command {
                 pipeline: command.pipeline + base,
-                depth: command.depth + depth,
+                within,
                 ..command
-            }));
+            });
+        }
     }
 
     fn redirection(&mut self, c: char) {
@@ -327,6 +381,7 @@ impl<'a> Splitter<'a> {
             }
         }
         let open = quote == '"' && text.contains('$');
+        self.start_quoted();
         let word = self.word();
         word.open |= open;
         word.text.push_str(&text);
@@ -347,7 +402,7 @@ impl<'a> Splitter<'a> {
             self.commands.push(Command {
                 words: std::mem::take(&mut self.words),
                 pipeline: self.pipeline,
-                depth: self.depth,
+                within: self.within.clone(),
             });
         }
     }
@@ -360,40 +415,16 @@ impl<'a> Splitter<'a> {
     }
 }
 
-/// The worktree a `git worktree add` makes, as far as its text tells.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Added {
-    /// The name of its folder.
-    pub folder: Option<String>,
-    /// The branch it makes.
-    pub branch: Option<String>,
-}
-
-pub fn worktrees_added(line: &str, shell: Shell) -> Vec<Added> {
-    if !line.contains("worktree") {
-        return Vec::new();
+/// The folder and the new branch in a `git worktree add`.
+pub fn worktree_added(words: &[Word]) -> Option<(Option<&Word>, Option<&Word>)> {
+    let at = words
+        .windows(2)
+        .position(|pair| pair[0].text == "worktree" && pair[1].text == "add")?;
+    if !words[..at].iter().any(|word| program(word) == "git") {
+        return None;
     }
-    split(line, shell)
-        .iter()
-        .filter_map(|Command { words, .. }| {
-            let at = words
-                .windows(2)
-                .position(|pair| pair[0].text == "worktree" && pair[1].text == "add")?;
-            let git = words[..at].iter().any(|word| program(word) == "git");
-            git.then(|| added(&words[at + 2..])).flatten()
-        })
-        .collect()
-}
-
-/// What the program gets, when the text says.
-fn written(word: Option<&Word>) -> Option<&str> {
-    word.filter(|word| !word.open).map(|word| &*word.text)
-}
-
-fn added(words: &[Word]) -> Option<Added> {
-    let mut branch = None;
-    let mut folder = None;
-    let mut words = words.iter();
+    let (mut folder, mut branch) = (None, None);
+    let mut words = words[at + 2..].iter();
     while let Some(word) = words.next() {
         match word.text.as_str() {
             "-b" | "-B" => branch = words.next(),
@@ -405,18 +436,7 @@ fn added(words: &[Word]) -> Option<Added> {
             _ => folder = folder.or(Some(word)),
         }
     }
-    let folder = written(folder).and_then(|path| {
-        path.trim_end_matches(['/', '\\'])
-            .rsplit(['/', '\\', ':'])
-            .next()
-    });
-    let added = Added {
-        folder: folder
-            .filter(|name| !matches!(*name, "" | "." | ".."))
-            .map(str::to_owned),
-        branch: written(branch).map(str::to_owned),
-    };
-    (added != Added::default()).then_some(added)
+    Some((folder, branch))
 }
 
 #[cfg(test)]
@@ -485,11 +505,40 @@ mod tests {
     }
 
     #[test]
+    fn powershell_takes_a_bracket_in_an_argument_as_its_output() {
+        assert_eq!(
+            words(
+                "Remove-Item (Join-Path a b).x -Recurse; $d = @('a', 'b')",
+                Shell::PowerShell
+            ),
+            [
+                vec!["Join-Path", "a", "b"],
+                vec!["Remove-Item", "$(Join-Path a b).x", "-Recurse"],
+                vec!["a,", "b"],
+                vec!["$d", "=", "$('a', 'b')"],
+            ]
+        );
+        assert_eq!(
+            words("if (Test-Path a) { ls }", Shell::PowerShell),
+            [vec!["if"], vec!["Test-Path", "a"], vec!["ls"]]
+        );
+    }
+
+    #[test]
     fn commands_know_their_pipeline_and_subshell() {
+        let within = |line: &str| -> Vec<Vec<usize>> {
+            let commands = split(line, Shell::Bash).into_iter();
+            commands.map(|command| command.within).collect()
+        };
+        assert_eq!(within("(a; (b)); (c)"), [vec![1], vec![1, 2], vec![3]]);
+        assert_eq!(
+            within("a $(b; (c)) $(d)"),
+            [vec![1], vec![1, 2], vec![3], vec![]]
+        );
         let places = |line: &str, shell: Shell| -> Vec<(String, usize, usize)> {
             let commands = split(line, shell).into_iter();
             commands
-                .map(|c| (c.words[0].text.clone(), c.pipeline, c.depth))
+                .map(|c| (c.words[0].text.clone(), c.pipeline, c.within.len()))
                 .collect()
         };
         let place = |name: &str, pipeline, depth| (name.to_owned(), pipeline, depth);
@@ -520,44 +569,5 @@ mod tests {
                 place("ls", 1, 0)
             ]
         );
-    }
-
-    #[test]
-    fn the_worktrees_a_line_adds_are_named() {
-        let added = |folder: &str, branch: &str| {
-            let given = |name: &str| (!name.is_empty()).then(|| name.to_owned());
-            Added {
-                folder: given(folder),
-                branch: given(branch),
-            }
-        };
-        let bash = |line: &str| worktrees_added(line, Shell::Bash);
-        assert_eq!(bash("git worktree add ../x-core"), [added("x-core", "")]);
-        assert_eq!(
-            bash("cd /d/r && git -C /d/r worktree add -b feat --no-track '/d/w/x y/' main && ls"),
-            [added("x y", "feat")]
-        );
-        assert_eq!(
-            bash("git worktree add -b a \"$W/a\"; git worktree add -B b $(pwd)-b"),
-            [added("", "a"), added("", "b")]
-        );
-        assert_eq!(
-            bash("git worktree add 2>/dev/null ../x main"),
-            [added("x", "")]
-        );
-        assert_eq!(
-            worktrees_added("git worktree add ..\\x-core -b x", Shell::PowerShell),
-            [added("x-core", "x")]
-        );
-        for nothing in [
-            "git worktree list",
-            "git worktree add \"$W\"",
-            "git worktree add .",
-            "echo \"git worktree add ../x\"",
-            "./add-worktrees.sh ../x",
-            "git worktree remove ../x",
-        ] {
-            assert_eq!(bash(nothing), [], "{nothing}");
-        }
     }
 }

@@ -66,6 +66,10 @@ impl Agent {
         self.output.send(Output::Event(event)).await.unwrap();
     }
 
+    pub async fn takes(&self, message: ItemId) {
+        self.output.send(Output::Taken(message)).await.unwrap();
+    }
+
     async fn ask(
         &mut self,
         point: HookPoint,

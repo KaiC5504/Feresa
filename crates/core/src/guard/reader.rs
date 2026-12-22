@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use super::{Folder, Protected, Whose, parts, refusal};
-use crate::commands::{Command, Shell, Word, is_shell, program, split};
+use crate::commands::{Command, Shell, Word, is_shell, program, split, worktree_added};
 use crate::worktrees::path_key;
 
 /// Stands for text the command does not say, such as a variable set elsewhere.
@@ -21,8 +21,12 @@ fn slashes(path: &str) -> String {
 pub(super) struct Reader<'a> {
     protected: &'a Protected,
     shell: Shell,
-    /// The folder each subshell around the command is in, the innermost last.
+    /// The folder of the shell and of each subshell around the command, the innermost last.
     cwds: Vec<String>,
+    /// Those subshells.
+    within: Vec<usize>,
+    /// What a `read` gets whose input the text has only after it.
+    unfed: Vec<String>,
     /// Where `cd -` goes.
     before: String,
     vars: HashMap<String, Vec<String>>,
@@ -99,6 +103,8 @@ impl<'a> Reader<'a> {
             protected,
             shell,
             cwds: vec![slashes(cwd)],
+            within: Vec::new(),
+            unfed: Vec::new(),
             before: slashes(cwd),
             vars: HashMap::new(),
             nested: 0,
@@ -106,22 +112,60 @@ impl<'a> Reader<'a> {
     }
 
     pub fn read(&mut self, commands: &[Command]) -> Option<String> {
-        for (at, command) in commands.iter().enumerate() {
-            let depth = command.depth + 1;
-            self.cwds.truncate(depth);
-            while self.cwds.len() < depth {
-                self.cwds.push(self.cwd().to_owned());
-            }
-            let fed: Vec<String> = commands[..at]
-                .iter()
-                .filter(|before| before.pipeline == command.pipeline)
-                .flat_map(|before| self.listed(&before.words))
-                .collect();
-            if let Some(refusal) = self.command(&command.words, &fed) {
-                return Some(refusal);
-            }
+        let lists = commands.iter().filter(|c| lists_worktrees(&c.words));
+        self.unfed = lists.flat_map(|c| self.listed(&c.words)).collect();
+        (0..commands.len()).find_map(|at| self.step(commands, at))
+    }
+
+    fn step(&mut self, commands: &[Command], at: usize) -> Option<String> {
+        let command = &commands[at];
+        let same = self.within.iter().zip(&command.within);
+        let same = same.take_while(|(a, b)| a == b).count();
+        self.within.truncate(same);
+        self.cwds.truncate(same + 1);
+        for subshell in &command.within[same..] {
+            self.within.push(*subshell);
+            self.cwds.push(self.cwd().to_owned());
         }
-        None
+        let fed: Vec<String> = commands[..at]
+            .iter()
+            .filter(|before| before.pipeline == command.pipeline)
+            .flat_map(|before| self.listed(&before.words))
+            .collect();
+        self.command(&command.words, &fed)
+    }
+
+    /// The worktrees the commands add, as far as their text and the variables they set tell.
+    pub fn adds(&mut self, commands: &[Command]) -> Vec<Added> {
+        let mut adds = Vec::new();
+        for (at, command) in commands.iter().enumerate() {
+            if let Some((folder, branch)) = worktree_added(&command.words) {
+                let folders = self.names(folder, last_name);
+                for branch in self.names(branch, |name| name) {
+                    adds.extend(folders.iter().map(|folder| Added {
+                        folder: folder.clone(),
+                        branch: branch.clone(),
+                    }));
+                }
+            }
+            self.step(commands, at);
+        }
+        adds.retain(|added| *added != Added::default());
+        adds
+    }
+
+    /// Each name the word can be, `None` for one the text does not tell.
+    fn names(&self, word: Option<&Word>, part: fn(&str) -> &str) -> Vec<Option<String>> {
+        let Some(word) = word else {
+            return vec![None];
+        };
+        let names = self.filled(word, &[]);
+        let told =
+            |name: &str| !matches!(name, "" | "." | "..") && !name.contains([UNKNOWN, '*', '?']);
+        let names = names.iter().map(|name| part(name));
+        names
+            .map(|name| told(name).then(|| name.to_owned()))
+            .collect()
     }
 
     fn cwd(&self) -> &str {
@@ -130,6 +174,14 @@ impl<'a> Reader<'a> {
 
     /// `fed` holds the paths that come from the commands before it in the pipeline.
     fn command(&mut self, words: &[Word], fed: &[String]) -> Option<String> {
+        if let Some((name, value)) = self.assignment(words) {
+            let values = self.value_of(&value);
+            self.vars.insert(name, values);
+            return match value.first() {
+                Some(first) if !is_text(first) => self.command(&value, &[]),
+                _ => None,
+            };
+        }
         if self.sets_variable(words) {
             return None;
         }
@@ -197,6 +249,17 @@ impl<'a> Reader<'a> {
                 self.go(&back);
                 None
             }
+            "read" => {
+                let values = match (fed, self.unfed.as_slice()) {
+                    ([], []) => vec![UNKNOWN.to_string()],
+                    ([], unfed) => unfed.to_vec(),
+                    (fed, _) => fed.to_vec(),
+                };
+                for name in rest.iter().filter(|w| !w.text.starts_with('-')) {
+                    self.vars.insert(name.text.to_lowercase(), values.clone());
+                }
+                None
+            }
             "git" => self.git(rest, fed),
             "cmd" => {
                 let at = rest
@@ -237,6 +300,7 @@ impl<'a> Reader<'a> {
             shell,
             before: cwd.clone(),
             cwds: vec![cwd],
+            within: Vec::new(),
             nested: self.nested + 1,
             ..self.clone()
         };
@@ -250,6 +314,62 @@ impl<'a> Reader<'a> {
             *cwd = to;
         }
         self.before = from;
+    }
+
+    /// PowerShell's `$name = …`: the name, and what it is set to.
+    fn assignment(&self, words: &[Word]) -> Option<(String, Vec<Word>)> {
+        let (first, rest) = words.split_first()?;
+        if self.shell != Shell::PowerShell || first.quoted {
+            return None;
+        }
+        let text = first.text.strip_prefix('$')?;
+        let (name, value) = match text.split_once('=') {
+            Some((name, value)) => {
+                let value = Word {
+                    text: value.to_owned(),
+                    // Whether it began with a quote is not known; a text has no words after it.
+                    quoted: rest.is_empty() || value.ends_with(','),
+                    open: first.open,
+                };
+                let value = (!value.text.is_empty()).then_some(value);
+                (
+                    name,
+                    value.into_iter().chain(rest.iter().cloned()).collect(),
+                )
+            }
+            None => match rest.split_first()? {
+                (sign, value) if sign.text == "=" => (text, value.to_vec()),
+                _ => return None,
+            },
+        };
+        is_name(name).then(|| (name.to_lowercase(), value))
+    }
+
+    /// What PowerShell gets from words that are a text, a variable or a command.
+    fn value_of(&self, words: &[Word]) -> Vec<String> {
+        let found = self.listed(words);
+        match words {
+            _ if !found.is_empty() => found,
+            [one] => self.values(std::slice::from_ref(one), &[]),
+            _ => vec![UNKNOWN.to_string()],
+        }
+    }
+
+    /// The texts of `'a', 'b'` and of `$a + 'b'`; nothing for other sums.
+    fn texts(&self, words: &[Word]) -> Vec<String> {
+        let joins = words.iter().skip(1).step_by(2).all(|word| word.text == "+");
+        if words.len() > 2 && joins {
+            let parts = words.iter().step_by(2).map(|word| self.filled(word, &[]));
+            return parts.reduce(|a, b| product(&a, "", &b)).unwrap_or_default();
+        }
+        let lists = words
+            .windows(2)
+            .all(|pair| pair[0].text.ends_with(',') || pair[1].text.starts_with(','));
+        if lists {
+            self.values(words, &[])
+        } else {
+            Vec::new()
+        }
     }
 
     /// Whether the command only sets a variable, or names the ones a loop goes through.
@@ -266,35 +386,26 @@ impl<'a> Reader<'a> {
             return false;
         };
         let name = first.text.trim_start_matches('$');
-        let is_name = |name: &str| {
-            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-        };
         if words.get(1).is_some_and(|word| word.text == "in") && is_name(name) {
-            let values = match self.listed(&words[2..]) {
-                values if values.is_empty() => self.values(&words[2..], &[]),
-                values => values,
+            let values = if self.shell == Shell::PowerShell {
+                self.value_of(&words[2..])
+            } else {
+                self.values(&words[2..], &[])
             };
-            self.vars.insert(name.to_lowercase(), values);
-            return true;
-        }
-        if self.shell == Shell::PowerShell && words.get(1).is_some_and(|word| word.text == "=") {
-            let values = self.values(&words[2..], &[]);
             self.vars.insert(name.to_lowercase(), values);
             return true;
         }
         let mut all = true;
         for word in words {
-            let set = word.text.trim_start_matches('$').split_once('=');
-            let dollar = word.text.starts_with('$');
-            let Some((name, value)) = set
-                .filter(|(name, _)| is_name(name) && dollar == (self.shell == Shell::PowerShell))
-            else {
+            let set = word.text.split_once('=');
+            let set = set.filter(|(name, _)| is_name(name) && self.shell == Shell::Bash);
+            let Some((name, value)) = set else {
                 all = false;
                 break;
             };
             let value = Word {
                 text: value.to_owned(),
-                open: word.open,
+                ..word.clone()
             };
             let values = self.values(&[value], &[]);
             self.vars.insert(name.to_lowercase(), values);
@@ -421,24 +532,32 @@ impl<'a> Reader<'a> {
     /// The values of the variable `text` starts with, after its `$`, and what follows it.
     fn variable<'t>(&self, text: &'t str, fed: &[String]) -> (Vec<String>, &'t str) {
         let unknown = || vec![UNKNOWN.to_string()];
+        let without_property = |rest: &'t str| {
+            let found = [".FullName", ".Path", ".PSPath"].iter().find(|property| {
+                self.shell == Shell::PowerShell
+                    && rest
+                        .get(..property.len())
+                        .is_some_and(|start| start.eq_ignore_ascii_case(property))
+            });
+            &rest[found.map_or(0, |property| property.len())..]
+        };
         if let Some(inner) = text.strip_prefix('(') {
             let end = closing(inner, '(', ')');
             let rest = inner.get(end + 1..).unwrap_or_default();
             let inner = inner[..end].trim();
             let values = match inner.strip_prefix('$') {
-                Some(variable) => self.variable(variable, fed).0,
-                None if matches!(inner, "pwd" | "Get-Location") => vec![self.cwd().to_owned()],
-                None => unknown(),
+                Some(variable) if is_name(variable) => self.variable(variable, fed).0,
+                _ => self.output(inner),
             };
-            return (values, rest);
+            return (values, without_property(rest));
         }
-        let is_name = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        let in_name = |c: char| c.is_ascii_alphanumeric() || c == '_';
         let name_of = |text: &str| {
             let env = text
                 .get(..4)
                 .filter(|start| start.eq_ignore_ascii_case("env:"));
             let start = env.map_or(0, str::len);
-            let end = text[start..].find(|c| !is_name(c));
+            let end = text[start..].find(|c| !in_name(c));
             (start, end.map_or(text.len(), |end| start + end))
         };
         if let Some(inner) = text.strip_prefix('{') {
@@ -454,20 +573,29 @@ impl<'a> Reader<'a> {
             return (unknown(), rest);
         }
         let mut values = self.named(&text[start..end], fed);
-        let mut rest = &text[end..];
-        if self.shell == Shell::PowerShell {
-            for property in [".FullName", ".Path", ".PSPath"] {
-                if let Some(start) = rest.get(..property.len())
-                    && start.eq_ignore_ascii_case(property)
-                {
-                    rest = &rest[property.len()..];
-                }
-            }
-            if let Some(after) = rest.strip_prefix(".Name") {
-                (values, rest) = (unknown(), after);
-            }
+        let mut rest = without_property(&text[end..]);
+        if self.shell == Shell::PowerShell
+            && let Some(after) = rest.strip_prefix(".Name")
+        {
+            (values, rest) = (unknown(), after);
         }
         (values, rest)
+    }
+
+    /// The paths a `$(…)` stands for.
+    fn output(&self, inner: &str) -> Vec<String> {
+        let commands = split(inner, self.shell);
+        let last = commands.last().map(|command| command.pipeline);
+        let printed: Vec<String> = commands
+            .iter()
+            .filter(|command| Some(command.pipeline) == last)
+            .flat_map(|command| self.listed(&command.words))
+            .collect();
+        if printed.is_empty() {
+            vec![UNKNOWN.to_string()]
+        } else {
+            printed
+        }
     }
 
     fn named(&self, name: &str, fed: &[String]) -> Vec<String> {
@@ -499,18 +627,33 @@ impl<'a> Reader<'a> {
         };
         let program = program(first);
         let program = program.as_str();
-        if program == "git" {
-            let lists = rest
-                .windows(2)
-                .any(|pair| pair[0].text == "worktree" && pair[1].text == "list");
-            let folders = self.protected.folders.iter().filter(|_| lists);
-            return folders
-                .map(|folder| slashes(&folder.path.to_string_lossy()))
-                .collect();
+        if self.shell == Shell::PowerShell && is_text(first) {
+            // `$_` in a script block is what the pipeline gave, which is there already.
+            return if first.text.starts_with("$_") {
+                Vec::new()
+            } else {
+                self.texts(&words)
+            };
         }
-        if !LIST.contains(&program) {
-            return Vec::new();
+        match program {
+            "git" if lists_worktrees(&words) => {
+                let folders = self.protected.folders.iter();
+                return folders
+                    .map(|folder| slashes(&folder.path.to_string_lossy()))
+                    .collect();
+            }
+            "pwd" | "get-location" => return vec![self.cwd().to_owned()],
+            "join-path" => {
+                let paths = rest.iter().filter(|w| !w.text.starts_with('-'));
+                let paths = paths.map(|word| self.filled(word, &[]));
+                return paths
+                    .reduce(|a, b| product(&a, "/", &b))
+                    .unwrap_or_default();
+            }
+            _ if !LIST.contains(&program) => return Vec::new(),
+            _ => {}
         }
+        let narrowed = self.name_filters(program, rest);
         let rest = if program == "find" {
             let paths = rest
                 .iter()
@@ -531,16 +674,40 @@ impl<'a> Reader<'a> {
         if paths.is_empty() && !itself {
             paths.push(".".into());
         }
-        paths
-            .into_iter()
-            .map(|path| {
-                if itself || path.contains(['*', '?']) {
-                    path
-                } else {
-                    format!("{path}/*")
-                }
-            })
-            .collect()
+        // `ls` prints names alone, which the command then puts after a folder of its choice.
+        let names = self.shell == Shell::Bash && matches!(program, "ls" | "dir") && !itself;
+        let mut listed = Vec::new();
+        for path in paths {
+            if itself || path.contains(['*', '?']) {
+                listed.push(path);
+            } else {
+                listed.extend(narrowed.iter().map(|name| format!("{path}/{name}")));
+            }
+        }
+        listed.extend(names.then(|| "*".to_owned()));
+        listed
+    }
+
+    /// The names a listing of one folder is limited to; any name when it goes deeper.
+    fn name_filters(&self, program: &str, words: &[Word]) -> Vec<String> {
+        let lower: Vec<String> = words.iter().map(|w| w.text.to_lowercase()).collect();
+        let has = |options: &[&str]| lower.iter().any(|word| options.contains(&&**word));
+        let one_level = lower
+            .windows(2)
+            .any(|pair| pair[0] == "-maxdepth" && pair[1] == "1");
+        let exact = match program {
+            "find" => one_level && !has(&["!", "-not", "-o", "-or"]),
+            "gci" | "get-childitem" => !has(&["-recurse", "-r", "-s", "-depth"]),
+            _ => false,
+        };
+        let after = |options: &[&str]| {
+            let at = lower.iter().position(|word| options.contains(&&**word))?;
+            words.get(at + 1)
+        };
+        match after(&["-name", "-iname", "-filter"]).filter(|_| exact) {
+            Some(name) => self.filled(name, &[]),
+            None => vec!["*".into()],
+        }
     }
 
     fn git(&self, words: &[Word], fed: &[String]) -> Option<String> {
@@ -586,6 +753,9 @@ impl<'a> Reader<'a> {
                     "remove" => {}
                     "move" => paths.truncate(1),
                     _ => return None,
+                }
+                if let Some(refusal) = paths.iter().find_map(|path| self.check_tail(path)) {
+                    return Some(refusal);
                 }
                 let paths: Vec<String> = paths
                     .iter()
@@ -723,6 +893,24 @@ impl<'a> Reader<'a> {
             .map(Folder::refusal)
     }
 
+    /// Git takes a worktree by the last parts of its path, from any folder.
+    fn check_tail(&self, path: &str) -> Option<String> {
+        let tail = parts(&slashes(path).to_lowercase());
+        if tail.is_empty()
+            || self
+                .protected
+                .own
+                .iter()
+                .any(|own| parts(own).ends_with(&tail))
+        {
+            return None;
+        }
+        let mut folders = self.protected.folders.iter();
+        folders
+            .find(|folder| folder.whose != Whose::StillUsed && folder.parts.ends_with(&tail))
+            .map(Folder::refusal)
+    }
+
     fn rooted(&self, path: &str) -> String {
         self.rooted_in(self.cwd(), path)
     }
@@ -792,6 +980,42 @@ impl<'a> Reader<'a> {
             Place::Somewhere(target)
         }
     }
+}
+
+/// The worktree a `git worktree add` makes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Added {
+    /// The name of its folder.
+    pub folder: Option<String>,
+    /// The branch it makes.
+    pub branch: Option<String>,
+}
+
+fn last_name(path: &str) -> &str {
+    let path = path.trim_end_matches(['/', '\\']);
+    path.rsplit(['/', '\\', ':']).next().unwrap_or_default()
+}
+
+fn is_name(name: &str) -> bool {
+    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Whether PowerShell takes a command that starts with the word as a text and not as a program.
+fn is_text(first: &Word) -> bool {
+    first.quoted || first.text.starts_with(['$', ','])
+}
+
+fn lists_worktrees(words: &[Word]) -> bool {
+    words
+        .windows(2)
+        .any(|pair| pair[0].text == "worktree" && pair[1].text == "list")
+}
+
+fn product(starts: &[String], between: &str, ends: &[String]) -> Vec<String> {
+    let all = starts
+        .iter()
+        .flat_map(|start| ends.iter().map(move |end| format!("{start}{between}{end}")));
+    all.take(VALUES).collect()
 }
 
 fn joined(words: &[Word]) -> String {
