@@ -307,6 +307,22 @@ async fn a_branch_in_use_by_another_spelling_is_in_use() {
     assert_eq!(git(laptop, &["rev-parse", "topic"]), main);
 }
 
+#[tokio::test]
+async fn a_folder_on_another_spelling_of_its_branch_is_sent() {
+    let devices = Devices::new();
+    let pc = &devices.pc;
+    if git(pc, &["config", "core.ignorecase"]) != "true" {
+        return;
+    }
+    git(pc, &["branch", "topic"]);
+    git(pc, &["switch", "-q", "TOPIC"]);
+    write(pc, "new.txt", "new\n");
+    let (work, landed) = devices.move_new(pc, "topic").await;
+    assert_eq!(work.branch, "TOPIC");
+    assert!(saved_as(pc, &work).await.unwrap());
+    same_state(pc, &landed.folder);
+}
+
 /// Node opens files so that they can be deleted under it.
 #[cfg(windows)]
 #[tokio::test]

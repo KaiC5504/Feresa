@@ -20,6 +20,7 @@ mod undoing;
 mod upstream;
 
 use std::ffi::OsStr;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::time::Duration;
@@ -86,7 +87,6 @@ fn on_disk(folder: &Path, path: &str) -> bool {
 
 /// A file name with `*` in it is a name, not a pattern.
 const LITERALLY: &str = "--literal-pathspecs";
-const REFRESH: &[&str] = &["update-index", "-q", "--refresh"];
 
 type Env<'a> = &'a [(&'a str, &'a OsStr)];
 
@@ -116,14 +116,6 @@ fn entries(listed: &[u8]) -> Vec<Entry> {
         .collect()
 }
 
-fn refreshed(folder: &Path, said: &Output) -> anyhow::Result<()> {
-    // Exits 1 when some file has changed.
-    if said.status.code() == Some(1) {
-        return Ok(());
-    }
-    git::succeeded(folder, REFRESH, said.status, &said.stderr)
-}
-
 async fn output(
     folder: &Path,
     args: &[&str],
@@ -148,9 +140,112 @@ async fn settled(folder: &Path, args: &[&str]) -> anyhow::Result<Vec<u8>> {
     run(folder, args, &[], &[]).await
 }
 
-async fn common_dir(folder: &Path) -> anyhow::Result<PathBuf> {
-    let args = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
-    Ok(line(folder, &args).await?.into())
+/// Git's own folder for what is checked out in `folder`: `.git` itself, or in a worktree what
+/// that file names.
+fn git_dir_of(folder: &Path) -> anyhow::Result<PathBuf> {
+    let dot_git = folder.join(".git");
+    let git_dir = match dot_git.is_dir() {
+        true => dot_git,
+        false => {
+            let link = std::fs::read_to_string(&dot_git)
+                .with_context(|| format!("reading {}", dot_git.display()))?;
+            let to = link.strip_prefix("gitdir: ");
+            let to = to.with_context(|| format!("{} names no folder", dot_git.display()))?;
+            folder.join(to.trim_end_matches(['\r', '\n']))
+        }
+    };
+    anyhow::ensure!(
+        git_dir.join("HEAD").try_exists()?,
+        "{} is not a git repository",
+        folder.display()
+    );
+    Ok(std::path::absolute(git_dir)?)
+}
+
+/// The git folder that all worktrees of a repository share, from that of any of them.
+fn shared_by(git_dir: &Path) -> anyhow::Result<PathBuf> {
+    let link = git_dir.join("commondir");
+    match std::fs::read_to_string(&link) {
+        Ok(to) => {
+            let to = git_dir.join(to.trim_end_matches(['\r', '\n']));
+            Ok(std::path::absolute(to)?)
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(git_dir.to_path_buf()),
+        Err(err) => Err(err).with_context(|| format!("reading {}", link.display())),
+    }
+}
+
+fn common_dir(folder: &Path) -> anyhow::Result<PathBuf> {
+    shared_by(&git_dir_of(folder)?)
+}
+
+/// What git has under each of these names, all asked at once: its kind and its content. `None`
+/// for one that is not there.
+async fn objects(repo: &Path, names: &[&str]) -> anyhow::Result<Vec<Option<(String, Vec<u8>)>>> {
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    let asked: String = names.iter().map(|name| format!("{name}\n")).collect();
+    let said = run(repo, &["cat-file", "--batch"], asked.as_bytes(), &[]).await?;
+    let mut rest = said.as_slice();
+    let mut found = Vec::new();
+    for name in names {
+        let end = rest.iter().position(|byte| *byte == b'\n');
+        let end = end.with_context(|| format!("git said nothing of {name}"))?;
+        let about = String::from_utf8_lossy(&rest[..end]).into_owned();
+        rest = &rest[end + 1..];
+        // `<name> missing`, or `<id> <kind> <size>` and the content on the lines after it.
+        let about: Vec<_> = about.rsplitn(3, ' ').collect();
+        let [size, kind, _] = about[..] else {
+            found.push(None);
+            continue;
+        };
+        let size: usize = size
+            .parse()
+            .with_context(|| format!("git cannot read {name}"))?;
+        anyhow::ensure!(rest.len() > size, "git gave only a part of {name}");
+        found.push(Some((kind.to_owned(), rest[..size].to_vec())));
+        rest = &rest[size + 1..];
+    }
+    Ok(found)
+}
+
+struct Commit(Vec<u8>);
+
+impl Commit {
+    fn header(&self, key: &str) -> anyhow::Result<String> {
+        let mut lines = self.0.split(|byte| *byte == b'\n');
+        let mut headers = lines.by_ref().take_while(|line| !line.is_empty());
+        let value = headers.find_map(|line| line.strip_prefix(key.as_bytes())?.strip_prefix(b" "));
+        let value = value.with_context(|| format!("a commit has no {key}"))?;
+        Ok(trimmed(value))
+    }
+
+    fn tree(&self) -> anyhow::Result<String> {
+        self.header("tree")
+    }
+
+    /// The first one.
+    fn parent(&self) -> anyhow::Result<String> {
+        self.header("parent")
+    }
+}
+
+/// The commits with these ids; `None` for one the repository does not have.
+async fn commits<const N: usize>(
+    repo: &Path,
+    ids: [&str; N],
+) -> anyhow::Result<[Option<Commit>; N]> {
+    let mut found = objects(repo, &ids).await?.into_iter();
+    Ok(ids.map(|_| {
+        let (kind, content) = found.next().flatten()?;
+        (kind == "commit").then_some(Commit(content))
+    }))
+}
+
+/// A commit asked for by an id that something of the move's names, so it has to be there.
+fn there(commit: Option<Commit>) -> anyhow::Result<Commit> {
+    commit.context("the repository lacks a commit of the session's work")
 }
 
 async fn tree_of(repo: &Path, commit: &str) -> anyhow::Result<String> {

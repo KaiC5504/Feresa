@@ -1,11 +1,9 @@
 //! Which branch is which over several devices. Each landing gives the branch an id, its line,
 //! which stays with it whatever it is called on each device.
 
-use std::path::Path;
-
 use uuid::Uuid;
 
-use super::settings::{Setting, plan, read};
+use super::settings::{Setting, Settings};
 
 const LINE: &str = "feresa-line";
 /// `<landed as> <name>`: a device where the name was taken calls the branch by another one,
@@ -23,10 +21,10 @@ pub(super) fn is_key(key: &str) -> bool {
 }
 
 /// A branch that never landed gets a new line, which only its next landing writes down.
-pub(super) async fn of(folder: &Path, branch: &str) -> anyhow::Result<Lineage> {
-    let line = line_of(folder, branch).await?;
-    let names = read(folder, branch, NAMES).await?;
-    let names = names.as_deref().and_then(|names| names.split_once(' '));
+pub(super) fn of(settings: &Settings, branch: &str) -> anyhow::Result<Lineage> {
+    let line = line_of(settings, branch)?;
+    let names = settings.get(branch, NAMES)?;
+    let names = names.and_then(|names| names.split_once(' '));
     let name = branch.to_owned();
     let line = match (line, names) {
         (Some(line), Some((landed_as, name))) if landed_as == branch => {
@@ -37,7 +35,7 @@ pub(super) async fn of(folder: &Path, branch: &str) -> anyhow::Result<Lineage> {
         }
         // `git branch -c` copies the settings too, and the first one keeps the line.
         (Some(line), Some((landed_as, _)))
-            if line_of(folder, landed_as).await?.as_ref() == Some(&line) =>
+            if line_of(settings, landed_as)?.as_ref() == Some(&line) =>
         {
             None
         }
@@ -49,18 +47,19 @@ pub(super) async fn of(folder: &Path, branch: &str) -> anyhow::Result<Lineage> {
     })
 }
 
-pub(super) async fn line_of(repo: &Path, branch: &str) -> anyhow::Result<Option<String>> {
-    let line = read(repo, branch, LINE).await?;
-    Ok(line.filter(|line| Uuid::parse_str(line).is_ok()))
+pub(super) fn line_of(settings: &Settings, branch: &str) -> anyhow::Result<Option<String>> {
+    let line = settings.get(branch, LINE)?;
+    let line = line.filter(|line| Uuid::parse_str(line).is_ok());
+    Ok(line.map(str::to_owned))
 }
 
 /// `now` is what the branch is called before the landing gives it the name `branch`.
-pub(super) async fn settings(
-    repo: &Path,
+pub(super) fn plan(
+    settings: &Settings,
     now: &str,
     branch: &str,
     lineage: &Lineage,
 ) -> anyhow::Result<Vec<Setting>> {
     let names = format!("{branch} {}", lineage.name);
-    plan(repo, now, &[(LINE, &lineage.line), (NAMES, &names)]).await
+    settings.plan(now, &[(LINE, &lineage.line), (NAMES, &names)])
 }

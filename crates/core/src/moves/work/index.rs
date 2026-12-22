@@ -33,7 +33,7 @@ fn in_use() -> MutexGuard<'static, BTreeSet<String>> {
 pub async fn clear_locks(repo: &Path) -> anyhow::Result<Vec<String>> {
     let clear_all = async {
         let mut left = Vec::new();
-        for git_dir in git_dirs(repo).await? {
+        for git_dir in git_dirs(repo)? {
             left.extend(clear(&git_dir).await?);
         }
         Ok(left)

@@ -297,7 +297,7 @@ mod tests {
             write: &write,
             delete: &delete,
         };
-        let bench = Bench::new(folder).await.unwrap();
+        let bench = Bench::new(folder, folder.join(".git"), &tree).unwrap();
         let changed = async || anyhow::bail!("changed");
         assert!(swap.run(&bench, changed).await.is_err());
         assert_eq!((text("a.txt"), text("b.txt")), ("old".into(), "b".into()));

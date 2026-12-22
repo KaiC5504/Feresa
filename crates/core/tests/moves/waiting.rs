@@ -140,7 +140,7 @@ async fn a_question_or_busy_terminal_cannot_wait() {
     })
     .await;
     let said = messages(&items)[1];
-    assert!(said.contains(" Stopped by the move: "), "{said}");
+    assert!(said.contains("\n- Stopped by the move: "), "{said}");
 }
 
 #[tokio::test]

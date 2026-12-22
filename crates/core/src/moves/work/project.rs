@@ -102,7 +102,7 @@ async fn only_the_project(folder: &Path, refs: &str) -> anyhow::Result<Option<Ve
         return Ok(Some(files));
     }
     // A worktree added from it has its repository here.
-    if git_dirs(folder).await?.len() > 1 {
+    if git_dirs(folder)?.len() > 1 {
         return Ok(None);
     }
     // A commit taken back since is only in a log.
@@ -113,17 +113,20 @@ async fn only_the_project(folder: &Path, refs: &str) -> anyhow::Result<Option<Ve
     {
         return Ok(None);
     }
-    let bench = Bench::new(folder).await?;
-    if git_dir.join("index").exists() && bench.staged().await? != tree_of(folder, "HEAD").await? {
+    let has_index = git_dir.join("index").exists();
+    if files.is_empty() && !has_index {
+        return Ok(Some(files));
+    }
+    let head = tree_of(folder, "HEAD").await?;
+    let bench = Bench::new(folder, git_dir, &head)?;
+    if has_index && bench.staged().await? != head {
         return Ok(None);
     }
     if files.is_empty() {
         return Ok(Some(files));
     }
-    let made: HashSet<_> = files_of(folder, "HEAD").await?.into_iter().collect();
-    bench
-        .own_in(folder, "made", &["read-tree", "HEAD"], &[])
-        .await?;
+    let made: HashSet<_> = files_of(folder, &head).await?.into_iter().collect();
+    bench.read_tree("made", &head).await?;
     let changed = bench.changed_in(folder, "made").await?;
     let all = files
         .iter()

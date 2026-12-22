@@ -243,15 +243,17 @@ async fn claude_goes_on_there_with_what_it_was_given() {
     let mut way = lab.there();
     let mut params = way.params();
     params.thread_id = Some(chat.clone());
-    params.continue_with = Some("Run the tests.".into());
+    params.continue_with = Some("Next\n1. Run the tests.".into());
     let done = way.go(params).await;
     assert_eq!(done.thread_id.as_ref(), Some(&chat));
     assert_eq!(done.left_out, ["cert.pem (a key or certificate)"]);
 
     let new = lab.session_at(&lab.laptop).await.unwrap().workdir;
     let text = format!(
-        "This session moved from PC to Laptop. Its folder is now {new} (it was {old}). \
-         Left out: cert.pem (a key or certificate).\n\nRun the tests."
+        "Moved from PC to Laptop\n\
+         - Folder: {new} (was {old})\n\
+         - Left out: cert.pem (a key or certificate)\n\n\
+         Next\n1. Run the tests."
     );
     let items = stored_until(&lab.laptop, &chat, "it was not sent", |status, items| {
         status == ThreadStatus::Idle && messages(items).len() == 2 && none_queued(items)
@@ -284,8 +286,8 @@ async fn the_note_goes_with_the_next_message_when_there_is_nothing_to_go_on_with
         (&*told[0], &*told[1], &*told[3]),
         ("hello", "/cost", "again")
     );
-    assert!(told[2].starts_with("This session moved from PC to Laptop. "));
-    assert!(told[2].ends_with(").\n\nmore"), "{told:?}");
+    assert!(told[2].starts_with("Moved from PC to Laptop\n- Folder: "));
+    assert!(told[2].ends_with(")\n\nmore"), "{told:?}");
 }
 
 #[tokio::test]
@@ -302,8 +304,7 @@ async fn the_message_names_the_folders_that_were_not_sent() {
 
     ask(&mut lab.laptop, &chat, "more").await;
     let told = lab.told(&lab.laptop, &chat).await;
-    let named =
-        "These folders were not sent and can be made again when needed: node_modules, target.";
+    let named = "\n- Not sent, make again when needed: node_modules, target\n";
     assert!(told[1].contains(named), "{told:?}");
 }
 

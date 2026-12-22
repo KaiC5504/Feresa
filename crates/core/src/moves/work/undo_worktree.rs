@@ -22,7 +22,7 @@ use crate::worktrees;
 
 pub(super) async fn undo_worktree(undo: &WorkUndo, undone: &mut Undone) -> anyhow::Result<()> {
     let (repo, folder) = (undo.repo.as_path(), undo.folder.as_path());
-    let Some(git_dir) = mark::find(&common_dir(repo).await?, &undo.id)? else {
+    let Some(git_dir) = mark::find(&common_dir(repo)?, &undo.id)? else {
         if folder.exists() && !worktrees::listed(repo, folder).await? {
             undone.left.push(the_folder(folder));
         }
@@ -223,7 +223,7 @@ async fn only_the_landing(
     if files.is_empty() && !has_index {
         return Ok(Some(files));
     }
-    let Ok(bench) = Bench::with(at, git_dir.to_path_buf()).await else {
+    let Ok(bench) = Bench::new(at, git_dir.to_path_buf(), &undo.head) else {
         return Ok(None);
     };
     if has_index && bench.staged().await.ok().as_ref() != Some(&undo.lands.staged) {

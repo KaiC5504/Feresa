@@ -487,7 +487,7 @@ fn tools() -> Value {
         },
         {
             "name": "move_session",
-            "description": "Move this session, with its chats and files, to another of the owner's paired devices, where it carries on. Only when the owner asks. Never choose the device: without one, this lists them for you to ask the owner. Pass continue_with with what is left to do.",
+            "description": "Move this session, with its chats and files, to another of the owner's paired devices, where it carries on. Only when the owner asks. Never choose the device: without one, this lists them for you to ask the owner. Pass continue_with as two short plain-text lists: State, then Next, numbered.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
