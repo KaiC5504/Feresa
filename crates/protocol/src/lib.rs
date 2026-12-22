@@ -1,5 +1,6 @@
 //! Every type the core and the desktop interface share, and their TypeScript bindings.
 
+mod browser;
 mod changes;
 mod drafts;
 mod event;
@@ -12,6 +13,7 @@ mod phone;
 mod rpc;
 mod terminal;
 
+pub use browser::*;
 pub use changes::*;
 pub use drafts::*;
 pub use event::*;

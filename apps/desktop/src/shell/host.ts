@@ -1,3 +1,4 @@
+import type { BrowserShell } from "../browser/shell";
 import type { WindowControls } from "./window";
 import { createTauriHost } from "./tauriHost";
 
@@ -51,8 +52,8 @@ export interface UpdateShell {
   onUpdateReady(handler: (ready: UpdateReady | null) => void): () => void;
   /** "Update Feresa" in the tray menu. */
   onUpdateAsked(handler: () => void): () => void;
-  /** Refused when the staged build no longer matches what was offered, `withCore` included. */
-  swapUpdate(withCore: boolean): Promise<void>;
+  /** Refused when the staged build would do more than was offered, such as restart a core that was to hand over. */
+  swapUpdate(offered: Pick<UpdateReady, "with_core" | "seamless">): Promise<void>;
   undoUpdate(): Promise<void>;
   /**
    * Starts the new window and exits this one. Taking over, the new window paints while this one
@@ -129,6 +130,7 @@ export interface PickerShell {
 /** What the page may ask of whatever window it runs in. */
 export interface Host extends AppShell, UpdateShell, FileDrops, PickerShell {
   window: WindowControls;
+  browser: BrowserShell;
   coreEndpoint(): Promise<CoreEndpoint>;
   openExternal(url: string): Promise<void>;
   /** Windows' "Hide pointer while typing" mouse setting. */

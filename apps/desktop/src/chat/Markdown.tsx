@@ -1,8 +1,9 @@
 import createDOMPurify from "dompurify";
 import { Marked, Renderer, type Token, type Tokens, type TokensList } from "marked";
-import { createMemo, For, Match, Switch } from "solid-js";
+import { createEffect, createMemo, For, Match, on, onCleanup, Switch } from "solid-js";
 import { CodeBlock, codeBlockHtml, copyText, finishCodeBlocks } from "./CodeBlock";
-import { useOpenUrl } from "./linksContext";
+import { leadsToFile, linkedPage, namedPage } from "./links";
+import { useLocalPages, useOpenUrl } from "./linksContext";
 import "./Markdown.css";
 
 const renderer = new Renderer();
@@ -16,12 +17,20 @@ const md = new Marked({ gfm: true, breaks: true, renderer });
 
 // An instance of its own, so its hook changes no other sanitising in the app.
 const purify = createDOMPurify(window);
-purify.addHook("afterSanitizeAttributes", (node) => {
-  if (node.tagName === "A" && node.hasAttribute("href")) {
-    node.setAttribute("target", "_blank");
-    node.setAttribute("rel", "noreferrer");
-  }
+purify.addHook("beforeSanitizeAttributes", (node) => {
+  const href = node.tagName === "A" ? node.getAttribute("href") : null;
+  if (href === null || !leadsToFile(href)) return;
+  node.setAttribute("data-page", href);
+  node.removeAttribute("href");
 });
+purify.addHook("afterSanitizeAttributes", (node) => {
+  if (node.tagName === "A" && node.hasAttribute("href")) markLink(node);
+});
+
+function markLink(link: Element) {
+  link.setAttribute("target", "_blank");
+  link.setAttribute("rel", "noreferrer");
+}
 
 const purifyOptions = {
   FORBID_TAGS: ["img", "style", "form", "input", "button", "textarea", "select", "video", "audio", "picture", "svg", "math"],
@@ -51,11 +60,33 @@ function HtmlBlock(props: { html: string }) {
   return element;
 }
 
+/** The links and inline code under `root` that name a local page and do not lead to one yet. */
+function pageNames(root: HTMLElement): { element: HTMLElement; path: string }[] {
+  return [...root.querySelectorAll<HTMLElement>("a[data-page]:not([href]), code")].flatMap((element) => {
+    if (element.tagName === "CODE" && (element.closest("a, pre") ?? element.querySelector("a")) !== null) return [];
+    const path = element.tagName === "A" ? linkedPage(element.dataset.page!) : namedPage(element.textContent ?? "");
+    return path === undefined ? [] : [{ element, path }];
+  });
+}
+
+function linkTo(address: string, element: HTMLElement) {
+  let link = element;
+  if (element.tagName !== "A") {
+    link = document.createElement("a");
+    element.replaceWith(link);
+    link.append(element);
+  }
+  link.setAttribute("href", address);
+  markLink(link);
+}
+
 /**
  * Renders `text` block by block, keeping each finished block's DOM: while a reply streams,
- * only its last block is parsed into new nodes.
+ * only its last block is parsed into new nodes. In a chat's message, once it is `done`, the local
+ * pages it names become links.
  */
-export function Markdown(props: { text: string }) {
+export function Markdown(props: { text: string; done?: boolean }) {
+  let root!: HTMLDivElement;
   let cache = new Map<string, Block>();
 
   const blocks = createMemo(() => {
@@ -72,13 +103,40 @@ export function Markdown(props: { text: string }) {
     return out;
   });
 
+  const findPages = useLocalPages();
+  /** The address of each path asked about; null until it is known, and when there is no such page. */
+  const found = new Map<string, string | null>();
+  let gone = false;
+  onCleanup(() => (gone = true));
+  const linkFound = (names: ReturnType<typeof pageNames>) => {
+    for (const { element, path } of names) {
+      const address = found.get(path);
+      if (address) linkTo(address, element);
+    }
+  };
+  createEffect(
+    on([() => props.done, blocks], ([done]) => {
+      if (!done) return;
+      const names = pageNames(root);
+      linkFound(names);
+      const asked = [...new Set(names.map(({ path }) => path))].filter((path) => !found.has(path));
+      if (asked.length === 0) return;
+      for (const path of asked) found.set(path, null);
+      void findPages(asked).then((addresses) => {
+        if (gone) return;
+        asked.forEach((path, i) => found.set(path, addresses[i] ?? null));
+        linkFound(pageNames(root));
+      });
+    }),
+  );
+
   const openUrl = useOpenUrl();
   const onClick = (event: MouseEvent) => {
     const target = event.target as Element;
     const link = target.closest("a");
     if (link !== null) {
       event.preventDefault();
-      if (event.type === "click") openUrl(link.getAttribute("href"));
+      if (event.type === "click") openUrl(link.getAttribute("href"), { outside: event.ctrlKey });
       return;
     }
     const button = target.closest<HTMLButtonElement>("button[data-copy]");
@@ -87,7 +145,7 @@ export function Markdown(props: { text: string }) {
   };
 
   return (
-    <div class="md" onClick={onClick} onAuxClick={onClick}>
+    <div class="md" ref={root} onClick={onClick} onAuxClick={onClick}>
       <For each={blocks()}>
         {(block) => (
           <Switch>

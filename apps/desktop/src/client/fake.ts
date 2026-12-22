@@ -1,6 +1,8 @@
 import { createSignal } from "solid-js";
 import { fakeCode } from "../dev/fakeCode";
+import type { Bookmark } from "../protocol/Bookmark";
 import type { Changes } from "../protocol/Changes";
+import type { DownloadRecord } from "../protocol/DownloadRecord";
 import type { FileDiff } from "../protocol/FileDiff";
 import type { GithubCounts } from "../protocol/GithubCounts";
 import type { GithubIssue } from "../protocol/GithubIssue";
@@ -16,6 +18,7 @@ import type { IssueDraft } from "../protocol/IssueDraft";
 import type { Load } from "../protocol/Load";
 import type { Events, Methods } from "../protocol/methods";
 import { PROTOCOL_VERSION } from "../protocol/methods";
+import type { PageVisit } from "../protocol/PageVisit";
 import type { PairedPhone } from "../protocol/PairedPhone";
 import type { PhoneStatus } from "../protocol/PhoneStatus";
 import type { PrPreview } from "../protocol/PrPreview";
@@ -84,6 +87,8 @@ export function createFakeConnection(seed: {
   diffs?: Record<string, FileDiff>;
   github?: FakeGithub;
   drafts?: IssueDraft[];
+  /** What the core kept of the browser's pages; `visits` counts as one unless given. */
+  browser?: { history?: (PageVisit & { visits?: number })[]; bookmarks?: Bookmark[]; downloads?: DownloadRecord[] };
   phone?: Partial<PhoneStatus>;
   /** What `load.watch` answers; nothing read yet unless given. */
   load?: Load;
@@ -103,6 +108,9 @@ export function createFakeConnection(seed: {
     pull: [...(github.pages?.pull ?? [])],
   };
   let drafts = [...(seed.drafts ?? [])];
+  let pageVisits = (seed.browser?.history ?? []).map((v) => ({ ...v, visits: v.visits ?? 1 }));
+  let bookmarks = [...(seed.browser?.bookmarks ?? [])];
+  let downloads = [...(seed.browser?.downloads ?? [])];
   let phone: PhoneStatus = { phones: [], ...structuredClone(seed.phone) };
   let nextId = 1;
   const calls: FakeConnection["calls"] = [];
@@ -219,6 +227,13 @@ export function createFakeConnection(seed: {
         },
       };
     return { kind, number, title, url };
+  };
+
+  const isKept = (url: string) => !/^(about|data|blob):/i.test(url);
+  const pageMatches = (query: string) => {
+    const wanted = query.trim().toLowerCase();
+    return (page: { url: string; title: string }) =>
+      page.title.toLowerCase().includes(wanted) || page.url.toLowerCase().includes(wanted);
   };
 
   const draftNamed = (id: string) => {
@@ -654,6 +669,57 @@ export function createFakeConnection(seed: {
       const draft = openDraft(draft_id);
       const posted = open(draft.project_id, "issue", draft.title, draft.labels, { body: draft.body, assignees: draft.assignees });
       return saveDraft({ ...draft, state: "posted", posted, updated_ms: Date.now() });
+    },
+    "browser.visit": ({ url, title, retitles }) => {
+      if (retitles) {
+        pageVisits = pageVisits.map((v) => (v.url === url ? { ...v, title } : v));
+        return {};
+      }
+      if (!isKept(url)) return {};
+      const visits = (pageVisits.find((v) => v.url === url)?.visits ?? 0) + 1;
+      pageVisits = [{ url, title, visits, visited_ms: Date.now() }, ...pageVisits.filter((v) => v.url !== url)];
+      return {};
+    },
+    "browser.history": ({ query, before_ms, limit }) =>
+      pageVisits
+        .filter((v) => v.visited_ms < (before_ms ?? Number.POSITIVE_INFINITY))
+        .filter(pageMatches(query ?? ""))
+        .sort((a, b) => b.visited_ms - a.visited_ms)
+        .slice(0, limit)
+        .map(({ url, title, visited_ms }) => ({ url, title, visited_ms })),
+    "browser.suggest": ({ query, limit }) => {
+      const mostVisited = [...pageVisits].sort((a, b) => b.visits - a.visits || b.visited_ms - a.visited_ms);
+      const rank = (url: string) => {
+        const at = mostVisited.findIndex((v) => v.url === url);
+        return at === -1 ? mostVisited.length : at;
+      };
+      const matches = pageMatches(query);
+      const starred = new Set(bookmarks.map((b) => b.url));
+      return [
+        ...[...bookmarks].sort((a, b) => rank(a.url) - rank(b.url)),
+        ...mostVisited.filter((v) => !starred.has(v.url)),
+      ]
+        .filter((page) => matches(page) || pageVisits.some((v) => v.url === page.url && matches(v)))
+        .slice(0, limit)
+        .map(({ url, title }) => ({ url, title, bookmarked: starred.has(url) }));
+    },
+    "browser.forget": ({ url }) => {
+      pageVisits = url === undefined ? [] : pageVisits.filter((v) => v.url !== url);
+      if (url === undefined) downloads = [];
+      return {};
+    },
+    "browser.bookmarks": () => bookmarks,
+    "browser.set_bookmark": ({ url, title, on }) => {
+      if (!on) bookmarks = bookmarks.filter((b) => b.url !== url);
+      else if (bookmarks.some((b) => b.url === url))
+        bookmarks = bookmarks.map((b) => (b.url === url ? { ...b, title } : b));
+      else if (isKept(url)) bookmarks = [...bookmarks, { url, title, created_ms: Date.now() }];
+      return bookmarks;
+    },
+    "browser.downloads": () => [...downloads].sort((a, b) => b.started_ms - a.started_ms),
+    "browser.add_download": (download) => {
+      downloads = [download, ...downloads.filter((d) => d.id !== download.id)];
+      return {};
     },
     "phone.status": () => phone,
     "phone.pair_start": () => phoneChanged({ ...phone, code: fakeCode(nextId++, Date.now() + CODE_MS) }),

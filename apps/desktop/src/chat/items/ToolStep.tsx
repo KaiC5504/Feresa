@@ -1,8 +1,10 @@
-import { Match, Show, Switch } from "solid-js";
+import { createEffect, createMemo, createSignal, Match, on, onCleanup, Show, Switch } from "solid-js";
 import type { ToolKind } from "../../protocol/ToolKind";
 import type { ToolResult } from "../../protocol/ToolResult";
 import { Counts, DiffView } from "../DiffView";
 import { ChatIcon, type ChatIconName } from "../icons";
+import { namedPage } from "../links";
+import { useLocalPages, useOpenUrl } from "../linksContext";
 import { shownPath } from "../paths";
 import { Fold } from "./Fold";
 import { bodyOf, foldState, type ItemProps, stepStatusText } from "./shared";
@@ -33,6 +35,8 @@ export function elapsed(totalSeconds: number) {
 
 /** Kinds whose detail is a path. */
 const PATH_KINDS = new Set<ToolKind>(["read", "edit", "write", "search"]);
+/** Of those, the ones whose path is the file itself. */
+const FILE_KINDS = new Set<ToolKind>(["read", "edit", "write"]);
 
 export function ToolStep(props: ItemProps) {
   const body = bodyOf(props.item, "tool_step");
@@ -40,6 +44,24 @@ export function ToolStep(props: ItemProps) {
     const full = body().detail;
     return full !== undefined && PATH_KINDS.has(body().kind) ? shownPath(full, props.store.workdir()) : full;
   };
+  const page = createMemo(() => {
+    const { kind, detail } = body();
+    return detail !== undefined && FILE_KINDS.has(kind) ? namedPage(detail) : undefined;
+  });
+  const finishedPage = createMemo(() => (body().status === "done" ? page() : undefined));
+  const [address, setAddress] = createSignal<string>();
+  const findPages = useLocalPages();
+  createEffect(
+    on(finishedPage, (path) => {
+      setAddress(undefined);
+      if (path === undefined) return;
+      let current = true;
+      onCleanup(() => (current = false));
+      void findPages([path]).then(([found]) => {
+        if (current) setAddress(found ?? undefined);
+      });
+    }),
+  );
   const result = () => body().result;
   const resultOf = <T extends ToolResult["type"]>(type: T) => {
     const out = result();
@@ -74,7 +96,9 @@ export function ToolStep(props: ItemProps) {
             {(detail) => (
               <>
                 {" "}
-                <code>{detail()}</code>
+                <Show when={address()} fallback={<code>{detail()}</code>}>
+                  {(address) => <PageLink address={address()} path={detail()} />}
+                </Show>
               </>
             )}
           </Show>
@@ -83,6 +107,7 @@ export function ToolStep(props: ItemProps) {
       end={end()}
       title={body().detail !== undefined && PATH_KINDS.has(body().kind) ? body().detail : undefined}
       disabled={result() === undefined}
+      mayHoldLink={page() !== undefined}
     >
       <Switch>
         <Match when={resultOf("diff")}>{(out) => <DiffView files={out().files} workdir={props.store.workdir()} />}</Match>
@@ -91,6 +116,19 @@ export function ToolStep(props: ItemProps) {
         <Match when={resultOf("error")}>{(out) => <p class="step-error">{out().message}</p>}</Match>
       </Switch>
     </Fold>
+  );
+}
+
+function PageLink(props: { address: string; path: string }) {
+  const openUrl = useOpenUrl();
+  const onClick = (event: MouseEvent) => {
+    event.preventDefault();
+    if (event.type === "click") openUrl(props.address, { outside: event.ctrlKey });
+  };
+  return (
+    <a href={props.address} onClick={onClick} onAuxClick={onClick}>
+      <code>{props.path}</code>
+    </a>
   );
 }
 

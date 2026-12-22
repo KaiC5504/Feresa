@@ -1,0 +1,15 @@
+{
+  "method": "browser.set_bookmark",
+  "params": {
+    "url": "http://localhost:5173/",
+    "title": "My app",
+    "on": true
+  },
+  "result": [
+    {
+      "url": "http://localhost:5173/",
+      "title": "My app",
+      "created_ms": 1790000000000
+    }
+  ]
+}

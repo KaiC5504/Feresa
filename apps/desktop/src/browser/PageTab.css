@@ -1,0 +1,62 @@
+.page-tab {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.page-row {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  padding: 0 10px 8px;
+}
+
+.page-button {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--r-pill);
+  color: var(--text-2);
+}
+
+.page-button:hover:enabled,
+.page-button[aria-expanded="true"] {
+  background: var(--tone);
+  color: var(--text);
+}
+
+.page-button:disabled {
+  opacity: 0.4;
+}
+
+.page-star[aria-pressed="true"] {
+  color: var(--text);
+}
+
+.page-star[aria-pressed="true"] > .icon {
+  fill: currentColor;
+}
+
+/* The island's corners less its hairline; the shell cuts the page to them. */
+.page-area {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  border-radius: 0 0 calc(var(--r-island) - 1px) calc(var(--r-island) - 1px);
+}
+
+/* Under the menus and dialogs, and over the rest, as the page it stands in for is. */
+.page-still {
+  position: fixed;
+  z-index: 10;
+  object-fit: cover;
+  object-position: 0 0;
+  pointer-events: none;
+}

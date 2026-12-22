@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod browser;
 mod core_link;
 mod dropped;
 mod icons;
@@ -11,7 +12,7 @@ mod tray;
 mod update;
 mod updater;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,8 +24,8 @@ use tauri::plugin::TauriPlugin;
 use tauri::utils::config::WindowConfig;
 use tauri::webview::NewWindowResponse;
 use tauri::{
-    AppHandle, Manager, PhysicalRect, State, Url, WebviewWindow, WebviewWindowBuilder, WindowEvent,
-    Wry,
+    AppHandle, Manager, PhysicalRect, RunEvent, State, Url, WebviewWindow, WebviewWindowBuilder,
+    WindowEvent, Wry,
 };
 
 use crate::core_link::Endpoint;
@@ -53,6 +54,9 @@ const TAKE_OVER_ANYWAY_AFTER: Duration = Duration::from_secs(8);
 /// The window library pads an undecorated window with an invisible resize border, about this many
 /// logical pixels at any scale; room is left for it so the window buttons stay on screen.
 const RESIZE_BORDER: f64 = 8.0;
+
+/// Left of any row of screens.
+const OFF_SCREEN: (f64, f64) = (-20_000.0, 100.0);
 
 struct CoreLink {
     data_dir: PathBuf,
@@ -155,6 +159,8 @@ fn take_over(window: &WebviewWindow, from: Predecessor) {
         let _ = window.show();
         let _ = window.set_focus();
     }
+    // Also for one that came up behind: nothing else says that it shows now.
+    browser::window_changed();
     takeover::signal_ready(from.pid);
     let app = window.app_handle().clone();
     thread::spawn(move || {
@@ -174,6 +180,7 @@ fn take_over(window: &WebviewWindow, from: Predecessor) {
                 tray::set_update_ready(&handle, updates.offered());
             }
         });
+        browser::predecessor_gone(&app);
         // Last, as the cleanup may wait for a file another program holds.
         if let Some(updates) = app.try_state::<updater::Updates>() {
             updates.predecessor_gone();
@@ -191,6 +198,9 @@ fn single_instance() -> TauriPlugin<Wry> {
 
 #[tauri::command]
 async fn notify(app: AppHandle, n: Notification) -> Result<(), String> {
+    if off_screen() {
+        return Ok(());
+    }
     toast::show(&app, toast::app_id(DEV), n)
 }
 
@@ -216,6 +226,7 @@ pub(crate) fn reveal(window: &WebviewWindow) {
     if !no_focus() {
         let _ = window.set_focus();
     }
+    browser::window_changed();
 }
 
 fn show(window: &WebviewWindow) {
@@ -225,6 +236,7 @@ fn show(window: &WebviewWindow) {
     }
     let _ = window.show();
     let _ = window.set_focus();
+    browser::window_changed();
 }
 
 fn env_var(name: &str) -> Option<String> {
@@ -233,6 +245,12 @@ fn env_var(name: &str) -> Option<String> {
 
 fn no_focus() -> bool {
     env_var("FERESA_NO_FOCUS").as_deref() == Some("1")
+}
+
+/// For checks that run while the owner works: the window lies beyond every screen, and no
+/// notification shows or sounds.
+fn off_screen() -> bool {
+    no_focus() && env_var("FERESA_OFF_SCREEN").as_deref() == Some("1")
 }
 
 /// Feresa opens maximized, except for a window taking over from an update, which gets the old
@@ -244,6 +262,7 @@ fn no_focus() -> bool {
 fn window_config(
     mut config: WindowConfig,
     no_focus: bool,
+    off_screen: bool,
     taking_over: bool,
     work_area: Option<(PhysicalRect<i32, u32>, f64)>,
 ) -> WindowConfig {
@@ -253,7 +272,12 @@ fn window_config(
     }
     config.visible = true;
     config.focus = false;
-    if let Some((area, scale)) = work_area {
+    if off_screen {
+        // Else Windows brings it to the front when the owner closes the window in front.
+        config.focusable = false;
+        config.center = false;
+        (config.x, config.y) = (Some(OFF_SCREEN.0), Some(OFF_SCREEN.1));
+    } else if let Some((area, scale)) = work_area {
         let left = f64::from(area.position.x) / scale;
         let top = f64::from(area.position.y) / scale;
         let right = left + f64::from(area.size.width) / scale;
@@ -294,6 +318,26 @@ fn data_dir() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
     local.join(app_name())
+}
+
+/// Beside the data folder, never inside it, as the core has it for the database's backups.
+fn backup_dir(data_dir: &Path) -> PathBuf {
+    if let Some(dir) = env_var("FERESA_BACKUP_DIR") {
+        return dir.into();
+    }
+    let mut name = data_dir.file_name().unwrap_or_default().to_os_string();
+    name.push(" Backups");
+    data_dir.with_file_name(name)
+}
+
+/// A run with a data folder of its own keeps out of the owner's downloads too.
+fn downloads_dir() -> PathBuf {
+    use windows_sys::Win32::UI::Shell::FOLDERID_Downloads;
+
+    let usual = || picker::known_folder(&FOLDERID_Downloads);
+    let own = env_var("FERESA_DATA_DIR").is_some();
+    let usual = if own { None } else { usual() };
+    usual.unwrap_or_else(|| data_dir().join("downloads"))
 }
 
 fn core_exe() -> PathBuf {
@@ -369,17 +413,46 @@ fn main() {
             updater::update_swap,
             updater::update_undo,
             updater::update_relaunch,
-            updater::update_settled
+            updater::update_settled,
+            browser::browser_open,
+            browser::browser_go,
+            browser::browser_place,
+            browser::browser_focus,
+            browser::browser_holes,
+            browser::browser_still,
+            browser::browser_act,
+            browser::browser_find,
+            browser::browser_end_find,
+            browser::browser_close,
+            browser::browser_local_pages,
+            browser::browser_clear_cookies,
+            browser::browser_settle,
+            browser::browser_answer,
+            browser::browser_permissions,
+            browser::browser_set_permission,
+            browser::browser_downloads,
+            browser::browser_download_act,
+            browser::browser_forget_downloads
         ])
         // The shell lives on in the tray so it can show notifications; Quit is in the tray menu.
         .on_window_event(|window, event| match event {
             WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
                 let _ = window.hide();
+                browser::window_changed();
             }
-            WindowEvent::ScaleFactorChanged { .. } => icons::ask_redraw(),
-            WindowEvent::Focused(true) if takeover::tell_on_focus() => {
-                let _ = window.show();
+            WindowEvent::Resized(_) => browser::window_changed(),
+            WindowEvent::Moved(_) => browser::window_moved(),
+            WindowEvent::ScaleFactorChanged { .. } => {
+                icons::ask_redraw();
+                browser::window_changed();
+            }
+            WindowEvent::Focused(true) => {
+                if takeover::tell_on_focus() {
+                    let _ = window.show();
+                }
+                browser::window_changed();
+                browser::window_in_front();
             }
             WindowEvent::DragDrop(event) => dropped::on_drag_drop(window, event),
             _ => {}
@@ -410,7 +483,13 @@ fn main() {
                 .ok()
                 .flatten()
                 .map(|monitor| (*monitor.work_area(), monitor.scale_factor()));
-            let config = window_config(configured, no_focus(), taking_over.is_some(), work_area);
+            let config = window_config(
+                configured,
+                no_focus(),
+                off_screen(),
+                taking_over.is_some(),
+                work_area,
+            );
             let own = own_page(
                 tauri::is_dev(),
                 app.config().build.dev_url.as_ref(),
@@ -447,8 +526,17 @@ fn main() {
             });
             Ok(())
         })
-        .run(context)
-        .expect("Feresa could not start");
+        .build(context)
+        .expect("Feresa could not start")
+        .run(|_, event| match event {
+            RunEvent::ExitRequested { api, code, .. }
+                if browser::waits_before_exit(code.unwrap_or(0)) =>
+            {
+                api.prevent_exit();
+            }
+            RunEvent::Exit => browser::shut(),
+            _ => {}
+        });
 }
 
 #[cfg(test)]
@@ -477,6 +565,7 @@ mod tests {
             base.clone(),
             false,
             false,
+            false,
             Some((area(0, 0, 2560, 1392), 1.5)),
         );
         assert_eq!(
@@ -491,12 +580,12 @@ mod tests {
     #[test]
     fn a_window_taking_over_is_not_made_maximized() {
         let base = configured();
-        assert_eq!(window_config(base.clone(), false, true, None), base);
+        assert_eq!(window_config(base.clone(), false, false, true, None), base);
     }
 
     #[test]
     fn a_no_focus_run_is_never_maximized() {
-        assert!(!window_config(configured(), true, false, None).maximized);
+        assert!(!window_config(configured(), true, false, false, None).maximized);
     }
 
     #[test]
@@ -504,6 +593,7 @@ mod tests {
         let config = window_config(
             configured(),
             true,
+            false,
             false,
             Some((area(0, 0, 2560, 1392), 1.5)),
         );
@@ -513,10 +603,22 @@ mod tests {
     }
 
     #[test]
+    fn an_off_screen_run_lies_beyond_every_screen_also_after_an_update() {
+        let work_area = Some((area(-2560, 0, 2560, 1392), 1.5));
+        for taking_over in [false, true] {
+            let config = window_config(configured(), true, true, taking_over, work_area);
+            assert!(config.visible && !config.focus && !config.center && !config.maximized);
+            assert!(!config.focusable);
+            assert_eq!((config.x, config.y), (Some(-20_000.0), Some(100.0)));
+        }
+    }
+
+    #[test]
     fn a_window_bigger_than_the_work_area_starts_at_its_top_left() {
         let config = window_config(
             configured(),
             true,
+            false,
             false,
             Some((area(0, 48, 1920, 1032), 1.75)),
         );
@@ -589,7 +691,7 @@ mod tests {
 
     #[test]
     fn without_a_main_screen_a_no_focus_window_is_still_unfocused_and_centred() {
-        let config = window_config(configured(), true, false, None);
+        let config = window_config(configured(), true, false, false, None);
         assert!(config.visible && !config.focus && config.center);
         assert_eq!((config.x, config.y), (None, None));
     }

@@ -1482,6 +1482,7 @@ dependencies = [
  "base64 0.23.1",
  "feresa-helper-protocol",
  "feresa-protocol",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",
@@ -1491,7 +1492,12 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tauri-winrt-notification",
  "tempfile",
+ "ureq",
+ "uuid",
+ "webview2-com",
+ "windows",
  "windows-sys 0.61.2",
+ "wry",
 ]
 
 [[package]]

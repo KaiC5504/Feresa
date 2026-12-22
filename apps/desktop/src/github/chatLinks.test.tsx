@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
+import { createFakeBrowser, type FakeBrowser } from "../browser/fake";
 import { Markdown } from "../chat/Markdown";
 import { ConnectionContext } from "../client/connection";
 import { createFakeConnection } from "../client/fake";
@@ -31,11 +32,11 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function openChat() {
+async function openChat(browser?: FakeBrowser) {
   const conn = createFakeConnection(structuredClone(githubFixtures));
   const app = render(() => (
     <ConnectionContext.Provider value={conn}>
-      <App />
+      <App browser={browser} />
     </ConnectionContext.Provider>
   ));
   const nav = within(await app.findByRole("navigation", { name: "Sessions" }));
@@ -87,5 +88,38 @@ describe("links in a chat", () => {
     fireEvent.click(page.getByRole("link", { name: "that one" }));
     await waitFor(() => expect(callsOf(conn, "github.pull")).toContainEqual(expect.objectContaining({ project_id: "kazumi", number: 59 })));
     expect(outside).not.toHaveBeenCalled();
+  });
+
+  it("links_on_the_github_page_stay_outside", async () => {
+    const outside = vi.spyOn(window, "open").mockReturnValue(null);
+    const browser = createFakeBrowser();
+    const { app } = await openChat(browser);
+    fireEvent.click(within(app.getByRole("navigation", { name: "Sessions" })).getByRole("button", { name: "GitHub" }));
+    const page = within(await app.findByRole("region", { name: "GitHub" }));
+    fireEvent.click(await page.findByRole("button", { name: "New issue" }));
+    fireEvent.input(await page.findByRole("textbox", { name: "Description" }), {
+      target: { value: "Like [the docs](https://example.com/docs) and `docs/a.html`." },
+    });
+    fireEvent.click(page.getByRole("tab", { name: "Preview" }));
+    fireEvent.click(page.getByRole("link", { name: "the docs" }));
+    expect(outside).toHaveBeenCalledWith("https://example.com/docs", "_blank", "noopener,noreferrer");
+    expect(browser.calls).toEqual([]);
+  });
+
+  it("a_link_in_a_session_still_being_made_opens_in_the_systems_browser", async () => {
+    const outside = vi.spyOn(window, "open").mockReturnValue(null);
+    const browser = createFakeBrowser();
+    const { app, conn } = await openChat(browser);
+    const request = conn.request.bind(conn);
+    conn.request = (method, params) => (method === "session.create" ? new Promise(() => {}) : request(method, params));
+    fireEvent.click(app.getByRole("button", { name: "New session in Feresa" }));
+    const start = within(await app.findByRole("region", { name: "New session" }));
+    fireEvent.input(start.getByRole("textbox", { name: "Message" }), { target: { value: "Fix the login form" } });
+    fireEvent.click(start.getByRole("button", { name: "Send" }));
+    const chat = within(await app.findByRole("region", { name: "Chat" }));
+    fireEvent.click(chat.getByRole("link", { name: "the cli's issue" }));
+    expect(outside).toHaveBeenCalledWith("https://github.com/cli/cli/issues/1", "_blank", "noopener,noreferrer");
+    expect(app.getAllByRole("tab")).toHaveLength(1);
+    expect(browser.calls).toEqual([]);
   });
 });
