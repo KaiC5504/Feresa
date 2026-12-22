@@ -6,6 +6,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use feresa_helper::engine::Limits;
@@ -110,6 +111,15 @@ async fn open(data_dir: &Path) -> (NamedPipeClient, HelperFile) {
 /// A connection that sent Hello with `token` (the right one when `None`), and the first answer.
 async fn greet(data_dir: &Path, token: Option<&str>) -> (Core, FromHelper) {
     let (pipe, file) = open(data_dir).await;
+    greet_on(pipe, file, data_dir, token).await
+}
+
+async fn greet_on(
+    pipe: NamedPipeClient,
+    file: HelperFile,
+    data_dir: &Path,
+    token: Option<&str>,
+) -> (Core, FromHelper) {
     let mut core = Core { pipe };
     core.send(ToHelper::Hello(Hello {
         magic: MAGIC.to_string(),
@@ -485,6 +495,23 @@ async fn a_new_core_replaces_the_old_connection() {
     let (_third, welcome) = connect(dir.path()).await;
     assert_eq!(welcome.children.len(), 2);
     assert!(alive(pid));
+}
+
+/// On one thread nothing the helper spawned runs until this test waits, so the client is on the
+/// pipe before the helper listens there.
+#[tokio::test(flavor = "current_thread")]
+async fn a_core_that_connects_before_the_helper_listens_is_served() {
+    let dir = scratch();
+    let mut serving = Box::pin(serve(config(dir.path())));
+    let started = std::future::poll_fn(|cx| Poll::Ready(serving.as_mut().poll(cx).is_pending()));
+    assert!(started.await);
+    let (pipe, file) = open(dir.path()).await;
+    let _helper = Running {
+        data_dir: dir.path().to_path_buf(),
+        task: Some(tokio::spawn(serving)),
+    };
+    let (_core, answer) = greet_on(pipe, file, dir.path(), None).await;
+    assert!(matches!(answer, FromHelper::Welcome(_)), "{answer:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

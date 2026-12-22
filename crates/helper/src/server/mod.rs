@@ -156,6 +156,7 @@ pub async fn serve(cfg: ServerConfig) -> anyhow::Result<()> {
                         tasks.spawn(session(shared.clone(), connections, pipe, version));
                     }
                     Outcome::Free(pipe) => {
+                        let _ = pipe.disconnect();
                         tasks.spawn(listen(shared.clone(), pipe));
                     }
                     Outcome::Ended(_, End::Shutdown, _) => {
@@ -174,6 +175,7 @@ pub async fn serve(cfg: ServerConfig) -> anyhow::Result<()> {
                                 shared.log.line("the core went without a word; started too often to try again");
                             }
                         }
+                        let _ = pipe.disconnect();
                         tasks.spawn(listen(shared.clone(), pipe));
                     }
                 }
@@ -202,12 +204,12 @@ fn far() -> tokio::time::Instant {
     tokio::time::Instant::now() + Duration::from_secs(365 * 24 * 3600)
 }
 
-/// Waits for a client on a free instance and checks it: the program, then its Hello.
+/// Waits for a client on a free instance and checks it: the program, then its Hello. A used
+/// instance is disconnected before it comes here; a new one must not be, as a client can be on it
+/// from the moment it is made.
 async fn listen(shared: Arc<Shared>, mut pipe: NamedPipeServer) -> Outcome {
-    // Fails harmlessly on an instance never connected.
-    let _ = pipe.disconnect();
     if pipe.connect().await.is_err() {
-        // A client that came and went before the connect; keep the loop from spinning.
+        // Keeps a connect that goes on failing from spinning the loop.
         tokio::time::sleep(Duration::from_millis(50)).await;
         return Outcome::Free(pipe);
     }
