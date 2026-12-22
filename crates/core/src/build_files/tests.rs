@@ -22,6 +22,7 @@ fn start(command: &mut Command) -> Child {
 fn cargo(folder: &Path, args: &[&str]) -> Child {
     let mut command = Command::new("cargo");
     command.args(args).arg("--offline").current_dir(folder);
+    command.env("CARGO_TERM_COLOR", "never");
     start(command.env_remove("CARGO_TARGET_DIR"))
 }
 
