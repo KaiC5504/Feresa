@@ -5,6 +5,7 @@ mod files;
 mod github;
 mod hello;
 pub(crate) mod images;
+mod load;
 mod phone;
 mod projects;
 pub(crate) mod sessions;
@@ -18,7 +19,7 @@ use feresa_protocol::{
     FileSearch, FilesExist, GithubCommentAdd, GithubCountsGet, GithubCreateIssue, GithubCreatePr,
     GithubImage, GithubIssueGet, GithubList, GithubMetaGet, GithubPrPreview, GithubPullFiles,
     GithubPullGet, GithubSetState, GithubStatusGet, GithubSummaryGet, GithubWriteIssue,
-    GithubWriteIssueStop, Hello, ImageGet, PhonePairStart, PhonePairStop, PhoneRemove,
+    GithubWriteIssueStop, Hello, ImageGet, LoadWatch, PhonePairStart, PhonePairStop, PhoneRemove,
     PhoneSetPushKey, PhoneStatusGet, PhoneTestPush, PlanAnswer, ProjectAdd, ProjectCommands,
     ProjectList, ProjectRemove, ProjectReorder, ProjectUpdate, QuestionAnswer, RpcError,
     SessionCreate, SessionDelete, SessionDeleteCheck, SessionList, SessionReorder, SessionUpdate,
@@ -34,6 +35,7 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<Hello, _, _>(hello::hello);
     router.on::<CoreShutdown, _, _>(core::shutdown);
     router.on::<CoreHandover, _, _>(core::handover);
+    router.on::<LoadWatch, _, _>(load::watch);
     router.on::<ProjectList, _, _>(projects::list);
     router.on::<ProjectAdd, _, _>(projects::add);
     router.on::<ProjectRemove, _, _>(projects::remove);

@@ -18,6 +18,8 @@ export function RightPanel(props: {
   /** Over the cards at the right, outside their scrolling, so it is always in reach. */
   head?: JSX.Element;
   toggle?: () => HTMLElement | undefined;
+  /** Under the cards, outside their scrolling. */
+  foot?: JSX.Element;
   children: (sessionId: string) => JSX.Element;
 }) {
   const head = children(() => props.head);
@@ -37,6 +39,7 @@ export function RightPanel(props: {
         <Show when={props.session} keyed>
           {(sessionId) => <div class="right-panel motion-pieces">{props.children(sessionId)}</div>}
         </Show>
+        {props.foot}
       </aside>
     </MotionEdge>
   );

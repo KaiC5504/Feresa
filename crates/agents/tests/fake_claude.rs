@@ -5,7 +5,9 @@ use std::time::{Duration, Instant};
 
 use feresa_agents::driver::Output;
 use feresa_agents::host::LocalHost;
-use feresa_agents::{AgentDriver, ClaudeDriver, Input, Running, ThreadStart, find_claude};
+use feresa_agents::{
+    AgentDriver, ClaudeDriver, HookAnswer, Input, Running, ThreadStart, find_claude,
+};
 use feresa_protocol::{
     Approval, Decision, ItemBody, ItemId, TaskKind, TaskOutcome, ThreadEvent, ThreadState,
     TurnOutcome,
@@ -64,6 +66,14 @@ async fn the_fake_goes_through_the_real_driver() {
         let event = match next {
             Output::Event(event) => event,
             Output::Exited(exit) => panic!("the fake exited early: {exit:?}"),
+            Output::Hook(ask) => {
+                let answer = HookAnswer::Nothing;
+                input
+                    .send(Input::Hook { id: ask.id, answer })
+                    .await
+                    .unwrap();
+                continue;
+            }
             _ => continue,
         };
         match &event {

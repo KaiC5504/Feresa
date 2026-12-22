@@ -44,6 +44,8 @@ Rules Feresa keeps. They are requirements:
 
 What Feresa adds to what Claude is sent (not a rule against it, the owner said: "no not hard rule, remove"): Claude Code's to-do tools (`CLAUDE_CODE_ENABLE_TODO_TOOLS=1`; "Keeping it on the TODO List, as long as it doesnt reduce the quality"), Feresa's MCP server with `draft_issue`, `update_draft_issue`, `post_issue` (about 70 tokens for these three) and `propose_issue_batch` (with its line in the server's instructions, about 45 tokens more while Claude Code defers MCP tools' schemas and about 180 if it sends them whole, counted at four characters a token), the title call (§4) and the issue writer's ask (§12). When the owner denies a tool or a plan, the agent is told only that, or the owner's own words.
 
+**The overload warning** (§5) is the one thing Feresa tells a Claude by itself: "need to make sure that sending this automatically is allowed from anthropic". It goes through Claude Code's own hooks, as added context to a turn the owner started, in Feresa's name and never as the owner. It never starts a turn or wakes a chat. About 50 tokens each time, and "Make sure that this wont keep sending those reports to claude": the main Claude hears it at most once in 30 minutes and three times in one turn, a subagent once ever, CPU and RAM together in one text, and a restart of the core starts none of that over. Nothing is sent while the PC is fine or once it is again.
+
 ## 4. How Feresa drives the agents
 
 - **Claude Code**: the Rust core speaks `stream-json` straight to the installed `claude` (`-p`, the documented headless mode). So CLAUDE.md, skills, hooks, MCP, subagents, slash commands and compaction all come from the CLI. The `control_request` / `control_response` messages (permissions, interrupt, mode) are unpublished and can change with a CLI update; the driver sits behind one interface so the official TypeScript SDK in a small helper could replace it. Proofs: `docs/notes/claude-wire.md`.
@@ -80,6 +82,11 @@ What Feresa adds to what Claude is sent (not a rule against it, the owner said: 
 | Agent killed, network cut | the task carries on by itself |
 | Follow-ups, message box | every follow-up reaches the agent; the box never locks |
 
+- **When the PC is overloaded** (CPU or RAM at 95 % for 30 s, until it is under 85 %), without the owner stepping in:
+  - The Claudes causing it are told after their next command, also one that failed, to run heavy things one at a time and with fewer jobs. Only those: "others that isnt using much maybe shouldnt be informed since its not their business". What each chat's commands use is averaged over some seconds, so a build that just ended still counts, however it was started (a job per chat inside the helper's, since Git Bash leaves its scripts without a parent); told are the chat using most and any using at least half as much, never one under 5 % of the PC, and nobody when something else causes it. A main Claude and its subagents run in one process, so between those it is whoever's command just ended.
+  - The commands of every working chat run at below-normal Windows priority while the CPU is overloaded ("yes can put commands behind if I need the PC"), and go back after. Claude Code itself, and commands already lower, stay as they are. That holds for one Claude starts low because it was told to. Two cases cannot be told apart from what Feresa lowered and go to normal with it: one started low from a shell that was already lowered, and one that a low Git Bash script starts through a step that has ended.
+  - The owner is shown nothing but the readout (§9): "Dont need tell me just make sure it does tell the claude". Each warning is in the core's log with its chat.
+  - The load is read every 2 s, and only while a chat works or a window shows it.
 - **Rules that follow**: agent output is parsed away from the interface and painted at most once per frame, so streaming never delays typing; long chats build only what is on screen; the window appears first and everything else loads after it; the measured checks (`npm run measure`) run on every change with limits that fail.
 - **Fair timing in the measured checks**: the limits stay as set. The files run one at a time, and a second `npm run measure` on the PC waits for the first to end. Opening the 2,000-message chat is timed as a true first open: a fresh page, its fonts loaded as the window loads them before its first render, the chat shown once; the limit holds for the median of seven such pages, and every sample is kept. That median is 54 to 55 ms on a quiet PC, so the room under 60 ms is thin: a busy PC or a little more first-render work takes it over.
 
@@ -147,6 +154,7 @@ What Feresa adds to what Claude is sent (not a rule against it, the owner said: 
   - **Context**: tokens in context over the auto-compact window as `/context` shows it ("100k/400k"), opening to show what uses it, from Claude Code's own report.
   - **Usage**: "Claude · 5-hour limit" and "Claude · Weekly limit", only those Claude Code reports.
   - **Changes**: the count, the base, and one totals line (+ and −) that opens every change in one tab. Once the session has a pull request the card becomes **Pull request**, one line that opens it: "when it has PR already display only PR no need + - changes".
+- **CPU, RAM and disk** stand at the very bottom of the right panel, not a card, and stay while the cards scroll: three small rings, with the disk as the space left on the drive of the session's folder ("535 GB"). All grey; the one past its limit (§5; for a disk under 5 % free, until over 7 %) turns yellow. Resting on it lists the threads, the sizes and the drive temporary files go to.
 
 ## 10. The message box and the start page
 

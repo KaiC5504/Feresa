@@ -12,6 +12,7 @@ pub mod instance;
 pub mod issue_writer;
 mod leftovers;
 pub mod live;
+pub mod load;
 pub mod mcp;
 pub mod paths;
 mod phone;
@@ -51,6 +52,7 @@ use crate::instance::InstanceFile;
 pub use crate::instance::InstanceLock;
 use crate::issue_writer::{IssueWriter, NoIssueWriter};
 use crate::live::LiveChildren;
+use crate::load::{LoadMonitor, LoadSource};
 use crate::phone::Phones;
 use crate::router::{Router, internal, not_found};
 use crate::store::{Store, sessions};
@@ -96,6 +98,8 @@ pub struct CoreConfig {
     pub phone_waits: PhoneWaits,
     /// Stands in for Apple's push service; `None` is Apple itself.
     pub apple_push: Option<String>,
+    /// Reads how busy the PC is; `None` reads nothing and warns nobody.
+    pub load_source: Option<Arc<dyn LoadSource>>,
 }
 
 impl CoreConfig {
@@ -126,6 +130,7 @@ impl CoreConfig {
             phone_code_life: PHONE_CODE_LIFE,
             phone_waits: PhoneWaits::default(),
             apple_push: None,
+            load_source: None,
         }
     }
 
@@ -157,6 +162,7 @@ pub struct Core {
     pub(crate) leftover_added: Notify,
     pub(crate) claude_updates: ClaudeUpdates,
     pub(crate) phones: Phones,
+    pub(crate) load: Arc<LoadMonitor>,
     /// Woken by `core.shutdown`; whoever runs the core stops it with `Stop::Quit`.
     pub shutdown: Notify,
     /// Woken by `core.handover`; whoever runs the core stops it with `Stop::Handover`.
@@ -215,6 +221,7 @@ pub struct RunningCore {
     server: JoinHandle<()>,
     backups: Option<JoinHandle<()>>,
     leftovers: JoinHandle<()>,
+    load: JoinHandle<()>,
     lock: InstanceLock,
 }
 
@@ -239,6 +246,7 @@ impl RunningCore {
             server,
             backups,
             leftovers,
+            load,
             lock,
             ..
         } = self;
@@ -271,6 +279,9 @@ impl RunningCore {
                 }
             }
         }
+        load.abort();
+        let _ = load.await;
+        core.load.stop().await;
         leftovers.abort();
         let _ = leftovers.await;
         if let Some(backups) = backups {
@@ -385,6 +396,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         config.phone_code_life,
         config.apple_push.clone(),
     );
+    let load = LoadMonitor::new(config.load_source.clone(), &config.policy);
     let core = Arc::new(Core {
         config,
         store,
@@ -402,6 +414,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         leftover_added: Notify::new(),
         claude_updates,
         phones,
+        load,
         shutdown: Notify::new(),
         handover: Notify::new(),
         handing_over: AtomicBool::new(false),
@@ -440,6 +453,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         .is_some()
         .then(|| tokio::spawn(keep_backing_up(core.clone())));
     let leftovers = tokio::spawn(leftovers::keep_sweeping(core.clone()));
+    let load = core.load.start(&core.events);
     // Last, so a start that fails leaves no agent running; and in the background, so the
     // socket answers while the cut-off turns are resumed.
     core.phones.open(&core);
@@ -453,6 +467,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         server,
         backups,
         leftovers,
+        load,
         lock,
     })
 }

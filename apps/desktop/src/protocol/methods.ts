@@ -40,6 +40,8 @@ import type { ImageGetParams } from "./ImageGetParams";
 import type { ImageInput } from "./ImageInput";
 import type { IssueDraft } from "./IssueDraft";
 import type { Item } from "./Item";
+import type { Load } from "./Load";
+import type { LoadWatchParams } from "./LoadWatchParams";
 import type { PhoneRemoveParams } from "./PhoneRemoveParams";
 import type { PhoneSetPushKeyParams } from "./PhoneSetPushKeyParams";
 import type { PhoneStatus } from "./PhoneStatus";
@@ -148,6 +150,7 @@ export interface Methods {
   "changes.list": { params: ChangesListParams; result: Changes };
   "changes.diff": { params: ChangesDiffParams; result: FileDiff };
   "changes.discard": { params: ChangesDiscardParams; result: Empty };
+  "load.watch": { params: LoadWatchParams; result: Load | null };
   "core.shutdown": { params: Empty; result: Empty };
   "core.handover": { params: Empty; result: Empty };
   "github.status": { params: Empty; result: GithubStatus };
@@ -193,4 +196,5 @@ export interface Events {
   "thread.alert": ThreadAlert;
   "draft.changed": IssueDraft;
   "phone.changed": PhoneStatus;
+  "load.changed": Load;
 }
