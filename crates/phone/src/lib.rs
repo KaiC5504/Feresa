@@ -135,7 +135,7 @@ impl Phone {
         safely(|| {
             self.shared.with(|state| {
                 state.front = false;
-                state.unsaved.home = state.pairing.is_some();
+                state.unsaved.home |= state.pairing.is_some();
                 state.unsaved.urgent = true;
             });
         });
