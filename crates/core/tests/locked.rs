@@ -2233,11 +2233,17 @@ async fn a_failed_read_of_the_place_neither_refuses_a_stop_nor_parks_a_turn() {
         .await;
     lab.sql(&running, HIDE_PLACES).await;
     agent.exits().await;
-    let deadline = Instant::now() + TIMEOUT;
-    while notices(&lab.stored(&running).await.1).is_empty() {
-        assert!(Instant::now() < deadline, "the turn was parked");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    // Not the notice before it, that the agent is started again; and the status itself cannot be
+    // stored while the places are hidden.
+    let failed = |item: &Item| {
+        let error = NoticeKind::Error;
+        matches!(&item.body, ItemBody::Notice { kind, .. } if *kind == error)
+    };
+    client
+        .chat_until(&lab.thread, "the turn was parked", |chat| {
+            chat.items.iter().any(failed)
+        })
+        .await;
     lab.sql(&running, SHOW_PLACES).await;
     client
         .call::<ThreadRetry>(ThreadRetryParams {
