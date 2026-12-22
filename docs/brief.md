@@ -6,7 +6,7 @@ What stands today. `docs/decisions.md` holds the owner's decisions by topic, wit
 
 The owner's own ADE: a Windows app for working with Claude Code (and later Codex) through the owner's installed CLIs, built from scratch because Orca and T3 Code do not look the way the owner wants. The look comes first, then features. Later it grows into one system across the owner's PC, laptop, Mac and iPhone (§16).
 
-Built so far, all merged into `main`: Claude chat, sessions, worktrees, terminals, changes, the right panel, in-app updates, GitHub issues and pull requests with draft issues and cards of issues to work on together in the chat, the agent helper (a core update stops nothing), and Claude Code kept on its newest release.
+Built so far, all merged into `main`: Claude chat, sessions, worktrees, terminals, changes, the right panel, in-app updates, GitHub issues and pull requests with draft issues and cards of issues to work on together in the chat, the agent helper (a core update stops nothing), Claude Code kept on its newest release, and browser tabs (§19; importing Chrome's cookies, Claude's own use of the browser and docked developer tools come later).
 
 ## Standing rules from the owner
 
@@ -19,13 +19,16 @@ The owner's own words for each are in §2.
 - **The real Claude Code only when a check truly needs it.** Everything else, tests and the dev app included, runs the fake `claude`; see `CLAUDE.md`, "Testing without spending tokens".
 - **Pull request or straight to `main`: Claude judges.** Big or risky changes get a PR reviewed by fresh agents before merging; small, simple ones go straight to `main`.
 - **Build every finished change for the owner** (§14): once it is merged into `main`, fast-forward the main checkout and run `tools\update.ps1`. It only stages the build for the running Feresa in `D:\Apps\Dev\Feresa`; it must not affect the owner's current work, and the owner is the one who clicks Update.
+- **Our own, not somebody else's** (§2): "We make ours and only ours". No ready-made tool or program does a feature's work.
+- **Checks stay out of the way** (§2): no sound, nothing on the owner's screen, never taking the front.
+- **Normal use first** (§2): rare cases go into an issue and hold nothing up.
 - **No extra apps to install** for a feature (Tailscale was rejected). Everything lives in the Windows app and, later, the iOS app.
 - **Names and anything that could clash** with another product: offer only ones already checked.
 - The crafting-ui house style (`kaic-taste.md`) is optional here: drop any part that fights what a developer tool needs.
 
 ## How it is built
 
-- Three programs side by side: `feresa.exe` (Tauri 2 window, SolidJS; the crate is still `feresa-desktop`), `feresa-core.exe` (Rust; sessions, database, GitHub through `gh`), `feresa-helper.exe` (holds every `claude` process and terminal shell). Window protocol 4, database schema 9, forward only (§5).
+- Three programs side by side: `feresa.exe` (Tauri 2 window, SolidJS; the crate is still `feresa-desktop`), `feresa-core.exe` (Rust; sessions, database, GitHub through `gh`), `feresa-helper.exe` (holds every `claude` process and terminal shell). Window protocol 4, database schema 10, forward only (§5). Web pages are WebView2 windows `feresa.exe` lays over its own interface; nothing of them runs before the first page (§19).
 - The core speaks `stream-json` straight to the installed `claude` (§4). Codex will speak `codex app-server`; not built yet.
 - Performance targets, "beat the best": new session < 150 ms, typing while streaming < 45 ms, 2,000-item chat < 60 ms, and the measured checks enforce them (§5).
 
@@ -37,7 +40,8 @@ Island (§6), dark only, plain greys, colour only for meaning, blue always means
 - **Geist** 14 px and **Geist Mono** 12.5 px, as hinted static copies made by `tools/fit-fonts.py`; Fraunces for page titles. No `backdrop-filter` anywhere: it turns ClearType off. The composer is solid `#262626`.
 - Chat column up to 1000 px, centred in the room the resizable right panel leaves. The composer is T3 Code's one-line layout with Feresa's pickers; the agent is picked inside the model chip (§10).
 - Right panel cards, in order: Issues, Plan, Running, Context, Usage, Changes. Issues are one line each and the line opens it; Changes is the totals line, or the session's pull request alone once there is one (§9). A session's pull request also shows as a mark after its branch in the sidebar (§8). CPU, RAM and disk stay at the very bottom, under the cards; the Claudes that overload the PC are told by themselves (§5).
-- Attach and Add project folder open Feresa's own picker, Places; no click in it may redraw it (§18).
+- A web page is a tab in the session's strip: one address row, the page under it, no right panel. History, Bookmarks and Downloads are a small pop-up at its menu button; questions, downloads and Find are cards in its top right corner. A new page shows "your work first" (§19).
+- Attach, Add project folder and the browser's Open file open Feresa's own picker, Places; no click in it may redraw it (§18).
 - Motion: no bounce in a dev tool; panels ease on `cubic-bezier(0.22, 1, 0.36, 1)` over 420 ms; animations for new work can come from the Bencho MCP.
 - Icons: outline, fixed 16 px so they land on device pixels at 150 %.
 - Stars: a faint, still white scatter over the whole window, a constellation at the top of the sidebar, beside the New session title and above every empty page, and a shooting star when a session finishes. Primary buttons, Send, Stop and Update are dark grey `#333333` with a hairline, a small constellation and edge stars; other buttons keep their grey with fainter stars. Nothing is tinted.
@@ -46,4 +50,4 @@ Island (§6), dark only, plain greys, colour only for meaning, blue always means
 
 ## Still open
 
-Open work is in GitHub issues (`gh issue list`): Codex (#5), appearance settings (#6), app tabs (#7), the iPhone app and link (#8), Mac and SSH tabs (#9, #10), benchmarks against other apps (#11), and the known bugs. The owner's hand checks are in `docs/progress.md`, "What is next".
+Open work is in GitHub issues (`gh issue list`): Codex (#5), appearance settings (#6), app tabs (#7), the rest of the browser (#37), the iPhone app and link (#8), Mac and SSH tabs (#9, #10), benchmarks against other apps (#11), and the known bugs. The owner's hand checks are in `docs/progress.md`, "What is next".

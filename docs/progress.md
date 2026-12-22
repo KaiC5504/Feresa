@@ -4,14 +4,14 @@ How to build, run, update and check Feresa, and what is next. What the owner dec
 
 ## Where it stands
 
-Everything is on `main`: stage 1 (Claude chat), stage 2 (sessions, worktrees, terminals, changes, right panel, in-app update), stage 3 (GitHub) and the agent helper, plus the work since: starting several issues at once, the fin icon, the stars, a session's pull request and Claude writing issues. Window protocol 4, database schema 9.
+Everything is on `main`: stage 1 (Claude chat), stage 2 (sessions, worktrees, terminals, changes, right panel, in-app update), stage 3 (GitHub) and the agent helper, plus the work since: starting several issues at once, the fin icon, the stars, a session's pull request, Claude writing issues and browser tabs. Window protocol 4 (`PROTOCOL_VERSION` in `crates/protocol/src/lib.rs`), database schema 10 (`crates/core/src/store/migrations.rs`; 10 brings the browser's history, bookmarks and downloads).
 
 - Every GitHub call goes through the installed `gh`; `FERESA_GH_EXE` names another program. Tests use a fake `gh` and never post to GitHub.
 - Each Claude chat starts `feresa-core mcp --data-dir <dir> --thread <id>` as its MCP server, which calls the core over its socket per call.
 - The fake claude answers `draft an issue` by drafting "Fake issue" through that server, and `propose a batch` by proposing issues 1 and 2 as a card.
 - The New issue page's Write runs `claude -p` in the project's folder with tools that only read (decisions §12); the fake claude answers it with "Fake issue from a description", and a description with `bill an api key` shows the refusal of a run that is not on the subscription. A first message with `bill an api key` gets no title from the fake (the core's log says why) and keeps its cut first message.
 
-Not built yet: Codex, settings, app tabs, the iPhone app.
+Not built yet: Codex, settings, app tabs, the iPhone app, and the later pieces of the browser (Chrome's cookies, Claude's tools with the small live view, docked developer tools).
 
 ## Getting it onto another computer
 
@@ -39,9 +39,31 @@ Good to know:
 - The release build is named Feresa and keeps its data in `%LOCALAPPDATA%\Feresa`. A debug build is named Feresa Dev and uses `%LOCALAPPDATA%\Feresa Dev`.
 - The icon files in `apps/desktop/src-tauri/icons` are made by `node tools/make-icons.mjs` from the fin in `apps/desktop/src/shell/fin.ts` (it also writes `docs/icon/feresa-fin.svg` and the 4096 px copies), one file per size Windows shows from 100 to 400 % (needs Chrome or Edge, and Node 22.18 or later). Run it again after changing the drawing (`docs/decisions.md` §7).
 - The window's Geist and Geist Mono are fitted copies in `apps/desktop/src/styles/fitted`, made by `tools/fit-fonts.py` (needs `pip install fonttools brotli ttfautohint-py`). Run it again after updating `@fontsource-variable/geist` or `geist-mono`, or when a new weight is used (`docs/decisions.md` §6).
-- `FERESA_DATA_DIR` points the app at another data folder. `FERESA_NO_FOCUS=1` opens the window without taking focus (used by tests).
+- `FERESA_DATA_DIR` points the app at another data folder. `FERESA_NO_FOCUS=1` opens the window without taking focus (used by tests); with `FERESA_OFF_SCREEN=1` as well it lies beyond every screen, cannot come to the front, and shows and sounds no notification.
 - Debug builds talk to `feresa-fake-claude.exe` beside the core, not Claude Code: it answers from a script, with no account, no network and no tokens (`cargo build -p feresa-agents --bin feresa-fake-claude`). `FERESA_CLAUDE_EXE` names another program, or `real` for Claude Code itself. Release builds always use Claude Code.
 - The core backs up its database into `%LOCALAPPDATA%\Feresa Backups` (`Feresa Dev Backups` for the dev app), beside the data folder, and puts the newest good backup back when `feresa.db` is missing (`docs/decisions.md` §13). `FERESA_BACKUP_DIR` points the backups at another folder.
+
+## The browser
+
+Web pages as tabs of a session (`docs/decisions.md` §19). Each page is a WebView2 window that `feresa.exe` makes with `wry` and lays over its own interface. Where things are:
+
+- **The shell**, `apps/desktop/src-tauri/src/browser`: the pages, their sign-ins, questions and downloads, and the fast downloader in `fetch/`. The interface asks it through the `browser_*` commands and hears `feresa://browser/*` events; `apps/desktop/src/browser/shell.ts` is the contract.
+- **The interface**, `apps/desktop/src/browser`. `npm run dev` and its tests use the fake shell in `fake.ts`.
+- **The core** keeps history, bookmarks and ended downloads (`crates/core/src/store/browser.rs`, the `browser.*` methods).
+- **On disk**, in the data folder's `browser`: WebView2's own data, `sign-ins.bin` (the cookies without an end date), `zoom.json` and `downloads.json`. The second copy of the sign-ins is `sign-ins.bin` in the backup folder. Neither the folder nor a browser process is there before the first page. The browser ends a minute after the last page closes.
+
+To try it, run the dev app with scratch folders and pick "Browser page" from the tab row's + menu. With `FERESA_DATA_DIR` set, downloads go to `downloads` in that folder, not to the owner's.
+
+Its checks open real windows, but off every screen, without taking the front and without sound; they use scratch folders and the fake `claude`, and end only what they started.
+
+- **The whole app**: `node tools/browser-e2e.mjs [--no-build]`. It builds Feresa Dev into `target\next`, runs its own web server and says one line per step: nothing of the browser before the first page, links and local HTML files from a chat, a pop-up, a download, a restart and a window-only update that keep the tabs and every kind of cookie, an update held by typed text, the page's place and corners, a menu, a dialog and cards over a page, closing with the session, Quit. A failed run leaves a picture and the logs in `%TEMP%\feresa-browser-e2e-failed`.
+- **The shell alone**, two ignored tests, one at a time (in PowerShell):
+  - `$env:FERESA_NO_FOCUS=1; cargo test -p feresa-desktop pages_in_a_real_window -- --ignored --nocapture`
+  - `$env:FERESA_NO_FOCUS=1; cargo test -p feresa-desktop asks_and_downloads_in_a_real_window -- --ignored --nocapture`
+  - `$env:FERESA_STEP="files,window"` runs only the steps it names.
+- **The fast downloader's gain**: `cargo test -p feresa-desktop faster_where_each_connection_is_limited -- --ignored --nocapture`, about 40 seconds.
+
+BROWSER-NUMBERS
 
 ## Checks
 
@@ -74,14 +96,15 @@ The files run one at a time, and a second `npm run measure` on the PC waits for 
 
 ## Updating
 
-Feresa updates itself without stopping the work where it can. Since the agent helper (`docs/decisions.md` §14), every `claude` process and terminal shell lives in `feresa-helper.exe`, not in the core, so most core updates stop nothing either.
+Feresa updates itself without stopping the work where it can. Since the agent helper (`docs/decisions.md` §14), every `claude` process and terminal shell lives in `feresa-helper.exe`, not in the core, so most core updates stop nothing either. Only a window-only update goes in without a click; every update with a new core waits for the Update button (`waiting` in `apps/desktop/src/state/update.ts`).
 
 1. Stage a new build: `tools\update.ps1` (or `tools\update.ps1 -DataDir <folder>` for another data folder). It builds the release app into `target\next`, so the running build is never touched, and copies `feresa.exe`, `feresa-core.exe`, `feresa-helper.exe` and `manifest.json` into `%LOCALAPPDATA%\Feresa\update`. It stops nothing.
 2. Within a minute the window sees the staged build. There are three kinds of update:
-   - **Window only** (the staged core program is byte for byte the installed one, and the running core speaks the same protocol and database version). The window puts it in by itself, with no notice before: once it has had no key or pointer input for 5 s while in front, or 1 s after the last input while behind another window, minimised or in the tray, and never while a menu, dialog or picker is open, a button is held, files are dragged over it, an answer or plan feedback is typed but unsent, a session is being deleted, or a notice of something that failed is still up. The new window loads hidden while the old one stays up, shows in its place and state, then the old one goes. The session, tab, drafts, panel and sidebar come back as they were. If it fails, the old window stays, says why, and offers Update, which then relaunches the plain way.
-   - **Core, handed over** (the core changed, the running core's children are in a helper, and the staged core speaks the running helper's protocol). The same: no click and no dialog. The old core saves each chat's place and leaves its children to the helper; the new core rebuilds each chat from the agent's recorded output. Agents keep streaming, questions stay open and terminals keep their shells. The screen stands still for about 1.4 s, almost all of it the new window starting. A send made in that gap waits and goes once the new core answers.
-   - **Core, restarted** (anything else that changes the core: the update that first brings the helper, a core running without a helper, or a staged core that cannot talk to the running helper). The window shows "Update ready" and "Running chats restart and pick up again." with an Update button, and the tray menu has "Update Feresa". Update first lists what is running ("2 agents working, 1 terminal"), then "Update and restart" restarts the core; when something runs it also offers "Update when nothing is running", which waits for a quiet moment. Cut-off turns carry on by themselves; terminals come back with their history and a fresh shell.
-3. Afterwards the window reads "Updated, nothing was stopped" when nothing was stopped, or "Feresa updated." after a restart, until it has been in front for 5 s.
+   - **Window only** (the staged core program is byte for byte the installed one, and the running core speaks the same protocol and database version). The window puts it in by itself, with no notice before: once it has had no key or pointer input for 5 s while in front, or 1 s after the last input while behind another window, minimised or in the tray, and never while a menu, dialog or picker is open, a button is held, files are dragged over it, an answer or plan feedback is typed but unsent, a session is being deleted, or a notice is still up, one from the browser included. Web pages hold it too (below). The new window loads hidden while the old one stays up, shows in its place and state, then the old one goes. The session, tab, drafts, panel and sidebar come back as they were. If it fails, the old window stays, says why, and offers Update, which then relaunches the plain way.
+   - **Core, handed over** (the core changed, the running core's children are in a helper, and the staged core speaks the running helper's protocol). The window shows "Update ready" with an Update button, and the tray menu has "Update Feresa". Once pressed it goes in at once, with no dialog unless a web page would lose something. The old core saves each chat's place and leaves its children to the helper; the new core rebuilds each chat from the agent's recorded output. Agents keep streaming, questions stay open and terminals keep their shells. The screen stands still for about 1.4 s, almost all of it the new window starting. A send made in that gap waits and goes once the new core answers.
+   - **Core, restarted** (anything else that changes the core: the update that first brings the helper, a core running without a helper, or a staged core that cannot talk to the running helper). The window shows "Update ready" and "Running chats restart and pick up again." with an Update button, and the tray menu has "Update Feresa". Update first lists what is running ("2 agents working, 1 terminal"), then "Update and restart" restarts the core; when something runs it also offers "Update when nothing is running", which waits until no agent or terminal runs and then goes in by itself. Cut-off turns carry on by themselves; terminals come back with their history and a fresh shell.
+3. **Web pages hold an update**, as each loads again after it. None goes in by itself while a page tab is in front, or while a page has something typed and not sent, plays, downloads, or was opened by a page still open; an address typed and not sent and a paused download that could not go on after a restart count too. After 10 minutes of waiting for a page alone, "Update ready" shows with its button. An Update pressed while a page would lose something opens "Update Feresa?" with those pages, and "Update" or "Not now"; the question before a restart lists them the same way. The pages get up to 3 s to save their sign-ins and places before any program is swapped, and each comes back at its address and place when its tab is next shown.
+4. Afterwards the window reads "Updated, nothing was stopped" when nothing was stopped, or "Feresa updated." after a restart, until it has been in front for 5 s.
 
 Before any core update the new core backs up the database; when it cannot, or the data folder has no `feresa.db`, the update stops and changes nothing. A changed helper program is swapped in, but the running helper carries on from its renamed file until the next time a helper starts.
 
@@ -91,7 +114,7 @@ Each running program is renamed to `.old.exe` and the new one moved into its pla
 
 **The helper's own rules.** One helper runs per data folder. It starts with the first core and only talks to `feresa-core.exe` from its own folder. A core that vanishes (crashed, killed, or stopped with Ctrl+C) is started again by the helper after 1 s, at most 3 times; with no core for 30 minutes the helper ends everything and exits. Quit ends the agents, the terminals and the helper, all within a second. Closing the window ends nothing. When the helper cannot start, the core runs the agents itself, and its next update restarts them.
 
-**Checking it end to end.** `node tools/update-e2e.mjs` runs the window-only update and a core update beside a helper. `node tools/helper-e2e.mjs [--no-build]` runs a core update and a killed core while a turn streams, a background agent runs and a terminal is busy, then Quit. Both build Feresa Dev into `target\next`, use only scratch folders under `%TEMP%` and the fake `claude`, refuse to run beside another Feresa Dev, and kill only processes they started. What they share is in `tools/e2e-lib.mjs`. Measured on a debug build: the screen stood still for a median 1359 ms over 5 updates (the limit is 2700 ms) and at most about 500 ms around a killed core; everything was gone under 1 s after Quit; the helper uses 1.6 MB at rest; the first word came in 7.0 ms through the helper against 6.7 ms without it.
+**Checking it end to end.** `node tools/update-e2e.mjs` runs the window-only update and a core update beside a helper. `node tools/helper-e2e.mjs [--no-build]` runs a core update and a killed core while a turn streams, a background agent runs and a terminal is busy, then Quit. Both build Feresa Dev into `target\next`, use only scratch folders under `%TEMP%` and the fake `claude`, run beside the owner's Feresa but not beside another Feresa Dev, lie off the screen without a sound, and kill only processes they started. `node tools/browser-e2e.mjs` ("The browser") runs a window-only update with pages open. What they share is in `tools/e2e-lib.mjs`. Measured on a debug build: the screen stood still for a median 1359 ms over 5 updates (the limit is 2700 ms) and at most about 500 ms around a killed core; everything was gone under 1 s after Quit; the helper uses 1.6 MB at rest; the first word came in 7.0 ms through the helper against 6.7 ms without it.
 
 ## What is next
 
@@ -101,4 +124,5 @@ Each running program is renamed to `.old.exe` and the new one moved into its pla
    - The real tray icon and Windows notifications, and the tray and taskbar fin turning white and back when the taskbar is switched to dark and light in Settings, Personalization, Colors (decisions §7), with Feresa pinned to the taskbar and not pinned.
    - Right-click "Open link in new window" on a link in a chat, and dragging a link out.
    - GitHub: ticking three issues and starting them both ways (one session each, one for all).
+   - The browser, where a check cannot use the real mouse or a real answer from Windows: a click in a page moves the keyboard there and closes an open menu; a middle click opens behind; the page has the keyboard again when Feresa comes back to the front; a quick tap in the address box keeps it there. The camera and microphone questions, "Save as", WebView2's Keep or Delete for a program Windows does not know, and opening a downloaded file and a link to another program. Dragging a link or a picture out of a local page into Explorer.
 2. **Everything else is in GitHub issues** (`gh issue list`): planned features, known bugs and the small findings put off from stage 2 (#19).
