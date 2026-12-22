@@ -13,6 +13,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
+  actions: read
   contents: read
 
 # These jobs only read caches. ci-cache.yml makes them, from main alone. A cache is taken by age,
@@ -27,73 +28,95 @@ jobs:
       fail-fast: false
       matrix:
         # The shards of tools/ci/rust-tests.mjs, which fails when one is missing here.
-        rust-shards: [window, github, chats, terminals, core, replay, crates]
+        rust-shards: [window, github, chats, terminals, reattach, core, replay, crates]
     steps:
       - &image
         id: image
         shell: cmd
         run: echo version=%ImageVersion%>>"%GITHUB_OUTPUT%"
-      - parallel:
-          # actions/checkout takes 6 to 8 s on Windows, nearly all of it git commands this repo needs none of.
-          - &checkout-rust
-            name: Checkout
-            shell: cmd
-            env:
-              TOKEN: ${{ github.token }}
-            run: |
-              git init -q . || exit /b 1
-              git -c protocol.version=2 fetch -q --no-tags --depth=1 https://x-access-token:%TOKEN%@github.com/%GITHUB_REPOSITORY% %GITHUB_SHA% || exit /b 1
-              git -c advice.detachedHead=false checkout -q FETCH_HEAD || exit /b 1
-          - name: Restore cache
-            uses: actions/cache/restore@v6
-            with:
-              path: &built |
-                target
-                ${{ runner.temp }}/cargo/registry
-              key: rust-${{ matrix.rust-shards }}-${{ steps.image.outputs.version }}-
-              restore-keys: rust-${{ matrix.rust-shards }}-
-          - &toolchain
-            name: Restore toolchain
-            uses: actions/cache/restore@v6
-            with:
-              path: ${{ runner.temp }}/toolchain
-              key: toolchain-
-              restore-keys: toolchain-
-          # The first start of anything from the runner's C: drive is slow, and tests start this one.
-          - name: Warm PowerShell
-            if: matrix.rust-shards == 'terminals'
-            shell: cmd
-            run: pwsh -NoLogo -NoProfile -Command exit
+      # actions/checkout takes 6 to 8 s on Windows, nearly all of it git commands this repo needs none of.
+      - &checkout-rust
+        name: Checkout
+        id: checkout
+        background: true
+        shell: cmd
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q . || exit /b 1
+          git -c protocol.version=2 fetch -q --no-tags --depth=1 https://x-access-token:%TOKEN%@github.com/%GITHUB_REPOSITORY% %GITHUB_SHA% || exit /b 1
+          git -c advice.detachedHead=false checkout -q FETCH_HEAD || exit /b 1
+      - name: Restore cache
+        background: true
+        uses: actions/cache/restore@v6
+        with:
+          path: &built |
+            target
+            ${{ runner.temp }}/cargo/registry
+          key: rust-${{ matrix.rust-shards }}-${{ steps.image.outputs.version }}-
+          restore-keys: rust-${{ matrix.rust-shards }}-
+      - &toolchain
+        name: Restore toolchain
+        id: toolchain
+        background: true
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/toolchain
+          key: toolchain-
+          restore-keys: toolchain-
+      # The first start of anything from the runner's C: drive is slow, and tests start this one.
+      - name: Warm PowerShell
+        if: matrix.rust-shards == 'terminals'
+        background: true
+        shell: cmd
+        run: pwsh -NoLogo -NoProfile -Command exit
+      # Setup needs these two, and runs while the bigger cache is still unpacking.
+      - &setup-ready
+        wait: [checkout, toolchain]
       - &setup-rust
         name: Setup
         shell: cmd
         run: node tools/ci/setup.mjs rust
+      - &restored
+        wait-all:
       - name: Rust tests
         shell: cmd
         run: node tools/ci/sources.mjs restore && node tools/ci/rust-tests.mjs ${{ matrix.rust-shards }}
 
   lint:
+    name: lint (${{ matrix.part }})
     runs-on: windows-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # Between them the whole workspace: one package, and everything but that package.
+        include:
+          - part: window
+            packages: -p feresa-desktop
+          - part: rest
+            packages: --workspace --exclude feresa-desktop
     steps:
       - *image
-      - parallel:
-          - *checkout-rust
-          - name: Restore cache
-            uses: actions/cache/restore@v6
-            with:
-              path: *built
-              key: lint-${{ steps.image.outputs.version }}-
-              restore-keys: lint-
-          - *toolchain
+      - *checkout-rust
+      - name: Restore cache
+        background: true
+        uses: actions/cache/restore@v6
+        with:
+          path: *built
+          key: lint-${{ matrix.part }}-${{ steps.image.outputs.version }}-
+          restore-keys: lint-${{ matrix.part }}-
+      - *toolchain
+      - *setup-ready
       - *setup-rust
-      - parallel:
-          - name: cargo fmt
-            shell: cmd
-            run: cargo fmt --check
-          - name: Clippy
-            shell: cmd
-            run: node tools/ci/sources.mjs restore && cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: cargo fmt
+        if: matrix.part == 'window'
+        shell: cmd
+        run: cargo fmt --check
+      - *restored
+      - name: Clippy
+        shell: cmd
+        run: node tools/ci/sources.mjs restore && cargo clippy --locked ${{ matrix.packages }} --all-targets -- -D warnings
 
   web:
     name: web (${{ matrix.part }})
@@ -104,7 +127,8 @@ jobs:
       matrix:
         part: [1/3, 2/3, 3/3]
     steps:
-      - parallel:
+      - &web-ready
+        parallel:
           - name: Checkout and setup
             id: setup
             shell: cmd
@@ -121,37 +145,55 @@ jobs:
               path: apps/desktop/node_modules
               key: web-
               restore-keys: web-
-      - uses: actions/setup-node@v7
+      - &web-node
+        uses: actions/setup-node@v7
         if: steps.setup.outputs.install-node
         with:
           node-version: ${{ steps.setup.outputs.install-node }}
-      - name: npm ci, unless the cache is of this lockfile
+      - &web-modules
+        name: npm ci, unless the cache is of this lockfile
         shell: cmd
         working-directory: apps/desktop
         env:
           MODULES: ${{ steps.setup.outputs.modules }}
         run: if not exist "node_modules\.ci-%MODULES%" npm ci --no-audit --no-fund
-      - parallel:
-          - name: Typecheck
-            if: matrix.part == '1/3'
-            shell: cmd
-            working-directory: apps/desktop
-            run: npm run typecheck
-          - name: Interface tests
-            shell: cmd
-            working-directory: apps/desktop
-            run: npm test -- --shard=${{ matrix.part }}
+      - name: Interface tests
+        shell: cmd
+        working-directory: apps/desktop
+        run: npm test -- --shard=${{ matrix.part }}
 
+  typecheck:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - *web-ready
+      - *web-node
+      - *web-modules
+      - name: Typecheck
+        shell: cmd
+        working-directory: apps/desktop
+        run: npm run typecheck
+
+  # Starts with the others and watches them: a job that `needs` them waits for a runner only once
+  # they are done. It passes only when every one of JOBS has succeeded.
   passed:
     name: CI passed
-    if: always()
-    needs: [rust, lint, web]
     runs-on: ubuntu-slim
-    timeout-minutes: 5
+    timeout-minutes: 40
     steps:
       - name: Every job succeeded
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          GH_TOKEN: ${{ github.token }}
+          JOBS: 14
         run: |
-          echo "$RESULTS"
-          [ "$RESULTS" = "success success success" ]
+          short=0
+          while sleep $((SECONDS < 90 ? 1 : 4)); do
+            jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \
+              -q '.jobs[] | select(.name != "CI passed") | "\(.status) \(.conclusion) \(.name)"') || continue
+            bad=$(grep '^completed' <<<"$jobs" | grep -v '^completed success ' || true)
+            if [ -n "$bad" ]; then echo "$bad"; exit 1; fi
+            if grep -qv '^completed success ' <<<"$jobs"; then continue; fi
+            if [ "$(grep -c . <<<"$jobs")" = "$JOBS" ]; then echo "$jobs"; exit 0; fi
+            short=$((short + 1))
+            if [ $short -ge 10 ]; then echo "expected $JOBS jobs, found:"; echo "$jobs"; exit 1; fi
+          done

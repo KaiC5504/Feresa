@@ -2,19 +2,25 @@
 // Every test target belongs to exactly one shard, and one no shard names falls to its package's
 // `*` shard or to `*`, so a new test file or crate can't be left out.
 import { execFileSync, spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 
-// `threads` is for tests that mostly wait: more of them at once than the runner has cores.
+// `threads` is for tests that mostly wait: more of them at once than the runner has cores. The
+// tests that write databases wait on one disk, so their programs are spread over the shards.
+// `config` is for tests that only compute; overflow checks and debug assertions stay on.
 const SHARDS = {
-  window: { claims: ["feresa-desktop:*"] },
+  window: { claims: ["feresa-desktop:*"], threads: 8 },
   github: { claims: ["feresa-core:github"], fakeClaude: true, threads: 8 },
-  chats: { claims: ["feresa-core:threads", "feresa-core:backups", "feresa-core:reattach"], fakeClaude: true, threads: 16 },
+  chats: { claims: ["feresa-core:threads"], fakeClaude: true, threads: 8 },
   terminals: { claims: ["feresa-core:terminals", "feresa-core:server"], threads: 16 },
+  reattach: { claims: ["feresa-core:reattach", "feresa-core:backups", "feresa-core:changes"], fakeClaude: true, threads: 8 },
   core: { claims: ["feresa-core:*"], threads: 8 },
-  replay: { claims: ["feresa-agents:replay"] },
+  replay: { claims: ["feresa-agents:replay"], config: ["profile.dev.opt-level=1"] },
   crates: { claims: ["*"], threads: 8 },
 };
+// The longest programs start first, or one of them runs on alone at the end.
+const SLOW = ["feresa-helper:server", "feresa-agents:claude_driver", "feresa-helper:engine", "feresa-agents:process"];
 // The program of feresa-agents some core tests start. Cargo builds a package's programs only for
 // its own integration tests, so a shard that needs it also builds this small one.
 const FAKE_CLAUDE = { pkg: "feresa-agents", bin: "feresa-fake-claude", via: "fake_claude_draft" };
@@ -37,7 +43,8 @@ const targets = packages.flatMap((pkg) =>
   pkg.targets.filter((t) => t.test).map((t) => ({ pkg: pkg.name, name: t.name, kind: kindOf(t), doctest: t.doctest })),
 );
 checkWorkflow();
-const mine = targets.filter((t) => ownerOf(t) === name);
+const late = (t) => (SLOW.indexOf(`${t.pkg}:${t.name}`) + SLOW.length + 1) % (SLOW.length + 1);
+const mine = targets.filter((t) => ownerOf(t) === name).sort((a, b) => late(a) - late(b));
 if (!mine.length) fail(`shard ${name} has no tests`);
 
 const built = await build(buildArgs());
@@ -49,6 +56,7 @@ const tests = mine.map((t) => {
 console.log(`rust-tests: ${name} built ${tests.length} test programs in ${seconds(started)}`);
 if (buildOnly) process.exit(0);
 
+const logs = mkdtempSync(path.join(tmpdir(), "rust-tests-"));
 const env = { ...process.env, CARGO: process.env.CARGO ?? "cargo" };
 if (shard.fakeClaude) {
   env.FERESA_TEST_FAKE_CLAUDE = built.find((b) => !b.test && b.name === FAKE_CLAUDE.bin).exe;
@@ -63,6 +71,11 @@ const jobs = [
 // Most of a test's time is spent waiting for the programs it starts, so whole test programs
 // side by side keep the runner's four cores busy.
 const results = await pool(jobs, Number(process.env.RUST_TEST_PROGRAMS ?? 4));
+try {
+  rmSync(logs, { recursive: true, force: true });
+} catch {
+  // A program a test left behind can still hold its log open.
+}
 const failed = results.filter((r) => !r.ok);
 console.log(`rust-tests: ${name} ran in ${seconds(running)}, ${sum("passed")} passed, ${sum("failed")} failed, ${sum("ignored")} ignored`);
 if (failed.length) fail(`failed: ${failed.map((r) => r.label).join(", ")}`);
@@ -106,7 +119,7 @@ function buildArgs() {
 }
 
 function build(args) {
-  const all = ["test", "--locked", "--no-run", "--message-format=json-render-diagnostics", ...args];
+  const all = ["test", "--locked", "--no-run", "--message-format=json-render-diagnostics", ...config(), ...args];
   console.log(`cargo ${all.join(" ")}`);
   const child = spawn("cargo", all, { stdio: ["ignore", "pipe", "inherit"] });
   let out = "";
@@ -133,6 +146,10 @@ function build(args) {
   );
 }
 
+function config() {
+  return (shard.config ?? []).flatMap((c) => ["--config", c]);
+}
+
 function runTest(test) {
   const pkg = packages.find((p) => p.name === test.pkg);
   const args = shuffle ? ["-Z", "unstable-options", "--shuffle"] : [];
@@ -148,18 +165,19 @@ function runTest(test) {
 
 /** All at once: packages asked for one by one can need their dependencies built another way. */
 function runDoctests(names) {
-  return run(`${names.join(", ")} doctests`, "cargo", ["test", "--locked", "--doc", ...names.flatMap((n) => ["-p", n])], process.cwd(), env, names.length);
+  return run(`${names.join(", ")} doctests`, "cargo", ["test", "--locked", "--doc", ...config(), ...names.flatMap((n) => ["-p", n])], process.cwd(), env, names.length);
 }
 
+/** Output goes to a file: a pipe stays open for as long as any program a test left behind. */
 function run(label, exe, args, cwd, childEnv, summaries = 1) {
   const from = Date.now();
-  const child = spawn(exe, args, { cwd, env: childEnv, stdio: ["ignore", "pipe", "pipe"] });
-  let out = "";
-  child.stdout.setEncoding("utf8").on("data", (chunk) => (out += chunk));
-  child.stderr.setEncoding("utf8").on("data", (chunk) => (out += chunk));
+  const log = path.join(logs, `${label.replace(/\W+/g, "-")}.txt`);
+  const file = openSync(log, "w");
+  const child = spawn(exe, args, { cwd, env: childEnv, stdio: ["ignore", file, file] });
+  closeSync(file);
   return new Promise((resolve) => {
-    child.on("error", (err) => (out += `${err}\n`));
-    child.on("close", (code) => {
+    const done = (code) => {
+      const out = readFileSync(log, "utf8");
       const totals = [...out.matchAll(/^test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored/gm)];
       const count = (i) => totals.reduce((n, t) => n + Number(t[i]), 0);
       // Without its summary a program has not run all its tests, whatever its exit code.
@@ -170,7 +188,9 @@ function run(label, exe, args, cwd, childEnv, summaries = 1) {
       console.log("::endgroup::");
       if (!ok) console.log(`::error::${label} failed (exit ${code})`);
       resolve(result);
-    });
+    };
+    child.on("error", done);
+    child.on("exit", done);
   });
 }
 

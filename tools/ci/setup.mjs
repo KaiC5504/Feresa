@@ -34,6 +34,11 @@ if (job === "web") {
     CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: "rust-lld",
     CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-Clink-arg=/DEBUG:NONE",
   });
+  // The workspace optimises these for people who run a debug build; the tests need it far less than
+  // a build from nothing needs the time.
+  const optimised = readFileSync("Cargo.toml", "utf8").matchAll(/^\[profile\.dev\.package\.([\w-]+)\]/gm);
+  mkdirSync(env.CARGO_HOME, { recursive: true });
+  writeFileSync(path.join(env.CARGO_HOME, "config.toml"), [...optimised].map(([table]) => `${table}\nopt-level = 0\n`).join("\n"));
   // Git's launcher starts a second program for every command; this is the git it starts.
   const real = "C:\\Program Files\\Git\\ucrt64\\bin";
   if (existsSync(path.join(real, "git.exe"))) paths.push(real);

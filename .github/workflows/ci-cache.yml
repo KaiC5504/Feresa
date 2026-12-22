@@ -18,13 +18,21 @@ permissions:
 jobs:
   rust:
     name: ${{ matrix.part }}
+    # Builds with the toolchain ci.yml will use, at the same path, or clippy checks everything again.
+    needs: toolchain
     runs-on: windows-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        part: [rust-window, rust-github, rust-chats, rust-terminals, rust-core, rust-replay, rust-crates, lint]
+        part: [rust-window, rust-github, rust-chats, rust-terminals, rust-reattach, rust-core, rust-replay, rust-crates, lint-window, lint-rest]
     steps:
+      - name: Restore toolchain
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/toolchain
+          key: toolchain-
+          restore-keys: toolchain-
       - name: Checkout and setup
         id: setup
         shell: cmd
@@ -43,7 +51,7 @@ jobs:
           PART: ${{ matrix.part }}
         run: |
           node tools/ci/sources.mjs stamp || exit /b 1
-          if %PART%==lint (cargo clippy --locked --workspace --all-targets -- -D warnings) else (node tools/ci/rust-tests.mjs %PART:rust-=% --build-only)
+          if %PART%==lint-window (cargo clippy --locked -p feresa-desktop --all-targets -- -D warnings) else if %PART%==lint-rest (cargo clippy --locked --workspace --exclude feresa-desktop --all-targets -- -D warnings) else (node tools/ci/rust-tests.mjs %PART:rust-=% --build-only)
           if errorlevel 1 exit /b 1
           node tools/ci/trim.mjs
       - name: Save
