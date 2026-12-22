@@ -2,7 +2,7 @@ import { createSignal, Show } from "solid-js";
 import { useConnection } from "../client/connection";
 import { Composer, type ComposerStore, type Shown } from "../chat/Composer";
 import { ChatIcon } from "../chat/icons";
-import { latestMeta } from "../chat/metaCache";
+import { latestMeta, rememberedCommands } from "../chat/metaCache";
 import { IssueMark, PullMark } from "../drafts/icons";
 import { startText } from "../github/links";
 import type { AgentKind } from "../protocol/AgentKind";
@@ -93,7 +93,10 @@ export function StartPage(props: {
   const [agent, setAgent] = createSignal<AgentKind>(pickedAgent());
   const [worktree, setWorktree] = createSignal(remembered(WORKTREE_KEY) === "true");
   // Picks stay on the page and go to the chat once it exists.
-  const [meta, setMeta] = createSignal(latestMeta());
+  const [meta, setMeta] = createSignal<ThreadMeta>({
+    ...latestMeta(),
+    slash_commands: rememberedCommands(props.project.id),
+  });
 
   const store: ComposerStore = {
     phase: () => "ready",

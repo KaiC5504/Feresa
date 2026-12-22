@@ -160,9 +160,6 @@ fn take_over(window: &WebviewWindow, from: Predecessor) {
         if !update::wait_for_exit(from.pid, Duration::from_secs(60)) {
             eprintln!("the window being replaced is still running");
         }
-        if let Some(updates) = app.try_state::<updater::Updates>() {
-            updates.predecessor_gone();
-        }
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || {
             // Both waited for the old window, which held the single-instance lock and the tray.
@@ -176,6 +173,10 @@ fn take_over(window: &WebviewWindow, from: Predecessor) {
                 tray::set_update_ready(&handle, updates.offered());
             }
         });
+        // Last, as the cleanup may wait for a file another program holds.
+        if let Some(updates) = app.try_state::<updater::Updates>() {
+            updates.predecessor_gone();
+        }
     });
 }
 
