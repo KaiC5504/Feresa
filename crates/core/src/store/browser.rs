@@ -22,6 +22,14 @@ pub fn visit(db: &Connection, url: &str, title: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+pub fn retitle(db: &Connection, url: &str, title: &str) -> anyhow::Result<()> {
+    db.execute(
+        "UPDATE page_visits SET title = ?2 WHERE url = ?1",
+        params![url, cut(title)],
+    )?;
+    Ok(())
+}
+
 /// Newest first, only visits before `before_ms`.
 pub fn history(
     db: &Connection,

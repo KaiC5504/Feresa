@@ -46,6 +46,11 @@ pub struct DownloadRecord {
 pub struct BrowserVisitParams {
     pub url: String,
     pub title: String,
+    /// The page of an earlier visit has another title now: nothing is counted, and a page that is
+    /// not in the history stays out of it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub retitles: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

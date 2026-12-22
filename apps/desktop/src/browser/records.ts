@@ -19,6 +19,8 @@ export function createRecords(conn: Connection) {
       if (on && !now.some((bookmark) => bookmark.url === url)) throw new Error("An address like this one cannot be kept.");
     },
     visit: (url: string, title: string) => quietly(conn.request("browser.visit", { url, title })),
+    /** The page last visited there has another title now. */
+    retitle: (url: string, title: string) => quietly(conn.request("browser.visit", { url, title, retitles: true })),
     history: (limit: number, query = "", before_ms?: number) =>
       orNone(
         conn.request("browser.history", {

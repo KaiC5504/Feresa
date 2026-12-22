@@ -93,6 +93,16 @@ impl Browser {
         self.call::<BrowserVisit>(BrowserVisitParams {
             url: url.into(),
             title: title.into(),
+            retitles: false,
+        })
+        .await;
+    }
+
+    async fn retitle(&mut self, url: &str, title: &str) {
+        self.call::<BrowserVisit>(BrowserVisitParams {
+            url: url.into(),
+            title: title.into(),
+            retitles: true,
         })
         .await;
     }
@@ -162,6 +172,38 @@ fn download(id: &str, started_ms: i64, state: DownloadState) -> DownloadRecord {
         started_ms,
         state,
     }
+}
+
+#[tokio::test]
+async fn a_late_title_is_no_visit_and_brings_no_page_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut browser = Browser::start(dir.path()).await;
+    for url in [
+        "https://often.test/",
+        "https://often.test/",
+        "https://late.test/",
+    ] {
+        browser.visit(url, "Loading").await;
+    }
+    browser.date("https://late.test/", now_ms() - 5_000).await;
+    let before = browser.history(None, None, 10).await;
+    for _ in 0..3 {
+        browser.retitle("https://late.test/", "Late").await;
+        browser.retitle("https://gone.test/", "Gone").await;
+    }
+    let mut after = browser.history(None, None, 10).await;
+    let late = after.iter_mut().find(|it| it.url == "https://late.test/");
+    assert_eq!(
+        late.map(|it| std::mem::replace(&mut it.title, "Loading".into())),
+        Some("Late".into())
+    );
+    assert_eq!(after, before);
+    let found = browser.suggest("test", 8).await;
+    assert_eq!(
+        found[0].0, "https://often.test/",
+        "the late one was counted again"
+    );
+    browser.running.stop(Stop::Quit).await;
 }
 
 #[tokio::test]
