@@ -24,38 +24,49 @@ afterAll(async () => {
   await server?.close();
 });
 
-type Frame = { rows: number; animations: number; opacity: number; same: boolean; focus: boolean };
+type Frame = { rows: number; kept: number; animations: number; opacity: number; same: boolean; focus: boolean };
 
-/** Clicks inside the picker, then reads every frame painted in the 600 ms after. */
-function framesAfter(page: Page, selector: string, text: string): Promise<Frame[]> {
-  return page.evaluate(
-    ([selector, text]) =>
-      new Promise<Frame[]>((resolve) => {
-        const dialog = document.querySelector(".disk-picker")!;
-        const scrim = document.querySelector(".disk-scrim")!;
-        const target = [...dialog.querySelectorAll<HTMLElement>(selector)].find((e) => e.textContent?.includes(text));
-        if (target === undefined) throw new Error(`nothing to click: ${selector} ${text}`);
-        const out: Frame[] = [];
-        target.click();
-        const start = performance.now();
-        const read = (now: number) => {
-          out.push({
-            rows: dialog.querySelectorAll(".disk-row").length,
-            animations: document.getAnimations().filter((a) => {
-              const on = (a.effect as KeyframeEffect).target;
-              return on !== null && scrim.contains(on);
-            }).length,
-            opacity: Number(getComputedStyle(dialog).opacity),
-            same: document.querySelector(".disk-picker") === dialog && document.querySelector(".disk-scrim") === scrim,
-            focus: dialog.contains(document.activeElement),
-          });
-          if (now - start > 600) resolve(out);
-          else requestAnimationFrame(read);
-        };
-        requestAnimationFrame(read);
-      }),
+/** Clicks inside the picker as a mouse does, then reads every frame painted in the 600 ms after. */
+async function framesAfter(page: Page, selector: string, text: string): Promise<Frame[]> {
+  const at = await page.evaluate(
+    ([selector, text]) => {
+      const target = [...document.querySelectorAll<HTMLElement>(`.disk-picker ${selector}`)].find((e) => e.textContent?.includes(text));
+      if (target === undefined) throw new Error(`nothing to click: ${selector} ${text}`);
+      const r = target.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    },
     [selector, text] as const,
   );
+  await page.mouse.move(at.x, at.y);
+  // Set up before the press: an evaluate still on its way could miss it.
+  await page.evaluate(() => {
+    (window as unknown as { reading: Promise<Frame[]> }).reading = new Promise((resolve) => {
+      const dialog = document.querySelector(".disk-picker")!;
+      const scrim = document.querySelector(".disk-scrim")!;
+      const before = new Set(dialog.querySelectorAll(".disk-row"));
+      const out: Frame[] = [];
+      let start = Infinity;
+      document.addEventListener("click", () => (start = performance.now()), { once: true, capture: true });
+      const read = (now: number) => {
+        out.push({
+          rows: dialog.querySelectorAll(".disk-row").length,
+          kept: [...dialog.querySelectorAll(".disk-row")].filter((row) => before.has(row)).length,
+          animations: document.getAnimations().filter((a) => {
+            const on = (a.effect as KeyframeEffect).target;
+            return on !== null && scrim.contains(on);
+          }).length,
+          opacity: Number(getComputedStyle(dialog).opacity),
+          same: document.querySelector(".disk-picker") === dialog && document.querySelector(".disk-scrim") === scrim,
+          focus: dialog.contains(document.activeElement),
+        });
+        if (now - start > 600) resolve(out);
+        else requestAnimationFrame(read);
+      };
+      requestAnimationFrame(read);
+    });
+  });
+  await page.mouse.click(at.x, at.y);
+  return page.evaluate(() => (window as unknown as { reading: Promise<Frame[]> }).reading);
 }
 
 const open = async (page: Page, kind: "files" | "folder") => {
@@ -132,8 +143,15 @@ describe.each(SCALES)("the picker at display scale %s", (scale) => {
 
   it("no_click_makes_it_blink", async () => {
     await open(page, "files");
-    const clicks: [string, string, string][] = [
+    for (const [what, selector, text] of [
       ["a tick", ".disk-row", "brief.pdf"],
+      ["the place already shown", ".disk-place", "Downloads"],
+    ] as const) {
+      const frames = await framesAfter(page, selector, text);
+      expect(frames.length, what).toBeGreaterThan(10);
+      expect(frames.filter((f) => f.kept !== 8 || f.animations > 0 || f.opacity !== 1 || !f.focus), what).toEqual([]);
+    }
+    const clicks: [string, string, string][] = [
       ["a place", ".disk-place", "Documents"],
       ["a folder", ".disk-place", "D:"],
       ["a folder of thousands", ".disk-row", "Many files"],
@@ -144,9 +162,26 @@ describe.each(SCALES)("the picker at display scale %s", (scale) => {
       expect(frames.length, what).toBeGreaterThan(10);
       expect(frames.filter((f) => !f.same || !f.focus || f.rows === 0 || f.animations > 0 || f.opacity !== 1), what).toEqual([]);
     }
+    expect(await page.locator(".disk-picked").textContent()).toBe("brief.pdf");
     await page.screenshot({ path: join(shots, `picker-ticked@${scale}x.png`) });
     await page.keyboard.press("Escape");
   });
+});
+
+it("a_press_beside_the_typed_path_keeps_the_field", async () => {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await context.newPage();
+  await page.goto(url);
+  await page.locator(".sidebar-row").first().waitFor();
+  await open(page, "files");
+  const box = (await page.locator(".disk-path").boundingBox())!;
+  await page.mouse.click(box.x + box.width - 20, box.y + box.height / 2);
+  await page.keyboard.type("D:\\Rep");
+  await page.mouse.click(box.x + box.width / 2, box.y + 3);
+  await page.keyboard.type("os");
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => document.querySelector(".disk-crumb:last-child")?.textContent === "Repos");
+  await context.close();
 });
 
 it("fits_the_smallest_window", async () => {

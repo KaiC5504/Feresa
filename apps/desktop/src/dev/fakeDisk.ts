@@ -1,7 +1,8 @@
-import type { DiskEntry, PickerShell } from "../shell/host";
+import type { DiskEntry, DiskListing, OpenedPicker, PickerShell, PickKind } from "../shell/host";
 
 const HOME = "C:\\Users\\me";
 const HOUR = 3_600_000;
+const NOW = Date.now();
 /** A folder ends in a slash; a repository in "/.git". A file's figures are its bytes and its age in hours. */
 const DISK: Record<string, string[]> = {
   "C:\\": ["Program Files/", "Users/", "Windows/"],
@@ -28,7 +29,7 @@ const DISK: Record<string, string[]> = {
   "D:\\Many files": Array.from({ length: 5000 }, (_, i) => `file ${i + 1}.txt ${i * 100} ${i}`),
 };
 
-function entry(folder: string, line: string, now: number): DiskEntry {
+function entry(folder: string, line: string): DiskEntry {
   const [, file, size, age] = /^(.*) (\d+) (\d+)$/.exec(line) ?? [];
   const name = file ?? line.slice(0, line.indexOf("/"));
   return {
@@ -36,9 +37,31 @@ function entry(folder: string, line: string, now: number): DiskEntry {
     path: folder.endsWith("\\") ? folder + name : `${folder}\\${name}`,
     folder: file === undefined,
     repository: line.endsWith("/.git"),
-    modified_ms: now - Number(age ?? 48) * HOUR,
+    modified_ms: NOW - Number(age ?? 48) * HOUR,
     ...(size === undefined ? {} : { size: Number(size) }),
   };
+}
+
+const places: OpenedPicker["places"] = [
+  { kind: "home", path: HOME },
+  { kind: "desktop", path: `${HOME}\\Desktop` },
+  { kind: "documents", path: `${HOME}\\Documents` },
+  { kind: "downloads", path: `${HOME}\\Downloads` },
+  { kind: "screenshots", path: `${HOME}\\Pictures\\Screenshots` },
+];
+
+function read(asked: string): DiskListing {
+  const plain = asked.trim().replaceAll('"', "").replaceAll("/", "\\");
+  const path = /^[a-z]:\\?$/i.test(plain) ? `${plain[0]}:\\` : plain.replace(/\\+$/, "");
+  const find = (wanted: string) => Object.keys(DISK).find((folder) => folder.toLowerCase() === wanted.toLowerCase());
+  const folder = find(path);
+  if (folder !== undefined) return { path: folder, entries: DISK[folder]!.map((line) => entry(folder, line)) };
+  const cut = path.lastIndexOf("\\");
+  const parent = find(path.slice(0, cut)) ?? find(path.slice(0, cut + 1));
+  const entries = parent === undefined ? [] : DISK[parent]!.map((line) => entry(parent, line));
+  const found = entries.find((e) => e.path.toLowerCase() === path.toLowerCase());
+  if (parent === undefined || found === undefined) throw new Error(`${path} could not be opened: The system cannot find the path specified.`);
+  return found.folder ? { path: found.path, entries: [] } : { path: parent, entries, file: found.path };
 }
 
 /** A made-up disk for a plain browser and the tests; it answers as the shell does. */
@@ -46,35 +69,23 @@ export function createFakeDisk(): PickerShell & { finished: string[][]; closed: 
   const finished: string[][] = [];
   const closed: number[] = [];
   let id = 0;
+  let shown = new Set<string>();
+  let kind: PickKind = "files";
   return {
     finished,
     closed,
-    openPicker: async () => ({
-      id: ++id,
-      places: [
-        { kind: "home", path: HOME },
-        { kind: "desktop", path: `${HOME}\\Desktop` },
-        { kind: "documents", path: `${HOME}\\Documents` },
-        { kind: "downloads", path: `${HOME}\\Downloads` },
-        { kind: "screenshots", path: `${HOME}\\Pictures\\Screenshots` },
-      ],
-      drives: ["C:\\", "D:\\"],
-    }),
+    async openPicker(asked) {
+      kind = asked;
+      shown = new Set();
+      return { id: ++id, places, drives: ["C:\\", "D:\\"] };
+    },
     async listFolder(_id, asked) {
-      const plain = asked.trim().replaceAll('"', "").replaceAll("/", "\\");
-      const path = /^[a-z]:\\?$/i.test(plain) ? `${plain[0]}:\\` : plain.replace(/\\+$/, "");
-      const now = Date.now();
-      const find = (wanted: string) => Object.keys(DISK).find((folder) => folder.toLowerCase() === wanted.toLowerCase());
-      const folder = find(path);
-      if (folder !== undefined) return { path: folder, entries: DISK[folder]!.map((line) => entry(folder, line, now)) };
-      const cut = path.lastIndexOf("\\");
-      const parent = find(path.slice(0, cut)) ?? find(path.slice(0, cut + 1));
-      const entries = parent === undefined ? [] : DISK[parent]!.map((line) => entry(parent, line, now));
-      const found = entries.find((e) => e.path.toLowerCase() === path.toLowerCase());
-      if (parent === undefined || found === undefined) throw new Error(`${path} could not be opened: The system cannot find the path specified.`);
-      return found.folder ? { path: found.path, entries: [] } : { path: parent, entries, file: found.path };
+      const found = read(asked);
+      for (const path of kind === "folder" ? [found.path] : found.entries.map((e) => e.path)) shown.add(path);
+      return found;
     },
     async finishPicker(_id, paths) {
+      if (!paths.every((path) => shown.has(path))) throw new Error("Feresa takes only what its picker showed.");
       finished.push(paths);
     },
     async closePicker(which) {

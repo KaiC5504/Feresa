@@ -1,18 +1,23 @@
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, FileType, Metadata};
+use std::fs::{self, Metadata};
 use std::os::windows::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf, Prefix};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use tauri::State;
 use tauri::async_runtime::spawn_blocking;
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_RECALL_ON_OPEN,
+};
 
 use crate::dropped::Dropped;
 
-/// Looking for `.git` in each folder stops after this, so a slow drive still lists in good time.
+/// No more folders are asked for a `.git` after this, so a slow drive still lists in good time.
 const REPOSITORIES_WITHIN: Duration = Duration::from_millis(150);
+/// A place that has not answered by then, such as one on a sleeping network drive, is shown unasked.
+const PLACES_WITHIN: Duration = Duration::from_millis(100);
 const CLOSED: &str = "This picker is closed. Open it again.";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
@@ -52,12 +57,13 @@ impl Picker {
         shown.open && shown.id == id
     }
 
+    /// Adds to what a folder showed before: a file ticked then may be missing now, and still holds.
     /// Nothing is kept for a listing that arrives after its picker closed.
     fn remember(&self, id: u64, listing: &Listing) {
         let mut shown = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if shown.open && shown.id == id {
-            let entries = listing.entries.iter().map(|e| e.path.clone()).collect();
-            shown.folders.insert(listing.path.clone(), entries);
+            let entries = shown.folders.entry(listing.path.clone()).or_default();
+            entries.extend(listing.entries.iter().map(|e| e.path.clone()));
         }
     }
 
@@ -176,7 +182,7 @@ pub fn picker_close(picker: State<'_, Picker>, id: u64) {
 fn typed(text: &str) -> Result<PathBuf, String> {
     let text = text.trim().trim_matches('"').trim();
     let whole = || format!("Give the full path of a folder, not {text}.");
-    let mut text_path = text.replace('/', "\\");
+    let mut text_path = without_verbatim(&text.replace('/', "\\"));
     // `D:` alone means the current folder on D, not the drive.
     if text_path.len() == 2 && text_path.ends_with(':') {
         text_path.push('\\');
@@ -194,8 +200,37 @@ fn typed(text: &str) -> Result<PathBuf, String> {
     Ok(path.components().collect())
 }
 
+/// `\\?\D:\x` and `\\?\UNC\nas\share` as people write them; the core keeps a project on a network
+/// drive, or with a very long path, in that form.
+fn without_verbatim(path: &str) -> String {
+    match path.strip_prefix(r"\\?\") {
+        Some(rest) => match rest.strip_prefix(r"UNC\") {
+            Some(share) => format!(r"\\{share}"),
+            None => rest.to_string(),
+        },
+        None => path.to_string(),
+    }
+}
+
+/// Without this Windows can put up its own box about an empty card reader or disc drive.
+fn without_error_boxes<T>(work: impl FnOnce() -> T) -> T {
+    use windows_sys::Win32::System::Diagnostics::Debug::{
+        SEM_FAILCRITICALERRORS, SetThreadErrorMode,
+    };
+    let mut before = 0;
+    // SAFETY: `before` outlives the call, and the mode is this thread's alone.
+    unsafe { SetThreadErrorMode(SEM_FAILCRITICALERRORS, &mut before) };
+    let done = work();
+    // SAFETY: puts back the mode read above; a null pointer asks for nothing.
+    unsafe { SetThreadErrorMode(before, std::ptr::null_mut()) };
+    done
+}
+
 fn list(text: &str) -> Result<Listing, String> {
-    let path = typed(text)?;
+    without_error_boxes(|| list_folder_of(typed(text)?))
+}
+
+fn list_folder_of(path: PathBuf) -> Result<Listing, String> {
     let failed = |err: std::io::Error| format!("{} could not be opened: {err}", path.display());
     let meta = fs::metadata(&path).map_err(failed)?;
     if meta.is_dir() {
@@ -211,9 +246,11 @@ fn list(text: &str) -> Result<Listing, String> {
         return Err(format!("{} is not a folder.", path.display()));
     };
     let entries = entries(folder, Some(name)).map_err(failed)?;
+    // A folder can tell capitals apart, as WSL's do, and then holds both.
     let file = entries
         .iter()
-        .find(|entry| same_name(&entry.name, name))
+        .find(|entry| entry.name == name)
+        .or_else(|| entries.iter().find(|entry| same_name(&entry.name, name)))
         .map(|entry| entry.path.clone());
     Ok(Listing {
         path: folder.to_path_buf(),
@@ -230,46 +267,43 @@ fn same_name(a: &str, b: &str) -> bool {
 fn entries(folder: &Path, asked: Option<&str>) -> std::io::Result<Vec<Entry>> {
     let started = Instant::now();
     let mut found = Vec::new();
-    for entry in fs::read_dir(folder)?.flatten() {
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
         // A name that is not valid text cannot be sent to the page.
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
-        let Ok(own) = entry.metadata() else { continue };
-        if is_hidden(&own) && !asked.is_some_and(|asked| same_name(asked, &name)) {
+        // Windows drops a dot or space at the end when it opens a file, and would open another one.
+        if name.ends_with(['.', ' ']) {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        if has(&meta, FILE_ATTRIBUTE_HIDDEN) && !asked.is_some_and(|asked| same_name(asked, &name))
+        {
             continue;
         }
         let path = entry.path();
-        let Some(meta) = followed(&path, own.file_type(), own) else {
-            continue;
-        };
-        let folder = meta.is_dir();
+        // A link says itself whether it leads to a folder; asking its target can wait on a network.
+        let link = meta.file_type().is_symlink();
+        let folder = has(&meta, FILE_ATTRIBUTE_DIRECTORY);
         found.push(Entry {
             name,
             folder,
             repository: folder
+                && !link
+                && !has(&meta, FILE_ATTRIBUTE_RECALL_ON_OPEN)
                 && started.elapsed() < REPOSITORIES_WITHIN
                 && path.join(".git").exists(),
             modified_ms: modified_ms(&meta),
-            size: (!folder).then_some(meta.len()),
+            size: (!folder && !link).then_some(meta.len()),
             path,
         });
     }
     Ok(found)
 }
 
-/// A link counts as what it points to; None when that is gone.
-fn followed(path: &Path, kind: FileType, own: Metadata) -> Option<Metadata> {
-    if kind.is_symlink() {
-        fs::metadata(path).ok()
-    } else {
-        Some(own)
-    }
-}
-
-fn is_hidden(meta: &Metadata) -> bool {
-    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN;
-    meta.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0
+fn has(meta: &Metadata, attribute: u32) -> bool {
+    meta.file_attributes() & attribute != 0
 }
 
 fn modified_ms(meta: &Metadata) -> Option<u64> {
@@ -282,7 +316,7 @@ fn places() -> Vec<Place> {
         FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Profile,
         FOLDERID_Screenshots,
     };
-    [
+    let known = [
         ("home", &FOLDERID_Profile),
         ("desktop", &FOLDERID_Desktop),
         ("documents", &FOLDERID_Documents),
@@ -290,21 +324,57 @@ fn places() -> Vec<Place> {
         ("screenshots", &FOLDERID_Screenshots),
     ]
     .into_iter()
-    .filter_map(|(kind, id)| Some((kind, known_folder(id)?)))
-    .filter(|(_, path)| path.is_dir())
-    .map(|(kind, path)| Place { kind, path })
-    .collect()
+    .filter_map(|(kind, id)| {
+        Some(Place {
+            kind,
+            path: known_folder(id)?,
+        })
+    })
+    .collect();
+    still_there(known, PLACES_WITHIN, Path::is_dir)
+}
+
+/// Leaves out the places `there` says are gone within `limit`, asking them all at once.
+fn still_there(places: Vec<Place>, limit: Duration, there: fn(&Path) -> bool) -> Vec<Place> {
+    let (tell, told) = mpsc::channel();
+    for (index, place) in places.iter().enumerate() {
+        let (tell, path) = (tell.clone(), place.path.clone());
+        std::thread::spawn(move || tell.send((index, there(&path))));
+    }
+    drop(tell);
+    let until = Instant::now() + limit;
+    let mut gone = HashSet::new();
+    while let Ok((index, there)) =
+        told.recv_timeout(until.saturating_duration_since(Instant::now()))
+    {
+        if !there {
+            gone.insert(index);
+        }
+    }
+    places
+        .into_iter()
+        .enumerate()
+        .filter(|(index, _)| !gone.contains(index))
+        .map(|(_, place)| place)
+        .collect()
 }
 
 /// Where Windows keeps a folder now, which can be OneDrive or another drive.
 fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::System::Com::CoTaskMemFree;
-    use windows_sys::Win32::UI::Shell::SHGetKnownFolderPath;
+    use windows_sys::Win32::UI::Shell::{KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath};
 
     let mut text: windows_sys::core::PWSTR = std::ptr::null_mut();
     // SAFETY: `id` and `text` outlive the call; a null token means the current user.
-    let result = unsafe { SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut text) };
+    let result = unsafe {
+        SHGetKnownFolderPath(
+            id,
+            KF_FLAG_DONT_VERIFY as u32,
+            std::ptr::null_mut(),
+            &mut text,
+        )
+    };
     let path = (result == 0 && !text.is_null()).then(|| {
         // SAFETY: on success `text` is a string that ends in a zero.
         let wide = unsafe {
@@ -403,7 +473,14 @@ mod tests {
         assert_eq!(whole(" d:/Repos/Apps/ ").unwrap(), "d:\\Repos\\Apps");
         assert_eq!(whole(r"D:\Repos\Apps\..\Tools").unwrap(), r"D:\Repos\Tools");
         assert_eq!(whole(r"\\nas\share\media").unwrap(), r"\\nas\share\media");
+        assert_eq!(whole(r"\\?\D:\Repos").unwrap(), r"D:\Repos");
+        assert_eq!(
+            whole(r"\\?\UNC\nas\share\media").unwrap(),
+            r"\\nas\share\media"
+        );
         for not_whole in [
+            r"\\?\Volume{1}\x",
+            r"\\?\GLOBALROOT\x",
             "",
             "Sona",
             r"\Repos",
@@ -453,6 +530,75 @@ mod tests {
             Ok(PickKind::Files)
         );
         assert!(picker.finish(id, &[seen]).is_err(), "a pick closes it");
+    }
+
+    #[test]
+    fn a_ticked_file_missing_from_a_later_listing_still_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let (hidden, plain) = (dir.path().join("hidden.ini"), dir.path().join("plain.txt"));
+        fs::write(&hidden, b"").unwrap();
+        fs::write(&plain, b"").unwrap();
+        hide(&hidden);
+        let picker = Picker::default();
+        let id = picker.open(PickKind::Files);
+        picker.remember(id, &list(text(&hidden)).unwrap());
+        fs::remove_file(&plain).unwrap();
+        picker.remember(id, &list(text(dir.path())).unwrap());
+
+        assert_eq!(picker.finish(id, &[hidden, plain]), Ok(PickKind::Files));
+    }
+
+    #[test]
+    fn a_link_to_a_folder_lists_as_one_even_when_its_target_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (target, link) = (dir.path().join("target"), dir.path().join("link"));
+        fs::create_dir(&target).unwrap();
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J", text(&link), text(&target)])
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+        fs::remove_dir(&target).unwrap();
+
+        let listing = list(text(dir.path())).unwrap();
+        assert_eq!(names(&listing), ["link"]);
+        assert!(listing.entries[0].folder);
+        assert!(
+            list(text(&link))
+                .unwrap_err()
+                .contains("could not be opened")
+        );
+    }
+
+    #[test]
+    fn a_name_windows_would_open_as_another_is_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("foo"), b"").unwrap();
+        fs::write(format!(r"\\?\{}\foo.", text(dir.path())), b"").unwrap();
+        assert_eq!(names(&list(text(dir.path())).unwrap()), ["foo"]);
+        fs::remove_file(format!(r"\\?\{}\foo.", text(dir.path()))).unwrap();
+    }
+
+    #[test]
+    fn a_place_that_is_gone_is_left_out_and_a_slow_one_is_not_waited_for() {
+        let place = |path: &str| Place {
+            kind: "home",
+            path: PathBuf::from(path),
+        };
+        let there = |path: &Path| {
+            if path == Path::new("slow") {
+                std::thread::sleep(Duration::from_secs(5));
+            }
+            path != Path::new("gone")
+        };
+        let started = Instant::now();
+        let left = still_there(
+            vec![place("slow"), place("gone"), place("here")],
+            Duration::from_millis(300),
+            there,
+        );
+        assert_eq!(left, [place("slow"), place("here")]);
+        assert!(started.elapsed() < Duration::from_secs(3));
     }
 
     #[test]

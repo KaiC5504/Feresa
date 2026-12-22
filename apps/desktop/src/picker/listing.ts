@@ -57,6 +57,21 @@ export function firstSort(path: string, places: readonly { kind: PlaceKind; path
   return newest ? { by: "modified", down: true } : { by: "name", down: false };
 }
 
+/** `found` with each entry that has not changed since `before` as the same object, so its row stays. */
+export function keptEntries(before: readonly DiskEntry[], found: readonly DiskEntry[]): DiskEntry[] {
+  const old = new Map(before.map((entry) => [entry.path, entry]));
+  return found.map((entry) => {
+    const was = old.get(entry.path);
+    const same =
+      was !== undefined &&
+      was.folder === entry.folder &&
+      was.repository === entry.repository &&
+      was.modified_ms === entry.modified_ms &&
+      was.size === entry.size;
+    return same ? was : entry;
+  });
+}
+
 const DAY = 24 * 60 * 60 * 1000;
 
 export function shownDate(ms: number | undefined, now = Date.now()): string {

@@ -8,7 +8,7 @@ import type { DiskEntry, DiskListing, OpenedPicker, PickerShell, PlaceKind } fro
 import { messageOf } from "../state/app";
 import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
-import { crumbs, firstSort, matched, parentOf, samePath, shownDate, shownSize, type Sort, type SortBy, sorted } from "./listing";
+import { crumbs, firstSort, keptEntries, matched, parentOf, samePath, shownDate, shownSize, type Sort, type SortBy, sorted } from "./listing";
 import type { PickRequest } from "./request";
 import "./FilePicker.css";
 
@@ -71,6 +71,9 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
 
   let gone = false;
   let turn = 0;
+  let pending = false;
+  /** Files opened by a typed path. A hidden one is missing from later listings, and must keep a row to untick. */
+  const typedFiles = new Map<string, DiskEntry>();
   let slow: ReturnType<typeof setTimeout> | undefined;
   const patience = setTimeout(() => setVisible(true), OPEN_WAIT_MS);
   onCleanup(() => {
@@ -82,7 +85,8 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
     props.request.answer([]);
   });
 
-  const path = () => failed()?.path ?? listing()?.path ?? "";
+  const path = createMemo(() => failed()?.path ?? listing()?.path ?? "");
+  const way = createMemo(() => crumbs(path()));
   const rows = createMemo(() => {
     const wanted = filter().toLowerCase();
     const entries = failed() === undefined ? (listing()?.entries ?? []) : [];
@@ -110,20 +114,44 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
   }
 
   function show(found: DiskListing, from?: string) {
+    const before = listing();
+    // The folder already shown keeps its order, its filter and its place.
+    const again = before !== undefined && failed() === undefined && samePath(before.path, found.path);
+    const typedFile = found.entries.find((entry) => entry.path === found.file);
+    if (typedFile !== undefined) typedFiles.set(typedFile.path, typedFile);
+    const listed = new Set(found.entries.map((entry) => entry.path));
+    const held = [...typedFiles.values()].filter(
+      (entry) => !listed.has(entry.path) && samePath(parentOf(entry.path) ?? "", found.path),
+    );
+    const entries = [...found.entries, ...held];
     batch(() => {
-      setListing(found);
+      setListing({ ...found, entries: again ? keptEntries(before.entries, entries) : entries });
       setFailed();
       setRefused();
       setTyping(false);
-      setFilter("");
-      setSort(firstSort(found.path, opened()?.places ?? []));
-      setActive(found.file ?? from);
+      if (!again || found.file !== undefined) setFilter("");
+      if (!again) setSort(firstSort(found.path, opened()?.places ?? []));
+      if (!again || found.file !== undefined) setActive(found.file ?? from);
       setMoved(false);
-      if (files && found.file !== undefined) setTicks((old) => new Set(old).add(found.file!));
+      if (!files) return;
+      // A ticked file that has gone from its folder has no row left to untick it by.
+      const here = new Set(entries.map((entry) => entry.path));
+      const kept = [...ticks()].filter((tick) => here.has(tick) || !samePath(parentOf(tick) ?? "", found.path));
+      if (found.file !== undefined) kept.push(found.file);
+      const next = new Set(kept);
+      if (next.size !== ticks().size || kept.some((tick) => !ticks().has(tick))) setTicks(next);
     });
-    if (list !== undefined) list.scrollTop = 0;
-    reveal(activeRow());
+    if (!again && list !== undefined) list.scrollTop = 0;
+    if (!again || found.file !== undefined) reveal(activeRow());
     if (visible()) filterBox?.focus();
+  }
+
+  /** Whatever listing is on its way no longer counts. */
+  function stopWaiting() {
+    turn += 1;
+    pending = false;
+    clearTimeout(slow);
+    setWaiting();
   }
 
   /** Lists a folder; a later ask wins over a slow answer. Until it answers, the old list stays. */
@@ -131,6 +159,7 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
     const id = opened()?.id;
     if (id === undefined || busy()) return false;
     const mine = ++turn;
+    pending = true;
     clearTimeout(slow);
     slow = setTimeout(() => setWaiting(to), SLOW_MS);
     try {
@@ -139,27 +168,33 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
       show(found, from);
       return true;
     } catch (error) {
-      if (!gone && mine === turn) setFailed({ path: to, message: messageOf(error) });
+      if (!gone && mine === turn) {
+        setFailed({ path: to, message: messageOf(error) });
+        if (!typing()) filterBox?.focus();
+      }
       return false;
     } finally {
       if (mine === turn) {
+        pending = false;
         clearTimeout(slow);
         setWaiting();
       }
     }
   }
 
+  const place = (kind: PlaceKind) => opened()?.places.find((p) => p.kind === kind)?.path;
+
   async function open() {
     try {
       const answer = await props.disk.openPicker(props.request.kind);
       if (gone) return void props.disk.closePicker(answer.id).catch(() => {});
       setOpened(answer);
-      const place = (kind: PlaceKind) => answer.places.find((p) => p.kind === kind)?.path;
       const newest = [...props.projects].sort((a, b) => b.created_ms - a.created_ms)[0];
       const starts = files
         ? [localStorage.getItem(LAST_KEY) ?? undefined, place("downloads")]
         : [newest && parentOf(newest.path)];
       for (const to of [...starts, place("home"), answer.drives[0]]) {
+        if (typing()) break;
         // A place clicked while a slow drive was tried first is where the owner wants to be.
         const before = turn;
         if (to !== undefined && ((await go(to)) || turn !== before + 1)) break;
@@ -190,7 +225,10 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
   function onRowClick(event: MouseEvent, entry: DiskEntry) {
     // The second click of a double-click would land on whatever the first one brought there.
     if (event.detail > 1) return;
-    setActive(entry.path);
+    batch(() => {
+      setActive(entry.path);
+      setMoved(false);
+    });
     if (files && event.target instanceof Element && event.target.closest(".disk-tick") !== null) toggle(entry);
     else choose(entry);
   }
@@ -208,17 +246,19 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
   async function finish() {
     const id = opened()?.id;
     const paths = picked();
-    if (id === undefined || paths.length === 0 || busy()) return;
+    // On the way into a folder, the one to add is not the one still shown.
+    if (id === undefined || paths.length === 0 || busy() || (!files && pending)) return;
     setBusy(true);
     setRefused();
     try {
       await props.disk.finishPicker(id, paths);
-      const at = listing()?.path;
-      if (files && at !== undefined) localStorage.setItem(LAST_KEY, at);
+      const from = parentOf(paths.at(-1)!);
+      if (files && from !== undefined) localStorage.setItem(LAST_KEY, from);
       props.request.answer(paths);
     } catch (error) {
       setRefused(messageOf(error));
       setBusy(false);
+      filterBox?.focus();
     }
   }
 
@@ -232,10 +272,11 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
   }
 
   function onKeyDown(event: KeyboardEvent) {
-    if (event.isComposing) return;
+    if (event.isComposing || event.defaultPrevented) return;
     if (event.key === "Enter" && event.ctrlKey) {
       event.preventDefault();
-      return void finish();
+      if (!event.repeat) void finish();
+      return;
     }
     if (event.altKey && event.key === "ArrowUp") {
       event.preventDefault();
@@ -249,9 +290,10 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
     if (step !== undefined) {
       filterBox?.focus();
       move(step);
-    } else if (event.key === "Backspace" && filter() === "") up();
-    else if (inFilter && event.key === "Enter") entry !== undefined && choose(entry);
-    else if (inFilter && event.key === " " && files && (moved() || filter() === "")) entry !== undefined && toggle(entry);
+    } else if (event.key === "Backspace" && filter() === "") !event.repeat && up();
+    else if (inFilter && event.key === "Enter") !event.repeat && entry !== undefined && choose(entry);
+    else if (inFilter && event.key === " " && files && (moved() || filter() === ""))
+      !event.repeat && entry !== undefined && toggle(entry);
     // Letters typed with a button in focus go to the filter too.
     else if (!inFilter && event.key.length === 1 && event.key !== " ") return filterBox?.focus();
     else return;
@@ -264,18 +306,29 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
       event.stopPropagation();
       leaveTyping();
       filterBox?.focus();
-    } else if (event.key === "Enter" && !event.ctrlKey && !event.isComposing) {
+    } else if (event.key === "Enter" && !event.isComposing) {
       event.preventDefault();
-      void go(event.currentTarget.value);
+      if (event.repeat) return;
+      const opening = go(event.currentTarget.value);
+      if (event.ctrlKey) void opening.then((shown) => (shown ? finish() : undefined));
     }
+  }
+
+  function startTyping() {
+    stopWaiting();
+    setTyping(true);
   }
 
   /** What was typed and could not be opened goes with it, back to the folder before. */
   function leaveTyping() {
+    if (!typing()) return;
+    stopWaiting();
     batch(() => {
       setTyping(false);
       if (listing() !== undefined) setFailed();
     });
+    const home = place("home") ?? opened()?.drives[0];
+    if (listing() === undefined && home !== undefined) void go(home);
   }
 
   const emptyText = () => {
@@ -333,11 +386,16 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
               >
                 <ChatIcon name="up" />
               </button>
-              <div class="disk-path" onClick={(event) => event.target === event.currentTarget && setTyping(true)}>
+              <div
+                class="disk-path"
+                // The field is shorter than its box: a press beside it must not take its focus and close it.
+                onMouseDown={(event) => typing() && event.target === event.currentTarget && event.preventDefault()}
+                onClick={(event) => event.target === event.currentTarget && !typing() && startTyping()}
+              >
                 <Show
                   when={typing()}
                   fallback={
-                    <For each={crumbs(path())}>
+                    <For each={way()}>
                       {(crumb, i) => (
                         <>
                           <Show when={i() > 0}>
@@ -346,7 +404,11 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
                           <button
                             type="button"
                             class="disk-crumb"
-                            onClick={() => (samePath(crumb.path, path()) ? setTyping(true) : void go(crumb.path))}
+                            onClick={(event) => {
+                              if (event.detail > 1) return;
+                              if (samePath(crumb.path, path())) startTyping();
+                              else void go(crumb.path);
+                            }}
                           >
                             {crumb.name}
                           </button>
@@ -494,7 +556,11 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
           <Button disabled={busy()} onClick={cancel}>
             Cancel
           </Button>
-          <Button kind="primary" disabled={busy() || picked().length === 0} onClick={() => void finish()}>
+          <Button
+            kind="primary"
+            disabled={busy() || picked().length === 0 || (!files && waiting() !== undefined)}
+            onClick={() => void finish()}
+          >
             <span class="disk-action" data-truncate>
               {action()}
             </span>

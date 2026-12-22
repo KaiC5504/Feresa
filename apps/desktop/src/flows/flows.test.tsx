@@ -123,6 +123,13 @@ describe("flows", () => {
     fireEvent.click(add);
     await settle();
     await settle();
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    await settle();
+    expect(view.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(add);
+    fireEvent.click(add);
+    await settle();
+    await settle();
     const dialog = view.getByRole("dialog", { name: "Add project folder" });
     press("KeyN");
     expect(view.queryByRole("textbox", { name: "Message" })).toBeNull();

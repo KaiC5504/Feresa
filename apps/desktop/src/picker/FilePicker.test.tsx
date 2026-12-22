@@ -37,6 +37,13 @@ async function show(kind: PickKind, disk = createFakeDisk()) {
       fireEvent.click(target, init);
       await settle();
     },
+    async type(path: string, init: KeyboardEventInit = {}) {
+      fireEvent.click(dialog.querySelector(".disk-path")!);
+      await settle();
+      (document.activeElement as HTMLInputElement).value = path;
+      fireEvent.keyDown(document.activeElement!, { key: "Enter", ...init });
+      await settle();
+    },
     async key(key: string, init: KeyboardEventInit = {}) {
       fireEvent.keyDown(document.activeElement!, { key, ...init });
       await settle();
@@ -85,6 +92,51 @@ describe("attaching", () => {
     expect(third.inside.queryByRole("alert")).toBeNull();
   });
 
+  it("opens_next_where_the_last_tick_was_not_where_the_owner_wandered_after", async () => {
+    const p = await show("files");
+    await p.click(p.row(/brief/));
+    await p.click(p.place("Documents"));
+    await p.click(p.inside.getByRole("button", { name: "Attach" }));
+    cleanup();
+    expect((await show("files")).at()).toBe(DOWNLOADS);
+  });
+
+  it("a_ticked_file_that_goes_from_its_folder_loses_its_tick", async () => {
+    const disk = createFakeDisk();
+    const read = disk.listFolder;
+    let gone = false;
+    disk.listFolder = async (id, path) => {
+      const found = await read(id, path);
+      return gone ? { ...found, entries: found.entries.filter((e) => e.name !== "brief.pdf") } : found;
+    };
+    const p = await show("files", disk);
+    await p.click(p.row(/brief/));
+    await p.click(p.row(/icons/));
+    await p.click(p.place("Documents"));
+    gone = true;
+    p.inside.getByRole("button", { name: "Attach 2" });
+    await p.click(p.place("Downloads"));
+    await p.click(p.inside.getByRole("button", { name: "Attach" }));
+    expect(p.answer).toHaveBeenCalledExactlyOnceWith([String.raw`${DOWNLOADS}\icons.zip`]);
+  });
+
+  it("a_hidden_file_typed_in_keeps_a_row_to_untick", async () => {
+    const disk = createFakeDisk();
+    const read = disk.listFolder;
+    disk.listFolder = async (id, path) => {
+      const found = await read(id, path);
+      return found.file === undefined ? { ...found, entries: found.entries.filter((e) => e.name !== "session.log") } : found;
+    };
+    const p = await show("files", disk);
+    expect(p.names()).not.toContain("session.log");
+    await p.type(String.raw`${DOWNLOADS}\session.log`);
+    await p.click(p.place("Documents"));
+    await p.click(p.place("Downloads"));
+    expect(p.row(/session/).getAttribute("aria-selected")).toBe("true");
+    await p.click(p.row(/session/));
+    expect((p.inside.getByRole("button", { name: "Attach" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it("a_refused_pick_says_why_and_stays_open", async () => {
     const disk = createFakeDisk();
     disk.finishPicker = () => Promise.reject(new Error("Feresa takes only what its picker showed."));
@@ -118,7 +170,55 @@ describe("a project folder", () => {
   });
 });
 
+describe("the folder added is the one meant", () => {
+  it("ctrl_enter_on_a_typed_path_adds_that_folder", async () => {
+    const p = await show("folder");
+    await p.type(String.raw`D:\Repos\Tools`, { ctrlKey: true });
+    await settle();
+    expect(p.answer).toHaveBeenCalledExactlyOnceWith([String.raw`D:\Repos\Tools`]);
+  });
+
+  it("ctrl_enter_on_a_typed_path_that_fails_adds_nothing", async () => {
+    const p = await show("folder");
+    await p.type(String.raw`D:\nope`, { ctrlKey: true });
+    await settle();
+    expect(p.answer).not.toHaveBeenCalled();
+    p.inside.getByRole("alert");
+  });
+
+  it("nothing_is_added_on_the_way_into_a_slow_folder", async () => {
+    const disk = createFakeDisk();
+    const p = await show("folder", disk);
+    const read = disk.listFolder;
+    let arrive = () => {};
+    disk.listFolder = async (id, path) => {
+      await new Promise<void>((resolve) => (arrive = resolve));
+      return read(id, path);
+    };
+    await p.click(p.row(/Sona/));
+    await p.key("Enter", { ctrlKey: true });
+    expect(p.answer).not.toHaveBeenCalled();
+    arrive();
+    await settle();
+    await p.key("Enter", { ctrlKey: true });
+    expect(p.answer).toHaveBeenCalledExactlyOnceWith([String.raw`D:\Repos\Apps\Sona`]);
+  });
+});
+
 describe("nothing blinks", () => {
+  it("clicking_the_place_already_shown_changes_nothing", async () => {
+    const p = await show("files");
+    await p.click(p.inside.getByRole("button", { name: "Sort by name" }));
+    fireEvent.input(p.filter(), { target: { value: "s" } });
+    const rows = p.inside.getAllByRole("option");
+    const way = [...p.dialog.querySelectorAll(".disk-crumb")];
+    await p.click(p.place("Downloads"));
+    expect(p.inside.getAllByRole("option")).toEqual(rows);
+    expect([...p.dialog.querySelectorAll(".disk-crumb")]).toEqual(way);
+    expect(p.filter().value).toBe("s");
+    expect(p.inside.getByRole("button", { name: "Sort by name" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
   it("a_tick_changes_its_row_and_the_footer_alone", async () => {
     const p = await show("files");
     const seen: MutationRecord[] = [];
@@ -228,6 +328,64 @@ describe("getting around", () => {
     expect(p.at()).toBe(DOWNLOADS);
     await p.key("Enter", { ctrlKey: true });
     expect(p.answer).toHaveBeenCalledExactlyOnceWith([String.raw`${DOWNLOADS}\export mock-up.png`]);
+  });
+
+  it("a_held_key_acts_once", async () => {
+    const p = await show("files");
+    fireEvent.input(p.filter(), { target: { value: "" } });
+    await p.key("Backspace", { repeat: true });
+    expect(p.at()).toBe(DOWNLOADS);
+    await p.key("Enter", { repeat: true });
+    expect(p.at()).toBe(DOWNLOADS);
+    await p.key(" ");
+    await p.key(" ", { repeat: true });
+    expect(p.row(/Fonts/).getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("a_late_listing_leaves_the_path_being_typed_alone", async () => {
+    const disk = createFakeDisk();
+    const p = await show("files", disk);
+    const read = disk.listFolder;
+    let arrive = () => {};
+    disk.listFolder = async (id, path) => {
+      await new Promise<void>((resolve) => (arrive = resolve));
+      return read(id, path);
+    };
+    await p.click(p.place("D:"));
+    fireEvent.click(p.dialog.querySelector(".disk-path")!);
+    await settle();
+    const typed = document.activeElement as HTMLInputElement;
+    typed.value = "C:";
+    arrive();
+    await settle();
+    expect(document.activeElement).toBe(typed);
+    expect(typed.value).toBe("C:");
+    await p.key("Enter");
+    await p.key("Escape");
+    arrive();
+    await settle();
+    expect(p.at()).toBe(DOWNLOADS);
+  });
+
+  it("a_folder_that_fails_to_open_leaves_the_keyboard_working", async () => {
+    const disk = createFakeDisk();
+    const p = await show("files", disk);
+    disk.listFolder = () => Promise.reject(new Error("C:\\Users could not be opened: Access is denied."));
+    const crumb = p.inside.getByRole("button", { name: "Users" });
+    crumb.focus();
+    await p.click(crumb);
+    p.inside.getByRole("alert");
+    expect(document.activeElement).toBe(p.filter());
+    await p.key("Escape");
+    expect(p.answer).toHaveBeenCalledExactlyOnceWith([]);
+  });
+
+  it("a_double_click_on_a_folder_of_the_path_goes_there_and_no_further", async () => {
+    const p = await show("files");
+    await p.click(p.inside.getByRole("button", { name: "Users" }), { detail: 1 });
+    await p.click(p.inside.getByRole("button", { name: "Users" }), { detail: 2 });
+    expect(p.at()).toBe(String.raw`C:\Users`);
+    expect(p.inside.queryByRole("textbox", { name: "Path" })).toBeNull();
   });
 
   it("a_space_inside_a_filter_is_typed", async () => {
