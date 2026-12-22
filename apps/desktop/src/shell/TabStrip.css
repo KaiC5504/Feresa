@@ -60,44 +60,21 @@
   outline-offset: 2px;
 }
 
-.tab-dot {
-  flex: none;
-  width: 8px;
-  height: 8px;
-  border-radius: var(--r-pill);
+/* The light pill would swallow the marks, so they take deeper cuts of their colours there. */
+.tab-selected .status-mark-running {
+  color: var(--accent-on-light);
 }
 
-.tab-dot-accent-text {
-  background: var(--accent-text);
+.tab-selected .status-mark-needs_you {
+  color: var(--warn-on-light);
 }
 
-.tab-dot-warn {
-  background: var(--warn);
+.tab-selected .status-mark-finished {
+  color: var(--tab-on-text);
 }
 
-.tab-dot-del {
-  background: var(--del);
-}
-
-.tab-unread {
-  flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: var(--r-pill);
-  background: var(--text);
-}
-
-/* The light pill would swallow the dots; a dark edge keeps them visible there. */
-.tab-selected .tab-dot {
-  box-shadow: 0 0 0 1px var(--tab-on-text);
-}
-
-.tab-selected .tab-dot-accent-text {
-  background: var(--accent-on-light);
-}
-
-.tab-selected .tab-unread {
-  background: var(--tab-on-text);
+.tab-selected .status-mark-failed {
+  color: var(--del-on-light);
 }
 
 .tab-badge {

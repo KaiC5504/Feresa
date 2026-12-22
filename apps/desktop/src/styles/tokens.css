@@ -15,8 +15,10 @@
   /* Under the stars of Send and the primary buttons. */
   --btn-dark: #333333;
   --btn-dark-hover: #3b3b3b;
-  /* The same blue, deep enough for 3:1 on the light selected tab. */
+  /* The same blue, yellow and red, deep enough for 3:1 on the light selected tab. */
   --accent-on-light: #2e7ab8;
+  --warn-on-light: #946800;
+  --del-on-light: #c4382f;
   /* Finished marks are grey, so blue only ever means working. */
   --done: var(--text-3);
   /* Only "done on GitHub": an issue closed as completed, a merged pull request. */
