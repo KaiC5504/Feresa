@@ -1,13 +1,14 @@
 //! The part of a chat's task that stops it when its session does not run on this device, and
 //! says what the chat is doing.
 
+use std::time::Duration;
+
 use feresa_agents::Input;
 use feresa_agents::driver::Output;
 use feresa_protocol::{ItemBody, ItemId, RpcError, RunningKind, ThreadStatus};
 use tokio::time::Instant;
 
-use super::queue::{Message, message};
-use super::{KILL_WAIT, ThreadTask, is_waiting};
+use super::{KILL_WAIT, ThreadTask, Work, is_waiting};
 use crate::live::Owner;
 use crate::router::{internal, not_found};
 use crate::session_work::not_here;
@@ -38,18 +39,24 @@ impl ThreadTask {
         }
     }
 
-    /// Saves the chat and ends its agent, leaving a turn this cuts off for whichever device runs
-    /// the session next. False when the chat could not be saved.
+    /// Saves the chat and ends its agent, leaving a turn this cuts off, and the messages the agent
+    /// had not started on, for whichever device runs the session next. False when the chat could
+    /// not be saved.
     pub(super) async fn freeze(&mut self) -> bool {
         let asleep = std::mem::replace(&mut self.asleep, true);
-        self.end_agent().await;
-        let mid_turn = self.busy || self.cut_off;
+        let had_agent = self.agent.is_some();
+        self.end_agent(KILL_WAIT).await;
         self.set_idle(false);
         self.agent_state_ended().await;
-        if mid_turn {
+        let resumable = self.mid_turn() && self.agent_session_id.is_some();
+        self.take_back().await;
+        if resumable {
             self.lay_aside().await;
-        } else if !asleep && !matches!(self.state.status, ThreadStatus::Idle | ThreadStatus::Failed)
-        {
+        } else if self.state.status == ThreadStatus::Failed {
+            self.work = Work::None;
+        } else if had_agent {
+            self.wait_for_session().await;
+        } else if !asleep {
             self.set_status(ThreadStatus::Idle).await;
         }
         self.save().await
@@ -57,7 +64,7 @@ impl ThreadTask {
 
     /// Kills the agent and takes in all it says until it has exited: what it did up to then is
     /// part of the work that is packed.
-    async fn end_agent(&mut self) {
+    pub(super) async fn end_agent(&mut self, wait: Duration) {
         let Some(agent) = &self.agent else {
             return;
         };
@@ -66,7 +73,7 @@ impl ThreadTask {
         {
             link.control.kill();
         }
-        let deadline = Instant::now() + KILL_WAIT;
+        let deadline = Instant::now() + wait;
         let mut exited = false;
         while let Some(agent) = &mut self.agent {
             match tokio::time::timeout_at(deadline, agent.output.recv()).await {
@@ -88,36 +95,22 @@ impl ThreadTask {
         }
     }
 
-    /// The lock kept the messages to be answered from the agent: they are sent once the session
-    /// runs here.
+    /// The lock keeps the queued messages from an agent: they are sent once the session runs here.
     pub(super) async fn wait_for_session(&mut self) {
-        self.busy = false;
+        self.work = Work::None;
+        self.cut_off = false;
+        self.clogged = None;
         self.asleep = true;
-        let messages = self.answering.clone().unwrap_or_default();
-        self.hold_back(&messages).await;
+        self.turn_closed().await;
+        for id in self.queued() {
+            self.set_waiting(&id, true, true).await;
+        }
         self.set_status(ThreadStatus::Idle).await;
         self.save().await;
     }
 
-    async fn hold_back(&mut self, messages: &[ItemId]) {
-        for id in messages {
-            self.set_waiting(id, true, true).await;
-        }
-    }
-
-    /// A turn is over, and its agent goes on with the messages behind it, unless a freeze is
-    /// ending that agent.
-    pub(super) async fn passed_on(&mut self) {
-        if self.asleep {
-            let behind = self.queued();
-            self.hold_back(&behind).await;
-        } else {
-            self.unqueue(None).await;
-        }
-    }
-
     /// Only by the mark: a message queued without one is the owner's to send again.
-    fn held_back(&self) -> Vec<Message> {
+    fn held_back(&self) -> Vec<ItemId> {
         self.state
             .items
             .iter()
@@ -130,12 +123,12 @@ impl ThreadTask {
                     }
                 )
             })
-            .filter_map(message)
+            .map(|item| item.id.clone())
             .collect()
     }
 
     pub(super) async fn take_back_held(&mut self) {
-        for (id, ..) in self.held_back() {
+        for id in self.held_back() {
             self.unqueue(Some(&id)).await;
         }
     }
@@ -154,8 +147,9 @@ impl ThreadTask {
 
     /// Leaves the cut-off turn, and the messages behind it, stored as under way.
     pub(super) async fn lay_aside(&mut self) {
-        self.busy = false;
+        self.work = Work::None;
         self.cut_off = false;
+        self.clogged = None;
         self.asleep = true;
         lock(&self.core.threads.registry.locked).insert(self.id.clone());
         self.set_status(ThreadStatus::Running).await;
@@ -169,7 +163,11 @@ impl ThreadTask {
         let meta = &self.state.meta;
         let turn = if self.state.items.iter().any(|item| is_waiting(&item.body)) {
             Some(RunningKind::Question)
-        } else if self.busy || self.cut_off || meta.compacting.is_some() {
+        } else if self.busy()
+            || !self.unread.is_empty()
+            || self.clogged.is_some()
+            || meta.compacting.is_some()
+        {
             Some(RunningKind::Chat)
         } else {
             None

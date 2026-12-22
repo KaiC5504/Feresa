@@ -78,8 +78,15 @@ impl Agent {
         self.output.send(output).await.unwrap();
     }
 
-    async fn turn_starts(&self) {
+    /// Starts on the first message it was given, or on a turn it carries on.
+    async fn turn_starts(&mut self) {
         self.say(Output::AgentSession("conversation".into())).await;
+        while let Ok(input) = self.input.try_recv() {
+            if let Input::Send { item_id, .. } = input {
+                self.say(Output::Taken(item_id)).await;
+                break;
+            }
+        }
         self.say(Output::Event(ThreadEvent::TurnStarted {
             turn_id: TurnId("t1".into()),
         }))
@@ -940,7 +947,7 @@ async fn a_moved_session_refuses_every_method_that_works() {
 async fn its_chats_still_open_and_page() {
     let (lab, mut script, running, mut client) = Lab::scripted().await;
     let sent = client.send(&lab.thread, "Fix the crash").await;
-    let agent = script.agent().await;
+    let mut agent = script.agent().await;
     agent.turn_starts().await;
     agent.turn_ends().await;
     agent.obey();
@@ -978,7 +985,7 @@ async fn its_chats_still_open_and_page() {
 async fn a_core_restart_resumes_no_turn_of_a_moving_moved_or_arriving_session() {
     let (lab, mut script, running, mut client) = Lab::scripted().await;
     client.send(&lab.thread, "Take your time").await;
-    let agent = script.agent().await;
+    let mut agent = script.agent().await;
     agent.turn_starts().await;
     client
         .chat_until(&lab.thread, "the turn starts", |chat| {
@@ -1258,7 +1265,7 @@ async fn freeze_waits_for_an_agent_let_go_before_it() {
 async fn an_agent_that_dies_in_a_locked_session_is_not_started_again() {
     let (lab, mut script, running, mut client) = Lab::scripted().await;
     client.send(&lab.thread, "Take your time").await;
-    let agent = script.agent().await;
+    let mut agent = script.agent().await;
     agent.turn_starts().await;
     let behind = client.send(&lab.thread, "And then this").await;
     lab.put(&running, moving()).await;
@@ -1282,7 +1289,7 @@ async fn an_agent_that_dies_in_a_locked_session_is_not_started_again() {
 async fn queued_messages_stay_queued_through_a_freeze() {
     let (lab, mut script, running, mut client) = Lab::scripted().await;
     let first = client.send(&lab.thread, "Take your time").await;
-    let agent = script.agent().await;
+    let mut agent = script.agent().await;
     agent.turn_starts().await;
     let taken = client.send(&lab.thread, "This too").await;
     let waiting = client.send(&lab.thread, "And then this").await;
@@ -1325,7 +1332,7 @@ async fn messages_behind_a_cut_off_turn_are_sent_once_and_in_order_after_the_unl
     for restarted in [false, true] {
         let (lab, mut script, mut running, mut client) = Lab::scripted().await;
         client.send(&lab.thread, "Take your time").await;
-        let agent = script.agent().await;
+        let mut agent = script.agent().await;
         agent.turn_starts().await;
         let first = client.send(&lab.thread, "And then this").await;
         let second = client.send(&lab.thread, "And this").await;
@@ -1386,7 +1393,7 @@ async fn a_resumed_claude_answers_the_messages_behind_its_turn() {
 async fn a_stop_takes_back_the_messages_a_resumed_agent_was_not_given_yet() {
     let (lab, mut script, running, mut client) = Lab::scripted().await;
     client.send(&lab.thread, "Take your time").await;
-    let agent = script.agent().await;
+    let mut agent = script.agent().await;
     agent.turn_starts().await;
     let behind = client.send(&lab.thread, "And then this").await;
     agent.obey();
@@ -1687,7 +1694,7 @@ async fn a_session_on_the_move_cannot_be_deleted() {
 async fn running_lists_turns_questions_and_background_work() {
     let (lab, mut script, running, mut client) = Lab::scripted().await;
     client.send(&lab.thread, "Take your time").await;
-    let asking = script.agent().await;
+    let mut asking = script.agent().await;
     asking.turn_starts().await;
     let task = |id: &str, kind, started_ms, ended| BackgroundTask {
         id: id.into(),
@@ -1718,7 +1725,7 @@ async fn running_lists_turns_questions_and_background_work() {
         .await;
     let second = lab.new_thread(&mut client).await;
     client.send(&second, "Ask me").await;
-    let question = script.agent().await;
+    let mut question = script.agent().await;
     question.turn_starts().await;
     question
         .say(Output::Event(ThreadEvent::Upsert {
@@ -2034,7 +2041,7 @@ async fn a_message_refused_as_the_agent_dies_is_not_sent_later() {
     let (lab, mut script, running, mut client) = Lab::scripted().await;
     client.send(&lab.thread, "Take your time").await;
     let Agent { input, output, .. } = {
-        let agent = script.agent().await;
+        let mut agent = script.agent().await;
         agent.turn_starts().await;
         agent.turn_ends_as(TurnOutcome::Failed).await;
         agent
@@ -2088,7 +2095,7 @@ async fn a_message_refused_as_the_agent_dies_is_not_sent_later() {
 async fn a_chat_stored_idle_with_a_queued_message_sends_nothing_by_itself() {
     let (lab, mut script, running, mut client) = Lab::scripted().await;
     client.send(&lab.thread, "Take your time").await;
-    let agent = script.agent().await;
+    let mut agent = script.agent().await;
     agent.turn_starts().await;
     let behind = client.send(&lab.thread, "And then this").await;
     agent.obey();
@@ -2274,7 +2281,7 @@ async fn a_title_that_comes_after_the_lock_is_not_written() {
 async fn an_unlocked_chat_nobody_had_open_says_what_stopped_it() {
     let (lab, mut script, running, mut client) = Lab::scripted().await;
     client.send(&lab.thread, "Take your time").await;
-    let agent = script.agent().await;
+    let mut agent = script.agent().await;
     agent.turn_starts().await;
     agent.obey();
     lab.put(&running, moving()).await;
@@ -2290,4 +2297,50 @@ async fn an_unlocked_chat_nobody_had_open_says_what_stopped_it() {
         ]
     );
     running.stop(Stop::Quit).await;
+}
+
+/// Neither was started on, so no turn is carried on: both are sent as they were.
+#[tokio::test]
+async fn messages_an_agent_had_not_started_on_are_held_through_a_freeze() {
+    // In the first's own turn, and between two turns with the chat idle.
+    for idle in [false, true] {
+        let (lab, mut script, running, mut client) = Lab::scripted().await;
+        client.send(&lab.thread, "Take your time").await;
+        let mut agent = script.agent().await;
+        agent.turn_starts().await;
+        if !idle {
+            agent.turn_ends().await;
+            client
+                .chat_until(&lab.thread, "the turn ends", |chat| {
+                    chat.thread.status == ThreadStatus::Idle
+                        && chat.thread.agent_session_id.is_some()
+                })
+                .await;
+        }
+        let first = client.send(&lab.thread, "And then this").await;
+        let second = client.send(&lab.thread, "And this").await;
+        if idle {
+            agent.turn_ends().await;
+            client
+                .chat_until(&lab.thread, "the turn ends", |chat| {
+                    chat.thread.status == ThreadStatus::Idle
+                })
+                .await;
+        }
+        agent.obey();
+        lab.put(&running, moving()).await;
+        assert!(!lab.freeze(&running).await.unwrap()[0].cut_off);
+        let (status, items) = lab.stored(&running).await;
+        assert_eq!(status, ThreadStatus::Idle);
+        assert_eq!(queued(&items, &first), Some(true), "{idle}");
+        assert_eq!(queued(&items, &second), Some(true));
+
+        lab.put(&running, SessionPlace::Here).await;
+        client.open(&lab.thread).await;
+        let mut next = script.agent().await;
+        assert!(!next.spec.continue_interrupted);
+        assert_eq!(next.messages().await, [first, second], "{idle}");
+        next.obey();
+        running.stop(Stop::Quit).await;
+    }
 }

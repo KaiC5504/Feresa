@@ -26,6 +26,9 @@ pub struct Policy {
     /// An agent whose tape holds more stdout than this is let go at its next quiet moment, so
     /// a later core never has to replay more; the next message resumes it.
     pub max_tape_bytes: u64,
+    /// How long an agent with nothing else to do gets to start on a message it was given before
+    /// the message goes to a new one. Claude Code has taken 19 s to get to one.
+    pub unread_timeout: Duration,
 }
 
 impl Default for Policy {
@@ -36,6 +39,7 @@ impl Default for Policy {
             remote_by_default: false,
             context_timeout: Duration::from_secs(5),
             max_tape_bytes: 1 << 30,
+            unread_timeout: Duration::from_secs(2 * 60),
         }
     }
 }

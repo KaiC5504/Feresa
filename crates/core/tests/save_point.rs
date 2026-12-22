@@ -14,6 +14,7 @@ use feresa_agents::host::{Child, ChildKey, LocalHost, Mode, ProcessHost, SpawnSp
 use feresa_agents::{
     AgentDriver, ChildLink, Exit, Input, Reattach, Reattached, Running, ThreadStart,
 };
+use feresa_core::store::sessions;
 use feresa_core::{CoreConfig, DB_FILE, RunningCore, Stop, TAPES_DIR, base_router};
 use feresa_protocol::*;
 use futures_util::future::BoxFuture;
@@ -136,6 +137,28 @@ impl Agent {
             .expect("the agent got no input")
             .expect("the agent was dropped")
     }
+
+    /// The text of the next input, which must be a message.
+    async fn message(&mut self) -> String {
+        match self.input().await {
+            Input::Send { text, .. } => text,
+            other => panic!("expected a message, got {other:?}"),
+        }
+    }
+
+    async fn exits(&self) {
+        self.send(Output::Exited(Exit {
+            code: Some(1),
+            stderr_tail: String::new(),
+        }))
+        .await;
+    }
+}
+
+fn turn_started(turn: &str) -> ThreadEvent {
+    ThreadEvent::TurnStarted {
+        turn_id: TurnId(turn.into()),
+    }
 }
 
 fn at(seq: u64) -> Position {
@@ -198,6 +221,7 @@ struct Lab {
     host: Arc<LocalHost>,
     driver: Arc<MarkedDriver>,
     agents: mpsc::UnboundedReceiver<Agent>,
+    session: SessionId,
     thread: ThreadId,
 }
 
@@ -226,6 +250,7 @@ impl Lab {
             }),
             host,
             agents,
+            session: SessionId(String::new()),
             thread: ThreadId(String::new()),
         };
         let running = lab.start().await;
@@ -248,11 +273,12 @@ impl Lab {
             .unwrap();
         let thread = client
             .call::<ThreadCreate>(ThreadCreateParams {
-                session_id: session.id,
+                session_id: session.id.clone(),
                 agent: AgentKind::Claude,
             })
             .await
             .unwrap();
+        lab.session = session.id;
         lab.thread = thread.id;
         (lab, running, client)
     }
@@ -271,6 +297,19 @@ impl Lab {
             .await
             .expect("no agent was started")
             .unwrap()
+    }
+
+    async fn put(&self, running: &RunningCore, place: SessionPlace) {
+        let id = self.session.clone();
+        let store = &running.core.store;
+        store
+            .call(move |db| {
+                let (_, epoch) = sessions::place(db, &id)?.unwrap();
+                sessions::set_place(db, &id, &place, epoch)
+            })
+            .await
+            .unwrap()
+            .unwrap();
     }
 
     /// Stops a core the way an update does; `agent` answers the Detach as a driver does.
@@ -639,12 +678,12 @@ async fn a_resumed_agent_taken_over_before_its_turn_gets_the_queued_message_once
         a.open(&lab.thread).await;
         a.send(&lab.thread, "Build it").await;
         let mut agent = lab.agent().await;
-        assert!(matches!(agent.input().await, Input::Send { .. }));
-        agent.send(Output::AgentSession("session-1".into())).await;
-        let started = |turn: &str| ThreadEvent::TurnStarted {
-            turn_id: TurnId(turn.into()),
+        let Input::Send { item_id, .. } = agent.input().await else {
+            panic!("the message comes first");
         };
-        agent.emit(started("t1")).await;
+        agent.send(Output::AgentSession("session-1".into())).await;
+        agent.emit(turn_started("t1")).await;
+        agent.send(Output::Taken(item_id)).await;
         agent.mark(at(1)).await;
         lab.saved_at(at(1)).await;
         a.send(&lab.thread, "Then test it").await;
@@ -654,12 +693,7 @@ async fn a_resumed_agent_taken_over_before_its_turn_gets_the_queued_message_once
         else {
             panic!("the message comes first");
         };
-        agent
-            .send(Output::Exited(Exit {
-                code: Some(1),
-                stderr_tail: String::new(),
-            }))
-            .await;
+        agent.exits().await;
         let resumed = lab.agent().await;
         lab.hand_over(first, resumed).await;
 
@@ -669,7 +703,7 @@ async fn a_resumed_agent_taken_over_before_its_turn_gets_the_queued_message_once
         let second = lab.start().await;
         let mut taken_over = lab.agent().await;
         assert!(taken_over.saved.is_some(), "a new agent was started");
-        taken_over.emit(started("t2")).await;
+        taken_over.emit(turn_started("t2")).await;
         let input = tokio::time::timeout(Duration::from_millis(500), taken_over.input.recv()).await;
         match input {
             Ok(Some(Input::Send { text, .. })) if !given => assert_eq!(text, "Then test it"),
@@ -679,4 +713,216 @@ async fn a_resumed_agent_taken_over_before_its_turn_gets_the_queued_message_once
         drop(taken_over);
         lab.finish(second).await;
     }
+}
+
+/// What the owner sent behind a turn that was cut off, and the agent that is to carry that turn on,
+/// taken over by a second core before it has started it.
+async fn taken_over_before_its_turn() -> (Lab, RunningCore, Client, Agent) {
+    let (mut lab, first, mut a) = Lab::new().await;
+    a.open(&lab.thread).await;
+    a.send(&lab.thread, "Build it").await;
+    let mut agent = lab.agent().await;
+    let Input::Send { item_id, .. } = agent.input().await else {
+        panic!("the message comes first");
+    };
+    agent.send(Output::AgentSession("session-1".into())).await;
+    agent.emit(turn_started("t1")).await;
+    agent.send(Output::Taken(item_id)).await;
+    agent.mark(at(1)).await;
+    lab.saved_at(at(1)).await;
+    a.send(&lab.thread, "Then test it").await;
+    assert!(matches!(agent.input().await, Input::Send { .. }));
+    agent.exits().await;
+    let resumed = lab.agent().await;
+    lab.hand_over(first, resumed).await;
+
+    let second = lab.start().await;
+    let taken_over = lab.agent().await;
+    assert!(taken_over.saved.is_some(), "a new agent was started");
+    let mut client = Client::connect(&second).await;
+    let chat = client.open(&lab.thread).await;
+    assert_eq!(chat.thread.status, ThreadStatus::Resuming);
+    (lab, second, client, taken_over)
+}
+
+#[tokio::test]
+async fn a_message_sent_before_the_turn_of_a_resumed_agent_taken_over_is_given_to_it() {
+    let (lab, core, mut client, mut agent) = taken_over_before_its_turn().await;
+    client.send(&lab.thread, "Then ship it").await;
+    agent.emit(turn_started("t2")).await;
+    assert_eq!(agent.message().await, "Then test it");
+    assert_eq!(agent.message().await, "Then ship it");
+    drop(agent);
+    lab.finish(core).await;
+}
+
+#[tokio::test]
+async fn a_resumed_agent_taken_over_that_exits_before_its_turn_is_started_again() {
+    let (mut lab, core, _client, agent) = taken_over_before_its_turn().await;
+    agent.exits().await;
+    let mut next = lab.agent().await;
+    assert!(next.saved.is_none());
+    next.emit(turn_started("t2")).await;
+    assert_eq!(next.message().await, "Then test it");
+    drop(next);
+    lab.finish(core).await;
+}
+
+#[tokio::test]
+async fn a_resumed_agent_taken_over_and_frozen_before_its_turn_leaves_it_cut_off() {
+    let (mut lab, running, mut client, mut agent) = taken_over_before_its_turn().await;
+    let core = running.core.clone();
+    lab.put(
+        &running,
+        SessionPlace::Moving {
+            device: "Laptop".into(),
+        },
+    )
+    .await;
+    let ending = tokio::spawn(async move {
+        assert_eq!(agent.input().await, Input::Kill);
+        agent.exits().await;
+    });
+    let frozen = core.threads.freeze(&core, &lab.session).await.unwrap();
+    assert!(frozen[0].cut_off);
+    ending.await.unwrap();
+    lab.put(&running, SessionPlace::Here).await;
+    client.open(&lab.thread).await;
+    let mut next = lab.agent().await;
+    next.emit(turn_started("t2")).await;
+    assert_eq!(next.message().await, "Then test it");
+    drop(next);
+    lab.finish(running).await;
+}
+
+fn turn_ended(turn: &str) -> Output {
+    Output::Event(ThreadEvent::TurnEnded {
+        turn_id: TurnId(turn.into()),
+        outcome: TurnOutcome::Completed,
+        usage: None,
+    })
+}
+
+/// The chat shows it as sent, so only the agent's records tell that it was never started on.
+#[tokio::test]
+async fn a_message_an_agent_taken_over_had_not_started_on_goes_to_the_next_one() {
+    let (mut lab, first, mut a) = Lab::new().await;
+    a.open(&lab.thread).await;
+    a.send(&lab.thread, "Build it").await;
+    let mut agent = lab.agent().await;
+    let Input::Send { item_id: sent, .. } = agent.input().await else {
+        panic!("the message comes first");
+    };
+    agent.send(Output::AgentSession("session-1".into())).await;
+    agent.emit(turn_started("t1")).await;
+    agent.mark(at(1)).await;
+    lab.saved_at(at(1)).await;
+    lab.hand_over(first, agent).await;
+
+    lab.driver.given.lock().unwrap().push(sent.clone());
+    *lab.driver.silent.lock().unwrap() = vec![Output::Event(turn_started("t1"))];
+    let second = lab.start().await;
+    let agent = lab.agent().await;
+    assert!(agent.saved.is_some(), "a new agent was started");
+    agent.exits().await;
+    let mut next = lab.agent().await;
+    assert!(next.saved.is_none());
+    let Input::Send { item_id, .. } = next.input().await else {
+        panic!("the message comes first");
+    };
+    assert_eq!(item_id, sent);
+    drop(next);
+    lab.finish(second).await;
+}
+
+/// The saved chat has it as queued, and what came after the save says it was started on.
+#[tokio::test]
+async fn a_message_started_on_between_two_cores_is_not_given_again() {
+    let (mut lab, first, mut a) = Lab::new().await;
+    a.open(&lab.thread).await;
+    a.send(&lab.thread, "Build it").await;
+    let mut agent = lab.agent().await;
+    let Input::Send { item_id, .. } = agent.input().await else {
+        panic!("the message comes first");
+    };
+    agent.send(Output::AgentSession("session-1".into())).await;
+    agent.emit(turn_started("t1")).await;
+    agent.send(Output::Taken(item_id)).await;
+    agent.mark(at(1)).await;
+    lab.saved_at(at(1)).await;
+    a.send(&lab.thread, "Then test it").await;
+    let Input::Send {
+        item_id: behind, ..
+    } = agent.input().await
+    else {
+        panic!("the message comes first");
+    };
+    lab.hand_over(first, agent).await;
+
+    lab.driver.given.lock().unwrap().push(behind.clone());
+    *lab.driver.silent.lock().unwrap() = vec![Output::Event(turn_started("t1"))];
+    let second = lab.start().await;
+    let mut agent = lab.agent().await;
+    agent.send(turn_ended("t1")).await;
+    agent.send(Output::Taken(behind)).await;
+    agent.emit(turn_started("t2")).await;
+    let mut client = Client::connect(&second).await;
+    client.send(&lab.thread, "Then ship it").await;
+    assert_eq!(agent.message().await, "Then ship it");
+    drop(agent);
+    lab.finish(second).await;
+}
+
+/// The same, with the core stopped in between.
+#[tokio::test]
+async fn a_taken_over_turn_of_a_message_that_waited_is_carried_on() {
+    let (mut lab, first, mut a) = Lab::new().await;
+    a.open(&lab.thread).await;
+    a.send(&lab.thread, "Build it").await;
+    let mut agent = lab.agent().await;
+    let mut ids = Vec::new();
+    for text in ["Then test it", "Then ship it"] {
+        a.send(&lab.thread, text).await;
+    }
+    for _ in 0..3 {
+        let Input::Send { item_id, .. } = agent.input().await else {
+            panic!("only messages come");
+        };
+        ids.push(item_id);
+    }
+    let turns = |ids: &[ItemId]| {
+        vec![
+            Output::Event(turn_started("t1")),
+            Output::Taken(ids[0].clone()),
+            turn_ended("t1"),
+            Output::Event(turn_started("t2")),
+            Output::Taken(ids[1].clone()),
+            Output::Event(ThreadEvent::Upsert {
+                item: text("a1", "Tested"),
+            }),
+        ]
+    };
+    agent.send(Output::AgentSession("session-1".into())).await;
+    for output in turns(&ids) {
+        agent.send(output).await;
+    }
+    agent.mark(at(1)).await;
+    lab.saved_at(at(1)).await;
+    lab.hand_over(first, agent).await;
+
+    lab.driver.given.lock().unwrap().push(ids[2].clone());
+    *lab.driver.silent.lock().unwrap() = turns(&ids);
+    let second = lab.start().await;
+    lab.agent().await.exits().await;
+    let mut next = lab.agent().await;
+    next.emit(turn_started("t3")).await;
+    assert_eq!(next.message().await, "Then ship it");
+    let mut client = Client::connect(&second).await;
+    let chat = client.open(&lab.thread).await;
+    let carried_on = chat.items.iter().any(|item| {
+        matches!(&item.body, ItemBody::Notice { text, .. } if text.contains("in the middle"))
+    });
+    assert!(carried_on, "{:#?}", chat.items);
+    drop(next);
+    lab.finish(second).await;
 }

@@ -1,17 +1,24 @@
 //! The part of a chat's task that keeps the owner's messages no agent has taken in yet.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use feresa_agents::{AgentDriver, Input};
-use feresa_protocol::{ImageRef, Item, ItemBody, ItemId, NoticeKind, ThreadEvent, ThreadStatus};
+use feresa_protocol::{
+    ImageRef, Item, ItemBody, ItemId, NoticeKind, ThreadEvent, ThreadStatus, TurnOutcome,
+};
+use tokio::time::Instant;
 
-use super::{ThreadTask, images};
+use super::{Cut, KILL_WAIT, ThreadTask, Work, images};
 use crate::threads::notices;
 
-/// The owner's message as it is sent again: its text and the images stored with it.
-pub(super) type Message = (ItemId, String, Vec<ImageRef>);
+/// How soon an agent that did not take a message is offered it again.
+const CLOGGED_WAIT: Duration = Duration::from_millis(250);
 
-pub(super) fn message(item: &Item) -> Option<Message> {
+/// The owner's message as it is given to an agent: its text and the images stored with it.
+type Message = (ItemId, String, Vec<ImageRef>);
+
+fn message(item: &Item) -> Option<Message> {
     match &item.body {
         ItemBody::UserMessage { text, images, .. } => {
             Some((item.id.clone(), text.clone(), images.clone()))
@@ -21,29 +28,29 @@ pub(super) fn message(item: &Item) -> Option<Message> {
 }
 
 impl ThreadTask {
-    /// Starts the agent on `messages`, oldest first, which no agent took in.
+    /// Starts the agent on queued messages, oldest first. They stay queued until it runs, so a
+    /// core that stops during the start leaves them to the next.
     pub(super) async fn send_again(
         &mut self,
         driver: &Arc<dyn AgentDriver>,
-        messages: Vec<Message>,
+        messages: Vec<ItemId>,
     ) {
-        let ids: Vec<ItemId> = messages.iter().map(|(id, ..)| id.clone()).collect();
-        let waiting = self.inputs(messages).await;
-        // The first starts the turn; the rest wait behind it, as when they were sent.
-        for (place, id) in ids.iter().enumerate() {
-            self.set_waiting(id, place > 0, false).await;
-        }
-        self.answering = Some(ids);
+        let inputs = self.inputs(&messages).await;
+        self.work = messages.first().cloned().map_or(Work::None, Work::Asked);
+        self.unread = messages.clone();
         if !self.launch(driver, false).await {
             return;
         }
-        if waiting.is_empty() {
+        if messages.is_empty() {
             self.set_status(ThreadStatus::Idle).await;
             self.set_idle(true);
             return;
         }
-        self.busy = true;
-        for input in waiting {
+        // The first starts the turn; the rest wait behind it, as when they were sent.
+        for (place, id) in messages.iter().enumerate() {
+            self.set_waiting(id, place > 0, false).await;
+        }
+        for input in inputs {
             if let Err(err) = self.pass(input) {
                 tracing::warn!(thread = %self.id.0, "the agent did not take a message sent again: {}", err.message);
                 self.kill_agent().await;
@@ -53,34 +60,177 @@ impl ThreadTask {
         }
     }
 
-    /// Gives a resumed agent, once, the messages queued behind the turn it carries on. Each stays
-    /// queued until the agent takes it in, so should this one end first, the next gets it.
-    pub(super) async fn send_behind(&mut self) {
-        if self.asleep || !std::mem::take(&mut self.resend) {
+    /// Gives the agent the queued messages it has not been given, oldest first, once it can have
+    /// them. Each stays queued until the agent starts on it.
+    pub(super) async fn pass_waiting(&mut self) {
+        self.clogged = None;
+        if self.asleep || self.agent.is_none() || self.work == Work::CarryOn {
             return;
         }
-        let behind = self.queued();
-        for id in &behind {
-            self.set_waiting(id, true, false).await;
-        }
-        let messages = self.messages(&behind);
-        for input in self.inputs(messages).await {
-            if let Err(err) = self.pass(input) {
-                tracing::warn!(thread = %self.id.0, "the resumed agent did not take a queued message: {}", err.message);
-                break;
+        for id in self.ungiven() {
+            for input in self.inputs(std::slice::from_ref(&id)).await {
+                if let Err(err) = self.pass(input) {
+                    tracing::warn!(thread = %self.id.0, "the agent did not take a queued message: {}", err.message);
+                    self.clogged = Some(Instant::now() + CLOGGED_WAIT);
+                    self.set_idle(false);
+                    return;
+                }
+            }
+            self.unread.push(id.clone());
+            let starts = self.work == Work::None;
+            self.set_waiting(&id, !starts, false).await;
+            if starts {
+                self.work = Work::Asked(self.unread[0].clone());
+                self.set_idle(false);
             }
         }
     }
 
-    fn messages(&self, ids: &[ItemId]) -> Vec<Message> {
-        let items = self.state.items.iter();
-        items
-            .filter(|item| ids.contains(&item.id))
-            .filter_map(message)
-            .collect()
+    /// The agent started to carry a turn on has none: Claude Code starts on it before it lists
+    /// its commands.
+    pub(super) async fn nothing_to_carry_on(&mut self) {
+        self.work = Work::None;
+        self.pass_waiting().await;
+        if !self.busy() && self.unread.is_empty() && self.clogged.is_none() {
+            self.set_status(ThreadStatus::Idle).await;
+            self.set_idle(true);
+        }
     }
 
-    async fn inputs(&mut self, messages: Vec<Message>) -> Vec<Input> {
+    pub(super) async fn taken(&mut self, id: &ItemId) {
+        self.unread.retain(|unread| unread != id);
+        self.started_on(id);
+        self.unqueue(Some(id)).await;
+    }
+
+    pub(super) fn started_on(&mut self, id: &ItemId) {
+        if matches!(self.work, Work::Asked(_) | Work::Turn(None)) {
+            self.work = Work::Turn(Some(id.clone()));
+        }
+    }
+
+    pub(super) fn answered(&mut self, event: &ThreadEvent) {
+        if let ThreadEvent::Upsert { item } = event
+            && !matches!(item.body, ItemBody::Notice { .. })
+            && let Work::Turn(unanswered) = &mut self.work
+        {
+            *unanswered = None;
+        }
+    }
+
+    pub(super) async fn dropped(&mut self, id: &ItemId) {
+        self.unread.retain(|unread| unread != id);
+        // The turn's end says whether the owner stopped the one it was for.
+        if self.work != Work::Asked(id.clone()) {
+            self.set_waiting(id, true, false).await;
+        }
+        if !self.busy() {
+            self.pass_waiting().await;
+        }
+    }
+
+    /// The turn is over and its agent lives on, with the messages behind it.
+    pub(super) async fn turn_over(&mut self, outcome: TurnOutcome) {
+        let work = std::mem::replace(&mut self.work, Work::None);
+        if let Work::Asked(id) = work {
+            if outcome == TurnOutcome::Stopped {
+                // Stopped by the owner before the agent started on it, so no other gets it.
+                self.unread.retain(|unread| *unread != id);
+            } else if !self.unread.contains(&id) {
+                self.set_waiting(&id, true, false).await;
+                if self.asleep {
+                    return;
+                }
+                return self.fail(notices::not_taken(self.kind), false).await;
+            }
+        }
+        if self.asleep {
+            return;
+        }
+        for id in self.unread.clone() {
+            self.set_waiting(&id, false, false).await;
+        }
+        self.pass_waiting().await;
+    }
+
+    /// The agent is gone, or about to be: what it had not started on is the chat's again, and so
+    /// is what it had, when it leaves no conversation to resume. True when there was any.
+    pub(super) async fn take_back(&mut self) -> bool {
+        let mut back = std::mem::take(&mut self.unread);
+        let asked = match &self.work {
+            Work::Asked(id) => Some(id),
+            Work::Turn(Some(id)) if self.agent_session_id.is_none() => Some(id),
+            _ => None,
+        };
+        if let Some(id) = asked
+            && !back.contains(id)
+        {
+            back.insert(0, id.clone());
+        }
+        for id in &back {
+            self.set_waiting(id, true, false).await;
+        }
+        !back.is_empty()
+    }
+
+    /// The agent a previous core left running, going by the chat as it was saved: the messages it
+    /// had not started on by then, and what it was at. One of them shows as sent only when its turn
+    /// was to come next.
+    pub(super) async fn taken_over(&mut self, given: Vec<ItemId>) {
+        self.unread = given
+            .into_iter()
+            .filter(|id| self.state.items.iter().any(|item| item.id == *id))
+            .collect();
+        let status = self.state.status;
+        let first = self.unread.first();
+        let sent = first.filter(|id| !self.queued().contains(id)).cloned();
+        match (&self.work, status, sent) {
+            (Work::Turn(None), _, Some(id))
+            | (Work::None, ThreadStatus::Starting | ThreadStatus::Resuming, Some(id)) => {
+                self.work = Work::Asked(id);
+            }
+            (Work::None, ThreadStatus::Resuming, None) => self.work = Work::CarryOn,
+            _ => {}
+        }
+        if status == ThreadStatus::Starting && self.unread.is_empty() && !self.busy() {
+            self.put_back_last(false).await;
+        }
+    }
+
+    /// When messages the agent has shown no sign of starting on are given up on; `None` while it
+    /// has something else to do.
+    pub(super) fn unread_due(&mut self) -> Option<Instant> {
+        if self.agent.is_none() || self.unread.is_empty() || !self.resting() {
+            self.unread_since = None;
+            return None;
+        }
+        let since = *self.unread_since.get_or_insert_with(Instant::now);
+        Some(since + self.core.config.policy.unread_timeout)
+    }
+
+    /// Ends an agent that never started on what it was given, so the next one gets it; the second
+    /// time for the same message, it waits for the owner.
+    pub(super) async fn passed_over(&mut self) {
+        let first = self.unread.first().cloned();
+        tracing::warn!(thread = %self.id.0, "the agent did not start on a message it was given; ending it");
+        self.end_agent(KILL_WAIT).await;
+        // It can start on the message in its last moments.
+        let again = self.passed_over == first && self.unread.first() == first.as_ref();
+        self.passed_over = first;
+        if again {
+            return self.fail(notices::not_taken(self.kind), false).await;
+        }
+        self.agent_ended(Cut::PassedOver, false).await;
+    }
+
+    async fn inputs(&mut self, ids: &[ItemId]) -> Vec<Input> {
+        let messages: Vec<Message> = {
+            let items = self.state.items.iter();
+            items
+                .filter(|item| ids.contains(&item.id))
+                .filter_map(message)
+                .collect()
+        };
         let mut inputs = Vec::new();
         for (item_id, text, refs) in messages {
             let images = images::load(&self.core.config.data_dir, &self.id, &refs)
@@ -103,21 +253,6 @@ impl ThreadTask {
         inputs
     }
 
-    /// The messages no agent took in, oldest first. A turn that started is no answer: the Claude
-    /// driver starts one the moment it is given a message, before Claude Code has read it.
-    pub(super) fn waiting_messages(&self) -> Vec<Message> {
-        let queued = self.queued();
-        if queued.is_empty() && self.answering.is_none() {
-            // A chat stored as failed with none of them marked has only the last to go by.
-            let last = self.last_messages().next();
-            return last
-                .and_then(|(item, _)| message(item))
-                .into_iter()
-                .collect();
-        }
-        self.messages(&queued)
-    }
-
     /// The owner's messages that only notices follow, newest first, and whether each is queued.
     fn last_messages(&self) -> impl Iterator<Item = (&Item, bool)> {
         self.state
@@ -136,25 +271,38 @@ impl ThreadTask {
             })
     }
 
-    /// Marks the messages whose turn has failed as queued again, when nothing answered them, so
-    /// Retry sends them with those still behind them.
-    pub(super) async fn requeue(&mut self) {
-        let sent = self.answering.clone().unwrap_or_else(|| {
-            let mut last = self.last_messages();
-            let sent = last.find(|(_, queued)| !queued);
-            sent.map(|(item, _)| item.id.clone()).into_iter().collect()
-        });
-        for id in sent {
+    /// Queues the last message no agent answered, which was being given to one as the core stopped.
+    /// Those `behind` it are passed over.
+    pub(super) async fn put_back_last(&mut self, behind: bool) {
+        let sent = self
+            .last_messages()
+            .take(if behind { usize::MAX } else { 1 })
+            .find(|(_, queued)| !queued)
+            .map(|(item, _)| item.id.clone());
+        if let Some(id) = sent {
             self.set_waiting(&id, true, false).await;
         }
     }
 
-    /// Follow-ups sent during a turn have reached the agent once it ends, or `only` one has
-    /// when the agent says it took it in.
+    /// Shows every message as waiting no longer, or `only` one.
     pub(super) async fn unqueue(&mut self, only: Option<&ItemId>) {
         let mut waiting = self.queued();
         waiting.retain(|id| only.is_none_or(|only| id == only));
         for id in waiting {
+            self.set_waiting(&id, false, false).await;
+        }
+    }
+
+    /// The queued messages the agent has not been given, which a message of the owner's that starts
+    /// over leaves behind.
+    pub(super) fn ungiven(&self) -> Vec<ItemId> {
+        let mut ids = self.queued();
+        ids.retain(|id| !self.unread.contains(id));
+        ids
+    }
+
+    pub(super) async fn leave_out(&mut self) {
+        for id in self.ungiven() {
             self.set_waiting(&id, false, false).await;
         }
     }
