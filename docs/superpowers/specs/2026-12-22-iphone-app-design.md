@@ -133,7 +133,8 @@ The endpoint lives in the core, not the helper. A core update drops the link for
 ### The link
 
 - iroh 1.7 or later. Each side has a permanent key; the PC only accepts paired keys, and an unknown one is refused before any of its data is read.
-- Two protocol names (ALPNs): `feresa/pair/1`, open only while the code shows, and `feresa/phone/1`.
+- Two protocol names (ALPNs): `feresa/phone-pair/1`, open only while the code shows, and `feresa/phone/1`.
+- It is apart from the link between the owner's computers (#38), with a key of its own: that one stays on the home network and never touches a relay, and the phone must work from anywhere.
 - One long-lived stream carries JSON messages with a length in front; pictures and diffs go on streams of their own so they never hold up an answer.
 - **Finding each other** uses iroh's public lookup service, which sees keys and relay addresses, never content.
 - **Relays [call]:** iroh's public relays first. iroh has no way to rank relays (it picks the fastest), so listing the VPS beside them would send traffic through it. The VPS relay is therefore built only if the trial or daily use shows the public ones are not dependable, and then as a switch the core makes after the public ones have failed.
