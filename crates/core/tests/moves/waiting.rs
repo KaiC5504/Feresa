@@ -5,12 +5,14 @@ use feresa_protocol::*;
 use crate::lab::*;
 use crate::pair::Device;
 
-/// A turn of ten seconds that asks nothing.
-const A_WHILE: &str = "compact slowly";
+/// A turn of twenty seconds that asks nothing.
+const A_WHILE: &str = "compact slowly 80";
+/// One that only a stop ends in time.
+const FOR_LONG: &str = "compact slowly 4000";
 /// A turn that soon asks to run a command, and waits for the answer.
-const ASKS: &str = "count to 500 slowly";
+pub const ASKS: &str = "count to 500 slowly";
 
-async fn until_status(device: &Device, chat: &ThreadId, wanted: ThreadStatus) {
+pub async fn until_status(device: &Device, chat: &ThreadId, wanted: ThreadStatus) {
     stored_until(device, chat, &format!("never {wanted:?}"), |status, _| {
         status == wanted
     })
@@ -30,7 +32,7 @@ async fn terminal(lab: &mut Lab) -> TerminalId {
 }
 
 /// Another session in the project's folder, with a chat.
-async fn another_session(lab: &mut Lab) -> ThreadId {
+pub async fn another_session(lab: &mut Lab) -> ThreadId {
     let client = &mut lab.pc.client;
     let made = client.call::<SessionCreate>(SessionCreateParams {
         project_id: lab.project.clone(),
@@ -55,7 +57,8 @@ async fn other_chats_wait_or_stop() {
         ask(&mut lab.pc, &asks, "hello").await;
         let other = lab.new_chat().await;
         ask(&mut lab.pc, &other, "hello").await;
-        send(&mut lab.pc, &other, A_WHILE).await;
+        let waits = running == MoveRunning::Wait;
+        send(&mut lab.pc, &other, if waits { A_WHILE } else { FOR_LONG }).await;
         until_status(&lab.pc, &other, ThreadStatus::Running).await;
 
         let mut way = lab.there();
@@ -72,7 +75,6 @@ async fn other_chats_wait_or_stop() {
 
         params.running = Some(running);
         let begun = way.start(params).await.unwrap();
-        let waits = running == MoveRunning::Wait;
         assert_eq!(begun.phase == MovePhase::Waiting, waits, "{begun:?}");
         way.until(MovePhase::Done).await;
         let items = stored_until(&lab.laptop, &other, "it never rested", |status, _| {

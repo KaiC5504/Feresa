@@ -430,7 +430,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
     core.terminals.start(&core).await?;
     core.threads.start(&core);
     ClaudeUpdates::start(&core);
-    moves::clean_up(&core).await;
+    moves::recover(&core).await;
 
     let instance = InstanceFile {
         port,

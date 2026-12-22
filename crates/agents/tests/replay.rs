@@ -1029,7 +1029,7 @@ fn a_replay_says_which_message_was_stopped_before_claude_started_on_it() {
     let (effects, outgoing) = live.feed.input(Input::Stop);
     live.input(effects, outgoing);
     let run = live.finish();
-    let stopped = Effect::Stopped(ItemId("u1".into()));
+    let stopped = Effect::Stopped(Some(ItemId("u1".into())));
 
     let rebuilt = replay(&run.tag, &run.records, sent).unwrap();
     assert_eq!(rebuilt.given, [ItemId("u1".into())]);

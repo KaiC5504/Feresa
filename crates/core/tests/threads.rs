@@ -3602,7 +3602,11 @@ async fn retry_leaves_out_a_message_the_owner_stopped() {
     let stopped = a.send(&thread_id, "Never mind").await;
     let agent = h.agent().await;
     turn_starts(&agent, "t1").await;
-    agent.output.send(Output::Stopped(stopped)).await.unwrap();
+    agent
+        .output
+        .send(Output::Stopped(Some(stopped)))
+        .await
+        .unwrap();
     agent
         .emit(ThreadEvent::TurnEnded {
             turn_id: TurnId("t1".into()),
@@ -5305,7 +5309,7 @@ async fn a_message_the_agent_dropped_is_given_again_unless_the_owner_stopped_it(
     let behind = a.send(&thread_id, "Then test it").await;
     agent.message().await;
     for output in [
-        Output::Stopped(stopped.clone()),
+        Output::Stopped(Some(stopped.clone())),
         Output::Dropped(behind.clone()),
     ] {
         agent.output.send(output).await.unwrap();
@@ -5610,6 +5614,48 @@ impl Mapped {
         self.a.call::<ThreadStop>(params).await.unwrap();
     }
 
+    async fn status(&mut self) -> ThreadStatus {
+        self.a.open(&self.thread_id).await.thread.status
+    }
+
+    /// The chat is over with what the owner stopped: it is idle, no agent was started for it, and
+    /// the next message goes to a new one alone.
+    async fn is_done(&mut self, case: &str) {
+        let deadline = tokio::time::Instant::now() + TIMEOUT;
+        while self.status().await != ThreadStatus::Idle {
+            assert!(tokio::time::Instant::now() < deadline, "not idle: {case}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(self.clis.try_recv().is_err(), "an agent started: {case}");
+        let chat = self.a.open(&self.thread_id).await;
+        assert_eq!(
+            messages_of(&chat.items),
+            [("Hello", false), ("Build it", false)],
+            "{case}"
+        );
+        let mut next = {
+            self.send("Go on").await;
+            self.cli().await
+        };
+        assert!(!next.spec.continue_interrupted, "{case}");
+        assert_eq!(next.message().await.0, "Go on", "{case}");
+        self.a.sync().await;
+        next.no_message();
+    }
+
+    /// Has the next agent carry on a turn that answers "Build it".
+    async fn resuming(&mut self, mut cli: Cli) -> Cli {
+        self.send("Build it").await;
+        let (_, uuid) = cli.message().await;
+        cli.starts_on(&uuid);
+        cli.answers("Building");
+        self.a.thread_events_until(is_answer).await;
+        drop(cli);
+        let next = self.cli().await;
+        assert!(next.spec.continue_interrupted);
+        next
+    }
+
     /// Ends the agent, and opens the chat again where that takes the owner to look at it.
     async fn ends(&mut self, end: End, cli: Cli) {
         match end {
@@ -5634,6 +5680,11 @@ impl Mapped {
     async fn stop(self) {
         self.h.stop().await;
     }
+}
+
+fn is_answer(event: &ThreadEvent) -> bool {
+    matches!(event, ThreadEvent::Upsert { item }
+        if matches!(item.body, ItemBody::AssistantText { .. }))
 }
 
 /// Send now interrupts what runs, and is no stop of the message before the one it is for.
@@ -5863,4 +5914,89 @@ async fn a_message_dropped_for_the_one_behind_it_is_given_again() {
     turn_ends(&agent, "t2").await;
     assert_eq!(agent.message().await.0, first);
     h.stop().await;
+}
+
+#[tokio::test]
+async fn a_stopped_turn_with_nothing_behind_it_is_over_however_its_agent_ends() {
+    for end in ENDS {
+        for (begun, answered) in [(false, false), (true, false), (true, true)] {
+            let case = format!("{end:?}, begun: {begun}, answered: {answered}");
+            let (mut lab, mut cli) = Mapped::new().await;
+            lab.send("Build it").await;
+            let (_, uuid) = cli.message().await;
+            if begun {
+                cli.starts_on(&uuid);
+            }
+            if answered {
+                cli.answers("Building");
+                lab.a.thread_events_until(is_answer).await;
+            }
+            lab.stop_turn().await;
+            cli.next(|line| line["request"]["subtype"] == "interrupt")
+                .await;
+            lab.ends(end, cli).await;
+            lab.is_done(&case).await;
+            lab.stop().await;
+        }
+    }
+}
+
+/// Also when Claude Code starts on the turn all the same.
+#[tokio::test]
+async fn a_turn_stopped_as_it_is_carried_on_is_over_however_its_agent_ends() {
+    for end in ENDS {
+        for starts in [false, true] {
+            let case = format!("{end:?}, starts: {starts}");
+            let (mut lab, cli) = Mapped::new().await;
+            let mut resumed = lab.resuming(cli).await;
+            lab.stop_turn().await;
+            resumed
+                .next(|line| line["request"]["subtype"] == "interrupt")
+                .await;
+            if starts {
+                resumed.starts_on("its own");
+                resumed.answers("Building on");
+                lab.a
+                    .thread_events_until(|event| {
+                        matches!(event, ThreadEvent::Upsert { item }
+                            if matches!(&item.body, ItemBody::AssistantText { text, .. }
+                                if text == "Building on"))
+                    })
+                    .await;
+            }
+            lab.ends(end, resumed).await;
+            lab.is_done(&case).await;
+            lab.stop().await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn one_stop_ends_an_agent_that_crashes_each_time_it_is_resumed() {
+    let (mut lab, cli) = Mapped::new().await;
+    drop(lab.resuming(cli).await);
+    let again = lab.cli().await;
+    assert!(again.spec.continue_interrupted);
+    lab.stop_turn().await;
+    drop(again);
+    lab.is_done("crashing").await;
+    lab.stop().await;
+}
+
+/// The owner wants the message, only not the turn before it.
+#[tokio::test]
+async fn a_message_sent_after_the_stop_of_a_resumed_turn_goes_to_the_next_agent() {
+    for end in ENDS {
+        let (mut lab, cli) = Mapped::new().await;
+        let resumed = lab.resuming(cli).await;
+        lab.stop_turn().await;
+        lab.send("Go on").await;
+        lab.ends(end, resumed).await;
+        let mut next = lab.cli().await;
+        assert!(!next.spec.continue_interrupted, "{end:?}");
+        assert_eq!(next.message().await.0, "Go on", "{end:?}");
+        lab.a.sync().await;
+        next.no_message();
+        lab.stop().await;
+    }
 }

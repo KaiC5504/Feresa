@@ -113,6 +113,18 @@ enum Work {
     CarryOn(Option<ItemId>),
     /// In a turn, with the message it has said nothing to yet.
     Turn(Option<ItemId>),
+    /// At what the owner stopped, until the turn's end says that it is over.
+    Stopped(Halted),
+}
+
+/// What the agent was at as the owner stopped it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Halted {
+    /// Asked to start on this message.
+    Before(ItemId),
+    Turn,
+    /// Asked to carry a turn on.
+    CarryOn,
 }
 
 struct ThreadTask {
@@ -423,6 +435,7 @@ impl ThreadTask {
             }
         };
         let control = child.control.clone();
+        let resumed = tag.start.continue_interrupted;
         let reattached = driver
             .reattach(Reattach {
                 child,
@@ -463,8 +476,14 @@ impl ThreadTask {
             // Other chats may have had newer ones since.
             self.remember_commands(commands, true).await;
         }
+        if resumed {
+            self.work = Work::CarryOn(None);
+        }
         for output in silent {
             self.silent(output).await;
+        }
+        if self.work == Work::CarryOn(None) {
+            self.work = Work::None;
         }
         self.taken_over(given).await;
         self.link = running.link.clone();
@@ -502,7 +521,10 @@ impl ThreadTask {
         match output {
             Output::Event(ThreadEvent::TurnStarted { turn_id }) => {
                 self.turn = Some(turn_id);
-                self.work = Work::Turn(None);
+                self.work = match self.work {
+                    Work::Stopped(Halted::CarryOn) => Work::Stopped(Halted::Turn),
+                    _ => Work::Turn(None),
+                };
                 self.cut_off = false;
             }
             Output::Event(ThreadEvent::TurnEnded { outcome, usage, .. }) => {
@@ -518,6 +540,9 @@ impl ThreadTask {
                 }
             }
             Output::Taken(id) => self.started_on(&id),
+            Output::Stopped(None) => self.stopped(None).await,
+            Output::Stopped(Some(id)) => self.work = Work::Stopped(Halted::Before(id)),
+            Output::Commands(_) if self.carrying_on() => self.work = Work::None,
             Output::AgentSession(id) => self.remember_session(Some(id)).await,
             Output::Context(report) => {
                 if report.is_some() {
@@ -526,7 +551,6 @@ impl ThreadTask {
             }
             Output::Event(_)
             | Output::Dropped(_)
-            | Output::Stopped(_)
             | Output::Mark(_)
             | Output::Exited(_)
             | Output::Program(_)
@@ -547,8 +571,9 @@ impl ThreadTask {
         matches!(self.work, Work::Turn(_) | Work::CarryOn(_))
     }
 
+    /// Started to carry a turn on that has not started yet, stopped or not.
     fn carrying_on(&self) -> bool {
-        matches!(self.work, Work::CarryOn(_))
+        matches!(self.work, Work::CarryOn(_) | Work::Stopped(Halted::CarryOn))
     }
 
     async fn command(&mut self, command: Command) {
@@ -617,13 +642,16 @@ impl ThreadTask {
                 let _ = reply.send(self.retry().await);
             }
             Command::Stop { reply } => {
-                let result = match self.agent {
-                    Some(_) => {
-                        if self.carrying_on() {
-                            self.work = Work::CarryOn(None);
-                            self.unqueue(None).await;
+                let result = match &self.agent {
+                    Some(agent) => {
+                        let ended = agent.input.is_closed();
+                        let passed = self.pass(Input::Stop);
+                        if passed.is_ok() || ended {
+                            self.stop_work().await;
+                            Ok(Empty {})
+                        } else {
+                            passed
                         }
-                        self.pass(Input::Stop)
                     }
                     None => Ok(Empty {}),
                 };
@@ -759,7 +787,7 @@ impl ThreadTask {
             Some(Output::AgentSession(id)) => self.remember_session(Some(id)).await,
             Some(Output::Taken(item_id)) => self.taken(&item_id).await,
             Some(Output::Dropped(item_id)) => self.dropped(&item_id).await,
-            Some(Output::Stopped(item_id)) => self.stopped(&item_id).await,
+            Some(Output::Stopped(message)) => self.stopped(message).await,
             Some(Output::Context(report)) => {
                 if report.is_some() {
                     self.context = report;
@@ -817,7 +845,8 @@ impl ThreadTask {
                 match &mut self.work {
                     Work::None => self.work = Work::Turn(None),
                     Work::CarryOn(unanswered) => self.work = Work::Turn(unanswered.take()),
-                    Work::Asked(_) | Work::Turn(_) => {}
+                    Work::Stopped(halted @ Halted::CarryOn) => *halted = Halted::Turn,
+                    Work::Asked(_) | Work::Turn(_) | Work::Stopped(_) => {}
                 }
                 self.set_idle(false);
             }
@@ -1012,13 +1041,14 @@ impl ThreadTask {
         let turn = self.mid_turn();
         let unanswered = match &self.work {
             Work::Turn(unanswered) | Work::CarryOn(unanswered) => unanswered.clone(),
-            Work::None | Work::Asked(_) => None,
+            Work::None | Work::Asked(_) | Work::Stopped(_) => None,
         };
         let waiting = if conversation_gone {
             self.unread.clear();
             false
         } else {
-            self.take_back().await || self.clogged.is_some()
+            let given = self.take_back().await;
+            given || self.clogged.is_some() || (was_busy && !self.queued().is_empty())
         };
         self.work = Work::None;
         self.cut_off = false;
@@ -1034,6 +1064,7 @@ impl ThreadTask {
         if turn || waiting {
             return self.carry_on(cut, turn, unanswered).await;
         }
+        self.turn_closed().await;
         if !matches!(self.state.status, ThreadStatus::Idle | ThreadStatus::Failed) {
             self.set_status(ThreadStatus::Idle).await;
         }
@@ -2161,15 +2192,24 @@ impl ThreadTask {
 
     async fn close_down(&mut self) {
         self.settle().await;
-        if !self.unread.is_empty() || self.clogged.is_some() {
+        let waits = !self.unread.is_empty() || self.clogged.is_some();
+        if waits {
             // What it started on in its last moments must not go to the next agent too.
             self.end_agent(QUIT_WAIT).await;
+        }
+        if waits || matches!(self.work, Work::Stopped(_)) {
             let resumable = self.mid_turn() && self.agent_session_id.is_some();
             self.take_back().await;
             let failed = self.state.status == ThreadStatus::Failed;
-            if !resumable && !failed && !self.queued().is_empty() {
-                // The next core makes the start this one did not see through.
-                self.set_status(ThreadStatus::Starting).await;
+            if !resumable && !failed {
+                self.turn_closed().await;
+                let status = if self.queued().is_empty() {
+                    ThreadStatus::Idle
+                } else {
+                    // The next core makes the start this one did not see through.
+                    ThreadStatus::Starting
+                };
+                self.set_status(status).await;
             }
         }
         self.save().await;

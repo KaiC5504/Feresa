@@ -25,10 +25,16 @@ pub(super) fn tell(
     let chats: Vec<_> = records.threads.iter().map(|it| it.thread.clone()).collect();
     let chosen = goes_on(&chats, prepare.note.thread_id.as_ref());
     let note = note(prepare, plan, landed);
-    let line = match moved_branch(prepare, landed) {
-        Some(moved) => format!("Moved here from {}. {moved}", plan.device),
-        None => format!("Moved here from {}.", plan.device),
-    };
+    let mut line = format!("Moved here from {}.", plan.device);
+    if let Some(moved) = moved_branch(prepare, landed) {
+        line = format!("{line} {moved}");
+    }
+    if !landed.left.is_empty() {
+        let left = landed.left.join(", ");
+        line = format!(
+            "{line} The move could not delete {left}. If Git cannot commit in the session's folder, restart Feresa."
+        );
+    }
     let continue_with = prepare.note.continue_with.as_deref().map(str::trim);
     let continue_with = continue_with.filter(|text| !text.is_empty());
 

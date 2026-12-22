@@ -13,6 +13,7 @@ use tokio::time::sleep;
 
 use super::check::{self, Looked, Ready};
 use super::plan::{Kept, Leaving, Outgoing};
+use super::recover::meet;
 use super::wire::{Announced, Answer, Ask, Found, Note, Part, Prepare};
 use super::{Stopped, broke, conversations, delete_folder, ignored, records, stopped, work};
 use crate::Core;
@@ -387,7 +388,7 @@ async fn carry(
     core.moving.track(leaving.shown());
 
     let prepare = packed.prepare(leaving);
-    match ask(core, leaving, Ask::Prepare(prepare)).await? {
+    match ask(core, leaving, Ask::Prepare(Box::new(prepare))).await? {
         Answer::Prepared(_) => {}
         Answer::Refused(why) => return stopped(why),
         _ => return stopped(format!("{name} gave an answer that makes no sense.")),
@@ -679,10 +680,18 @@ async fn until_answered(core: &Core, leaving: &Leaving, ask: Ask) -> Option<Answ
 }
 
 /// Ends a move that was not handed over: the session goes on here, and the owner hears why.
-async fn fail(core: &Arc<Core>, mut leaving: Leaving, why: String) {
+async fn fail(core: &Arc<Core>, leaving: Leaving, why: String) {
     core.moving.untrack(&leaving.id);
+    if let Some(leaving) = unlock(core, leaving, &why).await {
+        failed(core, leaving, &why).await;
+    }
+}
+
+/// Saves that the move failed, which leaves the session with this device. `None` when that
+/// cannot be saved: the session then stays locked until the next start.
+pub(super) async fn unlock(core: &Arc<Core>, mut leaving: Leaving, why: &str) -> Option<Leaving> {
     leaving.state = MoveState::Cancelled;
-    leaving.plan.why = Some(why.clone());
+    leaving.plan.why = Some(why.to_owned());
     let mut saving = leaving.clone();
     let saved = core.commit(move |db, out| {
         let tx = db.transaction()?;
@@ -698,10 +707,17 @@ async fn fail(core: &Arc<Core>, mut leaving: Leaving, why: String) {
         tx.commit()?;
         Ok(saving)
     });
-    let leaving = match saved.await {
-        Ok(leaving) => leaving,
-        Err(err) => return tracing::error!("cannot end a move that failed: {err:#}"),
-    };
+    match saved.await {
+        Ok(leaving) => Some(leaving),
+        Err(err) => {
+            tracing::error!("cannot end a move that failed: {err:#}");
+            None
+        }
+    }
+}
+
+/// Goes on here after a move that failed, and has the other device undo its part.
+pub(super) async fn failed(core: &Arc<Core>, leaving: Leaving, why: &str) {
     let text = format!(
         "This session could not move to {}. {why} It stays here.",
         leaving.plan.device
@@ -746,7 +762,11 @@ pub(super) async fn tell_of_the_end(core: &Arc<Core>, mut leaving: Leaving) {
     };
     match answer {
         Answer::Cancelled { left } => leaving.plan.notes.extend(left),
-        other => tracing::error!("a cancelled move was answered with {other:?}"),
+        // It has the session running, so the two compare whose copy is the newer one.
+        other => {
+            tracing::warn!("a cancelled move was answered with {other:?}");
+            meet(core, &leaving.device_id).await;
+        }
     }
     leaving.plan.announced = false;
     if let Err(Stopped(why)) = save(core, &mut leaving).await {

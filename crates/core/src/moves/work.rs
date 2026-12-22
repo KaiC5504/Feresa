@@ -27,6 +27,7 @@ use std::time::Duration;
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
+pub use self::index::clear_locks;
 pub use self::landing::{Landed, Landing, LandingPlace, WorkUndo, install, install_recording};
 pub use self::packing::{pack, saved_as, tips};
 pub use self::project::set_up_project;

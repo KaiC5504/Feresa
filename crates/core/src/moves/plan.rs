@@ -47,6 +47,8 @@ pub(super) struct Incoming {
     pub prepare: Option<Prepare>,
     pub target: Option<Target>,
     pub installing: bool,
+    /// Nothing but its undo follows.
+    pub undoing: bool,
     pub landed: Option<Landed>,
     /// Ignored files changed here, which stayed as they were.
     pub stayed: Vec<String>,
@@ -77,6 +79,9 @@ pub(super) struct Landed {
     pub folder: PathBuf,
     pub branch: String,
     pub made_branch: bool,
+    /// What the landing could not clear away after itself.
+    #[serde(default)]
+    pub left: Vec<String>,
 }
 
 /// A move with what this side keeps of it.

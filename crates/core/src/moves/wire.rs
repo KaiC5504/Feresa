@@ -44,7 +44,7 @@ const CHUNK: usize = 256 << 10;
 pub enum Ask {
     Hello(Hello),
     Check(Check),
-    Prepare(Prepare),
+    Prepare(Box<Prepare>),
     Install { move_id: MoveId },
     Go { move_id: MoveId },
     Cancel { move_id: MoveId },

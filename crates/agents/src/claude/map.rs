@@ -13,7 +13,7 @@ use std::sync::Mutex;
 use feresa_protocol::{
     AccountKind, Approval, BATCH_TOOL, Choice, Compacted, Compacting, ContextReport, ContextUse,
     DRAFT_TOOL, Decision, DeltaField, DiffLine, FileChange, FileDiff, Hunk, Item, ItemBody, ItemId,
-    LineKind, McpServer, ModelEfforts, NoticeKind, POST_TOOL, Question, QuestionOption,
+    LineKind, MOVE_TOOL, McpServer, ModelEfforts, NoticeKind, POST_TOOL, Question, QuestionOption,
     QuestionPrompt, RateLimit, RemoteControl, SlashCommand, StepStatus, TaskKind, ThreadEvent,
     ThreadMeta, ThreadStatus, TodoEntry, TodoStatus, ToolKind, ToolResult, ToolStep, TurnId,
     TurnOutcome, UPDATE_TOOL, Usage, draft_id_in,
@@ -56,8 +56,9 @@ pub enum Effect {
     Taken(ItemId),
     /// The CLI dropped a message before it started on it.
     Dropped(ItemId),
-    /// The owner stopped the turn opened for a message before the CLI started on it.
-    Stopped(ItemId),
+    /// The owner's stop went out, with the message the turn was opened for when the CLI had not
+    /// started on it.
+    Stopped(Option<ItemId>),
     /// The CLI's context report, or `None` when it refused to give one.
     Context(Option<ContextReport>),
     /// The version of Claude Code running, from its reply to initialize.
@@ -406,14 +407,13 @@ impl Mapper {
 
     /// The owner stops the running turn, and with it the message it was opened for.
     pub(super) fn stop_turn(&mut self, out: &mut Vec<Effect>) {
-        let Some(turn) = self.turn.as_mut() else {
-            return;
-        };
-        turn.stopped = true;
-        let own = |m: &Waiting| !turn.begun && turn.message.as_ref() == Some(&m.uuid);
-        if let Some(at) = self.waiting.iter().position(own) {
-            out.push(Effect::Stopped(self.waiting.remove(at).item_id));
-        }
+        let own = self.turn.as_mut().and_then(|turn| {
+            turn.stopped = true;
+            let own = |m: &Waiting| !turn.begun && turn.message.as_ref() == Some(&m.uuid);
+            self.waiting.iter().position(own)
+        });
+        let message = own.map(|at| self.waiting.remove(at).item_id);
+        out.push(Effect::Stopped(message));
     }
 
     /// The CLI started on a message. When it is another than the turn was opened for, the CLI let go
@@ -2034,6 +2034,7 @@ fn describe(name: &str, input: &Value) -> (ToolKind, String, Option<String>) {
         "ToolSearch" => (ToolKind::Other, "Load tools".into(), field("query")),
         UPDATE_TOOL => (ToolKind::Mcp, "Changed a draft".into(), None),
         POST_TOOL => (ToolKind::Mcp, "Posted issue".into(), None),
+        MOVE_TOOL => (ToolKind::Mcp, "Move this session".into(), field("device")),
         _ => match name
             .strip_prefix("mcp__")
             .and_then(|rest| rest.split_once("__"))
@@ -2681,7 +2682,7 @@ mod tests {
         effects
             .iter()
             .filter_map(|effect| match effect {
-                Effect::Stopped(id) => Some(id.0.as_str()),
+                Effect::Stopped(Some(id)) => Some(id.0.as_str()),
                 _ => None,
             })
             .collect()

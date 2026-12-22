@@ -1,25 +1,27 @@
 //! The device a session comes to. It changes nothing without keeping the way back first, and
 //! never runs the session without a go for that very move.
 
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
 use feresa_agents::driver::Output;
 use feresa_agents::{Input, ThreadStart};
 use feresa_protocol::{
-    DeviceId, MoveId, NoticeKind, OnProjectChanged, OnSessionChanged, OnThreadChanged, ProjectId,
-    Session, SessionId, ThreadId,
+    DeviceId, MoveId, OnProjectChanged, OnSessionChanged, OnThreadChanged, ProjectId, Session,
+    SessionId,
 };
 use rusqlite::Connection;
-use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
 
 use super::check::{self, NotReady};
 use super::plan::{Coming, Incoming, Kept, Landed, Target};
 use super::records::{Cleared, Records};
-use super::send::{PARTS, goes_on, last_sent};
+use super::send::{PARTS, last_sent};
+use super::undo::{
+    ASIDE, MadeProject, Record, blocking, forget_way_back, give_up, keep_undoing, refs_of, undo,
+};
 use super::wire::{self, Answer, Part, Prepare, Prepared, staging};
 use super::work::{self, Landing, LandingPlace, WorkUndo};
 use super::{Arriving, FilesUndo, Hashes, Stopped, arrival, broke, conversations, delete_folder};
@@ -28,94 +30,18 @@ use crate::Core;
 use crate::git;
 use crate::paths::project_folder;
 use crate::prefs;
-use crate::store::moves::{self as store, MoveRow, MoveState};
+use crate::store::moves::{self as store, MoveState};
 use crate::store::projects::{self, NewProject};
 use crate::store::{devices, is_id, items, sessions, threads};
 use crate::worktrees::{self, path_key};
 
-/// With a tilde, which no part has in its name.
-const WAY_BACK: &str = "undo~.json";
-const ASIDE: &str = "aside~";
 /// How long Claude Code gets to open a conversation, and then to end.
 const OPENING: Duration = Duration::from_secs(60);
 const ENDING: Duration = Duration::from_secs(10);
-/// An undo that a program holding a file open made fail is run again.
-const UNDO_TRIES: usize = 3;
-const UNDO_PAUSE: Duration = Duration::from_secs(1);
 
 const CANCELLED: &str = "This move was cancelled.";
 
-/// How to put this device back as it was, saved before each change.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
-struct WayBack {
-    project: Option<MadeProject>,
-    work: Option<WorkUndo>,
-    ignored: Option<FilesUndo>,
-    conversations: Option<FilesUndo>,
-    files: Option<FilesUndo>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct MadeProject {
-    folder: PathBuf,
-    /// The outermost folder that was not there; `None` when the project's own was, empty.
-    first_new: Option<PathBuf>,
-    /// Every ref it was made with; `None` until it is whole.
-    refs: Option<String>,
-}
-
-#[derive(Clone)]
-struct Record {
-    way_back: Arc<Mutex<WayBack>>,
-    file: PathBuf,
-}
-
-impl Record {
-    /// The one kept in the folder, or an empty one.
-    fn read(staging: &Path) -> anyhow::Result<Record> {
-        let file = staging.join(WAY_BACK);
-        let way_back = match std::fs::read(&file) {
-            Ok(kept) => serde_json::from_slice(&kept).context("the way back cannot be read")?,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => WayBack::default(),
-            Err(err) => return Err(err.into()),
-        };
-        Ok(Record {
-            way_back: Arc::new(Mutex::new(way_back)),
-            file,
-        })
-    }
-
-    fn get(&self) -> WayBack {
-        let way_back = self.way_back.lock();
-        way_back.unwrap_or_else(PoisonError::into_inner).clone()
-    }
-
-    /// On the disk once this returns. Renamed into place, so a crash leaves the one before.
-    fn keep(&self, change: impl FnOnce(&mut WayBack)) -> anyhow::Result<()> {
-        use std::io::Write;
-        let mut way_back = self.way_back.lock();
-        let way_back = way_back.as_deref_mut();
-        let way_back = way_back.map_err(|_| anyhow::anyhow!("the way back broke"))?;
-        change(way_back);
-        let unfinished = self.file.with_extension("tmp");
-        let mut file = std::fs::File::create(&unfinished)?;
-        file.write_all(&serde_json::to_vec(way_back)?)?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&unfinished, &self.file)?;
-        Ok(())
-    }
-}
-
-impl WayBack {
-    fn files(&self) -> impl Iterator<Item = &FilesUndo> {
-        let files = [&self.ignored, &self.conversations, &self.files];
-        files.into_iter().flatten()
-    }
-}
-
-fn refused(why: impl Into<String>) -> Answer {
+pub(super) fn refused(why: impl Into<String>) -> Answer {
     Answer::Refused(why.into())
 }
 
@@ -123,14 +49,12 @@ fn unknown() -> Answer {
     refused("The other device knows nothing of this move.")
 }
 
-async fn blocking<T: Send + 'static>(
-    f: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
-) -> anyhow::Result<T> {
-    tokio::task::spawn_blocking(f).await?
-}
-
 /// The move, when it comes from that device.
-async fn coming(core: &Core, from: &DeviceId, id: &MoveId) -> anyhow::Result<Option<Coming>> {
+pub(super) async fn coming(
+    core: &Core,
+    from: &DeviceId,
+    id: &MoveId,
+) -> anyhow::Result<Option<Coming>> {
     let id = id.clone();
     let coming = core.store.call(move |db| Coming::get(db, &id)).await?;
     Ok(coming.filter(|it| it.device_id == *from))
@@ -204,7 +128,7 @@ async fn make_ready(core: &Arc<Core>, from: DeviceId, prepare: Prepare) -> Resul
             )));
         }
         // The device it comes from sends it anew, so it still has the session.
-        give_up(core, row).await?;
+        give_up(core, &row.id).await?;
     }
 
     let marks = &prepare.marks;
@@ -316,8 +240,8 @@ pub(super) async fn install(core: &Arc<Core>, from: &DeviceId, id: &MoveId) -> A
     let arriving = core.moving.arriving(id);
     let _held = arriving.held.lock().await;
     let mut coming = match coming(core, from, id).await {
-        Ok(Some(coming)) => coming,
-        Ok(None) => return unknown(),
+        Ok(Some(coming)) if !coming.plan.undoing => coming,
+        Ok(_) => return unknown(),
         Err(err) => {
             tracing::error!("cannot look up a move: {err:#}");
             return unknown();
@@ -339,7 +263,8 @@ pub(super) async fn install(core: &Arc<Core>, from: &DeviceId, id: &MoveId) -> A
         },
         Err(Stopped(why)) => {
             if let Err(err) = undo(core, coming).await {
-                tracing::error!("cannot undo a move that failed: {err:#}");
+                tracing::error!("cannot undo a move that failed yet: {err:#}");
+                keep_undoing(core, id);
             }
             refused(why)
         }
@@ -477,14 +402,22 @@ async fn land(core: &Arc<Core>, coming: &mut Coming, arriving: &Arriving) -> Res
     coming.plan.stayed = stayed
         .iter()
         .map(|said| {
-            let file = said.split(" was changed here").next().unwrap_or(said);
-            format!("{file} (changed on {you}, so it stays as it is there)")
+            if let Some((file, _)) = said.split_once(" was changed here") {
+                format!("{file} (changed on {you}, so it stays as it is there)")
+            } else if let Some((folder, _)) = said.split_once(" is left from an earlier move") {
+                format!(
+                    "{folder} (left on {you} from an earlier move, as it may hold files of yours)"
+                )
+            } else {
+                said.clone()
+            }
         })
         .collect();
     coming.plan.landed = Some(Landed {
         folder: landed.folder,
         branch: landed.branch,
         made_branch: landed.made_branch,
+        left: landed.left,
     });
     let mut saving = coming.clone();
     let saved = core.commit(move |db, out| {
@@ -515,11 +448,6 @@ async fn cleared(
     );
     let cleared = core.store.call(move |db| records::clash(db, records));
     Ok(cleared.await?.map_err(Stopped))
-}
-
-async fn refs_of(repo: &Path) -> anyhow::Result<String> {
-    let refs = git::run(repo, &["for-each-ref"]).await?;
-    Ok(String::from_utf8_lossy(&refs).into_owned())
 }
 
 async fn make_project(
@@ -645,8 +573,8 @@ pub(super) async fn go(core: &Arc<Core>, from: &DeviceId, id: &MoveId) -> Answer
     let arriving = core.moving.arriving(id);
     let _held = arriving.held.lock().await;
     let coming = match coming(core, from, id).await {
-        Ok(Some(coming)) => coming,
-        Ok(None) => return unknown(),
+        Ok(Some(coming)) if !coming.plan.undoing => coming,
+        Ok(_) => return unknown(),
         Err(err) => {
             tracing::error!("cannot look up a move: {err:#}");
             return Answer::MoveIs(MoveState::Ready);
@@ -657,7 +585,7 @@ pub(super) async fn go(core: &Arc<Core>, from: &DeviceId, id: &MoveId) -> Answer
         MoveState::Ready => {}
         _ => return unknown(),
     }
-    match arrive(core, coming).await {
+    match arrive(core, coming, 0).await {
         Ok(()) => Answer::Live,
         // The session is this device's by now, so the other one asks until it is live.
         Err(err) => {
@@ -667,10 +595,12 @@ pub(super) async fn go(core: &Arc<Core>, from: &DeviceId, id: &MoveId) -> Answer
     }
 }
 
-/// Makes the session this device's own and starts it.
-async fn arrive(core: &Arc<Core>, coming: Coming) -> anyhow::Result<()> {
+/// Makes the session this device's own and starts it. `above` is how much newer its copy here is
+/// than what was handed over. The caller holds the move.
+pub(super) async fn arrive(core: &Arc<Core>, coming: Coming, above: u64) -> anyhow::Result<()> {
     let prepare = coming.plan.prepare.clone();
-    let prepare = prepare.context("the move was never prepared")?;
+    let mut prepare = prepare.context("the move was never prepared")?;
+    prepare.epoch += above;
     let landed = coming.plan.landed.clone();
     let landed = landed.context("the session never landed")?;
     let target = coming.plan.target.clone();
@@ -713,6 +643,7 @@ async fn arrive(core: &Arc<Core>, coming: Coming) -> anyhow::Result<()> {
             folder: landed.folder,
             branch: landed.branch,
             made_branch: landed.made_branch,
+            left: landed.left,
             undo: record.get().work.context("the landing left no record")?,
         };
         let to_wake = coming.clone();
@@ -732,7 +663,7 @@ async fn arrive(core: &Arc<Core>, coming: Coming) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn wake(core: &Arc<Core>, session: SessionId) {
+pub(super) fn wake(core: &Arc<Core>, session: SessionId) {
     let waking = core.clone();
     core.moving.spawn(async move {
         waking.threads.wake(&waking, &session).await;
@@ -802,270 +733,6 @@ async fn write(
         Ok(tx.commit()?)
     })
     .await
-}
-
-/// Lets go of what was set aside, once nothing is undone any more.
-async fn forget_way_back(core: &Core, id: &MoveId, staging: &Path, record: &Record) {
-    match finish(core, id, record).await {
-        Ok(kept) => {
-            if !kept.is_empty() {
-                tracing::warn!("kept after a move: {}", named(&kept));
-            }
-            clear(staging, &kept).await;
-        }
-        Err(err) => tracing::error!("cannot tidy up after a move yet: {err:#}"),
-    }
-}
-
-/// What must stay of the files set aside, each now where it stays.
-async fn finish(core: &Core, id: &MoveId, record: &Record) -> anyhow::Result<Vec<PathBuf>> {
-    let (way_back, data_dir, id) = (record.get(), core.config.data_dir.clone(), id.clone());
-    blocking(move || {
-        let mut kept = Vec::new();
-        for files in way_back.files() {
-            kept.extend(files.finish(&data_dir, &id)?);
-        }
-        Ok(kept)
-    })
-    .await
-}
-
-fn named(paths: &[PathBuf]) -> String {
-    let paths: Vec<_> = paths.iter().map(|it| it.display().to_string()).collect();
-    paths.join(", ")
-}
-
-/// Deletes the staging folder, all but the files in it that must stay.
-async fn clear(staging: &Path, kept: &[PathBuf]) {
-    if !kept.iter().any(|it| it.starts_with(staging)) {
-        return delete_folder(staging).await;
-    }
-    let staging = staging.to_owned();
-    let cleared = blocking(move || {
-        for entry in std::fs::read_dir(&staging)? {
-            let path = entry?.path();
-            if path.is_file() {
-                std::fs::remove_file(path)?;
-            }
-        }
-        Ok(())
-    });
-    if let Err(err) = cleared.await {
-        tracing::error!("cannot delete what is left of a move: {err:#}");
-    }
-}
-
-pub(super) async fn cancel(core: &Arc<Core>, from: &DeviceId, id: &MoveId) -> Answer {
-    let arriving = core.moving.arriving(id);
-    // An install that is under way ends at its next step.
-    arriving.cancel();
-    let _held = arriving.held.lock().await;
-    let coming = match coming(core, from, id).await {
-        Ok(Some(coming)) => coming,
-        Ok(None) => return Answer::Cancelled { left: Vec::new() },
-        Err(err) => {
-            tracing::error!("cannot look up a move: {err:#}");
-            return Answer::MoveIs(MoveState::Receiving);
-        }
-    };
-    match coming.state {
-        MoveState::Live => return refused("The session runs on the other device already."),
-        MoveState::Undone => {
-            return Answer::Cancelled {
-                left: coming.plan.notes,
-            };
-        }
-        _ => {}
-    }
-    let state = coming.state;
-    match undo(core, coming).await {
-        Ok(left) => Answer::Cancelled { left },
-        Err(err) => {
-            tracing::error!("cannot undo a cancelled move yet: {err:#}");
-            Answer::MoveIs(state)
-        }
-    }
-}
-
-/// Undoes a move that its device has given up for another.
-async fn give_up(core: &Arc<Core>, row: MoveRow) -> anyhow::Result<()> {
-    let arriving = core.moving.arriving(&row.id);
-    arriving.cancel();
-    let _held = arriving.held.lock().await;
-    let id = row.id.clone();
-    let now = core.store.call(move |db| Coming::get(db, &id)).await?;
-    if let Some(coming) = now.filter(|it| it.state != MoveState::Undone) {
-        undo(core, coming).await?;
-    }
-    Ok(())
-}
-
-/// Puts this device back as it was before the move, and answers what had to stay, in sentences
-/// for the owner. After an error it can be run again. The caller holds the move.
-async fn undo(core: &Arc<Core>, mut coming: Coming) -> anyhow::Result<Vec<String>> {
-    core.moving.untrack(&coming.id);
-    let staging = staging(&core.config.data_dir, &coming.id).context("a move with a bad id")?;
-    let reading = staging.clone();
-    let record = blocking(move || Record::read(&reading)).await?;
-    let mut tries = 0;
-    let (left, kept) = loop {
-        tries += 1;
-        match take_out(&record.get()).await {
-            Ok(done) => break done,
-            Err(err) if tries < UNDO_TRIES => {
-                tracing::warn!("undoing a move failed, trying again: {err:#}");
-                tokio::time::sleep(UNDO_PAUSE).await;
-            }
-            Err(err) => return Err(err),
-        }
-    };
-    let aside = finish(core, &coming.id, &record).await?;
-    clear(&staging, &aside).await;
-
-    let you = match &coming.plan.prepare {
-        Some(prepare) => prepare.called.clone(),
-        None => "the other device".into(),
-    };
-    let mut notes = Vec::new();
-    if !left.is_empty() {
-        let left = left.join(", ");
-        notes.push(format!(
-            "Left on {you}, as it was changed there meanwhile: {left}."
-        ));
-    }
-    let kept: Vec<_> = kept
-        .into_iter()
-        .chain(aside.iter().map(|it| it.display().to_string()))
-        .collect();
-    if !kept.is_empty() {
-        notes.push(format!("Kept on {you}: {}.", kept.join(", ")));
-    }
-    for note in &notes {
-        tracing::warn!("after an undone move: {note}");
-    }
-    coming.state = MoveState::Undone;
-    coming.plan.notes = notes.clone();
-    let session = coming.session_id.clone();
-    core.commit(move |db, out| {
-        coming.save(db, out)?;
-        // One that was here before lists its drafts again.
-        if let Some(session) = sessions::get(db, &coming.session_id)? {
-            out.broadcast::<OnSessionChanged>(&session);
-        }
-        Ok(())
-    })
-    .await?;
-    if !notes.is_empty() {
-        let chats = core
-            .store
-            .call(move |db| threads::list(db, &session))
-            .await?;
-        if let Some(chat) = goes_on(&chats, None::<&ThreadId>) {
-            let text = format!("A move back to this device was undone. {}", notes.join(" "));
-            core.threads.say(core, &chat, NoticeKind::Info, text).await;
-        }
-    }
-    Ok(notes)
-}
-
-/// The changes one after the other, the last first: what is left as it was changed since, and
-/// what is kept elsewhere.
-async fn take_out(way_back: &WayBack) -> anyhow::Result<(Vec<String>, Vec<String>)> {
-    let undoing = way_back.clone();
-    let mut left = blocking(move || {
-        let mut left = Vec::new();
-        // The ignored files before the work: removing a worktree deletes those in it.
-        for files in undoing.files() {
-            left.extend(files.undo()?.left);
-        }
-        Ok(left)
-    })
-    .await?;
-    let mut kept = Vec::new();
-    if let Some(undo) = &way_back.work {
-        let undone = work::undo(undo).await?;
-        left.extend(undone.left);
-        kept.extend(undone.kept);
-    }
-    if let Some(made) = &way_back.project
-        && let Some(stays) = delete_project(made).await?
-    {
-        left.push(stays);
-    }
-    Ok((left, kept))
-}
-
-/// Deletes the project the move made, or names it when something was done in it since.
-async fn delete_project(made: &MadeProject) -> anyhow::Result<Option<String>> {
-    let folder = &made.folder;
-    if folder.exists() {
-        if let Some(refs) = &made.refs {
-            let status = ["status", "--porcelain", "--ignored"];
-            let untouched =
-                refs_of(folder).await? == *refs && git::run(folder, &status).await?.is_empty();
-            if !untouched {
-                return Ok(Some(format!("the folder {}", folder.display())));
-            }
-        }
-        delete_folder(folder).await;
-        anyhow::ensure!(!folder.exists(), "{} is in use", folder.display());
-    }
-    let made = made.clone();
-    blocking(move || {
-        let Some(first) = &made.first_new else {
-            std::fs::create_dir_all(&made.folder)?;
-            return Ok(());
-        };
-        let parents = made.folder.ancestors().skip(1);
-        for parent in parents.take_while(|it| it.starts_with(first)) {
-            // Only while nothing else is in it.
-            if std::fs::remove_dir(parent).is_err() {
-                break;
-            }
-        }
-        Ok(())
-    })
-    .await?;
-    Ok(None)
-}
-
-/// Clears what a core that did not end by itself left of moves that are over.
-pub(super) async fn tidy(core: &Arc<Core>) -> anyhow::Result<()> {
-    let incoming = core.config.data_dir.join("incoming");
-    let folders = blocking(move || {
-        let folders = match std::fs::read_dir(&incoming) {
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            folders => folders?,
-        };
-        let folders = folders.flatten().map(|it| it.path());
-        Ok(folders.filter(|it| it.is_dir()).collect())
-    })
-    .await?;
-    for folder in folders {
-        let Some(id) = folder.file_name().and_then(|it| it.to_str()) else {
-            continue;
-        };
-        let id = MoveId(id.to_owned());
-        let of = id.clone();
-        let row = core.store.call(move |db| store::get(db, &of)).await?;
-        let (state, session) = row.map(|row| (row.state, row.session_id)).unzip();
-        match state {
-            // Before the row is saved nothing but the folder is made.
-            None => delete_folder(&folder).await,
-            Some(state @ (MoveState::Live | MoveState::Undone)) => {
-                let reading = folder.clone();
-                let record = blocking(move || Record::read(&reading)).await?;
-                forget_way_back(core, &id, &folder, &record).await;
-                if state == MoveState::Live
-                    && let Some(session) = session
-                {
-                    wake(core, session);
-                }
-            }
-            Some(_) => {}
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

@@ -301,7 +301,7 @@ async fn a_move_is_refused_in_plain_words() {
     let to = pc.paired_with().await.id;
     let move_id = || MoveId("m".into());
     for ask in [
-        Ask::Prepare(prepare(&move_id())),
+        Ask::Prepare(Box::new(prepare(&move_id()))),
         Ask::Install { move_id: move_id() },
         Ask::Go { move_id: move_id() },
         Ask::Epochs(vec![(SessionId("s".into()), 3)]),

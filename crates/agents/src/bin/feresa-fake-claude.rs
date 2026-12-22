@@ -6,12 +6,13 @@
 //! 10 it asks to run `echo hi` and counts on while the answer is out; once answered it runs the
 //! command and starts a background agent that ends `FAKE_CLAUDE_TASK_MS` (20,000) after it
 //! started. The turn ends at `N` once the answer has come. `compact slowly` compacts the
-//! conversation, which takes 40 intervals. `draft an issue` calls `draft_issue` on the `feresa`
+//! conversation, which takes 40 intervals, or N with `compact slowly N`. `draft an issue` calls `draft_issue` on the `feresa`
 //! server of `--mcp-config`, as Claude Code would, and shows the call and its answer;
-//! `propose a batch` calls `propose_issue_batch` there with issues 1 and 2. Any other
-//! message is answered `ok`, as is the turn a resumed process carries on by itself, which starts
-//! before the answer to `initialize`. Messages sent during a turn wait for it, and are lost when
-//! the process is killed.
+//! `propose a batch` calls `propose_issue_batch` there with issues 1 and 2, and
+//! `move to <device> [wait|stop]` calls `move_session` there. Any other message is
+//! answered `ok`, as is the turn a resumed process carries on by itself, which starts before the
+//! answer to `initialize`. Messages sent during a turn wait for it, and are lost when the process
+//! is killed.
 //!
 //! `-p` starts with an `init` line on the subscription, then answers the title call with a title,
 //! and the issue writer's call (`--json-schema`) with a fixed issue labelled `bug`, `auth` and one
@@ -37,7 +38,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use feresa_agents::claude::folder_name;
-use feresa_protocol::{BATCH_TOOL, DRAFT_TOOL, MCP_SERVER};
+use feresa_protocol::{BATCH_TOOL, DRAFT_TOOL, MCP_SERVER, MOVE_TOOL};
 use serde_json::{Value, json};
 
 const VERSION: &str = "2.1.999";
@@ -310,11 +311,34 @@ fn exchange(
     serde_json::from_str(&line).map_err(io::Error::other)
 }
 
+/// How many intervals `compact slowly` takes.
+fn compaction(text: &str) -> Option<u32> {
+    let text = text.trim().to_ascii_lowercase();
+    match text.strip_prefix("compact slowly")?.trim() {
+        "" => Some(COMPACT_TICKS),
+        ticks => ticks.parse().ok(),
+    }
+}
+
 /// `count to 30 slowly` gives 30.
 fn count_to(text: &str) -> Option<u64> {
     let text = text.trim().to_lowercase();
     let n = text.strip_prefix("count to ")?.strip_suffix(" slowly")?;
     n.trim().parse().ok().filter(|&n| n > 0)
+}
+
+/// What `move to Mac mini stop` calls `move_session` with.
+fn move_to(text: &str) -> Option<Value> {
+    let (asked, rest) = text.trim().split_at_checked("move to ".len())?;
+    if !asked.eq_ignore_ascii_case("move to ") {
+        return None;
+    }
+    Some(match rest.rsplit_once(' ') {
+        Some((device, running @ ("wait" | "stop"))) => {
+            json!({"device": device, "running": running})
+        }
+        _ => json!({"device": rest}),
+    })
 }
 
 fn text_of(content: &Value) -> String {
@@ -617,14 +641,20 @@ impl Fake {
             "index": 0,
             "content_block": {"type": "text", "text": ""},
         })));
-        if message.text.trim().eq_ignore_ascii_case("compact slowly") {
+        if let Some(ticks) = compaction(&message.text) {
             emit(&json!({
                 "type": "system",
                 "subtype": "status",
                 "status": "compacting",
                 "session_id": self.session,
             }));
-            self.compact = Some((turn, Instant::now() + self.interval * COMPACT_TICKS));
+            self.compact = Some((turn, Instant::now() + self.interval * ticks));
+            return;
+        }
+        if let Some(input) = move_to(&message.text) {
+            self.call_feresa(MOVE_TOOL, input);
+            self.delta("Asked.");
+            self.end_turn(&turn, "Asked.", false);
             return;
         }
         match count_to(&message.text) {

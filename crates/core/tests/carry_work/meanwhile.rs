@@ -32,14 +32,16 @@ fn logged(folder: &Path, commit: &str) -> bool {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_commit_made_while_a_new_worktree_is_undone_is_never_lost() {
     for round in 1..=6u64 {
+        // Both ways to commit under both settings.
+        let autocrlf = LINE_ENDS[round as usize / 2 % 2];
         let devices = Devices::with(
             |repo| {
                 for n in 0..1500 {
                     write(repo, &format!("many/{n}.txt"), format!("{n}\n"));
                 }
             },
-            "false",
-            "false",
+            autocrlf,
+            autocrlf,
         );
         let session = devices.worktree("topic");
         let (_, landed) = devices.move_new(&session, "topic").await;
@@ -147,15 +149,18 @@ async fn a_new_name_may_be_close_to_the_old_one() {
     }
 }
 
-/// A session with something staged and two loose files, one changed and one deleted there.
+/// A session with something staged and two loose files, one changed and one deleted there. The
+/// changed one has the line ends an editor gives it under the setting.
 async fn staged_and_loose(devices: &Devices, commit_there: bool) -> (PathBuf, Work, Work) {
     let session = devices.worktree("topic");
+    let windows = git(&session, &["config", "core.autocrlf"]) == "true";
+    let end = if windows { "\r\n" } else { "\n" };
     write(&session, "staged.txt", "staged\n");
     git(&session, &["add", "staged.txt"]);
-    write(&session, "loose.txt", "loose\n");
+    write(&session, "loose.txt", format!("loose{end}"));
     write(&session, "gone.txt", "gone\n");
     let (last, landed) = devices.move_new(&session, "topic").await;
-    write(&landed.folder, "loose.txt", "changed there\n");
+    write(&landed.folder, "loose.txt", format!("changed there{end}"));
     std::fs::remove_file(landed.folder.join("gone.txt")).unwrap();
     if commit_there {
         git(&landed.folder, &["commit", "-q", "-m", "there"]);
@@ -166,8 +171,8 @@ async fn staged_and_loose(devices: &Devices, commit_there: bool) -> (PathBuf, Wo
 
 #[tokio::test]
 async fn a_commit_made_as_a_landing_begins_stops_it() {
-    for commit_there in [true, false] {
-        let devices = Devices::new();
+    for (commit_there, autocrlf) in [(true, "true"), (false, "false")] {
+        let devices = Devices::set(autocrlf);
         let (session, last, work) = staged_and_loose(&devices, commit_there).await;
         let written = || session.join("loose.txt").metadata().unwrap().modified();
         let before = (files(&session), written().unwrap());
@@ -198,58 +203,64 @@ async fn cut_off(devices: &Devices, session: &Path, last: &Work, work: &Work) ->
 
 #[tokio::test]
 async fn files_go_back_under_a_branch_the_owner_moved() {
-    let devices = Devices::new();
-    let (session, last, work) = staged_and_loose(&devices, true).await;
-    let before = files(&session);
-    let record = cut_off(&devices, &session, &last, &work).await;
-    git(&session, &["commit", "-q", "-m", "the owner's"]);
-    let commit = git(&session, &["rev-parse", "HEAD"]);
-    undo(&record).await.unwrap();
-    assert_eq!(files(&session), before);
-    assert_eq!(git(&session, &["rev-parse", "topic"]), commit);
-    assert_eq!(status(&session), ["", "?? gone.txt", "?? loose.txt"]);
+    for autocrlf in LINE_ENDS {
+        let devices = Devices::set(autocrlf);
+        let (session, last, work) = staged_and_loose(&devices, true).await;
+        let before = files(&session);
+        let record = cut_off(&devices, &session, &last, &work).await;
+        git(&session, &["commit", "-q", "-m", "the owner's"]);
+        let commit = git(&session, &["rev-parse", "HEAD"]);
+        undo(&record).await.unwrap();
+        assert_eq!(files(&session), before);
+        assert_eq!(git(&session, &["rev-parse", "topic"]), commit);
+        assert_eq!(status(&session), ["", "?? gone.txt", "?? loose.txt"]);
+    }
 }
 
 #[tokio::test]
 async fn files_the_owner_committed_since_stay() {
-    let devices = Devices::new();
-    let (session, last, work) = staged_and_loose(&devices, true).await;
-    let record = cut_off(&devices, &session, &last, &work).await;
-    commit_all(&session, "the owner's");
-    let after = files(&session);
-    let undone = undo(&record).await.unwrap();
-    assert_eq!(files(&session)["loose.txt"], after["loose.txt"]);
-    assert!(said(&undone).contains("loose.txt"));
-    let old = format!("{}:loose.txt", undone.kept[0]);
-    assert_eq!(git(&devices.pc, &["show", &old]), "loose");
+    for autocrlf in LINE_ENDS {
+        let devices = Devices::set(autocrlf);
+        let (session, last, work) = staged_and_loose(&devices, true).await;
+        let record = cut_off(&devices, &session, &last, &work).await;
+        commit_all(&session, "the owner's");
+        let after = files(&session);
+        let undone = undo(&record).await.unwrap();
+        assert_eq!(files(&session)["loose.txt"], after["loose.txt"]);
+        assert!(said(&undone).contains("loose.txt"));
+        let old = format!("{}:loose.txt", undone.kept[0]);
+        assert_eq!(git(&devices.pc, &["show", &old]), "loose");
+    }
 }
 
 #[tokio::test]
 async fn what_cannot_go_back_is_kept_where_no_pack_overwrites_it() {
-    let devices = Devices::new();
-    let (session, last, work) = staged_and_loose(&devices, true).await;
-    let record = cut_off(&devices, &session, &last, &work).await;
-    write(&session, "loose.txt", "the owner's\n");
-    let undone = undo(&record).await.unwrap();
-    assert_eq!(files(&session)["loose.txt"], b"the owner's\n");
-    assert_eq!(files(&session)["gone.txt"], b"gone\n");
-    assert!(said(&undone).contains("loose.txt"));
-    devices.send(&session, &devices.laptop).await;
-    let old = format!("{}:loose.txt", undone.kept[0]);
-    assert_eq!(git(&devices.pc, &["show", &old]), "loose");
+    for autocrlf in LINE_ENDS {
+        let devices = Devices::set(autocrlf);
+        let (session, last, work) = staged_and_loose(&devices, true).await;
+        let record = cut_off(&devices, &session, &last, &work).await;
+        write(&session, "loose.txt", "the owner's\n");
+        let undone = undo(&record).await.unwrap();
+        assert_eq!(files(&session)["loose.txt"], b"the owner's\n");
+        assert_eq!(files(&session)["gone.txt"], b"gone\n");
+        assert!(said(&undone).contains("loose.txt"));
+        devices.send(&session, &devices.laptop).await;
+        let old = format!("{}:loose.txt", undone.kept[0]);
+        assert_eq!(git(&devices.pc, &["show", &old]), "loose");
 
-    // The same for a whole place that stays.
-    let devices = Devices::new();
-    let (session, last, work) = staged_and_loose(&devices, true).await;
-    let home = devices
-        .land(&work, &devices.pc, back(&session, &last))
-        .await
-        .unwrap();
-    write(&session, "mine.txt", "mine\n");
-    let undone = undo(&home.undo).await.unwrap();
-    devices.send(&session, &devices.laptop).await;
-    let old = format!("{}:loose.txt", undone.kept[0]);
-    assert_eq!(git(&devices.pc, &["show", &old]), "loose");
+        // The same for a whole place that stays.
+        let devices = Devices::set(autocrlf);
+        let (session, last, work) = staged_and_loose(&devices, true).await;
+        let home = devices
+            .land(&work, &devices.pc, back(&session, &last))
+            .await
+            .unwrap();
+        write(&session, "mine.txt", "mine\n");
+        let undone = undo(&home.undo).await.unwrap();
+        devices.send(&session, &devices.laptop).await;
+        let old = format!("{}:loose.txt", undone.kept[0]);
+        assert_eq!(git(&devices.pc, &["show", &old]), "loose");
+    }
 }
 
 #[tokio::test]

@@ -210,7 +210,8 @@ async fn a_message_not_started_on_is_answered_there_by_itself() {
     let chat = lab.thread.clone();
     ask(&mut lab.pc, &chat, "hello").await;
     let new = lab.new_chat().await;
-    lab.pc_starts_after
+    lab.pc_agents
+        .after_ms
         .store(2000, std::sync::atomic::Ordering::SeqCst);
     let sent = send(&mut lab.pc, &new, "are you there?").await;
 

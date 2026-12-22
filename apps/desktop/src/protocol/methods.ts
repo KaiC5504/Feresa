@@ -90,6 +90,7 @@ import type { ThreadCloseParams } from "./ThreadCloseParams";
 import type { ThreadContextParams } from "./ThreadContextParams";
 import type { ThreadCreateParams } from "./ThreadCreateParams";
 import type { ThreadEventData } from "./ThreadEventData";
+import type { ThreadGetParams } from "./ThreadGetParams";
 import type { ThreadItemsParams } from "./ThreadItemsParams";
 import type { ThreadListParams } from "./ThreadListParams";
 import type { ThreadMarkReadParams } from "./ThreadMarkReadParams";
@@ -125,6 +126,7 @@ export interface Methods {
   "session.delete": { params: SessionDeleteParams; result: SessionDeleted };
   "session.delete_check": { params: SessionDeleteCheckParams; result: DeleteCheck };
   "thread.list": { params: ThreadListParams; result: Array<Thread> };
+  "thread.get": { params: ThreadGetParams; result: Thread };
   "thread.create": { params: ThreadCreateParams; result: Thread };
   "thread.open": { params: ThreadOpenParams; result: ThreadSnapshot };
   "thread.close": { params: ThreadCloseParams; result: Empty };

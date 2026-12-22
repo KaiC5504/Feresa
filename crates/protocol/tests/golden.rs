@@ -570,6 +570,7 @@ fn method_names_are_unique_and_match_the_table() {
         "session.reorder",
         "session.delete",
         "thread.list",
+        "thread.get",
         "thread.create",
         "thread.open",
         "thread.close",

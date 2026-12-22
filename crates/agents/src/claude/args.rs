@@ -58,8 +58,8 @@ pub fn args(spec: &ThreadStart) -> io::Result<Vec<OsString>> {
         args.push("--mcp-config".into());
         args.push(mcp_config(mcp).into());
         // A draft or a proposed batch reaches nobody, so making one never waits for a
-        // permission; posting goes through the chat's permission mode like any other tool. Last,
-        // because the flag takes every value up to the next flag.
+        // permission; posting and moving go through the chat's permission mode like any other
+        // tool. Last, because the flag takes every value up to the next flag.
         args.push("--allowedTools".into());
         args.push(DRAFT_TOOL.into());
         args.push(UPDATE_TOOL.into());
@@ -107,6 +107,20 @@ mod tests {
             .into_iter()
             .map(|arg| arg.into_string().unwrap())
             .collect()
+    }
+
+    #[test]
+    fn the_tool_is_not_pre_allowed() {
+        let spec = ThreadStart {
+            mcp: Some(McpLaunch {
+                command: PathBuf::from("feresa-core.exe"),
+                args: vec!["mcp".into()],
+            }),
+            ..ThreadStart::default()
+        };
+        let args = strings(&spec);
+        assert!(args.iter().any(|a| a == "--allowedTools"));
+        assert!(!args.iter().any(|a| a.contains("move_session")));
     }
 
     #[test]

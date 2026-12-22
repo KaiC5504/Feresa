@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use super::folders::{Git, delete, files_in};
 use super::packing::Bench;
-use super::refs::head_of;
+use super::refs::{git_dirs, head_of};
 use super::{FETCH, LONG, files_of, settled, text, tree_of, trimmed};
 use crate::git;
 use crate::moves::exchange::patiently;
@@ -63,7 +63,11 @@ async fn take_back(folder: &Path, existed: bool, refs: &str) -> anyhow::Result<(
         None => false,
     };
     if !gone {
-        let back = std::fs::rename(&aside, folder);
+        let free = || {
+            anyhow::ensure!(!folder.exists(), "{} is there again", folder.display());
+            Ok(())
+        };
+        let back = patiently(free, || std::fs::rename(&aside, folder)).await;
         let left = if back.is_ok() { folder } else { &aside };
         anyhow::bail!(
             "the project was not made, and {} may hold something else too",
@@ -83,7 +87,9 @@ async fn refs_of(folder: &Path) -> anyhow::Result<String> {
         "--format=%(refname) %(objectname) %(symref)",
     ];
     let refs = trimmed(&git::run(folder, &args).await?);
-    let head = head_of(&folder.join(".git")).await.unwrap_or_default();
+    let head = head_of(&folder.join(".git"))
+        .await
+        .with_context(|| format!("git cannot say what {} is on", folder.display()))?;
     Ok(format!("{refs}\n{head}"))
 }
 
@@ -94,6 +100,10 @@ async fn only_the_project(folder: &Path, refs: &str) -> anyhow::Result<Option<Ve
     let git_dir = folder.join(".git");
     if files.is_empty() && !git_dir.exists() {
         return Ok(Some(files));
+    }
+    // A worktree added from it has its repository here.
+    if git_dirs(folder).await?.len() > 1 {
+        return Ok(None);
     }
     // A commit taken back since is only in a log.
     let logged = ["log", "--format=%H", "--reflog", "--not", "--all"];
@@ -268,6 +278,7 @@ mod tests {
             (&[&["switch", "-q", "--detach"]], true),
             (&[&["stash", "push", "-q", "-u"]], true),
             (&[&["rm", "-q", "--cached", "a.txt"]], true),
+            (&[&["worktree", "add", "-q", "--detach", "../theirs"]], true),
         ] {
             let dir = tempfile::tempdir().unwrap();
             let folder = dir.path().join("app");

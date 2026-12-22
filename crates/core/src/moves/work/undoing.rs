@@ -19,12 +19,12 @@ use crate::worktrees;
 pub struct Undone {
     /// What stays, changed or made since the landing: a folder, a file, a branch or a setting.
     pub left: Vec<String>,
-    /// Refs that hold commits a branch no longer has.
+    /// Refs that hold what an old place had before the landing and has not got back.
     pub kept: Vec<String>,
 }
 
 /// Puts the repository back as it was before the landing. Doing it again, or after a landing
-/// that never began, changes nothing.
+/// that never began, changes nothing. The landing itself must have ended.
 pub async fn undo(undo: &WorkUndo) -> anyhow::Result<Undone> {
     git::with_limit(LONG, take_out(undo)).await
 }
@@ -48,17 +48,24 @@ pub(super) fn the_folder(folder: &Path) -> String {
     format!("the folder {}", folder.display())
 }
 
+/// Whether the landing came as far as this step. Where git's folder for the place is gone, and the
+/// mark with it, only what is there now can tell, so this says yes.
+fn stepped(undo: &WorkUndo, git_dir: Option<&Path>, step: Step) -> anyhow::Result<bool> {
+    git_dir.map_or(Ok(true), |git_dir| mark::has(git_dir, &undo.id, step))
+}
+
 /// Names a folder that stays, and all that stays with it.
 pub(super) async fn stays(
     undo: &WorkUndo,
-    git_dir: &Path,
+    git_dir: Option<&Path>,
     undone: &mut Undone,
 ) -> anyhow::Result<()> {
     if undo.folder.exists() {
         undone.left.push(the_folder(&undo.folder));
     }
     branch_stays(undo, git_dir, undone).await?;
-    if mark::has(git_dir, &undo.id, Step::LongPaths)
+    if undo.long_paths.is_some()
+        && stepped(undo, git_dir, Step::LongPaths)?
         && own_long_paths(&undo.repo).await?.as_deref() == Some("true")
     {
         undone.left.push("the setting core.longpaths".into());
@@ -66,14 +73,27 @@ pub(super) async fn stays(
     Ok(())
 }
 
-/// Names the branch if it is not where it was, and what the landing gave it.
-async fn branch_stays(undo: &WorkUndo, git_dir: &Path, undone: &mut Undone) -> anyhow::Result<()> {
+/// Names the branch if it is not where it was or called as it was, and what the landing gave it.
+pub(super) async fn branch_stays(
+    undo: &WorkUndo,
+    git_dir: Option<&Path>,
+    undone: &mut Undone,
+) -> anyhow::Result<()> {
     let (repo, branch) = (undo.repo.as_path(), &undo.branch);
     let now = value_of(repo, &undo.reference()).await?;
-    if now.is_some() && now != undo.branch_was {
+    let old_name = undo.place.as_ref().filter(|place| place.renamed);
+    if let Some(place) = old_name
+        && now.is_some()
+        && stepped(undo, git_dir, Step::Head)?
+    {
+        let old = &place.was.branch;
+        undone
+            .left
+            .push(format!("the branch {branch}, which was {old}"));
+    } else if now.is_some() && now != undo.branch_was {
         undone.left.push(format!("the branch {branch}"));
     }
-    if mark::has(git_dir, &undo.id, Step::Settings) {
+    if stepped(undo, git_dir, Step::Settings)? {
         let (its_line, upstream): (Vec<_>, Vec<_>) = undo
             .settings
             .iter()
@@ -115,12 +135,12 @@ pub(super) async fn put_branch_back(
             && moved_by(repo, &branch, &undo.id).await
             && !used_elsewhere(repo, &branch, own).await?;
         if !ours {
-            branch_stays(undo, git_dir, undone).await?;
+            branch_stays(undo, Some(git_dir), undone).await?;
             return Ok(false);
         }
     }
     // Before the branch, which tells an undo cut off here that this is still to do.
-    if mark::has(git_dir, &undo.id, Step::Settings) {
+    if mark::has(git_dir, &undo.id, Step::Settings)? {
         settings::put_back(repo, &undo.branch, &undo.settings).await?;
     }
     if let Some(fetched) = &undo.fetched {
@@ -140,7 +160,7 @@ pub(super) async fn put_long_paths_back(
     let Some(setting) = &undo.long_paths else {
         return Ok(());
     };
-    if !mark::has(git_dir, &undo.id, Step::LongPaths)
+    if !mark::has(git_dir, &undo.id, Step::LongPaths)?
         || own_long_paths(&undo.repo).await?.as_deref() != Some("true")
     {
         return Ok(());
