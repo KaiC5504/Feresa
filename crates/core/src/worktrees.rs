@@ -1015,6 +1015,21 @@ pub async fn delete_leftover(folder: &Path) -> anyhow::Result<bool> {
     Ok(true)
 }
 
+/// The folders of a project's deleted sessions whose files are still there.
+pub fn set_aside_for(project: &Path) -> Vec<PathBuf> {
+    let Some(entries) = worktrees_root(project)
+        .ok()
+        .and_then(|root| std::fs::read_dir(root).ok())
+    else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|folder| is_set_aside(folder))
+        .collect()
+}
+
 fn is_set_aside(folder: &Path) -> bool {
     folder
         .file_name()

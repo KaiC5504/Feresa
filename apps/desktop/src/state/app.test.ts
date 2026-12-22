@@ -853,6 +853,32 @@ describe("app state", () => {
     expect(called(conn, "session.create")).toHaveLength(2);
   });
 
+  it("a_start_never_reuses_a_session_being_deleted", async () => {
+    const conn = createFakeConnection({ projects: [project("p1", "Feresa")], sessions: [], threads: [], snapshots: {} });
+    const request = conn.request.bind(conn);
+    let refuse = true;
+    let release!: () => void;
+    conn.request = async (method, params) => {
+      if (method === "thread.create" && refuse) {
+        refuse = false;
+        throw new Error("No room");
+      }
+      if (method === "session.delete") await new Promise<void>((resolve) => (release = resolve));
+      return request(method, params);
+    };
+    const { state } = start(undefined, conn);
+    await settle();
+    const plain = { worktree: false, agent: "claude" as const, text: "Hi", images: [], mentions: [] };
+    await expect(state.startSession("p1", plain).made).rejects.toThrow("No room");
+    const left = state.sessions()[0]!.id;
+    const deleted = state.deleteSession(left);
+    const again = await state.startSession("p1", plain).made;
+    expect(again.sessionId).not.toBe(left);
+    release();
+    await deleted;
+    expect(state.sessions().map((s) => s.id)).toEqual([again.sessionId]);
+  });
+
   it.each([true, false])("a_delete_whose_answer_is_lost_is_settled_by_the_next_lists", async (done) => {
     const conn = createFakeConnection(fixtures);
     const request = conn.request.bind(conn);

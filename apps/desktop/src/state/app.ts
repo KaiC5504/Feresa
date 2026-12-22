@@ -117,6 +117,8 @@ export interface AppState {
    * core would not. Answers why the branch that was to go is still there, if it is.
    */
   deleteSession(sessionId: string, options?: { deleteBranch: boolean; force: boolean }): Promise<string | undefined>;
+  /** How many deleted sessions the core has not answered for yet. */
+  beingDeleted: Accessor<number>;
   /** What deleting the session would lose. */
   deleteCheck(sessionId: string): Promise<DeleteCheck>;
   newChat(sessionId: string, agent: AgentKind): Promise<void>;
@@ -695,7 +697,9 @@ export function createAppState(conn: Connection, covered: Accessor<boolean> = ()
       const going = sessions.list().filter((s) => s.project_id === projectId && s.worktree?.made_by_feresa);
       const answers = going.flatMap((s) => deleting().get(s.id) ?? []);
       if (answers.length > 0 && (worktree || links.length > 0)) await Promise.allSettled(answers);
-      const leftovers = sessions.list().filter((s) => s.project_id === projectId && leftover(s.id));
+      const leftovers = sessions
+        .list()
+        .filter((s) => s.project_id === projectId && leftover(s.id) && !deleting().has(s.id));
       const left = leftovers.find(
         (s) =>
           !s.archived &&
@@ -1137,7 +1141,7 @@ export function createAppState(conn: Connection, covered: Accessor<boolean> = ()
         forgetSession(sessionId);
         return branch_stays;
       } catch (error) {
-        // The core finishes a delete it was asked for; only its lists tell once the answer is lost.
+        // With the answer lost, only the core's lists tell whether the session went.
         if (error instanceof NotConnected) await new Promise<void>((done) => reloadWaiters.push(done));
         if (sessions.list().some((s) => s.id === sessionId)) throw error;
         return undefined;
@@ -1145,6 +1149,8 @@ export function createAppState(conn: Connection, covered: Accessor<boolean> = ()
         setGoing(sessionId);
       }
     },
+
+    beingDeleted: () => deleting().size,
 
     deleteCheck(sessionId) {
       return conn.request("session.delete_check", { session_id: sessionId });

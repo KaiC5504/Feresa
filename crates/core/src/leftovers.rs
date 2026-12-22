@@ -8,7 +8,7 @@ use std::time::Duration;
 use rusqlite::Connection;
 use tokio::time::MissedTickBehavior;
 
-use crate::store::{prefs, sessions};
+use crate::store::{prefs, projects, sessions};
 use crate::{Core, worktrees};
 
 const KEY: &str = "worktrees.leftover";
@@ -52,7 +52,19 @@ pub async fn keep_sweeping(core: Arc<Core>) {
 }
 
 async fn sweep(core: &Core) -> anyhow::Result<()> {
-    let folders = core.store.call(|db| all(db)).await?;
+    let (mut folders, projects) = core
+        .store
+        .call(|db| Ok((all(db)?, projects::list(db)?)))
+        .await?;
+    // A core that ended in the middle of a delete had not written down the folder it set aside.
+    for project in projects {
+        for folder in worktrees::set_aside_for(Path::new(&project.path)) {
+            let folder = folder.to_string_lossy().into_owned();
+            if !folders.contains(&folder) {
+                folders.push(folder);
+            }
+        }
+    }
     for folder in folders {
         let path = folder.clone();
         // A database put back from a backup can have the session again.

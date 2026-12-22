@@ -292,6 +292,9 @@ pub(super) async fn delete(
         .terminals
         .close_session(&ctx.core, &session.id)
         .await?;
+    // One at a time, and asked again: of two sessions deleted from one folder, the last takes it.
+    let removing = ctx.core.worktree_removals.lock().await;
+    let shared = shares_worktree(&ctx.core, &session).await?;
     let Removed { left, branch_stays } = if shared {
         Removed::default()
     } else {
@@ -314,6 +317,7 @@ pub(super) async fn delete(
         })
         .await
         .map_err(internal)?;
+    drop(removing);
     if has_leftover {
         ctx.core.leftover_added.notify_one();
     }

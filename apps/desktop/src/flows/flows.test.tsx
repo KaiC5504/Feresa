@@ -1180,6 +1180,25 @@ describe("deleting a worktree session", () => {
     expect(view.getByRole("option", { selected: true }).textContent).toBe(next);
   });
 
+  it("two_refused_deletes_are_both_told_until_dismissed", async () => {
+    const { conn, view } = show(fixtures);
+    await settle();
+    fail(conn, "session.delete", "Git is busy.");
+    for (const title of [/Windows toast when done/, /Worktree cleanup on delete/]) {
+      const dialog = await ask(view, title);
+      fireEvent.click(dialog.getByRole("button", { name: "Delete session" }));
+      await settle();
+    }
+    fireEvent.contextMenu(view.getByRole("option", { name: /Windows toast when done/ }));
+    fireEvent.click(view.getByRole("menuitem", { name: /^(Pin|Unpin)/ }));
+    await settle();
+    expect(view.getByRole("alert").textContent).toBe(
+      "“Windows toast when done” could not be deleted. Git is busy.\n“Worktree cleanup on delete” could not be deleted. Git is busy.",
+    );
+    fireEvent.click(view.getByRole("button", { name: "Dismiss" }));
+    expect(view.queryByRole("alert")).toBeNull();
+  });
+
   it("the_tick_does_not_delete_a_branch_that_stays", async () => {
     const check = { path: "D:\\wt\\notify", branch: "notify", uncommitted: 0, unbranched: 0, unpushed: 1, merged: false, branch_kept: true };
     const { conn, view } = show({ ...fixtures, deleteChecks: { toast: check } });

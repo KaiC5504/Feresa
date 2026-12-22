@@ -365,6 +365,7 @@ export function App(props: {
           keep: () => ({ sidebarHidden: sidebarHidden(), startIn: startIn() }),
           contentReady,
           attempt: notice.attempt,
+          unread: () => notice.message() !== undefined,
         });
   if (props.updates !== undefined) onCleanup(props.updates.onUpdateAsked(() => void askToUpdate()));
 
