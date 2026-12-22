@@ -149,6 +149,27 @@ pub(super) fn resuming(kind: AgentKind, exit: Option<&Exit>) -> String {
     )
 }
 
+pub(super) fn died_unstarted(kind: AgentKind, exit: Option<&Exit>) -> String {
+    format!(
+        "{} stopped before it started on your message ({}). Starting it again.",
+        agent_name(kind),
+        cause(exit)
+    )
+}
+
+pub(super) fn closed_unstarted(kind: AgentKind) -> String {
+    let name = agent_name(kind);
+    format!("Feresa was closed before {name} started on your message. Starting {name} again.")
+}
+
+/// The agent never started on a message it was given, and was ended for it.
+pub(super) fn passed_over(kind: AgentKind) -> String {
+    format!(
+        "{} did not start on your message. Starting it again.",
+        agent_name(kind)
+    )
+}
+
 pub(super) fn resuming_after_restart(kind: AgentKind) -> String {
     format!(
         "Feresa was closed in the middle of an answer. Starting {} again to carry on.",
@@ -205,6 +226,13 @@ pub(super) fn not_taken(kind: AgentKind) -> String {
     )
 }
 
+pub(super) fn not_answered(kind: AgentKind) -> String {
+    format!(
+        "{} stopped before it answered your message, and may have done part of it. {RETRY}",
+        agent_name(kind)
+    )
+}
+
 pub(super) fn image_missing() -> String {
     "An image from this message is missing; sent the text without it.".to_owned()
 }
@@ -212,6 +240,14 @@ pub(super) fn image_missing() -> String {
 pub(super) fn gave_up(kind: AgentKind, times: u32, exit: Option<&Exit>) -> String {
     format!(
         "{} stopped in the middle of its answer {times} times in a row ({}). Press Retry to carry on from where it stopped.",
+        agent_name(kind),
+        cause(exit)
+    )
+}
+
+pub(super) fn gave_up_unstarted(kind: AgentKind, times: u32, exit: Option<&Exit>) -> String {
+    format!(
+        "{} stopped {times} times in a row before it started on your message ({}). {RETRY}",
         agent_name(kind),
         cause(exit)
     )

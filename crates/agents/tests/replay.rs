@@ -942,3 +942,100 @@ fn replay_speed() {
     assert!(rebuilt.unsent.is_empty());
     assert!(per_100 < 1.0, "{per_100:.2} s per 100 MB");
 }
+
+/// A tape holds each message with the item it is for, and Claude Code's word on it.
+#[test]
+fn a_replay_names_the_messages_claude_had_not_started_on_by_the_save() {
+    let whole = Cuts {
+        out: usize::MAX,
+        echo: usize::MAX,
+        echo_delay: 0,
+        lost_from: u64::MAX,
+    };
+    let mut seen = Vec::new();
+    for name in [
+        "followup-queued.jsonl",
+        "followup-midturn.jsonl",
+        "stop.jsonl",
+    ] {
+        let run = run(&segments(name).remove(0), whole);
+        for mark in &run.marks {
+            let mut unread: Vec<(String, ItemId)> = Vec::new();
+            for record in &run.records {
+                match &record.body {
+                    RecordBody::In { tag, .. } => {
+                        if let InTag::Input {
+                            input: TaggedInput::Send { item_id, uuid },
+                            ..
+                        } = InTag::decode(tag).unwrap()
+                        {
+                            unread.push((uuid, item_id));
+                        }
+                    }
+                    RecordBody::Out { bytes, .. } if record.seq <= mark.position.seq => {
+                        for line in lines_of(bytes) {
+                            if line["type"] == "command_lifecycle" && line["state"] == "started" {
+                                unread.retain(|(uuid, _)| line["command_uuid"] != uuid.as_str());
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let unread: Vec<ItemId> = unread.into_iter().map(|(_, id)| id).collect();
+            let rebuilt = replayed(&run, mark.position, name);
+            assert_eq!(rebuilt.given, unread, "{name} saved at {:?}", mark.position);
+            seen.push(unread.len());
+        }
+    }
+    assert!(seen.contains(&1) && seen.contains(&0), "{seen:?}");
+}
+
+/// The exit ends the queue, and the core still has to know what was in it.
+#[test]
+fn a_replay_through_the_exit_names_what_the_exit_lost() {
+    let mut live = Live::new(&text_turn(), SMALL);
+    let init = live.feed.initialize();
+    live.input(Vec::new(), init);
+    let (effects, outgoing) = live.feed.input(Input::Send {
+        item_id: ItemId("u1".into()),
+        text: "Build it".into(),
+        images: vec![],
+        uuid: "uuid-u1".into(),
+    });
+    live.input(effects, outgoing);
+    live.exit(Some(1));
+    let run = live.finish();
+    for saved in [Position::default(), run.end] {
+        let rebuilt = replay(&run.tag, &run.records, saved).unwrap();
+        assert_eq!(rebuilt.given, [ItemId("u1".into())], "{saved:?}");
+    }
+}
+
+/// Said again to the core that takes the child over, which goes by the chat as it was saved.
+#[test]
+fn a_replay_says_which_message_was_stopped_before_claude_started_on_it() {
+    let mut live = Live::new(&text_turn(), SMALL);
+    let init = live.feed.initialize();
+    live.input(Vec::new(), init);
+    let (effects, outgoing) = live.feed.input(Input::Send {
+        item_id: ItemId("u1".into()),
+        text: "Build it".into(),
+        images: vec![],
+        uuid: "uuid-u1".into(),
+    });
+    live.input(effects, outgoing);
+    let sent = live.feed.position();
+    let (effects, outgoing) = live.feed.input(Input::Stop);
+    live.input(effects, outgoing);
+    let run = live.finish();
+    let stopped = Effect::Stopped(ItemId("u1".into()));
+
+    let rebuilt = replay(&run.tag, &run.records, sent).unwrap();
+    assert_eq!(rebuilt.given, [ItemId("u1".into())]);
+    assert!(rebuilt.live.contains(&stopped), "{:?}", rebuilt.live);
+
+    let rebuilt = replay(&run.tag, &run.records, run.end).unwrap();
+    assert_eq!(rebuilt.given, []);
+    assert!(rebuilt.silent.contains(&stopped), "{:?}", rebuilt.silent);
+}

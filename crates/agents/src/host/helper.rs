@@ -152,7 +152,14 @@ impl ProcessHost for HelperHost {
 
     fn attach(&self, key: &ChildKey, from_seq: u64) -> BoxFuture<'_, io::Result<Child>> {
         let key = key.clone();
-        Box::pin(async move { self.current().attach(key, from_seq, &self.opts.tapes) })
+        Box::pin(async move {
+            // Without its kind: `NotFound`, for a missing helper file, would say that the child is
+            // gone.
+            let conn = self.connection().await.map_err(|err| {
+                io::Error::other(format!("Feresa's helper cannot be reached: {err}"))
+            })?;
+            conn.attach(key, from_seq, &self.opts.tapes)
+        })
     }
 
     fn children(&self) -> Vec<ChildInfo> {
@@ -491,6 +498,12 @@ impl Conn {
                     format!("the child {key} is already attached"),
                 ));
             }
+            if state.ending.values().any(|ending| ending.key == key.0) {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!("the child {key} is being ended"),
+                ));
+            }
             state.unattached.remove(&key.0)
         }
         .ok_or_else(|| {
@@ -519,9 +532,14 @@ impl Conn {
         Ok(made)
     }
 
-    /// Kills the children with these keys, should the helper still run them.
+    /// Kills the children with these keys, should the helper still run them. When this connection
+    /// is lost already, they are left to the next.
     fn end(&self, keys: &[String]) {
         let mut state = self.shared.state();
+        if !state.alive {
+            state.orphans.extend_from_slice(keys);
+            return;
+        }
         for info in &self.welcome.children {
             if keys.contains(&info.key) && state.unattached.remove(&info.key).is_some() {
                 self.shared
@@ -994,6 +1012,41 @@ async fn exited_within(process: &OwnedHandle, wait: Duration) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_connection_lost_before_it_ends_the_orphans_leaves_them_to_the_next() {
+        let (frames, _written) = mpsc::unbounded_channel();
+        let conn = Conn {
+            welcome: Welcome {
+                version: PROTOCOL[1],
+                helper_build: "test".into(),
+                pid: std::process::id(),
+                children: Vec::new(),
+            },
+            process: None,
+            shared: Arc::new(ConnShared {
+                ending_changed: watch::Sender::new(()),
+                outbox: Arc::new(PipeOutbox {
+                    frames: Mutex::new(Some(frames)),
+                }),
+                state: Mutex::new(ConnState {
+                    alive: true,
+                    leaving: false,
+                    replaced: false,
+                    unattached: HashMap::new(),
+                    pending: HashMap::new(),
+                    routes: HashMap::new(),
+                    orphans: Vec::new(),
+                    ending: HashMap::new(),
+                }),
+            }),
+            writer: Mutex::new(None),
+            reader: Mutex::new(None),
+        };
+        conn.shared.lost();
+        conn.end(&["a".into(), "b".into()]);
+        assert_eq!(conn.shared.state().orphans, ["a", "b"]);
+    }
 
     #[test]
     fn the_helper_runs_from_its_file_or_its_renamed_copy() {

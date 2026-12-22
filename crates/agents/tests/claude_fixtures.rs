@@ -51,7 +51,11 @@ impl Replay {
                     self.events.push(event);
                 }
                 Effect::Session(id) => self.sessions.push(id),
-                Effect::Taken(_) | Effect::Program(_) | Effect::Commands(_) => {}
+                Effect::Taken(_)
+                | Effect::Dropped(_)
+                | Effect::Stopped(_)
+                | Effect::Program(_)
+                | Effect::Commands(_) => {}
                 Effect::Context(report) => self.contexts.push(report),
                 Effect::Write(line) => written.push(serde_json::from_str(&line).unwrap()),
             }
@@ -1205,11 +1209,10 @@ fn send_now_interrupts_only_for_a_message_claude_has_not_taken() {
     replay.take(effects);
     let effects = mapper.line(&lifecycle(&first, "cancelled"), 7);
     replay.take(effects);
-    // The host unqueues every message when a turn ends, so starting on it only starts the
-    // next turn.
+    // It starts the next turn.
     let effects = mapper.line(&lifecycle(&urgent, "started"), 7);
     assert!(
-        !effects.iter().any(|e| matches!(e, Effect::Taken(_))),
+        effects.contains(&Effect::Taken(ItemId("u2".into()))),
         "{effects:?}"
     );
     replay.take(effects);

@@ -18,12 +18,13 @@ use feresa_agents::claude::map::{Effect, Mapper};
 use feresa_agents::driver::Output;
 use feresa_agents::{AgentDriver, Exit, Input, Install, Running, ThreadStart};
 use feresa_core::claude_update::{ClaudeReleases, check_claude_code};
+use feresa_core::store::sessions;
 use feresa_core::titles::Titler;
 use feresa_core::{CoreConfig, Drivers, RunningCore, StartError, Stop, base_router, start};
 use feresa_protocol::*;
 use futures_util::future::BoxFuture;
 use futures_util::{SinkExt, StreamExt};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TryRecvError;
@@ -111,6 +112,18 @@ impl Agent {
             .unwrap();
     }
 
+    /// Says it started on a message it was given.
+    async fn takes(&self, id: &ItemId) {
+        self.output.send(Output::Taken(id.clone())).await.unwrap();
+    }
+
+    /// Starts on the next input, which must be a message.
+    async fn takes_next(&mut self) -> ItemId {
+        let (id, ..) = self.message().await;
+        self.takes(&id).await;
+        id
+    }
+
     /// Ends the agent the way the Claude driver does when its program dies mid-turn: it
     /// closes the open turn itself, without usage, then reports the exit.
     async fn die_closing(self, turn: &str) {
@@ -181,7 +194,7 @@ struct Harness {
     dir: tempfile::TempDir,
     _folders: tempfile::TempDir,
     running: Option<RunningCore>,
-    driver: Arc<ScriptedDriver>,
+    driver: Arc<dyn AgentDriver>,
     starts: mpsc::UnboundedReceiver<Agent>,
     session: Session,
     thread: Thread,
@@ -848,7 +861,7 @@ async fn items_survive_a_restart() {
     a.open(&h.thread.id).await;
     a.send(&h.thread.id, "Remember this").await;
     let mut agent = h.agent().await;
-    agent.input().await;
+    agent.takes_next().await;
     agent.session("claude-session-1").await;
     agent
         .emit(ThreadEvent::Meta {
@@ -882,7 +895,7 @@ async fn items_survive_a_restart() {
     assert_eq!(agent.spec.resume.as_deref(), Some("claude-session-1"));
     assert!(!agent.spec.continue_interrupted);
     assert_eq!(agent.spec.model.as_deref(), Some("opus"));
-    agent.input().await;
+    agent.takes_next().await;
     turn_starts(&agent, "t2").await;
     a.thread_events_until(is_status(ThreadStatus::Running))
         .await;
@@ -1163,7 +1176,7 @@ async fn agent_exit_mid_turn_resumes_then_fails_after_three() {
     a.open(&thread_id).await;
     a.send(&thread_id, "Build it").await;
     let mut agent = h.agent().await;
-    agent.input().await;
+    agent.takes_next().await;
     agent.session("s-1").await;
     turn_starts(&agent, "t1").await;
     agent
@@ -1275,7 +1288,7 @@ async fn background_agents_keep_a_chat_working_and_its_agent_alive() {
     a.send(&thread_id, "Map the folders in the background")
         .await;
     let mut agent = h.agent().await;
-    agent.input().await;
+    agent.takes_next().await;
     turn_starts(&agent, "t1").await;
     a.event_where::<OnSessionChanged>(|session| session.status == SessionStatus::Running)
         .await;
@@ -2397,7 +2410,7 @@ async fn turns_cut_off_by_a_stop_resume_when_the_core_starts_without_anyone_open
     a.open(&thread_id).await;
     a.send(&thread_id, "Build it").await;
     let mut agent = h.agent().await;
-    agent.input().await;
+    agent.takes_next().await;
     agent.session("s-1").await;
     turn_starts(&agent, "t1").await;
     a.thread_events_until(is_status(ThreadStatus::Running))
@@ -2449,7 +2462,7 @@ async fn shutdown_stops_the_core_and_leaves_turns_to_resume() {
     a.open(&thread_id).await;
     a.send(&thread_id, "Build it").await;
     let mut agent = h.agent().await;
-    agent.input().await;
+    agent.takes_next().await;
     agent.session("s-1").await;
     turn_starts(&agent, "t1").await;
     a.thread_events_until(is_status(ThreadStatus::Running))
@@ -2505,7 +2518,7 @@ async fn the_socket_answers_while_cut_off_turns_are_still_being_resumed() {
     a.open(&thread_id).await;
     a.send(&thread_id, "Build it").await;
     let mut agent = h.agent().await;
-    agent.input().await;
+    agent.takes_next().await;
     agent.session("s-1").await;
     turn_starts(&agent, "t1").await;
     a.thread_events_until(is_status(ThreadStatus::Running))
@@ -2549,7 +2562,7 @@ async fn a_conversation_claude_no_longer_has_starts_afresh_on_the_next_message()
     a.open(&thread_id).await;
     a.send(&thread_id, "Hello").await;
     let mut agent = h.agent().await;
-    agent.input().await;
+    agent.takes_next().await;
     agent.session("s-1").await;
     answer(&agent, "t1", "Hi").await;
     a.thread_events_until(is_status(ThreadStatus::Idle)).await;
@@ -2597,7 +2610,7 @@ async fn a_failed_turn_without_usage_while_the_agent_lives_ends_the_turn() {
     a.open(&thread_id).await;
     a.send(&thread_id, "Do it").await;
     let mut agent = h.agent().await;
-    agent.input().await;
+    agent.takes_next().await;
     agent.session("s-1").await;
     turn_starts(&agent, "t1").await;
     agent
@@ -2623,7 +2636,7 @@ async fn a_failed_turn_without_usage_while_the_agent_lives_ends_the_turn() {
         ),
         other => panic!("{other:?}"),
     }
-    assert!(matches!(agent.input().await, Input::Send { .. }));
+    assert_eq!(agent.takes_next().await, next);
     answer(&agent, "t2", "Done").await;
     a.thread_events_until(is_status(ThreadStatus::Idle)).await;
 
@@ -2825,7 +2838,7 @@ async fn open_and_items_return_at_most_a_thousand_items() {
 async fn give_up(h: &mut Harness, a: &mut Client, thread_id: &ThreadId) -> Vec<ThreadEventData> {
     a.send(thread_id, "Build it").await;
     let mut agent = h.agent().await;
-    agent.input().await;
+    agent.takes_next().await;
     agent.session("s-1").await;
     turn_starts(&agent, "t1").await;
     agent.die_closing("t1").await;
@@ -2881,6 +2894,400 @@ async fn retry_carries_on_a_turn_that_gave_up() {
     h.stop().await;
 }
 
+/// The crash or the restart ends the agent that had them, which forgets them.
+#[tokio::test]
+async fn messages_behind_a_turn_cut_off_by_a_crash_or_a_restart_are_sent_again() {
+    for restarted in [false, true] {
+        let mut h = harness().await;
+        let mut a = h.client().await;
+        let thread_id = h.thread.id.clone();
+        a.open(&thread_id).await;
+        a.send(&thread_id, "Build it").await;
+        let mut agent = h.agent().await;
+        agent.takes_next().await;
+        agent.session("s-1").await;
+        turn_starts(&agent, "t1").await;
+        a.thread_events_until(is_status(ThreadStatus::Running))
+            .await;
+        let first = a.send(&thread_id, "Then test it").await;
+        assert_eq!(agent.message().await.0, first);
+        if restarted {
+            h.restart().await;
+            drop(agent);
+            a = h.client().await;
+            a.open(&thread_id).await;
+        } else {
+            agent.die_closing("t1").await;
+            a.thread_events_until(is_status(ThreadStatus::Resuming))
+                .await;
+        }
+        let mut resumed = h.agent().await;
+        assert!(resumed.spec.continue_interrupted);
+        // Sent before the resumed turn runs, it still goes after the one before it.
+        let second = a.send(&thread_id, "Then ship it").await;
+        turn_starts(&resumed, "t2").await;
+        assert_eq!(resumed.message().await.0, first, "{restarted}");
+        assert_eq!(resumed.message().await.0, second);
+        let third = a.send(&thread_id, "Then rest").await;
+        assert_eq!(resumed.message().await.0, third);
+        h.stop().await;
+    }
+}
+
+/// A resumed agent that lists its commands with no turn under way has none to carry on.
+#[tokio::test]
+async fn messages_wait_no_longer_for_a_resumed_agent_without_a_turn() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    a.send(&thread_id, "Build it").await;
+    let mut agent = h.agent().await;
+    agent.takes_next().await;
+    agent.session("s-1").await;
+    turn_starts(&agent, "t1").await;
+    agent
+        .emit(ThreadEvent::Upsert {
+            item: text("a1", "Building", false),
+        })
+        .await;
+    a.thread_events_until(is_status(ThreadStatus::Running))
+        .await;
+    let behind = a.send(&thread_id, "Then test it").await;
+    agent.die_closing("t1").await;
+    let mut resumed = h.agent().await;
+    resumed
+        .output
+        .send(Output::Commands(Vec::new()))
+        .await
+        .unwrap();
+    assert_eq!(resumed.message().await.0, behind);
+    turn_starts(&resumed, "t2").await;
+    let next = a.send(&thread_id, "Then ship it").await;
+    assert_eq!(resumed.message().await.0, next, "the first came twice");
+    h.stop().await;
+}
+
+/// Has a first turn, so there is a conversation to resume, and ends it.
+async fn answered_once(h: &mut Harness, a: &mut Client) -> Agent {
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    let first = a.send(&thread_id, "Hello").await;
+    let mut agent = h.agent().await;
+    assert_eq!(agent.message().await.0, first);
+    agent.session("s-1").await;
+    agent.takes(&first).await;
+    answer(&agent, "t1", "Hi").await;
+    a.thread_events_until(is_status(ThreadStatus::Idle)).await;
+    agent
+}
+
+/// The driver opens the turn as it writes the message, so a started turn does not show that Claude
+/// Code has it.
+#[tokio::test]
+async fn a_message_the_agent_died_before_starting_on_goes_to_the_next_one() {
+    for closes_its_turn in [true, false] {
+        let mut h = harness().await;
+        let mut a = h.client().await;
+        let thread_id = h.thread.id.clone();
+        let mut agent = answered_once(&mut h, &mut a).await;
+        let sent = a.send(&thread_id, "Build it").await;
+        assert_eq!(agent.message().await.0, sent);
+        turn_starts(&agent, "t2").await;
+        let behind = a.send(&thread_id, "Then test it").await;
+        assert_eq!(agent.message().await.0, behind);
+        if closes_its_turn {
+            agent.die_closing("t2").await;
+        } else {
+            agent.die().await;
+        }
+        let mut next = h.agent().await;
+        assert_eq!(next.spec.resume.as_deref(), Some("s-1"));
+        assert!(!next.spec.continue_interrupted, "no turn was cut off");
+        assert_eq!(next.message().await.0, sent, "{closes_its_turn}");
+        assert_eq!(next.message().await.0, behind);
+        next.takes(&sent).await;
+        turn_starts(&next, "t3").await;
+        a.sync().await;
+        assert!(next.alive(), "each was given once");
+        h.stop().await;
+    }
+}
+
+/// Between two turns Claude Code still holds them, and the chat looks idle.
+#[tokio::test]
+async fn messages_behind_a_turn_that_ended_outlive_their_agent() {
+    for outcome in [TurnOutcome::Completed, TurnOutcome::Stopped] {
+        let mut h = harness().await;
+        let mut a = h.client().await;
+        let thread_id = h.thread.id.clone();
+        let mut agent = answered_once(&mut h, &mut a).await;
+        let first = a.send(&thread_id, "Build it").await;
+        agent.message().await;
+        agent.takes(&first).await;
+        turn_starts(&agent, "t2").await;
+        let second = a.send(&thread_id, "Then test it").await;
+        let third = a.send(&thread_id, "Then ship it").await;
+        agent
+            .emit(ThreadEvent::TurnEnded {
+                turn_id: TurnId("t2".into()),
+                outcome,
+                usage: Some(usage()),
+            })
+            .await;
+        agent
+            .emit(ThreadEvent::Status {
+                status: ThreadStatus::Idle,
+            })
+            .await;
+        a.thread_events_until(is_status(ThreadStatus::Idle)).await;
+        agent.die().await;
+        let mut next = h.agent().await;
+        assert_eq!(next.message().await.0, second, "{outcome:?}");
+        assert_eq!(next.message().await.0, third);
+        h.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn a_resumed_agent_without_a_turn_leaves_the_chat_idle() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    let mut agent = answered_once(&mut h, &mut a).await;
+    let sent = a.send(&thread_id, "Build it").await;
+    agent.message().await;
+    agent.takes(&sent).await;
+    turn_starts(&agent, "t2").await;
+    agent
+        .emit(ThreadEvent::Upsert {
+            item: text("a2", "Building", false),
+        })
+        .await;
+    agent.die_closing("t2").await;
+    a.thread_events_until(is_status(ThreadStatus::Resuming))
+        .await;
+    let mut resumed = h.agent().await;
+    assert!(resumed.spec.continue_interrupted);
+    list_commands(&resumed, &[]).await;
+    a.thread_events_until(is_status(ThreadStatus::Idle)).await;
+    let next = a.send(&thread_id, "Go on").await;
+    assert_eq!(resumed.message().await.0, next);
+    h.stop().await;
+}
+
+/// Whoever runs the session next finds out, and says so there.
+#[tokio::test]
+async fn a_resumed_agent_without_a_turn_frozen_as_it_says_so_leaves_the_turn_cut_off() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    let mut agent = answered_once(&mut h, &mut a).await;
+    a.send(&thread_id, "Build it").await;
+    agent.takes_next().await;
+    turn_starts(&agent, "t2").await;
+    agent.die_closing("t2").await;
+    let mut resumed = h.agent().await;
+    put(&h, moving()).await;
+    let ending = tokio::spawn(async move {
+        assert_eq!(resumed.input().await, Input::Kill);
+        list_commands(&resumed, &[]).await;
+        resumed.exit_with(1, "").await;
+    });
+    let core = h.running().core.clone();
+    let frozen = core.threads.freeze(&core, &h.session.id).await.unwrap();
+    assert!(frozen[0].cut_off);
+    ending.await.unwrap();
+
+    put(&h, SessionPlace::Here).await;
+    a.open(&thread_id).await;
+    let next = h.agent().await;
+    assert!(next.spec.continue_interrupted);
+    list_commands(&next, &[]).await;
+    a.thread_events_until(is_status(ThreadStatus::Failed)).await;
+    let chat = a.open(&thread_id).await;
+    assert_eq!(
+        messages_of(&chat.items),
+        [("Hello", false), ("Build it", true)]
+    );
+    h.stop().await;
+}
+
+/// The owner wants no answer any more, so the chat does not say that there is none.
+#[tokio::test]
+async fn a_message_stopped_as_its_turn_is_carried_on_is_not_offered_again() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    let mut agent = answered_once(&mut h, &mut a).await;
+    a.send(&thread_id, "Build it").await;
+    agent.takes_next().await;
+    turn_starts(&agent, "t2").await;
+    agent.die_closing("t2").await;
+    let mut resumed = h.agent().await;
+    a.call::<ThreadStop>(ThreadStopParams {
+        thread_id: thread_id.clone(),
+    })
+    .await
+    .unwrap();
+    assert_eq!(resumed.input().await, Input::Stop);
+    list_commands(&resumed, &[]).await;
+    a.thread_events_until(is_status(ThreadStatus::Idle)).await;
+    let next = a.send(&thread_id, "Go on").await;
+    assert_eq!(resumed.message().await.0, next);
+    h.stop().await;
+}
+
+/// The turn it carries on ends with some of them still to be given.
+#[tokio::test]
+async fn messages_a_clogged_agent_did_not_take_are_given_once_it_does() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    let mut agent = answered_once(&mut h, &mut a).await;
+    let sent = a.send(&thread_id, "Build it").await;
+    agent.message().await;
+    agent.takes(&sent).await;
+    turn_starts(&agent, "t2").await;
+    let first = a.send(&thread_id, "Then test it").await;
+    let second = a.send(&thread_id, "Then ship it").await;
+    agent.die_closing("t2").await;
+    a.thread_events_until(is_status(ThreadStatus::Resuming))
+        .await;
+    let mut resumed = h.agent().await;
+    // As many inputs as its queue holds.
+    for _ in 0..256 {
+        a.fire::<ThreadSetMode>(ThreadSetModeParams {
+            thread_id: thread_id.clone(),
+            mode: "plan".into(),
+        })
+        .await;
+    }
+    a.results(256).await;
+    turn_starts(&resumed, "t3").await;
+    a.thread_events_until(is_status(ThreadStatus::Running))
+        .await;
+    a.sync().await;
+    for _ in 0..256 {
+        assert!(matches!(resumed.input().await, Input::SetMode { .. }));
+    }
+    turn_ends(&resumed, "t3").await;
+    assert_eq!(resumed.message().await.0, first);
+    assert_eq!(resumed.message().await.0, second);
+    h.stop().await;
+}
+
+/// The core ends an agent that still has messages and hears it out, so what it started on in its
+/// last moments is not given to the next one.
+#[tokio::test]
+async fn a_core_that_stops_knows_which_messages_its_agent_started_on() {
+    for started_on in [false, true] {
+        let mut h = harness().await;
+        let mut a = h.client().await;
+        let thread_id = h.thread.id.clone();
+        let mut agent = answered_once(&mut h, &mut a).await;
+        let first = a.send(&thread_id, "Build it").await;
+        agent.message().await;
+        agent.takes(&first).await;
+        turn_starts(&agent, "t2").await;
+        a.thread_events_until(is_status(ThreadStatus::Running))
+            .await;
+        let behind = a.send(&thread_id, "Then test it").await;
+        agent.message().await;
+        drop(a);
+        let ending = tokio::spawn(async move {
+            assert_eq!(agent.input().await, Input::Kill);
+            if started_on {
+                agent.takes(&behind).await;
+            }
+            agent.exit_with(1, "").await;
+            behind
+        });
+        h.restart().await;
+        let behind = ending.await.unwrap();
+        let mut resumed = h.agent().await;
+        assert!(resumed.spec.continue_interrupted);
+        turn_starts(&resumed, "t3").await;
+        let mut a = h.client().await;
+        a.open(&thread_id).await;
+        if !started_on {
+            assert_eq!(resumed.message().await.0, behind);
+        }
+        a.sync().await;
+        assert!(resumed.alive(), "given again: {started_on}");
+        h.stop().await;
+    }
+}
+
+/// No turn of its own was cut off, so none is carried on.
+#[tokio::test]
+async fn a_message_its_agent_had_not_started_on_outlives_the_core() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    let mut agent = answered_once(&mut h, &mut a).await;
+    let sent = a.send(&thread_id, "Build it").await;
+    agent.message().await;
+    turn_starts(&agent, "t2").await;
+    a.thread_events_until(is_status(ThreadStatus::Running))
+        .await;
+    drop(a);
+    let ending = tokio::spawn(async move {
+        while agent
+            .input
+            .recv()
+            .await
+            .is_some_and(|input| input != Input::Kill)
+        {}
+        agent.exit_with(0, "").await;
+    });
+    h.restart().await;
+    ending.await.unwrap();
+    let mut next = h.agent().await;
+    assert!(!next.spec.continue_interrupted);
+    assert_eq!(next.message().await.0, sent);
+    h.stop().await;
+}
+
+/// The agent died before it had a conversation, so Retry sends the message whose turn failed, and
+/// not the one the owner was given back.
+#[tokio::test]
+async fn retry_sends_the_message_whose_turn_failed_not_one_refused_since() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    let first = a.send(&thread_id, "Build it").await;
+    let mut agent = h.agent().await;
+    agent.message().await;
+    turn_starts(&agent, "t1").await;
+    a.thread_events_until(is_status(ThreadStatus::Running))
+        .await;
+    agent.input.close();
+    let refused = a
+        .call::<ThreadSend>(ThreadSendParams {
+            thread_id: thread_id.clone(),
+            text: "And this".into(),
+            images: vec![],
+            mentions: vec![],
+            attachments: vec![],
+        })
+        .await;
+    assert_code(refused, ErrorCode::AgentBusy);
+    agent.die_closing("t1").await;
+    a.thread_events_until(is_status(ThreadStatus::Failed)).await;
+    a.call::<ThreadRetry>(ThreadRetryParams {
+        thread_id: thread_id.clone(),
+    })
+    .await
+    .unwrap();
+    let mut agent = h.agent().await;
+    assert_eq!(agent.message().await.0, first);
+    let next = a.send(&thread_id, "Then test it").await;
+    assert_eq!(agent.message().await.0, next, "the refused one came too");
+    h.stop().await;
+}
+
 #[tokio::test]
 async fn retry_without_a_turn_to_carry_on_starts_the_agent_for_the_next_message() {
     let mut h = harness().await;
@@ -2889,7 +3296,7 @@ async fn retry_without_a_turn_to_carry_on_starts_the_agent_for_the_next_message(
     a.open(&thread_id).await;
     a.send(&thread_id, "Hello").await;
     let mut agent = h.agent().await;
-    agent.input().await;
+    agent.takes_next().await;
     // The message was answered, so Retry has nothing to send again.
     answer(&agent, "t1", "Hi").await;
     turn_starts(&agent, "t2").await;
@@ -3190,9 +3597,10 @@ async fn retry_leaves_out_a_message_the_owner_stopped() {
     let mut a = h.client().await;
     let thread_id = h.thread.id.clone();
     a.open(&thread_id).await;
-    a.send(&thread_id, "Never mind").await;
+    let stopped = a.send(&thread_id, "Never mind").await;
     let agent = h.agent().await;
     turn_starts(&agent, "t1").await;
+    agent.output.send(Output::Stopped(stopped)).await.unwrap();
     agent
         .emit(ThreadEvent::TurnEnded {
             turn_id: TurnId("t1".into()),
@@ -3289,6 +3697,21 @@ fn gone_result() -> (String, String) {
     (line, session)
 }
 
+/// What the Claude driver sends the chat for an effect; `None` for what it writes.
+fn said(effect: Effect) -> Option<Output> {
+    Some(match effect {
+        Effect::Write(_) => return None,
+        Effect::Event(event) => Output::Event(event),
+        Effect::Session(id) => Output::AgentSession(id),
+        Effect::Taken(item_id) => Output::Taken(item_id),
+        Effect::Dropped(item_id) => Output::Dropped(item_id),
+        Effect::Stopped(item_id) => Output::Stopped(item_id),
+        Effect::Context(report) => Output::Context(report),
+        Effect::Program(version) => Output::Program(version),
+        Effect::Commands(commands) => Output::Commands(commands),
+    })
+}
+
 /// Plays a resumed start the way the Claude driver maps Claude Code refusing it because the
 /// conversation is gone; any other start is played by the test through `.0`.
 struct GoneDriver(Arc<ScriptedDriver>);
@@ -3306,16 +3729,7 @@ impl AgentDriver for GoneDriver {
         let (input, _) = mpsc::channel(1);
         let (output, output_rx) = mpsc::channel(256);
         let mut mapper = Mapper::new(&spec, "gone");
-        for effect in mapper.line(&line, 0) {
-            let sent = match effect {
-                Effect::Event(event) => Output::Event(event),
-                Effect::Session(id) => Output::AgentSession(id),
-                Effect::Taken(item_id) => Output::Taken(item_id),
-                Effect::Write(_)
-                | Effect::Context(_)
-                | Effect::Program(_)
-                | Effect::Commands(_) => continue,
-            };
+        for sent in mapper.line(&line, 0).into_iter().filter_map(said) {
             output.try_send(sent).unwrap();
         }
         let exit = Exit {
@@ -3353,7 +3767,7 @@ async fn prewarm_does_not_move_the_session_up_the_list() {
         .await
         .unwrap()
         .unwrap();
-    agent.input().await;
+    agent.takes_next().await;
     agent.session(&gone_result().1).await;
     answer(&agent, "t1", "Hi").await;
     a.thread_events_until(is_status(ThreadStatus::Idle)).await;
@@ -4524,7 +4938,7 @@ async fn a_running_chat_moves_to_the_updated_claude_code_once_its_turn_ends() {
         .send(Output::Program("2.1.0".into()))
         .await
         .unwrap();
-    agent.input().await;
+    agent.takes_next().await;
     turn_starts(&agent, "t1").await;
     a.thread_events_until(is_status(ThreadStatus::Running))
         .await;
@@ -4564,5 +4978,887 @@ async fn a_chat_does_not_wait_for_a_winget_update() {
     let mut agent = h.agent().await;
     assert_eq!(agent.message().await.1, "Hello");
     assert_eq!(releases.started_on(), ["2.1.0"]);
+    h.stop().await;
+}
+
+/// Says where the session of the harness's chat runs.
+async fn put(h: &Harness, place: SessionPlace) {
+    let id = h.session.id.clone();
+    let store = &h.running().core.store;
+    store
+        .call(move |db| {
+            let (_, epoch) = sessions::place(db, &id)?.unwrap();
+            sessions::set_place(db, &id, &place, epoch)
+        })
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+fn moving() -> SessionPlace {
+    SessionPlace::Moving {
+        device: "Laptop".into(),
+    }
+}
+
+/// Holds every start until the test ends the update.
+async fn update_begins(
+    h: &Harness,
+    releases: &FakeReleases,
+    updates: &mut Updates,
+    to: &str,
+) -> oneshot::Sender<Result<(), String>> {
+    *releases.latest.lock().unwrap() = to.into();
+    let core = h.running().core.clone();
+    tokio::spawn(async move { check_claude_code(&core).await });
+    update_asked(updates).await
+}
+
+fn text_message(thread_id: &ThreadId, text: &str) -> ThreadSendParams {
+    ThreadSendParams {
+        thread_id: thread_id.clone(),
+        text: text.into(),
+        images: vec![],
+        mentions: vec![],
+        attachments: vec![],
+    }
+}
+
+fn messages_of(items: &[Item]) -> Vec<(&str, bool)> {
+    items
+        .iter()
+        .filter_map(|item| match &item.body {
+            ItemBody::UserMessage { text, queued, .. } => Some((text.as_str(), *queued)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A start can wait minutes for an update, long enough for the session to be locked again.
+#[tokio::test]
+async fn a_held_message_outlives_a_second_lock_during_its_start() {
+    let (releases, mut updates) = FakeReleases::new("2.1.0", "2.1.0");
+    let mut h = Harness::with(|config| releases.install_in(config)).await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    let finish = update_begins(&h, &releases, &mut updates, "2.1.1").await;
+    a.fire::<ThreadSend>(text_message(&thread_id, "First"))
+        .await;
+    a.thread_events_until(is_notice).await;
+    put(&h, moving()).await;
+    finish.send(Ok(())).unwrap();
+    a.results(1).await;
+
+    let finish = update_begins(&h, &releases, &mut updates, "2.1.2").await;
+    put(&h, SessionPlace::Here).await;
+    let mut b = h.client().await;
+    let params = text_message(&thread_id, "Second");
+    let second = tokio::spawn(async move { b.call::<ThreadSend>(params).await });
+    a.thread_events_until(is_notice).await;
+    put(&h, moving()).await;
+    finish.send(Ok(())).unwrap();
+    let second = second.await.unwrap();
+    let chat = a.open(&thread_id).await;
+    assert_eq!(messages_of(&chat.items), [("First", true)]);
+    assert_code(second, ErrorCode::Conflict);
+
+    put(&h, SessionPlace::Here).await;
+    a.open(&thread_id).await;
+    let mut agent = h.agent().await;
+    assert_eq!(agent.message().await.1, "First");
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn a_cut_off_turn_outlives_a_second_lock_during_its_start() {
+    let (releases, mut updates) = FakeReleases::new("2.1.0", "2.1.0");
+    let mut h = Harness::with(|config| releases.install_in(config)).await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    let mut agent = answered_once(&mut h, &mut a).await;
+    let sent = a.send(&thread_id, "Build it").await;
+    agent.message().await;
+    agent.takes(&sent).await;
+    turn_starts(&agent, "t2").await;
+    a.thread_events_until(is_status(ThreadStatus::Running))
+        .await;
+    a.send(&thread_id, "Then test it").await;
+    agent.message().await;
+    put(&h, moving()).await;
+    let ending = tokio::spawn(async move {
+        assert_eq!(agent.input().await, Input::Kill);
+        agent.exit_with(1, "").await;
+    });
+    let core = h.running().core.clone();
+    let frozen = core.threads.freeze(&core, &h.session.id).await.unwrap();
+    assert!(frozen[0].cut_off);
+    ending.await.unwrap();
+
+    let finish = update_begins(&h, &releases, &mut updates, "2.1.1").await;
+    put(&h, SessionPlace::Here).await;
+    let mut b = h.client().await;
+    let params = text_message(&thread_id, "Then ship it");
+    let refused = tokio::spawn(async move { b.call::<ThreadSend>(params).await });
+    a.thread_events_until(|event| {
+        matches!(event, ThreadEvent::Upsert { item }
+            if notice_text(item, NoticeKind::Info).is_some())
+    })
+    .await;
+    put(&h, moving()).await;
+    finish.send(Ok(())).unwrap();
+    assert_code(refused.await.unwrap(), ErrorCode::Conflict);
+
+    put(&h, SessionPlace::Here).await;
+    a.open(&thread_id).await;
+    let mut agent = h.agent().await;
+    assert!(agent.spec.continue_interrupted);
+    turn_starts(&agent, "t3").await;
+    assert_eq!(agent.message().await.1, "Then test it");
+    h.stop().await;
+}
+
+/// The owner sent something else instead of Retry, which leaves out what had failed.
+#[tokio::test]
+async fn a_message_left_behind_by_a_new_one_does_not_wait_for_ever() {
+    let (releases, mut updates) = FakeReleases::new("2.1.0", "2.1.0");
+    let mut h = Harness::with(|config| releases.install_in(config)).await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    a.send(&thread_id, "First").await;
+    let agent = h.agent().await;
+    agent.exit_with(3, "Error: boom").await;
+    a.thread_events_until(is_status(ThreadStatus::Failed)).await;
+
+    let finish = update_begins(&h, &releases, &mut updates, "2.1.1").await;
+    a.fire::<ThreadSend>(text_message(&thread_id, "Second"))
+        .await;
+    a.thread_events_until(is_notice).await;
+    put(&h, moving()).await;
+    finish.send(Ok(())).unwrap();
+    a.results(1).await;
+    let chat = a.open(&thread_id).await;
+    assert_eq!(
+        messages_of(&chat.items),
+        [("First", false), ("Second", true)]
+    );
+    put(&h, SessionPlace::Here).await;
+    a.open(&thread_id).await;
+    let mut agent = h.agent().await;
+    assert_eq!(agent.message().await.1, "Second");
+    h.stop().await;
+}
+
+/// Restarting it as the turn ends would end the messages behind that turn with it.
+#[tokio::test]
+async fn an_agent_on_an_old_claude_code_keeps_going_until_it_has_started_on_every_message() {
+    let (releases, mut updates) = FakeReleases::new("2.1.0", "2.1.0");
+    let mut h = Harness::with(|config| releases.install_in(config)).await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    let mut agent = answered_once(&mut h, &mut a).await;
+    agent
+        .output
+        .send(Output::Program("2.1.0".into()))
+        .await
+        .unwrap();
+    let sent = a.send(&thread_id, "Build it").await;
+    agent.message().await;
+    agent.takes(&sent).await;
+    turn_starts(&agent, "t2").await;
+    let behind = a.send(&thread_id, "Then test it").await;
+    agent.message().await;
+    let finish = update_begins(&h, &releases, &mut updates, "2.1.1").await;
+    finish.send(Ok(())).unwrap();
+    let core = h.running().core.clone();
+    check_claude_code(&core).await;
+    turn_ends(&agent, "t2").await;
+    a.thread_events_until(is_status(ThreadStatus::Idle)).await;
+    a.sync().await;
+    assert!(agent.alive(), "ended with a message in its queue");
+
+    agent.takes(&behind).await;
+    answer(&agent, "t3", "Tested").await;
+    assert_eq!(agent.input().await, Input::Kill);
+    agent.exit_with(0, "").await;
+    let mut next = h.agent().await;
+    a.sync().await;
+    assert!(next.alive(), "a message was given again");
+    h.stop().await;
+}
+
+/// What the chat's events show of its messages: each one's text and whether it waits.
+fn messages_shown(events: &[ThreadEventData]) -> Vec<(&str, bool)> {
+    events
+        .iter()
+        .filter_map(|event| match &event.event {
+            ThreadEvent::Upsert { item } => Some(item),
+            _ => None,
+        })
+        .flat_map(|item| messages_of(std::slice::from_ref(item)))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_message_to_an_idle_chat_never_shows_as_queued() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    // The first starts the agent, the second finds it running.
+    a.fire::<ThreadSend>(text_message(&thread_id, "First"))
+        .await;
+    a.results(1).await;
+    let mut agent = h.agent().await;
+    agent.session("s-1").await;
+    for (turn, text) in [("t1", "First"), ("t2", "Second")] {
+        if turn == "t2" {
+            a.fire::<ThreadSend>(text_message(&thread_id, text)).await;
+            a.results(1).await;
+        }
+        let id = agent.message().await.0;
+        turn_starts(&agent, turn).await;
+        agent.takes(&id).await;
+        turn_ends(&agent, turn).await;
+        let events = a.thread_events_until(is_status(ThreadStatus::Idle)).await;
+        assert_eq!(messages_shown(&events), [(text, false)]);
+    }
+    h.stop().await;
+}
+
+/// Nothing tells it from an agent that is slow, so it gets time; then the message goes to a new
+/// agent, and should that one not start on it either, back to the owner.
+#[tokio::test]
+async fn a_message_no_agent_starts_on_goes_to_one_other_and_then_waits_for_retry() {
+    let mut h = Harness::with(|config| {
+        config.policy.unread_timeout = Duration::from_millis(300);
+    })
+    .await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    let mut agent = answered_once(&mut h, &mut a).await;
+    let sent = a.send(&thread_id, "Build it").await;
+    for again in [false, true] {
+        assert_eq!(agent.message().await.0, sent);
+        turn_starts(&agent, "t2").await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(agent.alive(), "ended in the middle of a turn");
+        turn_ends(&agent, "t2").await;
+        assert_eq!(agent.input().await, Input::Kill);
+        agent.exit_with(1, "").await;
+        if !again {
+            agent = h.agent().await;
+            assert!(!agent.spec.continue_interrupted);
+        }
+    }
+    a.thread_events_until(is_status(ThreadStatus::Failed)).await;
+    h.no_new_agent();
+    let chat = a.open(&thread_id).await;
+    assert_eq!(
+        messages_of(&chat.items),
+        [("Hello", false), ("Build it", true)]
+    );
+    a.call::<ThreadRetry>(ThreadRetryParams { thread_id })
+        .await
+        .unwrap();
+    assert_eq!(h.agent().await.message().await.0, sent);
+    h.stop().await;
+}
+
+/// Its turn is over, but what works in its background would end with it.
+#[tokio::test]
+async fn an_agent_with_background_work_is_not_ended_for_a_message_it_does_not_start_on() {
+    let mut h = Harness::with(|config| {
+        config.policy.unread_timeout = Duration::from_millis(100);
+    })
+    .await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    let mut agent = answered_once(&mut h, &mut a).await;
+    agent.emit(background(1)).await;
+    a.send(&thread_id, "Build it").await;
+    agent.message().await;
+    turn_starts(&agent, "t2").await;
+    turn_ends(&agent, "t2").await;
+    a.thread_events_until(is_status(ThreadStatus::Idle)).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(agent.alive());
+    agent.emit(background(0)).await;
+    assert_eq!(agent.input().await, Input::Kill);
+    h.stop().await;
+}
+
+/// An interrupt can empty the agent's queue. The message the owner stopped stays stopped; one
+/// behind it is given again.
+#[tokio::test]
+async fn a_message_the_agent_dropped_is_given_again_unless_the_owner_stopped_it() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    let mut agent = answered_once(&mut h, &mut a).await;
+    let stopped = a.send(&thread_id, "Build it").await;
+    agent.message().await;
+    turn_starts(&agent, "t2").await;
+    let behind = a.send(&thread_id, "Then test it").await;
+    agent.message().await;
+    for output in [
+        Output::Stopped(stopped.clone()),
+        Output::Dropped(behind.clone()),
+    ] {
+        agent.output.send(output).await.unwrap();
+    }
+    agent
+        .emit(ThreadEvent::TurnEnded {
+            turn_id: TurnId("t2".into()),
+            outcome: TurnOutcome::Stopped,
+            usage: Some(usage()),
+        })
+        .await;
+    assert_eq!(agent.message().await.0, behind);
+    a.sync().await;
+    assert!(agent.alive(), "the stopped one was given again");
+    let chat = a.open(&thread_id).await;
+    assert_eq!(
+        messages_of(&chat.items),
+        [
+            ("Hello", false),
+            ("Build it", false),
+            ("Then test it", false)
+        ]
+    );
+    h.stop().await;
+}
+
+/// Given again it could be dropped again, and so on without end.
+#[tokio::test]
+async fn a_message_dropped_for_no_reason_waits_for_retry() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    let mut agent = answered_once(&mut h, &mut a).await;
+    let sent = a.send(&thread_id, "Build it").await;
+    agent.message().await;
+    turn_starts(&agent, "t2").await;
+    agent
+        .output
+        .send(Output::Dropped(sent.clone()))
+        .await
+        .unwrap();
+    turn_ends(&agent, "t2").await;
+    a.thread_events_until(is_status(ThreadStatus::Failed)).await;
+    agent.exit_with(0, "").await;
+    a.call::<ThreadRetry>(ThreadRetryParams { thread_id })
+        .await
+        .unwrap();
+    assert_eq!(h.agent().await.message().await.0, sent);
+    h.stop().await;
+}
+
+/// From the phone, as a message typed here would.
+#[tokio::test]
+async fn a_turn_started_elsewhere_leaves_out_what_waits_for_retry() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    a.send(&thread_id, "First").await;
+    h.agent().await.exit_with(3, "Error: boom").await;
+    a.thread_events_until(is_status(ThreadStatus::Failed)).await;
+    a.call::<ThreadRemoteControl>(ThreadRemoteControlParams {
+        thread_id: thread_id.clone(),
+        enabled: true,
+    })
+    .await
+    .unwrap();
+    let mut agent = h.agent().await;
+    assert_eq!(agent.input().await, Input::RemoteControl { enabled: true });
+    turn_starts(&agent, "t1").await;
+    a.thread_events_until(is_status(ThreadStatus::Running))
+        .await;
+    a.sync().await;
+    assert!(agent.alive(), "it was given the message");
+    let chat = a.open(&thread_id).await;
+    assert_eq!(messages_of(&chat.items), [("First", false)]);
+    h.stop().await;
+}
+
+/// Each was behind a turn that ended, and shows as sent: the turn that runs is the first's.
+#[tokio::test]
+async fn a_turn_of_a_message_that_waited_is_carried_on_with_the_next_one_behind_it() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    let mut agent = answered_once(&mut h, &mut a).await;
+    a.send(&thread_id, "Build it").await;
+    agent.takes_next().await;
+    turn_starts(&agent, "t2").await;
+    let second = a.send(&thread_id, "Then test it").await;
+    let third = a.send(&thread_id, "Then ship it").await;
+    turn_ends(&agent, "t2").await;
+    agent.takes(&second).await;
+    turn_starts(&agent, "t3").await;
+    agent.die_closing("t3").await;
+    let mut resumed = h.agent().await;
+    assert!(resumed.spec.continue_interrupted, "a turn was cut off");
+    turn_starts(&resumed, "t4").await;
+    assert_eq!(resumed.message().await.0, third);
+    h.stop().await;
+}
+
+/// The Claude driver's mapper between the chat and a Claude Code the test plays line by line.
+struct MappedDriver(mpsc::UnboundedSender<Cli>);
+
+struct Cli {
+    spec: ThreadStart,
+    written: mpsc::UnboundedReceiver<Value>,
+    lines: mpsc::UnboundedSender<Value>,
+}
+
+impl AgentDriver for MappedDriver {
+    fn kind(&self) -> AgentKind {
+        AgentKind::Claude
+    }
+
+    fn start(&self, spec: ThreadStart, _: &str) -> BoxFuture<'static, io::Result<Running>> {
+        let (input_tx, mut input) = mpsc::channel(64);
+        let (output, output_rx) = mpsc::channel(256);
+        let (write, written) = mpsc::unbounded_channel();
+        let (lines, mut line) = mpsc::unbounded_channel::<Value>();
+        let mut mapper = Mapper::new(&spec, &uuid::Uuid::now_v7().to_string());
+        let _ = self.0.send(Cli {
+            spec,
+            written,
+            lines,
+        });
+        tokio::spawn(async move {
+            let _ = write.send(serde_json::from_str(&mapper.initialize()).unwrap());
+            loop {
+                let (effects, over) = tokio::select! {
+                    biased;
+                    input = input.recv() => match input {
+                        None | Some(Input::Kill) => (mapper.exited(0), true),
+                        Some(input) => (mapper.input(input), false),
+                    },
+                    line = line.recv() => match line {
+                        None => (mapper.exited(0), true),
+                        Some(line) => (mapper.line(&line.to_string(), 0), false),
+                    },
+                };
+                for effect in effects {
+                    if let Effect::Write(line) = &effect {
+                        let _ = write.send(serde_json::from_str(line).unwrap());
+                    }
+                    if let Some(said) = said(effect) {
+                        let _ = output.send(said).await;
+                    }
+                }
+                if over {
+                    let exit = Exit {
+                        code: Some(1),
+                        stderr_tail: "it crashed".into(),
+                    };
+                    let _ = output.send(Output::Exited(exit)).await;
+                    return;
+                }
+            }
+        });
+        Box::pin(async move {
+            Ok(Running {
+                input: input_tx,
+                output: output_rx,
+                link: None,
+            })
+        })
+    }
+}
+
+impl Cli {
+    /// The next message or request of this kind it is sent; the ones before it are passed over.
+    async fn next(&mut self, is: impl Fn(&Value) -> bool) -> Value {
+        tokio::time::timeout(TIMEOUT, async {
+            loop {
+                let line = self.written.recv().await.expect("its input was closed");
+                if is(&line) {
+                    return line;
+                }
+            }
+        })
+        .await
+        .expect("nothing like that was written")
+    }
+
+    /// The text and the uuid of the next message.
+    async fn message(&mut self) -> (String, String) {
+        let line = self.next(|line| line["type"] == "user").await;
+        let text = line["message"]["content"][0]["text"].as_str().unwrap();
+        (text.into(), line["uuid"].as_str().unwrap().into())
+    }
+
+    /// Answers the next request of this subtype.
+    async fn replies(&mut self, subtype: &str, response: Value) {
+        let line = self
+            .next(|line| line["request"]["subtype"] == subtype)
+            .await;
+        self.says(json!({"type": "control_response", "response": {
+            "subtype": "success",
+            "request_id": line["request_id"],
+            "response": response,
+        }}));
+    }
+
+    fn says(&self, line: Value) {
+        self.lines.send(line).unwrap();
+    }
+
+    fn starts_on(&self, uuid: &str) {
+        self.says(json!({"type": "command_lifecycle", "command_uuid": uuid, "state": "started"}));
+    }
+
+    fn answers(&self, text: &str) {
+        self.says(
+            json!({"type": "assistant", "session_id": "s-1", "parent_tool_use_id": null,
+            "message": {"id": text, "type": "message", "role": "assistant", "model": "m",
+                "content": [{"type": "text", "text": text}]}}),
+        );
+    }
+
+    fn ends_turn(&self) {
+        self.says(
+            json!({"type": "result", "subtype": "success", "is_error": false,
+            "session_id": "s-1", "usage": {"input_tokens": 1, "output_tokens": 1}}),
+        );
+    }
+
+    /// Nothing more was written to it that counts as a message.
+    fn no_message(&mut self) {
+        while let Ok(line) = self.written.try_recv() {
+            assert_ne!(line["type"], "user", "{line}");
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum End {
+    Death,
+    Quit,
+    Freeze,
+}
+
+const ENDS: [End; 3] = [End::Death, End::Quit, End::Freeze];
+
+/// A chat with one answered turn, whose Claude Code the test plays.
+struct Mapped {
+    h: Harness,
+    a: Client,
+    clis: mpsc::UnboundedReceiver<Cli>,
+    thread_id: ThreadId,
+}
+
+impl Mapped {
+    async fn new() -> (Mapped, Cli) {
+        let (starts, clis) = mpsc::unbounded_channel();
+        let driver: Arc<dyn AgentDriver> = Arc::new(MappedDriver(starts));
+        let mut h = Harness::with(|config| config.drivers.register(driver.clone())).await;
+        h.driver = driver;
+        let a = h.client().await;
+        let thread_id = h.thread.id.clone();
+        let mut lab = Mapped {
+            h,
+            a,
+            clis,
+            thread_id,
+        };
+        lab.a.open(&lab.thread_id).await;
+        lab.send("Hello").await;
+        let mut cli = lab.cli().await;
+        let (_, uuid) = cli.message().await;
+        cli.starts_on(&uuid);
+        cli.answers("Hi");
+        cli.ends_turn();
+        lab.a
+            .thread_events_until(is_status(ThreadStatus::Idle))
+            .await;
+        (lab, cli)
+    }
+
+    async fn cli(&mut self) -> Cli {
+        tokio::time::timeout(TIMEOUT, self.clis.recv())
+            .await
+            .expect("no agent was started")
+            .unwrap()
+    }
+
+    async fn send(&mut self, text: &str) -> ItemId {
+        self.a.send(&self.thread_id, text).await
+    }
+
+    async fn send_now(&mut self, item_id: &ItemId) {
+        let params = ThreadSendNowParams {
+            thread_id: self.thread_id.clone(),
+            item_id: item_id.clone(),
+        };
+        self.a.call::<ThreadSendNow>(params).await.unwrap();
+    }
+
+    async fn stop_turn(&mut self) {
+        let params = ThreadStopParams {
+            thread_id: self.thread_id.clone(),
+        };
+        self.a.call::<ThreadStop>(params).await.unwrap();
+    }
+
+    /// Ends the agent, and opens the chat again where that takes the owner to look at it.
+    async fn ends(&mut self, end: End, cli: Cli) {
+        match end {
+            End::Death => drop(cli),
+            End::Quit => {
+                self.h.restart().await;
+                self.a = self.h.client().await;
+            }
+            End::Freeze => {
+                put(&self.h, moving()).await;
+                let core = self.h.running().core.clone();
+                core.threads
+                    .freeze(&core, &self.h.session.id)
+                    .await
+                    .unwrap();
+                put(&self.h, SessionPlace::Here).await;
+            }
+        }
+        self.a.open(&self.thread_id).await;
+    }
+
+    async fn stop(self) {
+        self.h.stop().await;
+    }
+}
+
+/// Send now interrupts what runs, and is no stop of the message before the one it is for.
+#[tokio::test]
+async fn both_messages_go_to_the_next_agent_when_it_ends_after_send_now() {
+    for end in ENDS {
+        let (mut lab, mut cli) = Mapped::new().await;
+        lab.send("Build it").await;
+        let second = lab.send("Then test it").await;
+        lab.send_now(&second).await;
+        cli.next(|line| line["request"]["subtype"] == "interrupt")
+            .await;
+        lab.ends(end, cli).await;
+
+        let mut next = lab.cli().await;
+        assert!(!next.spec.continue_interrupted, "{end:?}");
+        assert_eq!(next.message().await.0, "Build it", "{end:?}");
+        assert_eq!(next.message().await.0, "Then test it", "{end:?}");
+        lab.a.sync().await;
+        next.no_message();
+        lab.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn a_turn_that_started_after_send_now_is_carried_on() {
+    for end in ENDS {
+        let (mut lab, mut cli) = Mapped::new().await;
+        lab.send("Build it").await;
+        let second = lab.send("Then test it").await;
+        let (_, first_uuid) = cli.message().await;
+        let (_, second_uuid) = cli.message().await;
+        lab.send_now(&second).await;
+        let queued = json!({"still_queued": [first_uuid, second_uuid]});
+        cli.replies("interrupt", queued).await;
+        cli.starts_on(&first_uuid);
+        cli.answers("Building");
+        lab.a
+            .thread_events_until(|event| {
+                matches!(event, ThreadEvent::Upsert { item }
+                    if matches!(item.body, ItemBody::AssistantText { .. }))
+            })
+            .await;
+        lab.ends(end, cli).await;
+
+        let mut next = lab.cli().await;
+        assert!(next.spec.continue_interrupted, "{end:?}");
+        next.starts_on("its own");
+        assert_eq!(next.message().await.0, "Then test it", "{end:?}");
+        lab.a.sync().await;
+        next.no_message();
+        lab.stop().await;
+    }
+}
+
+/// Not even by the next agent, whichever way this one ends.
+#[tokio::test]
+async fn a_message_stopped_before_claude_started_on_it_is_never_given_again() {
+    for end in ENDS {
+        let (mut lab, mut cli) = Mapped::new().await;
+        lab.send("Build it").await;
+        lab.send("Then test it").await;
+        lab.stop_turn().await;
+        cli.next(|line| line["request"]["subtype"] == "interrupt")
+            .await;
+        lab.ends(end, cli).await;
+
+        let mut next = lab.cli().await;
+        assert!(!next.spec.continue_interrupted, "{end:?}");
+        assert_eq!(next.message().await.0, "Then test it", "{end:?}");
+        lab.a.sync().await;
+        next.no_message();
+        let chat = lab.a.open(&lab.thread_id).await;
+        let shown = messages_of(&chat.items);
+        assert_eq!(shown[1], ("Build it", false), "{end:?}");
+        lab.stop().await;
+    }
+}
+
+/// The stop was for the message the turn was opened for, which Claude Code let go of.
+#[tokio::test]
+async fn a_turn_of_the_message_behind_a_stopped_one_is_carried_on() {
+    for end in ENDS {
+        let (mut lab, mut cli) = Mapped::new().await;
+        lab.send("Build it").await;
+        lab.send("Then test it").await;
+        cli.message().await;
+        let (_, second_uuid) = cli.message().await;
+        lab.stop_turn().await;
+        cli.replies("interrupt", json!({"still_queued": [second_uuid]}))
+            .await;
+        cli.starts_on(&second_uuid);
+        cli.answers("Testing");
+        lab.a
+            .thread_events_until(|event| {
+                matches!(event, ThreadEvent::Upsert { item }
+                    if matches!(item.body, ItemBody::AssistantText { .. }))
+            })
+            .await;
+        lab.ends(end, cli).await;
+
+        let mut next = lab.cli().await;
+        assert!(next.spec.continue_interrupted, "{end:?}");
+        lab.a.sync().await;
+        next.no_message();
+        lab.stop().await;
+    }
+}
+
+/// A turn Claude Code runs by itself shows no start until its end.
+#[tokio::test]
+async fn an_agent_at_work_keeps_the_messages_it_has_not_started_on() {
+    let mut h = Harness::with(|config| {
+        config.policy.unread_timeout = Duration::from_secs(1);
+    })
+    .await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    let mut agent = answered_once(&mut h, &mut a).await;
+    a.send(&thread_id, "Build it").await;
+    agent.takes_next().await;
+    turn_starts(&agent, "t2").await;
+    let behind = a.send(&thread_id, "Then test it").await;
+    assert_eq!(agent.message().await.0, behind);
+    turn_ends(&agent, "t2").await;
+    for at in 0..6 {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        agent
+            .emit(ThreadEvent::Upsert {
+                item: text(&format!("report-{at}"), "Still at it", false),
+            })
+            .await;
+    }
+    a.sync().await;
+    assert!(agent.alive(), "ended while it worked");
+    assert_eq!(agent.input().await, Input::Kill);
+    agent.exit_with(1, "").await;
+    assert_eq!(h.agent().await.message().await.0, behind);
+    h.stop().await;
+}
+
+/// The agent may have done part of it, so it is not given again without the owner's word.
+#[tokio::test]
+async fn a_message_no_agent_answered_waits_for_retry() {
+    for end in ENDS {
+        let (mut lab, mut cli) = Mapped::new().await;
+        lab.send("Build it").await;
+        lab.send("Then test it").await;
+        let (_, uuid) = cli.message().await;
+        cli.starts_on(&uuid);
+        lab.a.sync().await;
+        cli.message().await;
+        lab.ends(end, cli).await;
+
+        let mut next = lab.cli().await;
+        assert!(next.spec.continue_interrupted, "{end:?}");
+        next.replies("initialize", json!({"commands": []})).await;
+        lab.a
+            .thread_events_until(is_status(ThreadStatus::Failed))
+            .await;
+        next.no_message();
+        let chat = lab.a.open(&lab.thread_id).await;
+        let said = chat
+            .items
+            .iter()
+            .filter_map(|item| notice_text(item, NoticeKind::Error))
+            .next_back();
+        assert_eq!(
+            said.as_deref(),
+            Some(
+                "Claude Code stopped before it answered your message, and may have done part of it. Retry sends your message again."
+            ),
+            "{end:?}"
+        );
+
+        let params = ThreadRetryParams {
+            thread_id: lab.thread_id.clone(),
+        };
+        lab.a.call::<ThreadRetry>(params).await.unwrap();
+        let mut last = lab.cli().await;
+        assert!(!last.spec.continue_interrupted, "{end:?}");
+        assert_eq!(last.message().await.0, "Build it", "{end:?}");
+        assert_eq!(last.message().await.0, "Then test it", "{end:?}");
+        lab.stop().await;
+    }
+}
+
+/// Send now is for the second, so the first is not failed for having made way for it.
+#[tokio::test]
+async fn a_message_dropped_for_send_now_is_given_again_after_the_other() {
+    let (mut lab, mut cli) = Mapped::new().await;
+    lab.send("Build it").await;
+    let second = lab.send("Then test it").await;
+    cli.message().await;
+    let (_, second_uuid) = cli.message().await;
+    lab.send_now(&second).await;
+    cli.replies("interrupt", json!({"still_queued": [second_uuid]}))
+        .await;
+    cli.says(
+        json!({"type": "result", "subtype": "error_during_execution", "is_error": true,
+        "terminal_reason": "aborted_streaming", "session_id": "s-1"}),
+    );
+    assert_eq!(cli.message().await.0, "Build it");
+    cli.starts_on(&second_uuid);
+    cli.answers("Tested");
+    cli.ends_turn();
+    lab.a.sync().await;
+    cli.no_message();
+    lab.stop().await;
+}
+
+/// Claude Code lets go of the first and starts on the second in the turn opened for the first.
+#[tokio::test]
+async fn a_message_dropped_for_the_one_behind_it_is_given_again() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    let mut agent = answered_once(&mut h, &mut a).await;
+    let first = a.send(&thread_id, "Build it").await;
+    agent.message().await;
+    turn_starts(&agent, "t2").await;
+    let second = a.send(&thread_id, "Then test it").await;
+    agent.message().await;
+    let dropped = Output::Dropped(first.clone());
+    agent.output.send(dropped).await.unwrap();
+    agent.takes(&second).await;
+    turn_ends(&agent, "t2").await;
+    assert_eq!(agent.message().await.0, first);
     h.stop().await;
 }

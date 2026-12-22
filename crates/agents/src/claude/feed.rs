@@ -378,4 +378,9 @@ impl Feed {
     pub fn awaiting_answer(&self) -> Vec<ItemId> {
         self.mapper.awaiting_answer()
     }
+
+    /// The messages given to the child that it has not started on, oldest first.
+    pub fn unread(&self) -> Vec<ItemId> {
+        self.mapper.unread()
+    }
 }
