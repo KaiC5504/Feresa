@@ -34,6 +34,8 @@ pub struct Said {
     pub paired: Vec<EndpointId>,
     pub pair_requests: Vec<PairRequest>,
     pub home: Vec<HomeSession>,
+    /// `false` leaves a phone that asks for Home without a reply.
+    pub tells_home: bool,
     pub chats: HashMap<String, Vec<Row>>,
     pub answers: HashMap<String, Answered>,
     /// How many times an answer decided something.
@@ -61,6 +63,7 @@ impl Pc {
             paired: Vec::new(),
             pair_requests: Vec::new(),
             home: vec![session("one", Group::NeedsYou, vec![ask("item", 5)])],
+            tells_home: true,
             chats: HashMap::from([("chat".into(), vec![reply("a", "one"), reply("b", "two")])]),
             answers: HashMap::new(),
             decided: 0,
@@ -212,6 +215,7 @@ impl Pc {
                 pc_name: "Desk".into(),
                 core_version: "1".into(),
             },
+            Request::WatchHome if !said.tells_home => return None,
             Request::WatchHome => Reply::Home {
                 sessions: said.home.clone(),
             },
