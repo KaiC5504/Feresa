@@ -56,17 +56,18 @@ The owner checks dev servers, local pages and some everyday sites without leavin
 - Under the strip, one row: Back, Forward, Reload (Stop while loading), the address, Bookmark, and a menu with Find, Zoom, Downloads, History, Bookmarks, Open file, Clear cookies, Developer tools.
 - The page fills the rest of the island. As on the GitHub page, the right panel is not shown.
 - A new page shows the address box with the focus, and the bookmarks and recent pages under it.
+- **Samples first** (§2): the layout is picked, but the new page, the menu, the rows for permissions, downloads and Find, and where the lists of History, Bookmarks and Downloads open are not. A second round of samples settles them before that part of the interface is built; the shell and the core do not wait for it.
 - A page that fails to load shows WebView2's own error page.
 
 ### Behaviour
 
 - **Address.** Takes a web address, `localhost:5173`, a Windows path or a `file:` address; anything else is a Google search. Typing suggests from history and bookmarks. `localhost`, `127.0.0.1` and `[::1]` get `http`, the rest `https`.
-- **Local files.** From the address, from Open file (Feresa's own picker, §18), and by clicking an `.html` or `.htm` path in a chat, relative ones from the session's folder. They open as `file:`, so a page cannot read other files with a script, as in Chrome.
+- **Local files.** From the address, from Open file (Feresa's own picker, §18), and from a chat: an `.html` or `.htm` path is a link when it is a Markdown link or inline code in a finished message, or the file of a read, write or edit step (the path itself, not the rest of the line). Relative paths start at the session's folder. Only a path that exists looks like a link, asked through the check the chat already has for files. They open as `file:`, so a page cannot read other files with a script, as in Chrome.
 - **New windows.** Links that ask for one, and pop-ups, open as a tab right after theirs and keep the link to the page that opened them. Ctrl+click and middle click open behind. A page that closes itself closes its tab and returns to its opener.
 - **Chat and terminal links** open in a new page tab in front, in that session; Ctrl+click goes to the system's browser. Mail links go to the mail app. The project's own issues and pull requests keep opening on Feresa's GitHub page. Links on that page belong to no session and stay with the system's browser.
 - **Other programs' links** (`vscode:`, `mailto:` and the like) ask first, naming the program's address type and the site.
-- **Site permissions** (camera, microphone, location, notifications, clipboard reading) ask in a row under the address, with Allow and Block, remembered per site.
-- **Downloads** go to the Downloads folder without a question, never over an existing file. A row under the address shows progress, Cancel, Open and Show in folder. SmartScreen stays on.
+- **Site permissions** (camera, microphone, location, notifications, clipboard reading) ask in a row under the address, with Allow and Block, remembered per site. The site's icon at the start of the address shows what is allowed or blocked and changes it.
+- **Downloads** go to the Downloads folder without a question, never over an existing file. A row under the address shows progress, Cancel, Open and Show in folder. SmartScreen stays on. The list of downloads is kept with the history and cleared with it.
 - **Find** (Ctrl+F) counts matches, with next and previous. **Zoom** (Ctrl and +, -, 0) is remembered per site.
 - **Full screen** asked by a page (a video) fills the whole window; Esc leaves it.
 - **Keys.** While a page has the keyboard, these still reach Feresa: Ctrl+T, Ctrl+W, Ctrl+L, Ctrl+F, Ctrl+Tab, Ctrl+Shift+Tab, Alt+Left, Alt+Right, F5, Ctrl+R, F12, and every shortcut Feresa already has. Everything else is the page's.
@@ -91,14 +92,17 @@ The owner checks dev servers, local pages and some everyday sites without leavin
 ### Sign-ins
 
 - Cookies without an end date are saved to one file in the browser folder, encrypted for the owner's Windows account (DPAPI), within 5 seconds of a change and when Feresa closes. They are put back before the first page loads.
-- If that file cannot be read, Feresa starts without those cookies, says once that some sites may ask to sign in again, and keeps going.
+- **A second copy of all cookies**, encrypted the same way, is kept beside the database backups (§13), since the whole data folder vanished once. Only the newest is kept, renewed at most every 30 minutes. It is used only when the browser folder is gone, and Feresa says so. Clear cookies clears it too.
+- If the file of cookies without an end date cannot be read, Feresa starts without those cookies, says once that some sites may ask to sign in again, and keeps going.
 
 ### Updates
 
-An update of the window replaces the program the pages live in.
+An update of the window replaces the program the pages live in. Pages come back at their address and scroll position, signed in, but a half-done form, a single-page app's state and Back and Forward are lost. So, as "it doesnt affect my current work" asks (§2):
 
-- Pages come back at their address and scroll position, signed in.
-- The update waits while any page has something typed and not sent, plays sound or video, or is downloading, and in later pieces while Claude uses a page. It then goes in at the next quiet moment (§14).
+- **An update never goes in by itself** while a page tab is in front, or while any page has something typed and not sent, plays sound or video, is downloading, or was opened by another page that is still open (a sign-in half done). In later pieces, also while Claude uses a page.
+- Otherwise it goes in at the next quiet moment (§14), and each page loads again when next shown.
+- **An update that has waited 10 minutes** for a page shows the usual "Update ready" with its Update button. Pressing it lists the pages that would lose something and then goes ahead if the owner says so. A core update that asks for a click lists them the same way.
+- Quit names unfinished downloads and nothing else about pages.
 - The old and new window use the browser folder side by side for a moment; the old one saves its cookies before the new one reads them.
 
 ### Speed
@@ -110,7 +114,7 @@ An update of the window replaces the program the pages live in.
 ### Checks
 
 - The interface's tests run against a fake browser in the fake host, as the picker's do.
-- The shell's own rules (address reading, which links may leave, cookie saving, download names, hole shapes) have Rust tests that need no window.
+- The shell's own rules (address reading, which links may leave, cookie saving and its second copy, when an update must wait, download names, hole shapes) have Rust tests that need no window.
 - One end-to-end script, run by hand like `tools/update-e2e.mjs`, opens the dev app on a scratch folder with its own small web server: a local file, a pop-up, a download, a restart that keeps every kind of cookie, a window update, and a menu over a page.
 - The dev app and every test keep to scratch folders and never take the focus (`FERESA_NO_FOCUS=1`).
 
