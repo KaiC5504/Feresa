@@ -8,28 +8,31 @@ mod shares;
 mod tree;
 pub(crate) mod warn;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Component, Path, Prefix};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use feresa_protocol::{Drive, Load, OnLoad, ThreadId};
+use feresa_protocol::{Drive, Load, OnLoad, SessionId, ThreadId};
 use tokio::sync::Notify;
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Instant;
 
-use crate::events::{Conn, ConnId, EventBus};
+use crate::events::{Conn, ConnId};
 use crate::threads::Policy;
+use crate::{Core, made};
 pub use family::Family;
 pub use limits::{High, Limits};
 use priority::Lowered;
 pub use read::SystemLoad;
 use shares::Shares;
 pub use shares::Use;
-use warn::Cause;
+use warn::{Cause, Full};
 
 const DRIVES_EVERY: Duration = Duration::from_secs(30);
+/// Counting the size of a session's folders reads every one of them.
+const FOLDERS_EVERY: Duration = Duration::from_secs(10 * 60);
 /// An eighth of a GB, finer than any size is shown.
 const ROUND_TO: u64 = 128 << 20;
 
@@ -100,14 +103,43 @@ pub(crate) struct LoadMonitor {
 #[derive(Default)]
 struct State {
     watchers: HashMap<ConnId, Conn>,
-    working: HashMap<ThreadId, Option<Arc<Family>>>,
+    working: HashMap<ThreadId, (SessionId, Option<Arc<Family>>)>,
     /// Kept while the agent runs, also between its turns, so that nothing it starts is missed.
     families: HashMap<ThreadId, (u32, Arc<Family>)>,
     load: Option<Load>,
     shares: Shares,
+    /// What each session's folders take of each drive and when that was counted, only while a
+    /// drive is nearly full.
+    folders: HashMap<SessionId, (Instant, HashMap<String, u64>)>,
 }
 
 impl State {
+    /// The nearly full drive the chat's session has the most on, when its folders take enough of
+    /// it. Nobody hears of it before every session at work has been counted.
+    fn full(&self, chat: &ThreadId) -> Option<Full> {
+        let (own, _) = self.working.get(chat)?;
+        let load = self.load.as_ref()?;
+        let sessions: HashSet<&SessionId> = self.working.values().map(|(id, _)| id).collect();
+        let counted: Vec<(&SessionId, &HashMap<String, u64>)> = sessions
+            .into_iter()
+            .map(|id| Some((id, &self.folders.get(id)?.1)))
+            .collect::<Option<_>>()?;
+        load.drives
+            .iter()
+            .filter(|drive| drive.low)
+            .filter_map(|drive| {
+                let uses = counted
+                    .iter()
+                    .map(|(id, on)| (*id, on.get(&drive.letter).copied().unwrap_or(0)));
+                Some(Full {
+                    letter: drive.letter.clone(),
+                    free: drive.free,
+                    own: shares::large(own, uses, drive.total)?,
+                })
+            })
+            .max_by_key(|full| full.own)
+    }
+
     fn wanted(&self) -> bool {
         !self.watchers.is_empty() || !self.working.is_empty()
     }
@@ -126,12 +158,12 @@ impl LoadMonitor {
         })
     }
 
-    pub fn start(self: &Arc<Self>, events: &EventBus) -> JoinHandle<()> {
+    pub fn start(self: &Arc<Self>, core: &Arc<Core>) -> JoinHandle<()> {
         let monitor = self.clone();
-        events.on_disconnect(move |conn| {
+        core.events.on_disconnect(move |conn| {
             monitor.state().watchers.remove(&conn);
         });
-        tokio::spawn(self.clone().run())
+        tokio::spawn(self.clone().run(core.clone()))
     }
 
     /// The latest reading, when there is one already.
@@ -146,7 +178,7 @@ impl LoadMonitor {
         state.load.clone()
     }
 
-    pub fn working(&self, chat: &ThreadId, agent: Option<u32>) {
+    pub fn working(&self, chat: &ThreadId, session: &SessionId, agent: Option<u32>) {
         if self.source.is_none() {
             return;
         }
@@ -160,7 +192,9 @@ impl LoadMonitor {
                 Some(family)
             }
         });
-        state.working.insert(chat.clone(), family);
+        state
+            .working
+            .insert(chat.clone(), (session.clone(), family));
         self.wake.notify_one();
     }
 
@@ -180,6 +214,7 @@ impl LoadMonitor {
         warn::text(
             cause(load.cpu_high, load.cpu, |share| share.cpu),
             cause(load.ram_high, ram, |share| share.ram),
+            state.full(chat),
         )
     }
 
@@ -208,13 +243,14 @@ impl LoadMonitor {
         }
     }
 
-    async fn run(self: Arc<Self>) {
+    async fn run(self: Arc<Self>, core: Arc<Core>) {
         let Some(source) = self.source.clone() else {
             return;
         };
         let mut limits = Limits::new(self.hold);
         let mut drives: Option<(Instant, Vec<Space>)> = None;
         let mut failing = false;
+        let mut counting = JoinSet::new();
         loop {
             if !self.state().wanted() {
                 limits = Limits::new(self.hold);
@@ -241,9 +277,9 @@ impl LoadMonitor {
                     }
                     let spaces = drives.as_ref().map_or(&[][..], |(_, spaces)| spaces);
                     self.publish(self.load(&sample, spaces, &high));
+                    self.count_folders(&core, &high, &mut counting);
                     if high.cpu {
-                        let families: Vec<Arc<Family>> =
-                            self.state().working.values().flatten().cloned().collect();
+                        let families: Vec<Arc<Family>> = self.families();
                         self.prioritise(move |lowered| lowered.lower(&families))
                             .await;
                     } else {
@@ -270,8 +306,12 @@ impl LoadMonitor {
             self.state().shares = Shares::default();
             return;
         }
-        let working = self.state().working.clone();
-        let chats: Vec<Working> = working.into_iter().collect();
+        let chats: Vec<Working> = self
+            .state()
+            .working
+            .iter()
+            .map(|(chat, (_, family))| (chat.clone(), family.clone()))
+            .collect();
         let source = source.clone();
         let read = tokio::task::spawn_blocking(move || source.uses(&chats)).await;
         match read.unwrap_or_else(|err| Err(io::Error::other(err))) {
@@ -281,6 +321,42 @@ impl LoadMonitor {
                 self.state().shares = Shares::default();
             }
         }
+    }
+
+    fn families(&self) -> Vec<Arc<Family>> {
+        let state = self.state();
+        let families = state.working.values();
+        families.filter_map(|(_, family)| family.clone()).collect()
+    }
+
+    /// One session at a time, so that a nearly full drive does not become a busy one.
+    fn count_folders(self: &Arc<Self>, core: &Arc<Core>, high: &High, counting: &mut JoinSet<()>) {
+        while counting.try_join_next().is_some() {}
+        let mut state = self.state();
+        if high.low_drives.is_empty() {
+            state.folders.clear();
+            counting.abort_all();
+            return;
+        }
+        if !counting.is_empty() {
+            return;
+        }
+        let due = |id: &&SessionId| {
+            let counted = state.folders.get(id);
+            counted.is_none_or(|(at, _)| at.elapsed() >= FOLDERS_EVERY)
+        };
+        let next = state.working.values().map(|(id, _)| id).find(due).cloned();
+        drop(state);
+        let Some(session) = next else { return };
+        let (monitor, core) = (self.clone(), core.clone());
+        counting.spawn(async move {
+            let on = made::space(&core, &session).await.unwrap_or_else(|err| {
+                tracing::warn!("cannot count the size of a session's folders: {err:#}");
+                HashMap::new()
+            });
+            let mut state = monitor.state();
+            state.folders.insert(session, (Instant::now(), on));
+        });
     }
 
     fn forget(&self) {
@@ -373,7 +449,8 @@ mod tests {
         config.policy.load_hold = Duration::ZERO;
         let running = crate::start(config, base_router()).await.unwrap();
         let chat = ThreadId("a".into());
-        running.core.load.working(&chat, Some(agent.id()));
+        let session = SessionId("s".into());
+        running.core.load.working(&chat, &session, Some(agent.id()));
         wait_until("the command is lowered", || {
             all(BELOW_NORMAL_PRIORITY_CLASS)
         });

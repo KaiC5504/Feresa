@@ -1,5 +1,6 @@
 pub mod drafts;
 pub mod items;
+pub mod made;
 pub mod migrations;
 pub mod prefs;
 pub mod projects;

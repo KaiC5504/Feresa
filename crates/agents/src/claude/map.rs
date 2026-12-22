@@ -1391,6 +1391,7 @@ impl Mapper {
                     id,
                     point,
                     tool: input.tool_name,
+                    call: input.tool_use_id,
                     input: input.tool_input,
                     cwd: input.cwd,
                     agent_id: input.agent_id,

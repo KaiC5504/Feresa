@@ -11,6 +11,8 @@ use crate::driver::{McpLaunch, ThreadStart};
 use crate::env::claude_env;
 
 pub const DEFAULT_MODE: &str = "auto";
+/// What programs, and Claude Code itself, take the folder for temporary files from.
+const TEMP: [&str; 3] = ["TEMP", "TMP", "CLAUDE_CODE_TMPDIR"];
 
 pub fn args(spec: &ThreadStart) -> Vec<OsString> {
     let mut args: Vec<OsString> = [
@@ -78,6 +80,10 @@ pub fn env(
     if spec.continue_interrupted {
         env.push(("CLAUDE_CODE_RESUME_INTERRUPTED_TURN".into(), "1".into()));
     }
+    if let Some(temp) = &spec.temp {
+        env.retain(|(name, _)| !TEMP.iter().any(|temp| name.eq_ignore_ascii_case(temp)));
+        env.extend(TEMP.map(|name| (name.into(), temp.into())));
+    }
     env
 }
 
@@ -135,6 +141,44 @@ mod tests {
         let plain = strings(&ThreadStart::default());
         assert_eq!(args[..plain.len()], plain[..]);
         assert_eq!(args.len(), plain.len() + 6);
+    }
+
+    #[test]
+    fn a_temp_folder_takes_the_place_of_the_parents() {
+        let parent = || {
+            [("Temp", "C:\\t"), ("TMP", "C:\\t"), ("PATH", "p")]
+                .map(|(name, value)| (name.into(), value.into()))
+        };
+        let temps = |spec: &ThreadStart| {
+            let mut temps: Vec<(String, String)> = env(parent(), spec)
+                .into_iter()
+                .map(|(name, value)| (name.into_string().unwrap(), value.into_string().unwrap()))
+                .filter(|(name, _)| TEMP.iter().any(|temp| name.eq_ignore_ascii_case(temp)))
+                .collect();
+            temps.sort();
+            temps
+        };
+        let pairs = |list: &[(&str, &str)]| -> Vec<(String, String)> {
+            list.iter()
+                .map(|&(name, value)| (name.into(), value.into()))
+                .collect()
+        };
+        assert_eq!(
+            temps(&ThreadStart::default()),
+            pairs(&[("TMP", "C:\\t"), ("Temp", "C:\\t")])
+        );
+        let own = ThreadStart {
+            temp: Some(PathBuf::from("C:\\own")),
+            ..ThreadStart::default()
+        };
+        assert_eq!(
+            temps(&own),
+            pairs(&[
+                ("CLAUDE_CODE_TMPDIR", "C:\\own"),
+                ("TEMP", "C:\\own"),
+                ("TMP", "C:\\own")
+            ])
+        );
     }
 
     #[test]

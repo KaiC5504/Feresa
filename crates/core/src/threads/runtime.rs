@@ -38,7 +38,7 @@ use crate::prefs::{self, Catalog};
 use crate::router::{agent_busy, agent_missing, conflict, internal, not_found, unavailable};
 use crate::store::{new_id, now_ms, sessions, threads};
 use crate::titles;
-use crate::{Core, github};
+use crate::{Core, github, made};
 
 const TITLE_CHARS: usize = 60;
 const ALERT_CHARS: usize = 120;
@@ -117,6 +117,7 @@ impl Drop for ThreadTask {
         if self.at_work.is_some() {
             self.core.load.not_working(&self.id);
         }
+        self.core.commands.forget(&self.id);
     }
 }
 
@@ -319,7 +320,7 @@ impl ThreadTask {
             return;
         }
         match now {
-            Some(pid) => self.core.load.working(&self.id, pid),
+            Some(pid) => self.core.load.working(&self.id, &self.session_id, pid),
             None => self.core.load.not_working(&self.id),
         }
         self.at_work = now;
@@ -651,11 +652,18 @@ impl ThreadTask {
 
     async fn hook(&mut self, ask: HookAsk) {
         let told_before = self.told.clone();
+        let (core, workdir) = (self.core.clone(), &self.workdir);
         let warning = match ask.point {
             HookPoint::AfterTool | HookPoint::AfterFailure => {
+                core.commands.end(&core, &self.id, workdir, &ask).await;
                 self.load_warning(ask.agent_id.as_deref())
             }
-            HookPoint::BeforeShell => None,
+            HookPoint::BeforeShell => {
+                core.commands
+                    .begin(&self.session_id, &self.id, workdir, &ask)
+                    .await;
+                None
+            }
         };
         let input = Input::Hook {
             id: ask.id,
@@ -896,6 +904,7 @@ impl ThreadTask {
 
     async fn agent_gone(&mut self, exit: Option<Exit>) {
         self.agent = None;
+        self.core.commands.forget(&self.id);
         self.unmarked = false;
         // Covers the exit, so the host deletes the tape, before a new agent takes the link.
         self.save().await;
@@ -1101,6 +1110,11 @@ impl ThreadTask {
             continue_interrupted,
             mcp: if self.kind == AgentKind::Claude {
                 self.mcp_launch()
+            } else {
+                None
+            },
+            temp: if self.kind == AgentKind::Claude {
+                made::open_temp(&self.core, &self.session_id).await
             } else {
                 None
             },

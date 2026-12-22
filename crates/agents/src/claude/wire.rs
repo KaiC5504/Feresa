@@ -480,6 +480,8 @@ pub struct HookInput {
     pub tool_input: Value,
     pub cwd: PathBuf,
     #[serde(default)]
+    pub tool_use_id: Option<String>,
+    #[serde(default)]
     pub agent_id: Option<String>,
 }
 

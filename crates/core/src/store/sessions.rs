@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use anyhow::Context;
 use feresa_protocol::{
     GithubLink, ProjectId, Session, SessionId, SessionStatus, ThreadStatus, Worktree,
@@ -5,7 +7,7 @@ use feresa_protocol::{
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::de::DeserializeOwned;
 
-use super::{Ordered, first_position, from_sql_name, new_id, now_ms, projects};
+use super::{Ordered, first_position, from_sql_name, made, new_id, now_ms, projects};
 
 pub const DEFAULT_TITLE: &str = "New session";
 
@@ -99,6 +101,8 @@ pub fn create(
             base,
             made_branch,
         } => {
+            // A chat's command that ran meanwhile can have been taken for what made it.
+            made::forget(db, Path::new(&workdir))?;
             let worktree = Worktree {
                 branch: branch.clone(),
                 base,

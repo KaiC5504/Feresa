@@ -1019,7 +1019,7 @@ async fn listed(repo: &Path, folder: &Path) -> anyhow::Result<bool> {
 
 /// Git writes `/` and may spell a folder otherwise than it was given; Windows paths ignore
 /// case. A folder that is gone is spelled as its parent is.
-fn path_key(path: &Path) -> String {
+pub(crate) fn path_key(path: &Path) -> String {
     let path = dunce::canonicalize(path)
         .ok()
         .or_else(|| {

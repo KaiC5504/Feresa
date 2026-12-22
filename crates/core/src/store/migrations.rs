@@ -145,6 +145,16 @@ pub const MIGRATIONS: &[&str] = &[
     "
     ALTER TABLE sessions ADD COLUMN more_issues_json TEXT;
     ",
+    // 10: the folders a session made, which go with it
+    "
+    CREATE TABLE session_made (
+        session_id TEXT NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
+        kind TEXT NOT NULL,
+        path TEXT NOT NULL,
+        made_ms INTEGER NOT NULL,
+        PRIMARY KEY (session_id, path)
+    );
+    ",
 ];
 
 /// Brings the database up to the latest schema; returns how many migrations ran.
