@@ -11,6 +11,7 @@ crate-type = ["lib", "staticlib"]
 name = "uniffi-bindgen"
 path = "src/bindgen.rs"
 required-features = ["bindgen"]
+test = false
 
 [features]
 bindgen = ["uniffi/cli"]
