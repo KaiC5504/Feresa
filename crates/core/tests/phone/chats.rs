@@ -1,21 +1,23 @@
 //! Home, chats and answers as a paired phone sees them.
 
+use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use feresa_agents::driver::AgentDriver;
 use feresa_agents::host::LocalHost;
-use feresa_agents::{ClaudeDriver, Input, find_claude};
-use feresa_core::{CoreConfig, PhoneNet, Stop, TAPES_DIR};
+use feresa_agents::{ClaudeDriver, Input, Install, find_claude};
+use feresa_core::{CoreConfig, PhoneNet, RunningCore, Stop, TAPES_DIR};
 use feresa_phone_protocol::{
-    Answer, Answered, AskState, Event, Group, HomeSession, Mark, PushSetup, Reply, Request, Row,
-    RowBody,
+    Answer, Answered, AskState, Event, Failure, Group, HomeSession, Mark, PushSetup, Reply,
+    Request, Row, RowBody,
 };
 use feresa_protocol::*;
 
 use super::common::fake_claude;
 use super::keys::{NAMED, new_key, set};
 use super::lab::{Agent, Lab, Link, Phone, Window, item, permission, read_code, start_core, text};
-use super::pushes::{DEVICE, FakeApple, setup, tell_pc};
+use super::pushes::{DEVICE, FakeApple, notes_only, tell_pc};
 
 fn waiting(home: &[HomeSession]) -> Vec<&str> {
     let asks = home.iter().flat_map(HomeSession::waiting);
@@ -446,67 +448,228 @@ async fn older_rows_come_page_by_page() {
     lab.stop().await;
 }
 
-/// The agents live on in the host while one core hands over to the next, as in an update, and
-/// the phone is not told of the same ask again.
+#[tokio::test]
+async fn an_ask_is_found_however_much_came_after_it() {
+    let mut lab = Lab::new().await;
+    let (thread, mut agent) = lab.chat("Asks").await;
+    asks(&agent, "one").await;
+    // A background agent works on meanwhile.
+    for n in 0..=1000 {
+        let mut said = text(&format!("said-{n}"), "on it", false);
+        said.parent_id = Some(ItemId("helper".into()));
+        agent.put(said).await;
+    }
+    let (_phone, mut link) = lab.phone().await;
+    let mut home = link.watch_home().await;
+    link.home_until(&mut home, |home| waiting(home) == ["one"])
+        .await;
+    let id = link.fire(give("a", &thread, "one", Answer::Allow)).await;
+    assert!(is_decision(&agent.answer().await, "one", Decision::Allowed));
+    agent.put(permission("one", Decision::Allowed)).await;
+    assert_eq!(link.reply(id).await, answered(AskState::Allowed, true));
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn an_answer_the_agent_does_not_take_is_given_once() {
+    let mut lab = Lab::with(|config| {
+        config.phone_waits.answer = Duration::from_millis(300);
+    })
+    .await;
+    let (thread, mut agent) = lab.chat("Asks").await;
+    asks(&agent, "one").await;
+    asks(&agent, "two").await;
+    let (_phone, mut link) = lab.phone().await;
+    let not_taken = |reply: Reply| {
+        let code = Failure::Unavailable;
+        assert!(
+            matches!(&reply, Reply::Failed { code: got, .. } if *got == code),
+            "{reply:?}"
+        );
+    };
+    let one = || give("a", &thread, "one", Answer::Allow);
+    not_taken(link.ask(one()).await);
+    assert!(is_decision(&agent.answer().await, "one", Decision::Allowed));
+    for _ in 0..2 {
+        not_taken(link.ask(one()).await);
+    }
+    agent.has_no_answer();
+    agent.put(permission("one", Decision::Allowed)).await;
+    assert_eq!(link.ask(one()).await, answered(AskState::Allowed, true));
+
+    // It ends with the chat, too.
+    let two = || give("b", &thread, "two", Answer::Allow);
+    not_taken(link.ask(two()).await);
+    tokio::spawn(agent.leaves_when_let_go());
+    let deleted = SessionDeleteParams {
+        session_id: thread.session_id.clone(),
+        delete_branch: false,
+        force: false,
+        agreed: None,
+    };
+    lab.window.call::<SessionDelete>(deleted).await.unwrap();
+    let gone = loop {
+        match link.ask(two()).await {
+            Reply::Failed {
+                code: Failure::Unavailable,
+                ..
+            } => {}
+            other => break other,
+        }
+    };
+    assert!(
+        matches!(
+            gone,
+            Reply::Failed {
+                code: Failure::NotFound,
+                ..
+            }
+        ),
+        "{gone:?}"
+    );
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_chat_that_could_not_be_read_is_followed_once_it_can() {
+    let mut lab = Lab::new().await;
+    let (_thread, agent) = lab.chat("Works").await;
+    agent.put(text("said", "On it", false)).await;
+    let (mut phone, mut link) = lab.phone().await;
+    let mut home = link.watch_home().await;
+    let is_marked = |mark| move |home: &[HomeSession]| home.iter().any(|one| one.mark == mark);
+    link.home_until(&mut home, is_marked(Mark::Running)).await;
+
+    let rename = |folder: &Path, from: &str, to: &str| {
+        let db = rusqlite::Connection::open(folder.join("feresa.db")).unwrap();
+        let sql = "UPDATE items SET json = replace(json, ?1, ?2) WHERE instr(json, ?1)";
+        assert_ne!(db.execute(sql, [from, to]).unwrap(), 0);
+    };
+    let (good, bad) = ("\"assistant_text\"", "\"unreadable\"");
+    let mut lab = lab.restart_after(|folder| rename(folder, good, bad)).await;
+    phone.moved_to(&lab.code().await);
+    let mut link = phone.link().await;
+    let mut home = link.watch_home().await;
+    assert!(is_marked(Mark::Running)(&home), "{home:?}");
+
+    // Once it is read, it says that its agent went with the last core.
+    rename(lab.dir.path(), bad, good);
+    link.home_until(&mut home, is_marked(Mark::Failed)).await;
+    lab.stop().await;
+}
+
+/// Agents that live on in the host while one core hands over to the next, as in an update.
+struct Hosted {
+    dir: tempfile::TempDir,
+    folders: tempfile::TempDir,
+    host: Arc<LocalHost>,
+    install: Install,
+    apple: FakeApple,
+}
+
+impl Hosted {
+    async fn new() -> Hosted {
+        let dir = tempfile::tempdir().unwrap();
+        Hosted {
+            host: LocalHost::new(Some(dir.path().join(TAPES_DIR))),
+            dir,
+            folders: tempfile::tempdir().unwrap(),
+            install: find_claude(Some(fake_claude())).await.unwrap(),
+            apple: FakeApple::start().await,
+        }
+    }
+
+    /// `slow` is how long the core takes to find the agent's program, and so to read a chat.
+    async fn core(&self, slow: Duration) -> (RunningCore, Window) {
+        let mut config = CoreConfig::new(self.dir.path().to_path_buf(), true);
+        config.phone_net = PhoneNet::Local;
+        config.apple_push = Some(self.apple.base.clone());
+        config.phone_waits.first_home = slow / 4;
+        config.host = Some(self.host.clone());
+        let driver: Arc<dyn AgentDriver> = Arc::new(ClaudeDriver {
+            install: self.install.clone(),
+            host: self.host.clone(),
+        });
+        config.drivers.find_with(move |_| {
+            let driver = driver.clone();
+            Box::pin(async move {
+                tokio::time::sleep(slow).await;
+                Some(driver)
+            })
+        });
+        let running = start_core(config).await;
+        let window = Window::connect(&running).await;
+        (running, window)
+    }
+
+    /// A paired phone, and a chat about to ask it something.
+    async fn asking(&self, window: &mut Window, push: PushSetup) -> (Phone, Link, Thread) {
+        let project = window.add_project(self.folders.path()).await;
+        let status = window.call::<PhonePairStart>(Empty {}).await.unwrap();
+        let code = read_code(&status.code.unwrap());
+        let phone = Phone::new(&code).await;
+        phone.pair(&code).await.unwrap();
+        let mut link = phone.link().await;
+        set(window, self.folders.path(), NAMED, &new_key(), None)
+            .await
+            .unwrap();
+        tell_pc(&mut link, push).await;
+        let thread = window.new_chat(&project.id, "Counts").await;
+        window.send(&thread.id, "count to 12 slowly").await;
+        (phone, link, thread)
+    }
+}
+
+async fn link_again(phone: &mut Phone, window: &mut Window) -> Link {
+    let status = window.call::<PhonePairStart>(Empty {}).await.unwrap();
+    phone.moved_to(&read_code(&status.code.unwrap()));
+    phone.link().await
+}
+
 #[tokio::test]
 async fn asks_survive_a_restart_of_the_core() {
-    let install = find_claude(Some(fake_claude())).await.unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let folders = tempfile::tempdir().unwrap();
-    let host = LocalHost::new(Some(dir.path().join(TAPES_DIR)));
-    let mut apple = FakeApple::start().await;
-    let base = apple.base.clone();
-    let config = || {
-        let mut config = CoreConfig::new(dir.path().to_path_buf(), true);
-        config.phone_net = PhoneNet::Local;
-        config.apple_push = Some(base.clone());
-        config.host = Some(host.clone());
-        let driver: Arc<dyn AgentDriver> = Arc::new(ClaudeDriver {
-            install: install.clone(),
-            host: host.clone(),
-        });
-        config.drivers.register(driver);
-        config
-    };
-    let first = start_core(config()).await;
-    let mut window = Window::connect(&first).await;
-    let project = window.add_project(folders.path()).await;
-    let status = window.call::<PhonePairStart>(Empty {}).await.unwrap();
-    let code = read_code(&status.code.unwrap());
-    let mut phone = Phone::new(&code).await;
-    phone.pair(&code).await.unwrap();
-    let mut link = phone.link().await;
-    set(&mut window, folders.path(), NAMED, &new_key(), None)
-        .await
-        .unwrap();
-    let push = PushSetup {
-        show_card: false,
-        ..setup()
-    };
-    tell_pc(&mut link, push).await;
+    let mut hosted = Hosted::new().await;
+    let (first, mut window) = hosted.core(Duration::ZERO).await;
+    let (mut phone, mut link, thread) = hosted.asking(&mut window, notes_only()).await;
     let mut home = link.watch_home().await;
-    let thread = window.new_chat(&project.id, "Counts").await;
-    window.send(&thread.id, "count to 12 slowly").await;
     link.home_until(&mut home, |home| !waiting(home).is_empty())
         .await;
     let ask = waiting(&home)[0].to_owned();
-    assert_eq!(apple.next().await.token, DEVICE);
-    apple.is_quiet().await;
+    assert_eq!(hosted.apple.next().await.token, DEVICE);
+    hosted.apple.is_quiet().await;
     first.stop(Stop::Handover).await;
     assert_ne!(link.closed().await, super::NOT_PAIRED);
 
-    let second = start_core(config()).await;
-    let mut window = Window::connect(&second).await;
-    let status = window.call::<PhonePairStart>(Empty {}).await.unwrap();
-    phone.moved_to(&read_code(&status.code.unwrap()));
-    let mut link = phone.link().await;
+    // The next core shows Home before it has read the chat.
+    let (second, mut window) = hosted.core(Duration::from_millis(800)).await;
+    let mut link = link_again(&mut phone, &mut window).await;
     let mut home = link.watch_home().await;
+    assert!(waiting(&home).is_empty(), "{home:?}");
     link.home_until(&mut home, |home| waiting(home) == [ask.as_str()])
         .await;
-    apple.is_quiet().await;
+    hosted.apple.is_quiet().await;
     let reply = link.ask(give("a", &thread, &ask, Answer::Allow)).await;
     assert_eq!(reply, answered(AskState::Allowed, true));
     link.home_until(&mut home, |home| waiting(home).is_empty())
         .await;
+    second.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn a_push_on_its_way_as_the_core_stops_is_not_sent_again() {
+    let mut hosted = Hosted::new().await;
+    let (first, mut window) = hosted.core(Duration::ZERO).await;
+    hosted.apple.answers_after(Duration::from_millis(600));
+    let (mut phone, link, _) = hosted.asking(&mut window, notes_only()).await;
+    assert_eq!(hosted.apple.next().await.token, DEVICE);
+    first.stop(Stop::Handover).await;
+    link.closed().await;
+
+    let (second, mut window) = hosted.core(Duration::ZERO).await;
+    let mut link = link_again(&mut phone, &mut window).await;
+    let mut home = link.watch_home().await;
+    link.home_until(&mut home, |home| !waiting(home).is_empty())
+        .await;
+    hosted.apple.is_quiet().await;
     second.stop(Stop::Quit).await;
 }

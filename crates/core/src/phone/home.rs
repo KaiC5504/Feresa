@@ -1,14 +1,14 @@
 //! Home as every phone and the pushes see it, kept up to date from what the core broadcasts and
 //! from the chats that are at work.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
 use feresa_phone_protocol::{Ask, AskState, Group, HomeSession, Mark};
 use feresa_protocol::{
     Item, ItemId, Project, ProjectId, RpcError, Session, SessionId, SessionStatus, Thread,
-    ThreadEvent, ThreadEventData, ThreadId, ThreadSnapshot, ThreadStatus,
+    ThreadEvent, ThreadEventData, ThreadId, ThreadStatus,
 };
 use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
@@ -22,21 +22,25 @@ use crate::Core;
 use crate::events::OUTBOUND_QUEUE;
 use crate::store::threads::UNDER_WAY;
 use crate::store::{items, projects, sessions, threads};
-use crate::threads::Command;
+use crate::threads::{Command, Watched as Snapshot};
 
-/// Every session on Home, in Home's order; `None` until it is first known, and while no phone is
-/// paired.
-pub(crate) type Home = Option<Arc<Vec<HomeSession>>>;
+/// `None` until it is first known, and while no phone is paired.
+pub(crate) type Home = Option<Arc<Known>>;
 
-/// How many of a chat's last items are read for what waits in it.
-const TAIL: u32 = 1000;
+#[derive(Default, PartialEq)]
+pub(crate) struct Known {
+    /// Every session on Home, in Home's order.
+    pub sessions: Vec<HomeSession>,
+    /// Chats at work that have not yet said what waits in them, so nothing here does either.
+    pub unheard: BTreeSet<String>,
+}
+
 /// Where a stopped chat's last words are looked for.
 const ENDING_TAIL: u32 = 30;
-/// How long the first Home waits for chats that are slow to answer.
-const PATIENCE: Duration = Duration::from_secs(3);
 const RETRY: Duration = Duration::from_secs(1);
+const RETRY_LAST: Duration = Duration::from_secs(60);
 
-type Snapshot = (ThreadId, u64, Result<ThreadSnapshot, RpcError>);
+type Answer = (ThreadId, u64, Result<Snapshot, RpcError>);
 
 pub(super) async fn keep(core: Arc<Core>, home: watch::Sender<Home>) {
     loop {
@@ -61,16 +65,20 @@ async fn follow(core: &Arc<Core>, home: &watch::Sender<Home>) -> anyhow::Result<
             Model::read(db)
         })
         .await?;
-    let mut asked = FuturesUnordered::<BoxFuture<Snapshot>>::new();
+    let mut asked = FuturesUnordered::<BoxFuture<Answer>>::new();
+    let mut again = FuturesUnordered::<BoxFuture<(ThreadId, u64)>>::new();
     let mut watches = 0;
     let mut watch = |model: &mut Model, id: ThreadId| -> BoxFuture<'static, _> {
         watches += 1;
         let watch = watches;
-        model.watched.insert(id.clone(), Watched::new(watch));
+        let failures = model.watched.get(&id).map_or(0, |before| before.failures);
+        model
+            .watched
+            .insert(id.clone(), Watched::new(watch, failures));
         let conn = client.conn.clone();
         let snapshot = core.threads.ask(core, &id, move |reply| Command::Watch {
             conn: conn.clone(),
-            tail: TAIL,
+            wanted: Arc::new(is_going_on),
             reply,
         });
         Box::pin(async move { (id, watch, snapshot.await) })
@@ -78,7 +86,7 @@ async fn follow(core: &Arc<Core>, home: &watch::Sender<Home>) -> anyhow::Result<
     for id in model.at_work() {
         asked.push(watch(&mut model, id));
     }
-    let patience = Instant::now() + PATIENCE;
+    let patience = Instant::now() + core.config.phone_waits.first_home;
     let mut told = false;
     let mut due = Some(Instant::now());
     loop {
@@ -101,22 +109,32 @@ async fn follow(core: &Arc<Core>, home: &watch::Sender<Home>) -> anyhow::Result<
                 let watched = model.watched.get_mut(&id).filter(|watched| watched.watch == watch);
                 match (watched, snapshot) {
                     (Some(watched), Ok(snapshot)) => watched.read(snapshot),
-                    (Some(_), Err(err)) => {
+                    (Some(watched), Err(err)) => {
                         tracing::warn!(thread = %id.0, "a chat cannot be watched for phones: {}", err.message);
-                        model.watched.remove(&id);
+                        let wait = RETRY_LAST.min(RETRY * (1 << watched.failures.min(6)));
+                        watched.failures += 1;
+                        again.push(Box::pin(async move {
+                            tokio::time::sleep(wait).await;
+                            (id, watch)
+                        }));
                     }
                     (None, _) => {}
+                }
+            }
+            Some((id, failed)) = again.next(), if !again.is_empty() => {
+                if model.watched.get(&id).is_some_and(|watched| watched.watch == failed) {
+                    asked.push(watch(&mut model, id));
                 }
             }
             () = tokio::time::sleep_until(due.unwrap_or_else(Instant::now)), if due.is_some() => {
                 due = None;
                 if told || asked.is_empty() || Instant::now() >= patience {
                     told = true;
-                    let sessions = model.home();
+                    let known = model.home();
                     home.send_if_modified(|home| {
-                        let changed = home.as_ref().is_none_or(|home| **home != sessions);
+                        let changed = home.as_ref().is_none_or(|home| **home != known);
                         if changed {
-                            *home = Some(Arc::new(sessions));
+                            *home = Some(Arc::new(known));
                         }
                         changed
                     });
@@ -145,8 +163,21 @@ struct Watched {
     /// `None` until the chat has answered; its events are held until then.
     seq: Option<u64>,
     held: Vec<ThreadEventData>,
+    /// How often in a row it could not be asked.
+    failures: u32,
     waiting: Vec<Item>,
     doing: Vec<(ItemId, String)>,
+}
+
+fn doing(item: &Item) -> Option<String> {
+    match item.parent_id {
+        None => rows::doing(&item.body),
+        Some(_) => None,
+    }
+}
+
+fn is_going_on(item: &Item) -> bool {
+    rows::ask_state(&item.body) == Some(AskState::Pending) || doing(item).is_some()
 }
 
 fn is_at_work(thread: &Thread) -> bool {
@@ -227,7 +258,7 @@ impl Model {
         self.endings.retain(|id, _| threads.contains_key(id));
     }
 
-    fn home(&self) -> Vec<HomeSession> {
+    fn home(&self) -> Known {
         let mut threads: HashMap<&SessionId, Vec<&Thread>> = HashMap::new();
         for thread in self.threads.values() {
             threads.entry(&thread.session_id).or_default().push(thread);
@@ -244,7 +275,11 @@ impl Model {
             };
             (session.group, at, session.session_id.clone())
         });
-        home
+        let unheard = self.watched.iter().filter(|(_, w)| w.seq.is_none());
+        Known {
+            sessions: home,
+            unheard: unheard.map(|(id, _)| id.0.clone()).collect(),
+        }
     }
 
     fn session(&self, session: &Session, threads: &[&Thread]) -> Option<HomeSession> {
@@ -345,17 +380,19 @@ impl Model {
 }
 
 impl Watched {
-    fn new(watch: u64) -> Watched {
+    fn new(watch: u64, failures: u32) -> Watched {
         Watched {
             watch,
             seq: None,
             held: Vec::new(),
+            failures,
             waiting: Vec::new(),
             doing: Vec::new(),
         }
     }
 
-    fn read(&mut self, snapshot: ThreadSnapshot) {
+    fn read(&mut self, snapshot: Snapshot) {
+        self.failures = 0;
         for item in snapshot.items {
             self.take(item);
         }
@@ -382,10 +419,7 @@ impl Watched {
     }
 
     fn take(&mut self, item: Item) -> bool {
-        let doing = match item.parent_id {
-            None => rows::doing(&item.body),
-            Some(_) => None,
-        };
+        let doing = doing(&item);
         let at = self.doing.iter().position(|(id, _)| *id == item.id);
         let mut changed = match (at, doing) {
             (Some(at), Some(doing)) => {

@@ -98,6 +98,13 @@ impl fmt::Display for PushError {
 
 impl std::error::Error for PushError {}
 
+impl PushError {
+    /// Apple would not take this push, but may well take another.
+    pub fn is_refusal(&self) -> bool {
+        matches!(self, PushError::TooLong(_) | PushError::Refused(_))
+    }
+}
+
 struct Reply {
     status: StatusCode,
     reason: String,

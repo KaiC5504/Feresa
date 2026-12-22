@@ -19,16 +19,14 @@ use tokio_tungstenite::tungstenite::Message;
 use super::{Client, Heard, lock, rows, store};
 use crate::Core;
 use crate::events::OUTBOUND_QUEUE;
+use crate::router::not_found;
 use crate::store::now_ms;
-use crate::threads::Command;
+use crate::threads::{Command, Wanted};
 
-/// How long an answer waits for the agent to take it.
-const DECIDE_WAIT: Duration = Duration::from_secs(10);
 /// How long the change that made an answer too late may still be on its way here.
 const LATE_WAIT: Duration = Duration::from_secs(1);
-const TAIL: u32 = 1000;
 
-/// Answers being given, so one that arrives again meanwhile waits for the first.
+/// Answers being given, so one that arrives again meanwhile waits along with the first.
 pub(super) type Answering = Mutex<HashMap<String, Shared<BoxFuture<'static, Reply>>>>;
 
 pub(super) struct Given {
@@ -39,12 +37,22 @@ pub(super) struct Given {
 }
 
 /// Gives the answer, or finds out what the same one came to before. It is given even when the
-/// phone goes away meanwhile, so it can ask again.
+/// phone goes away meanwhile, so it can ask again, as it does when the agent takes its time.
 pub(super) fn give(
     core: &Arc<Core>,
     phone: &str,
     given: Given,
-) -> Shared<BoxFuture<'static, Reply>> {
+) -> impl Future<Output = Reply> + Send + use<> {
+    let replied = begin(core, phone, given);
+    let wait = core.config.phone_waits.answer;
+    async move {
+        let replied = tokio::time::timeout(wait, replied).await;
+        replied.unwrap_or_else(|_| not_taken())
+    }
+}
+
+/// What the answer comes to, however long the agent leaves it.
+fn begin(core: &Arc<Core>, phone: &str, given: Given) -> Shared<BoxFuture<'static, Reply>> {
     let key = format!("{phone}/{}", given.answer_id);
     let mut answering = lock(&core.phones.answering);
     if let Some(first) = answering.get(&key) {
@@ -90,21 +98,13 @@ async fn decide(core: &Arc<Core>, key: &str, given: Given) -> Reply {
     let item_id = ItemId(given.item_id.clone());
     let (frames, mut queue) = mpsc::channel(OUTBOUND_QUEUE);
     let client = Client::open(core, frames);
-    let conn = client.conn.clone();
-    let watching = core
-        .threads
-        .ask(core, &thread_id, move |reply| Command::Watch {
-            conn: conn.clone(),
-            tail: TAIL,
-            reply,
-        });
-    let snapshot = match watching.await {
-        Ok(snapshot) => snapshot,
-        Err(err) => return refused(err),
-    };
-    let item = snapshot.items.into_iter().find(|item| item.id == item_id);
-    let Some(item) = item else {
-        return failed(Failure::NotFound, "That is not in the chat any more.");
+    let wait = core.config.phone_waits.answer;
+    // Given only while the phone waits for it: later the owner may have changed their mind.
+    let found = tokio::time::timeout(wait, find(core, &client, &thread_id, &item_id)).await;
+    let item = match found {
+        Ok(Ok(item)) => item,
+        Ok(Err(err)) => return refused(err),
+        Err(_) => return not_taken(),
     };
     if !fits(&given.answer, &item.body) {
         return failed(Failure::Other, "That cannot be answered this way.");
@@ -121,27 +121,55 @@ async fn decide(core: &Arc<Core>, key: &str, given: Given) -> Reply {
         Err(err) if err.code == ErrorCode::Conflict => false,
         Err(err) => return refused(err),
     };
-    if passed_on {
+    let item = if passed_on {
         let pending = Answered {
             state: AskState::Pending,
             yours: true,
         };
         keep(core, key, pending).await;
-    }
-    let wait = if passed_on { DECIDE_WAIT } else { LATE_WAIT };
-    match decided(&mut queue, &item_id, wait).await {
-        Some(item) => {
-            let answered = Answered {
-                state: state_of(&item),
-                yours: passed_on && is_from(&given.answer, &item.body),
-            };
-            keep(core, key, answered).await
+        loop {
+            if let Some(item) = decided(&mut queue, &item_id, wait).await {
+                break item;
+            }
+            // A chat that was deleted says nothing more.
+            match find(core, &client, &thread_id, &item_id).await {
+                Ok(item) if state_of(&item) == AskState::Pending => {}
+                Ok(item) => break item,
+                Err(err) => return refused(err),
+            }
         }
-        None => Reply::Answered(Answered {
-            state: AskState::Pending,
-            yours: passed_on,
-        }),
-    }
+    } else {
+        match decided(&mut queue, &item_id, LATE_WAIT).await {
+            Some(item) => item,
+            None => return not_taken(),
+        }
+    };
+    let answered = Answered {
+        state: state_of(&item),
+        yours: passed_on && is_from(&given.answer, &item.body),
+    };
+    keep(core, key, answered).await
+}
+
+/// The item as it stands; `client` hears of its changes from then on.
+async fn find(
+    core: &Arc<Core>,
+    client: &Client,
+    thread_id: &ThreadId,
+    item_id: &ItemId,
+) -> Result<Item, RpcError> {
+    let (conn, wanted) = (client.conn.clone(), item_id.clone());
+    let wanted: Wanted = Arc::new(move |item| item.id == wanted);
+    let watching = core
+        .threads
+        .ask(core, thread_id, move |reply| Command::Watch {
+            conn: conn.clone(),
+            wanted: wanted.clone(),
+            reply,
+        });
+    let mut watched = watching.await?;
+    let gone = || not_found("That is not in the chat any more.");
+    watched.items.pop().ok_or_else(gone)
 }
 
 async fn pass_on(
@@ -268,6 +296,13 @@ fn is_from(answer: &Answer, body: &ItemBody) -> bool {
         }
         Answer::Plan { approve: false, .. } => state == Decision::Denied,
     }
+}
+
+fn not_taken() -> Reply {
+    failed(
+        Failure::Unavailable,
+        "The agent has not taken your answer yet.",
+    )
 }
 
 fn failed(code: Failure, message: &str) -> Reply {

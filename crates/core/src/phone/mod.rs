@@ -14,6 +14,7 @@ mod rows;
 mod secrets;
 mod talk;
 mod tell;
+mod waits;
 
 use std::future::Future;
 use std::path::Path;
@@ -46,6 +47,7 @@ use push::Apple;
 pub(crate) use secrets::{AppleKey, is_apple_key};
 use secrets::{Key, Secrets};
 pub(crate) use tell::test as push_test;
+pub use waits::PhoneWaits;
 
 /// How long changes are gathered before a phone is told, so text that streams is not sent word
 /// by word.
@@ -83,6 +85,7 @@ pub(crate) struct Phones {
     home: watch::Sender<Home>,
     push_to: watch::Sender<Arc<PushTo>>,
     answering: answers::Answering,
+    telling: tell::Telling,
     /// Stands in for Apple's push service.
     apple_base: Option<String>,
     apple: OnceLock<Apple>,
@@ -142,12 +145,13 @@ impl Phones {
             home: watch::Sender::new(None),
             push_to: watch::Sender::default(),
             answering: answers::Answering::default(),
+            telling: tell::Telling::default(),
             apple_base,
             apple: OnceLock::new(),
         }
     }
 
-    /// Reads who is paired; reaching them starts in the background.
+    /// Reads who is paired.
     pub(crate) async fn start(&self, core: &Arc<Core>, router: Arc<Router>) -> anyhow::Result<()> {
         let _ = self.router.set(router);
         let phones = core.store.call(|db| store::list(db)).await?;
@@ -170,13 +174,18 @@ impl Phones {
             state.phones = phones.into_iter().map(known).collect();
         }
         self.tell_pushes();
-        let settling = core.clone();
-        self.spawn(async move { settling.phones.settle(&settling).await });
-        self.spawn(tell::keep(core.clone()));
         Ok(())
     }
 
-    /// Lets every phone go, within about a second. No request of theirs reaches a chat after it.
+    /// Starts reaching phones, in the background. Following Home for them loads the chats at work,
+    /// which starts their agents.
+    pub(crate) fn open(&self, core: &Arc<Core>) {
+        let settling = core.clone();
+        self.spawn(async move { settling.phones.settle(&settling).await });
+        self.telling.start(core);
+    }
+
+    /// Lets every phone go, within about three seconds. No request of theirs reaches a chat after it.
     pub(crate) async fn stop(&self) {
         let tasks = lock(&self.tasks).take();
         for conn in self
@@ -187,9 +196,11 @@ impl Phones {
         {
             close(&conn, CLOSE_TRY_AGAIN, "Feresa is stopping.");
         }
-        if let Some(mut tasks) = tasks {
-            tasks.shutdown().await;
-        }
+        tokio::join!(self.telling.stop(), async {
+            if let Some(mut tasks) = tasks {
+                tasks.shutdown().await;
+            }
+        });
         let endpoint = self.running.lock().await.endpoint.take();
         if let Some(endpoint) = endpoint
             && tokio::time::timeout(STOP_GRACE, endpoint.close())

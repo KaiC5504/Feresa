@@ -1,6 +1,6 @@
 //! What paired phones are told through Apple, whose place a server on this PC takes.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -49,7 +49,23 @@ impl Pushed {
 pub struct FakeApple {
     pub base: String,
     pushed: mpsc::UnboundedReceiver<Pushed>,
-    answers: Arc<Mutex<VecDeque<(u16, &'static str)>>>,
+    answers: Arc<Mutex<Answers>>,
+}
+
+#[derive(Default)]
+struct Answers {
+    next: VecDeque<(u16, &'static str)>,
+    /// What every push to a token gets.
+    always: HashMap<&'static str, (u16, &'static str)>,
+    after: Duration,
+}
+
+impl Answers {
+    fn to(&mut self, token: &str) -> (u16, &'static str) {
+        let always = self.always.get(token).copied();
+        let next = || self.next.pop_front();
+        always.or_else(next).unwrap_or((200, ""))
+    }
 }
 
 impl FakeApple {
@@ -57,7 +73,7 @@ impl FakeApple {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let (tell, pushed) = mpsc::unbounded_channel();
-        let answers: Arc<Mutex<VecDeque<(u16, &str)>>> = Arc::default();
+        let answers: Arc<Mutex<Answers>> = Arc::default();
         let next = answers.clone();
         tokio::spawn(async move {
             while let Ok((socket, _)) = listener.accept().await {
@@ -74,13 +90,19 @@ impl FakeApple {
                             }
                             let token = head.uri.path().rsplit('/').next().unwrap().to_owned();
                             let body = serde_json::from_slice(&body).unwrap();
+                            let ((status, reason), after) = {
+                                let mut answers = next.lock().unwrap();
+                                (answers.to(&token), answers.after)
+                            };
                             let _ = tell.send(Pushed { token, body });
-                            let (status, reason) =
-                                next.lock().unwrap().pop_front().unwrap_or((200, ""));
+                            tokio::time::sleep(after).await;
                             let head = Response::builder().status(status).body(()).unwrap();
-                            let mut body = reply.send_response(head, false).unwrap();
+                            // A core that stops may not wait for the answer.
+                            let Ok(mut body) = reply.send_response(head, false) else {
+                                return;
+                            };
                             let text = format!(r#"{{"reason":"{reason}"}}"#);
-                            body.send_data(text.into(), true).unwrap();
+                            let _ = body.send_data(text.into(), true);
                         });
                     }
                 });
@@ -94,7 +116,20 @@ impl FakeApple {
     }
 
     fn will_answer(&self, status: u16, reason: &'static str) {
-        self.answers.lock().unwrap().push_back((status, reason));
+        self.answers
+            .lock()
+            .unwrap()
+            .next
+            .push_back((status, reason));
+    }
+
+    fn always_answers(&self, token: &'static str, status: u16, reason: &'static str) {
+        let mut answers = self.answers.lock().unwrap();
+        answers.always.insert(token, (status, reason));
+    }
+
+    pub fn answers_after(&self, wait: Duration) {
+        self.answers.lock().unwrap().after = wait;
     }
 
     pub async fn next(&mut self) -> Pushed {
@@ -120,11 +155,19 @@ impl FakeApple {
     }
 }
 
-async fn lab() -> (Lab, FakeApple) {
+/// `push_again` is how long a push that did not go waits.
+async fn lab_that_waits(push_again: Duration) -> (Lab, FakeApple) {
     let apple = FakeApple::start().await;
     let base = apple.base.clone();
-    let lab = Lab::with(|config| config.apple_push = Some(base)).await;
-    (lab, apple)
+    let lab = Lab::with(|config| {
+        config.apple_push = Some(base);
+        config.phone_waits.push_again = push_again;
+    });
+    (lab.await, apple)
+}
+
+async fn lab() -> (Lab, FakeApple) {
+    lab_that_waits(Duration::from_secs(5)).await
 }
 
 pub fn setup() -> PushSetup {
@@ -136,6 +179,27 @@ pub fn setup() -> PushSetup {
         notify: true,
         sound: true,
         show_card: true,
+    }
+}
+
+pub fn notes_only() -> PushSetup {
+    PushSetup {
+        show_card: false,
+        ..setup()
+    }
+}
+
+/// `setup` once the phone has seen the card that `start` started.
+fn with_card(start: &Pushed) -> PushSetup {
+    let id = start.body["aps"]["attributes"]["id"].as_str().unwrap();
+    let card = CardToken {
+        card_id: id.into(),
+        token: CARD.into(),
+        started_ms: 1,
+    };
+    PushSetup {
+        card: Some(card),
+        ..setup()
     }
 }
 
@@ -151,7 +215,11 @@ async fn give_key(lab: &mut Lab) {
 }
 
 async fn ready(push: PushSetup) -> (Lab, FakeApple, Phone, Link) {
-    let (mut lab, apple) = lab().await;
+    ready_in(lab().await, push).await
+}
+
+async fn ready_in(lab: (Lab, FakeApple), push: PushSetup) -> (Lab, FakeApple, Phone, Link) {
+    let (mut lab, apple) = lab;
     give_key(&mut lab).await;
     let (phone, mut link) = lab.phone().await;
     tell_pc(&mut link, push).await;
@@ -170,18 +238,7 @@ async fn a_card_starts_with_an_ask_and_ends_with_its_phone() {
     assert_eq!((start.event(), &*start.token), ("start", START));
     assert!(start.text().contains("run one"), "{}", start.text());
     assert!(!start.body.to_string().contains("run one"));
-    let id = start.body["aps"]["attributes"]["id"].as_str().unwrap();
-
-    let card = CardToken {
-        card_id: id.into(),
-        token: CARD.into(),
-        started_ms: 1,
-    };
-    let push = PushSetup {
-        card: Some(card),
-        ..setup()
-    };
-    tell_pc(&mut link, push).await;
+    tell_pc(&mut link, with_card(&start)).await;
     agent.put(permission("two", Decision::Pending)).await;
     let update = apple.next_that(|push| !push.body["aps"]["alert"].is_null());
     let update = update.await;
@@ -226,11 +283,7 @@ async fn a_dead_token_is_dropped_and_told_another_way() {
 async fn an_ask_is_told_once_there_is_a_key_apple_takes() {
     let (mut lab, mut apple) = lab().await;
     let (_phone, mut link) = lab.phone().await;
-    let push = PushSetup {
-        show_card: false,
-        ..setup()
-    };
-    tell_pc(&mut link, push).await;
+    tell_pc(&mut link, notes_only()).await;
     let (_thread, agent) = lab.chat("Queue").await;
     agent.put(permission("one", Decision::Pending)).await;
     agent.status(ThreadStatus::NeedsApproval).await;
@@ -256,11 +309,8 @@ async fn an_ask_is_told_once_there_is_a_key_apple_takes() {
 
 #[tokio::test]
 async fn a_push_apple_could_not_take_is_sent_again() {
-    let push = PushSetup {
-        show_card: false,
-        ..setup()
-    };
-    let (mut lab, mut apple, _phone, _link) = ready(push).await;
+    let lab = lab_that_waits(Duration::from_millis(200)).await;
+    let (mut lab, mut apple, _phone, _link) = ready_in(lab, notes_only()).await;
     let (_thread, agent) = lab.chat("Queue").await;
     apple.will_answer(503, "ServiceUnavailable");
     agent.put(permission("one", Decision::Pending)).await;
@@ -269,6 +319,72 @@ async fn a_push_apple_could_not_take_is_sent_again() {
         assert_eq!(apple.next().await.token, DEVICE);
     }
     apple.is_quiet().await;
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_new_ask_or_setup_does_not_wait_for_a_pause_to_end() {
+    let lab = lab_that_waits(Duration::from_secs(600)).await;
+    let (mut lab, mut apple, _phone, mut link) = ready_in(lab, notes_only()).await;
+    let (_thread, agent) = lab.chat("Queue").await;
+    let item = |push: Pushed| push.body["item"].as_str().unwrap().to_owned();
+    apple.will_answer(503, "ServiceUnavailable");
+    agent.put(permission("one", Decision::Pending)).await;
+    agent.status(ThreadStatus::NeedsApproval).await;
+    assert_eq!(item(apple.next().await), "one");
+    apple.is_quiet().await;
+
+    apple.will_answer(503, "ServiceUnavailable");
+    agent.put(permission("two", Decision::Pending)).await;
+    assert_eq!(item(apple.next().await), "one");
+    apple.is_quiet().await;
+
+    let quieter = PushSetup {
+        sound: false,
+        ..notes_only()
+    };
+    tell_pc(&mut link, quieter).await;
+    assert_eq!(item(apple.next().await), "one");
+    assert_eq!(item(apple.next().await), "two");
+    apple.is_quiet().await;
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn an_ask_whose_card_apple_refuses_comes_as_a_notification() {
+    let (mut lab, mut apple, _phone, mut link) = ready(setup()).await;
+    let (_thread, agent) = lab.chat("Queue").await;
+    agent.put(permission("one", Decision::Pending)).await;
+    agent.status(ThreadStatus::NeedsApproval).await;
+    let start = apple.next().await;
+    tell_pc(&mut link, with_card(&start)).await;
+
+    apple.always_answers(CARD, 429, "TooManyRequests");
+    agent.put(permission("two", Decision::Pending)).await;
+    let note = apple.next_that(|push| push.event() == "note").await;
+    assert_eq!(note.token, DEVICE);
+    assert_eq!(note.body["item"], "two");
+    apple.is_quiet().await;
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn an_ask_that_waited_before_the_phone_paired_is_told() {
+    let (mut lab, mut apple) = lab().await;
+    give_key(&mut lab).await;
+    let (_thread, agent) = lab.chat("Queue").await;
+    agent.put(permission("one", Decision::Pending)).await;
+    agent.status(ThreadStatus::NeedsApproval).await;
+    let (_phone, mut link) = lab.phone().await;
+    let mut home = link.watch_home().await;
+    link.home_until(&mut home, |home| {
+        home.iter().any(|session| !session.asks.is_empty())
+    })
+    .await;
+    apple.is_quiet().await;
+
+    tell_pc(&mut link, setup()).await;
+    assert_eq!(apple.next().await.token, START);
     lab.stop().await;
 }
 

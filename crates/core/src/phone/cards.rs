@@ -1,11 +1,12 @@
 //! Which push each change on Home calls for: the Live card, or an ordinary notification.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use feresa_phone_protocol::card::{self, Card};
 use feresa_phone_protocol::{Ask, CardToken, HomeSession, PushSetup};
 use serde::{Deserialize, Serialize};
 
+use super::home::Known;
 use super::push::{Alert, Push, PushError};
 
 /// How long a card started by push has to send its token before a notification takes over.
@@ -14,16 +15,23 @@ pub const TOKEN_WAIT_MS: i64 = 10_000;
 const LINE_PAUSE_MS: i64 = 30_000;
 /// iOS ends a card after 8 hours.
 const CARD_LIFE_MS: i64 = (7 * 60 + 45) * 60_000;
+/// How long notifications stand in for a card Apple would not take a push for.
+const REFUSED_PAUSE_MS: i64 = 60_000;
+/// Tells the cards started from here from those the app starts.
+const CARD_ID: &str = "card-";
 
 /// What one phone has been told and shows, kept over a restart so nothing alerts twice.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Plan {
-    /// Items that need no alert any more: the owner had one, or had notifications off.
-    told: BTreeSet<String>,
+    /// Items that need no alert any more, each with its chat: the owner had one, or had
+    /// notifications off.
+    told: BTreeMap<String, String>,
     card: Option<Shown>,
     /// The phone goes on naming a card for a while after it was ended.
     ended: Option<String>,
+    /// When Apple last refused to start one.
+    refused_ms: Option<i64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -37,6 +45,8 @@ struct Shown {
     /// What it says; `None` when that is not known.
     content: Option<Card>,
     sent_ms: i64,
+    /// When Apple refused a change to it, until one goes through.
+    refused_ms: Option<i64>,
 }
 
 #[derive(Default)]
@@ -45,6 +55,12 @@ pub struct Next {
     pub send: Vec<Outgoing>,
     /// When to ask again although nothing changed.
     pub wake_ms: Option<i64>,
+}
+
+impl Next {
+    fn wake(&mut self, at_ms: i64) {
+        self.wake_ms = Some(self.wake_ms.map_or(at_ms, |other| other.min(at_ms)));
+    }
 }
 
 pub struct Outgoing {
@@ -75,6 +91,10 @@ pub enum Message {
 }
 
 impl Outgoing {
+    pub fn is_note(&self) -> bool {
+        matches!(self.message, Message::Note { .. })
+    }
+
     /// `key` is the phone's own, which scrambles the text.
     pub fn push(&self, key: &[u8; 32], now_ms: i64) -> Push {
         match &self.message {
@@ -92,7 +112,11 @@ impl Outgoing {
 
 impl Plan {
     /// What to send now that Home or the phone's setup is this, or that `wake_ms` has come.
-    pub fn next(&mut self, home: &[HomeSession], phone: &PushSetup, now_ms: i64) -> Next {
+    pub fn next(&mut self, known: &Known, phone: &PushSetup, now_ms: i64) -> Next {
+        let Known {
+            sessions: home,
+            unheard,
+        } = known;
         let mut next = Next::default();
         let mut waiting: Vec<&Ask> = home.iter().flat_map(HomeSession::waiting).collect();
         waiting.sort_by_key(|ask| ask.at_ms);
@@ -101,7 +125,8 @@ impl Plan {
             .flat_map(|session| &session.asks)
             .map(|ask| ask.item_id.as_str())
             .collect();
-        self.told.retain(|item| listed.contains(item.as_str()));
+        self.told
+            .retain(|item, chat| listed.contains(item.as_str()) || unheard.contains(chat));
 
         self.meet(phone.card.as_ref(), now_ms, &mut next.send);
         let cards_on = phone.show_card && phone.cards_allowed;
@@ -111,32 +136,38 @@ impl Plan {
         {
             self.give_up(card, &mut next.send);
         }
-        self.stop_waiting_for_token(&waiting, phone, now_ms);
+        self.stop_waiting_for_token(&waiting, unheard, phone, now_ms);
 
         let alert = match phone.sound {
             true => Alert::BannerAndSound,
             false => Alert::Banner,
         };
         let mut fresh = waiting;
-        fresh.retain(|ask| !self.told.contains(&ask.item_id));
+        fresh.retain(|ask| !self.told.contains_key(&ask.item_id));
         if !phone.notify {
-            self.told.extend(items(&fresh));
+            // One that has only just paired has yet to say whether it wants them.
+            if *phone != PushSetup::default() {
+                self.told.extend(told(&fresh));
+            }
             fresh.clear();
         }
         if !fresh.is_empty() {
-            self.alert(
-                &fresh,
-                content.as_ref(),
-                phone,
-                alert,
-                now_ms,
-                &mut next.send,
-            );
+            self.alert(&fresh, content.as_ref(), phone, alert, now_ms, &mut next);
         }
-        if let Some(content) = content {
+        // What a card asks stays on it until its chat has said whether that still waits.
+        let asks = |card: &Card| !card.item_id.is_empty() && unheard.contains(&card.thread_id);
+        let shown = self.card.as_ref().and_then(|card| card.content.as_ref());
+        let holds = shown.is_some_and(asks);
+        if let Some(content) = content.filter(|_| !holds) {
             self.refresh(content, now_ms, &mut next);
         }
         next
+    }
+
+    /// Whether anything waits that the owner has not been told of.
+    pub fn owes(&self, known: &Known) -> bool {
+        let mut waiting = known.sessions.iter().flat_map(HomeSession::waiting);
+        waiting.any(|ask| !self.told.contains_key(&ask.item_id))
     }
 
     /// Takes back what a push that never went was to do, so the next `next` does it again or
@@ -155,20 +186,26 @@ impl Plan {
         for item in &out.tells {
             self.told.remove(item);
         }
+        let refused = error.is_refusal();
         match &out.message {
             Message::Start { card_id, .. } => {
-                self.card.take_if(|card| card.id == *card_id);
+                let card = self.card.take_if(|card| card.id == *card_id);
+                if let Some(card) = card.filter(|_| refused) {
+                    self.refused_ms = Some(card.started_ms);
+                }
             }
             Message::Update { .. } => {
                 if let Some(card) = &mut self.card
                     && card.token.as_ref() == Some(&out.token)
                 {
                     card.content = None;
+                    card.refused_ms = refused.then_some(card.sent_ms);
                 }
             }
-            // With another card in its place the old one is left for iOS to end.
+            // With another card in its place the old one is left for iOS to end, as is one Apple
+            // takes no push for.
             Message::End { card_id } => {
-                if self.card.is_none() {
+                if self.card.is_none() && !refused {
                     self.ended.take_if(|ended| ended == card_id);
                 }
             }
@@ -184,7 +221,11 @@ impl Plan {
             return;
         };
         if let Some(other) = self.card.take_if(|card| card.id != reported.card_id) {
-            self.give_up(other, send);
+            // One the app started shows what ours was to tell to an owner who has it open.
+            let seen = other.token.is_none() && !reported.card_id.starts_with(CARD_ID);
+            if !seen {
+                self.give_up(other, send);
+            }
         }
         let card = self.card.get_or_insert_with(|| Shown {
             id: reported.card_id.clone(),
@@ -193,6 +234,7 @@ impl Plan {
             unproven: Vec::new(),
             content: None,
             sent_ms: now_ms,
+            refused_ms: None,
         });
         card.token = Some(reported.token.clone());
         card.unproven.clear();
@@ -217,10 +259,21 @@ impl Plan {
         }
     }
 
-    fn stop_waiting_for_token(&mut self, waiting: &[&Ask], phone: &PushSetup, now_ms: i64) {
+    fn stop_waiting_for_token(
+        &mut self,
+        waiting: &[&Ask],
+        unheard: &BTreeSet<String>,
+        phone: &PushSetup,
+        now_ms: i64,
+    ) {
         let Some(card) = &mut self.card else { return };
-        card.unproven
-            .retain(|item| waiting.iter().any(|ask| ask.item_id == *item));
+        card.unproven.retain(|item| {
+            waiting.iter().any(|ask| ask.item_id == *item)
+                || self
+                    .told
+                    .get(item)
+                    .is_some_and(|chat| unheard.contains(chat))
+        });
         if passed(card.started_ms, now_ms, TOKEN_WAIT_MS) {
             let unproven = std::mem::take(&mut card.unproven);
             // With no other way to tell, an alert once the token comes would be the second.
@@ -240,13 +293,18 @@ impl Plan {
         phone: &PushSetup,
         alert: Alert,
         now_ms: i64,
-        send: &mut Vec<Outgoing>,
+        next: &mut Next,
     ) {
+        let send = &mut next.send;
         // A card that has sent no token yet may still be on its way, so no second one starts.
         let old = |card: &Shown| now_ms - card.started_ms >= CARD_LIFE_MS;
         let room = self.card.as_ref().is_none_or(old);
-        if let (Some(content), Some(token), true) = (content, &phone.start_token, room) {
-            let card_id = format!("card-{now_ms}");
+        let started = phone.start_token.as_ref().filter(|_| room);
+        if let (Some(content), Some(token), false) =
+            (content, started, is_refused(self.refused_ms, now_ms))
+        {
+            self.refused_ms = None;
+            let card_id = format!("{CARD_ID}{now_ms}");
             send.push(Outgoing {
                 token: token.clone(),
                 message: Message::Start {
@@ -263,6 +321,7 @@ impl Plan {
                 unproven: items(fresh),
                 content: Some(content.clone()),
                 sent_ms: now_ms,
+                refused_ms: None,
             });
             if let Some(before) = before {
                 self.give_up(before, send);
@@ -270,6 +329,7 @@ impl Plan {
         } else if let (Some(content), Some(card)) = (content, &mut self.card)
             && let Some(token) = &card.token
             && !old(card)
+            && !is_refused(card.refused_ms, now_ms)
         {
             send.push(Outgoing {
                 token: token.clone(),
@@ -281,6 +341,7 @@ impl Plan {
             });
             card.content = Some(content.clone());
             card.sent_ms = now_ms;
+            card.refused_ms = None;
         } else if let Some(token) = &phone.device_token {
             send.extend(fresh.iter().map(|ask| Outgoing {
                 token: token.clone(),
@@ -291,9 +352,12 @@ impl Plan {
                 tells: vec![ask.item_id.clone()],
             }));
         } else {
+            if let Some(at) = self.refused_ms.filter(|_| started.is_some()) {
+                next.wake(at + REFUSED_PAUSE_MS);
+            }
             return;
         }
-        self.told.extend(items(fresh));
+        self.told.extend(told(fresh));
     }
 
     /// Brings the card on screen up to date without a sound, or says when to try again.
@@ -301,17 +365,24 @@ impl Plan {
         let Some(card) = &mut self.card else { return };
         let Some(token) = &card.token else {
             if !card.unproven.is_empty() {
-                next.wake_ms = Some(card.started_ms + TOKEN_WAIT_MS);
+                next.wake(card.started_ms + TOKEN_WAIT_MS);
             }
             return;
         };
+        if let Some(at) = card
+            .refused_ms
+            .filter(|_| is_refused(card.refused_ms, now_ms))
+        {
+            next.wake(at + REFUSED_PAUSE_MS);
+            return;
+        }
         if let Some(shown) = &card.content {
             if *shown == content {
                 return;
             }
             let only_lines = without_lines(shown) == without_lines(&content);
             if only_lines && !passed(card.sent_ms, now_ms, LINE_PAUSE_MS) {
-                next.wake_ms = Some(card.sent_ms + LINE_PAUSE_MS);
+                next.wake(card.sent_ms + LINE_PAUSE_MS);
                 return;
             }
         }
@@ -325,11 +396,21 @@ impl Plan {
         });
         card.content = Some(content);
         card.sent_ms = now_ms;
+        card.refused_ms = None;
     }
 }
 
 fn items(asks: &[&Ask]) -> Vec<String> {
     asks.iter().map(|ask| ask.item_id.clone()).collect()
+}
+
+fn told(asks: &[&Ask]) -> impl Iterator<Item = (String, String)> {
+    asks.iter()
+        .map(|ask| (ask.item_id.clone(), ask.thread_id.clone()))
+}
+
+fn is_refused(refused_ms: Option<i64>, now_ms: i64) -> bool {
+    refused_ms.is_some_and(|at| !passed(at, now_ms, REFUSED_PAUSE_MS))
 }
 
 fn without_lines(card: &Card) -> Card {
@@ -398,6 +479,20 @@ mod tests {
     const SECOND: i64 = 1000;
     const MINUTE: i64 = 60 * SECOND;
 
+    impl Plan {
+        /// As `next`, with every chat heard.
+        fn step(&mut self, home: &[HomeSession], phone: &PushSetup, now_ms: i64) -> Next {
+            self.next(&known(home, &[]), phone, now_ms)
+        }
+    }
+
+    fn known(home: &[HomeSession], unheard: &[&str]) -> Known {
+        Known {
+            sessions: home.to_vec(),
+            unheard: unheard.iter().map(|chat| (*chat).to_owned()).collect(),
+        }
+    }
+
     fn phone() -> PushSetup {
         PushSetup {
             device_token: Some("de".into()),
@@ -464,9 +559,9 @@ mod tests {
     /// A plan whose card shows `home` and has its token, `ca`.
     fn live(home: &[HomeSession]) -> (Plan, PushSetup) {
         let (mut plan, mut phone) = (Plan::default(), phone());
-        let id = started(&plan.next(home, &phone, T0));
+        let id = started(&plan.step(home, &phone, T0));
         report(&mut phone, &id, "ca", T0);
-        let next = plan.next(home, &phone, T0 + SECOND);
+        let next = plan.step(home, &phone, T0 + SECOND);
         assert!(next.send.is_empty() && next.wake_ms.is_none());
         (plan, phone)
     }
@@ -480,17 +575,17 @@ mod tests {
             };
             let mut plan = Plan::default();
             for group in [Group::Working, Group::Unread, Group::Quiet] {
-                let next = plan.next(&[session(group, vec![])], &phone, T0);
+                let next = plan.step(&[session(group, vec![])], &phone, T0);
                 assert!(next.send.is_empty() && next.wake_ms.is_none());
             }
             let mut answered = permission("a", 1, "ls");
             answered.state = AskState::Allowed;
             let home = [session(Group::Working, vec![answered])];
-            assert!(plan.next(&home, &phone, T0).send.is_empty());
+            assert!(plan.step(&home, &phone, T0).send.is_empty());
         }
         let (mut plan, phone) = live(&[waits(&["a"])]);
         for group in [Group::Working, Group::Unread] {
-            let next = plan.next(
+            let next = plan.step(
                 &[works("Reading"), session(group, vec![])],
                 &phone,
                 T0 + MINUTE,
@@ -502,7 +597,7 @@ mod tests {
     #[test]
     fn a_new_ask_starts_a_card_with_an_alert() {
         let mut plan = Plan::default();
-        let next = plan.next(&[waits(&["a"])], &phone(), T0);
+        let next = plan.step(&[waits(&["a"])], &phone(), T0);
         assert_eq!(told(&next), ["start! > 5a"]);
         assert_eq!(next.wake_ms, Some(T0 + 10 * SECOND));
         assert!(matches!(
@@ -516,7 +611,7 @@ mod tests {
             sound: true,
             ..phone()
         };
-        let next = Plan::default().next(&[waits(&["a"])], &loud, T0);
+        let next = Plan::default().step(&[waits(&["a"])], &loud, T0);
         assert!(matches!(
             next.send[0].message,
             Message::Start {
@@ -530,59 +625,59 @@ mod tests {
     fn a_card_without_its_token_after_10_s_becomes_a_notification() {
         let mut plan = Plan::default();
         let home = [waits(&["a"])];
-        plan.next(&home, &phone(), T0);
-        let early = plan.next(&home, &phone(), T0 + 9 * SECOND);
+        plan.step(&home, &phone(), T0);
+        let early = plan.step(&home, &phone(), T0 + 9 * SECOND);
         assert!(early.send.is_empty());
         assert_eq!(early.wake_ms, Some(T0 + 10 * SECOND));
-        let due = plan.next(&home, &phone(), T0 + 10 * SECOND);
+        let due = plan.step(&home, &phone(), T0 + 10 * SECOND);
         assert_eq!(told(&due), ["note! a > de"]);
         assert_eq!(due.wake_ms, None);
-        let after = plan.next(&home, &phone(), T0 + 20 * SECOND);
+        let after = plan.step(&home, &phone(), T0 + 20 * SECOND);
         assert!(after.send.is_empty() && after.wake_ms.is_none());
     }
 
     #[test]
     fn what_was_answered_within_the_10_s_is_not_notified() {
         let mut plan = Plan::default();
-        plan.next(&[waits(&["a"])], &phone(), T0);
-        let next = plan.next(&[works("Reading")], &phone(), T0 + 5 * SECOND);
+        plan.step(&[waits(&["a"])], &phone(), T0);
+        let next = plan.step(&[works("Reading")], &phone(), T0 + 5 * SECOND);
         assert!(next.send.is_empty() && next.wake_ms.is_none());
-        let next = plan.next(&[works("Reading")], &phone(), T0 + 10 * SECOND);
+        let next = plan.step(&[works("Reading")], &phone(), T0 + 10 * SECOND);
         assert!(next.send.is_empty());
     }
 
     #[test]
     fn a_second_ask_does_not_wait_for_the_first_ones_card() {
         let mut plan = Plan::default();
-        plan.next(&[waits(&["a"])], &phone(), T0);
+        plan.step(&[waits(&["a"])], &phone(), T0);
         let home = [waits(&["a", "b"])];
-        let next = plan.next(&home, &phone(), T0 + SECOND);
+        let next = plan.step(&home, &phone(), T0 + SECOND);
         assert_eq!(told(&next), ["note! b > de"]);
         assert_eq!(next.wake_ms, Some(T0 + 10 * SECOND));
-        let next = plan.next(&home, &phone(), T0 + 10 * SECOND);
+        let next = plan.step(&home, &phone(), T0 + 10 * SECOND);
         assert_eq!(told(&next), ["note! a > de"]);
     }
 
     #[test]
     fn a_card_whose_token_comes_late_is_brought_up_to_date() {
         let (mut plan, mut phone) = (Plan::default(), phone());
-        let id = started(&plan.next(&[waits(&["a"])], &phone, T0));
-        plan.next(&[waits(&["a"])], &phone, T0 + 10 * SECOND);
-        plan.next(&[waits(&["a", "b"])], &phone, T0 + 11 * SECOND);
+        let id = started(&plan.step(&[waits(&["a"])], &phone, T0));
+        plan.step(&[waits(&["a"])], &phone, T0 + 10 * SECOND);
+        plan.step(&[waits(&["a", "b"])], &phone, T0 + 11 * SECOND);
         report(&mut phone, &id, "ca", T0);
-        let next = plan.next(&[waits(&["a", "b"])], &phone, T0 + 12 * SECOND);
+        let next = plan.step(&[waits(&["a", "b"])], &phone, T0 + 12 * SECOND);
         assert_eq!(told(&next), ["update > ca"]);
     }
 
     #[test]
     fn a_card_that_shows_up_after_all_is_done_is_ended() {
         let (mut plan, mut phone) = (Plan::default(), phone());
-        let id = started(&plan.next(&[waits(&["a"])], &phone, T0));
-        assert!(plan.next(&[], &phone, T0 + SECOND).send.is_empty());
+        let id = started(&plan.step(&[waits(&["a"])], &phone, T0));
+        assert!(plan.step(&[], &phone, T0 + SECOND).send.is_empty());
         report(&mut phone, &id, "ca", T0);
-        let next = plan.next(&[], &phone, T0 + 3 * SECOND);
+        let next = plan.step(&[], &phone, T0 + 3 * SECOND);
         assert_eq!(told(&next), ["end > ca"]);
-        assert!(plan.next(&[], &phone, T0 + 4 * SECOND).send.is_empty());
+        assert!(plan.step(&[], &phone, T0 + 4 * SECOND).send.is_empty());
     }
 
     #[test]
@@ -602,7 +697,7 @@ mod tests {
             },
         ];
         for phone in without {
-            let next = Plan::default().next(&[waits(&["a", "b"])], &phone, T0);
+            let next = Plan::default().step(&[waits(&["a", "b"])], &phone, T0);
             assert_eq!(told(&next), ["note! a > de", "note! b > de"]);
             assert_eq!(next.wake_ms, None);
         }
@@ -613,14 +708,14 @@ mod tests {
         let home = [waits(&["a"])];
         let (mut plan, mut phone) = live(&home);
         phone.show_card = false;
-        assert_eq!(told(&plan.next(&home, &phone, T0 + MINUTE)), ["end > ca"]);
-        assert!(plan.next(&home, &phone, T0 + MINUTE).send.is_empty());
+        assert_eq!(told(&plan.step(&home, &phone, T0 + MINUTE)), ["end > ca"]);
+        assert!(plan.step(&home, &phone, T0 + MINUTE).send.is_empty());
 
         // One still on its way tells nobody any more.
         let (mut plan, mut phone) = (Plan::default(), self::phone());
-        plan.next(&home, &phone, T0);
+        plan.step(&home, &phone, T0);
         phone.show_card = false;
-        let next = plan.next(&home, &phone, T0 + SECOND);
+        let next = plan.step(&home, &phone, T0 + SECOND);
         assert_eq!(told(&next), ["note! a > de"]);
     }
 
@@ -630,15 +725,15 @@ mod tests {
         phone.notify = false;
         let home = [waits(&["a", "b"])];
         assert_eq!(
-            told(&plan.next(&home, &phone, T0 + MINUTE)),
+            told(&plan.step(&home, &phone, T0 + MINUTE)),
             ["update > ca"]
         );
         phone.notify = true;
-        assert!(plan.next(&home, &phone, T0 + MINUTE).send.is_empty());
+        assert!(plan.step(&home, &phone, T0 + MINUTE).send.is_empty());
 
         phone.card = None;
         phone.notify = false;
-        assert!(Plan::default().next(&home, &phone, T0).send.is_empty());
+        assert!(Plan::default().step(&home, &phone, T0).send.is_empty());
     }
 
     #[test]
@@ -650,25 +745,25 @@ mod tests {
             start_token: None,
             ..phone()
         };
-        assert!(plan.next(&home, &nowhere, T0).send.is_empty());
-        assert_eq!(told(&plan.next(&home, &phone(), T0)), ["start! > 5a"]);
+        assert!(plan.step(&home, &nowhere, T0).send.is_empty());
+        assert_eq!(told(&plan.step(&home, &phone(), T0)), ["start! > 5a"]);
     }
 
     #[test]
     fn a_new_ask_updates_the_card_with_an_alert() {
         let (mut plan, phone) = live(&[waits(&["a"])]);
-        let next = plan.next(&[waits(&["a", "b"])], &phone, T0 + 2 * SECOND);
+        let next = plan.step(&[waits(&["a", "b"])], &phone, T0 + 2 * SECOND);
         assert_eq!(told(&next), ["update! > ca"]);
     }
 
     #[test]
     fn an_answer_updates_silently() {
         let (mut plan, phone) = live(&[waits(&["a", "b"])]);
-        let next = plan.next(&[waits(&["b"])], &phone, T0 + 2 * SECOND);
+        let next = plan.step(&[waits(&["b"])], &phone, T0 + 2 * SECOND);
         assert_eq!(told(&next), ["update > ca"]);
-        let next = plan.next(&[works("Reading")], &phone, T0 + 3 * SECOND);
+        let next = plan.step(&[works("Reading")], &phone, T0 + 3 * SECOND);
         assert_eq!(told(&next), ["update > ca"]);
-        let next = plan.next(&[works("Reading")], &phone, T0 + 4 * SECOND);
+        let next = plan.step(&[works("Reading")], &phone, T0 + 4 * SECOND);
         assert!(next.send.is_empty());
     }
 
@@ -676,28 +771,28 @@ mod tests {
     fn what_an_agent_is_doing_changes_the_card_every_30_s_at_most() {
         let (mut plan, phone) = live(&[waits(&["a"]), works("Reading")]);
         let home = |line: &str| [waits(&["a"]), works(line)];
-        let next = plan.next(&home("Editing"), &phone, T0 + 5 * SECOND);
+        let next = plan.step(&home("Editing"), &phone, T0 + 5 * SECOND);
         assert!(next.send.is_empty());
         assert_eq!(next.wake_ms, Some(T0 + 30 * SECOND));
-        let next = plan.next(&home("Testing"), &phone, T0 + 30 * SECOND);
+        let next = plan.step(&home("Testing"), &phone, T0 + 30 * SECOND);
         assert_eq!(told(&next), ["update > ca"]);
-        let next = plan.next(&home("Editing"), &phone, T0 + 31 * SECOND);
+        let next = plan.step(&home("Editing"), &phone, T0 + 31 * SECOND);
         assert!(next.send.is_empty());
         assert_eq!(next.wake_ms, Some(T0 + 60 * SECOND));
         // A session that starts is news, whatever the lines say.
         let more = [waits(&["a"]), works("Editing"), works("Reading")];
-        let next = plan.next(&more, &phone, T0 + 32 * SECOND);
+        let next = plan.step(&more, &phone, T0 + 32 * SECOND);
         assert_eq!(told(&next), ["update > ca"]);
     }
 
     #[test]
     fn the_last_agent_done_ends_the_card() {
         let (mut plan, phone) = live(&[waits(&["a"])]);
-        let next = plan.next(&[session(Group::Unread, vec![])], &phone, T0 + MINUTE);
+        let next = plan.step(&[session(Group::Unread, vec![])], &phone, T0 + MINUTE);
         assert_eq!(told(&next), ["end > ca"]);
-        assert!(plan.next(&[], &phone, T0 + MINUTE).send.is_empty());
+        assert!(plan.step(&[], &phone, T0 + MINUTE).send.is_empty());
         // The phone still names the card that was ended.
-        let next = plan.next(&[waits(&["b"])], &phone, T0 + 2 * MINUTE);
+        let next = plan.step(&[waits(&["b"])], &phone, T0 + 2 * MINUTE);
         assert_eq!(told(&next), ["start! > 5a"]);
     }
 
@@ -705,15 +800,15 @@ mod tests {
     fn an_old_card_is_replaced_by_the_next_ask() {
         let (mut plan, mut phone) = live(&[waits(&["a"])]);
         let old = T0 + 7 * 60 * MINUTE + 45 * MINUTE;
-        let next = plan.next(&[works("Reading")], &phone, old);
+        let next = plan.step(&[works("Reading")], &phone, old);
         assert_eq!(told(&next), ["update > ca"]);
         let home = [waits(&["b"])];
-        let next = plan.next(&home, &phone, old + SECOND);
+        let next = plan.step(&home, &phone, old + SECOND);
         assert_eq!(told(&next), ["start! > 5a", "end > ca"]);
         let id = started(&next);
-        assert_eq!(plan.next(&home, &phone, old + 2 * SECOND).send.len(), 0);
+        assert_eq!(plan.step(&home, &phone, old + 2 * SECOND).send.len(), 0);
         report(&mut phone, &id, "cb", old);
-        let next = plan.next(&[waits(&["b", "c"])], &phone, old + 3 * SECOND);
+        let next = plan.step(&[waits(&["b", "c"])], &phone, old + 3 * SECOND);
         assert_eq!(told(&next), ["update! > cb"]);
     }
 
@@ -722,7 +817,7 @@ mod tests {
         let (mut plan, mut phone) = live(&[waits(&["a"])]);
         phone.start_token = None;
         let old = T0 + 8 * 60 * MINUTE;
-        let next = plan.next(&[waits(&["a", "b"])], &phone, old);
+        let next = plan.step(&[waits(&["a", "b"])], &phone, old);
         assert_eq!(told(&next), ["note! b > de", "update > ca"]);
     }
 
@@ -731,9 +826,9 @@ mod tests {
         let mut phone = phone();
         report(&mut phone, "from-the-app", "aa", T0);
         let mut plan = Plan::default();
-        let next = plan.next(&[works("Reading")], &phone, T0 + SECOND);
+        let next = plan.step(&[works("Reading")], &phone, T0 + SECOND);
         assert_eq!(told(&next), ["update > aa"]);
-        let next = plan.next(&[waits(&["a"])], &phone, T0 + 2 * SECOND);
+        let next = plan.step(&[waits(&["a"])], &phone, T0 + 2 * SECOND);
         assert_eq!(told(&next), ["update! > aa"]);
     }
 
@@ -741,7 +836,7 @@ mod tests {
     fn of_two_cards_only_the_reported_one_stays() {
         let (mut plan, mut phone) = live(&[waits(&["a"])]);
         report(&mut phone, "from-the-app", "aa", T0);
-        let next = plan.next(&[waits(&["a"])], &phone, T0 + MINUTE);
+        let next = plan.step(&[waits(&["a"])], &phone, T0 + MINUTE);
         assert_eq!(told(&next), ["end > ca", "update > aa"]);
     }
 
@@ -750,11 +845,11 @@ mod tests {
         let (mut plan, mut phone) = live(&[waits(&["a"])]);
         phone.card = None;
         assert!(
-            plan.next(&[waits(&["a"])], &phone, T0 + MINUTE)
+            plan.step(&[waits(&["a"])], &phone, T0 + MINUTE)
                 .send
                 .is_empty()
         );
-        let next = plan.next(&[waits(&["a", "b"])], &phone, T0 + MINUTE);
+        let next = plan.step(&[waits(&["a", "b"])], &phone, T0 + MINUTE);
         assert_eq!(told(&next), ["start! > 5a"]);
     }
 
@@ -764,14 +859,14 @@ mod tests {
         let (plan, phone) = live(&home);
         let stored = serde_json::to_string(&plan).unwrap();
         let mut plan: Plan = serde_json::from_str(&stored).unwrap();
-        assert!(plan.next(&home, &phone, T0 + MINUTE).send.is_empty());
+        assert!(plan.step(&home, &phone, T0 + MINUTE).send.is_empty());
 
         // An answered item stays known while its chat still lists it, then is forgotten.
         let mut answered = home.clone();
         answered[0].asks[0].state = AskState::Allowed;
-        plan.next(&answered, &phone, T0 + MINUTE);
+        plan.step(&answered, &phone, T0 + MINUTE);
         assert_eq!(plan.told.len(), 1);
-        plan.next(&[], &phone, T0 + MINUTE);
+        plan.step(&[], &phone, T0 + MINUTE);
         assert!(plan.told.is_empty());
     }
 
@@ -780,21 +875,21 @@ mod tests {
         // The card's: the ask it was to tell of starts a new card.
         let (mut plan, mut phone) = live(&[waits(&["a"])]);
         let home = [waits(&["a", "b"])];
-        let next = plan.next(&home, &phone, T0 + MINUTE);
+        let next = plan.step(&home, &phone, T0 + MINUTE);
         plan.not_sent(&next.send[0], &PushError::Gone, &mut phone);
         assert_eq!(phone.card, None);
-        let next = plan.next(&home, &phone, T0 + MINUTE);
+        let next = plan.step(&home, &phone, T0 + MINUTE);
         assert_eq!(told(&next), ["start! > 5a"]);
 
         // The one that starts cards: a notification takes over at once.
         plan.not_sent(&next.send[0], &PushError::Gone, &mut phone);
         assert_eq!(phone.start_token, None);
-        let next = plan.next(&home, &phone, T0 + MINUTE);
+        let next = plan.step(&home, &phone, T0 + MINUTE);
         assert_eq!(told(&next), ["note! b > de"]);
 
         plan.not_sent(&next.send[0], &PushError::Gone, &mut phone);
         assert_eq!(phone.device_token, None);
-        assert!(plan.next(&home, &phone, T0 + MINUTE).send.is_empty());
+        assert!(plan.step(&home, &phone, T0 + MINUTE).send.is_empty());
     }
 
     #[test]
@@ -806,10 +901,10 @@ mod tests {
             (vec![waits(&["b"])], "update > ca"),
             (vec![], "end > ca"),
         ] {
-            let next = plan.next(&home, &phone, T0 + MINUTE);
+            let next = plan.step(&home, &phone, T0 + MINUTE);
             assert_eq!(told(&next), [push]);
             plan.not_sent(&next.send[0], &away, &mut phone);
-            let again = plan.next(&home, &phone, T0 + MINUTE);
+            let again = plan.step(&home, &phone, T0 + MINUTE);
             assert_eq!(told(&again), [push]);
         }
         assert!(phone.card.is_some());
@@ -819,12 +914,12 @@ mod tests {
     fn each_message_becomes_its_push() {
         let home = [waits(&["a"])];
         let (mut plan, mut phone) = (Plan::default(), phone());
-        let start = plan.next(&home, &phone, T0);
+        let start = plan.step(&home, &phone, T0);
         report(&mut phone, &started(&start), "ca", T0);
-        let update = plan.next(&[waits(&["a", "b"])], &phone, T0 + SECOND);
-        let end = plan.next(&[], &phone, T0 + SECOND);
+        let update = plan.step(&[waits(&["a", "b"])], &phone, T0 + SECOND);
+        let end = plan.step(&[], &phone, T0 + SECOND);
         phone.show_card = false;
-        let note = Plan::default().next(&home, &phone, T0);
+        let note = Plan::default().step(&home, &phone, T0);
         let event = |next: &Next| {
             let push = next.send.last().unwrap().push(&[7; 32], T0);
             let body: serde_json::Value = serde_json::from_slice(&push.body).unwrap();
@@ -835,5 +930,121 @@ mod tests {
             [&start, &update, &end, &note].map(event),
             ["start", "update", "end", "a"]
         );
+    }
+
+    #[test]
+    fn a_chat_not_yet_heard_takes_nothing_back() {
+        let home = [waits(&["a"])];
+        for show_card in [true, false] {
+            let (mut plan, phone) = match show_card {
+                true => live(&home),
+                false => {
+                    let phone = PushSetup {
+                        show_card,
+                        ..phone()
+                    };
+                    let mut plan = Plan::default();
+                    assert_eq!(told(&plan.step(&home, &phone, T0)), ["note! a > de"]);
+                    (plan, phone)
+                }
+            };
+            // Its session looks busy meanwhile, as another chat's may be.
+            let silent = known(&[works("Working")], &["t"]);
+            let next = plan.next(&silent, &phone, T0 + MINUTE);
+            assert!(next.send.is_empty(), "{:?}", told(&next));
+            let next = plan.step(&home, &phone, T0 + MINUTE);
+            assert!(next.send.is_empty(), "{:?}", told(&next));
+
+            // Another chat's ask does not wait for it.
+            let mut other = permission("b", 2, "ls");
+            other.thread_id = "u".into();
+            let other = known(&[session(Group::NeedsYou, vec![other])], &["t"]);
+            let next = plan.next(&other, &phone, T0 + MINUTE);
+            let expected = match show_card {
+                true => "update! > ca",
+                false => "note! b > de",
+            };
+            assert_eq!(told(&next), [expected]);
+        }
+    }
+
+    #[test]
+    fn a_start_still_on_its_way_tells_of_its_ask_though_the_chat_is_not_heard() {
+        let home = [waits(&["a"])];
+        let mut plan = Plan::default();
+        plan.step(&home, &phone(), T0);
+        let silent = known(&[works("Working")], &["t"]);
+        assert!(plan.next(&silent, &phone(), T0 + SECOND).send.is_empty());
+        let next = plan.step(&home, &phone(), T0 + 10 * SECOND);
+        assert_eq!(told(&next), ["note! a > de"]);
+    }
+
+    #[test]
+    fn an_ask_that_waits_while_a_phone_pairs_alerts_once_it_says_how() {
+        let home = [waits(&["a"])];
+        let mut plan = Plan::default();
+        let next = plan.step(&home, &PushSetup::default(), T0);
+        assert!(next.send.is_empty());
+        let next = plan.step(&home, &phone(), T0 + SECOND);
+        assert_eq!(told(&next), ["start! > 5a"]);
+    }
+
+    #[test]
+    fn a_card_apple_takes_no_push_for_leaves_the_alert_to_a_notification() {
+        let refused = PushError::Refused("TooManyRequests".into());
+        let home = [waits(&["a", "b"])];
+        let (mut plan, mut phone) = live(&[waits(&["a"])]);
+        let next = plan.step(&home, &phone, T0 + MINUTE);
+        assert_eq!(told(&next), ["update! > ca"]);
+        plan.not_sent(&next.send[0], &refused, &mut phone);
+        let next = plan.step(&home, &phone, T0 + MINUTE);
+        assert_eq!(told(&next), ["note! b > de"]);
+        assert_eq!(next.wake_ms, Some(T0 + 2 * MINUTE));
+        let next = plan.step(&home, &phone, T0 + MINUTE + SECOND);
+        assert!(next.send.is_empty());
+        let next = plan.step(&home, &phone, T0 + 2 * MINUTE);
+        assert_eq!(told(&next), ["update > ca"]);
+
+        // The end of a card that Apple refuses is left to iOS.
+        let next = plan.step(&[], &phone, T0 + 3 * MINUTE);
+        assert_eq!(told(&next), ["end > ca"]);
+        plan.not_sent(&next.send[0], &refused, &mut phone);
+        assert!(plan.step(&[], &phone, T0 + 3 * MINUTE).send.is_empty());
+    }
+
+    #[test]
+    fn a_card_apple_will_not_start_leaves_the_alert_to_a_notification() {
+        let refused = PushError::Refused("TooManyRequests".into());
+        let home = [waits(&["a"])];
+        let (mut plan, mut phone) = (Plan::default(), phone());
+        let next = plan.step(&home, &phone, T0);
+        plan.not_sent(&next.send[0], &refused, &mut phone);
+        assert_eq!(told(&plan.step(&home, &phone, T0)), ["note! a > de"]);
+        let more = [waits(&["a", "b"])];
+        let next = plan.step(&more, &phone, T0 + MINUTE);
+        assert_eq!(told(&next), ["start! > 5a"]);
+
+        // With nothing to stand in, starting one is tried again.
+        phone.device_token = None;
+        let mut plan = Plan::default();
+        let next = plan.step(&home, &phone, T0);
+        plan.not_sent(&next.send[0], &refused, &mut phone);
+        let next = plan.step(&home, &phone, T0);
+        assert!(next.send.is_empty());
+        assert_eq!(next.wake_ms, Some(T0 + MINUTE));
+        let next = plan.step(&home, &phone, T0 + MINUTE);
+        assert_eq!(told(&next), ["start! > 5a"]);
+    }
+
+    #[test]
+    fn a_card_the_app_starts_beside_ours_does_not_alert_again() {
+        let home = [waits(&["a"])];
+        let (mut plan, mut phone) = (Plan::default(), phone());
+        plan.step(&home, &phone, T0);
+        report(&mut phone, "from-the-app", "aa", T0 + SECOND);
+        let next = plan.step(&home, &phone, T0 + 2 * SECOND);
+        assert_eq!(told(&next), ["update > aa"]);
+        let next = plan.step(&home, &phone, T0 + MINUTE);
+        assert!(next.send.is_empty());
     }
 }

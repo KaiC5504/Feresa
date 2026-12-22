@@ -96,8 +96,7 @@ pub enum Answer {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct Answered {
-    /// What the item ended on, whoever answered it. `Pending` when the agent has not taken it
-    /// yet; the item's own change then says how it went.
+    /// What the item ended on, whoever answered it; never `Pending`.
     pub state: AskState,
     /// Whether this answer decided it, not one given elsewhere before it.
     pub yours: bool,

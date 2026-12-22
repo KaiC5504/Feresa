@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use feresa_phone_protocol::{
-    AppInfo, CLOSE_NOT_PAIRED, ChatPage, Event, Failure, HomeSession, MAX_FRAME, PcFrame, Reply,
-    Request, VERSION, decode_request,
+    AppInfo, CLOSE_NOT_PAIRED, ChatPage, Event, Failure, MAX_FRAME, PcFrame, Reply, Request,
+    VERSION, decode_request,
 };
 use feresa_protocol::{
     RpcError, Thread, ThreadClose, ThreadCloseParams, ThreadEventData, ThreadId, ThreadMarkRead,
@@ -90,7 +90,7 @@ struct Talk {
     chats: HashMap<ThreadId, Open>,
     opened: u64,
     /// Home as it was last sent, once it is watched.
-    home: Option<Arc<Vec<HomeSession>>>,
+    home: Home,
     home_changes: watch::Receiver<Home>,
     home_changed: bool,
     due: Option<Instant>,
@@ -108,7 +108,7 @@ enum Open {
 
 enum Done {
     Reply(u64, Reply),
-    Home(u64, Option<Arc<Vec<HomeSession>>>),
+    Home(u64, Home),
     Opened {
         id: u64,
         turn: u64,
@@ -370,7 +370,7 @@ impl Talk {
                 self.fail(id, Failure::Unavailable, "Feresa is still starting.")
             }
             Done::Home(id, Some(home)) => {
-                let sessions = home.to_vec();
+                let sessions = home.sessions.clone();
                 self.home = Some(home);
                 // It may have changed since it was read.
                 self.home_changed = true;
@@ -594,7 +594,7 @@ impl Talk {
         {
             let now = self.home_changes.borrow_and_update().clone();
             if let Some(now) = now {
-                let (changed, removed) = home::difference(told, &now);
+                let (changed, removed) = home::difference(&told.sessions, &now.sessions);
                 self.home = Some(now);
                 if !changed.is_empty() || !removed.is_empty() {
                     self.out.event(Event::Home { changed, removed })?;

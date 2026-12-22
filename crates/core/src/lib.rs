@@ -24,7 +24,7 @@ pub mod threads;
 pub mod titles;
 mod worktrees;
 
-pub use phone::PhoneNet;
+pub use phone::{PhoneNet, PhoneWaits};
 pub use threads::{Drivers, Policy};
 
 use std::collections::VecDeque;
@@ -93,6 +93,7 @@ pub struct CoreConfig {
     pub phone_net: PhoneNet,
     /// How long a code to pair a phone with may be used.
     pub phone_code_life: Duration,
+    pub phone_waits: PhoneWaits,
     /// Stands in for Apple's push service; `None` is Apple itself.
     pub apple_push: Option<String>,
 }
@@ -123,6 +124,7 @@ impl CoreConfig {
             claude_releases: None,
             phone_net: PhoneNet::Off,
             phone_code_life: PHONE_CODE_LIFE,
+            phone_waits: PhoneWaits::default(),
             apple_push: None,
         }
     }
@@ -440,6 +442,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
     let leftovers = tokio::spawn(leftovers::keep_sweeping(core.clone()));
     // Last, so a start that fails leaves no agent running; and in the background, so the
     // socket answers while the cut-off turns are resumed.
+    core.phones.open(&core);
     core.threads.recover(&core);
     tracing::info!(port, dev = core.config.dev, data_dir = %core.config.data_dir.display(), "core started");
     Ok(RunningCore {
