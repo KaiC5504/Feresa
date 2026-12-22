@@ -1,0 +1,312 @@
+//! What survives the app being closed. A file is written whole beside its place and then
+//! renamed into it; one that cannot be read counts as missing.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use feresa_phone_protocol::{Answer, ChatPage, HomeSession, PushSetup};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::state::{Shared, State};
+
+const PAIRING: &str = "pairing.json";
+const HOME: &str = "home.json";
+const OUTBOX: &str = "outbox.json";
+const PUSH: &str = "push.json";
+const CHATS: &str = "chats";
+const SAVED_CHATS: usize = 20;
+/// How long a change that can be asked for again waits for more to be written with it.
+const SOON: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Pairing {
+    /// The PC's public key.
+    pub pc: String,
+    #[serde(default)]
+    pub relay: Option<String>,
+    #[serde(default)]
+    pub addrs: Vec<String>,
+    pub name: String,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+pub struct SavedHome {
+    pub sessions: Vec<HomeSession>,
+    pub seen_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SavedAnswer {
+    pub answer_id: String,
+    pub thread_id: String,
+    pub item_id: String,
+    pub answer: Answer,
+    pub at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SavedPush {
+    pub setup: PushSetup,
+    /// The PC has it.
+    pub confirmed: bool,
+}
+
+#[derive(Default)]
+pub struct Saved {
+    pub pairing: Option<Pairing>,
+    pub home: SavedHome,
+    pub outbox: Vec<SavedAnswer>,
+    pub push: Option<SavedPush>,
+}
+
+pub fn load(dir: &Path) -> Saved {
+    Saved {
+        pairing: read(&dir.join(PAIRING)),
+        home: read(&dir.join(HOME)).unwrap_or_default(),
+        outbox: read(&dir.join(OUTBOX)).unwrap_or_default(),
+        push: read(&dir.join(PUSH)),
+    }
+}
+
+pub fn load_chat(dir: &Path, thread_id: &str) -> Option<ChatPage> {
+    let page: ChatPage = read(&chat_path(dir, thread_id))?;
+    (page.thread_id == thread_id).then_some(page)
+}
+
+fn read<T: DeserializeOwned>(path: &Path) -> Option<T> {
+    serde_json::from_slice(&fs::read(path).ok()?).ok()
+}
+
+/// Ids come from the PC: one that could leave the folder, or differs from another only by
+/// case, goes by its hash.
+fn chat_path(dir: &Path, thread_id: &str) -> PathBuf {
+    let plain = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-' || c == b'_';
+    let name = if (16..=64).contains(&thread_id.len()) && thread_id.bytes().all(plain) {
+        thread_id.to_owned()
+    } else {
+        let hash = Sha256::digest(thread_id);
+        let hex: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
+        format!("id-{hex}")
+    };
+    dir.join(CHATS).join(format!("{name}.json"))
+}
+
+/// What has changed since it was last written.
+#[derive(Default)]
+pub struct Unsaved {
+    /// Everything on disk belongs to a pairing that is over.
+    pub forget: bool,
+    pub pairing: bool,
+    pub home: bool,
+    pub outbox: bool,
+    pub push: bool,
+    pub chats: Vec<String>,
+    /// Must not be lost if iOS ends the app right now.
+    pub urgent: bool,
+}
+
+impl Unsaved {
+    fn any(&self) -> bool {
+        self.forget
+            || self.pairing
+            || self.home
+            || self.outbox
+            || self.push
+            || !self.chats.is_empty()
+    }
+
+    pub fn chat(&mut self, thread_id: &str) {
+        if !self.chats.iter().any(|id| id == thread_id) {
+            self.chats.push(thread_id.to_owned());
+        }
+    }
+}
+
+/// Runs on a thread of its own until the phone is dropped, and writes what is left first.
+pub fn keep_saving(shared: Arc<Shared>, dir: PathBuf) {
+    loop {
+        let over;
+        let work = {
+            let state = shared.lock();
+            let state = shared
+                .unsaved
+                .wait_while(state, |state| !state.over && !state.unsaved.any())
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let (mut state, _) = shared
+                .unsaved
+                .wait_timeout_while(state, SOON, |state| !state.over && !state.unsaved.urgent)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            over = state.over;
+            Work::take(&mut state, shared.now_ms())
+        };
+        work.write(&dir);
+        shared.lock().drop_closed_chats();
+        if over {
+            return;
+        }
+    }
+}
+
+struct Work {
+    forget: bool,
+    pairing: Option<Option<Pairing>>,
+    home: Option<SavedHome>,
+    outbox: Option<Vec<SavedAnswer>>,
+    push: Option<Option<SavedPush>>,
+    chats: Vec<(String, Option<ChatPage>)>,
+}
+
+impl Work {
+    fn take(state: &mut State, now_ms: i64) -> Self {
+        let unsaved = std::mem::take(&mut state.unsaved);
+        Self {
+            forget: unsaved.forget,
+            pairing: unsaved.pairing.then(|| state.pairing.clone()),
+            home: unsaved.home.then(|| state.home_to_save(now_ms)),
+            outbox: unsaved.outbox.then(|| state.outbox_to_save()),
+            push: unsaved.push.then(|| state.push_to_save()),
+            chats: unsaved
+                .chats
+                .into_iter()
+                .map(|id| {
+                    let page = state.chat_to_save(&id);
+                    (id, page)
+                })
+                .collect(),
+        }
+    }
+
+    fn write(self, dir: &Path) {
+        if self.forget {
+            for file in [PAIRING, HOME, OUTBOX, PUSH] {
+                let _ = fs::remove_file(dir.join(file));
+            }
+            let _ = fs::remove_dir_all(dir.join(CHATS));
+        }
+        if let Some(pairing) = &self.pairing {
+            put(&dir.join(PAIRING), pairing.as_ref());
+        }
+        if let Some(home) = &self.home {
+            put(&dir.join(HOME), Some(home));
+        }
+        if let Some(outbox) = &self.outbox {
+            put(&dir.join(OUTBOX), Some(outbox));
+        }
+        if let Some(push) = &self.push {
+            put(&dir.join(PUSH), push.as_ref());
+        }
+        for (id, page) in &self.chats {
+            put(&chat_path(dir, id), page.as_ref());
+        }
+        if !self.chats.is_empty() {
+            keep_the_newest(&dir.join(CHATS));
+        }
+    }
+}
+
+/// A failed write leaves the last whole file in place; the next change writes it again.
+fn put<T: Serialize>(path: &Path, value: Option<&T>) {
+    let Some(value) = value else {
+        let _ = fs::remove_file(path);
+        return;
+    };
+    let Ok(bytes) = serde_json::to_vec(value) else {
+        return;
+    };
+    if let Some(dir) = path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    let beside = path.with_extension("tmp");
+    if fs::write(&beside, bytes).is_ok() {
+        let _ = fs::rename(&beside, path);
+    }
+}
+
+fn keep_the_newest(chats: &Path) {
+    let Ok(files) = fs::read_dir(chats) else {
+        return;
+    };
+    let mut files: Vec<(SystemTime, PathBuf)> = files
+        .flatten()
+        .filter_map(|file| Some((file.metadata().ok()?.modified().ok()?, file.path())))
+        .collect();
+    files.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    for (_, path) in files.iter().skip(SAVED_CHATS) {
+        let _ = fs::remove_file(path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use feresa_phone_protocol::Mark;
+
+    use super::*;
+
+    fn page(thread_id: &str) -> ChatPage {
+        ChatPage {
+            thread_id: thread_id.into(),
+            session_id: "s".into(),
+            title: String::new(),
+            project: String::new(),
+            mark: Mark::Idle,
+            first_item: 0,
+            rows: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn an_id_never_leaves_the_folder_or_shares_a_file() {
+        let dir = Path::new("base");
+        let ids = [
+            "../../pairing",
+            "..\\up",
+            "",
+            "con",
+            "/etc/x",
+            "0193a7f0-aaaa-7bbb-8ccc-0123456789ab",
+            "0193A7F0-AAAA-7BBB-8CCC-0123456789AB",
+        ];
+        let mut paths: Vec<PathBuf> = ids.iter().map(|id| chat_path(dir, id)).collect();
+        for path in &paths {
+            assert_eq!(path.parent(), Some(dir.join(CHATS).as_path()));
+            let name = path.file_name().unwrap().to_str().unwrap();
+            assert!(!name.contains(['/', '\\', ':']), "{name}");
+        }
+        paths.sort();
+        paths.dedup();
+        assert_eq!(paths.len(), ids.len());
+    }
+
+    #[test]
+    fn the_newest_chats_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = SystemTime::now() - Duration::from_secs(1000);
+        for n in 0..SAVED_CHATS + 3 {
+            let id = format!("0193a7f0-0000-7000-8000-{n:012}");
+            let path = chat_path(dir.path(), &id);
+            put(&path, Some(&page(&id)));
+            let file = fs::File::options().write(true).open(&path).unwrap();
+            file.set_modified(start + Duration::from_secs(n as u64))
+                .unwrap();
+        }
+        keep_the_newest(&dir.path().join(CHATS));
+        let kept =
+            |n: usize| load_chat(dir.path(), &format!("0193a7f0-0000-7000-8000-{n:012}")).is_some();
+        assert!(!kept(0) && !kept(2) && kept(3) && kept(SAVED_CHATS + 2));
+    }
+
+    #[test]
+    fn a_file_that_makes_no_sense_counts_as_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        for file in [PAIRING, HOME, OUTBOX, PUSH] {
+            fs::write(dir.path().join(file), b"{\"half").unwrap();
+        }
+        let saved = load(dir.path());
+        assert!(saved.pairing.is_none() && saved.push.is_none());
+        assert!(saved.home.sessions.is_empty() && saved.outbox.is_empty());
+    }
+}
