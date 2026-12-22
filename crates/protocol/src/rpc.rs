@@ -8,9 +8,9 @@ use crate::{
     GithubItemParams, GithubLink, GithubListParams, GithubMeta, GithubPage, GithubPrPreviewParams,
     GithubProjectParams, GithubPull, GithubSetStateParams, GithubStatus, GithubSummary,
     GithubSummaryParams, GithubWriteIssueParams, GithubWriteIssueStopParams, IssueDraft, Item,
-    ItemId, Load, PrPreview, Project, ProjectId, Session, SessionId, SlashCommand, Terminal,
-    TerminalAttach, TerminalId, TerminalOutput, TerminalRemoved, Thread, ThreadAlert, ThreadEvent,
-    ThreadId, ThreadMeta, WrittenIssue,
+    ItemId, Load, MadeSize, PrPreview, Project, ProjectId, Session, SessionId, SlashCommand,
+    Terminal, TerminalAttach, TerminalId, TerminalOutput, TerminalRemoved, Thread, ThreadAlert,
+    ThreadEvent, ThreadId, ThreadMeta, WrittenIssue,
 };
 
 pub trait Method {
@@ -222,12 +222,16 @@ pub struct SessionDeleteParams {
     pub agreed: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct SessionDeleted {
     /// Tells the owner why the branch that was to go is still there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub branch_stays: Option<String>,
+    /// Tells the owner which folders the session made are still there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub folders_stay: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -555,6 +559,8 @@ methods! {
     SessionReorder = "session.reorder": SessionReorderParams => Empty;
     SessionDelete = "session.delete": SessionDeleteParams => SessionDeleted;
     SessionDeleteCheck = "session.delete_check": SessionDeleteCheckParams => DeleteCheck;
+    /// Of the folders in the check's `made`; counting them can take seconds.
+    SessionMadeSizes = "session.made_sizes": SessionDeleteCheckParams => Vec<MadeSize>;
     /// Checks that nothing of the session would be lost, removes the extra worktrees and temp
     /// files it made, and marks it safe to remove.
     SessionFinish = "session.finish": SessionFinishParams => FinishReport;

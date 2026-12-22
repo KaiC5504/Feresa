@@ -1520,7 +1520,7 @@ async fn session_and_thread_records() {
             agreed: None,
         })
         .await;
-    assert_eq!(deleted.unwrap(), SessionDeleted { branch_stays: None });
+    assert_eq!(deleted.unwrap(), SessionDeleted::default());
     assert_eq!(
         b.next_event::<OnSessionRemoved>().await,
         SessionRemoved {

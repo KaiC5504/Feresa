@@ -595,6 +595,7 @@ fn method_names_are_unique_and_match_the_table() {
         "thread.remote_control",
         "thread.context",
         "session.delete_check",
+        "session.made_sizes",
         "session.finish",
         "terminal.list",
         "terminal.create",

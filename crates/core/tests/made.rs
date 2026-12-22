@@ -305,7 +305,7 @@ async fn a_full_drive_is_told_to_the_session_with_the_largest_folders() {
 }
 
 #[tokio::test]
-async fn records_go_with_the_session() {
+async fn records_and_their_folders_go_with_the_session() {
     let mut lab = Lab::new().await;
     let mut client = lab.client().await;
     let project = client.project(&lab.repo()).await;
@@ -329,7 +329,7 @@ async fn records_go_with_the_session() {
         .unwrap();
     let made = made::of(lab.core(), &session.id).await.unwrap();
     assert_eq!(made.len(), 0);
-    assert!(lab.folders.path().join("x").is_dir());
+    assert!(!lab.folders.path().join("x").exists());
     lab.stop().await;
 }
 
@@ -615,5 +615,152 @@ async fn a_worktree_that_stays_keeps_the_one_around_it() {
     let outcomes = finish(&lab, &a).await;
     assert_eq!(kept_as(&outcomes, "outer"), Some(Why::NotOurs));
     assert!(inner.join(".git").exists() && outer.join(".git").exists());
+    lab.stop().await;
+}
+
+async fn check(client: &mut Client, session: &Session) -> DeleteCheck {
+    let session_id = session.id.clone();
+    client
+        .call::<SessionDeleteCheck>(SessionDeleteCheckParams { session_id })
+        .await
+        .unwrap()
+}
+
+async fn delete(
+    client: &mut Client,
+    session: &Session,
+    agreed: Option<String>,
+) -> Result<SessionDeleted, RpcError> {
+    client
+        .call::<SessionDelete>(SessionDeleteParams {
+            session_id: session.id.clone(),
+            delete_branch: false,
+            force: false,
+            agreed,
+        })
+        .await
+}
+
+fn made_as<'a>(check: &'a DeleteCheck, name: &str) -> &'a MadeCheck {
+    let named = |one: &&MadeCheck| Path::new(&one.path).ends_with(name);
+    let found = check.made.iter().find(named);
+    found.unwrap_or_else(|| panic!("{name} in {:?}", check.made))
+}
+
+#[tokio::test]
+async fn a_delete_takes_the_folders_its_check_told_of() {
+    let mut lab = Lab::new().await;
+    let (mut client, [(a, mut first), (b, second)]) = two(&mut lab).await;
+    let extra = add_worktree(&lab, &mut first, "extra").await;
+    let clean = add_worktree(&lab, &mut first, "clean").await;
+    let own_temp = temp(&first);
+    let in_temp = own_temp.join("copy");
+    lab.git(&["clone", "-q", ".", in_temp.to_str().unwrap()]);
+    std::fs::write(in_temp.join("new.txt"), "work").unwrap();
+    std::fs::write(extra.join("one.txt"), "work").unwrap();
+    std::fs::write(temp(&second).join("theirs"), "x").unwrap();
+
+    let told = check(&mut client, &a).await;
+    assert_eq!(made_as(&told, "extra").uncommitted, 1);
+    assert_eq!(made_as(&told, "clean").uncommitted, 0);
+    assert_eq!(made_as(&told, "copy").uncommitted, 1);
+    let kind = |path: &Path| made_as(&told, path.to_str().unwrap()).kind;
+    assert_eq!(kind(&own_temp), MadeKind::Temp);
+    assert_eq!(told.made.len(), 4);
+
+    let refused = delete(&mut client, &a, None).await.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Conflict);
+    std::fs::write(extra.join("two.txt"), "work").unwrap();
+    let refused = delete(&mut client, &a, told.id).await.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Conflict);
+    // Refused before anything stopped or went.
+    let (_, _) = first.begin("ls").await;
+    assert!(extra.join("two.txt").is_file() && clean.join(".git").exists());
+    assert!(in_temp.join("new.txt").is_file() && Path::new(&a.workdir).is_dir());
+
+    let told = check(&mut client, &a).await;
+    let done = delete(&mut client, &a, told.id).await.unwrap();
+    assert_eq!(done, SessionDeleted::default());
+    for gone in [&extra, &clean, &own_temp, &PathBuf::from(&a.workdir)] {
+        assert!(!gone.exists(), "{}", gone.display());
+    }
+    assert!(temp(&second).join("theirs").is_file() && Path::new(&b.workdir).is_dir());
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_delete_leaves_what_nobody_can_agree_to_and_tells_of_it() {
+    let mut lab = Lab::new().await;
+    let (mut client, [(a, mut first), (b, _)]) = two(&mut lab).await;
+    let locked = add_worktree(&lab, &mut first, "locked").await;
+    lab.git(&["worktree", "lock", "../locked"]);
+    let shared = add_worktree(&lab, &mut first, "shared").await;
+    let (other, path) = (b.id.clone(), shared.clone());
+    let claim = move |db: &mut _| store::add(db, &other, &path, Kind::Worktree);
+    assert!(lab.core().store.call(claim).await.unwrap());
+
+    let told = check(&mut client, &a).await;
+    assert!(made_as(&told, "locked").stays.is_some());
+    assert!(!told.made.iter().any(|one| one.path.ends_with("shared")));
+    let done = delete(&mut client, &a, told.id).await.unwrap();
+    let stays = done.folders_stay.unwrap();
+    assert!(stays.contains(locked.to_str().unwrap()), "{stays}");
+    assert!(!stays.contains("shared"), "{stays}");
+    assert!(locked.join(".git").exists() && shared.join(".git").exists());
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_worktree_inside_the_sessions_own_is_told_once() {
+    let mut lab = Lab::new().await;
+    let (mut client, [(a, mut first), _]) = two(&mut lab).await;
+    let inner = Path::new(&a.workdir).join("inner");
+    let folder = inner.to_str().unwrap().to_owned();
+    first
+        .shell(&format!("git worktree add '{folder}'"), || {
+            lab.git(&["worktree", "add", "-q", &folder])
+        })
+        .await;
+    std::fs::write(inner.join("new.txt"), "work").unwrap();
+    assert_eq!(worktrees(&lab, &a).await, ["inner"]);
+    let told = check(&mut client, &a).await;
+    assert!(told.made.iter().all(|one| one.kind == MadeKind::Temp));
+    assert!(told.worktree.unwrap().uncommitted > 0);
+    delete(&mut client, &a, told.id).await.unwrap();
+    assert!(!inner.exists());
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_session_in_the_projects_folder_takes_only_what_it_made() {
+    let mut lab = Lab::new().await;
+    let mut client = lab.client().await;
+    let project = client.project(&lab.repo()).await;
+    let session = client.session(&project, false).await;
+    let (_, mut agent) = lab.chat(&mut client, &session).await;
+    let extra = add_worktree(&lab, &mut agent, "extra").await;
+    std::fs::write(extra.join("one.txt"), "work").unwrap();
+    std::fs::write(lab.repo().join("mine.txt"), "the owner's").unwrap();
+    std::fs::write(temp(&agent).join("notes"), [0; 700]).unwrap();
+
+    let sizes = client
+        .call::<SessionMadeSizes>(SessionDeleteCheckParams {
+            session_id: session.id.clone(),
+        })
+        .await
+        .unwrap();
+    let notes = sizes
+        .iter()
+        .find(|one| Path::new(&one.path) == temp(&agent));
+    assert!(notes.unwrap().bytes.unwrap() >= 700);
+    assert_eq!(sizes.len(), 2);
+
+    let told = check(&mut client, &session).await;
+    assert_eq!(
+        (told.worktree.is_none(), made_as(&told, "extra").uncommitted),
+        (true, 1)
+    );
+    delete(&mut client, &session, told.id).await.unwrap();
+    assert!(!extra.exists() && lab.repo().join("mine.txt").is_file());
     lab.stop().await;
 }

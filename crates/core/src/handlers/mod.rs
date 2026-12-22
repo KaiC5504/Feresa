@@ -20,11 +20,12 @@ use feresa_protocol::{
     GithubPullGet, GithubSetState, GithubStatusGet, GithubSummaryGet, GithubWriteIssue,
     GithubWriteIssueStop, Hello, ImageGet, LoadWatch, PlanAnswer, ProjectAdd, ProjectCommands,
     ProjectList, ProjectRemove, ProjectReorder, ProjectUpdate, QuestionAnswer, RpcError,
-    SessionCreate, SessionDelete, SessionDeleteCheck, SessionFinish, SessionList, SessionReorder,
-    SessionUpdate, TerminalClose, TerminalCreate, TerminalDetach, TerminalInput, TerminalList,
-    TerminalResize, ThreadClose, ThreadContext, ThreadCreate, ThreadItems, ThreadList,
-    ThreadMarkRead, ThreadOpen, ThreadPrewarm, ThreadRemoteControl, ThreadRename, ThreadRetry,
-    ThreadSend, ThreadSendNow, ThreadSetMode, ThreadSetModel, ThreadStop, ThreadStopTask,
+    SessionCreate, SessionDelete, SessionDeleteCheck, SessionFinish, SessionList, SessionMadeSizes,
+    SessionReorder, SessionUpdate, TerminalClose, TerminalCreate, TerminalDetach, TerminalInput,
+    TerminalList, TerminalResize, ThreadClose, ThreadContext, ThreadCreate, ThreadItems,
+    ThreadList, ThreadMarkRead, ThreadOpen, ThreadPrewarm, ThreadRemoteControl, ThreadRename,
+    ThreadRetry, ThreadSend, ThreadSendNow, ThreadSetMode, ThreadSetModel, ThreadStop,
+    ThreadStopTask,
 };
 
 use crate::router::{Router, bad_request};
@@ -46,6 +47,7 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<SessionReorder, _, _>(sessions::reorder);
     router.on::<SessionDelete, _, _>(sessions::delete);
     router.on::<SessionDeleteCheck, _, _>(sessions::delete_check);
+    router.on::<SessionMadeSizes, _, _>(sessions::made_sizes);
     router.on::<ThreadList, _, _>(threads::list);
     router.on::<ThreadCreate, _, _>(threads::create);
     router.on::<ThreadRename, _, _>(threads::rename);

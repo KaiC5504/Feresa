@@ -43,6 +43,7 @@ import type { IssueDraft } from "./IssueDraft";
 import type { Item } from "./Item";
 import type { Load } from "./Load";
 import type { LoadWatchParams } from "./LoadWatchParams";
+import type { MadeSize } from "./MadeSize";
 import type { PlanAnswerParams } from "./PlanAnswerParams";
 import type { PrPreview } from "./PrPreview";
 import type { Project } from "./Project";
@@ -116,6 +117,7 @@ export interface Methods {
   "session.reorder": { params: SessionReorderParams; result: Empty };
   "session.delete": { params: SessionDeleteParams; result: SessionDeleted };
   "session.delete_check": { params: SessionDeleteCheckParams; result: DeleteCheck };
+  "session.made_sizes": { params: SessionDeleteCheckParams; result: Array<MadeSize> };
   "session.finish": { params: SessionFinishParams; result: FinishReport };
   "thread.list": { params: ThreadListParams; result: Array<Thread> };
   "thread.create": { params: ThreadCreateParams; result: Thread };

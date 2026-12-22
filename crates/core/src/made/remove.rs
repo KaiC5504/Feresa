@@ -44,6 +44,19 @@ pub enum Why {
     Unreadable,
 }
 
+impl Why {
+    /// As the owner is told it; `None` for a folder that is not the session's, which nobody asked
+    /// to remove.
+    pub(crate) fn stays(&self) -> Option<&'static str> {
+        match self {
+            Why::Unsaved(_) => Some("it has work that is not saved"),
+            Why::InUse => Some("it is locked, or a program works in it"),
+            Why::Unreadable => Some("git cannot tell what it holds"),
+            Why::Shared | Why::NotOurs => None,
+        }
+    }
+}
+
 /// The folders that belong to someone, each as `path_key` spells it.
 #[derive(Default)]
 struct Belongings {
@@ -161,31 +174,53 @@ pub(crate) async fn remove_alone(
     Ok(outcomes)
 }
 
-/// What finishing the session would leave because of what it holds, without removing anything.
-pub(crate) async fn unsaved(core: &Core, id: &SessionId) -> anyhow::Result<Vec<(PathBuf, Why)>> {
-    let mut found: Vec<(PathBuf, Why)> = Vec::new();
-    for store::Row { path, kind } in present(core, id).await? {
+/// A folder that goes with the session, and what it holds or why it stays whatever is agreed to.
+pub(crate) struct Found {
+    pub path: PathBuf,
+    pub kind: Kind,
+    pub holds: Result<Survey, Why>,
+}
+
+/// The session's own folders and the repositories in its temp folder, each once.
+pub(crate) async fn found(core: &Core, id: &SessionId) -> anyhow::Result<Vec<Found>> {
+    let mut found: Vec<Found> = Vec::new();
+    let mut rows = present(core, id).await?;
+    // Also those in the temp folder are the session's worktrees first.
+    rows.sort_by_key(|row| row.kind == Kind::Temp);
+    for store::Row { path, kind } in rows {
         if objection(core, id, kind, &path).await?.is_some() {
             continue;
         }
-        let held = match kind {
-            Kind::Worktree => {
-                let survey = worktrees::survey_folder(&path).await;
-                let why = holding(&Scope::Finish, &path, survey);
-                why.map(|why| (path, why)).into_iter().collect()
-            }
-            Kind::Temp => repos_that_stay(&Scope::Finish, &path).await?,
-        };
-        for (path, why) in held {
-            if !found
-                .iter()
-                .any(|(known, _)| path_key(known) == path_key(&path))
-            {
-                found.push((path, why));
+        if kind == Kind::Worktree {
+            let holds = read(&path, worktrees::survey_folder(&path).await);
+            found.push(Found { path, kind, holds });
+            continue;
+        }
+        for repo in repos_in(&path).await? {
+            let key = path_key(&repo);
+            if !found.iter().any(|known| path_key(&known.path) == key) {
+                found.push(Found {
+                    holds: read(&repo, worktrees::survey_repo(&repo).await),
+                    path: repo,
+                    kind: Kind::Worktree,
+                });
             }
         }
+        let holds = Ok(worktrees::nothing_in(&path));
+        found.push(Found { path, kind, holds });
     }
     Ok(found)
+}
+
+/// What finishing the session would leave because of what it holds, without removing anything.
+pub(crate) async fn unsaved(core: &Core, id: &SessionId) -> anyhow::Result<Vec<(PathBuf, Why)>> {
+    let found = found(core, id).await?;
+    Ok(found
+        .into_iter()
+        .filter_map(|Found { path, holds, .. }| {
+            kept_by(&Agreed::Nothing, holds).map(|why| (path, why))
+        })
+        .collect())
 }
 
 /// Why the folder is not the session's to remove, as the database has it now.
@@ -215,22 +250,31 @@ fn is_locked(worktree: &Path) -> bool {
     git_dir(worktree).is_none_or(|dir| dir.join("locked").exists())
 }
 
+/// What the folder holds, or why it stays whatever the owner agrees to.
+fn read(path: &Path, survey: anyhow::Result<Survey>) -> Result<Survey, Why> {
+    if is_locked(path) {
+        return Err(Why::InUse);
+    }
+    survey.map_err(|err| {
+        tracing::warn!("checking {} failed: {err:#}", path.display());
+        Why::Unreadable
+    })
+}
+
+fn kept_by(agreed: &Agreed, holds: Result<Survey, Why>) -> Option<Why> {
+    match holds {
+        Ok(survey) => (!agreed.covers(&survey.losses)).then_some(Why::Unsaved(survey.check)),
+        Err(why) => Some(why),
+    }
+}
+
 /// Why what is in a folder keeps it, given what the owner agreed to lose.
 fn holding(scope: &Scope, path: &Path, survey: anyhow::Result<Survey>) -> Option<Why> {
-    if is_locked(path) {
-        return Some(Why::InUse);
-    }
     let agreed = match scope {
         Scope::Finish => &Agreed::Nothing,
         Scope::Delete(agreed) => agreed,
     };
-    match survey {
-        Ok(survey) => (!agreed.covers(&survey.losses)).then_some(Why::Unsaved(survey.check)),
-        Err(err) => {
-            tracing::warn!("checking {} failed: {err:#}", path.display());
-            (!matches!(agreed, Agreed::Anything)).then_some(Why::Unreadable)
-        }
-    }
+    kept_by(agreed, read(path, survey))
 }
 
 /// Empties the temp folder, or takes it whole when the session goes, apart from the repositories

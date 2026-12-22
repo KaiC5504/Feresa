@@ -19,8 +19,8 @@ use crate::load::drive_of;
 use crate::store::made as store;
 pub use crate::store::made::Kind;
 use crate::worktrees::path_key;
-pub(crate) use remove::unsaved;
 pub use remove::{Agreed, Outcome, Scope, Why, remove};
+pub(crate) use remove::{Found, found, remove_alone, unsaved};
 
 /// Holds the session's id, in git's own folder for a worktree the session made.
 const MARK: &str = "feresa-session";

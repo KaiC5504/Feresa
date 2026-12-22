@@ -1,19 +1,12 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
+pub use feresa_protocol::MadeKind as Kind;
 use feresa_protocol::SessionId;
 use rusqlite::{Connection, params};
-use serde::{Deserialize, Serialize};
 
 use super::{from_sql_name, now_ms, projects, sessions, sql_name};
 use crate::worktrees::path_key;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Kind {
-    Temp,
-    Worktree,
-}
 
 /// A folder a session made.
 #[derive(Debug, Clone, PartialEq, Eq)]

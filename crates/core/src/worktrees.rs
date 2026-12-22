@@ -511,6 +511,14 @@ pub struct Losses {
     unmerged: bool,
 }
 
+impl Losses {
+    /// Adds what a folder holds that goes too, and whose branch stays.
+    pub(crate) fn add(&mut self, folder: Losses) {
+        self.files.extend(folder.files);
+        self.loose.extend(folder.loose);
+    }
+}
+
 /// What deleting the session would lose; `None` when nothing is left of its worktree and branch,
 /// or Feresa did not make them.
 pub async fn survey(session: &Session) -> Result<Option<Survey>, RpcError> {
@@ -624,6 +632,10 @@ pub(crate) async fn survey_repo(folder: &Path) -> anyhow::Result<Survey> {
         loose.extend(unbranched_in(folder).await?);
     }
     Ok(folder_survey(folder, String::new(), files, loose))
+}
+
+pub(crate) fn nothing_in(folder: &Path) -> Survey {
+    folder_survey(folder, String::new(), HashSet::new(), HashSet::new())
 }
 
 fn folder_survey(
@@ -780,6 +792,7 @@ async fn branch_state(repo: &Path, worktree: &Worktree) -> anyhow::Result<(HashS
 }
 
 /// What the owner agreed to lose with a delete.
+#[derive(Clone)]
 pub enum Agreed {
     Nothing,
     /// These, and nothing that turned up since.
