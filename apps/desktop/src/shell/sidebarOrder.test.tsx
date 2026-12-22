@@ -270,6 +270,125 @@ describe("dragging a session", () => {
   });
 });
 
+describe("sessions grouped by status", () => {
+  const mixed = () => [
+    session("s1", "p1", 0),
+    session("s2", "p1", 1),
+    session("s3", "p1", 2, { status: "running" }),
+    session("s4", "p1", 3, { status: "needs_you" }),
+    session("s5", "p1", 4),
+  ];
+  const patch = (id: string, extra: Partial<Session>) => (all: Session[]) =>
+    all.map((s) => (s.id === id ? { ...s, ...extra } : s));
+
+  it("shows the active, then the done, then the idle", () => {
+    const { titles } = renderSidebar({ sessions: mixed(), unread: ["s5"] });
+    expect(titles("Feresa")).toEqual(["Session s3", "Session s4", "Session s5", "Session s1", "Session s2"]);
+  });
+
+  it("holds a dragged row to its own group", () => {
+    const { row, calls, titles } = renderSidebar({ sessions: mixed() });
+    const held = row("s4");
+    press(held, 60);
+    vi.advanceTimersByTime(LONG_PRESS_MS);
+    moveTo(2000);
+    expect(held.style.transform).toBe(shift(0));
+    moveTo(-2000);
+    expect(held.style.transform).toBe(shift(-PITCH));
+    release(held, -2000);
+    expect(calls.sessions).toHaveBeenCalledExactlyOnceWith(["s4", "s3"]);
+    expect(titles("Feresa").slice(0, 2)).toEqual(["Session s4", "Session s3"]);
+  });
+
+  it("holds Alt+Up and Alt+Down to the group too", () => {
+    const { row, calls, announced } = renderSidebar({ sessions: mixed() });
+    fireEvent.keyDown(row("s1"), { key: "ArrowUp", altKey: true });
+    expect(calls.sessions).not.toHaveBeenCalled();
+    expect(announced()).toBe("Session s1 is already first.");
+    fireEvent.keyDown(row("s1"), { key: "ArrowDown", altKey: true });
+    expect(calls.sessions).toHaveBeenCalledExactlyOnceWith(["s2", "s1", "s5"]);
+  });
+
+  it("keeps the keyboard on a row that moves to another group", () => {
+    const { row, titles, setSessions } = renderSidebar({ sessions: mixed() });
+    row("s5").focus();
+    setSessions(patch("s5", { status: "running", position: -1 }));
+    expect(titles("Feresa")[0]).toBe("Session s5");
+    expect(document.activeElement).toBe(row("s5"));
+  });
+
+  it("slides the rows a new status moved, and none when the order stays", () => {
+    const animate = vi.fn(() => ({ finished: new Promise(() => {}) }) as unknown as Animation);
+    Object.assign(Element.prototype, { animate });
+    try {
+      const { setSessions } = renderSidebar({ sessions: mixed() });
+      setSessions(patch("s1", { title: "Session s1 again" }));
+      expect(animate).not.toHaveBeenCalled();
+      setSessions(patch("s1", { status: "running", position: -1 }));
+      expect(animate).toHaveBeenCalledTimes(3);
+      expect(animate).toHaveBeenCalledWith(
+        [{ transform: `translate3d(0, ${2 * PITCH}px, 0)` }, { transform: "none" }],
+        expect.anything(),
+      );
+    } finally {
+      delete (Element.prototype as Partial<Element>).animate;
+    }
+  });
+
+  it("keeps the order while a row is held, and sorts when it lands", () => {
+    const { row, titles, setSessions } = renderSidebar({ sessions: mixed() });
+    const before = titles("Feresa");
+    press(row("s1"), 100);
+    vi.advanceTimersByTime(LONG_PRESS_MS);
+    setSessions(patch("s5", { status: "running", position: -1 }));
+    expect(titles("Feresa")).toEqual(before);
+    moveTo(100 + PITCH);
+    release(row("s1"), 100 + PITCH);
+    expect(titles("Feresa")).toEqual(["Session s5", "Session s3", "Session s4", "Session s2", "Session s1"]);
+  });
+
+  it("leaves a session that joined another group during the drag first in it", () => {
+    const { row, calls, titles, setSessions } = renderSidebar({
+      sessions: [session("r1", "p1", -3, { status: "running" }), session("a", "p1", 0), session("b", "p1", 1), session("c", "p1", 2)],
+    });
+    press(row("a"), 60);
+    vi.advanceTimersByTime(LONG_PRESS_MS);
+    setSessions(patch("c", { status: "running", position: -4 }));
+    moveTo(60 + PITCH);
+    release(row("a"), 60 + PITCH);
+    expect(calls.sessions).toHaveBeenCalledExactlyOnceWith(["b", "a"]);
+    expect(titles("Feresa")).toEqual(["Session c", "Session r1", "Session b", "Session a"]);
+  });
+
+  it("puts a held row that joined another group first in it, wherever it is dropped", () => {
+    const { row, calls, titles, announced, setSessions } = renderSidebar({
+      sessions: [
+        session("x", "p1", -3, { status: "running" }),
+        session("y", "p1", -2, { status: "running" }),
+        session("d", "p1", -1, { status: "failed" }),
+      ],
+    });
+    press(row("x"), 20);
+    vi.advanceTimersByTime(LONG_PRESS_MS);
+    setSessions(patch("x", { status: "idle", position: -4 }));
+    moveTo(20 + PITCH);
+    release(row("x"), 20 + PITCH);
+    expect(calls.sessions).not.toHaveBeenCalled();
+    expect(titles("Feresa")).toEqual(["Session y", "Session x", "Session d"]);
+    expect(announced()).toBe("Session x put back.");
+  });
+
+  it("sorts after a drag that is put back", () => {
+    const { row, titles, setSessions } = renderSidebar({ sessions: mixed() });
+    press(row("s1"), 100);
+    vi.advanceTimersByTime(LONG_PRESS_MS);
+    setSessions(patch("s5", { status: "running", position: -1 }));
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.pointerUp(window, at(100));
+    expect(titles("Feresa")[0]).toBe("Session s5");
+  });
+});
+
 describe("moving from the keyboard", () => {
   it("moves the focused row with Alt+Up and Alt+Down and says where it went", () => {
     const { row, calls, titles, announced } = renderSidebar();

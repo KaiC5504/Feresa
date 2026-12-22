@@ -194,20 +194,42 @@ pub fn set_background(
     }
     let before =
         sessions::get(&tx, &thread.session_id)?.context("a thread outlived its session")?;
+    write_background(&tx, id, agents)?;
+    let thread = get(&tx, id)?.context("a thread vanished while its background agents changed")?;
+    finish(tx, thread, &before, false).map(Some)
+}
+
+/// Tells this connection of the background agents a chat kept across a core update. They never
+/// stopped, so its session keeps its place. `None` when there is no such thread.
+pub fn restore_background(
+    db: &mut Connection,
+    id: &ThreadId,
+    agents: u32,
+) -> anyhow::Result<Option<ThreadChange>> {
+    let tx = db.transaction()?;
+    write_background(&tx, id, agents)?;
+    let Some(thread) = get(&tx, id)? else {
+        return Ok(None);
+    };
+    let session = sessions::get(&tx, &thread.session_id)?;
+    tx.commit()?;
+    Ok(Some(ThreadChange { thread, session }))
+}
+
+fn write_background(db: &Connection, id: &ThreadId, agents: u32) -> anyhow::Result<()> {
     if agents == 0 {
-        tx.execute(
+        db.execute(
             "DELETE FROM temp.thread_background WHERE thread_id = ?1",
             [&id.0],
         )?;
     } else {
-        tx.execute(
+        db.execute(
             "INSERT INTO temp.thread_background (thread_id, agents) VALUES (?1, ?2)
              ON CONFLICT (thread_id) DO UPDATE SET agents = ?2",
             params![id.0, agents],
         )?;
     }
-    let thread = get(&tx, id)?.context("a thread vanished while its background agents changed")?;
-    finish(tx, thread, &before, false).map(Some)
+    Ok(())
 }
 
 /// `None` when the thread already was so, or there is no such thread.
@@ -299,14 +321,15 @@ impl ThreadChange {
 }
 
 /// Commits, reporting the session too when it was `touched` or its derived status or unread
-/// mark is not what it was in `before`.
+/// mark is not what it was in `before`; when those put it in another group, it goes first there.
 fn finish(
     tx: Transaction,
     thread: Thread,
     before: &Session,
     touched: bool,
 ) -> anyhow::Result<ThreadChange> {
-    let after = sessions::get(&tx, &before.id)?.context("a thread's session vanished")?;
+    let mut after = sessions::get(&tx, &before.id)?.context("a thread's session vanished")?;
+    sessions::lift_if_regrouped(&tx, before, &mut after)?;
     tx.commit()?;
     let moved = after.status != before.status || after.unread != before.unread;
     let session = (touched || moved).then_some(after);

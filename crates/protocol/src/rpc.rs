@@ -212,9 +212,22 @@ pub struct SessionDeleteParams {
     /// delete check's `branch_kept`); that branch always stays.
     #[serde(default, skip_serializing_if = "is_false")]
     pub delete_branch: bool,
-    /// Deletes even uncommitted work and an unmerged branch.
+    /// Deletes whatever the worktree and branch hold, for one git cannot read.
     #[serde(default, skip_serializing_if = "is_false")]
     pub force: bool,
+    /// The `id` of the delete check whose losses the owner agreed to; one that would lose
+    /// anything else is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub agreed: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct SessionDeleted {
+    /// Tells the owner why the branch that was to go is still there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub branch_stays: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -487,7 +500,7 @@ methods! {
     /// held, the pinned in the `pinned_position`s they held; those that changed come back as
     /// `session.changed`. A list that mixes pinned and unpinned sessions answers `bad_request`.
     SessionReorder = "session.reorder": SessionReorderParams => Empty;
-    SessionDelete = "session.delete": SessionDeleteParams => Empty;
+    SessionDelete = "session.delete": SessionDeleteParams => SessionDeleted;
     SessionDeleteCheck = "session.delete_check": SessionDeleteCheckParams => DeleteCheck;
     ThreadList = "thread.list": ThreadListParams => Vec<Thread>;
     ThreadCreate = "thread.create": ThreadCreateParams => Thread;

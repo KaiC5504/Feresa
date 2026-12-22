@@ -28,6 +28,13 @@ pub(super) fn create_branch_table(db: &Connection) -> rusqlite::Result<()> {
     )
 }
 
+/// Where each session stood when it last stopped being active, for [`BETWEEN_TURNS_MS`].
+pub(super) fn create_left_active_table(db: &Connection) -> rusqlite::Result<()> {
+    db.execute_batch(
+        "CREATE TEMP TABLE left_active (session_id TEXT PRIMARY KEY, position INTEGER NOT NULL, at_ms INTEGER NOT NULL)",
+    )
+}
+
 /// Records the branch git reported for a folder session; `false` when it is what was known.
 pub fn set_branch(db: &Connection, id: &SessionId, branch: Option<&str>) -> anyhow::Result<bool> {
     let changed = match branch {
@@ -143,6 +150,17 @@ pub fn create(
         set_branch(db, &session.id, session.branch.as_deref())?;
     }
     Ok(Some(session))
+}
+
+/// Whether a session other than `except` works in `workdir`.
+pub fn has_workdir(
+    db: &Connection,
+    workdir: &str,
+    except: Option<&SessionId>,
+) -> anyhow::Result<bool> {
+    Ok(list(db, None)?.iter().any(|session| {
+        Some(&session.id) != except && session.workdir.to_lowercase() == workdir.to_lowercase()
+    }))
 }
 
 /// Whether the session's worktree is on a branch the owner had before the session, which is
@@ -299,6 +317,69 @@ pub fn reorder(db: &mut Connection, ids: &[SessionId]) -> anyhow::Result<Option<
         .collect::<anyhow::Result<_>>()?;
     tx.commit()?;
     Ok(Some(moved))
+}
+
+/// The groups a project's list shows its sessions in, in this order. The window sorts by the same
+/// ones, in `state/order.ts`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Group {
+    /// A turn under way, waiting on the owner included.
+    Active,
+    /// Finished or failed, and not yet seen.
+    Done,
+    Idle,
+}
+
+fn group(session: &Session) -> Group {
+    match session.status {
+        SessionStatus::Running | SessionStatus::NeedsYou => Group::Active,
+        SessionStatus::Idle | SessionStatus::Failed if session.unread => Group::Done,
+        SessionStatus::Idle | SessionStatus::Failed => Group::Idle,
+    }
+}
+
+/// An agent that holds a queued message goes idle for a moment between two turns. A session active
+/// again this soon never stopped working.
+const BETWEEN_TURNS_MS: i64 = 2_000;
+
+/// Puts a session whose group is not what it was in `before` ahead of every other, which makes it
+/// first in the group it joined; one only between two turns takes back the place it had. Its
+/// place in the Pinned list stays.
+pub(super) fn lift_if_regrouped(
+    db: &Connection,
+    before: &Session,
+    after: &mut Session,
+) -> anyhow::Result<()> {
+    let (was, is) = (group(before), group(after));
+    if was == is {
+        return Ok(());
+    }
+    let now = now_ms();
+    let kept: Option<i64> = if is == Group::Active {
+        db.query_row(
+            "SELECT position FROM temp.left_active WHERE session_id = ?1 AND at_ms > ?2",
+            params![after.id.0, now - BETWEEN_TURNS_MS],
+            |row| row.get(0),
+        )
+        .optional()?
+    } else {
+        None
+    };
+    if was == Group::Active {
+        db.execute(
+            "INSERT OR REPLACE INTO temp.left_active (session_id, position, at_ms) VALUES (?1, ?2, ?3)",
+            params![before.id.0, before.position, now],
+        )?;
+    }
+    after.position = match kept {
+        Some(position) => position,
+        None => first_position(db, Ordered::Sessions)?,
+    };
+    db.execute(
+        "UPDATE sessions SET position = ?2 WHERE id = ?1",
+        params![after.id.0, after.position],
+    )?;
+    Ok(())
 }
 
 /// `false` when there is no such session. Its threads go with it.

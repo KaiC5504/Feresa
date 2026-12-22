@@ -118,6 +118,7 @@ describe("update", () => {
     expect(runningSummary(1, 0)).toBe("1 agent working");
     expect(runningSummary(0, 3)).toBe("3 terminals");
     expect(runningSummary(0, 0)).toBe("");
+    expect(runningSummary(1, 0, 1)).toBe("1 agent working, 1 session being deleted");
   });
 
   it("no_notice_without_a_staged_build_and_the_old_programs_go_once_connected", async () => {
@@ -176,6 +177,30 @@ describe("update", () => {
 
     answer.remove();
     await vi.advanceTimersByTimeAsync(5_500);
+    expect(steps).toEqual(["settled", "swap window", "take over"]);
+  });
+
+  it("a_delete_under_way_and_then_its_failure_hold_it_back", async () => {
+    const { view, steps, conn } = show(windowOnly);
+    const request = conn.request.bind(conn);
+    let refuse!: () => void;
+    conn.request = (method, params) =>
+      method === "session.delete"
+        ? new Promise((_, reject) => (refuse = () => reject(new Error("Git is busy."))))
+        : request(method, params);
+    await settle();
+    fireEvent.contextMenu(view.getByRole("option", { name: /Session s2/ }));
+    fireEvent.click(view.getByRole("menuitem", { name: "Delete session" }));
+    fireEvent.click(within(view.getByRole("dialog")).getByRole("button", { name: "Delete session" }));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(view.queryByRole("dialog")).toBeNull();
+    expect(steps).toEqual(["settled"]);
+
+    refuse();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(steps).toEqual(["settled"]);
+    fireEvent.click(view.getByRole("button", { name: "Dismiss" }));
+    await vi.advanceTimersByTimeAsync(6_000);
     expect(steps).toEqual(["settled", "swap window", "take over"]);
   });
 

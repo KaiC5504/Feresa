@@ -10,6 +10,7 @@ pub mod github;
 mod handlers;
 pub mod instance;
 pub mod issue_writer;
+mod leftovers;
 pub mod live;
 pub mod mcp;
 pub mod paths;
@@ -26,6 +27,7 @@ mod worktrees;
 pub use phone::PhoneNet;
 pub use threads::{Drivers, Policy};
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
@@ -145,6 +147,12 @@ pub struct Core {
     pub live: Mutex<Option<LiveChildren>>,
     pub github_images: github::Images,
     pub(crate) pull_lookups: github::PullLookups,
+    /// The last delete checks by id, newest first: what "Delete anyway" agrees to.
+    pub(crate) told_losses: Mutex<VecDeque<(String, worktrees::Losses)>>,
+    /// Held from finding out whether a deleted session's folder is shared until its row is gone.
+    pub(crate) worktree_removals: tokio::sync::Mutex<()>,
+    /// Woken when a deleted session leaves its worktree folder to be deleted.
+    pub(crate) leftover_added: Notify,
     pub(crate) claude_updates: ClaudeUpdates,
     pub(crate) phones: Phones,
     /// Woken by `core.shutdown`; whoever runs the core stops it with `Stop::Quit`.
@@ -204,6 +212,7 @@ pub struct RunningCore {
     stop: watch::Sender<bool>,
     server: JoinHandle<()>,
     backups: Option<JoinHandle<()>>,
+    leftovers: JoinHandle<()>,
     lock: InstanceLock,
 }
 
@@ -227,6 +236,7 @@ impl RunningCore {
             stop,
             server,
             backups,
+            leftovers,
             lock,
             ..
         } = self;
@@ -259,6 +269,8 @@ impl RunningCore {
                 }
             }
         }
+        leftovers.abort();
+        let _ = leftovers.await;
         if let Some(backups) = backups {
             backups.abort();
             let _ = backups.await;
@@ -383,6 +395,9 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         live: Mutex::new(Some(live)),
         github_images,
         pull_lookups: github::PullLookups::default(),
+        told_losses: Mutex::default(),
+        worktree_removals: tokio::sync::Mutex::new(()),
+        leftover_added: Notify::new(),
         claude_updates,
         phones,
         shutdown: Notify::new(),
@@ -422,6 +437,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         .backup_dir
         .is_some()
         .then(|| tokio::spawn(keep_backing_up(core.clone())));
+    let leftovers = tokio::spawn(leftovers::keep_sweeping(core.clone()));
     // Last, so a start that fails leaves no agent running; and in the background, so the
     // socket answers while the cut-off turns are resumed.
     core.threads.recover(&core);
@@ -433,6 +449,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         stop,
         server,
         backups,
+        leftovers,
         lock,
     })
 }

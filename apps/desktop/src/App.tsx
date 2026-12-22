@@ -48,7 +48,7 @@ import { createPanelSize, RightPanel } from "./shell/RightPanel";
 import { Sidebar } from "./shell/Sidebar";
 import { type TabStatus, TabStrip } from "./shell/TabStrip";
 import { TitleBar } from "./shell/TitleBar";
-import { createAppState, holdSends, messageOf, StartFailed, type TabRef } from "./state/app";
+import { createAppState, type DeleteOptions, holdSends, messageOf, StartFailed, type TabRef } from "./state/app";
 import { createActivity } from "./state/idle";
 import { createNotifier } from "./state/notify";
 import { createUpdater, takeHandover } from "./state/update";
@@ -380,6 +380,7 @@ export function App(props: {
           contentReady,
           activity,
           attempt: notice.attempt,
+          unread: () => notice.message() !== undefined,
         });
   if (props.updates !== undefined) onCleanup(props.updates.onUpdateAsked(() => void askToUpdate()));
 
@@ -482,6 +483,13 @@ export function App(props: {
     const tab = parseTabKey(key);
     return tab?.kind === "chat" ? state.thread(tab.id) : undefined;
   };
+
+  function deleteSession(session: Session, options?: DeleteOptions) {
+    state.deleteSession(session.id, options).then(
+      (stays) => stays !== undefined && notice.tell(stays),
+      (error: unknown) => notice.tell(`“${session.title}” could not be deleted. ${messageOf(error)}`),
+    );
+  }
 
   function renameChat(key: string) {
     const thread = chatOfKey(key);
@@ -872,7 +880,7 @@ export function App(props: {
               <DeleteWorktreeDialog
                 session={ask.session}
                 check={() => state.deleteCheck(ask.session.id)}
-                onDelete={(options) => state.deleteSession(ask.session.id, options)}
+                onDelete={(options) => deleteSession(ask.session, options)}
                 onClose={close}
               />
             );
@@ -922,7 +930,7 @@ export function App(props: {
                 title={`Delete “${ask.session.title}”?`}
                 body={`Its chats are removed from Feresa. ${KEPT}`}
                 action="Delete session"
-                onConfirm={() => state.deleteSession(ask.session.id)}
+                onConfirm={async () => deleteSession(ask.session)}
                 onClose={close}
               />
             );

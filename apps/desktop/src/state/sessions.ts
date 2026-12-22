@@ -1,22 +1,31 @@
 import { createSignal } from "solid-js";
 import type { Project } from "../protocol/Project";
 import type { Session } from "../protocol/Session";
-import { byPinnedPosition, byPosition } from "./order";
+import { byGroup, byPinnedPosition, byPosition, groupOf } from "./order";
 
 export type SessionGroups = {
   pinned: Session[];
   projects: { project: Project; sessions: Session[] }[];
 };
 
-/** The sidebar's order, as the owner set it: the pinned in their own order first, then each project's; archived left out. */
-export function groupSessions(projects: Project[], sessions: Session[]): SessionGroups {
+/**
+ * The sidebar's order: the pinned first, as the owner set them, then each project's by group and by
+ * place within it; archived left out. `isUnread` is what the sidebar shows, when that is not the core's word.
+ */
+export function groupSessions(
+  projects: Project[],
+  sessions: Session[],
+  isUnread: (session: Session) => boolean = (session) => session.unread,
+): SessionGroups {
   const known = new Set(projects.map((p) => p.id));
   const shown = sessions.filter((s) => !s.archived && known.has(s.project_id)).sort(byPosition);
+  const group = new Map(shown.map((s) => [s.id, groupOf(s.status, isUnread(s))]));
+  const grouped = shown.filter((s) => !s.pinned).sort((a, b) => byGroup(group.get(a.id)!, group.get(b.id)!));
   return {
     pinned: shown.filter((s) => s.pinned).sort(byPinnedPosition),
     projects: [...projects].sort(byPosition).map((project) => ({
       project,
-      sessions: shown.filter((s) => !s.pinned && s.project_id === project.id),
+      sessions: grouped.filter((s) => s.project_id === project.id),
     })),
   };
 }

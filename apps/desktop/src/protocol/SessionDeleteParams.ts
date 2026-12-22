@@ -8,6 +8,11 @@ export type SessionDeleteParams = { session_id: SessionId,
  */
 delete_branch?: boolean, 
 /**
- * Deletes even uncommitted work and an unmerged branch.
+ * Deletes whatever the worktree and branch hold, for one git cannot read.
  */
-force?: boolean, };
+force?: boolean, 
+/**
+ * The `id` of the delete check whose losses the owner agreed to; one that would lose
+ * anything else is refused.
+ */
+agreed?: string, };
