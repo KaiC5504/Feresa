@@ -4,12 +4,13 @@
 use std::path::{Path, PathBuf};
 
 use super::landing::{WorkUndo, any_too_long, own_long_paths};
+use super::lineage;
 use super::mark::{self, Step};
 use super::refs::{move_back, moved_by, used_elsewhere, value_of};
 use super::undo_place::undo_place;
 use super::undo_worktree::undo_worktree;
-use super::upstream::{followed, unfetch};
-use super::{HEADS, paths, settings, settled};
+use super::upstream::{followed, still_fetched, unfetch};
+use super::{HEADS, LONG, paths, settings, settled};
 use crate::git;
 use crate::worktrees;
 
@@ -25,6 +26,10 @@ pub struct Undone {
 /// Puts the repository back as it was before the landing. Doing it again, or after a landing
 /// that never began, changes nothing.
 pub async fn undo(undo: &WorkUndo) -> anyhow::Result<Undone> {
+    git::with_limit(LONG, take_out(undo)).await
+}
+
+async fn take_out(undo: &WorkUndo) -> anyhow::Result<Undone> {
     let mut undone = Undone::default();
     match &undo.place {
         None => undo_worktree(undo, &mut undone).await?,
@@ -43,10 +48,6 @@ pub(super) fn the_folder(folder: &Path) -> String {
     format!("the folder {}", folder.display())
 }
 
-fn the_branch(undo: &WorkUndo) -> String {
-    format!("the branch {}", undo.branch)
-}
-
 /// Names a folder that stays, and all that stays with it.
 pub(super) async fn stays(
     undo: &WorkUndo,
@@ -56,17 +57,7 @@ pub(super) async fn stays(
     if undo.folder.exists() {
         undone.left.push(the_folder(&undo.folder));
     }
-    let now = value_of(&undo.repo, &undo.reference()).await?;
-    if now.is_some() && now != undo.branch_was {
-        undone.left.push(the_branch(undo));
-    }
-    if mark::has(git_dir, &undo.id, Step::Settings)
-        && let Some(followed) = followed(&undo.settings)
-    {
-        undone
-            .left
-            .push(format!("{followed} as the upstream of {}", undo.branch));
-    }
+    branch_stays(undo, git_dir, undone).await?;
     if mark::has(git_dir, &undo.id, Step::LongPaths)
         && own_long_paths(&undo.repo).await?.as_deref() == Some("true")
     {
@@ -75,23 +66,57 @@ pub(super) async fn stays(
     Ok(())
 }
 
-/// With its settings, and only if this landing was the last to move it.
+/// Names the branch if it is not where it was, and what the landing gave it.
+async fn branch_stays(undo: &WorkUndo, git_dir: &Path, undone: &mut Undone) -> anyhow::Result<()> {
+    let (repo, branch) = (undo.repo.as_path(), &undo.branch);
+    let now = value_of(repo, &undo.reference()).await?;
+    if now.is_some() && now != undo.branch_was {
+        undone.left.push(format!("the branch {branch}"));
+    }
+    if mark::has(git_dir, &undo.id, Step::Settings) {
+        let (its_line, upstream): (Vec<_>, Vec<_>) = undo
+            .settings
+            .iter()
+            .cloned()
+            .partition(|setting| lineage::is_key(&setting.key));
+        if let Some(followed) = followed(&upstream)
+            && settings::any_ours(repo, branch, &upstream).await?
+        {
+            undone
+                .left
+                .push(format!("{followed} as the upstream of {branch}"));
+        }
+        if settings::any_ours(repo, branch, &its_line).await? {
+            undone
+                .left
+                .push(format!("the settings Feresa keeps for {branch}"));
+        }
+    }
+    if let Some(fetched) = &undo.fetched
+        && let Some(name) = still_fetched(repo, fetched, &undo.id).await?
+    {
+        undone.left.push(format!("the remote branch {name}"));
+    }
+    Ok(())
+}
+
+/// With its settings, and only if this landing was the last to move it and no worktree but
+/// `own` is on it. Otherwise it is named, and the answer is `false`.
 pub(super) async fn put_branch_back(
     undo: &WorkUndo,
     git_dir: &Path,
+    own: Option<&Path>,
     undone: &mut Undone,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<bool> {
     let (repo, branch) = (undo.repo.as_path(), undo.reference());
     let now = value_of(repo, &branch).await?;
     if now != undo.branch_was {
         let ours = now.as_ref() == Some(&undo.head)
             && moved_by(repo, &branch, &undo.id).await
-            && !used_elsewhere(repo, &branch, Some(git_dir)).await?;
+            && !used_elsewhere(repo, &branch, own).await?;
         if !ours {
-            if now.is_some() {
-                undone.left.push(the_branch(undo));
-            }
-            return Ok(());
+            branch_stays(undo, git_dir, undone).await?;
+            return Ok(false);
         }
     }
     // Before the branch, which tells an undo cut off here that this is still to do.
@@ -104,7 +129,7 @@ pub(super) async fn put_branch_back(
     if now != undo.branch_was {
         move_back(repo, &branch, undo.branch_was.as_deref(), &undo.head).await?;
     }
-    Ok(())
+    Ok(true)
 }
 
 pub(super) async fn put_long_paths_back(

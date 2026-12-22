@@ -329,12 +329,19 @@ pub(crate) async fn free_branch(
     unreachable!("the numbered names never run out")
 }
 
-/// `free_branch` for a folder that is there already.
-pub(crate) async fn free_name(repo: &Path, name: &str) -> anyhow::Result<String> {
-    let name = outside_others(&branches(repo).await?, name);
+/// `free_branch` for a folder that is there already. `besides` is the branch that gets the name,
+/// which is not in its own way.
+pub(crate) async fn free_name(
+    repo: &Path,
+    name: &str,
+    besides: Option<&str>,
+) -> anyhow::Result<String> {
+    let mut others = branches(repo).await?;
+    others.retain(|branch| Some(branch.as_str()) != besides);
+    let name = outside_others(&others, name);
     for n in 1.. {
         let branch = numbered(&name, n);
-        if !name_taken(repo, &branch).await? {
+        if !taken(&others, &branch) {
             return Ok(branch);
         }
     }
@@ -358,12 +365,31 @@ fn outside_others(branches: &[String], name: &str) -> String {
 /// file of its name, so `fix` and `Fix` are one branch there, and `fix` cannot sit beside
 /// `fix/a`.
 async fn name_taken(repo: &Path, name: &str) -> anyhow::Result<bool> {
+    Ok(taken(&branches(repo).await?, name))
+}
+
+fn taken(branches: &[String], name: &str) -> bool {
     let name = name.to_lowercase();
     let under = format!("{name}/");
-    Ok(branches(repo).await?.iter().any(|branch| {
+    branches.iter().any(|branch| {
         let branch = branch.to_lowercase();
         branch == name || branch.starts_with(&under)
-    }))
+    })
+}
+
+/// Where files go by any spelling, `git switch TOPIC` is on the branch `topic` and says `TOPIC`.
+pub(crate) async fn spelling(repo: &Path) -> anyhow::Result<fn(&str, &str) -> bool> {
+    let args = ["config", "--type=bool", "core.ignorecase"];
+    let said = git::output(repo, &args).await?;
+    // Exits 1 when it is not set.
+    if said.status.code() != Some(1) {
+        git::succeeded(repo, &args, said.status, &said.stderr)?;
+    }
+    Ok(if said.stdout.trim_ascii() == b"true" {
+        |a, b| a.to_lowercase() == b.to_lowercase()
+    } else {
+        |a, b| a == b
+    })
 }
 
 pub(crate) async fn branches(repo: &Path) -> anyhow::Result<Vec<String>> {
@@ -388,10 +414,11 @@ pub(crate) fn free_folder(root: &Path, branch: &str) -> PathBuf {
 
 pub(crate) async fn checked_out(repo: &Path, branch: &str) -> anyhow::Result<bool> {
     let list = git::run(repo, &["worktree", "list", "--porcelain"]).await?;
-    let wanted = format!("branch refs/heads/{branch}");
+    let same = spelling(repo).await?;
     Ok(String::from_utf8_lossy(&list)
         .lines()
-        .any(|line| line.trim_end() == wanted))
+        .filter_map(|line| line.trim_end().strip_prefix("branch refs/heads/"))
+        .any(|used| same(used, branch)))
 }
 
 async fn fetch(repo: &Path, specs: &[String]) -> anyhow::Result<()> {

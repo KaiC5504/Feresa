@@ -1138,7 +1138,11 @@ async fn undo_leaves_a_folder_the_owner_worked_in() {
     let undone = undo(&landed.undo).await.unwrap();
     assert_eq!(
         undone.left,
-        [the_folder(&landed.folder), "the branch topic".into()]
+        [
+            the_folder(&landed.folder),
+            "the branch topic".into(),
+            "the settings Feresa keeps for topic".into(),
+        ]
     );
     assert_eq!(files(&landed.folder), before);
     git(&devices.laptop, &["rev-parse", "--verify", "topic"]);
@@ -1152,7 +1156,11 @@ async fn undo_leaves_a_folder_the_owner_worked_in() {
     let undone = undo(&home.undo).await.unwrap();
     assert_eq!(
         undone.left,
-        [the_folder(&session), "the branch topic".into()]
+        [
+            the_folder(&session),
+            "the branch topic".into(),
+            "the settings Feresa keeps for topic".into()
+        ]
     );
     assert_eq!(files(&session), before);
     assert_eq!(git(&session, &["rev-parse", "HEAD"]), work.head);

@@ -18,6 +18,10 @@ pub(super) struct Lineage {
     pub(super) name: String,
 }
 
+pub(super) fn is_key(key: &str) -> bool {
+    [LINE, NAMES].contains(&key)
+}
+
 /// A branch that never landed gets a new line, which only its next landing writes down.
 pub(super) async fn of(folder: &Path, branch: &str) -> anyhow::Result<Lineage> {
     let line = line_of(folder, branch).await?;

@@ -4,13 +4,18 @@ use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use super::{entries, line, on_disk, paths, run, settled};
+use super::refs::{has_commit, on_branch};
+use super::settings::get;
+use super::{LONG, entries, line, on_disk, paths, run, settled};
 use crate::git;
 use crate::moves::is_signing_key;
-use crate::worktrees;
 
 /// Why this folder's work cannot be moved, as a sentence for the owner.
 pub async fn refuse_reason(folder: &Path) -> anyhow::Result<Option<String>> {
+    git::with_limit(LONG, reason_against(folder)).await
+}
+
+async fn reason_against(folder: &Path) -> anyhow::Result<Option<String>> {
     if !git::is_repo(folder) {
         return Ok(Some(
             "This session's folder is not a git repository, so it cannot be moved.".into(),
@@ -22,20 +27,16 @@ pub async fn refuse_reason(folder: &Path) -> anyhow::Result<Option<String>> {
             "A {what} is not finished in this folder. Finish it or abort it, then move."
         )));
     }
-    if !worktrees::commit_exists(folder, "HEAD").await? {
+    if !has_commit(folder, "HEAD").await? {
         return Ok(Some(
             "This project has no commits yet. Make the first one, then move.".into(),
         ));
     }
-    match git::head(folder).await {
-        git::Head::Branch(_) => {}
-        git::Head::Detached => {
-            return Ok(Some(
-                "This folder is not on a branch (git calls it a detached HEAD). Switch to a branch, then move."
-                    .into(),
-            ));
-        }
-        git::Head::Unknown => anyhow::bail!("git cannot say what {} is on", folder.display()),
+    if on_branch(folder).await?.is_none() {
+        return Ok(Some(
+            "This folder is not on a branch (git calls it a detached HEAD). Switch to a branch, then move."
+                .into(),
+        ));
     }
     if is_shallow(folder).await? {
         return Ok(Some(
@@ -150,8 +151,7 @@ pub(super) async fn is_shallow(repo: &Path) -> anyhow::Result<bool> {
 
 pub(super) async fn is_partial(repo: &Path) -> anyhow::Result<bool> {
     let keys = r"^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$";
-    let found = git::output(repo, &["config", "--get-regexp", keys]).await?;
-    Ok(found.status.success())
+    Ok(get(repo, &["--get-regexp", keys]).await?.is_some())
 }
 
 /// What `git add` would fail on, or would silently take or leave behind.

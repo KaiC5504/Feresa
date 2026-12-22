@@ -91,10 +91,23 @@ fn answer(output: anyhow::Result<Output>) -> Option<String> {
     }
 }
 
+tokio::task_local! {
+    static LIMIT: Duration;
+}
+
+/// Gives every git that `work` runs another time limit than the usual one.
+pub(crate) async fn with_limit<T>(limit: Duration, work: impl Future<Output = T>) -> T {
+    LIMIT.scope(limit, work).await
+}
+
+fn usual_limit() -> Duration {
+    LIMIT.try_with(|limit| *limit).unwrap_or(GIT_TIMEOUT)
+}
+
 /// Runs git in `folder` with a time limit and no console window. Fails when git cannot start
 /// or runs too long; whether git itself succeeded is in the output's status.
 pub(crate) async fn output(folder: &Path, args: &[&str]) -> anyhow::Result<Output> {
-    output_within(folder, args, GIT_TIMEOUT).await
+    output_within(folder, args, usual_limit()).await
 }
 
 /// `output` with its own time limit, for git that talks to a remote.
@@ -120,7 +133,7 @@ pub(crate) struct Extra<'a> {
 impl Default for Extra<'_> {
     fn default() -> Self {
         Self {
-            limit: GIT_TIMEOUT,
+            limit: usual_limit(),
             stdin: &[],
             env: &[],
         }
@@ -229,9 +242,10 @@ pub(crate) async fn run_up_to(
         let status = git.wait().await?;
         io::Result::Ok((printed, more, status, said))
     };
-    let (mut printed, more, status, said) = tokio::time::timeout(GIT_TIMEOUT, read)
+    let limit = usual_limit();
+    let (mut printed, more, status, said) = tokio::time::timeout(limit, read)
         .await
-        .map_err(|_| too_slow(args, GIT_TIMEOUT))?
+        .map_err(|_| too_slow(args, limit))?
         .context("cannot run git")?;
     if more {
         printed.truncate(max);
@@ -294,6 +308,15 @@ mod tests {
         ];
         let said = too_slow(&args, GIT_TIMEOUT).to_string();
         assert_eq!(said, "git config took longer than 10s");
+    }
+
+    #[tokio::test]
+    async fn a_limit_reaches_every_git_run_within_it() {
+        let here = std::env::temp_dir();
+        let run = async || run(&here, &["--version"]).await;
+        let slow = with_limit(Duration::ZERO, run()).await.unwrap_err();
+        assert!(slow.to_string().contains("took longer than"), "{slow}");
+        assert!(run().await.is_ok());
     }
 
     #[tokio::test]

@@ -3,14 +3,15 @@
 use std::collections::HashSet;
 use std::path::Path;
 
+use super::index::{self, IndexLock};
 use super::landing::{Place, WorkUndo};
 use super::mark::{self, Step};
 use super::packing::{Bench, notes_of};
-use super::refs::{head_of, moved_by, used_elsewhere, value_of};
+use super::refs::{head_of, move_back, move_ref, moved_by, rename, used_elsewhere, value_of};
 use super::refusals::{refuse_reason, unfinished};
-use super::swap::{Stamps, clean_up, index_lock, release_index, replace_index, swap};
+use super::swap::{Stamps, Swap, clean_up};
 use super::undoing::{Undone, put_branch_back, put_long_paths_back, stays};
-use super::{HEADS, differences, on_disk, tree_of};
+use super::{HEADS, differences, files_of, on_disk, tree_of};
 use crate::git;
 
 /// The landing's files in an old place, by what is on the disk now.
@@ -19,7 +20,7 @@ struct Found {
     /// As they landed, so to be deleted or written back.
     delete: Vec<String>,
     write: Vec<String>,
-    /// Neither as they were nor as they landed.
+    /// Neither as they were nor as they landed, or part of a commit by now.
     changed: Vec<String>,
 }
 
@@ -39,70 +40,110 @@ pub(super) async fn undo_place(
     }
     let bench = Bench::new(folder).await?;
     let git_dir = bench.git_dir.as_path();
+    index::release(git_dir, &undo.id)?;
     if !mark::is_on(git_dir, &undo.id) {
         return Ok(());
     }
     undone
         .left
         .extend(clean_up(git_dir, folder, &undo.id).await);
-    release_index(git_dir, &undo.id)?;
-    anyhow::ensure!(
-        !index_lock(git_dir).exists(),
-        "git is at work in {}",
-        folder.display()
-    );
+    let lock = IndexLock::take(git_dir, &undo.id)?;
 
     let stamps = Stamps::take(folder, place.touched());
-    let listing = bench.listing().await?;
     let staged = bench.staged().await.ok();
-    let was_staged = tree_of(folder, &was.staged).await?;
     let index_landed = staged.as_ref() == Some(&undo.lands.staged);
-    let found = if unfinished(git_dir).is_none()
-        && on_known_branch(undo, place, git_dir).await?
-        && (index_landed || staged.as_ref() == Some(&was_staged))
-    {
-        look(undo, place, &bench).await?
-    } else {
-        None
+    let index_known = index_landed || staged == Some(tree_of(folder, &was.staged).await?);
+    let sound = in_order(undo, place, git_dir).await?;
+    let step = |step| mark::has(git_dir, &undo.id, step);
+    // A landing that was cut off is taken back file by file, a complete one only as a whole.
+    let whole = !step(Step::Undoing) && (undo.landed || (step(Step::Landed) && !sound));
+    let found = match whole && !(sound && index_known) {
+        true => None,
+        false => look(undo, place, &bench, whole).await?,
     };
-    let Some(found) = found else {
+    let Some(mut found) = found else {
         stays(undo, git_dir, undone).await?;
-        if place.rewritten && value_of(folder, &undo.kept_ref()).await?.is_some() {
-            undone.kept.push(undo.kept_ref());
-        }
-        return Ok(());
+        return keep(undo, &was.work, undone).await;
     };
+    if !sound {
+        found.leave_committed(&bench).await?;
+    }
+    mark::step(git_dir, &undo.id, Step::Undoing)?;
+    let swap = Swap {
+        folder,
+        id: &undo.id,
+        stamps: &stamps,
+        tree: &was.work,
+        write: &found.write,
+        delete: &found.delete,
+    };
+    let unchanged = async || {
+        anyhow::ensure!(
+            in_order(undo, place, git_dir).await? == sound,
+            "the branch of {} was changed at the same moment",
+            folder.display()
+        );
+        Ok(())
+    };
+    swap.run(&bench, unchanged).await?;
+
+    let mut all_back = found.changed.is_empty();
     for path in &found.changed {
         undone.left.push(folder.join(path).display().to_string());
     }
-    mark::step(git_dir, &undo.id, Step::Undoing)?;
-    swap(
-        &bench,
-        folder,
-        &undo.id,
-        &stamps,
-        &was.work,
-        &found.write,
-        &found.delete,
-    )
-    .await?;
-    if index_landed {
+    if index_landed && sound {
         let notes = notes_of(folder, &was.work).await?;
         let index = bench.index_of(&was.staged, &notes).await?;
-        replace_index(&bench, &undo.id, &index, &listing).await?;
+        lock.replace_index(&index).await?;
+    } else if step(Step::Index) && staged != Some(tree_of(folder, &was.staged).await?) {
+        undone
+            .left
+            .push(format!("what is staged in {}", folder.display()));
+        all_back = false;
     }
-    put_head_back(undo, place, git_dir, undone).await?;
-    let old = format!("{HEADS}{}", was.branch);
-    if value_of(folder, &undo.kept_ref()).await?.is_some() {
-        if value_of(folder, &old).await?.as_ref() == Some(&was.head) {
-            let args = ["update-ref", "-d", &undo.kept_ref(), &was.head];
-            git::run(folder, &args).await?;
-        } else {
-            undone.kept.push(undo.kept_ref());
-        }
+    if sound {
+        put_head_back(undo, place, git_dir, undone).await?;
+    } else {
+        // The folder itself may be on it by now.
+        put_branch_back(undo, git_dir, None, undone).await?;
+    }
+    let old = value_of(&undo.repo, &format!("{HEADS}{}", was.branch)).await?;
+    if !all_back {
+        keep(undo, &was.work, undone).await?;
+    } else if place.rewritten && old.as_ref() != Some(&was.head) {
+        keep(undo, &was.head, undone).await?;
+    } else if let Some(kept) = value_of(&undo.repo, &undo.kept_ref()).await? {
+        move_back(&undo.repo, &undo.kept_ref(), None, &kept).await?;
     }
     put_long_paths_back(undo, git_dir, undone).await?;
     mark::put_back(git_dir, place.mark_was.as_deref())
+}
+
+/// Keeps a commit nothing else may hold, and names the ref.
+async fn keep(undo: &WorkUndo, commit: &str, undone: &mut Undone) -> anyhow::Result<()> {
+    let (repo, kept) = (undo.repo.as_path(), undo.kept_ref());
+    let now = value_of(repo, &kept).await?;
+    if now.as_deref() != Some(commit) {
+        move_ref(repo, &kept, commit, now.as_deref(), &undo.id).await?;
+    }
+    undone.kept.push(kept);
+    Ok(())
+}
+
+impl Found {
+    /// A file that is as in the commit the folder is on now belongs to that, also when the
+    /// landing brought the same.
+    async fn leave_committed(&mut self, bench: &Bench<'_>) -> anyhow::Result<()> {
+        let folder = bench.folder;
+        let tree = tree_of(folder, "HEAD").await?;
+        let committed: HashSet<_> = files_of(folder, &tree).await?.into_iter().collect();
+        let unlike = bench.unlike(&tree).await?;
+        for files in [&mut self.delete, &mut self.write] {
+            let theirs = |path: &mut String| committed.contains(path) && !unlike.contains(path);
+            self.changed.extend(files.extract_if(.., theirs));
+        }
+        Ok(())
+    }
 }
 
 /// The branch the place was on, with its name, its commit and its settings.
@@ -113,32 +154,38 @@ async fn put_head_back(
     undone: &mut Undone,
 ) -> anyhow::Result<()> {
     anyhow::ensure!(
-        on_known_branch(undo, place, git_dir).await?,
+        in_order(undo, place, git_dir).await?,
         "the branch of {} was changed at the same moment",
         undo.folder.display()
     );
-    let (new, old) = (undo.reference(), format!("{HEADS}{}", place.was.branch));
+    let own = Some(git_dir);
     if place.renamed {
-        if value_of(&undo.repo, &new).await?.is_some() {
-            put_branch_back(undo, git_dir, undone).await?;
-            let args = ["branch", "-m", &undo.branch, &place.was.branch];
-            git::run(&undo.repo, &args).await?;
+        if value_of(&undo.repo, &undo.reference()).await?.is_some()
+            && put_branch_back(undo, git_dir, own, undone).await?
+        {
+            rename(&undo.repo, &undo.branch, &place.was.branch).await?;
         }
         return Ok(());
     }
+    let old = format!("{HEADS}{}", place.was.branch);
     if head_of(git_dir).await.as_ref() != Some(&old) {
         let args = ["symbolic-ref", "-m", "feresa: move undone", "HEAD", &old];
         git::run(&undo.folder, &args).await?;
     }
-    put_branch_back(undo, git_dir, undone).await
+    put_branch_back(undo, git_dir, own, undone).await?;
+    Ok(())
 }
 
-/// Whether the place is where the landing or an undo could have left it, and not where the
-/// owner has taken it, and can go back to the branch it was on.
-async fn on_known_branch(undo: &WorkUndo, place: &Place, git_dir: &Path) -> anyhow::Result<bool> {
+/// Whether the place is on the branch the landing or an undo could have left it on, and not
+/// where the owner has taken it, and can go back to the branch it was on.
+async fn in_order(undo: &WorkUndo, place: &Place, git_dir: &Path) -> anyhow::Result<bool> {
     let (repo, was) = (undo.repo.as_path(), &place.was);
     let (new, old) = (undo.reference(), format!("{HEADS}{}", was.branch));
-    if used_elsewhere(repo, &old, Some(git_dir)).await? {
+    let own = Some(git_dir);
+    if unfinished(git_dir).is_some()
+        || used_elsewhere(repo, &old, own).await?
+        || (place.renamed && used_elsewhere(repo, &new, own).await?)
+    {
         return Ok(false);
     }
     let head = head_of(git_dir).await;
@@ -162,15 +209,19 @@ async fn on_known_branch(undo: &WorkUndo, place: &Place, git_dir: &Path) -> anyh
     })
 }
 
-/// Sorts the landing's files. `None` when the place as a whole is to stay: the landing was
-/// complete, and the owner has worked in it since.
-async fn look(undo: &WorkUndo, place: &Place, bench: &Bench<'_>) -> anyhow::Result<Option<Found>> {
+/// Sorts the landing's files. `None` when the place as a whole is to stay: it can only go back
+/// as a whole, and the owner has worked in it since.
+async fn look(
+    undo: &WorkUndo,
+    place: &Place,
+    bench: &Bench<'_>,
+    whole: bool,
+) -> anyhow::Result<Option<Found>> {
     let folder = undo.folder.as_path();
     let old = bench.unlike(&place.was.work).await?;
     let Ok(new) = bench.unlike(&undo.lands.work).await else {
         return Ok(None);
     };
-    let partly = !undo.landed || mark::has(&bench.git_dir, &undo.id, Step::Undoing);
     let mut found = Found::default();
     for path in place.added.iter().filter(|path| on_disk(folder, path)) {
         match new.contains(path) {
@@ -180,7 +231,7 @@ async fn look(undo: &WorkUndo, place: &Place, bench: &Bench<'_>) -> anyhow::Resu
     }
     for path in place.changed.iter().filter(|path| old.contains(*path)) {
         // Cut off while it was being replaced, a file is not there at all.
-        match new.contains(path) && !(partly && !on_disk(folder, path)) {
+        match new.contains(path) && (whole || on_disk(folder, path)) {
             false => found.write.push(path.clone()),
             true => found.changed.push(path.clone()),
         }
@@ -191,7 +242,7 @@ async fn look(undo: &WorkUndo, place: &Place, bench: &Bench<'_>) -> anyhow::Resu
             true => found.changed.push(path.clone()),
         }
     }
-    if !partly && (!found.changed.is_empty() || worked_in(undo, place, bench, &new).await?) {
+    if whole && (!found.changed.is_empty() || worked_in(undo, place, bench, &new).await?) {
         return Ok(None);
     }
     Ok(Some(found))

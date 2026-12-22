@@ -12,11 +12,12 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::lineage;
+use super::refs::{has_commit, on_branch};
 use super::refusals::{is_partial, is_shallow, refuse_reason};
 use super::upstream::{Upstream, upstream_of};
 use super::{
-    LITERALLY, MOVE_REFS, REFRESH, Work, entries, files_of, is_object_id, line, nul_list, on_disk,
-    output, paths, refreshed, run, settled, text, tree_of, trimmed,
+    LITERALLY, LONG, MOVE_REFS, REFRESH, Work, entries, files_of, is_object_id, line, nul_list,
+    on_disk, output, paths, refreshed, run, settled, text, tree_of, trimmed,
 };
 use crate::git;
 use crate::worktrees;
@@ -47,6 +48,10 @@ pub(super) struct Notes {
 /// The commits a repository has, so a bundle for it can leave them out. None for a shallow or
 /// partial clone, which lacks things behind the commits it has.
 pub async fn tips(repo: &Path) -> anyhow::Result<Vec<String>> {
+    git::with_limit(LONG, tips_of(repo)).await
+}
+
+async fn tips_of(repo: &Path) -> anyhow::Result<Vec<String>> {
     if is_shallow(repo).await? || is_partial(repo).await? {
         return Ok(Vec::new());
     }
@@ -72,11 +77,21 @@ pub async fn pack(
     whole: bool,
     out: &Path,
 ) -> anyhow::Result<Work> {
+    git::with_limit(LONG, pack_up(folder, session, known, whole, out)).await
+}
+
+async fn pack_up(
+    folder: &Path,
+    session: &SessionId,
+    known: &[String],
+    whole: bool,
+    out: &Path,
+) -> anyhow::Result<Work> {
     if let Some(reason) = refuse_reason(folder).await? {
         anyhow::bail!(reason);
     }
-    let branch = git::branch(folder)
-        .await
+    let branch = on_branch(folder)
+        .await?
         .context("the folder is not on a branch")?;
     let head = worktrees::rev(folder, "HEAD").await?;
     let bench = Bench::new(folder).await?;
@@ -165,11 +180,15 @@ pub(super) async fn commit(
 /// Whether the folder still holds exactly this work: the same branch at the same commit, the
 /// same staged and the same on the disk. Ignored files do not count.
 pub async fn saved_as(folder: &Path, work: &Work) -> anyhow::Result<bool> {
+    git::with_limit(LONG, holds(folder, work)).await
+}
+
+async fn holds(folder: &Path, work: &Work) -> anyhow::Result<bool> {
     if refuse_reason(folder).await?.is_some()
-        || git::branch(folder).await.as_ref() != Some(&work.branch)
+        || on_branch(folder).await?.as_ref() != Some(&work.branch)
         || worktrees::rev(folder, "HEAD").await? != work.head
-        || !worktrees::commit_exists(folder, &work.staged).await?
-        || !worktrees::commit_exists(folder, &work.work).await?
+        || !has_commit(folder, &work.staged).await?
+        || !has_commit(folder, &work.work).await?
     {
         return Ok(false);
     }
@@ -190,7 +209,7 @@ pub(super) async fn notes_of(repo: &Path, work: &str) -> anyhow::Result<Notes> {
 /// Throwaway indexes over a folder. Each starts from a tree, without the times and sizes a used
 /// index remembers, so git reads every file instead of trusting that nothing changed.
 pub(super) struct Bench<'a> {
-    folder: &'a Path,
+    pub(super) folder: &'a Path,
     pub(super) git_dir: PathBuf,
     dir: PathBuf,
     /// The empty tree, read in place of every `.gitattributes` so none of them converts a file.
@@ -386,26 +405,16 @@ impl<'a> Bench<'a> {
 
     /// The tree of what is staged.
     pub(super) async fn staged(&self) -> anyhow::Result<String> {
-        self.copy_index()?;
-        self.write_tree("copy").await
-    }
-
-    /// All an index says, to tell whether it has changed since.
-    pub(super) async fn listing(&self) -> anyhow::Result<Vec<u8>> {
-        self.copy_index()?;
-        self.raw("copy", &["ls-files", "-v", "-s", "-z"], &[]).await
-    }
-
-    fn copy_index(&self) -> anyhow::Result<()> {
         let index = self.git_dir.join("index");
         let copy = self.dir.join("copy");
         let _ = std::fs::remove_file(&copy);
         match std::fs::copy(&index, &copy) {
             Err(err) if err.kind() != ErrorKind::NotFound => {
-                Err(err).with_context(|| format!("copying {}", index.display()))
+                return Err(err).with_context(|| format!("copying {}", index.display()));
             }
-            _ => Ok(()),
+            _ => {}
         }
+        self.write_tree("copy").await
     }
 
     pub(super) async fn trees(&self) -> anyhow::Result<Trees> {
