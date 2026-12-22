@@ -75,7 +75,10 @@ describe("tauri host", () => {
     await browser.answer(4, true);
     await browser.permissions("https://example.com");
     await browser.setPermission("https://example.com", "camera", null);
+    await browser.downloads();
     await browser.downloadAct("d1", "show");
+    await browser.downloadAct("d1", "pause");
+    await browser.downloadAct("d1", "resume");
     await browser.clearCookies(null);
     await browser.settle();
 
@@ -96,7 +99,10 @@ describe("tauri host", () => {
       ["browser_answer", { ask: 4, allow: true }],
       ["browser_permissions", { site: "https://example.com" }],
       ["browser_set_permission", { site: "https://example.com", permission: "camera", allowed: null }],
+      ["browser_downloads", undefined],
       ["browser_download_act", { id: "d1", action: "show" }],
+      ["browser_download_act", { id: "d1", action: "pause" }],
+      ["browser_download_act", { id: "d1", action: "resume" }],
       ["browser_clear_cookies", { site: null }],
       ["browser_settle", undefined],
     ]);

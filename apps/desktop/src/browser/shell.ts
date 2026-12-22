@@ -49,7 +49,9 @@ export type Download = {
   path: string;
   received: number;
   total?: number;
-  state: "running" | "done" | "cancelled" | "failed";
+  /** Bytes a second, only while it runs. */
+  speed?: number;
+  state: "running" | "paused" | "done" | "cancelled" | "failed";
 };
 
 export type PageKey = { page: string; code: string; ctrl: boolean; shift: boolean; alt: boolean };
@@ -80,7 +82,9 @@ export interface BrowserShell {
   answer(ask: number, allow: boolean): Promise<void>;
   permissions(site: string): Promise<{ permission: SitePermission; allowed: boolean }[]>;
   setPermission(site: string, permission: SitePermission, allowed: boolean | null): Promise<void>;
-  downloadAct(id: string, action: "cancel" | "open" | "show"): Promise<void>;
+  /** The running and unfinished ones, also from before a restart. Does not start the browser. */
+  downloads(): Promise<Download[]>;
+  downloadAct(id: string, action: "pause" | "resume" | "cancel" | "open" | "show"): Promise<void>;
   /**
    * Every cookie the site could be sent, at any path, parent domains included. `site` null clears
    * every site, and the second copy.

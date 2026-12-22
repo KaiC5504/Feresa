@@ -131,6 +131,10 @@ export function createFakeBrowser(): FakeBrowser {
     async setPermission(...args) {
       calls.push(["setPermission", ...args]);
     },
+    async downloads() {
+      calls.push(["downloads"]);
+      return [];
+    },
     async downloadAct(...args) {
       calls.push(["downloadAct", ...args]);
     },

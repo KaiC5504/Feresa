@@ -55,6 +55,7 @@ describe("fake browser", () => {
       url: "https://example.com/a.zip",
       path: "C:\\Users\\me\\Downloads\\a.zip",
       received: 10,
+      speed: 5,
       state: "running",
     };
     const events: [(handler: (...payload: unknown[]) => void) => () => void, () => void, unknown[]][] = [

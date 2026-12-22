@@ -46,6 +46,7 @@ function createTauriBrowser(): BrowserShell {
     answer: (ask, allow) => command("browser_answer", { ask, allow }),
     permissions: (site) => command("browser_permissions", { site }),
     setPermission: (site, permission, allowed) => command("browser_set_permission", { site, permission, allowed }),
+    downloads: () => command("browser_downloads"),
     downloadAct: (id, action) => command("browser_download_act", { id, action }),
     clearCookies: (site) => command("browser_clear_cookies", { site }),
     settle: () => command("browser_settle"),
