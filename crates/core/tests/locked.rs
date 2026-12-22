@@ -1,0 +1,1346 @@
+//! A session that is moving, has moved or is arriving runs nothing on this device: over a real
+//! core and socket, with the fake claude or an agent the test plays by hand.
+
+#![expect(
+    clippy::disallowed_methods,
+    reason = "in a test, a pipe end one of these takes only delays a child's exit"
+)]
+
+mod common;
+
+use std::collections::VecDeque;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::time::Duration;
+
+use feresa_agents::claude::SpawnTag;
+use feresa_agents::driver::Output;
+use feresa_agents::host::{LocalHost, ProcessHost};
+use feresa_agents::{
+    AgentDriver, ClaudeDriver, Exit, Input, Install, Running, ThreadStart, find_claude,
+};
+use feresa_core::github::FakeGh;
+use feresa_core::store::sessions;
+use feresa_core::threads::Frozen;
+use feresa_core::{CoreConfig, RunningCore, Stop, TAPES_DIR, base_router, start};
+use feresa_protocol::*;
+use futures_util::future::BoxFuture;
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use tokio::net::TcpStream;
+use tokio::sync::{Semaphore, mpsc};
+use tokio::time::Instant;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
+
+use common::fake_claude;
+
+/// A shell loads the owner's profile, which can take a few seconds.
+const TIMEOUT: Duration = Duration::from_secs(30);
+
+fn moving() -> SessionPlace {
+    SessionPlace::Moving {
+        device: "Laptop".into(),
+    }
+}
+
+fn moved() -> SessionPlace {
+    SessionPlace::Moved {
+        device_id: DeviceId("ab12".into()),
+        device: "Laptop".into(),
+    }
+}
+
+fn arriving() -> SessionPlace {
+    SessionPlace::Arriving {
+        device_id: DeviceId("ab12".into()),
+        device: "Laptop".into(),
+    }
+}
+
+/// An agent the test plays by hand.
+struct Agent {
+    spec: ThreadStart,
+    input: mpsc::Receiver<Input>,
+    output: mpsc::Sender<Output>,
+}
+
+impl Agent {
+    async fn say(&self, output: Output) {
+        self.output.send(output).await.unwrap();
+    }
+
+    async fn turn_starts(&self) {
+        self.say(Output::AgentSession("conversation".into())).await;
+        self.say(Output::Event(ThreadEvent::TurnStarted {
+            turn_id: TurnId("t1".into()),
+        }))
+        .await;
+        self.say(Output::Event(ThreadEvent::Status {
+            status: ThreadStatus::Running,
+        }))
+        .await;
+    }
+
+    async fn turn_ends(&self) {
+        self.say(Output::Event(ThreadEvent::TurnEnded {
+            turn_id: TurnId("t1".into()),
+            outcome: TurnOutcome::Completed,
+            usage: None,
+        }))
+        .await;
+        self.say(Output::Event(ThreadEvent::Status {
+            status: ThreadStatus::Idle,
+        }))
+        .await;
+    }
+
+    async fn until_input(&mut self, wanted: impl Fn(&Input) -> bool) {
+        tokio::time::timeout(TIMEOUT, async {
+            loop {
+                let input = self.input.recv().await.expect("the agent was let go");
+                if wanted(&input) {
+                    return;
+                }
+            }
+        })
+        .await
+        .expect("the agent was not told");
+    }
+
+    async fn until_let_go(&mut self) {
+        tokio::time::timeout(TIMEOUT, async {
+            while self.input.recv().await.is_some() {}
+        })
+        .await
+        .expect("the agent was never let go");
+    }
+
+    async fn exits(&self) {
+        self.say(Output::Exited(Exit {
+            code: Some(1),
+            stderr_tail: String::new(),
+        }))
+        .await;
+    }
+
+    /// Ends when it is killed, as a real one does.
+    fn obey(mut self) {
+        tokio::spawn(async move {
+            while let Some(input) = self.input.recv().await {
+                if input == Input::Kill {
+                    break;
+                }
+            }
+            self.exits().await;
+        });
+    }
+}
+
+struct ScriptedDriver {
+    starts: mpsc::UnboundedSender<Agent>,
+    /// Each start takes a permit before the agent runs.
+    gate: Arc<Semaphore>,
+    /// Told as each start is asked for.
+    asked: Arc<Semaphore>,
+}
+
+impl AgentDriver for ScriptedDriver {
+    fn kind(&self) -> AgentKind {
+        AgentKind::Claude
+    }
+
+    fn start(&self, spec: ThreadStart, _: &str) -> BoxFuture<'static, io::Result<Running>> {
+        let (starts, gate) = (self.starts.clone(), self.gate.clone());
+        self.asked.add_permits(1);
+        Box::pin(async move {
+            gate.acquire().await.unwrap().forget();
+            let (input_tx, input) = mpsc::channel(256);
+            let (output, output_rx) = mpsc::channel(256);
+            let _ = starts.send(Agent {
+                spec,
+                input,
+                output,
+            });
+            Ok(Running {
+                input: input_tx,
+                output: output_rx,
+                link: None,
+            })
+        })
+    }
+}
+
+#[derive(Clone)]
+enum Claude {
+    Scripted(Arc<ScriptedDriver>),
+    Fake(Install),
+}
+
+/// A data folder with one session in a project on GitHub, and the host that outlives each core,
+/// as the helper does.
+struct Lab {
+    dir: tempfile::TempDir,
+    host: Arc<LocalHost>,
+    claude: Claude,
+    gh: Arc<FakeGh>,
+    idle_timeout: Duration,
+    folder: PathBuf,
+    project: ProjectId,
+    session: SessionId,
+    thread: ThreadId,
+}
+
+struct Script {
+    agents: mpsc::UnboundedReceiver<Agent>,
+    gate: Arc<Semaphore>,
+    asked: Arc<Semaphore>,
+}
+
+impl Script {
+    async fn agent(&mut self) -> Agent {
+        tokio::time::timeout(TIMEOUT, self.agents.recv())
+            .await
+            .expect("no agent was started")
+            .unwrap()
+    }
+
+    fn no_new_agent(&mut self) {
+        assert!(self.agents.try_recv().is_err(), "an agent was started");
+    }
+}
+
+impl Lab {
+    async fn scripted() -> (Lab, Script, RunningCore, Client) {
+        Lab::scripted_with(Duration::from_secs(1800)).await
+    }
+
+    async fn scripted_with(idle_timeout: Duration) -> (Lab, Script, RunningCore, Client) {
+        let (starts, agents) = mpsc::unbounded_channel();
+        let gate = Arc::new(Semaphore::new(1000));
+        let asked = Arc::new(Semaphore::new(0));
+        let driver = Arc::new(ScriptedDriver {
+            starts,
+            gate: gate.clone(),
+            asked: asked.clone(),
+        });
+        let (lab, running, client) = Lab::with(Claude::Scripted(driver), idle_timeout).await;
+        let script = Script {
+            agents,
+            gate,
+            asked,
+        };
+        (lab, script, running, client)
+    }
+
+    async fn fake() -> (Lab, RunningCore, Client) {
+        let install = find_claude(Some(fake_claude())).await.unwrap();
+        Lab::with(Claude::Fake(install), Duration::from_secs(1800)).await
+    }
+
+    async fn with(claude: Claude, idle_timeout: Duration) -> (Lab, RunningCore, Client) {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("app");
+        std::fs::create_dir_all(&folder).unwrap();
+        git(&folder, &["-c", "init.defaultBranch=main", "init", "-q"]);
+        let host = LocalHost::new(Some(dir.path().join("data").join(TAPES_DIR)));
+        let mut lab = Lab {
+            dir,
+            host,
+            claude,
+            gh: FakeGh::new(),
+            idle_timeout,
+            folder,
+            project: ProjectId(String::new()),
+            session: SessionId(String::new()),
+            thread: ThreadId(String::new()),
+        };
+        let running = lab.start().await;
+        let mut client = Client::connect(&running).await;
+        let project = client
+            .call::<ProjectAdd>(ProjectAddParams {
+                path: lab.folder.to_str().unwrap().into(),
+            })
+            .await
+            .unwrap();
+        let id = project.id.0.clone();
+        running
+            .core
+            .store
+            .call(move |db| {
+                db.execute(
+                    "UPDATE projects SET github_owner = 'owner', github_repo = 'app' WHERE id = ?1",
+                    [id],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        lab.project = project.id;
+        lab.session = lab.new_session(&mut client).await;
+        lab.thread = lab.new_thread(&mut client).await;
+        (lab, running, client)
+    }
+
+    async fn new_session(&self, client: &mut Client) -> SessionId {
+        client
+            .call::<SessionCreate>(SessionCreateParams {
+                project_id: self.project.clone(),
+                title: None,
+                worktree: false,
+                from: None,
+                more_issues: Vec::new(),
+            })
+            .await
+            .unwrap()
+            .id
+    }
+
+    async fn new_thread(&self, client: &mut Client) -> ThreadId {
+        client
+            .call::<ThreadCreate>(ThreadCreateParams {
+                session_id: self.session.clone(),
+                agent: AgentKind::Claude,
+            })
+            .await
+            .unwrap()
+            .id
+    }
+
+    async fn start(&self) -> RunningCore {
+        let mut config = CoreConfig::new(self.dir.path().join("data"), true);
+        config.host = Some(self.host.clone());
+        config.gh = self.gh.clone();
+        config.policy.idle_timeout = self.idle_timeout;
+        match &self.claude {
+            Claude::Scripted(driver) => config.drivers.register(driver.clone()),
+            Claude::Fake(install) => config.drivers.register(Arc::new(ClaudeDriver {
+                install: install.clone(),
+                host: self.host.clone(),
+            })),
+        }
+        start(config, base_router()).await.unwrap()
+    }
+
+    async fn put(&self, running: &RunningCore, place: SessionPlace) {
+        let id = self.session.clone();
+        running
+            .core
+            .store
+            .call(move |db| {
+                let (_, epoch) = sessions::place(db, &id)?.unwrap();
+                sessions::set_place(db, &id, &place, epoch)
+            })
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    async fn freeze(&self, running: &RunningCore) -> Result<Vec<Frozen>, String> {
+        let core = &running.core;
+        core.threads
+            .freeze(core, &self.session)
+            .await
+            .map_err(|still| still.why)
+    }
+
+    /// The freeze under way in the background, which must not end before `then` is done.
+    fn freezing(
+        &self,
+        running: &RunningCore,
+    ) -> tokio::task::JoinHandle<Result<Vec<Frozen>, String>> {
+        let (core, id) = (running.core.clone(), self.session.clone());
+        tokio::spawn(async move {
+            core.threads
+                .freeze(&core, &id)
+                .await
+                .map_err(|still| still.why)
+        })
+    }
+
+    /// Agents the host runs for this session's first chat.
+    fn agents_alive(&self) -> usize {
+        self.host
+            .children()
+            .iter()
+            .filter(|info| info.alive)
+            .filter(|info| {
+                SpawnTag::decode(&info.tag).is_some_and(|tag| tag.thread_id == self.thread.0)
+            })
+            .count()
+    }
+
+    fn children_alive(&self) -> usize {
+        self.host
+            .children()
+            .iter()
+            .filter(|info| info.alive)
+            .count()
+    }
+
+    async fn stored(&self, running: &RunningCore) -> (ThreadStatus, Vec<Item>) {
+        let id = self.thread.clone();
+        running
+            .core
+            .store
+            .call(move |db| {
+                let thread = feresa_core::store::threads::get(db, &id)?.unwrap();
+                Ok((
+                    thread.status,
+                    feresa_core::store::items::load(db, &id)?.items,
+                ))
+            })
+            .await
+            .unwrap()
+    }
+}
+
+fn git(folder: &Path, args: &[&str]) {
+    let done = Command::new("git")
+        .args(["-c", "user.name=Test", "-c", "user.email=test@localhost"])
+        .args(args)
+        .current_dir(folder)
+        .output()
+        .unwrap();
+    assert!(
+        done.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+}
+
+async fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + TIMEOUT;
+    while !done() {
+        assert!(Instant::now() < deadline, "{what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+struct Client {
+    ws: Ws,
+    next_id: u64,
+    events: VecDeque<(String, Value)>,
+}
+
+impl Client {
+    async fn connect(running: &RunningCore) -> Client {
+        let mut request = format!("ws://127.0.0.1:{}/", running.port)
+            .into_client_request()
+            .unwrap();
+        request.headers_mut().insert(
+            "Sec-WebSocket-Protocol",
+            HeaderValue::from_str(&format!("feresa.v1, feresa.token.{}", running.token)).unwrap(),
+        );
+        let (ws, _) = connect_async(request).await.unwrap();
+        let mut client = Client {
+            ws,
+            next_id: 1,
+            events: VecDeque::new(),
+        };
+        client
+            .call::<Hello>(HelloParams {
+                protocol_version: PROTOCOL_VERSION,
+                client: "locked tests".into(),
+            })
+            .await
+            .unwrap();
+        client
+    }
+
+    async fn call<M: Method>(&mut self, params: M::Params) -> Result<M::Result, RpcError> {
+        self.raw(M::NAME, serde_json::to_value(params).unwrap())
+            .await
+            .map(|result| serde_json::from_value(result).unwrap())
+    }
+
+    async fn raw(&mut self, method: &str, params: Value) -> Result<Value, RpcError> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let frame = ClientFrame::Request {
+            id,
+            method: method.into(),
+            params,
+        };
+        self.ws
+            .send(Message::text(serde_json::to_string(&frame).unwrap()))
+            .await
+            .unwrap();
+        loop {
+            match self.read_frame().await {
+                ServerFrame::Result { id: got, result } if got == id => return Ok(result),
+                ServerFrame::Error { id: got, error } if got == id => return Err(error),
+                ServerFrame::Event { event, data } => self.events.push_back((event, data)),
+                other => panic!("unexpected frame {other:?}"),
+            }
+        }
+    }
+
+    async fn read_frame(&mut self) -> ServerFrame {
+        loop {
+            let message = tokio::time::timeout(TIMEOUT, self.ws.next())
+                .await
+                .expect("timed out waiting for a frame")
+                .expect("the connection closed")
+                .unwrap();
+            if let Message::Text(text) = message {
+                return serde_json::from_str(&text).unwrap();
+            }
+        }
+    }
+
+    async fn open(&mut self, thread: &ThreadId) -> ThreadSnapshot {
+        self.call::<ThreadOpen>(ThreadOpenParams {
+            thread_id: thread.clone(),
+            tail: None,
+        })
+        .await
+        .unwrap()
+    }
+
+    async fn send(&mut self, thread: &ThreadId, text: &str) -> ItemId {
+        self.call::<ThreadSend>(message(thread, text))
+            .await
+            .unwrap()
+            .item_id
+    }
+
+    /// Opens the chat again and again until it looks as wanted.
+    async fn chat_until(
+        &mut self,
+        thread: &ThreadId,
+        what: &str,
+        done: impl Fn(&ThreadSnapshot) -> bool,
+    ) -> ThreadSnapshot {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let snapshot = self.open(thread).await;
+            if done(&snapshot) {
+                return snapshot;
+            }
+            assert!(Instant::now() < deadline, "{what}: {snapshot:#?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    async fn terminal(&mut self, session: &SessionId) -> TerminalId {
+        self.call::<TerminalCreate>(TerminalCreateParams {
+            session_id: session.clone(),
+        })
+        .await
+        .unwrap()
+        .id
+    }
+
+    async fn type_line(&mut self, id: &TerminalId, line: &str) {
+        self.call::<TerminalInput>(TerminalInputParams {
+            terminal_id: id.clone(),
+            data: format!("{line}\r"),
+        })
+        .await
+        .unwrap();
+    }
+
+    async fn scrollback(&mut self, id: &TerminalId) -> String {
+        self.call::<AttachTerminal>(TerminalAttachParams {
+            terminal_id: id.clone(),
+        })
+        .await
+        .unwrap()
+        .scrollback
+    }
+
+    async fn scrollback_until(&mut self, id: &TerminalId, wanted: &str) {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let text = self.scrollback(id).await;
+            if text.contains(wanted) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "no {wanted:?} in {text}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    async fn draft(&mut self, thread: &ThreadId) -> IssueDraft {
+        self.call::<DraftCreate>(DraftCreateParams {
+            thread_id: thread.clone(),
+            title: "Crash on save".into(),
+            body: "It crashes.".into(),
+            labels: vec![],
+            assignees: vec![],
+        })
+        .await
+        .unwrap()
+    }
+}
+
+fn message(thread: &ThreadId, text: &str) -> ThreadSendParams {
+    ThreadSendParams {
+        thread_id: thread.clone(),
+        text: text.into(),
+        images: vec![],
+        mentions: vec![],
+        attachments: vec![],
+    }
+}
+
+fn queued(items: &[Item], id: &ItemId) -> Option<bool> {
+    items.iter().find_map(|item| match &item.body {
+        ItemBody::UserMessage { queued, .. } if item.id == *id => Some(*queued),
+        _ => None,
+    })
+}
+
+fn assert_refused(what: &str, answer: Result<Value, RpcError>, message: &str) {
+    let err = answer.expect_err(what);
+    assert_eq!(err.code, ErrorCode::Conflict, "{what}: {err:?}");
+    assert_eq!(err.message, message, "{what}");
+}
+
+#[tokio::test]
+async fn a_moved_session_refuses_every_method_that_works() {
+    let (lab, mut script, running, mut client) = Lab::scripted().await;
+    let terminal = client.terminal(&lab.session).await;
+    client.type_line(&terminal, "exit").await;
+    let deadline = Instant::now() + TIMEOUT;
+    while running.core.terminals.list(&lab.session)[0].status == TerminalStatus::Running {
+        assert!(Instant::now() < deadline, "the shell did not leave");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let (session, thread, item) = (&lab.session.0, &lab.thread.0, "nothing");
+    let refused = [
+        (
+            ThreadCreate::NAME,
+            json!({"session_id": session, "agent": "claude"}),
+        ),
+        (
+            ThreadSend::NAME,
+            json!({"thread_id": thread, "text": "hi", "images": [], "mentions": [], "attachments": []}),
+        ),
+        (
+            ThreadSendNow::NAME,
+            json!({"thread_id": thread, "item_id": item}),
+        ),
+        (ThreadStop::NAME, json!({"thread_id": thread})),
+        (
+            ThreadStopTask::NAME,
+            json!({"thread_id": thread, "task_id": item}),
+        ),
+        (ThreadPrewarm::NAME, json!({"thread_id": thread})),
+        (ThreadRetry::NAME, json!({"thread_id": thread})),
+        (
+            ThreadSetModel::NAME,
+            json!({"thread_id": thread, "model": "opus"}),
+        ),
+        (
+            ThreadSetMode::NAME,
+            json!({"thread_id": thread, "mode": "plan"}),
+        ),
+        (
+            ThreadRemoteControl::NAME,
+            json!({"thread_id": thread, "enabled": true}),
+        ),
+        (
+            ApprovalAnswer::NAME,
+            json!({"thread_id": thread, "item_id": item, "decision": "allowed"}),
+        ),
+        (
+            QuestionAnswer::NAME,
+            json!({"thread_id": thread, "item_id": item, "answers": [["yes"]]}),
+        ),
+        (
+            PlanAnswer::NAME,
+            json!({"thread_id": thread, "item_id": item, "approve": true}),
+        ),
+        (TerminalCreate::NAME, json!({"session_id": session})),
+        (AttachTerminal::NAME, json!({"terminal_id": terminal.0})),
+        (
+            TerminalInput::NAME,
+            json!({"terminal_id": terminal.0, "data": "dir\r"}),
+        ),
+        (TerminalClose::NAME, json!({"terminal_id": terminal.0})),
+        (
+            ChangesDiscard::NAME,
+            json!({"session_id": session, "path": "a.txt"}),
+        ),
+        (GithubPrPreview::NAME, json!({"session_id": session})),
+        (
+            GithubCreatePr::NAME,
+            json!({"session_id": session, "base": "main", "title": "t", "body": "", "draft": false}),
+        ),
+    ];
+    for (place, message) in [
+        (moving(), "This session is moving to Laptop."),
+        (moved(), "This session runs on Laptop now."),
+        (arriving(), "This session is still arriving from Laptop."),
+    ] {
+        lab.put(&running, place).await;
+        for (method, params) in &refused {
+            let answer = client.raw(method, params.clone()).await;
+            assert_refused(method, answer, message);
+        }
+
+        let allowed = [
+            (SessionList::NAME, json!({})),
+            (ThreadList::NAME, json!({"session_id": session})),
+            (
+                ThreadRename::NAME,
+                json!({"thread_id": thread, "title": "Renamed"}),
+            ),
+            (ThreadMarkRead::NAME, json!({"thread_id": thread})),
+            (ThreadContext::NAME, json!({"thread_id": thread})),
+            (
+                SessionUpdate::NAME,
+                json!({"session_id": session, "title": "Renamed", "pinned": true, "archived": true}),
+            ),
+            (TerminalList::NAME, json!({"session_id": session})),
+            (ChangesList::NAME, json!({"session_id": session})),
+            (
+                FilesExist::NAME,
+                json!({"session_id": session, "paths": ["a.txt"]}),
+            ),
+        ];
+        for (method, params) in allowed {
+            client
+                .raw(method, params)
+                .await
+                .unwrap_or_else(|err| panic!("{method} was refused: {err:?}"));
+        }
+    }
+    script.no_new_agent();
+    assert_eq!(lab.children_alive(), 0, "a shell was started");
+    assert_eq!(running.core.terminals.list(&lab.session).len(), 1);
+    assert!(
+        lab.gh
+            .calls()
+            .iter()
+            .all(|call| call.stdin.is_none() || !call.line().contains("POST"))
+    );
+
+    // What was typed meanwhile is not kept for the shell it gets once it is here again.
+    lab.put(&running, SessionPlace::Here).await;
+    client.type_line(&terminal, "echo back-again").await;
+    client.scrollback_until(&terminal, "back-again").await;
+    assert!(!client.scrollback(&terminal).await.contains("dir"));
+    running.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn its_chats_still_open_and_page() {
+    let (lab, mut script, running, mut client) = Lab::scripted().await;
+    let sent = client.send(&lab.thread, "Fix the crash").await;
+    let agent = script.agent().await;
+    agent.turn_starts().await;
+    agent.turn_ends().await;
+    agent.obey();
+    client
+        .chat_until(&lab.thread, "the turn ends", |chat| {
+            chat.thread.status == ThreadStatus::Idle && chat.thread.agent_session_id.is_some()
+        })
+        .await;
+    lab.put(&running, moved()).await;
+    lab.freeze(&running).await.unwrap();
+
+    // Both in the task that is loaded, and in one that loads after a restart.
+    let mut running = running;
+    for _ in 0..2 {
+        let mut client = Client::connect(&running).await;
+        let chat = client.open(&lab.thread).await;
+        assert_eq!(queued(&chat.items, &sent), Some(false));
+        let page = client
+            .call::<ThreadItems>(ThreadItemsParams {
+                thread_id: lab.thread.clone(),
+                start: 0,
+                limit: 10,
+            })
+            .await
+            .unwrap();
+        assert_eq!(page, chat.items);
+        running.stop(Stop::Quit).await;
+        running = lab.start().await;
+    }
+    script.no_new_agent();
+    running.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn a_core_restart_resumes_no_turn_of_a_moving_moved_or_arriving_session() {
+    let (lab, mut script, running, mut client) = Lab::scripted().await;
+    client.send(&lab.thread, "Take your time").await;
+    let agent = script.agent().await;
+    agent.turn_starts().await;
+    client
+        .chat_until(&lab.thread, "the turn starts", |chat| {
+            chat.thread.status == ThreadStatus::Running && chat.thread.agent_session_id.is_some()
+        })
+        .await;
+    let mut running = running;
+    for place in [moving(), moved(), arriving()] {
+        lab.put(&running, place).await;
+        running.stop(Stop::Quit).await;
+        running = lab.start().await;
+        let mut client = Client::connect(&running).await;
+        let chat = client.open(&lab.thread).await;
+        assert_eq!(chat.thread.status, ThreadStatus::Running);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        script.no_new_agent();
+    }
+
+    // Here again, it carries on without a restart.
+    lab.put(&running, SessionPlace::Here).await;
+    let mut client = Client::connect(&running).await;
+    client.open(&lab.thread).await;
+    let agent = script.agent().await;
+    assert!(agent.spec.continue_interrupted);
+    assert_eq!(agent.spec.resume.as_deref(), Some("conversation"));
+    running.stop(Stop::Quit).await;
+}
+
+/// An update can come while a session is locked and its agent has not ended yet.
+#[tokio::test]
+async fn an_agent_and_a_shell_left_running_in_a_locked_session_are_ended_by_the_next_core() {
+    let (lab, running, mut client) = Lab::fake().await;
+    client.send(&lab.thread, "count to 500 slowly").await;
+    client
+        .chat_until(&lab.thread, "the count starts", |chat| {
+            chat.thread.status == ThreadStatus::Running
+        })
+        .await;
+    client.terminal(&lab.session).await;
+    assert_eq!(lab.children_alive(), 2);
+    lab.put(&running, moving()).await;
+    running.stop(Stop::Handover).await;
+    assert_eq!(lab.children_alive(), 2);
+
+    let running = lab.start().await;
+    wait_until("the agent and the shell end", || lab.children_alive() == 0).await;
+    let (status, _) = lab.stored(&running).await;
+    assert_eq!(
+        status,
+        ThreadStatus::Running,
+        "the turn is left to carry on"
+    );
+    running.stop(Stop::Quit).await;
+}
+
+/// The core has only just started, and may not have loaded the chat yet.
+#[tokio::test]
+async fn freeze_ends_an_agent_the_core_has_not_taken_back_yet() {
+    let (lab, running, mut client) = Lab::fake().await;
+    client.send(&lab.thread, "count to 500 slowly").await;
+    client
+        .chat_until(&lab.thread, "the count starts", |chat| {
+            chat.thread.status == ThreadStatus::Running
+        })
+        .await;
+    client.terminal(&lab.session).await;
+    lab.put(&running, moving()).await;
+    running.stop(Stop::Handover).await;
+    assert_eq!(lab.children_alive(), 2);
+
+    let running = lab.start().await;
+    let frozen = lab.freeze(&running).await.unwrap();
+    assert_eq!(lab.children_alive(), 0);
+    assert!(frozen[0].cut_off);
+    running.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn freeze_saves_a_cut_off_turn_and_ends_the_agent() {
+    let (lab, running, mut client) = Lab::fake().await;
+    client.send(&lab.thread, "count to 500 slowly").await;
+    let seen = client
+        .chat_until(&lab.thread, "the count shows", |chat| {
+            chat.items
+                .iter()
+                .any(|item| matches!(&item.body, ItemBody::AssistantText { text, .. } if text.contains('3')))
+        })
+        .await;
+    let quiet = lab.new_thread(&mut client).await;
+    // Another session's agent carries on.
+    let other = lab.new_session(&mut client).await;
+    let beside = client
+        .call::<ThreadCreate>(ThreadCreateParams {
+            session_id: other,
+            agent: AgentKind::Claude,
+        })
+        .await
+        .unwrap()
+        .id;
+    client.send(&beside, "count to 500 slowly").await;
+    assert_eq!((lab.agents_alive(), lab.children_alive()), (1, 2));
+
+    assert_eq!(
+        lab.freeze(&running).await,
+        Err("This session still runs here.".into())
+    );
+    lab.put(&running, moving()).await;
+    let frozen = lab.freeze(&running).await.unwrap();
+    assert_eq!((lab.agents_alive(), lab.children_alive()), (0, 1));
+    assert_eq!(
+        frozen,
+        [
+            Frozen {
+                thread_id: lab.thread.clone(),
+                cut_off: true
+            },
+            Frozen {
+                thread_id: quiet,
+                cut_off: false
+            },
+        ]
+    );
+    let (status, items) = lab.stored(&running).await;
+    assert_eq!(status, ThreadStatus::Running);
+    assert!(items.len() >= seen.items.len());
+    // Again, as after a freeze that gave up: the same answer.
+    assert_eq!(lab.freeze(&running).await.unwrap(), frozen);
+
+    // It stays here after all: the turn carries on.
+    lab.put(&running, SessionPlace::Here).await;
+    client
+        .chat_until(&lab.thread, "the turn carries on", |chat| {
+            chat.items.iter().any(|item| {
+                matches!(&item.body, ItemBody::Notice { kind: NoticeKind::Resumed, text, .. }
+                    if text.starts_with("This chat was stopped in the middle of an answer."))
+            }) && chat.thread.status == ThreadStatus::Idle
+        })
+        .await;
+    running.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn freeze_reports_an_agent_that_does_not_exit() {
+    let (lab, mut script, running, mut client) = Lab::scripted().await;
+    client.send(&lab.thread, "Take your time").await;
+    let mut agent = script.agent().await;
+    agent.turn_starts().await;
+    lab.put(&running, moving()).await;
+    let freezing = lab.freezing(&running);
+    agent.until_input(|input| *input == Input::Kill).await;
+    let why = freezing.await.unwrap().unwrap_err();
+    assert_eq!(
+        why,
+        "The agent of the chat \"Take your time\" did not end in time."
+    );
+
+    // Once it has gone, the session can be frozen after all.
+    agent.exits().await;
+    let frozen = lab.freeze(&running).await.unwrap();
+    assert!(frozen[0].cut_off);
+    running.stop(Stop::Quit).await;
+}
+
+/// The start saw the session unlocked, and its agent runs only after the freeze began.
+#[tokio::test]
+async fn an_agent_starting_as_the_session_is_locked_is_ended() {
+    let (lab, mut script, running, mut client) = Lab::scripted().await;
+    script.gate.forget_permits(1000);
+    let thread = lab.thread.clone();
+    let sending = tokio::spawn(async move {
+        client.send(&thread, "Fix the crash").await;
+    });
+    let asked = script.asked.clone();
+    asked.acquire().await.unwrap().forget();
+    lab.put(&running, moving()).await;
+    let freezing = lab.freezing(&running);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!freezing.is_finished(), "a start is still under way");
+
+    script.gate.add_permits(1);
+    let mut agent = script.agent().await;
+    agent.until_input(|input| *input == Input::Kill).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!freezing.is_finished(), "the agent has not exited");
+    agent.exits().await;
+    let frozen = freezing.await.unwrap().unwrap();
+    assert!(frozen[0].cut_off);
+    sending.await.unwrap();
+    script.gate.add_permits(1000);
+    script.no_new_agent();
+    running.stop(Stop::Quit).await;
+}
+
+/// An idle agent that was let go has a few seconds to leave, with no chat holding it.
+#[tokio::test]
+async fn freeze_waits_for_an_agent_let_go_before_it() {
+    let (lab, mut script, running, mut client) =
+        Lab::scripted_with(Duration::from_millis(50)).await;
+    client
+        .call::<ThreadPrewarm>(ThreadPrewarmParams {
+            thread_id: lab.thread.clone(),
+        })
+        .await
+        .unwrap();
+    let mut agent = script.agent().await;
+    agent.until_let_go().await;
+    lab.put(&running, moving()).await;
+    let freezing = lab.freezing(&running);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!freezing.is_finished(), "the agent has not exited");
+    agent.exits().await;
+    assert!(!freezing.await.unwrap().unwrap()[0].cut_off);
+    running.stop(Stop::Quit).await;
+}
+
+/// Its agent dies between the lock and the freeze: nothing starts it again, and nothing fails.
+#[tokio::test]
+async fn an_agent_that_dies_in_a_locked_session_is_not_started_again() {
+    let (lab, mut script, running, mut client) = Lab::scripted().await;
+    client.send(&lab.thread, "Take your time").await;
+    let agent = script.agent().await;
+    agent.turn_starts().await;
+    let behind = client.send(&lab.thread, "And then this").await;
+    lab.put(&running, moving()).await;
+    agent.exits().await;
+    let frozen = lab.freeze(&running).await.unwrap();
+    assert!(frozen[0].cut_off);
+    script.no_new_agent();
+    let (status, items) = lab.stored(&running).await;
+    assert_eq!(status, ThreadStatus::Running);
+    assert_eq!(queued(&items, &behind), Some(true));
+    assert!(
+        !items
+            .iter()
+            .any(|item| matches!(item.body, ItemBody::Notice { .. })),
+        "{items:#?}"
+    );
+    running.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn queued_messages_stay_queued_through_a_freeze() {
+    let (lab, mut script, running, mut client) = Lab::scripted().await;
+    let first = client.send(&lab.thread, "Take your time").await;
+    let agent = script.agent().await;
+    agent.turn_starts().await;
+    let taken = client.send(&lab.thread, "This too").await;
+    let waiting = client.send(&lab.thread, "And then this").await;
+    // Said before the freeze, so it counts.
+    agent.say(Output::Taken(taken.clone())).await;
+    agent.obey();
+    lab.put(&running, moving()).await;
+    assert!(lab.freeze(&running).await.unwrap()[0].cut_off);
+
+    let (_, items) = lab.stored(&running).await;
+    assert_eq!(queued(&items, &first), Some(false));
+    assert_eq!(queued(&items, &taken), Some(false));
+    assert_eq!(queued(&items, &waiting), Some(true));
+    let chat = client.open(&lab.thread).await;
+    assert_eq!(chat.items, items);
+    running.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn a_shell_running_ping_is_busy_and_an_idle_one_is_not() {
+    let (lab, _script, running, mut client) = Lab::scripted().await;
+    let idle = client.terminal(&lab.session).await;
+    let pinging = client.terminal(&lab.session).await;
+    let other = lab.new_session(&mut client).await;
+    let elsewhere = client.terminal(&other).await;
+    for (id, line) in [
+        (&idle, "echo still-$(40+2)"),
+        (&pinging, "ping -n 600 127.0.0.1"),
+        (&elsewhere, "ping -n 600 127.0.0.1"),
+    ] {
+        client.type_line(id, line).await;
+    }
+    client.scrollback_until(&idle, "still-42").await;
+    let terminals = &running.core.terminals;
+    wait_until("ping makes its shell busy", || {
+        !terminals.busy(&lab.session).is_empty()
+    })
+    .await;
+    // A profile may start programs of its own while it loads.
+    wait_until("only the pinging shell is busy", || {
+        let busy = terminals.busy(&lab.session);
+        busy.iter().map(|t| &t.id).eq([&pinging])
+    })
+    .await;
+    running.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn freeze_ends_the_sessions_shells_and_keeps_their_history() {
+    let (lab, _script, running, mut client) = Lab::scripted().await;
+    let terminal = client.terminal(&lab.session).await;
+    let other = lab.new_session(&mut client).await;
+    client.terminal(&other).await;
+    client.type_line(&terminal, "echo kept-$(40+2)").await;
+    client.scrollback_until(&terminal, "kept-42").await;
+    client.type_line(&terminal, "ping -n 600 127.0.0.1").await;
+    assert_eq!(lab.children_alive(), 2);
+
+    lab.put(&running, moving()).await;
+    lab.freeze(&running).await.unwrap();
+    assert_eq!(lab.children_alive(), 1, "the other session's shell runs on");
+    let kept = running.core.terminals.list(&lab.session);
+    assert_eq!(kept.len(), 1);
+    let log = lab
+        .dir
+        .path()
+        .join("data/terminals")
+        .join(format!("{}.log", terminal.0));
+    assert!(
+        std::fs::read_to_string(log).unwrap().contains("kept-42"),
+        "the history is written"
+    );
+    let typed = client
+        .call::<TerminalInput>(TerminalInputParams {
+            terminal_id: terminal,
+            data: "dir\r".into(),
+        })
+        .await;
+    assert_eq!(typed.unwrap_err().code, ErrorCode::Conflict);
+    assert_eq!(lab.children_alive(), 1);
+    running.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn drafts_of_a_session_that_is_not_here_are_refused() {
+    let (lab, mut script, running, mut client) = Lab::scripted().await;
+    let draft = client.draft(&lab.thread).await;
+    let id = json!({"draft_id": draft.id});
+    let calls = [
+        (
+            DraftCreate::NAME,
+            json!({"thread_id": lab.thread.0, "title": "Another", "body": "", "labels": [], "assignees": []}),
+        ),
+        (
+            DraftUpdate::NAME,
+            json!({"draft_id": draft.id, "title": "Changed"}),
+        ),
+        (DraftDiscard::NAME, id.clone()),
+        (DraftPost::NAME, id.clone()),
+    ];
+    for place in [moving(), moved(), arriving()] {
+        lab.put(&running, place).await;
+        for (method, params) in &calls {
+            let err = client.raw(method, params.clone()).await.unwrap_err();
+            assert_eq!(err.code, ErrorCode::Conflict, "{method}: {err:?}");
+        }
+    }
+    assert!(lab.gh.calls().is_empty(), "nothing reached GitHub");
+    lab.put(&running, SessionPlace::Here).await;
+    let kept = client.raw(DraftGet::NAME, id).await.unwrap();
+    assert_eq!(kept, serde_json::to_value(&draft).unwrap());
+    script.no_new_agent();
+    running.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn freeze_waits_for_a_post_in_flight() {
+    let (lab, _script, running, mut client) = Lab::scripted().await;
+    let draft = client.draft(&lab.thread).await;
+    let gate = Arc::new(Semaphore::new(0));
+    lab.gh.reply_after(
+        "repos/owner/app/issues",
+        gate.clone(),
+        r#"{"number": 7, "title": "Crash on save", "html_url": "https://github.com/owner/app/issues/7"}"#,
+    );
+    let id = draft.id.clone();
+    let posting = tokio::spawn(async move {
+        client
+            .call::<DraftPost>(DraftIdParams { draft_id: id })
+            .await
+    });
+    wait_until("the post is out", || !lab.gh.calls().is_empty()).await;
+
+    lab.put(&running, moving()).await;
+    let freezing = lab.freezing(&running);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!freezing.is_finished(), "the post is still out");
+    gate.add_permits(1);
+    freezing.await.unwrap().unwrap();
+    // It is on the record by then, so it goes along as posted.
+    let stored = running
+        .core
+        .store
+        .call(move |db| feresa_core::store::drafts::get(db, &draft.id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.state, DraftState::Posted);
+    assert_eq!(posting.await.unwrap().unwrap(), stored);
+    running.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn freeze_waits_for_a_pull_request_in_flight() {
+    let (lab, _script, running, mut client) = Lab::scripted().await;
+    let origin = lab.dir.path().join("origin.git");
+    std::fs::create_dir_all(&origin).unwrap();
+    git(&origin, &["init", "-q", "--bare"]);
+    git(
+        &lab.folder,
+        &["remote", "add", "origin", origin.to_str().unwrap()],
+    );
+    git(&lab.folder, &["commit", "-q", "--allow-empty", "-m", "a"]);
+    git(&lab.folder, &["checkout", "-q", "-b", "fix"]);
+    git(&lab.folder, &["commit", "-q", "--allow-empty", "-m", "b"]);
+    let gate = Arc::new(Semaphore::new(0));
+    lab.gh.reply_after(
+        "repos/owner/app/pulls",
+        gate.clone(),
+        r#"{"number": 8, "title": "Fix", "html_url": "https://github.com/owner/app/pull/8"}"#,
+    );
+    let session = lab.session.clone();
+    let creating = tokio::spawn(async move {
+        client
+            .call::<GithubCreatePr>(GithubCreatePrParams {
+                session_id: session,
+                base: "main".into(),
+                title: "Fix".into(),
+                body: String::new(),
+                draft: false,
+            })
+            .await
+    });
+    wait_until("the pull request is out", || {
+        lab.gh
+            .calls()
+            .iter()
+            .any(|call| call.line().contains("POST"))
+    })
+    .await;
+
+    lab.put(&running, moving()).await;
+    let freezing = lab.freezing(&running);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!freezing.is_finished(), "the pull request is still out");
+    gate.add_permits(1);
+    freezing.await.unwrap().unwrap();
+    assert_eq!(creating.await.unwrap().unwrap().number, 8);
+    running.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn a_session_on_the_move_cannot_be_deleted() {
+    let (lab, _script, running, mut client) = Lab::scripted().await;
+    let delete = json!({"session_id": lab.session.0, "delete_branch": false, "force": true});
+    let remove = json!({"project_id": lab.project.0});
+    for (place, message) in [
+        (moving(), "This session is moving to Laptop."),
+        (arriving(), "This session is still arriving from Laptop."),
+    ] {
+        lab.put(&running, place).await;
+        let answer = client.raw(SessionDelete::NAME, delete.clone()).await;
+        assert_refused("session.delete", answer, message);
+        let answer = client.raw(ProjectRemove::NAME, remove.clone()).await;
+        assert_refused(
+            "project.remove",
+            answer,
+            "The session \"New session\" is moving between your devices. Remove the project once it has moved.",
+        );
+    }
+    client.open(&lab.thread).await;
+
+    lab.put(&running, moved()).await;
+    client.raw(SessionDelete::NAME, delete).await.unwrap();
+    client.raw(ProjectRemove::NAME, remove).await.unwrap();
+    running.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn running_lists_turns_questions_and_background_work() {
+    let (lab, mut script, running, mut client) = Lab::scripted().await;
+    client.send(&lab.thread, "Take your time").await;
+    let asking = script.agent().await;
+    asking.turn_starts().await;
+    let task = |id: &str, kind, ended| BackgroundTask {
+        id: id.into(),
+        kind,
+        name: id.into(),
+        detail: None,
+        by_subagent: false,
+        item_id: None,
+        started_ms: 1_000,
+        ended,
+    };
+    let done = TaskEnd {
+        outcome: TaskOutcome::Done,
+        at_ms: 2_000,
+    };
+    asking
+        .say(Output::Event(ThreadEvent::Meta {
+            meta: ThreadMeta {
+                background_agents: 1,
+                background_tasks: vec![
+                    task("Look around", TaskKind::Agent, None),
+                    task("npm run dev", TaskKind::Command, None),
+                    task("Finished", TaskKind::Agent, Some(done)),
+                ],
+                ..ThreadMeta::default()
+            },
+        }))
+        .await;
+    let second = lab.new_thread(&mut client).await;
+    client.send(&second, "Ask me").await;
+    let question = script.agent().await;
+    question.turn_starts().await;
+    question
+        .say(Output::Event(ThreadEvent::Upsert {
+            item: Item {
+                id: ItemId("plan".into()),
+                turn_id: None,
+                parent_id: None,
+                at_ms: 1,
+                body: ItemBody::PlanProposal {
+                    markdown: "Do it".into(),
+                    state: Decision::Pending,
+                },
+            },
+        }))
+        .await;
+    lab.new_thread(&mut client).await;
+    client
+        .chat_until(&second, "the plan shows", |chat| chat.items.len() == 2)
+        .await;
+    client
+        .chat_until(&lab.thread, "the tasks show", |chat| {
+            chat.meta.background_tasks.len() == 3
+        })
+        .await;
+
+    let core = &running.core;
+    let thing = |kind, name: &str, can_wait| RunningThing {
+        kind,
+        name: name.into(),
+        can_wait,
+        can_stop: true,
+    };
+    let own = thing(RunningKind::Chat, "Take your time", true);
+    let rest = [
+        thing(RunningKind::BackgroundAgent, "Look around", true),
+        thing(RunningKind::BackgroundCommand, "npm run dev", true),
+        thing(RunningKind::Question, "Ask me", false),
+    ];
+    let all = core.threads.running(core, &lab.session, None).await;
+    assert_eq!(all[0], own);
+    assert_eq!(all[1..], rest);
+    let others = core
+        .threads
+        .running(core, &lab.session, Some(&lab.thread))
+        .await;
+    assert_eq!(others, rest);
+
+    asking.obey();
+    question.obey();
+    lab.put(&running, moving()).await;
+    lab.freeze(&running).await.unwrap();
+    assert!(
+        core.threads
+            .running(core, &lab.session, None)
+            .await
+            .is_empty()
+    );
+    running.stop(Stop::Quit).await;
+}

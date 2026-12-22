@@ -16,6 +16,7 @@ pub mod paths;
 mod prefs;
 pub mod router;
 mod server;
+mod session_work;
 pub mod store;
 pub mod terminals;
 pub mod threads;
@@ -48,6 +49,7 @@ pub use crate::instance::InstanceLock;
 use crate::issue_writer::{IssueWriter, NoIssueWriter};
 use crate::live::LiveChildren;
 use crate::router::{Router, internal, not_found};
+use crate::session_work::SessionWork;
 use crate::store::{Store, sessions};
 use crate::terminals::Terminals;
 use crate::threads::Threads;
@@ -125,6 +127,7 @@ pub struct Core {
     pub threads: Threads,
     title_calls: Arc<tokio::sync::Semaphore>,
     pub(crate) issue_runs: issue_writer::Runs,
+    pub(crate) session_work: SessionWork,
     pub terminals: Terminals,
     pub host: Arc<dyn ProcessHost>,
     /// The children the host still ran at start whose chat or terminal is still here, until
@@ -221,6 +224,7 @@ impl RunningCore {
         }
         let _ = stop.send(true);
         core.issue_runs.close();
+        core.threads.refuse_freezes();
         core.claude_updates.stop();
         if let Err(err) = server.await {
             tracing::error!("the server task failed: {err}");
@@ -357,6 +361,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         threads: Threads::new(),
         title_calls: Arc::new(tokio::sync::Semaphore::new(titles::MAX_CALLS)),
         issue_runs: issue_writer::Runs::default(),
+        session_work: SessionWork::default(),
         terminals,
         host,
         live: Mutex::new(Some(live)),

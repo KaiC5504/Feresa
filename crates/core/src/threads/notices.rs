@@ -156,6 +156,14 @@ pub(super) fn resuming_after_restart(kind: AgentKind) -> String {
     )
 }
 
+/// The session was locked, so its agent was ended, and it stayed on this device after all.
+pub(super) fn resuming_after_lock(kind: AgentKind) -> String {
+    format!(
+        "This chat was stopped in the middle of an answer. Starting {} again to carry on.",
+        agent_name(kind)
+    )
+}
+
 /// The agent a core update left running could not be taken over, so it was ended.
 pub(super) fn updated_mid_answer() -> String {
     "Feresa was updated in the middle of an answer. Starting Claude again to carry on.".into()

@@ -3,7 +3,7 @@ use std::path::Path;
 use feresa_protocol::{
     Empty, OnProjectChanged, OnProjectRemoved, Project, ProjectAddParams, ProjectCommandsParams,
     ProjectListParams, ProjectRemoveParams, ProjectRemoved, ProjectReorderParams,
-    ProjectUpdateParams, RpcError, SlashCommand,
+    ProjectUpdateParams, RpcError, Session, SlashCommand,
 };
 
 use super::{each_once, images};
@@ -11,6 +11,7 @@ use crate::git;
 use crate::paths::{self, FolderError};
 use crate::prefs;
 use crate::router::{Ctx, bad_request, blocking, conflict, internal, not_found};
+use crate::session_work::on_the_move;
 use crate::store::projects::{self as store, NewProject};
 use crate::store::{sessions, threads};
 use crate::threads::Scope;
@@ -66,6 +67,7 @@ pub(super) async fn remove(ctx: Ctx, params: ProjectRemoveParams) -> Result<Empt
         .call(move |db| sessions::list(db, Some(&id)))
         .await
         .map_err(internal)?;
+    ensure_settled(&in_project)?;
     // Their shells would otherwise run on with nothing to show them, and their logs stay.
     for session in &in_project {
         ctx.core
@@ -77,16 +79,21 @@ pub(super) async fn remove(ctx: Ctx, params: ProjectRemoveParams) -> Result<Empt
     let removed = ctx
         .core
         .commit(move |db, out| {
+            // Asked again under the lock a session's place is written under: one may have set
+            // off meanwhile.
+            if let Err(refused) = ensure_settled(&sessions::list(db, Some(&id))?) {
+                return Ok(Err(refused));
+            }
             let threads = threads::in_project(db, &id)?;
             let removed = store::remove(db, &id)?;
             if removed {
                 prefs::forget_commands(db, &id)?;
                 out.broadcast::<OnProjectRemoved>(&ProjectRemoved { project_id: id });
             }
-            Ok(removed.then_some(threads))
+            Ok(Ok(removed.then_some(threads)))
         })
         .await
-        .map_err(internal)?;
+        .map_err(internal)??;
     let Some(threads) = removed else {
         return Err(not_found("That project is not in Feresa."));
     };
@@ -96,6 +103,20 @@ pub(super) async fn remove(ctx: Ctx, params: ProjectRemoveParams) -> Result<Empt
         .await;
     images::delete(&ctx.core.config.data_dir, threads).await;
     Ok(Empty {})
+}
+
+/// A session on its way still needs its project, here or to come back to.
+fn ensure_settled(in_project: &[Session]) -> Result<(), RpcError> {
+    match in_project
+        .iter()
+        .find(|session| on_the_move(&session.place).is_some())
+    {
+        Some(session) => Err(conflict(format!(
+            "The session \"{}\" is moving between your devices. Remove the project once it has moved.",
+            session.title
+        ))),
+        None => Ok(()),
+    }
 }
 
 pub(super) async fn update(ctx: Ctx, params: ProjectUpdateParams) -> Result<Project, RpcError> {
