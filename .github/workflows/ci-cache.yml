@@ -1,0 +1,95 @@
+name: CI cache
+
+# Builds what ci.yml restores. Only runs on main save here, and GitHub gives a branch or a fork
+# no way to write to main's caches, so a pull request can't change what another one is built from.
+on:
+  push:
+    branches: [main]
+    paths: [crates/**, apps/desktop/**, tools/ci/**, .github/workflows/**, "Cargo.*", rust-toolchain.toml]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-cache-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [window, github, chats, core, crates, lint]
+    steps:
+      - &checkout
+        name: Checkout
+        shell: cmd
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q . || exit /b 1
+          git -c protocol.version=2 -c "http.extraheader=Authorization: bearer %TOKEN%" fetch -q --no-tags --depth=1 %GITHUB_SERVER_URL%/%GITHUB_REPOSITORY% %GITHUB_SHA% || exit /b 1
+          git -c advice.detachedHead=false checkout -q FETCH_HEAD || exit /b 1
+      - name: Setup
+        id: setup
+        shell: cmd
+        run: node tools/ci/setup.mjs ${{ matrix.part == 'lint' && 'lint' || format('rust {0}', matrix.part) }}
+      - name: Look for the cache
+        id: found
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            target
+            ${{ runner.temp }}/cargo/registry
+          key: ${{ steps.setup.outputs.key }}
+          lookup-only: true
+      # From nothing each time, so nothing old piles up in the cache.
+      - name: Build
+        if: steps.found.outputs.cache-hit != 'true'
+        shell: cmd
+        env:
+          BUILD: ${{ matrix.part == 'lint' && 'cargo clippy --locked --workspace --all-targets -- -D warnings' || format('node tools/ci/rust-tests.mjs {0} --build-only', matrix.part) }}
+        run: node tools/ci/sources.mjs stamp && %BUILD% && node tools/ci/trim.mjs
+      - name: Save
+        if: steps.found.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            target
+            ${{ runner.temp }}/cargo/registry
+          key: ${{ steps.setup.outputs.key }}
+
+  web:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - name: Setup
+        id: setup
+        shell: cmd
+        run: node tools/ci/setup.mjs web
+      - name: Look for the cache
+        id: found
+        uses: actions/cache/restore@v6
+        with:
+          path: apps/desktop/node_modules
+          key: ${{ steps.setup.outputs.key }}
+          lookup-only: true
+      - uses: actions/setup-node@v7
+        if: steps.setup.outputs.install-node
+        with:
+          node-version: ${{ steps.setup.outputs.install-node }}
+      - name: npm ci
+        if: steps.found.outputs.cache-hit != 'true'
+        shell: cmd
+        working-directory: apps/desktop
+        run: npm ci --no-audit --no-fund
+      - name: Save
+        if: steps.found.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: apps/desktop/node_modules
+          key: ${{ steps.setup.outputs.key }}

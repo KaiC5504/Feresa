@@ -109,17 +109,28 @@ async fn open(data_dir: &Path) -> (NamedPipeClient, HelperFile) {
 
 /// A connection that sent Hello with `token` (the right one when `None`), and the first answer.
 async fn greet(data_dir: &Path, token: Option<&str>) -> (Core, FromHelper) {
-    let (pipe, file) = open(data_dir).await;
-    let mut core = Core { pipe };
-    core.send(ToHelper::Hello(Hello {
-        magic: MAGIC.to_string(),
-        versions: PROTOCOL,
-        token: token.map_or(file.token, str::to_string),
-        data_dir: data_dir.to_string_lossy().into_owned(),
-    }))
-    .await;
-    let answer = core.recv().await;
-    (core, answer)
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let (pipe, file) = open(data_dir).await;
+        let mut core = Core { pipe };
+        let hello = ToHelper::Hello(Hello {
+            magic: MAGIC.to_string(),
+            versions: PROTOCOL,
+            token: token.map_or(file.token, str::to_string),
+            data_dir: data_dir.to_string_lossy().into_owned(),
+        });
+        // The helper disconnects a pipe instance before it listens on it, which also drops a
+        // client that opened a new instance ahead of that. It has not been heard; it opens again.
+        if write_frame_async(&mut core.pipe, &hello.to_frame())
+            .await
+            .is_ok()
+            && let Some(answer) = core.try_recv().await
+        {
+            return (core, answer);
+        }
+        assert!(Instant::now() < deadline, "the helper never answered Hello");
+        sleep(Duration::from_millis(20)).await;
+    }
 }
 
 async fn connect(data_dir: &Path) -> (Core, Welcome) {

@@ -1,0 +1,194 @@
+// Builds and runs one share of the workspace's Rust tests: node tools/ci/rust-tests.mjs <shard>
+// Every test target belongs to exactly one shard, and one no shard names falls to its package's
+// `*` shard or to `*`, so a new test file or crate can't be left out.
+import { execFileSync, spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+
+const SHARDS = {
+  window: { claims: ["feresa-desktop:*"] },
+  github: { claims: ["feresa-core:github"], fakeClaude: true },
+  chats: { claims: ["feresa-core:threads", "feresa-core:reattach", "feresa-core:backups"], fakeClaude: true },
+  core: { claims: ["feresa-core:*"] },
+  crates: { claims: ["*"] },
+};
+// The program of feresa-agents some core tests start. Cargo builds a package's programs only for
+// its own integration tests, so a shard that needs it also builds this small one.
+const FAKE_CLAUDE = { pkg: "feresa-agents", bin: "feresa-fake-claude", via: "fake_claude_draft" };
+
+const [name, ...flags] = process.argv.slice(2);
+const shard = SHARDS[name];
+if (!shard) fail(`no shard "${name}"; there are ${Object.keys(SHARDS).join(", ")}`);
+const buildOnly = flags.includes("--build-only");
+const shuffle = flags.includes("--shuffle");
+
+const started = Date.now();
+const packages = JSON.parse(
+  execFileSync("cargo", ["metadata", "--no-deps", "--locked", "--format-version", "1"], { maxBuffer: 1 << 28 }),
+).packages;
+const targets = packages.flatMap((pkg) =>
+  pkg.targets.filter((t) => t.test).map((t) => ({ pkg: pkg.name, name: t.name, kind: kindOf(t), doctest: t.doctest })),
+);
+checkWorkflow();
+const mine = targets.filter((t) => ownerOf(t) === name);
+if (!mine.length) fail(`shard ${name} has no tests`);
+
+const built = [];
+for (const args of buildCommands()) built.push(...(await build(args)));
+const tests = mine.map((t) => {
+  const exe = built.find((b) => b.test && b.pkg === t.pkg && b.kind === t.kind && b.name === t.name);
+  if (!exe) fail(`cargo built nothing for ${t.pkg} ${t.kind} ${t.name}`);
+  return { ...t, ...exe };
+});
+console.log(`rust-tests: ${name} built ${tests.length} test programs in ${seconds(started)}`);
+if (buildOnly) process.exit(0);
+
+const env = { ...process.env, CARGO: process.env.CARGO ?? "cargo" };
+if (shard.fakeClaude) {
+  env.FERESA_TEST_FAKE_CLAUDE = built.find((b) => !b.test && b.name === FAKE_CLAUDE.bin).exe;
+}
+const running = Date.now();
+const jobs = [
+  ...tests.map((t) => () => runTest(t)),
+  ...[...new Set(mine.filter((t) => t.doctest).map((t) => t.pkg))].map((pkg) => () => runDoctests(pkg)),
+];
+// Most of a test's time is spent waiting for the programs it starts, so whole test programs
+// side by side keep the runner's four cores busy.
+const results = await pool(jobs, Number(process.env.RUST_TEST_PROGRAMS ?? 4));
+const failed = results.filter((r) => !r.ok);
+console.log(`rust-tests: ${name} ran in ${seconds(running)}, ${sum("passed")} passed, ${sum("failed")} failed, ${sum("ignored")} ignored`);
+if (failed.length) fail(`failed: ${failed.map((r) => r.label).join(", ")}`);
+
+function kindOf(target) {
+  return ["bin", "test", "example", "bench"].find((k) => target.kind.includes(k)) ?? "lib";
+}
+
+function ownerOf(target) {
+  for (const claim of [`${target.pkg}:${target.kind === "test" ? target.name : "*"}`, `${target.pkg}:*`, "*"]) {
+    const owner = Object.keys(SHARDS).find((s) => SHARDS[s].claims.includes(claim));
+    if (owner) return owner;
+  }
+  return fail(`no shard takes ${target.pkg} ${target.name}`);
+}
+
+/** A shard missing from the workflow, or a claimed test that was renamed, would go unrun. */
+function checkWorkflow() {
+  const workflow = readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
+  const listed = /rust-shards: \[(.*)\]/.exec(workflow)?.[1].split(",").map((s) => s.trim()) ?? [];
+  const missing = Object.keys(SHARDS).filter((s) => !listed.includes(s));
+  if (missing.length) fail(`ci.yml does not run ${missing.join(", ")}`);
+  for (const claim of Object.values(SHARDS).flatMap((s) => s.claims)) {
+    const [pkg, target] = claim.split(":");
+    if (claim !== "*" && !targets.some((t) => t.pkg === pkg && (target === "*" || t.name === target))) {
+      fail(`a shard names ${claim}, which does not exist`);
+    }
+  }
+}
+
+function buildCommands() {
+  const whole = [];
+  const commands = [];
+  for (const pkg of new Set(mine.map((t) => t.pkg))) {
+    const own = mine.filter((t) => t.pkg === pkg);
+    if (own.length === targets.filter((t) => t.pkg === pkg).length) {
+      whole.push("-p", pkg);
+      continue;
+    }
+    const fake = shard.fakeClaude ? ["-p", FAKE_CLAUDE.pkg, "--test", FAKE_CLAUDE.via] : [];
+    if (fake.length && own.some((t) => t.kind !== "test")) fail(`${name} would also build ${FAKE_CLAUDE.pkg}'s own tests`);
+    commands.push(["-p", pkg, ...own.flatMap((t) => (t.kind === "lib" ? ["--lib"] : [`--${t.kind}`, t.name])), ...fake]);
+  }
+  if (whole.length) commands.push(whole);
+  return commands;
+}
+
+function build(args) {
+  const all = ["test", "--locked", "--no-run", "--message-format=json-render-diagnostics", ...args];
+  console.log(`cargo ${all.join(" ")}`);
+  const child = spawn("cargo", all, { stdio: ["ignore", "pipe", "inherit"] });
+  let out = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk) => (out += chunk));
+  return new Promise((resolve) =>
+    child.on("close", (code) => {
+      if (code !== 0) fail("the Rust tests did not build");
+      const artifacts = out
+        .split("\n")
+        .filter((line) => line.startsWith('{"reason":"compiler-artifact"'))
+        .map((line) => JSON.parse(line))
+        .filter((a) => a.executable);
+      resolve(
+        artifacts.map((a) => ({
+          pkg: packages.find((p) => p.manifest_path === a.manifest_path)?.name,
+          dir: path.dirname(a.manifest_path),
+          kind: kindOf(a.target),
+          name: a.target.name,
+          test: a.profile.test,
+          exe: a.executable,
+        })),
+      );
+    }),
+  );
+}
+
+function runTest(test) {
+  const pkg = packages.find((p) => p.name === test.pkg);
+  const args = shuffle ? ["-Z", "unstable-options", "--shuffle"] : [];
+  return run(`${test.pkg} ${test.kind} ${test.name}`, test.exe, args, test.dir, {
+    ...env,
+    ...(shuffle && { RUSTC_BOOTSTRAP: "1" }),
+    CARGO_MANIFEST_DIR: test.dir,
+    CARGO_MANIFEST_PATH: pkg.manifest_path,
+    CARGO_PKG_NAME: pkg.name,
+    CARGO_PKG_VERSION: pkg.version,
+  });
+}
+
+function runDoctests(pkg) {
+  return run(`${pkg} doctests`, "cargo", ["test", "--locked", "--doc", "-p", pkg], process.cwd(), env);
+}
+
+function run(label, exe, args, cwd, childEnv) {
+  const from = Date.now();
+  const child = spawn(exe, args, { cwd, env: childEnv, stdio: ["ignore", "pipe", "pipe"] });
+  let out = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk) => (out += chunk));
+  child.stderr.setEncoding("utf8").on("data", (chunk) => (out += chunk));
+  return new Promise((resolve) => {
+    child.on("error", (err) => (out += `${err}\n`));
+    child.on("close", (code) => {
+      const totals = [...out.matchAll(/^test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored/gm)];
+      const count = (i) => totals.reduce((n, t) => n + Number(t[i]), 0);
+      // A program that ends before its summary has not run all its tests, whatever its exit code.
+      const ok = code === 0 && totals.length > 0;
+      const result = { label, ok, passed: count(1), failed: count(2), ignored: count(3) };
+      console.log(`::group::${ok ? "" : "FAILED "}${label}: ${result.passed} passed in ${seconds(from)}`);
+      console.log(out.trimEnd());
+      console.log("::endgroup::");
+      if (!ok) console.log(`::error::${label} failed (exit ${code})`);
+      resolve(result);
+    });
+  });
+}
+
+async function pool(tasks, size) {
+  const results = [];
+  let next = 0;
+  const worker = async () => {
+    while (next < tasks.length) results.push(await tasks[next++]());
+  };
+  await Promise.all(Array.from({ length: size }, worker));
+  return results;
+}
+
+function sum(key) {
+  return results.reduce((n, r) => n + r[key], 0);
+}
+
+function seconds(from) {
+  return `${((Date.now() - from) / 1000).toFixed(1)}s`;
+}
+
+function fail(message) {
+  console.error(`rust-tests: ${message}`);
+  process.exit(1);
+}

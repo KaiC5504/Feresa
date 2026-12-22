@@ -7,63 +7,119 @@ on:
     branches: [main]
     paths-ignore: ["docs/**", "**/*.md"]
 
+# A newer push to a pull request ends its older run; every commit on main keeps its own.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 permissions:
   contents: read
 
-env:
-  CARGO_TERM_COLOR: always
-  # Full debuginfo makes every test binary slow to link on the 2-core runner; panics keep file and line.
-  CARGO_PROFILE_DEV_DEBUG: line-tables-only
-
+# These jobs only read caches. ci-cache.yml makes them, from main alone.
 jobs:
-  test:
+  rust:
+    name: rust (${{ matrix.rust-shards }})
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # The shards of tools/ci/rust-tests.mjs, which fails when one is missing here.
+        rust-shards: [window, github, chats, core, crates]
+    steps:
+      # actions/checkout takes 6 to 8 s on Windows, nearly all of it git commands this repo needs none of.
+      - &checkout
+        name: Checkout
+        shell: cmd
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q . || exit /b 1
+          git -c protocol.version=2 -c "http.extraheader=Authorization: bearer %TOKEN%" fetch -q --no-tags --depth=1 %GITHUB_SERVER_URL%/%GITHUB_REPOSITORY% %GITHUB_SHA% || exit /b 1
+          git -c advice.detachedHead=false checkout -q FETCH_HEAD || exit /b 1
+      - name: Setup
+        id: setup
+        shell: cmd
+        run: node tools/ci/setup.mjs rust ${{ matrix.rust-shards }}
+      - &restore-rust
+        name: Restore cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            target
+            ${{ runner.temp }}/cargo/registry
+          key: ${{ steps.setup.outputs.key }}
+          restore-keys: ${{ steps.setup.outputs.restore-keys }}
+      - name: Rust tests
+        shell: cmd
+        run: node tools/ci/sources.mjs restore && node tools/ci/rust-tests.mjs ${{ matrix.rust-shards }}
+
+  lint:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      # rust-toolchain.toml names only the channel, so clippy and rustfmt are added here.
-      - name: Rust toolchain
-        run: |
-          $channel = (Select-String -Path rust-toolchain.toml -Pattern 'channel\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
-          rustup toolchain install $channel --profile minimal --component clippy,rustfmt
-          rustc --version
-
-      # Saved from main only: a pull request's cache could be used by that pull request alone.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: apps/desktop/package-lock.json
-
+      - *checkout
+      - name: Setup
+        id: setup
+        shell: cmd
+        run: node tools/ci/setup.mjs lint
       - name: cargo fmt
+        shell: cmd
         run: cargo fmt --check
-
-      - name: npm ci
-        working-directory: apps/desktop
-        run: npm ci
-
-      - name: Typecheck
-        working-directory: apps/desktop
-        run: npm run typecheck
-
-      - name: Interface tests
-        working-directory: apps/desktop
-        run: npm test
-
+      - *restore-rust
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        shell: cmd
+        run: node tools/ci/sources.mjs restore && cargo clippy --locked --workspace --all-targets -- -D warnings
 
-      - name: Rust tests
-        run: cargo test --workspace
+  web:
+    name: web (${{ matrix.part }})
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1/3, 2/3, 3/3]
+    defaults:
+      run:
+        shell: cmd
+        working-directory: apps/desktop
+    steps:
+      - *checkout
+      - name: Setup
+        id: setup
+        working-directory: .
+        run: node tools/ci/setup.mjs web
+      - &node
+        uses: actions/setup-node@v7
+        if: steps.setup.outputs.install-node
+        with:
+          node-version: ${{ steps.setup.outputs.install-node }}
+      - &restore-web
+        name: Restore node_modules
+        id: modules
+        uses: actions/cache/restore@v6
+        with:
+          path: apps/desktop/node_modules
+          key: ${{ steps.setup.outputs.key }}
+      - name: npm ci
+        if: steps.modules.outputs.cache-hit != 'true'
+        run: npm ci --no-audit --no-fund
+      - name: Typecheck
+        if: matrix.part == '1/3'
+        run: npm run typecheck
+      - name: Interface tests
+        run: npm test -- --shard=${{ matrix.part }}
+
+  passed:
+    name: CI passed
+    if: always()
+    needs: [rust, lint, web]
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    steps:
+      - name: Every job succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          [ "$RESULTS" = "success success success" ]
