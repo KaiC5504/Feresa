@@ -239,18 +239,23 @@ pub async fn browser_local_pages(
         .map_err(|err| err.to_string())
 }
 
+/// None for a local file.
+fn host_of(site: &str) -> Result<Option<String>, String> {
+    match Url::parse(site) {
+        Ok(url) if url.scheme() == "file" => Ok(None),
+        Ok(url) if url.has_host() => Ok(url.host_str().map(str::to_string)),
+        _ => Err("That is not the address of a site.".into()),
+    }
+}
+
 #[tauri::command]
 pub fn browser_clear_cookies(app: AppHandle, site: Option<String>) -> Answer<()> {
-    let host = match site.as_deref().map(Url::parse) {
+    let host = match site.as_deref().map(host_of) {
         None => None,
-        Some(Ok(url)) => match url.host_str() {
-            Some(host) => Some(host.to_string()),
-            // A local file has no cookies.
-            None => return Answer::new(async { Ok(()) }),
-        },
-        Some(Err(_)) => {
-            return Answer::new(async { Err("That is not the address of a site.".into()) });
-        }
+        Some(Ok(Some(host))) => Some(host),
+        // A local file has no cookies.
+        Some(Ok(None)) => return Answer::new(async { Ok(()) }),
+        Some(Err(err)) => return Answer::new(async { Err(err) }),
     };
     let cleared = ask(&app, move |pages, reply| pages.clear_cookies(host, reply));
     Answer::new(async { cleared.await? })
@@ -343,6 +348,15 @@ mod tests {
             "ex.com",
         ] {
             assert_eq!(page_address(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn only_a_site_or_a_local_file_can_be_said_to_be_cleared() {
+        assert_eq!(host_of("http://a.example:81"), Ok(Some("a.example".into())));
+        assert_eq!(host_of("file:///D:/a.html"), Ok(None));
+        for other in ["about:blank", "null", "", "http://xn--a.example"] {
+            assert!(host_of(other).is_err(), "{other}");
         }
     }
 

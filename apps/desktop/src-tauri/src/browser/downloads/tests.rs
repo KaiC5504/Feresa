@@ -104,12 +104,17 @@ pub fn begun() -> (Downloads, Heard) {
 
 #[test]
 fn the_interface_gets_an_address_without_the_name_and_password_in_it() {
-    let mut downloads = Downloads::default();
-    let mut start = from_page("p");
-    start.url = "https://name:pw@a.com/a.zip".into();
-    downloads.start("d", start);
-    downloads.begin("d", target(), work(), Box::new(Own(Heard::default())));
-    assert_eq!(downloads.unfinished()[0].url, "https://a.com/a.zip");
+    for (address, told) in [
+        ("https://name:pw@a.com/a.zip", "https://a.com/a.zip"),
+        ("https://name:pw@xn--a.example/a.zip", "about:blank"),
+    ] {
+        let mut downloads = Downloads::default();
+        let mut start = from_page("p");
+        start.url = address.into();
+        downloads.start("d", start);
+        downloads.begin("d", target(), work(), Box::new(Own(Heard::default())));
+        assert_eq!(downloads.unfinished()[0].url, told);
+    }
 }
 
 /// The same with the fast one started beside it.
@@ -554,14 +559,15 @@ fn what_an_earlier_feresa_left_keeps_its_id_and_shows_once() {
 
 #[test]
 fn what_a_download_lacks_is_left_out_and_never_null() {
-    let entry = Entry::new("u".into(), "p".into(), Engine::Over, Shown::Failed);
+    let url = "https://a.com/";
+    let entry = Entry::new(url.into(), "p".into(), Engine::Over, Shown::Failed);
     assert_eq!(
         serde_json::to_value(entry.shown("d", Some(5))).unwrap(),
         serde_json::json!({
-            "id": "d", "page": "", "url": "u", "path": "p", "received": 0, "state": "failed",
+            "id": "d", "page": "", "url": url, "path": "p", "received": 0, "state": "failed",
         })
     );
-    let entry = Entry::new("u".into(), "p".into(), Engine::Left, Shown::Running);
+    let entry = Entry::new(url.into(), "p".into(), Engine::Left, Shown::Running);
     let shown = serde_json::to_value(entry.shown("d", Some(5))).unwrap();
     assert_eq!(
         (&shown["speed"], &shown["resumes"]),

@@ -25,7 +25,7 @@ use super::{Holds, PageState};
 
 const BLANK: &str = "about:blank";
 /// The interface gets both with every state, and a page makes them as long as it likes.
-const MAX_ADDRESS: usize = 16 * 1024;
+const MAX_ADDRESS: usize = 64 * 1024;
 const MAX_TITLE: usize = 1024;
 const SUSPEND_AFTER: Duration = Duration::from_secs(10 * 60);
 /// A page that has not answered by then may have lost the question.
@@ -519,10 +519,14 @@ fn is_blank(address: &str) -> bool {
 }
 
 /// Without a name and password, which can pass for the site itself in front of it. One that is too
-/// long has no address: a part of it would open something else.
+/// long has no address: a part of it would open something else. Nor has one that the parser refuses,
+/// as the engine opens some of those and a name could stand in it unseen.
 pub fn told(address: String) -> String {
-    let Ok(mut url) = Url::parse(&address) else {
+    if address.is_empty() {
         return address;
+    }
+    let Ok(mut url) = Url::parse(&address) else {
+        return BLANK.into();
     };
     let address = if url.username().is_empty() && url.password().is_none() {
         address
@@ -691,6 +695,9 @@ mod tests {
             ("http://:pw@b.example/", "http://b.example/"),
             ("https://b.example/@c:d", "https://b.example/@c:d"),
             ("file:///D:/a%20b.html", "file:///D:/a%20b.html"),
+            // The engine opens hosts that the parser refuses.
+            ("http://bank.example:pw@xn--a.example/", BLANK),
+            ("http://xn--a.example/", BLANK),
             (BLANK, BLANK),
             ("", ""),
         ] {
@@ -699,6 +706,12 @@ mod tests {
         let most = format!("https://b.example/{}", long(MAX_ADDRESS - 18));
         assert_eq!(told(most.clone()), most);
         assert_eq!(told(most.clone() + "a"), BLANK);
+        assert_eq!(
+            told(format!("http://xn--a.example/{}", long(MAX_ADDRESS))),
+            BLANK
+        );
+        let diagram = format!("https://b.example/#{}", long(60_000));
+        assert_eq!(told(diagram.clone()), diagram);
         let name = format!("https://{}@b.example/", long(MAX_ADDRESS));
         assert_eq!(told(name), "https://b.example/");
     }
