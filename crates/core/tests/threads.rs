@@ -3706,6 +3706,58 @@ async fn catalog_saved(dir: &Path) {
     .expect("the models list was never saved");
 }
 
+/// A chat on a family's model by its full name starts on the family's alias, which Claude Code
+/// resolves to the family's newest; the owner's pick goes along, so new chats start there too.
+#[tokio::test]
+async fn a_chat_starts_on_the_newest_model_of_its_family() {
+    let mut h =
+        Harness::with(|config| config.policy.idle_timeout = Duration::from_millis(50)).await;
+    let mut a = h.client().await;
+    let first = h.thread.id.clone();
+    a.open(&first).await;
+    a.call::<ThreadPrewarm>(ThreadPrewarmParams {
+        thread_id: first.clone(),
+    })
+    .await
+    .unwrap();
+    let mut listed = h.agent().await;
+    listed
+        .emit(ThreadEvent::Meta {
+            meta: ThreadMeta {
+                models: choices(&["default", "opus", "claude-opus-5-5", "claude-sonnet-5"]),
+                ..ThreadMeta::default()
+            },
+        })
+        .await;
+    listed.dropped().await;
+
+    set_model(&mut a, &first, "claude-opus-5-5", Some("xhigh")).await;
+    a.call::<ThreadPrewarm>(ThreadPrewarmParams {
+        thread_id: first.clone(),
+    })
+    .await
+    .unwrap();
+    let started = h.agent().await;
+    assert_eq!(started.spec.model.as_deref(), Some("opus"));
+    assert_eq!(started.spec.effort.as_deref(), Some("xhigh"));
+    assert_eq!(a.open(&first).await.meta.model.as_deref(), Some("opus"));
+    let second = h.new_thread(&mut a, AgentKind::Claude).await;
+    assert_eq!(a.open(&second.id).await.meta.model.as_deref(), Some("opus"));
+
+    // With no alias offered for the family, the chat stays on what it has.
+    set_model(&mut a, &second.id, "claude-sonnet-5", None).await;
+    a.call::<ThreadPrewarm>(ThreadPrewarmParams {
+        thread_id: second.id.clone(),
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        h.agent().await.spec.model.as_deref(),
+        Some("claude-sonnet-5")
+    );
+    h.stop().await;
+}
+
 #[tokio::test]
 async fn a_new_chat_starts_on_the_last_picked_model_and_mode() {
     let mut h = harness().await;

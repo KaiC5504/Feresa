@@ -59,6 +59,15 @@ export function rememberPick(pick: Picks): void {
   }
 }
 
+// The core's rule (newest_of_family in crates/agents/src/claude/map.rs): a family's model by its full
+// name, such as claude-opus-5-5, starts on the family's alias, which stands for the family's newest.
+const FULL_NAME = /^claude-(opus|sonnet|fable|haiku)-\d+(-\d+)*(-\d{8})?$/;
+
+function newestOfFamily(model: string | undefined, models: ThreadMeta["models"] | undefined): string | undefined {
+  const family = model === undefined ? undefined : FULL_NAME.exec(model)?.[1];
+  return family !== undefined && models?.some((m) => m.id === family) ? family : model;
+}
+
 /** The pickers a new chat starts on: the owner's last picks, never Plan, over the last chat's choices. */
 export function latestMeta(): ThreadMeta {
   const seen = latest();
@@ -67,7 +76,7 @@ export function latestMeta(): ThreadMeta {
   return {
     ...emptyMeta,
     ...seen,
-    model: own.model ?? seen?.model,
+    model: newestOfFamily(own.model ?? seen?.model, seen?.models),
     effort: own.effort ?? seen?.effort,
     mode: own.mode ?? seenMode ?? DEFAULT_MODE,
   };

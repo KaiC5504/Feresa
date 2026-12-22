@@ -1452,7 +1452,8 @@ impl Mapper {
                 .cloned()
                 .unwrap_or_default()
         };
-        let models = list("models");
+        let mut models = list("models");
+        newest_under_alias(&mut models);
         self.meta.models = models
             .iter()
             .filter_map(|m| {
@@ -1744,6 +1745,71 @@ fn text_field(value: &Value, name: &str) -> Option<String> {
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .map(String::from)
+}
+
+/// The aliases Claude Code resolves to the newest model of their family.
+const MODEL_FAMILIES: [&str; 4] = ["opus", "sonnet", "fable", "haiku"];
+
+/// Picking a family's newest model picks its alias, so the chat moves to the next model of the
+/// family once Claude Code has it. Claude Code lists the newest under its full name in place of
+/// the alias when the account's own pick names it that way.
+fn newest_under_alias(models: &mut [Value]) {
+    for family in MODEL_FAMILIES {
+        if models
+            .iter()
+            .any(|m| text_field(m, "value").as_deref() == Some(family))
+        {
+            continue;
+        }
+        let version = |m: &Value| model_version(&text_field(m, "resolvedModel")?, family);
+        let mut versions: Vec<Vec<u32>> = models.iter().filter_map(version).collect();
+        versions.sort();
+        versions.dedup();
+        // A family listed with one model alone may be all the account is allowed.
+        let [.., _, newest] = versions.as_slice() else {
+            continue;
+        };
+        let by_full_name = |m: &Value| text_field(m, "value") == text_field(m, "resolvedModel");
+        if let Some(row) = models
+            .iter_mut()
+            .find(|m| by_full_name(m) && version(m).as_ref() == Some(newest))
+        {
+            row["value"] = Value::from(family);
+        }
+    }
+}
+
+/// The family a model id belongs to: its alias, or a full name such as `claude-opus-5-5`.
+pub fn model_family(model: &str) -> Option<&'static str> {
+    MODEL_FAMILIES
+        .into_iter()
+        .find(|family| model == *family || model_version(model, family).is_some())
+}
+
+/// The model a chat on `model` starts on: a family's model by its full name becomes the family's
+/// alias when Claude Code offers it, which stands for the family's newest, as Opus 5.5 becomes
+/// Opus 5.6 once Claude Code has it.
+pub fn newest_of_family(model: &str, offered: &[Choice]) -> Option<&'static str> {
+    let family = model_family(model)?;
+    (model != family && offered.iter().any(|choice| choice.id == family)).then_some(family)
+}
+
+/// `claude-opus-5-5` is `[5, 5]` in the opus family; a date suffix, as in
+/// `claude-haiku-4-5-20251001`, is left out.
+fn model_version(name: &str, family: &str) -> Option<Vec<u32>> {
+    let rest = name
+        .strip_prefix("claude-")?
+        .strip_prefix(family)?
+        .strip_prefix('-')?;
+    let mut parts: Vec<&str> = rest.split('-').collect();
+    if parts.len() > 1
+        && parts
+            .last()
+            .is_some_and(|last| last.len() == 8 && last.bytes().all(|b| b.is_ascii_digit()))
+    {
+        parts.pop();
+    }
+    parts.into_iter().map(|part| part.parse().ok()).collect()
 }
 
 /// An id the CLI may send as a string or a number.
@@ -2216,6 +2282,77 @@ mod tests {
             ..ThreadStart::default()
         });
         assert_eq!(saved_by_full_name.meta.model.as_deref(), Some("fable"));
+    }
+
+    #[test]
+    fn the_newest_of_a_family_is_offered_under_its_alias() {
+        let row = |value: &str, resolved: &str| serde_json::json!({"value": value, "resolvedModel": resolved, "displayName": value});
+        let mut mapper = Mapper::new(
+            &ThreadStart {
+                model: Some("claude-fable-5-2".into()),
+                ..ThreadStart::default()
+            },
+            "t",
+        );
+        mapper.initialized(&serde_json::json!({"models": [
+            row("default", "claude-opus-5-6"),
+            row("opus", "claude-opus-5-6"),
+            row("claude-fable-5-2", "claude-fable-5-2"),
+            row("claude-opus-5-5", "claude-opus-5-5"),
+            row("claude-fable-5-1", "claude-fable-5-1"),
+            row("claude-haiku-4-5-20251001", "claude-haiku-4-5-20251001"),
+        ]}));
+        let ids: Vec<&str> = mapper.meta.models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "default",
+                "opus",
+                "fable",
+                "claude-opus-5-5",
+                "claude-fable-5-1",
+                "claude-haiku-4-5-20251001",
+            ]
+        );
+        assert_eq!(mapper.meta.model.as_deref(), Some("fable"));
+        assert_eq!(model_version("claude-opus-5-6", "opus"), Some(vec![5, 6]));
+        assert!(model_version("claude-opus-5", "opus") < model_version("claude-opus-5-5", "opus"));
+        assert_eq!(
+            model_version("claude-haiku-4-5-20251001", "haiku"),
+            Some(vec![4, 5])
+        );
+        assert_eq!(model_version("claude-opus-5-5[1m]", "opus"), None);
+        assert_eq!(model_version("claude-opus-5-5-thinking", "opus"), None);
+    }
+
+    #[test]
+    fn a_full_name_starts_on_the_newest_of_its_family() {
+        let offered = |ids: &[&str]| -> Vec<Choice> {
+            ids.iter()
+                .map(|id| Choice {
+                    id: (*id).into(),
+                    label: (*id).into(),
+                })
+                .collect()
+        };
+        let list = offered(&[
+            "default",
+            "opus",
+            "claude-opus-5-5",
+            "claude-opus-4-8",
+            "fable",
+        ]);
+        assert_eq!(newest_of_family("claude-opus-5-5", &list), Some("opus"));
+        assert_eq!(newest_of_family("claude-opus-4-8", &list), Some("opus"));
+        assert_eq!(newest_of_family("opus", &list), None);
+        assert_eq!(newest_of_family("default", &list), None);
+        assert_eq!(newest_of_family("claude-other-9", &list), None);
+        assert_eq!(newest_of_family("claude-opus-5-5[1m]", &list), None);
+        // No alias offered: the account may not have the family's newest.
+        assert_eq!(newest_of_family("claude-sonnet-5", &list), None);
+        assert_eq!(model_family("claude-opus-5-5"), Some("opus"));
+        assert_eq!(model_family("fable"), Some("fable"));
+        assert_eq!(model_family("default"), None);
     }
 
     #[test]
