@@ -799,3 +799,181 @@ async fn a_session_in_the_projects_folder_takes_only_what_it_made() {
     assert!(!extra.exists() && lab.repo().join("mine.txt").is_file());
     lab.stop().await;
 }
+
+#[tokio::test]
+async fn a_worktree_at_a_path_the_command_does_not_tell_is_its_sessions_when_nobody_else_can_be() {
+    let mut lab = Lab::new().await;
+    let (_, [(a, mut first), (b, mut second)]) = two(&mut lab).await;
+    let add = |name: &str| lab.git(&["worktree", "add", "-q", &format!("../{name}")]);
+    let command = "D=$(mktemp -d); git worktree add \"$D\"";
+    let said = |name: &str| format!("Preparing worktree (new branch '{name}')\nHEAD is now at 1 x");
+    let one = first.begin(command).await.0;
+    add("one");
+    first.ran_saying(&one, command, &said("one")).await;
+    assert_eq!(worktrees(&lab, &a).await, ["one"]);
+
+    // The owner adds one at the same moment.
+    let call = first.begin(command).await.0;
+    add("two");
+    add("owners");
+    first.ran_saying(&call, command, &said("two")).await;
+    // The command's own is gone again when it ends, or was in another repository.
+    let call = first.begin(command).await.0;
+    add("hotfix");
+    first.ran_saying(&call, command, &said("gone")).await;
+    first.shell(command, || add("untold")).await;
+    // It failed, and the owner added one.
+    let call = first.begin(command).await.0;
+    add("three");
+    first.failed(&call, command, "fatal: no such branch").await;
+    assert_eq!(worktrees(&lab, &a).await, ["one"]);
+
+    // Two sessions at once: nobody can tell whose is whose, whichever ends first.
+    let one = first.begin(command).await.0;
+    let two = second.begin(command).await.0;
+    add("left");
+    add("right");
+    first.ran_saying(&one, command, &said("left")).await;
+    second.ran_saying(&two, command, &said("right")).await;
+    let one = first.begin(command).await.0;
+    let two = second.begin(command).await.0;
+    add("only");
+    first.ran_saying(&one, command, &said("only")).await;
+    second.ran(&two, command).await;
+    assert_eq!(worktrees(&lab, &a).await, ["one"]);
+    assert_eq!(worktrees(&lab, &b).await, [] as [&str; 0]);
+
+    // One the other session's command names is that session's.
+    let named = "git worktree add ../named";
+    let one = first.begin(command).await.0;
+    let two = second.begin(named).await.0;
+    add("unnamed");
+    add("named");
+    first.ran_saying(&one, command, &said("unnamed")).await;
+    second.ran(&two, named).await;
+    assert_eq!(worktrees(&lab, &a).await, ["one", "unnamed"]);
+
+    // One in the session's temp folder is its own, whatever git told.
+    let inside = temp(&first).join("inside");
+    let folder = inside.to_str().unwrap();
+    first
+        .shell(command, || {
+            lab.git(&["worktree", "add", "-q", "--detach", folder])
+        })
+        .await;
+    assert_eq!(worktrees(&lab, &a).await, ["inside", "one", "unnamed"]);
+    assert_eq!(worktrees(&lab, &b).await, ["named"]);
+    lab.stop().await;
+}
+
+/// A repository with one commit that is nowhere else.
+fn unsaved_repo(folder: &Path) {
+    std::fs::create_dir_all(folder).unwrap();
+    git(folder, &["init", "-q"]);
+    git(
+        folder,
+        &["commit", "-q", "--allow-empty", "-m", "only here"],
+    );
+}
+
+async fn is_gone(folder: &Path) {
+    let gone = async {
+        while folder.exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let waited = tokio::time::timeout(Duration::from_secs(20), gone).await;
+    assert!(waited.is_ok(), "{} is still there", folder.display());
+}
+
+#[tokio::test]
+async fn a_removed_projects_temp_folders_go_and_unsaved_work_in_them_is_told_first() {
+    let mut lab = Lab::new().await;
+    let (mut client, [(a, first), (_, second)]) = two(&mut lab).await;
+    let other = lab.folders.path().join("other");
+    unsaved_repo(&other);
+    let other = client.project(&other).await;
+    let session = client.session(&other, false).await;
+    let others = lab.chat(&mut client, &session).await.1;
+    for agent in [&first, &second, &others] {
+        std::fs::write(temp(agent).join("notes.txt"), "x").unwrap();
+    }
+    let scratch = temp(&first).join("scratch");
+    unsaved_repo(&scratch);
+    unsaved_repo(&temp(&others).join("scratch"));
+    let clean = temp(&second).join("clean");
+    lab.git(&["worktree", "add", "-q", clean.to_str().unwrap()]);
+
+    let project_id = a.project_id.clone();
+    let params = ProjectRemoveCheckParams {
+        project_id: project_id.clone(),
+    };
+    let told = client.call::<ProjectRemoveCheck>(params).await.unwrap();
+    assert_eq!(told.made.len(), 1, "{told:?}");
+    assert_eq!(Path::new(&told.made[0].path), scratch);
+    assert_eq!(told.made[0].unbranched, 1);
+    let remove = |agreed| ProjectRemoveParams {
+        project_id: project_id.clone(),
+        agreed,
+    };
+    let refused = client.call::<ProjectRemove>(remove(None)).await;
+    assert_eq!(refused.unwrap_err().code, ErrorCode::Conflict);
+    assert!(scratch.exists() && made::of(lab.core(), &a.id).await.unwrap().len() == 1);
+
+    client.call::<ProjectRemove>(remove(told.id)).await.unwrap();
+    is_gone(&temp(&first)).await;
+    is_gone(&temp(&second)).await;
+    // Git still has the branch, and no longer takes it for in use.
+    let deleted = async {
+        while lab.git_says(&["worktree", "list"]).contains("clean") {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let waited = tokio::time::timeout(Duration::from_secs(20), deleted).await;
+    assert!(waited.is_ok(), "git still lists the worktree");
+    lab.git(&["branch", "-D", "clean"]);
+    assert!(temp(&others).join("notes.txt").exists());
+    assert!(Path::new(&a.workdir).exists() && lab.repo().exists());
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn temp_folders_no_session_has_any_more_go_when_the_core_starts() {
+    let mut lab = Lab::new().await;
+    let (_, [(_, first), _]) = two(&mut lab).await;
+    std::fs::write(temp(&first).join("notes.txt"), "x").unwrap();
+    let temps = temp(&first).parent().unwrap().to_path_buf();
+    let (forgotten, unsaved) = (temps.join("0123456789ab"), temps.join("ba9876543210"));
+    std::fs::create_dir(&forgotten).unwrap();
+    std::fs::write(forgotten.join("big.bin"), "x").unwrap();
+    unsaved_repo(&unsaved.join("scratch"));
+    std::fs::write(unsaved.join("notes.txt"), "x").unwrap();
+    std::fs::create_dir(temps.join("something else")).unwrap();
+
+    let lab = lab.restart().await;
+    is_gone(&forgotten).await;
+    is_gone(&unsaved.join("notes.txt")).await;
+    assert!(unsaved.join("scratch").join(".git").exists());
+    assert!(temp(&first).join("notes.txt").exists());
+    assert!(temps.join("something else").exists());
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn temp_folders_stay_when_the_database_may_have_lost_their_sessions() {
+    let lab = Lab::new().await;
+    let temps = lab.core().config.session_temps.clone();
+    let lost = temps.join("0123456789ab");
+    std::fs::create_dir_all(&lost).unwrap();
+    std::fs::write(lost.join("notes.txt"), "x").unwrap();
+
+    let mut lab = lab.restart().await;
+    two(&mut lab).await;
+    // Sorted after the other, so it is gone only once that one was looked at.
+    let forgotten = temps.join("ba9876543210");
+    std::fs::create_dir(&forgotten).unwrap();
+    let lab = lab.restart().await;
+    is_gone(&forgotten).await;
+    assert!(lost.join("notes.txt").exists());
+    lab.stop().await;
+}

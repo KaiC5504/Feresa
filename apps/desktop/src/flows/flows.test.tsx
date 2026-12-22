@@ -191,6 +191,7 @@ describe("flows", () => {
     fireEvent.click(view.getByRole("menuitem", { name: "Remove project" }));
     dialog = view.getByRole("dialog", { name: /Lockbox/ });
     within(dialog).getByText(/The folder and its files stay/);
+    expect(within(dialog).queryByRole("listitem")).toBeNull();
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await settle();
     expect(called(conn, "project.remove")).toHaveLength(0);
@@ -1341,6 +1342,25 @@ describe("deleting a worktree session", () => {
     expect(called(conn, "session.delete").map((c) => c.params)).toEqual([
       { session_id: "lock-after-sleep", agreed: "check-lock-after-sleep" },
     ]);
+  });
+
+  it("removing_a_project_names_the_unsaved_work_in_its_sessions_temp_files", async () => {
+    const stays = extra("held", { stays: "it is locked, or a program works in it" });
+    const projectTemps = { lockbox: [extra("scratch", { unbranched: 1 }), stays] };
+    const { conn, view } = show({ ...fixtures, projectTemps });
+    await settle();
+    fireEvent.click(view.getByRole("button", { name: "More for Lockbox" }));
+    fireEvent.click(view.getByRole("menuitem", { name: "Remove project" }));
+    await settle();
+    const dialog = within(view.getByRole("dialog", { name: /Lockbox/ }));
+    expect(dialog.getAllByRole("listitem").map((row) => row.textContent)).toEqual([
+      "scratch1 commit found nowhere else",
+      `${stays.path} stays: it is locked, or a program works in it`,
+    ]);
+    fireEvent.click(dialog.getByRole("button", { name: "Remove anyway" }));
+    await settle();
+    expect(called(conn, "project.remove").map((c) => c.params)).toEqual([{ project_id: "lockbox", agreed: "check-lockbox" }]);
+    expect(view.queryByRole("dialog")).toBeNull();
   });
 
   it("folders_that_stay_are_told_once_the_session_is_gone", async () => {

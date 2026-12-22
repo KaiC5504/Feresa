@@ -108,7 +108,10 @@ export interface AppState {
   setStartFrom(from?: GithubLink): void;
   reload(): Promise<void>;
   addProject(path: string): Promise<void>;
-  removeProject(projectId: string): Promise<void>;
+  /** The unsaved work in its sessions' temp files, which go with it. */
+  removeProjectCheck(projectId: string): Promise<DeleteCheck>;
+  /** `agreed` names the check whose losses the owner agreed to. */
+  removeProject(projectId: string, agreed?: string): Promise<void>;
   /**
    * Shows the new session and its first chat at once, with the message sent, as stand-ins for the
    * ones the core then makes. `made` resolves once they have taken the stand-ins' place, with `sent`,
@@ -1043,8 +1046,12 @@ export function createAppState(
       }
     },
 
-    async removeProject(projectId) {
-      await conn.request("project.remove", { project_id: projectId });
+    removeProjectCheck(projectId) {
+      return conn.request("project.remove_check", { project_id: projectId });
+    },
+
+    async removeProject(projectId, agreed) {
+      await conn.request("project.remove", { project_id: projectId, agreed });
       forgetProject(projectId);
     },
 

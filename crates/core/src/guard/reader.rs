@@ -114,7 +114,11 @@ impl<'a> Reader<'a> {
     pub fn read(&mut self, commands: &[Command]) -> Option<String> {
         let lists = commands.iter().filter(|c| lists_worktrees(&c.words));
         self.unfed = lists.flat_map(|c| self.listed(&c.words)).collect();
-        (0..commands.len()).find_map(|at| self.step(commands, at))
+        // All are read, for every folder they would delete.
+        let refusals: Vec<_> = (0..commands.len())
+            .filter_map(|at| self.step(commands, at))
+            .collect();
+        refusals.into_iter().next()
     }
 
     fn step(&mut self, commands: &[Command], at: usize) -> Option<String> {
@@ -150,7 +154,6 @@ impl<'a> Reader<'a> {
             }
             self.step(commands, at);
         }
-        adds.retain(|added| *added != Added::default());
         adds
     }
 
@@ -208,7 +211,7 @@ impl<'a> Reader<'a> {
                 if targets.is_empty() {
                     targets = fed.to_vec();
                 }
-                self.any(&targets, Reach::Itself)
+                self.moved(&targets)
             }
             "robocopy" => {
                 let has = |names: &[&str]| {
@@ -754,14 +757,19 @@ impl<'a> Reader<'a> {
                     "move" => paths.truncate(1),
                     _ => return None,
                 }
-                if let Some(refusal) = paths.iter().find_map(|path| self.check_tail(path)) {
+                let moves = action.text == "move";
+                if let Some(refusal) = paths.iter().find_map(|path| self.check_tail(path, moves)) {
                     return Some(refusal);
                 }
                 let paths: Vec<String> = paths
                     .iter()
                     .map(|p| self.rooted_in(&at_folder, p))
                     .collect();
-                return self.any(&paths, Reach::Itself);
+                return if moves {
+                    self.moved(&paths)
+                } else {
+                    self.any(&paths, Reach::Itself)
+                };
             }
             "branch" => {
                 let deletes = short("dD") > 0 || long(&["--delete"]);
@@ -845,7 +853,28 @@ impl<'a> Reader<'a> {
     }
 
     fn any(&self, paths: &[String], reach: Reach) -> Option<String> {
-        paths.iter().find_map(|path| self.check(path, reach))
+        let refusals: Vec<_> = paths
+            .iter()
+            .filter_map(|path| self.check(path, reach))
+            .collect();
+        refusals.into_iter().next()
+    }
+
+    /// As `any`, for folders the command wants elsewhere and not gone.
+    fn moved(&self, paths: &[String]) -> Option<String> {
+        let wanted = self.protected.wanted.borrow().len();
+        let refusal = self.any(paths, Reach::Itself);
+        self.protected.wanted.borrow_mut().truncate(wanted);
+        refusal
+    }
+
+    fn want(&self, folder: &Folder) {
+        let mut wanted = self.protected.wanted.borrow_mut();
+        if !matches!(folder.whose, Whose::Project | Whose::StillUsed)
+            && !wanted.contains(&folder.path)
+        {
+            wanted.push(folder.path.clone());
+        }
     }
 
     fn check(&self, path: &str, reach: Reach) -> Option<String> {
@@ -859,6 +888,12 @@ impl<'a> Reader<'a> {
                 );
             }
         };
+        if reach == Reach::Itself {
+            let mut folders = self.protected.folders.iter();
+            if let Some(folder) = folders.find(|folder| folder.parts == target) {
+                self.want(folder);
+            }
+        }
         let hit = self.protected.folders.iter().find(|folder| {
             let same = folder.parts.iter().zip(&target);
             if !same.into_iter().all(|(part, pattern)| fits(pattern, part)) {
@@ -901,7 +936,7 @@ impl<'a> Reader<'a> {
     }
 
     /// Git takes a worktree by the last parts of its path, from any folder.
-    fn check_tail(&self, path: &str) -> Option<String> {
+    fn check_tail(&self, path: &str, moves: bool) -> Option<String> {
         let tail = parts(&slashes(path).to_lowercase());
         if tail.is_empty()
             || self
@@ -912,10 +947,13 @@ impl<'a> Reader<'a> {
         {
             return None;
         }
-        let mut folders = self.protected.folders.iter();
-        folders
-            .find(|folder| folder.whose != Whose::StillUsed && folder.parts.ends_with(&tail))
-            .map(Folder::refusal)
+        let named =
+            |folder: &&Folder| folder.whose != Whose::StillUsed && folder.parts.ends_with(&tail);
+        let named: Vec<&Folder> = self.protected.folders.iter().filter(named).collect();
+        if let ([one], false) = (named.as_slice(), moves) {
+            self.want(one);
+        }
+        named.first().map(|folder| folder.refusal())
     }
 
     fn rooted(&self, path: &str) -> String {
@@ -996,6 +1034,13 @@ pub(crate) struct Added {
     pub folder: Option<String>,
     /// The branch it makes.
     pub branch: Option<String>,
+}
+
+impl Added {
+    /// Whether the command's text tells neither.
+    pub fn is_unnamed(&self) -> bool {
+        self.folder.is_none() && self.branch.is_none()
+    }
 }
 
 fn last_name(path: &str) -> &str {

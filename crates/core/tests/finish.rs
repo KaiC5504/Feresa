@@ -9,6 +9,10 @@ use feresa_agents::driver::HookAnswer;
 use feresa_protocol::*;
 use lab::{Agent, Client, Lab, git};
 
+fn text(folder: &Path) -> String {
+    folder.to_str().unwrap().to_owned()
+}
+
 struct Finishing {
     lab: Lab,
     client: Client,
@@ -81,6 +85,49 @@ impl Finishing {
             .shell(&command, || lab.git(&["worktree", "add", "-q", &folder]))
             .await;
         self.lab.folders.path().join(name)
+    }
+
+    fn folders(&self, folders: &[&Path]) -> FoldersParams {
+        FoldersParams {
+            thread_id: self.chat.clone(),
+            folders: folders.iter().map(|one| text(one)).collect(),
+        }
+    }
+
+    async fn ask(&mut self, folders: &[&Path]) -> FoldersAsked {
+        let params = self.folders(folders);
+        self.client.call::<FolderAsk>(params).await.unwrap()
+    }
+
+    async fn look(&mut self, folder: &Path) -> (String, FolderCheck) {
+        let params = self.folders(&[folder]);
+        let mut checks = self.client.call::<FolderChecksGet>(params).await.unwrap();
+        (checks.id, checks.folders.remove(0))
+    }
+
+    async fn click(&mut self, folder: &Path, agreed: Option<String>) -> Result<Empty, RpcError> {
+        let params = FolderDeleteParams {
+            thread_id: self.chat.clone(),
+            folder: text(folder),
+            agreed,
+        };
+        self.client.call::<FolderDelete>(params).await
+    }
+
+    async fn is_refused(&mut self, folder: &Path) {
+        let command = format!("rm -rf '{}'", text(folder).replace('\\', "/"));
+        let (_, answer) = self.agent.begin(&command).await;
+        assert!(matches!(answer, HookAnswer::Refuse(_)), "{command}");
+    }
+
+    /// A project of its own beside the first, with one commit.
+    async fn other_project(&mut self, name: &str) -> (Project, PathBuf) {
+        let folder = self.lab.folders.path().join(name);
+        std::fs::create_dir(&folder).unwrap();
+        git(&folder, &["init", "-q"]);
+        git(&folder, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        let folder = dunce::canonicalize(folder).unwrap();
+        (self.client.project(&folder).await, folder)
     }
 
     fn branch(&self) -> String {
@@ -352,5 +399,168 @@ async fn a_chat_may_not_delete_what_is_not_its_sessions() {
         let (_, answer) = on.agent.begin(&command).await;
         assert_eq!(answer, HookAnswer::Nothing, "{command}");
     }
+    on.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_refused_folder_is_named_and_goes_only_on_the_owners_click() {
+    let mut on = Finishing::new(true).await;
+    on.lab.git(&["worktree", "add", "-q", "../owners"]);
+    let owners = dunce::canonicalize(on.lab.folders.path().join("owners")).unwrap();
+    assert_eq!(on.finish().await.still_here, [] as [&str; 0]);
+    let unasked = on.click(&owners, None).await.unwrap_err();
+    assert_eq!(unasked.code, ErrorCode::NotFound);
+
+    on.is_refused(&owners).await;
+    let report = on.finish().await;
+    assert!(report.safe, "{report:?}");
+    assert_eq!(report.still_here, [text(&owners)]);
+    assert!(on.marked().await);
+
+    let (clean, check) = on.look(&owners).await;
+    assert_eq!((check.uncommitted, check.stays), (0, None));
+    assert_eq!(check.whose, "A worktree of app");
+    std::fs::write(owners.join("new.txt"), "work").unwrap();
+    for agreed in [None, Some(clean)] {
+        let refused = on.click(&owners, agreed).await.unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Conflict);
+        assert!(owners.join("new.txt").exists());
+    }
+    let (told, check) = on.look(&owners).await;
+    assert_eq!(check.uncommitted, 1);
+    let mut shell = std::process::Command::new("cmd");
+    shell
+        .args(["/c", "echo in & set /p wait="])
+        .current_dir(&owners)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped());
+    let mut shell = feresa_agents::spawn_alone_std(&mut shell).unwrap();
+    std::io::Read::read_exact(shell.stdout.as_mut().unwrap(), &mut [0; 2]).unwrap();
+    let refused = on.click(&owners, Some(told.clone())).await.unwrap_err();
+    assert!(
+        refused.message.contains("A program works in"),
+        "{refused:?}"
+    );
+    assert!(owners.join("new.txt").exists());
+    drop(shell.stdin.take());
+    shell.wait().unwrap();
+    on.click(&owners, Some(told)).await.unwrap();
+    assert!(!owners.exists());
+    assert!(!on.lab.git_says(&["worktree", "list"]).contains("owners"));
+    assert!(on.look(&owners).await.1.gone);
+    assert_eq!(on.finish().await.still_here, [] as [&str; 0]);
+
+    // Another one at the same place is not what was asked about.
+    on.lab
+        .git(&["worktree", "add", "-q", "--detach", "../owners"]);
+    assert!(on.look(&owners).await.1.stays.is_some());
+    on.click(&owners, None).await.unwrap_err();
+    assert!(owners.exists());
+    on.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_folder_somebody_has_cannot_be_deleted_from_the_card() {
+    let mut on = Finishing::new(true).await;
+    let project = on.project.clone();
+    let theirs = on.client.session(&project, true).await;
+    let their_folder = PathBuf::from(&theirs.workdir);
+    let (_, mut second) = on.lab.chat(&mut on.client, &theirs).await;
+    second
+        .shell("git worktree add ../made", || {
+            on.lab.git(&["worktree", "add", "-q", "../made"])
+        })
+        .await;
+    let made = dunce::canonicalize(on.lab.folders.path().join("made")).unwrap();
+    on.lab.git(&["worktree", "add", "-q", "../locked"]);
+    on.lab.git(&["worktree", "lock", "../locked"]);
+    let locked = dunce::canonicalize(on.lab.folders.path().join("locked")).unwrap();
+    let mine = on.add_worktree("mine").await;
+    let plain = on.lab.folders.path().join("plain");
+    std::fs::create_dir(&plain).unwrap();
+    let own = on.workdir().to_path_buf();
+    let repo = on.lab.repo();
+
+    let all = [
+        &their_folder,
+        &made,
+        &locked,
+        &mine,
+        &plain,
+        &own,
+        &repo,
+        Path::new("owners"),
+        &repo.join("no such folder"),
+    ];
+    let asked = on.ask(&all).await;
+    assert_eq!(asked.shown, [] as [&str; 0]);
+    assert_eq!(asked.stay.len(), all.len(), "{asked:?}");
+    assert!(asked.stay[0].contains("another session works in it"));
+    assert!(asked.stay[1].contains("another session made it"));
+
+    on.is_refused(&their_folder).await;
+    on.is_refused(&made).await;
+    on.is_refused(&locked).await;
+    for folder in [&their_folder, &made, &locked] {
+        let refused = on.click(folder, None).await.unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Conflict);
+        assert!(folder.exists());
+    }
+    assert_eq!(on.finish().await.still_here, [text(&locked)]);
+    on.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_project_goes_with_its_folder_only_while_it_has_no_session() {
+    let mut on = Finishing::new(true).await;
+    let (tried, folder) = on.other_project("tried").await;
+    let (_, used) = on.other_project("used").await;
+    let session = on.client.session(&tried, false).await;
+    let asked = on.ask(&[&folder]).await;
+    assert!(asked.stay[0].contains("has sessions"), "{asked:?}");
+
+    let params = SessionDeleteParams {
+        session_id: session.id,
+        delete_branch: false,
+        force: false,
+        agreed: None,
+    };
+    on.client.call::<SessionDelete>(params).await.unwrap();
+    assert_eq!(on.ask(&[&folder]).await.shown, [text(&folder)]);
+    // Git tells nothing of a clone in a folder it ignores.
+    std::fs::write(folder.join(".gitignore"), ".env\nvendor/\n").unwrap();
+    git(&folder, &["add", "."]);
+    git(&folder, &["commit", "-q", "-m", "two"]);
+    let clone = folder.join("vendor").join("clone");
+    std::fs::create_dir_all(&clone).unwrap();
+    git(&clone, &["init", "-q"]);
+    for stashed in ["a", "b"] {
+        git(&clone, &["commit", "-q", "--allow-empty", "-m", stashed]);
+        std::fs::write(clone.join(stashed), "x").unwrap();
+        git(&clone, &["stash", "-q", "--include-untracked"]);
+    }
+    std::fs::write(clone.join("new.txt"), "x").unwrap();
+    let (before, check) = on.look(&folder).await;
+    // Each stash is three commits: what was staged, what was untracked, and itself.
+    assert_eq!(check.unbranched, 2 + 2 + 2 * 3, "no remote has its commits");
+    assert_eq!(check.uncommitted, 1);
+    assert_eq!(check.ignored, ["vendor/"]);
+    assert!(check.whose.contains("The project tried"));
+    std::fs::write(folder.join(".env"), "KEY=1").unwrap();
+    on.click(&folder, Some(before)).await.unwrap_err();
+    on.click(&folder, None).await.unwrap_err();
+    let (told, check) = on.look(&folder).await;
+    assert_eq!(check.ignored, [".env", "vendor/"]);
+    assert!(folder.join(".git").exists());
+    on.click(&folder, Some(told)).await.unwrap();
+    assert!(!folder.exists() && used.exists());
+    let projects = on.client.call::<ProjectList>(ProjectListParams {}).await;
+    let mut names: Vec<_> = projects.unwrap().into_iter().map(|one| one.name).collect();
+    names.sort();
+    assert_eq!(names, ["app", "used"]);
+
+    git(&used, &["worktree", "add", "-q", "../of-used"]);
+    let asked = on.ask(&[&used]).await;
+    assert!(asked.stay[0].contains("it has worktrees"), "{asked:?}");
     on.lab.stop().await;
 }

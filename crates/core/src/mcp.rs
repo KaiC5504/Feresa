@@ -11,10 +11,11 @@ use std::time::Duration;
 
 use feresa_protocol::{
     ClientFrame, Device, DeviceList, DraftCreate, DraftCreateParams, DraftGet, DraftIdParams,
-    DraftPost, DraftUpdate, DraftUpdateParams, Empty, Hello, HelloParams, MCP_SERVER, Method,
-    MoveCheck, MoveRunning, PROTOCOL_VERSION, RunningKind, RunningThing, ServerFrame,
-    SessionFinish, SessionFinishParams, SessionMove, SessionMoveCheck, SessionMoveCheckParams,
-    SessionMoveParams, ThreadGet, ThreadGetParams, ThreadId, draft_result_text,
+    DraftPost, DraftUpdate, DraftUpdateParams, Empty, FolderAsk, FoldersParams, Hello, HelloParams,
+    MCP_SERVER, Method, MoveCheck, MoveRunning, PROTOCOL_VERSION, RunningKind, RunningThing,
+    ServerFrame, SessionFinish, SessionFinishParams, SessionMove, SessionMoveCheck,
+    SessionMoveCheckParams, SessionMoveParams, ThreadGet, ThreadGetParams, ThreadId,
+    draft_result_text,
 };
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
@@ -29,7 +30,7 @@ use crate::instance::{INSTANCE_FILE, InstanceFile};
 
 /// How this server names itself to the core.
 pub(crate) const HELLO_CLIENT: &str = "feresa-mcp";
-const INSTRUCTIONS: &str = "When the owner asks for GitHub issues to be written, draft each one with draft_issue; it shows as a card they can edit. Post with post_issue only when they ask. Never use gh to create issues. When the owner asks which issues can be worked on together, call propose_issue_batch once per batch; each shows as a card they start one session and worktree from. When the work a session was started for is finished, or the owner asks whether it can be removed, call finish_session. When the owner asks to move this session to another device, call move_session.";
+const INSTRUCTIONS: &str = "When the owner asks for GitHub issues to be written, draft each one with draft_issue; it shows as a card they can edit. Post with post_issue only when they ask. Never use gh to create issues. When the owner asks which issues can be worked on together, call propose_issue_batch once per batch; each shows as a card they start one session and worktree from. When the work a session was started for is finished, or the owner asks whether it can be removed, call finish_session. When Feresa stopped you from deleting a folder the owner wants gone, call ask_to_delete. When the owner asks to move this session to another device, call move_session.";
 const BATCH_SHOWN: &str = "Shown to the owner as a card in this chat. They can untick issues and start one session and worktree for the rest, or a session each. Nothing has started yet.";
 const NO_ANSWER: &str = "Feresa did not answer in time.";
 const MOVE_ACCEPTED: &str = "The move starts when this turn ends. End your turn now.";
@@ -123,6 +124,7 @@ impl Server {
             "post_issue" => self.post(arguments),
             "propose_issue_batch" => propose_batch(arguments),
             "finish_session" => self.finish(arguments),
+            "ask_to_delete" => self.ask_to_delete(arguments),
             "move_session" => self.move_session(arguments),
             _ => return Err((INVALID_PARAMS, format!("Unknown tool {name}."))),
         };
@@ -185,6 +187,25 @@ impl Server {
             .answer_in_time::<SessionFinish>(params, FINISH_TIMEOUT)
             .unwrap_or_else(|| Err(NO_ANSWER.into()))?;
         Ok(report.text())
+    }
+
+    /// Deletes nothing: the owner does, on the card.
+    fn ask_to_delete(&self, arguments: Value) -> Result<String, String> {
+        let args: AskDeleteArgs = parse("ask_to_delete", arguments)?;
+        let params = FoldersParams {
+            thread_id: self.thread_id.clone(),
+            folders: args.folders,
+        };
+        let asked = self
+            .answer_in_time::<FolderAsk>(params, FINISH_TIMEOUT)
+            .unwrap_or_else(|| Err(NO_ANSWER.into()))?;
+        if asked.shown.is_empty() {
+            return Err(format!(
+                "None of these can be deleted, so the owner was not asked:\n{}",
+                listed(asked.stay.into_iter())
+            ));
+        }
+        Ok(asked.text())
     }
 
     /// Moves nothing while something is left for the owner to say; the answer is then what to ask.
@@ -299,6 +320,11 @@ struct PostArgs {
 struct BatchArgs {
     issues: Vec<u64>,
     reason: String,
+}
+
+#[derive(Deserialize)]
+struct AskDeleteArgs {
+    folders: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -482,6 +508,23 @@ fn tools() -> Value {
                     "summary": {"type": "string", "description": "One line on what the session did."},
                 },
                 "required": ["summary"],
+                "additionalProperties": false,
+            },
+        },
+        {
+            "name": "ask_to_delete",
+            "description": "Ask the owner to delete folders that Feresa stopped you from deleting, as they are not known to be this session's: a worktree, or the folder of a project without sessions. It shows in the chat as a card with what each holds; only the owner's click deletes one. Call it once with all the folders, and only for ones the owner wants gone or that this work left behind. Never for another session's.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "folders": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "minItems": 1,
+                        "description": "The folders' full Windows paths.",
+                    },
+                },
+                "required": ["folders"],
                 "additionalProperties": false,
             },
         },

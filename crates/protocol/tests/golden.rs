@@ -561,6 +561,11 @@ fn method_names_are_unique_and_match_the_table() {
         "project.list",
         "project.add",
         "project.remove",
+        "project.remove_check",
+        "folder.ask",
+        "folder.check",
+        "folder.sizes",
+        "folder.delete",
         "project.reorder",
         "project.commands",
         "project.update",
@@ -769,13 +774,21 @@ fn a_finish_answer_gives_its_facts_back_only_when_safe() {
         safe,
         left: vec!["A file is not committed.".into()],
         facts: vec!["All work is committed".into(), "Two".into()],
+        still_here: vec![r"D:\r\a".into()],
     };
     assert_eq!(
         finish_facts_in(&report(true).text()),
         Some(report(true).facts)
     );
+    assert_eq!(
+        finish_still_here_in(&report(true).text()),
+        report(true).still_here
+    );
     assert_eq!(finish_facts_in(&report(false).text()), None);
-    assert!(report(false).text().contains("- A file is not committed."));
+    let unsafe_text = report(false).text();
+    assert!(unsafe_text.contains("- A file is not committed."));
+    assert_eq!(finish_still_here_in(&unsafe_text), report(false).still_here);
+    assert!(unsafe_text.find("Sort these out") < unsafe_text.find("Still here"));
 }
 
 #[test]

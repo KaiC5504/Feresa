@@ -1,21 +1,26 @@
 use std::path::Path;
 
 use feresa_protocol::{
-    Empty, OnProjectChanged, OnProjectRemoved, Project, ProjectAddParams, ProjectCommandsParams,
-    ProjectListParams, ProjectRemoveParams, ProjectRemoved, ProjectReorderParams,
-    ProjectUpdateParams, RpcError, Session, SlashCommand,
+    DeleteCheck, Empty, MadeCheck, OnProjectChanged, OnProjectRemoved, Project, ProjectAddParams,
+    ProjectCommandsParams, ProjectId, ProjectListParams, ProjectRemoveCheckParams,
+    ProjectRemoveParams, ProjectRemoved, ProjectReorderParams, ProjectUpdateParams, RpcError,
+    Session, SlashCommand,
 };
 
+use super::sessions::{agreed_to, made_check, remember};
 use super::{each_once, images};
+use crate::Core;
 use crate::git;
+use crate::made::{self, Found, Kind};
 use crate::moves;
 use crate::paths::{self, FolderError};
 use crate::prefs;
 use crate::router::{Ctx, bad_request, blocking, conflict, internal, not_found};
 use crate::session_work::on_the_move;
 use crate::store::projects::{self as store, NewProject};
-use crate::store::{sessions, threads};
+use crate::store::{made as made_store, sessions, threads};
 use crate::threads::Scope;
+use crate::worktrees::Losses;
 
 pub(super) async fn list(ctx: Ctx, _: ProjectListParams) -> Result<Vec<Project>, RpcError> {
     ctx.core
@@ -61,6 +66,17 @@ pub(super) async fn add(ctx: Ctx, params: ProjectAddParams) -> Result<Project, R
 }
 
 pub(super) async fn remove(ctx: Ctx, params: ProjectRemoveParams) -> Result<Empty, RpcError> {
+    let agreed = agreed_to(&ctx.core, params.agreed)?;
+    for folder in in_temps(&ctx.core, &params.project_id).await? {
+        if let Ok(survey) = &folder.holds
+            && !agreed.covers(&survey.losses)
+        {
+            return Err(conflict(format!(
+                "{} has work that is not saved. Remove the project again to see all it would lose.",
+                folder.path.display()
+            )));
+        }
+    }
     let id = params.project_id.clone();
     let removed = ctx
         .core
@@ -75,16 +91,21 @@ pub(super) async fn remove(ctx: Ctx, params: ProjectRemoveParams) -> Result<Empt
                 return Ok(Err(still_moving(&title)));
             }
             let threads = threads::in_project(db, &id)?;
+            let mut temps = Vec::new();
+            for session in &in_project {
+                let made = made_store::of(db, &session.id)?.into_iter();
+                temps.extend(made.filter(|row| row.kind == Kind::Temp));
+            }
             let removed = store::remove(db, &id)?;
             if removed {
                 prefs::forget_commands(db, &id)?;
                 out.broadcast::<OnProjectRemoved>(&ProjectRemoved { project_id: id });
             }
-            Ok(Ok(removed.then_some((in_project, threads))))
+            Ok(Ok(removed.then_some((in_project, threads, temps))))
         })
         .await
         .map_err(internal)??;
-    let Some((in_project, threads)) = removed else {
+    let Some((in_project, threads, temps)) = removed else {
         return Err(not_found("That project is not in Feresa."));
     };
     ctx.core
@@ -98,8 +119,51 @@ pub(super) async fn remove(ctx: Ctx, params: ProjectRemoveParams) -> Result<Empt
         let one = ctx.core.terminals.close_session(&ctx.core, &session.id);
         closed = closed.and(one.await);
     }
+    let core = ctx.core.clone();
+    tokio::spawn(async move {
+        for temp in temps {
+            if let Err(err) = made::drop_temp(&core, &temp.path, agreed.clone()).await {
+                tracing::error!("deleting {} failed: {err:#}", temp.path.display());
+            }
+        }
+    });
     closed?;
     Ok(Empty {})
+}
+
+pub(super) async fn remove_check(
+    ctx: Ctx,
+    params: ProjectRemoveCheckParams,
+) -> Result<DeleteCheck, RpcError> {
+    let mut losses = Losses::default();
+    let mut made: Vec<MadeCheck> = in_temps(&ctx.core, &params.project_id)
+        .await?
+        .into_iter()
+        .map(|folder| made_check(folder, &mut losses))
+        .collect();
+    made.retain(|one| one.uncommitted > 0 || one.unbranched > 0 || one.stays.is_some());
+    Ok(DeleteCheck {
+        worktree: None,
+        shared: false,
+        id: Some(remember(&ctx.core, losses)),
+        unreadable: None,
+        made,
+    })
+}
+
+/// The repositories in the temp folders of the project's sessions, which go with it.
+async fn in_temps(core: &Core, id: &ProjectId) -> Result<Vec<Found>, RpcError> {
+    let id = id.clone();
+    let in_project = core
+        .store
+        .call(move |db| sessions::list(db, Some(&id)))
+        .await
+        .map_err(internal)?;
+    let mut found = Vec::new();
+    for session in in_project {
+        found.extend(made::in_temp(core, &session.id).await.map_err(internal)?);
+    }
+    Ok(found)
 }
 
 /// A session on its way still needs its project, here or to come back to.

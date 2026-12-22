@@ -113,7 +113,10 @@ async fn a_project_that_a_session_arrives_in_cannot_be_removed() {
     let removed = lab
         .laptop
         .client
-        .call::<ProjectRemove>(ProjectRemoveParams { project_id })
+        .call::<ProjectRemove>(ProjectRemoveParams {
+            project_id,
+            agreed: None,
+        })
         .await;
     assert_eq!(removed.unwrap_err().code, ErrorCode::Conflict);
     lab.there().until(MovePhase::Done).await;

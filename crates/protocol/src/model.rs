@@ -139,6 +139,34 @@ pub struct MadeCheck {
     pub stays: Option<String>,
 }
 
+/// A folder that is not known to be the session's, which the owner can have deleted.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct FolderCheck {
+    pub path: String,
+    /// What it is, as far as Feresa knows; empty for one that is gone.
+    pub whose: String,
+    pub gone: bool,
+    /// Files changed and not committed.
+    pub uncommitted: u32,
+    /// Commits only this folder has.
+    pub unbranched: u32,
+    /// What a project's folder holds that git ignores: files, and folders with a slash at the end.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub ignored: Vec<String>,
+    /// Why it cannot be deleted, whatever the owner agrees to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub stays: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct FolderChecks {
+    /// Names this answer, so a delete can agree to exactly the losses it told of.
+    pub id: String,
+    pub folders: Vec<FolderCheck>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct MadeSize {
     pub path: String,

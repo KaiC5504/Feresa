@@ -6,8 +6,8 @@ use crate::{
     BrowserSuggestParams, BrowserVisitParams, Changes, ContextReport, Decision, DeleteCheck,
     DevicePairAddressParams, DevicePairConfirmParams, DevicePairPickParams, DeviceRenameParams,
     DeviceUnpairParams, Devices, DownloadRecord, DraftCreateParams, DraftIdParams,
-    DraftUpdateParams, FileAttachment, FileDiff, GithubComment, GithubCommentParams, GithubCounts,
-    GithubCreateIssueParams, GithubCreatePrParams, GithubImageParams, GithubIssue,
+    DraftUpdateParams, FileAttachment, FileDiff, FolderChecks, GithubComment, GithubCommentParams,
+    GithubCounts, GithubCreateIssueParams, GithubCreatePrParams, GithubImageParams, GithubIssue,
     GithubItemParams, GithubLink, GithubListParams, GithubMeta, GithubPage, GithubPrPreviewParams,
     GithubProjectParams, GithubPull, GithubSetStateParams, GithubStatus, GithubSummary,
     GithubSummaryParams, GithubWriteIssueParams, GithubWriteIssueStopParams, IssueDraft, Item,
@@ -142,8 +142,17 @@ pub struct ProjectAddParams {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ProjectRemoveCheckParams {
+    pub project_id: ProjectId,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct ProjectRemoveParams {
     pub project_id: ProjectId,
+    /// The `project.remove_check` whose losses the owner agreed to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub agreed: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -258,28 +267,61 @@ pub struct FinishReport {
     pub left: Vec<String>,
     /// What Feresa found and removed.
     pub facts: Vec<String>,
+    /// Folders Claude was stopped from deleting that are still there. They keep no session from
+    /// being safe to remove.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub still_here: Vec<String>,
 }
 
 const SAFE: &str = "Safe to remove.";
+const STILL_HERE: &str = "Still here, not known to be this session's:";
+
+fn dashed(lines: &[String]) -> String {
+    lines.iter().map(|line| format!("\n- {line}")).collect()
+}
+
+fn dashed_under(text: &str, head: &str) -> Vec<String> {
+    text.lines()
+        .skip_while(|line| *line != head)
+        .skip(1)
+        .map_while(|line| line.strip_prefix("- ").map(str::to_owned))
+        .collect()
+}
 
 impl FinishReport {
     /// What `finish_session` answers Claude; `finish_facts_in` reads the facts back for the card.
     pub fn text(&self) -> String {
-        let list = |lines: &[String]| -> String {
-            lines.iter().map(|line| format!("\n- {line}")).collect()
-        };
+        let mut still_here = dashed(&self.still_here);
+        if !still_here.is_empty() {
+            still_here = format!("\n{STILL_HERE}{still_here}");
+        }
         if self.safe {
-            return format!(
-                "{SAFE}{}\nThe owner sees this as a card in the chat. Say in one sentence that the session is safe to remove, without the list.",
-                list(&self.facts)
+            let mut text = format!(
+                "{SAFE}{}{still_here}\nThe owner sees this as a card in the chat. Say in one sentence that the session is safe to remove, without the list.",
+                dashed(&self.facts)
             );
+            if !still_here.is_empty() {
+                text += " Add that the card also names folders still here, which only the owner's click deletes.";
+            }
+            return text;
         }
-        let mut text = format!("Not safe to remove yet:{}", list(&self.left));
+        let mut text = format!("Not safe to remove yet:{}", dashed(&self.left));
         if !self.facts.is_empty() {
-            text += &format!("\nDone:{}", list(&self.facts));
+            text += &format!("\nDone:{}", dashed(&self.facts));
         }
-        text + "\nSort these out, asking the owner where it is theirs to decide, and call finish_session again."
+        text += "\nSort these out, asking the owner where it is theirs to decide, and call finish_session again.";
+        if !still_here.is_empty() {
+            text +=
+                &format!("{still_here}\nThose do not keep the session from being safe to remove.");
+        }
+        text
     }
+}
+
+/// The folders a `finish_session` answer names as still there.
+pub fn finish_still_here_in(text: &str) -> Vec<String> {
+    dashed_under(text, STILL_HERE)
 }
 
 /// The facts in a `finish_session` answer that found the session safe to remove.
@@ -290,6 +332,50 @@ pub fn finish_facts_in(text: &str) -> Option<Vec<String>> {
             .map_while(|line| line.strip_prefix("- ").map(str::to_owned))
             .collect()
     })
+}
+
+/// The folders on a card of the chat.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct FoldersParams {
+    pub thread_id: ThreadId,
+    pub folders: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct FoldersAsked {
+    /// Those the owner is shown, as they are on disk.
+    pub shown: Vec<String>,
+    /// Those the owner's click could not delete, each with the reason.
+    pub stay: Vec<String>,
+}
+
+const ASKED: &str = "Shown to the owner:";
+
+impl FoldersAsked {
+    /// What `ask_to_delete` answers Claude; `asked_folders_in` reads the folders back for the card.
+    pub fn text(&self) -> String {
+        let mut text = format!("{ASKED}{}", dashed(&self.shown));
+        if !self.stay.is_empty() {
+            text += &format!("\nThese stay:{}", dashed(&self.stay));
+        }
+        text + "\nOnly the owner's click on the card deletes a folder. Tell them so in one sentence."
+    }
+}
+
+/// The folders in an `ask_to_delete` answer that the owner is shown.
+pub fn asked_folders_in(text: &str) -> Vec<String> {
+    dashed_under(text, ASKED)
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct FolderDeleteParams {
+    /// The chat whose card it is on.
+    pub thread_id: ThreadId,
+    pub folder: String,
+    /// The `folder.check` whose losses the owner agreed to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub agreed: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -549,6 +635,11 @@ methods! {
     Hello = "hello": HelloParams => HelloResult;
     ProjectList = "project.list": ProjectListParams => Vec<Project>;
     ProjectAdd = "project.add": ProjectAddParams => Project;
+    /// The repositories in its sessions' temp folders that hold unsaved work, or have to stay, in
+    /// the answer's `made`.
+    ProjectRemoveCheck = "project.remove_check": ProjectRemoveCheckParams => DeleteCheck;
+    /// Its sessions' temp folders go with it; unsaved work in them that `agreed` does not tell of
+    /// answers `conflict`. Worktrees and the project's own folder stay.
     ProjectRemove = "project.remove": ProjectRemoveParams => Empty;
     /// Changes the fields that are given.
     ProjectUpdate = "project.update": ProjectUpdateParams => Project;
@@ -574,6 +665,16 @@ methods! {
     /// Checks that nothing of the session would be lost, removes the extra worktrees and temp
     /// files it made, and marks it safe to remove.
     SessionFinish = "session.finish": SessionFinishParams => FinishReport;
+    /// Notes the folders Claude asks to have deleted, for a card in the chat; deletes nothing.
+    FolderAsk = "folder.ask": FoldersParams => FoldersAsked;
+    /// What the folders on a chat's card are, and what deleting each would lose.
+    FolderChecksGet = "folder.check": FoldersParams => FolderChecks;
+    /// Counting them can take seconds.
+    FolderSizes = "folder.sizes": FoldersParams => Vec<MadeSize>;
+    /// On the owner's click only. A folder that Claude was not stopped from deleting and has not
+    /// asked about answers `not_found`; one that has to stay, or holds unsaved work that `agreed`
+    /// does not tell of, `conflict`.
+    FolderDelete = "folder.delete": FolderDeleteParams => Empty;
     ThreadList = "thread.list": ThreadListParams => Vec<Thread>;
     /// Unlike `thread.open`, neither subscribes to the chat nor marks it read.
     ThreadGet = "thread.get": ThreadGetParams => Thread;

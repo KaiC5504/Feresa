@@ -172,9 +172,29 @@ impl CoreConfig {
         }
     }
 
+    /// Whether the sessions' temp folders are all this core's: one with a data folder of its own
+    /// shares them with the owner's.
+    pub(crate) fn owns_temps(&self) -> bool {
+        self.session_temps.starts_with(&self.data_dir)
+            || self.data_dir == paths::default_data_dir(self.dev)
+    }
+
     /// Where the tapes of agents running in the helper are kept.
     pub fn tapes_dir(&self) -> PathBuf {
         self.data_dir.join(TAPES_DIR)
+    }
+}
+
+#[cfg(test)]
+mod config_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_core_with_temp_folders_of_its_own_owns_them() {
+        let elsewhere = || PathBuf::from(r"Q:\data");
+        assert!(CoreConfig::new(elsewhere(), true).owns_temps());
+        assert!(!CoreConfig::new(elsewhere(), false).owns_temps());
+        assert!(CoreConfig::new(paths::default_data_dir(false), false).owns_temps());
     }
 }
 

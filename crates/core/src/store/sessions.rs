@@ -9,6 +9,7 @@ use serde::de::DeserializeOwned;
 
 use super::{
     Ordered, drafts, first_position, from_sql_json, from_sql_name, made, new_id, now_ms, projects,
+    refused,
 };
 
 pub const DEFAULT_TITLE: &str = "New session";
@@ -185,6 +186,7 @@ pub(crate) fn replace(
         (false, _) => None,
     };
     let made = made::of(db, &session.id)?;
+    let refused = refused::of(db, &session.id)?;
     db.execute("DELETE FROM sessions WHERE id = ?1", [&session.id.0])?;
     let worktree = session.worktree.as_ref();
     db.execute(
@@ -211,6 +213,9 @@ pub(crate) fn replace(
     )?;
     for folder in made {
         made::add(db, &session.id, &folder.path, folder.kind)?;
+    }
+    for folder in refused {
+        refused::add(db, &session.id, &folder)?;
     }
     if worktree.is_some() {
         made::forget(db, Path::new(&session.workdir))?;

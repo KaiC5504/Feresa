@@ -105,6 +105,17 @@ fn single(item: &Item, place: &Place) -> Row {
             };
             (title.into(), RowBody::Unknown)
         }
+        ItemBody::DeleteAsk { folders, status } => {
+            let title = match (status, folders.len()) {
+                (StepStatus::Pending | StepStatus::Running, _) => {
+                    "Looking at the folders to delete".into()
+                }
+                (StepStatus::Done, 1) => "Asks to delete a folder".into(),
+                (StepStatus::Done, n) if n > 1 => format!("Asks to delete {n} folders"),
+                _ => "No folder to delete was shown".into(),
+            };
+            (title, RowBody::Unknown)
+        }
         _ => match ask(item, place) {
             Some(ask) => (ask_title(&ask.kind), RowBody::Ask { ask }),
             None => (String::new(), RowBody::Unknown),

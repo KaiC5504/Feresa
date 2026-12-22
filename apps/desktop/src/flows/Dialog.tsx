@@ -1,11 +1,11 @@
 import { createEffect, createResource, createSignal, createUniqueId, For, type JSX, on, onCleanup, Show } from "solid-js";
 import { shownSize } from "../picker/listing";
 import type { DeleteCheck } from "../protocol/DeleteCheck";
-import type { MadeCheck } from "../protocol/MadeCheck";
 import type { MadeSize } from "../protocol/MadeSize";
 import type { Session } from "../protocol/Session";
 import { type DeleteOptions, messageOf } from "../state/app";
 import { Button } from "../ui/Button";
+import { count, lostIn, nameOf } from "./losses";
 import { Modal } from "./Modal";
 import "./flows.css";
 
@@ -165,25 +165,112 @@ export function RenameDialog(props: {
   );
 }
 
-const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
-
-const nameOf = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
-
-/** Names the unsaved work that goes with a folder the session made; empty when there is none. */
-const lostIn = (one: MadeCheck) =>
-  [
-    one.uncommitted > 0 && count(one.uncommitted, "file not committed", "files not committed"),
-    one.unbranched > 0 && count(one.unbranched, "commit found nowhere else", "commits found nowhere else"),
-  ]
-    .filter(Boolean)
-    .join(", ");
-
 export const KEPT = "The folder and its files stay as they are.";
 
 /** A check quicker than this answers before anyone has aimed at the button. */
 const AIMED_MS = 300;
-/** How long "Delete anyway" takes no click after it replaced "Delete session" under the pointer. */
-const REREAD_MS = 600;
+/** How long "Delete anyway" takes no click after it replaced another button under the pointer. */
+export const REREAD_MS = 600;
+
+/** Whether the button that agrees to a loss has only just replaced the plain one. */
+function createReread(wouldLose: () => boolean) {
+  const opened = Date.now();
+  const [reread, setReread] = createSignal(false);
+  createEffect(
+    on(wouldLose, (loses) => {
+      const swapped = loses && Date.now() - opened >= AIMED_MS;
+      setReread(swapped);
+      if (!swapped) return;
+      const timer = setTimeout(() => setReread(false), REREAD_MS);
+      onCleanup(() => clearTimeout(timer));
+    }),
+  );
+  return reread;
+}
+
+/**
+ * Removing a project: its sessions' temp files go too, so unsaved work in them is named first. As
+ * with deleting a session, a press before the check answers agrees to no loss.
+ */
+export function RemoveProjectDialog(props: {
+  name: string;
+  check(): Promise<DeleteCheck>;
+  onRemove(agreed?: string): Promise<void>;
+  onClose(): void;
+}) {
+  const [check, { refetch }] = createResource(() => props.check());
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal<string>();
+  const made = () => (check.state === "ready" ? (check().made ?? []) : []);
+  const lost = () => made().filter((one) => one.stays === undefined);
+  const staying = () => made().filter((one) => one.stays !== undefined);
+  const wouldLose = () => lost().length > 0;
+  const reread = createReread(wouldLose);
+
+  async function confirm() {
+    setBusy(true);
+    setError(undefined);
+    try {
+      await props.onRemove(wouldLose() ? check()?.id : undefined);
+      props.onClose();
+    } catch (failure) {
+      setError(messageOf(failure));
+      setBusy(false);
+      void refetch();
+    }
+  }
+
+  return (
+    <Dialog
+      title={`Remove “${props.name}” from Feresa?`}
+      error={error()}
+      busy={busy()}
+      onClose={props.onClose}
+      actions={
+        <>
+          <Button disabled={busy()} onClick={props.onClose}>
+            Cancel
+          </Button>
+          <span class="dialog-danger">
+            <Button disabled={busy() || reread()} onClick={() => void confirm()}>
+              {wouldLose() ? "Remove anyway" : "Remove project"}
+            </Button>
+          </span>
+        </>
+      }
+    >
+      <p>Its sessions, their chats and their temp files are removed from Feresa. {KEPT}</p>
+      <Show when={wouldLose()}>
+        <p class="dialog-made-label">In those temp files, saved nowhere else:</p>
+        <ul class="dialog-made">
+          <For each={lost()}>
+            {(one) => (
+              <li title={one.path}>
+                <span class="dialog-made-name">{nameOf(one.path)}</span>
+                <span class="dialog-made-lost">{lostIn(one)}</span>
+              </li>
+            )}
+          </For>
+        </ul>
+      </Show>
+      <Show when={staying().length > 0}>
+        <p class="dialog-made-label">Not removed:</p>
+        <ul class="dialog-made">
+          <For each={staying()}>
+            {(one) => (
+              <li>
+                <span class="dialog-made-name">
+                  {one.path}
+                  <span class="dialog-made-stays"> stays: {one.stays}</span>
+                </span>
+              </li>
+            )}
+          </For>
+        </ul>
+      </Show>
+    </Dialog>
+  );
+}
 
 /**
  * Deleting a session: says what goes with it and what would be lost. A press before the check
@@ -227,17 +314,7 @@ export function DeleteSessionDialog(props: {
   };
   const failed = () => (check.state === "errored" ? messageOf(check.error) : unreadable());
 
-  const opened = Date.now();
-  const [reread, setReread] = createSignal(false);
-  createEffect(
-    on(wouldLose, (loses) => {
-      const swapped = loses && Date.now() - opened >= AIMED_MS;
-      setReread(swapped);
-      if (!swapped) return;
-      const timer = setTimeout(() => setReread(false), REREAD_MS);
-      onCleanup(() => clearTimeout(timer));
-    }),
-  );
+  const reread = createReread(wouldLose);
 
   function confirm() {
     props.onDelete({

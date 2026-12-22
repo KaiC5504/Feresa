@@ -4,6 +4,7 @@
 
 mod reader;
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
 use anyhow::anyhow;
@@ -13,7 +14,7 @@ use feresa_protocol::SessionId;
 use crate::Core;
 use crate::commands::{Shell, split};
 use crate::made::{CLAUDES_OWN, Kind, list, present};
-use crate::store::{made as store, projects, sessions};
+use crate::store::{made as store, projects, refused, sessions};
 use crate::worktrees::path_key;
 pub(crate) use reader::Added;
 use reader::Reader;
@@ -57,7 +58,13 @@ impl Folder {
             }
             Whose::StillUsed => format!("this session still uses {path}"),
         };
-        refusal(&why)
+        let refusal = refusal(&why);
+        match self.whose {
+            Whose::AProject | Whose::Unknown => format!(
+                "{refusal} If the owner wants the folder gone, ask_to_delete shows them a card to delete it from."
+            ),
+            _ => refusal,
+        }
     }
 }
 
@@ -81,6 +88,8 @@ struct Protected {
     branches: Vec<String>,
     /// What `$TEMP` is for the session's commands.
     temp: Option<PathBuf>,
+    /// The folders the command would have deleted whole, each by its name.
+    wanted: RefCell<Vec<PathBuf>>,
 }
 
 impl Protected {
@@ -152,20 +161,33 @@ impl Protected {
             own,
             branches,
             temp,
+            wanted: RefCell::default(),
         })
     }
 }
 
-/// Why the session's chat must not run the command it is about to.
+/// Why the session's chat must not run the command it is about to. The folders it would have
+/// deleted are kept, so that finishing the session can name those still there.
 pub(crate) async fn refuses(core: &Core, id: &SessionId, ask: &HookAsk) -> Option<String> {
     let command = ask.input.get("command")?.as_str()?.to_owned();
     let shell = Shell::of(&ask.tool);
     let cwd = ask.cwd.to_string_lossy().into_owned();
     let judged = match Protected::read(core, id).await {
         Ok(protected) => {
-            tokio::task::spawn_blocking(move || judge(&command, shell, &cwd, &protected))
-                .await
-                .map_err(anyhow::Error::from)
+            let judged = tokio::task::spawn_blocking(move || {
+                let refusal = judge(&command, shell, &cwd, &protected);
+                (refusal, protected.wanted.into_inner())
+            });
+            judged.await.map_err(anyhow::Error::from)
+        }
+        Err(err) => Err(err),
+    };
+    let judged = match judged {
+        Ok((refusal, wanted)) => {
+            if refusal.is_some() && !wanted.is_empty() {
+                keep(core, id, wanted).await;
+            }
+            Ok(refusal)
         }
         Err(err) => Err(err),
     };
@@ -177,8 +199,20 @@ pub(crate) async fn refuses(core: &Core, id: &SessionId, ask: &HookAsk) -> Optio
     })
 }
 
-/// The worktrees a command adds. A name the text does not tell is left out, so that nobody else's
-/// is taken for the command's.
+async fn keep(core: &Core, id: &SessionId, wanted: Vec<PathBuf>) {
+    let own = id.clone();
+    let kept = core.store.call(move |db| {
+        for folder in &wanted {
+            refused::add(db, &own, folder)?;
+        }
+        Ok(())
+    });
+    if let Err(err) = kept.await {
+        tracing::error!(session = %id.0, "keeping what a command would delete failed: {err:#}");
+    }
+}
+
+/// The worktrees a command adds, one whose name the text does not tell without any.
 pub(crate) fn worktrees_added(
     command: &str,
     shell: Shell,
@@ -231,6 +265,7 @@ mod tests {
             ],
             branches: vec!["issue-8".into(), "feat/x".into()],
             temp: Some(r"Q:\temps\aaa".into()),
+            ..Protected::default()
         }
     }
 
@@ -512,16 +547,56 @@ mod tests {
             ),
             [added("x-core", "x")]
         );
+        for unnamed in [
+            "git worktree add \"$W_UNSET\"",
+            "D=$(mktemp -d); git worktree add \"$D\"",
+            "git worktree add $(ls -d ../*)",
+        ] {
+            assert_eq!(bash(unnamed), [added("", "")], "{unnamed}");
+        }
         for nothing in [
             "git worktree list",
-            "git worktree add \"$W_UNSET\"",
-            "git worktree add $(ls -d ../*)",
-            "git worktree add .",
             "echo \"git worktree add ../x\"",
             "./add-worktrees.sh ../x",
             "git worktree remove ../x",
         ] {
             assert_eq!(bash(nothing), [], "{nothing}");
+        }
+    }
+
+    #[test]
+    fn the_folders_a_refused_command_names_are_kept() {
+        let wanted = |command: &str| {
+            let protected = in_a_worktree();
+            assert!(
+                judged(command, Shell::Bash, &protected).is_some(),
+                "{command}"
+            );
+            protected.wanted.into_inner()
+        };
+        let (owners, issue_8) = (r"Q:\Repos\owners", format!(r"{W}\issue-8"));
+        for command in [
+            "rm -rf ../../../owners",
+            "git worktree remove --force /q/Repos/owners",
+            "git worktree remove owners",
+            "bash -c 'rm -rf /q/Repos/owners'",
+        ] {
+            assert_eq!(wanted(command), [Path::new(owners)], "{command}");
+        }
+        assert_eq!(
+            wanted("rm -rf ../issue-8 /q/Repos/other; ls; rm -r /q/Repos/owners"),
+            [&issue_8, r"Q:\Repos\other", owners].map(PathBuf::from)
+        );
+        for command in [
+            "rm -rf ..",
+            "rm -rf /q/Repos/*",
+            "rm -rf ../issue-8/target",
+            "mv /q/Repos/owners ../x",
+            "git worktree move /q/Repos/owners ../x",
+            "rm -rf /q/Repos/app",
+            "git -C ../issue-8 reset --hard",
+        ] {
+            assert_eq!(wanted(command), [] as [&Path; 0], "{command}");
         }
     }
 

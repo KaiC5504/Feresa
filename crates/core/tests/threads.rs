@@ -2787,6 +2787,7 @@ async fn deleting_a_session_or_project_deletes_its_images() {
     assert!(images.join(&thread.id.0).is_dir());
     a.call::<ProjectRemove>(ProjectRemoveParams {
         project_id: h.session.project_id.clone(),
+        agreed: None,
     })
     .await
     .unwrap();
@@ -4589,6 +4590,7 @@ async fn a_project_has_the_commands_claude_last_listed_in_any_of_its_chats() {
 
     a.call::<ProjectRemove>(ProjectRemoveParams {
         project_id: project.clone(),
+        agreed: None,
     })
     .await
     .unwrap();

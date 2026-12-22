@@ -463,6 +463,7 @@ async fn project_add_list_remove_round_trip() {
     let removed = a
         .call::<ProjectRemove>(ProjectRemoveParams {
             project_id: project.id.clone(),
+            agreed: None,
         })
         .await;
     assert_eq!(removed.unwrap(), Empty {});
@@ -480,6 +481,7 @@ async fn project_add_list_remove_round_trip() {
     let again = a
         .call::<ProjectRemove>(ProjectRemoveParams {
             project_id: project.id,
+            agreed: None,
         })
         .await;
     assert_code(again, ErrorCode::NotFound);
@@ -1618,6 +1620,7 @@ async fn deleting_a_project_removes_its_sessions_and_threads() {
 
     a.call::<ProjectRemove>(ProjectRemoveParams {
         project_id: project.id.clone(),
+        agreed: None,
     })
     .await
     .unwrap();

@@ -237,11 +237,32 @@ fn a_question_without_words_still_has_a_title() {
 }
 
 #[test]
+fn an_ask_to_delete_is_named_by_how_many_folders_it_shows() {
+    let named = |status, folders: &[&str]| {
+        let folders = folders.iter().map(|one| (*one).to_owned()).collect();
+        let body = ItemBody::DeleteAsk { folders, status };
+        rows(&[item("d", body)], &place()).remove(0).title
+    };
+    let working = "Looking at the folders to delete";
+    assert_eq!(named(StepStatus::Running, &[]), working);
+    assert_eq!(
+        named(StepStatus::Failed, &[]),
+        "No folder to delete was shown"
+    );
+    assert_eq!(named(StepStatus::Done, &["a"]), "Asks to delete a folder");
+    assert_eq!(
+        named(StepStatus::Done, &["a", "b"]),
+        "Asks to delete 2 folders"
+    );
+}
+
+#[test]
 fn a_finish_check_is_named_by_what_it_found() {
     let named = |status| {
         let body = ItemBody::SafeToRemove {
             summary: "The queue is fixed.".into(),
             facts: Vec::new(),
+            still_here: Vec::new(),
             status,
         };
         let row = rows(&[item("f", body)], &place()).remove(0);

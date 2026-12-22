@@ -25,7 +25,7 @@ import { MoveDialog } from "./devices/MoveDialog";
 import { whenStopped } from "./devices/words";
 import { AddProject } from "./flows/AddProject";
 import { ConnectionBanner } from "./flows/ConnectionBanner";
-import { ConfirmDialog, DeleteSessionDialog, KEPT, RenameDialog } from "./flows/Dialog";
+import { ConfirmDialog, DeleteSessionDialog, RemoveProjectDialog, RenameDialog } from "./flows/Dialog";
 import { EmptyState, LoadingState } from "./flows/EmptyState";
 import { Menu, type MenuEntry, type Point } from "./flows/Menu";
 import { agentNames, createNewChat, createNewTerminal, newTabEntries } from "./flows/NewChat";
@@ -1219,11 +1219,10 @@ export function App(props: {
               />
             );
           return (
-            <ConfirmDialog
-              title={`Remove “${ask.project.name}” from Feresa?`}
-              body={`Its sessions and their chats are removed from Feresa. ${KEPT}`}
-              action="Remove project"
-              onConfirm={() => state.removeProject(ask.project.id)}
+            <RemoveProjectDialog
+              name={ask.project.name}
+              check={() => state.removeProjectCheck(ask.project.id)}
+              onRemove={(agreed) => state.removeProject(ask.project.id, agreed)}
               onClose={close}
             />
           );

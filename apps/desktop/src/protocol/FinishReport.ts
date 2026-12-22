@@ -8,4 +8,9 @@ left: Array<string>,
 /**
  * What Feresa found and removed.
  */
-facts: Array<string>, };
+facts: Array<string>, 
+/**
+ * Folders Claude was stopped from deleting that are still there. They keep no session from
+ * being safe to remove.
+ */
+still_here?: Array<string>, };

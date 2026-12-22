@@ -2,6 +2,7 @@
 //! for temporary files. A folder counts only when it is certain that the session made it, as
 //! these are what goes with the session.
 
+pub(crate) mod asked;
 mod remove;
 
 use std::collections::{HashMap, HashSet};
@@ -9,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use feresa_agents::driver::HookAsk;
+use feresa_agents::driver::{HookAsk, HookPoint};
 use feresa_protocol::{Session, SessionId, ThreadId};
 use serde_json::Value;
 
@@ -20,8 +21,9 @@ use crate::load::drive_of;
 use crate::store::made as store;
 pub use crate::store::made::Kind;
 use crate::worktrees::path_key;
+use remove::holds;
 pub use remove::{Agreed, Outcome, Scope, Why, remove};
-pub(crate) use remove::{Found, found, kept_by, remove_alone};
+pub(crate) use remove::{Found, drop_temp, found, in_temp, kept_by, remove_alone};
 
 /// Holds the session's id, in git's own folder for a worktree the session made.
 const MARK: &str = "feresa-session";
@@ -155,7 +157,7 @@ pub(crate) async fn size(folder: &Path, limit: Duration) -> Option<u64> {
     tokio::time::timeout(limit, counted).await.ok()?.ok()
 }
 
-/// The shell commands running now that add a worktree by its name.
+/// The shell commands running now that add a worktree.
 #[derive(Default)]
 pub(crate) struct Commands(Mutex<Vec<Running>>);
 
@@ -179,13 +181,16 @@ pub(crate) struct Listed {
 }
 
 impl Listed {
+    /// Whether one of the commands gives this folder or branch by its name.
     fn named_by(&self, adds: &[Added]) -> bool {
         let folder = self.path.file_name().unwrap_or_default().to_string_lossy();
-        adds.iter().any(|added| {
-            let in_folder = |name: &String| name.to_lowercase() == folder.to_lowercase();
-            added.folder.as_ref().is_none_or(in_folder)
-                && (added.branch.is_none() || added.branch == self.branch)
-        })
+        adds.iter()
+            .filter(|added| !added.is_unnamed())
+            .any(|added| {
+                let in_folder = |name: &String| name.to_lowercase() == folder.to_lowercase();
+                added.folder.as_ref().is_none_or(in_folder)
+                    && (added.branch.is_none() || added.branch == self.branch)
+            })
     }
 }
 
@@ -237,13 +242,23 @@ impl Commands {
             let Some(ended) = at.map(|at| running.swap_remove(at)) else {
                 return;
             };
-            let mut added = listed.unwrap_or_default();
+            let mut new = listed.unwrap_or_default();
             if was_in_the_way(&ask.output) {
-                added.clear();
+                new.clear();
             }
-            added.retain(|worktree| {
-                !ended.others.contains(&worktree.key) && worktree.named_by(&ended.adds)
-            });
+            new.retain(|worktree| !ended.others.contains(&worktree.key));
+            let (mut added, unnamed): (Vec<_>, Vec<_>) = new
+                .into_iter()
+                .partition(|worktree| worktree.named_by(&ended.adds));
+            if ended.adds.iter().any(Added::is_unnamed) {
+                let temp = path_key(&temp_dir(core, &ended.session));
+                let only = the_unnamed(&ended, unnamed, &mut running);
+                added.extend(only.filter(|one| {
+                    // The command's own can be gone again, or be in another repository.
+                    let is_its = holds(&temp, &one.key) || says_it_added(&ask.output, one);
+                    is_its && ask.point == HookPoint::AfterTool && !said_fatal(&ask.output)
+                }));
+            }
             added.retain(|worktree| {
                 let shared = running.iter().any(|other| {
                     other.session != ended.session
@@ -290,14 +305,53 @@ impl Commands {
     }
 }
 
+/// The worktree of a command that does not tell its name: the only new one that no other session's
+/// command names, while none of those adds one without a name too.
+fn the_unnamed(ended: &Running, mut new: Vec<Listed>, running: &mut [Running]) -> Option<Listed> {
+    let mut theirs = running
+        .iter_mut()
+        .filter(|one| one.session != ended.session);
+    let mut unsure = false;
+    for other in theirs.by_ref() {
+        new.retain(|worktree| {
+            other.others.contains(&worktree.key) || !worktree.named_by(&other.adds)
+        });
+        if other.adds.iter().any(Added::is_unnamed) {
+            unsure = true;
+            // Nor may the other take it for its own when it ends.
+            other.others.extend(new.iter().map(|one| one.key.clone()));
+        }
+    }
+    let only = new.pop().filter(|_| new.is_empty() && !unsure)?;
+    Some(only)
+}
+
+fn said_fatal(output: &Value) -> bool {
+    says(output, &|line| line.starts_with("fatal:"))
+}
+
+/// Whether git told of adding a worktree on this one's branch, as no two are on the same.
+fn says_it_added(output: &Value, worktree: &Listed) -> bool {
+    worktree.branch.as_ref().is_some_and(|branch| {
+        let branch = format!("'{branch}'");
+        says(output, &|line| {
+            line.starts_with("Preparing worktree (") && line.contains(&branch)
+        })
+    })
+}
+
 /// Whether git refused to add a worktree as its folder or branch was there already: one that
 /// showed up meanwhile is then someone else's.
 fn was_in_the_way(output: &Value) -> bool {
+    says(output, &|line| {
+        line.starts_with("fatal:") && line.contains(" already ")
+    })
+}
+
+fn says(output: &Value, what: &dyn Fn(&str) -> bool) -> bool {
     match output {
-        Value::String(text) => text
-            .lines()
-            .any(|line| line.trim_start().starts_with("fatal:") && line.contains(" already ")),
-        Value::Object(fields) => fields.values().any(was_in_the_way),
+        Value::String(text) => text.lines().any(|line| what(line.trim_start())),
+        Value::Object(fields) => fields.values().any(|field| says(field, what)),
         _ => false,
     }
 }

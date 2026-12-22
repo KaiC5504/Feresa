@@ -3,8 +3,10 @@ import { ConnectionContext } from "../client/connection";
 import { createFakeConnection, type FakeConnection } from "../client/fake";
 import { CHAT_THREAD_ID, chatFixtures, chatSnapshot } from "../dev/chatFixtures";
 import type { AccountKind } from "../protocol/AccountKind";
+import type { FolderCheck } from "../protocol/FolderCheck";
 import type { Item } from "../protocol/Item";
 import type { ItemBody } from "../protocol/ItemBody";
+import type { MadeSize } from "../protocol/MadeSize";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
 import type { ThreadMeta } from "../protocol/ThreadMeta";
 import { ChatView } from "./ChatView";
@@ -59,6 +61,8 @@ export function renderChat(
     workdir?: string;
     meta?: Partial<ThreadMeta>;
     drafts?: DraftsEnv;
+    folders?: FolderCheck[];
+    folderSizes?: MadeSize[];
   } = {},
 ) {
   const seed = chatFixtures({ count: options.count ?? 40 });
@@ -70,7 +74,7 @@ export function renderChat(
   }
   const snapshot = seed.snapshots[CHAT_THREAD_ID]!;
   snapshot.meta = { ...snapshot.meta, ...options.meta };
-  const conn: FakeConnection = createFakeConnection(seed);
+  const conn: FakeConnection = createFakeConnection({ ...seed, folders: options.folders, folderSizes: options.folderSizes });
   let seq = 0;
   let store: ThreadStore | undefined;
   const hold = (open: ThreadStore) => {

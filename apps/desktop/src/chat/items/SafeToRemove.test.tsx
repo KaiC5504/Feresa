@@ -54,6 +54,17 @@ describe("the card of a session that is safe to remove", () => {
     expect(card.queryByText(/Safe to remove/)).toBeNull();
   });
 
+  it("names the folders still here, each with its own button", async () => {
+    const here = { ...report("r", "done") };
+    here.body = { ...here.body, still_here: ["D:\\r\\owners"] } as typeof here.body;
+    const { row, setMarked } = await show([here]);
+    const card = row("r");
+    card.getByText("Still here, not known to be this session's:");
+    card.getByText("D:\\r\\owners");
+    setMarked(false);
+    expect(card.queryByText("D:\\r\\owners")).toBeNull();
+  });
+
   it("is only the last one when the session was checked twice", async () => {
     const { row } = await show([report("first", "done"), report("second", "done")]);
     row("first").getByText("Changed since this check");
