@@ -5,6 +5,9 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+use std::{process, thread};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -13,6 +16,11 @@ use windows::Win32::Security::Cryptography::{
     CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
 };
 use windows::core::PCWSTR;
+
+const TRIES: u32 = 5;
+const TRY_EVERY: Duration = Duration::from_millis(50);
+/// Far longer than any save takes.
+const LEFT_BEHIND_AFTER: Duration = Duration::from_secs(600);
 
 /// A cookie as the DevTools protocol lists it. It signs the owner in, so printing it shows nothing of
 /// it and it is not `Serialize`: that keeps it out of logs and of anything sent to the interface.
@@ -75,7 +83,7 @@ pub fn set_params(cookie: &Cookie) -> Value {
     if !ends_with_browser(cookie) {
         params["expires"] = from["expires"].clone();
     }
-    for key in ["sameSite", "partitionKey"] {
+    for key in ["sameSite", "partitionKey", "sourceScheme", "sourcePort"] {
         if let Some(value) = from.get(key) {
             params[key] = value.clone();
         }
@@ -89,6 +97,7 @@ pub fn save(path: &Path, cookies: &[Cookie]) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
+    clear_left_behind(path);
     let temp = beside(path);
     let written = write_through(&temp, &sealed).and_then(|()| fs::rename(&temp, path));
     if written.is_err() {
@@ -97,19 +106,73 @@ pub fn save(path: &Path, cookies: &[Cookie]) -> io::Result<()> {
     written
 }
 
-/// A missing file holds no cookies; any other failure is `Unreadable`.
+/// A missing file holds no cookies; any other failure is `Unreadable`, and then `set_aside` comes
+/// before the next save.
 pub fn load(path: &Path) -> Result<Vec<Cookie>, Unreadable> {
-    let sealed = match fs::read(path) {
+    let sealed = match patiently(|| fs::read(path)) {
         Ok(sealed) => sealed,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(_) => return Err(Unreadable),
     };
-    let plain = unseal(&sealed).map_err(|_| Unreadable)?;
-    serde_json::from_slice(&plain).map_err(|_| Unreadable)
+    let mut plain = unseal(&sealed).map_err(|_| Unreadable)?;
+    let cookies = serde_json::from_slice(&plain).map_err(|_| Unreadable);
+    wipe(&mut plain);
+    cookies
 }
 
+/// Moves an unreadable file out of the way of the next save, over the one set aside before it. When
+/// this fails the file is still in place, and a save would destroy it.
+pub fn set_aside(path: &Path) -> io::Result<()> {
+    match patiently(|| fs::rename(path, aside(path))) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        moved => moved,
+    }
+}
+
+/// Where `set_aside` puts it. It may still hold sign-ins, so clearing cookies has to delete it too.
+pub fn aside(path: &Path) -> PathBuf {
+    path.with_extension("unreadable.bin")
+}
+
+/// Tries again for a moment: a virus scanner or a backup program can hold a file that long.
+fn patiently<T>(mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    for _ in 0..TRIES {
+        match attempt() {
+            Err(err) if err.kind() != io::ErrorKind::NotFound => thread::sleep(TRY_EVERY),
+            done => return done,
+        }
+    }
+    attempt()
+}
+
+/// A name no other save uses: during an update the old window and the new one both save.
 fn beside(path: &Path) -> PathBuf {
-    path.with_extension("tmp")
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    path.with_extension(format!(
+        "{}.{}.tmp",
+        process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
+/// Deletes the temp files of saves whose program died. A young one may be another window's save.
+fn clear_left_behind(path: &Path) {
+    let (Some(dir), Some(stem)) = (path.parent(), path.file_stem()) else {
+        return;
+    };
+    let ours = format!("{}.", stem.to_string_lossy());
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let is_old = || {
+            let made = entry.metadata().and_then(|meta| meta.modified()).ok();
+            made.and_then(|made| made.elapsed().ok())
+                .is_some_and(|age| age > LEFT_BEHIND_AFTER)
+        };
+        if name.starts_with(&ours) && name.ends_with(".tmp") && is_old() {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// On the disk before the rename, or a power cut could leave the new name on an empty file.
@@ -162,23 +225,50 @@ fn blob(bytes: &[u8]) -> io::Result<CRYPT_INTEGER_BLOB> {
     })
 }
 
-/// Copies what Windows allocated and frees it.
+/// Copies what Windows allocated, then wipes and frees it.
 ///
 /// # Safety
 /// `out` must come from a call of the two above that succeeded, and be taken once.
 unsafe fn take(out: CRYPT_INTEGER_BLOB) -> Vec<u8> {
     unsafe {
-        let bytes = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
+        let theirs = std::slice::from_raw_parts_mut(out.pbData, out.cbData as usize);
+        let bytes = theirs.to_vec();
+        wipe(theirs);
         LocalFree(Some(HLOCAL(out.pbData.cast())));
         bytes
     }
 }
 
+/// Volatile, since the compiler drops ordinary writes to memory that is about to be freed.
+fn wipe(bytes: &mut [u8]) {
+    for byte in bytes {
+        // SAFETY: `byte` is a valid, exclusive reference.
+        unsafe { std::ptr::write_volatile(byte, 0) };
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::time::SystemTime;
+
     use serde_json::json;
 
     use super::*;
+
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Opens the file the way a program that shares it with nobody does.
+    fn hold(path: &Path) -> File {
+        File::options().read(true).share_mode(0).open(path).unwrap()
+    }
 
     fn cookie(changes: Value) -> Cookie {
         let mut cookie = json!({
@@ -220,7 +310,7 @@ mod tests {
                 .any(|part| part == text.as_bytes());
             assert!(!found, "{text} can be read in the file");
         }
-        assert!(!beside(&path).exists());
+        assert_eq!(names_in(path.parent().unwrap()), ["sign-ins.bin"]);
 
         save(&path, &[]).unwrap();
         assert_eq!(load(&path).unwrap(), []);
@@ -263,9 +353,117 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sign-ins.bin");
         save(&path, &some()).unwrap();
-        fs::create_dir(beside(&path)).unwrap();
+        let held = hold(&path);
         assert!(save(&path, &[]).is_err());
+        drop(held);
         assert_eq!(load(&path).unwrap(), some());
+        assert_eq!(names_in(dir.path()), ["sign-ins.bin"]);
+    }
+
+    #[test]
+    fn a_save_onto_a_folder_fails_and_leaves_nothing_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sign-ins.bin");
+        fs::create_dir(&path).unwrap();
+        assert!(save(&path, &some()).is_err());
+        assert_eq!(names_in(dir.path()), ["sign-ins.bin"]);
+    }
+
+    #[test]
+    fn two_savers_at_once_never_leave_half_a_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sign-ins.bin");
+        let list = |len: usize| -> Vec<Cookie> {
+            (0..len)
+                .map(|n| cookie(json!({ "name": format!("made-up-{n}") })))
+                .collect()
+        };
+        let lists = [list(3), list(300)];
+        save(&path, &lists[0]).unwrap();
+        thread::scope(|scope| {
+            let savers = lists.each_ref().map(|list| {
+                let path = &path;
+                scope.spawn(move || {
+                    for _ in 0..100 {
+                        save(path, list).unwrap();
+                    }
+                })
+            });
+            while savers.iter().any(|saver| !saver.is_finished()) {
+                let loaded = load(&path).expect("a whole file at every moment");
+                assert!(lists.contains(&loaded), "{} cookies", loaded.len());
+            }
+        });
+        assert_eq!(names_in(dir.path()), ["sign-ins.bin"]);
+    }
+
+    #[test]
+    fn a_save_clears_what_a_dead_one_left_and_nothing_in_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let long_ago = SystemTime::now() - LEFT_BEHIND_AFTER * 2;
+        for (name, made) in [
+            ("sign-ins.11.0.tmp", long_ago),
+            ("sign-ins.22.0.tmp", SystemTime::now()),
+            ("feresa.db.11.tmp", long_ago),
+        ] {
+            let file = File::create(dir.path().join(name)).unwrap();
+            file.set_modified(made).unwrap();
+        }
+        save(&dir.path().join("sign-ins.bin"), &some()).unwrap();
+        assert_eq!(
+            names_in(dir.path()),
+            ["feresa.db.11.tmp", "sign-ins.22.0.tmp", "sign-ins.bin"]
+        );
+    }
+
+    #[test]
+    fn a_file_held_for_a_moment_still_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sign-ins.bin");
+        save(&path, &some()).unwrap();
+        let held = hold(&path);
+        thread::scope(|scope| {
+            scope.spawn(move || {
+                thread::sleep(Duration::from_millis(60));
+                drop(held);
+            });
+            assert_eq!(load(&path).unwrap(), some());
+        });
+    }
+
+    #[test]
+    fn an_unreadable_file_set_aside_outlives_the_next_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sign-ins.bin");
+        for damaged in ["first", "second"] {
+            fs::write(&path, damaged).unwrap();
+            assert_eq!(load(&path), Err(Unreadable));
+            set_aside(&path).unwrap();
+            save(&path, &some()).unwrap();
+            assert_eq!(fs::read_to_string(aside(&path)).unwrap(), damaged);
+            assert_eq!(load(&path).unwrap(), some());
+        }
+        assert_eq!(
+            names_in(dir.path()),
+            ["sign-ins.bin", "sign-ins.unreadable.bin"]
+        );
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_set_aside_says_so_and_a_missing_one_is_fine() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sign-ins.bin");
+        set_aside(&path).unwrap();
+        save(&path, &some()).unwrap();
+        let _held = hold(&path);
+        assert!(set_aside(&path).is_err());
+    }
+
+    #[test]
+    fn wiped_bytes_are_zero() {
+        let mut bytes = *b"made-up-value";
+        wipe(&mut bytes);
+        assert_eq!(bytes, [0; 13]);
     }
 
     #[test]
@@ -323,6 +521,14 @@ mod tests {
         let params = set_params(&cookie(json!({ "sameSite": "None" })));
         assert_eq!(params["sameSite"], "None");
         assert_eq!(set_params(&cookie(json!({}))).get("sameSite"), None);
+    }
+
+    #[test]
+    fn the_scheme_and_port_it_came_from_are_kept() {
+        let from = json!({ "sourceScheme": "NonSecure", "sourcePort": 5173 });
+        let params = set_params(&cookie(from));
+        assert_eq!(params["sourceScheme"], "NonSecure");
+        assert_eq!(params["sourcePort"], 5173);
     }
 
     #[test]
