@@ -28,17 +28,22 @@ const shapes: Record<MarkState, () => JSX.Element> = {
     </>
   ),
   needs_you: () => <path d="M9.8 1.6A6.6 6.6 0 1 0 14.4 10.4A5.6 5.6 0 0 1 9.8 1.6Z" />,
-  finished: () => <circle cx="8" cy="8" r="5" />,
+  finished: () => (
+    <>
+      <circle cx="8" cy="8" r="4.1" />
+      <ellipse class="status-mark-line" cx="8" cy="8" rx="7.8" ry="2.5" transform="rotate(-24 8 8)" />
+    </>
+  ),
   failed: () => (
     <>
       <path d="M5.4 5.8C6.28 8.67 7.33 9.72 10.2 10.6C7.33 11.48 6.28 12.53 5.4 15.4C4.52 12.53 3.47 11.48 0.6 10.6C3.47 9.72 4.52 8.67 5.4 5.8Z" />
-      <path class="status-mark-trail" d="M9.6 6.4L14 2M7.4 4.8L9.6 2.6M11.2 8.6L13.4 6.4" />
+      <path class="status-mark-line" d="M9.6 6.4L14 2M7.4 4.8L9.6 2.6M11.2 8.6L13.4 6.4" />
     </>
   ),
   idle: () => <circle cx="8" cy="8" r="2.2" />,
 };
 
-/** A session's or chat's status as the night sky: twinkling stars, a moon, a full moon, a falling star, a point. */
+/** A session's or chat's status as the night sky: twinkling stars, a moon, a ringed planet, a falling star, a point. */
 export function StatusMark(props: {
   status: SessionStatus;
   unread?: boolean;

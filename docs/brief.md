@@ -40,7 +40,7 @@ Island (§6), dark only, plain greys, colour only for meaning, blue always means
 - Motion: no bounce in a dev tool; panels ease on `cubic-bezier(0.22, 1, 0.36, 1)` over 420 ms; animations for new work can come from the Bencho MCP.
 - Icons: outline, fixed 16 px so they land on device pixels at 150 %.
 - Stars: a faint, still white scatter over the whole window, a constellation at the top of the sidebar, beside the New session title and above every empty page, and a shooting star when a session finishes. Primary buttons, Send, Stop and Update are dark grey `#333333` with a hairline, a small constellation and edge stars; other buttons keep their grey with fainter stars. Nothing is tinted.
-- Status marks on session rows, folded projects and chat tabs, one each: twinkling Frost stars running, a yellow moon needs you, a white full moon finished and not seen, a red falling star failed, a grey point idle (§6).
+- Status marks on session rows, folded projects and chat tabs, one each: twinkling Frost stars running, a yellow moon needs you, a white ringed planet finished and not seen, a red falling star failed, a grey point idle (§6).
 - App icon: the fin over one straight line at every size, no tile, black on a light taskbar and white on a dark one (§7).
 
 ## Still open
