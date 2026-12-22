@@ -1,5 +1,6 @@
 //! Moving a session to another of the owner's devices.
 
+mod exchange;
 pub mod work;
 
 use std::path::Path;

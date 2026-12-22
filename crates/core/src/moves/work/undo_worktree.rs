@@ -11,9 +11,10 @@ use super::mark::{self, Step};
 use super::packing::Bench;
 use super::refs::{head_of, moved_by, value_of};
 use super::refusals::unfinished;
-use super::swap::{Git, files_in, index_lock, patiently, release_index};
+use super::swap::{Git, files_in, index_lock, release_index};
 use super::undoing::{Undone, put_branch_back, put_long_paths_back, stays, the_folder};
 use super::{common_dir, files_of};
+use crate::moves::exchange::patiently;
 use crate::worktrees;
 
 pub(super) async fn undo_worktree(undo: &WorkUndo, undone: &mut Undone) -> anyhow::Result<()> {

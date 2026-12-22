@@ -6,6 +6,7 @@
     reason = "in a test, a pipe end one of these takes only delays a child's exit"
 )]
 
+mod meanwhile;
 mod owner;
 
 use std::collections::BTreeMap;

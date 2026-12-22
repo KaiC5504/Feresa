@@ -5,17 +5,14 @@ use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use anyhow::Context;
 
 use super::packing::Bench;
 use super::{line, text};
 use crate::git;
-
-/// A virus scanner or an indexer opens a file for a moment after it is written.
-const ATTEMPTS: u32 = 10;
-const RETRY_PAUSE: Duration = Duration::from_millis(100);
+use crate::moves::exchange::{has_links, hold, patiently, put, there};
 
 type Stamp = Option<(SystemTime, u64)>;
 
@@ -60,7 +57,7 @@ pub(super) async fn swap(
     write: &[String],
     delete: &[String],
 ) -> anyhow::Result<()> {
-    let mut scratch = Scratch::new(&bench.git_dir, folder, id)?;
+    let mut scratch = Scratch::new(&bench.git_dir, folder, id).await?;
     let new = scratch.dir.join("new");
     std::fs::create_dir(&new)?;
     bench.write_into(&new, tree, write).await?;
@@ -85,23 +82,33 @@ async fn exchange(
     let was = stamps.of(path);
     let unchanged = || stamps.check(folder, path);
     unchanged()?;
+    // Until the file is deleted, so no program can still write to it by then.
+    let mut held = None;
     if was.is_some() {
-        patiently(unchanged, || std::fs::rename(&file, &old))
+        let set_aside = || {
+            // A handle from the last attempt would keep this one out as well.
+            held = None;
+            held = hold(&file)?;
+            std::fs::rename(&file, &old)
+        };
+        patiently(unchanged, set_aside)
             .await
             .with_context(|| format!("changing {path}"))?;
         if stamp(&old) != was {
-            scratch.give_back(&file)?;
+            drop(held);
+            scratch.give_back(&file).await?;
             anyhow::bail!("{path} was changed at the same moment");
         }
     }
     if let Some(new) = new {
         let write = || {
             file.parent().map_or(Ok(()), std::fs::create_dir_all)?;
-            put(new, &file)
+            put(new, &file, scratch.links)
         };
         if let Err(err) = patiently(|| Ok(()), write).await {
+            drop(held);
             if was.is_some() {
-                scratch.give_back(&file)?;
+                scratch.give_back(&file).await?;
             }
             return Err(err.context(format!("writing {path}")));
         }
@@ -112,34 +119,20 @@ async fn exchange(
     Ok(())
 }
 
-/// Moves a file to where there is none.
-fn put(from: &Path, to: &Path) -> std::io::Result<()> {
-    match std::fs::hard_link(from, to) {
-        // A drive without hard links, where a rename would write over a file.
-        Err(err) if err.kind() != ErrorKind::AlreadyExists && !there(to) => {
-            std::fs::rename(from, to)
-        }
-        done => done,
-    }
-}
-
-fn there(file: &Path) -> bool {
-    file.symlink_metadata().is_ok()
-}
-
 const OLD: &str = "old";
 
 /// A folder on the same drive as the one being changed.
 struct Scratch {
     dir: PathBuf,
+    links: bool,
     /// It holds the only copy of something.
     keep: bool,
 }
 
 impl Scratch {
-    fn new(git_dir: &Path, folder: &Path, id: &str) -> anyhow::Result<Self> {
+    async fn new(git_dir: &Path, folder: &Path, id: &str) -> anyhow::Result<Self> {
         // A worktree's `.git` is a file, and linking to it works only within one drive.
-        let link = folder.join(".git");
+        let dot_git = folder.join(".git");
         for place in places(git_dir, folder) {
             let Some(dir) = (1..)
                 .map(|n| place.join(format!("{}{n}", prefix(id))))
@@ -148,9 +141,15 @@ impl Scratch {
                 continue;
             };
             std::fs::create_dir(&dir).with_context(|| format!("making {}", dir.display()))?;
-            let scratch = Self { dir, keep: false };
-            let probe = scratch.dir.join("probe");
-            if !link.is_file() || std::fs::hard_link(&link, &probe).is_ok() {
+            let mut scratch = Self {
+                dir,
+                links: false,
+                keep: false,
+            };
+            scratch.links = has_links(&scratch.dir)?;
+            let probe = scratch.dir.join("near");
+            let link = || std::fs::hard_link(&dot_git, &probe);
+            if !scratch.links || !dot_git.is_file() || patiently(|| Ok(()), link).await.is_ok() {
                 let _ = std::fs::remove_file(probe);
                 return Ok(scratch);
             }
@@ -158,19 +157,17 @@ impl Scratch {
         anyhow::bail!("there is no room beside {} to work in", folder.display())
     }
 
-    fn give_back(&mut self, file: &Path) -> anyhow::Result<()> {
+    async fn give_back(&mut self, file: &Path) -> anyhow::Result<()> {
         let old = self.dir.join(OLD);
-        if let Err(err) = put(&old, file) {
-            self.keep = true;
-            return Err(err).with_context(|| {
-                format!(
-                    "{} was changed twice at the same moment; what it held first is in {}",
-                    file.display(),
-                    old.display()
-                )
-            });
-        }
-        Ok(())
+        let back = patiently(|| Ok(()), || put(&old, file, self.links)).await;
+        self.keep = back.is_err();
+        back.with_context(|| {
+            format!(
+                "{} was changed twice at the same moment; what it held first is in {}",
+                file.display(),
+                old.display()
+            )
+        })
     }
 }
 
@@ -289,24 +286,6 @@ pub(super) fn release_index(git_dir: &Path, id: &str) -> anyhow::Result<()> {
     std::fs::remove_file(&ours).context("unlocking the index")
 }
 
-/// Tries for a while, as long as `check` holds.
-pub(super) async fn patiently(
-    check: impl Fn() -> anyhow::Result<()>,
-    mut attempt: impl FnMut() -> std::io::Result<()>,
-) -> anyhow::Result<()> {
-    for _ in 1..ATTEMPTS {
-        check()?;
-        match attempt() {
-            Err(err) if !matches!(err.kind(), ErrorKind::NotFound | ErrorKind::AlreadyExists) => {
-                tokio::time::sleep(RETRY_PAUSE).await;
-            }
-            done => return Ok(done?),
-        }
-    }
-    check()?;
-    Ok(attempt()?)
-}
-
 pub(super) fn remove_empty_parents(folder: &Path, path: &str) {
     for (end, _) in path.rmatch_indices('/') {
         if std::fs::remove_dir(folder.join(&path[..end])).is_err() {
@@ -388,18 +367,5 @@ mod tests {
         let now = bench.listing().await.unwrap();
         replace_index(&bench, "id", &next, &now).await.unwrap();
         assert_eq!(std::fs::read(&index).unwrap(), b"ours");
-    }
-
-    #[test]
-    fn a_file_is_never_put_over_another() {
-        let folder = tempfile::tempdir().unwrap();
-        let (from, to) = (folder.path().join("from"), folder.path().join("to"));
-        std::fs::write(&from, "ours").unwrap();
-        std::fs::write(&to, "theirs").unwrap();
-        assert!(put(&from, &to).is_err());
-        assert_eq!(std::fs::read(&to).unwrap(), b"theirs");
-        std::fs::remove_file(&to).unwrap();
-        put(&from, &to).unwrap();
-        assert_eq!(std::fs::read(&to).unwrap(), b"ours");
     }
 }

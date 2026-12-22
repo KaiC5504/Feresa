@@ -7,9 +7,10 @@ use anyhow::Context;
 use uuid::Uuid;
 
 use super::packing::Bench;
-use super::swap::{Git, files_in, patiently};
+use super::swap::{Git, files_in};
 use super::{FETCH, files_of, settled, text};
 use crate::git;
+use crate::moves::exchange::patiently;
 use crate::worktrees;
 
 /// Makes a project from a bundle packed with `whole`, as a clone would: `origin` with this
