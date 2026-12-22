@@ -1,4 +1,4 @@
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::net::Ipv4Addr;
 use std::path::{Component, Path, PathBuf, Prefix};
@@ -6,6 +6,9 @@ use std::path::{Component, Path, PathBuf, Prefix};
 use tauri::Url;
 
 use crate::picker::without_error_boxes;
+
+/// The parser takes the name `localhost` out of a `file:` address, and the server with it.
+const LOCALHOST: &str = "127.0.0.1";
 
 const SEARCH: &str = "https://www.google.com/search";
 
@@ -29,15 +32,24 @@ fn file(path: &Path) -> Option<Url> {
 
 /// `\\server\share\a.html` in any spelling Windows takes. Only the owner's own typing may open one.
 fn on_a_server(text: &str) -> Option<Url> {
-    let text = text.replace('/', r"\");
-    let path = text.strip_prefix(r"\\")?;
+    let turned = text.replace('/', r"\");
+    let path = turned.strip_prefix(r"\\")?;
     let long = path.starts_with(['?', '.'])
         && path
             .get(1..6)
             .is_some_and(|unc| unc.eq_ignore_ascii_case(r"\UNC\"));
     let path = if long { &path[6..] } else { path };
-    let mut names = path.split('\\').filter(|name| !name.is_empty());
-    let server = names.next().filter(|server| *server != ".")?;
+    let names: Vec<_> = path.split('\\').filter(|name| !name.is_empty()).collect();
+    let (server, names) = names.split_first()?;
+    // `//todo` is more likely a note than a server.
+    if *server == "." || (text.starts_with("//") && names.len() < 2) {
+        return None;
+    }
+    let server = if server.eq_ignore_ascii_case("localhost") {
+        LOCALHOST
+    } else {
+        server
+    };
     let mut url = Url::parse("file:///").ok()?;
     url.set_host(Some(server)).ok()?;
     url.path_segments_mut().ok()?.extend(names);
@@ -49,20 +61,32 @@ fn whole_address(text: &str) -> Option<Url> {
     match url.scheme() {
         "http" | "https" => Some(url),
         "about" if url.path().eq_ignore_ascii_case("blank") => Url::parse("about:blank").ok(),
-        "file" => {
-            // The parser drops the extra slashes of `file:////server/share`, and takes the server
-            // for a folder.
-            let rest = text.get("file:".len()..)?;
-            let url = if rest.replace('\\', "/").starts_with("////") {
-                Url::parse(&format!("file://{}", rest.trim_start_matches(['/', '\\']))).ok()?
-            } else {
-                url
-            };
-            let opens = url.host_str().is_some() || on_a_drive(&url.to_file_path().ok()?).is_some();
-            opens.then_some(url)
-        }
+        "file" => file_address(text),
         _ => None,
     }
+}
+
+fn file_address(text: &str) -> Option<Url> {
+    let after_scheme = text.get("file:".len()..)?;
+    let rest = after_scheme.trim_start_matches(['/', '\\']);
+    let mut spellings = vec![text.to_string()];
+    // The parser drops the extra slashes of `file:////server/share`, and takes the server for a
+    // folder.
+    if matches!(after_scheme.len() - rest.len(), 2 | 4..) {
+        spellings.push(format!("file://{rest}"));
+        let (server, path) = rest.split_at(rest.find(['/', '\\']).unwrap_or(rest.len()));
+        if server.eq_ignore_ascii_case("localhost") {
+            spellings.push(format!("file://{LOCALHOST}{path}"));
+        }
+    }
+    let opens = |url: &Url| {
+        let on_a_drive = |path: PathBuf| on_a_drive(&path).is_some();
+        url.host_str().is_some() || url.to_file_path().is_ok_and(on_a_drive)
+    };
+    spellings
+        .iter()
+        .filter_map(|spelling| Url::parse(spelling).ok())
+        .find(opens)
 }
 
 fn site(text: &str) -> Option<Url> {
@@ -117,6 +141,15 @@ pub fn stays_on_this_pc(url: &Url) -> bool {
     let Some(path) = url.to_file_path().ok().and_then(|path| on_a_drive(&path)) else {
         return false;
     };
+    // The browser engine loads what a shortcut points to, which can be on a server.
+    let is_shortcut = |name: &OsStr| {
+        name.to_string_lossy()
+            .to_ascii_lowercase()
+            .ends_with(".lnk")
+    };
+    if path.file_name().is_some_and(is_shortcut) {
+        return false;
+    }
     let mut links = Links::default();
     without_error_boxes(|| links.follow(&path)).is_some() && !links.ambiguous
 }
@@ -197,8 +230,21 @@ impl Links {
                 continue;
             }
             let target = fs::read_link(&real).ok()?;
-            let climbs = |part| matches!(part, Component::ParentDir | Component::RootDir);
-            if self.left < MAX_LINKS && !target.is_absolute() && target.components().any(climbs) {
+            // `\folder` on this drive and `\Device\Mup\server`, which is a server, look the same.
+            if target.has_root() && !target.is_absolute() {
+                return None;
+            }
+            let climbs = target
+                .components()
+                .filter(|part| *part == Component::ParentDir);
+            let climbs = climbs.count();
+            let folders_above = real.parent()?.ancestors().count() - 1;
+            // The letter of a drive made with `subst` stands for a folder, and `..` past the top
+            // of that drive climbs out of it.
+            if climbs > folders_above {
+                return None;
+            }
+            if self.left < MAX_LINKS && climbs > 0 {
                 self.ambiguous = true;
             }
             self.left = self.left.checked_sub(1)?;
@@ -220,6 +266,7 @@ mod tests {
     fn reads(rows: &[(&str, &str)]) {
         for (typed, address) in rows {
             assert_eq!(read(typed).as_str(), *address, "{typed}");
+            assert_eq!(read(address).as_str(), *address, "{typed}, read again");
         }
     }
 
@@ -290,11 +337,16 @@ mod tests {
             "D:a.html",
             r"\\?\GLOBALROOT\Device\Mup\server\a.html",
             r"\\.\pipe\a",
+            "//todo",
+            "//todo/later",
+            "//server/share/",
+            "// a comment/with/slashes",
             r"\\",
         ] {
             let url = read(text);
             assert_eq!(url.host_str(), Some("www.google.com"), "{text}");
             assert_eq!(url.path(), "/search", "{text}");
+            assert_eq!(read(url.as_str()), url, "{text}, read again");
             let asked: Vec<_> = url.query_pairs().collect();
             assert_eq!(asked, [("q".into(), text.into())], "{text}");
         }
@@ -325,6 +377,17 @@ mod tests {
             (r"\\server\a.html", "file://server/a.html"),
             (r"\\server", "file://server/"),
             ("file:////D:/a.html", "file:///D:/a.html"),
+            ("file://localhost/D:/a.html", "file:///D:/a.html"),
+            (r"\\localhost\share\a.html", "file://127.0.0.1/share/a.html"),
+            ("//LOCALHOST/share/a.html", "file://127.0.0.1/share/a.html"),
+            (
+                "file://localhost/share/a.html",
+                "file://127.0.0.1/share/a.html",
+            ),
+            (
+                "file:////localhost/share/a.html",
+                "file://127.0.0.1/share/a.html",
+            ),
             (
                 r#""\\nas.home\a b\r #1.html""#,
                 "file://nas.home/a%20b/r%20%231.html",
@@ -536,6 +599,61 @@ mod tests {
             assert_eq!(fs::read(&page).unwrap(), b"other", "{link}");
             assert_eq!(local_page(&repo, &format!("{link}/a.html")), None, "{link}");
             assert!(!stays(&page), "{link}");
+        }
+    }
+
+    #[test]
+    fn a_link_with_a_root_but_no_drive_is_refused() {
+        let (_dir, repo) = repo();
+        let docs = repo.join("docs");
+        let rooted =
+            PathBuf::from(r"\").join(docs.strip_prefix(docs.ancestors().last().unwrap()).unwrap());
+        symlink_dir(&rooted, repo.join("rooted")).unwrap();
+        assert!(!fs::read_link(repo.join("rooted")).unwrap().is_absolute());
+        assert_eq!(local_page(&repo, "rooted/a.html"), None);
+        assert!(!stays(&repo.join("rooted").join("a.html")));
+    }
+
+    /// The letter of a drive made with `subst` stands for a folder, which `..` can climb out of.
+    #[test]
+    fn a_link_that_climbs_past_the_top_of_its_drive_is_refused() {
+        let (_dir, repo) = repo();
+        let names = repo.strip_prefix(repo.ancestors().last().unwrap()).unwrap();
+        let above = names.components().count();
+        for (link, climbs) in [("top.html", above), ("past.html", above + 1)] {
+            let target = PathBuf::from(r"..\".repeat(climbs))
+                .join(names)
+                .join(r"docs\a.html");
+            link_file(target, repo.join(link));
+        }
+        opens(&repo, "top.html", "/docs/a.html");
+        assert_eq!(local_page(&repo, "past.html"), None);
+        assert!(!stays(&repo.join("past.html")));
+    }
+
+    /// A page that loads a shortcut gets what it points to, on a server too.
+    #[test]
+    fn a_page_may_not_load_a_windows_shortcut() {
+        let (_dir, repo) = repo();
+        let here = Url::from_file_path(&repo).unwrap();
+        for name in ["s.lnk", "S2.LNK", ".lnk", "hidden.lnk.js", "lnk"] {
+            fs::write(repo.join(name), "").unwrap();
+        }
+        let may_load =
+            |name: &str| stays_on_this_pc(&Url::parse(&format!("{here}/{name}")).unwrap());
+        for name in [
+            "s.lnk",
+            "S.LNK",
+            "s2.lnk",
+            "s%2elnk",
+            "s.ln%6B",
+            "s.lnk?v=1#x",
+            ".lnk",
+        ] {
+            assert!(!may_load(name), "{name}");
+        }
+        for name in ["hidden.lnk.js", "lnk"] {
+            assert!(may_load(name), "{name}");
         }
     }
 
