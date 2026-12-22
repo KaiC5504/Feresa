@@ -5,7 +5,7 @@
     "running": [
       { "kind": "chat", "name": "Review the diff", "can_wait": true, "can_stop": true },
       { "kind": "question", "name": "Fix the login", "can_wait": false, "can_stop": true },
-      { "kind": "background_agent", "name": "Find the callers", "can_wait": true, "can_stop": true },
+      { "kind": "background_agent", "name": "Find the callers", "can_wait": true, "can_stop": true, "started_ms": 1766200000000 },
       { "kind": "background_command", "name": "npm run dev", "can_wait": true, "can_stop": true },
       { "kind": "terminal", "name": "Terminal 2", "can_wait": false, "can_stop": true },
       { "kind": "other_session", "name": "Menu tick", "can_wait": true, "can_stop": false }

@@ -98,6 +98,10 @@ export function createFakeConnection(seed: {
   diffs?: Record<string, FileDiff>;
   /** What `session.move_check` reports per session, to a device that is on; nothing in the way unless given. */
   moveChecks?: Record<string, MoveCheck>;
+  /** This device and what it is paired with; a laptop that is on and a Mac mini that is off unless given. */
+  devices?: Devices;
+  /** The moves the core already knows of. */
+  moves?: Move[];
   github?: FakeGithub;
   drafts?: IssueDraft[];
 }): FakeConnection {
@@ -116,17 +120,18 @@ export function createFakeConnection(seed: {
     pull: [...(github.pages?.pull ?? [])],
   };
   let drafts = [...(seed.drafts ?? [])];
-  let devices: Devices = {
+  let devices: Devices = seed.devices ?? {
     name: "PC",
+    kind: "desktop",
     linked: true,
     addresses: ["192.168.1.20:51820"],
     devices: [
-      { id: "5f0c".repeat(16), name: "Laptop", online: true },
-      { id: "a91e".repeat(16), name: "Mac mini", online: false, last_seen_ms: Date.now() - 86_400_000 },
+      { id: "5f0c".repeat(16), name: "Laptop", kind: "laptop", online: true },
+      { id: "a91e".repeat(16), name: "Mac mini", kind: "desktop", online: false, last_seen_ms: Date.now() - 86_400_000 },
     ],
   };
   /** The latest move of each session. */
-  let moves: Move[] = [];
+  let moves: Move[] = [...(seed.moves ?? [])];
   let nextId = 1;
   const calls: FakeConnection["calls"] = [];
   // One entry per registration, so the same handler registered twice is two subscriptions.
@@ -276,7 +281,8 @@ export function createFakeConnection(seed: {
   };
 
   const openPairing = () => {
-    if (devices.pairing === undefined) throw new RpcFailure("conflict", "Press Pair a device on both devices first.");
+    if (devices.pairing === undefined || devices.pairing.failed !== undefined)
+      throw new RpcFailure("conflict", "Press Pair a device on both devices first.");
     return devices.pairing;
   };
 
@@ -294,7 +300,8 @@ export function createFakeConnection(seed: {
 
   const movingNow = (move: Move) => !["done", "failed", "cancelled"].includes(move.phase.type);
 
-  const saveMove = (move: Move) => {
+  const saveMove = (next: Omit<Move, "updated_ms">) => {
+    const move: Move = { ...next, updated_ms: Date.now() };
     moves = [...moves.filter((m) => m.session_id !== move.session_id), move];
     return changed("move.changed", move);
   };
@@ -750,7 +757,7 @@ export function createFakeConnection(seed: {
       setTimeout(() => {
         if (!devices.pairing?.confirm?.confirmed_here) return;
         const others = devices.devices.filter((d) => d.id !== confirm.device.id);
-        savePairing(undefined, [...others, { ...confirm.device, online: true }]);
+        savePairing(undefined, [...others, { ...confirm.device, kind: "desktop", online: true }]);
       }, STEP_MS);
       return {};
     },
@@ -777,6 +784,12 @@ export function createFakeConnection(seed: {
       if (check.problem !== undefined) throw new RpcFailure("bad_request", check.problem);
       if (check.running.length > 0 && running === undefined)
         throw new RpcFailure("bad_request", "Something is still running: wait for it or stop it.");
+      const refusing = check.running.find((thing) => (running === "wait" ? !thing.can_wait : !thing.can_stop));
+      if (refusing !== undefined)
+        throw new RpcFailure(
+          "bad_request",
+          running === "wait" ? `${refusing.name} does not end by itself.` : `${refusing.name} can only be waited for.`,
+        );
       if (check.missing_project !== undefined && project_folder === undefined)
         throw new RpcFailure("bad_request", "The project is not there yet: say which folder it goes in.");
       const move = saveMove({
@@ -798,6 +811,36 @@ export function createFakeConnection(seed: {
       return {};
     },
     "session.take": ({ session_id }) => {
+      const coming = moves.find((m) => m.session_id === session_id && m.arriving !== undefined);
+      if (coming?.arriving !== undefined && movingNow(coming)) {
+        const { title, project, project_id = `fake-project-${nextId++}` } = coming.arriving;
+        const now = Date.now();
+        if (!projects.some((p) => p.id === project_id)) {
+          const folder = `D:\\Repos\\Apps\\${project}`;
+          const position = firstPosition(projects);
+          const added = { id: project_id, name: project, path: folder, is_git: true, position, collapsed: false, created_ms: now };
+          projects.push(added);
+          emit("project.changed", added);
+        }
+        if (!sessions.some((s) => s.id === session_id)) {
+          sessions.push({
+            id: session_id,
+            project_id,
+            title,
+            workdir: `${projects.find((p) => p.id === project_id)?.path}-worktrees\\${session_id}`,
+            pinned: false,
+            archived: false,
+            status: "idle",
+            unread: true,
+            position: firstPosition(sessions),
+            created_ms: now,
+            updated_ms: now,
+          });
+        }
+        const taken = setPlace(session_id, { type: "here" });
+        saveMove({ ...coming, phase: { type: "done" } });
+        return taken;
+      }
       const place = sessionNamed(session_id).place?.type;
       if (place !== "moved" && place !== "arriving")
         throw new RpcFailure("conflict", "That session is already on this device.");

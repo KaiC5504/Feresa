@@ -23,7 +23,7 @@
 // It only ever stops processes it started, by pid.
 
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -57,6 +57,8 @@ const FIRST_WORD_NOISE_MS = 5;
 const COUNT_TO = 300;
 const FAKE = join(BUILT, "feresa-fake-claude.exe");
 const GAP_MESSAGE = "sent in the gap";
+const METHODS = join(repo, "apps", "desktop", "src", "protocol", "methods.ts");
+const PROTOCOL_VERSION = Number(readFileSync(METHODS, "utf8").match(/PROTOCOL_VERSION = (\d+);/)[1]);
 const LOOP = "for ($i=0;;$i++){ $i; Start-Sleep -m 50 }";
 
 const option = (name) => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : undefined);
@@ -91,7 +93,7 @@ class Core {
       core.ws.addEventListener("open", done, { once: true });
       core.ws.addEventListener("error", () => failed(new Error("the core refused the connection")), { once: true });
     });
-    await core.request("hello", { protocol_version: 4, client: "helper-e2e" });
+    await core.request("hello", { protocol_version: PROTOCOL_VERSION, client: "helper-e2e" });
     return core;
   }
 

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::{SessionId, ThreadId};
+use crate::{ProjectId, SessionId, ThreadId};
 
 /// The device's public key, in hex.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
@@ -13,11 +13,22 @@ pub struct DeviceId(pub String);
 #[serde(transparent)]
 pub struct MoveId(pub String);
 
+/// What a device looks like, for its icon.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceKind {
+    Laptop,
+    #[default]
+    Desktop,
+}
+
 /// A paired device.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct Device {
     pub id: DeviceId,
     pub name: String,
+    #[serde(default)]
+    pub kind: DeviceKind,
     pub online: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -57,6 +68,9 @@ pub struct Pairing {
 pub struct Devices {
     /// This device's own name.
     pub name: String,
+    /// What this device is.
+    #[serde(default)]
+    pub kind: DeviceKind,
     /// Whether the link is open on the network; it stays closed until the first pairing.
     pub linked: bool,
     /// Where this device can be reached, to type on the other one.
@@ -124,6 +138,10 @@ pub struct RunningThing {
     /// Whether it ends by itself.
     pub can_wait: bool,
     pub can_stop: bool,
+    /// When it started, where that is known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub started_ms: Option<i64>,
 }
 
 /// The project is not on the other device and would be sent there.
@@ -169,6 +187,18 @@ pub enum MovePhase {
     Cancelled,
 }
 
+/// What a session on its way here is called, before it has a row of its own.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Arrival {
+    pub title: String,
+    /// Its project's name.
+    pub project: String,
+    /// Absent while the project itself is still being sent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub project_id: Option<ProjectId>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct Move {
     pub id: MoveId,
@@ -177,11 +207,18 @@ pub struct Move {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub thread_id: Option<ThreadId>,
+    /// The other device: where the session goes, or where it comes from when `arriving`.
     pub device_id: DeviceId,
     pub device: String,
     pub phase: MovePhase,
+    /// When it came to `phase`.
+    pub updated_ms: i64,
     /// Files not sent because of their size or kind.
     pub left_out: Vec<String>,
+    /// Present only on the device the session comes to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub arriving: Option<Arrival>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

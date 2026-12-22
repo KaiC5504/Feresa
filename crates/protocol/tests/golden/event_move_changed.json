@@ -6,6 +6,7 @@
     "device_id": "5f0c",
     "device": "Laptop",
     "phase": { "type": "sending", "sent": 88080384, "total": 125829120 },
+    "updated_ms": 1766200000000,
     "left_out": ["certs/dev.pem"]
   }
 }

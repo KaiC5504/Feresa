@@ -206,6 +206,37 @@ describe("fake connection", () => {
       await expect(conn.request("session.take", { session_id: "toast" })).rejects.toMatchObject({ code: "conflict" });
     });
 
+    it("says when a move came to its phase", async () => {
+      const { conn, laptop } = await open();
+      const started = await conn.request("session.move", { session_id: "toast", device_id: laptop.id });
+      expect(started.updated_ms).toBe(Date.now());
+      await vi.runAllTimersAsync();
+      expect((await conn.request("move.list", {}))[0]?.updated_ms).toBe(Date.now());
+    });
+
+    it("takes a session still on its way here", async () => {
+      const conn = createFakeConnection({
+        ...fixtures,
+        moves: [
+          {
+            id: "m1",
+            session_id: "from-pc",
+            device_id: "9b3e",
+            device: "PC",
+            phase: { type: "handing_over" },
+            updated_ms: 0,
+            left_out: [],
+            arriving: { title: "Fix the login", project: "Sona" },
+          },
+        ],
+      });
+      const taken = await conn.request("session.take", { session_id: "from-pc" });
+      expect(taken).toMatchObject({ id: "from-pc", title: "Fix the login" });
+      expect(taken.place).toBeUndefined();
+      expect((await conn.request("project.list", {})).find((p) => p.id === taken.project_id)?.name).toBe("Sona");
+      expect(await conn.request("move.list", {})).toMatchObject([{ id: "m1", phase: { type: "done" } }]);
+    });
+
     it("cancels a move only while it waits", async () => {
       const { conn, laptop } = await open();
       const phases: string[] = [];
@@ -249,6 +280,31 @@ describe("fake connection", () => {
       await expect(busy.request("session.move", answered)).resolves.toMatchObject({ device: "Laptop" });
     });
 
+    it("waits only for what can end by itself, and stops only what can be stopped", async () => {
+      const conn = createFakeConnection({
+        ...fixtures,
+        moveChecks: {
+          toast: {
+            running: [{ kind: "question", name: "Which one?", can_wait: false, can_stop: true }],
+            shares_folder: [],
+          },
+          resume: {
+            running: [{ kind: "other_session", name: "Menu tick", can_wait: true, can_stop: false }],
+            shares_folder: ["Menu tick"],
+          },
+        },
+      });
+      const laptop = (await conn.request("device.list", {})).devices[0];
+      if (laptop === undefined) throw new Error("a laptop is paired");
+      const move = (session_id: string, running: "wait" | "stop") =>
+        conn.request("session.move", { session_id, device_id: laptop.id, running });
+      vi.useFakeTimers();
+      await expect(move("toast", "wait")).rejects.toMatchObject({ code: "bad_request" });
+      await expect(move("resume", "stop")).rejects.toMatchObject({ code: "bad_request" });
+      await expect(move("toast", "stop")).resolves.toMatchObject({ phase: { type: "waiting" } });
+      await expect(move("resume", "wait")).resolves.toMatchObject({ phase: { type: "waiting" } });
+    });
+
     it("pairs a found device once both sides say the digits match", async () => {
       const { conn } = await open();
       const { pairing } = await conn.request("device.pair_start", {});
@@ -276,6 +332,20 @@ describe("fake connection", () => {
       expect(after.pairing?.confirm).toBeUndefined();
       expect(after.pairing?.failed).toBeDefined();
       expect(after.devices).toEqual(devices);
+    });
+
+    it("takes one try per press of Pair a device", async () => {
+      const { conn } = await open();
+      const { pairing } = await conn.request("device.pair_start", {});
+      const found = pairing?.found[0];
+      if (found === undefined) throw new Error("a device is found");
+      await conn.request("device.pair_pick", { device_id: found.id });
+      await conn.request("device.pair_confirm", { same: false });
+      const conflict = { code: "conflict" };
+      await expect(conn.request("device.pair_pick", { device_id: found.id })).rejects.toMatchObject(conflict);
+      await expect(conn.request("device.pair_address", { address: "192.168.1.30:51820" })).rejects.toMatchObject(conflict);
+      await conn.request("device.pair_start", {});
+      await expect(conn.request("device.pair_pick", { device_id: found.id })).resolves.toEqual({});
     });
 
     it("renames this device or a paired one, and unpairs", async () => {
