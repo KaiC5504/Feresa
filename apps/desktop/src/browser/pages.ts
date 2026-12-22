@@ -1,4 +1,4 @@
-import { batch, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
+import { batch, createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js";
 import { type AppState, messageOf } from "../state/app";
 import { tabKey } from "../state/tabs";
 import { borrowsKeyboard, createCover } from "./cover";
@@ -144,7 +144,8 @@ export function createPages(shell: BrowserShell | undefined, state: AppState) {
 
   function giveKeyboard(shell: BrowserShell, id: string) {
     typedIn = { id, from: document.activeElement };
-    quietly(shell.focus(id));
+    // Otherwise it gets the keyboard when the menu or dialog that has it closes.
+    if (!cover?.keyboard()) quietly(shell.focus(id));
   }
 
   function focusPage(shell: BrowserShell, id: string) {
@@ -205,7 +206,7 @@ export function createPages(shell: BrowserShell | undefined, state: AppState) {
       const id = front();
       if (awaited?.id !== id) awaited = undefined;
       const page = target();
-      cover.turnTo(page?.id);
+      untrack(() => cover.turnTo(page?.id));
       if (page === undefined || cover.hides()) {
         if (placed === undefined) return;
         placed = undefined;

@@ -138,11 +138,12 @@ export function createCover(shell: BrowserShell, area: () => Rect | undefined) {
     // It is not in view yet, and a page out of view never answers with a picture.
     dialogs = id !== undefined && document.querySelector(DIALOG) !== null ? {} : undefined;
     setHides(dialogs !== undefined);
+    // A menu or dialog that is open keeps it over whichever page comes.
+    setKeyboard(id !== undefined && (keyboard() || borrowsKeyboard(document.activeElement)));
     if (id === undefined) {
       observer.disconnect();
       if (frame !== undefined) cancelAnimationFrame(frame);
       frame = undefined;
-      setKeyboard(false);
       return;
     }
     if (before === undefined)

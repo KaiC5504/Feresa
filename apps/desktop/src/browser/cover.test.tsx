@@ -557,6 +557,54 @@ describe("Feresa's interface over a page", () => {
     expect(calls().filter(([name]) => name === "focus")).not.toContainEqual(["focus", "a"]);
   });
 
+  it.each([true, false])("a_menu_keeps_the_keyboard_when_another_page_comes_to_the_front_loaded_%s", async (loaded) => {
+    boxes[".menu"] = { x: 500, y: 200, width: 220, height: 100 };
+    const app = await show();
+    const tab = (id: string) => app.getAllByRole("tab").find((el) => el.textContent?.endsWith(id))!;
+    if (loaded) {
+      fireEvent.click(tab("b"));
+      await settle();
+      fireEvent.click(tab("a"));
+      await settle();
+    }
+    app.browser.emit.pressed();
+    fireEvent.click(app.getByRole("button", { name: "New tab" }));
+    await settle();
+    const calls = app.since();
+    fireEvent.keyDown(app.getByRole("menu"), { code: "KeyW", ctrlKey: true });
+    await settle();
+    await frame();
+    await frame();
+    expect(app.lastCall("place")).toEqual(["place", "b", PLACED]);
+    const menu = app.getByRole("menu");
+    expect(menu.contains(document.activeElement)).toBe(true);
+    expect(calls()).not.toContainEqual(["focus", "b"]);
+
+    fireEvent.keyDown(menu, { key: "Escape" });
+    await settle();
+    expect(app.lastCall("focus")).toEqual(["focus", "b"]);
+  });
+
+  it("a_dialog_keeps_the_keyboard_while_pages_come_and_go_behind_it", async () => {
+    const app = await show();
+    app.browser.emit.pressed();
+    await app.askToQuit();
+    await waitFor(() => expect(app.lastCall("place")).toEqual(["place", null]));
+    const calls = app.since();
+    app.browser.emit.opened({ id: "pop", opener: "a", url: "https://example.com/pop", behind: false });
+    await frame();
+    await frame();
+    app.browser.emit.closed("pop");
+    await frame();
+    await frame();
+    expect(calls().filter(([name, id]) => name === "focus" && id !== null)).toEqual([]);
+    await app.cancel();
+    expect(calls().slice(-2)).toEqual([
+      ["place", "a", PLACED],
+      ["focus", "a"],
+    ]);
+  });
+
   it("the_keyboard_stays_where_the_owner_took_it", async () => {
     const app = await show();
     // Never in the page.
