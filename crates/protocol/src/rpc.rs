@@ -4,16 +4,18 @@ use ts_rs::TS;
 use crate::{
     AgentKind, Bookmark, BrowserForgetParams, BrowserHistoryParams, BrowserSetBookmarkParams,
     BrowserSuggestParams, BrowserVisitParams, Changes, ContextReport, Decision, DeleteCheck,
-    DownloadRecord, DraftCreateParams, DraftIdParams, DraftUpdateParams, FileAttachment, FileDiff,
-    GithubComment, GithubCommentParams, GithubCounts, GithubCreateIssueParams,
-    GithubCreatePrParams, GithubImageParams, GithubIssue, GithubItemParams, GithubLink,
-    GithubListParams, GithubMeta, GithubPage, GithubPrPreviewParams, GithubProjectParams,
-    GithubPull, GithubSetStateParams, GithubStatus, GithubSummary, GithubSummaryParams,
-    GithubWriteIssueParams, GithubWriteIssueStopParams, IssueDraft, Item, ItemId, Load, MadeSize,
-    PageSuggestion, PageVisit, PhoneRemoveParams, PhoneSetPushKeyParams, PhoneStatus, PrPreview,
-    Project, ProjectId, Session, SessionId, SlashCommand, Terminal, TerminalAttach, TerminalId,
-    TerminalOutput, TerminalRemoved, Thread, ThreadAlert, ThreadEvent, ThreadId, ThreadMeta,
-    WrittenIssue,
+    DevicePairAddressParams, DevicePairConfirmParams, DevicePairPickParams, DeviceRenameParams,
+    DeviceUnpairParams, Devices, DownloadRecord, DraftCreateParams, DraftIdParams,
+    DraftUpdateParams, FileAttachment, FileDiff, GithubComment, GithubCommentParams, GithubCounts,
+    GithubCreateIssueParams, GithubCreatePrParams, GithubImageParams, GithubIssue,
+    GithubItemParams, GithubLink, GithubListParams, GithubMeta, GithubPage, GithubPrPreviewParams,
+    GithubProjectParams, GithubPull, GithubSetStateParams, GithubStatus, GithubSummary,
+    GithubSummaryParams, GithubWriteIssueParams, GithubWriteIssueStopParams, IssueDraft, Item,
+    ItemId, Load, MadeSize, Move, MoveCheck, PageSuggestion, PageVisit, PhoneRemoveParams,
+    PhoneSetPushKeyParams, PhoneStatus, PrPreview, Project, ProjectId, Session, SessionId,
+    SessionMoveCancelParams, SessionMoveCheckParams, SessionMoveParams, SessionTakeParams,
+    SlashCommand, Terminal, TerminalAttach, TerminalId, TerminalOutput, TerminalRemoved, Thread,
+    ThreadAlert, ThreadEvent, ThreadId, ThreadMeta, WrittenIssue,
 };
 
 pub trait Method {
@@ -296,6 +298,11 @@ pub struct ThreadListParams {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ThreadGetParams {
+    pub thread_id: ThreadId,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct ThreadCreateParams {
     pub session_id: SessionId,
     pub agent: AgentKind,
@@ -568,6 +575,8 @@ methods! {
     /// files it made, and marks it safe to remove.
     SessionFinish = "session.finish": SessionFinishParams => FinishReport;
     ThreadList = "thread.list": ThreadListParams => Vec<Thread>;
+    /// Unlike `thread.open`, neither subscribes to the chat nor marks it read.
+    ThreadGet = "thread.get": ThreadGetParams => Thread;
     ThreadCreate = "thread.create": ThreadCreateParams => Thread;
     /// Also subscribes the connection to the thread's events. Those events can arrive before
     /// this reply: a client holds every `thread.event` for the thread until the snapshot is
@@ -661,6 +670,29 @@ methods! {
     DraftDiscard = "draft.discard": DraftIdParams => IssueDraft;
     /// Posts the draft as it is now, edits included.
     DraftPost = "draft.post": DraftIdParams => IssueDraft;
+    DeviceList = "device.list": Empty => Devices;
+    /// Looks for other devices for two minutes. The first one ever opens the link on the network.
+    DevicePairStart = "device.pair_start": Empty => Devices;
+    DevicePairStop = "device.pair_stop": Empty => Devices;
+    /// Agrees on the digits with a device in the pairing's `found`.
+    DevicePairPick = "device.pair_pick": DevicePairPickParams => Empty;
+    /// As `device.pair_pick`, for a device the search does not find.
+    DevicePairAddress = "device.pair_address": DevicePairAddressParams => Empty;
+    /// Pairs once both devices have said `same`; a no on either ends the try.
+    DevicePairConfirm = "device.pair_confirm": DevicePairConfirmParams => Empty;
+    DeviceRename = "device.rename": DeviceRenameParams => Empty;
+    /// Refused while a session moves to or from the device.
+    DeviceUnpair = "device.unpair": DeviceUnpairParams => Empty;
+    /// Stops nothing.
+    SessionMoveCheck = "session.move_check": SessionMoveCheckParams => MoveCheck;
+    /// Answers before the move has run; `move.changed` follows it. While the check still has
+    /// something the params leave open, answers `bad_request` naming it.
+    SessionMove = "session.move": SessionMoveParams => Move;
+    /// Only while the move is `waiting`; any later answers `conflict`.
+    SessionMoveCancel = "session.move_cancel": SessionMoveCancelParams => Empty;
+    /// Makes a moved or arriving session run here, though the other device may have it too.
+    SessionTake = "session.take": SessionTakeParams => Session;
+    MoveList = "move.list": Empty => Vec<Move>;
     /// A page visited again moves to the top of the history instead of being listed twice.
     /// `about:`, `data:` and `blob:` pages and addresses over 4096 bytes are not kept, here or as
     /// bookmarks, and titles are cut to 300 characters.
@@ -734,6 +766,8 @@ events! {
     OnTerminalRemoved = "terminal.removed": TerminalRemoved;
     OnThreadAlert = "thread.alert": ThreadAlert;
     OnDraftChanged = "draft.changed": IssueDraft;
+    OnDevicesChanged = "devices.changed": Devices;
+    OnMoveChanged = "move.changed": Move;
     OnPhoneChanged = "phone.changed": PhoneStatus;
     /// Only to the connections that asked with `load.watch`.
     OnLoad = "load.changed": Load;

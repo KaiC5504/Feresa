@@ -25,7 +25,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
-const TIMEOUT: Duration = Duration::from_secs(20);
+const TIMEOUT: Duration = Duration::from_secs(60);
 
 struct ScriptedDriver(mpsc::UnboundedSender<Agent>);
 
@@ -239,11 +239,12 @@ impl Lab {
 
     /// Sends a message to a chat with no Claude running.
     pub async fn wake(&mut self, client: &mut Client, thread: &ThreadId) -> Agent {
-        client.send(thread).await;
+        let message = client.send(thread).await;
         let agent = tokio::time::timeout(TIMEOUT, self.starts.recv())
             .await
             .expect("an agent starts")
             .unwrap();
+        agent.takes(message).await;
         agent
             .emit(ThreadEvent::TurnStarted {
                 turn_id: TurnId("t1".into()),
@@ -345,7 +346,7 @@ impl Client {
         .unwrap()
     }
 
-    pub async fn send(&mut self, thread: &ThreadId) {
+    pub async fn send(&mut self, thread: &ThreadId) -> ItemId {
         self.call::<ThreadSend>(ThreadSendParams {
             thread_id: thread.clone(),
             text: "go".into(),
@@ -354,6 +355,7 @@ impl Client {
             attachments: Vec::new(),
         })
         .await
-        .unwrap();
+        .unwrap()
+        .item_id
     }
 }

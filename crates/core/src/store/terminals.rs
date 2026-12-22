@@ -37,17 +37,7 @@ pub fn create(
         exit_code: None,
         created_ms: now_ms(),
     };
-    tx.execute(
-        "INSERT INTO terminals (id, session_id, title, shell, created_ms)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![
-            terminal.id.0,
-            terminal.session_id.0,
-            terminal.title,
-            terminal.shell,
-            terminal.created_ms
-        ],
-    )?;
+    insert(&tx, &terminal)?;
     tx.commit()?;
     Ok(Some(terminal))
 }
@@ -61,6 +51,36 @@ pub fn all(db: &Connection) -> anyhow::Result<Vec<Terminal>> {
         .query_map([], from_row)?
         .collect::<Result<_, _>>()?;
     Ok(terminals)
+}
+
+pub fn of_session(db: &Connection, session_id: &SessionId) -> anyhow::Result<Vec<Terminal>> {
+    let mut terminals = all(db)?;
+    terminals.retain(|terminal| terminal.session_id == *session_id);
+    Ok(terminals)
+}
+
+/// The session a stored terminal belongs to.
+pub fn session_of(db: &Connection, id: &TerminalId) -> anyhow::Result<Option<SessionId>> {
+    let mut statement = db.prepare_cached("SELECT session_id FROM terminals WHERE id = ?1")?;
+    Ok(statement
+        .query_row([&id.0], |row| Ok(SessionId(row.get(0)?)))
+        .optional()?)
+}
+
+/// Adds a terminal that has its id already.
+pub fn insert(db: &Connection, terminal: &Terminal) -> anyhow::Result<()> {
+    db.execute(
+        "INSERT INTO terminals (id, session_id, title, shell, created_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            terminal.id.0,
+            terminal.session_id.0,
+            terminal.title,
+            terminal.shell,
+            terminal.created_ms
+        ],
+    )?;
+    Ok(())
 }
 
 pub fn delete(db: &Connection, id: &TerminalId) -> anyhow::Result<bool> {

@@ -10,7 +10,7 @@ use std::time::Duration;
 use feresa_agents::driver::{HookAnswer, HookAsk, HookPoint, Output};
 use feresa_agents::{AgentDriver, Input, Running, ThreadStart};
 use feresa_core::load::{LoadSource, Sample, Space, Use, Working};
-use feresa_core::store::threads;
+use feresa_core::store::{sessions, threads};
 use feresa_core::{CoreConfig, RunningCore, Stop, base_router, made, start};
 use feresa_protocol::*;
 use futures_util::future::BoxFuture;
@@ -629,6 +629,32 @@ async fn a_chat_without_a_turn_running_hears_nothing() {
     let mut agent = lab.work(&mut client, &thread, "t1").await;
     agent.end_turn("t1").await;
     assert_eq!(agent.told(None).await, None);
+    lab.running.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn a_chat_whose_session_is_moving_hears_nothing() {
+    let mut lab = Lab::new(Some(busy(98))).await;
+    let mut client = lab.client().await;
+    let thread = lab.chat(&mut client).await;
+    lab.pc.uses(&thread, 60.0, 1.0);
+    let mut agent = lab.work(&mut client, &thread, "t1").await;
+    let put = async |place: SessionPlace| {
+        let id = thread.clone();
+        let put = lab.running.core.store.call(move |db| {
+            let session = threads::get(db, &id)?.unwrap().session_id;
+            sessions::set_place(db, &session, &place, 0)
+        });
+        put.await.unwrap().unwrap();
+    };
+
+    put(SessionPlace::Moving {
+        device: "Laptop".into(),
+    })
+    .await;
+    assert_eq!(agent.told(None).await, None);
+    put(SessionPlace::Here).await;
+    assert!(agent.told(None).await.is_some(), "it is told once it stays");
     lab.running.stop(Stop::Quit).await;
 }
 

@@ -51,7 +51,12 @@ impl Replay {
                     self.events.push(event);
                 }
                 Effect::Session(id) => self.sessions.push(id),
-                Effect::Taken(_) | Effect::Program(_) | Effect::Commands(_) | Effect::Hook(_) => {}
+                Effect::Taken(_)
+                | Effect::Dropped(_)
+                | Effect::Stopped(_)
+                | Effect::Program(_)
+                | Effect::Commands(_)
+                | Effect::Hook(_) => {}
                 Effect::Context(report) => self.contexts.push(report),
                 Effect::Write(line) => written.push(serde_json::from_str(&line).unwrap()),
             }
@@ -1242,11 +1247,10 @@ fn send_now_interrupts_only_for_a_message_claude_has_not_taken() {
     replay.take(effects);
     let effects = mapper.line(&lifecycle(&first, "cancelled"), 7);
     replay.take(effects);
-    // The host unqueues every message when a turn ends, so starting on it only starts the
-    // next turn.
+    // It starts the next turn.
     let effects = mapper.line(&lifecycle(&urgent, "started"), 7);
     assert!(
-        !effects.iter().any(|e| matches!(e, Effect::Taken(_))),
+        effects.contains(&Effect::Taken(ItemId("u2".into()))),
         "{effects:?}"
     );
     replay.take(effects);
@@ -2346,7 +2350,7 @@ fn command_line_is_the_recorded_one() {
         mode: Some("default".into()),
         ..ThreadStart::default()
     };
-    assert_eq!(os(args(&spec)), strings(&fresh["args"]));
+    assert_eq!(os(args(&spec).unwrap()), strings(&fresh["args"]));
 
     // The resume recording has no `--thinking-display`; the rest of its command line must match.
     let resumed = spawn_record("resume.jsonl", 2);
@@ -2361,10 +2365,10 @@ fn command_line_is_the_recorded_one() {
         continue_interrupted: true,
         ..ThreadStart::default()
     };
-    assert_eq!(os(args(&spec)), expected);
+    assert_eq!(os(args(&spec).unwrap()), expected);
 
     // No mode given is still an explicit one.
-    let plain = os(args(&ThreadStart::default()));
+    let plain = os(args(&ThreadStart::default()).unwrap());
     let at = plain.iter().position(|a| a == "--permission-mode").unwrap();
     assert_eq!(plain[at + 1], "auto");
     assert!(!plain.iter().any(|a| a == "--bare" || a == "-p"));

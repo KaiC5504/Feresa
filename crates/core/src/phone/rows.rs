@@ -6,8 +6,8 @@ use feresa_phone_protocol::{
     Ask, AskKind, AskState, Mark, Prompt, PromptOption, Row, RowBody, Step, StepState,
 };
 use feresa_protocol::{
-    Approval, Decision, FileAttachment, Item, ItemBody, NoticeKind, StepStatus, Thread,
-    ThreadStatus, ToolKind, ToolStep,
+    Approval, Decision, FileAttachment, Item, ItemBody, NoticeKind, SessionPlace, StepStatus,
+    Thread, ThreadStatus, ToolKind, ToolStep,
 };
 
 const TITLE_CHARS: usize = 120;
@@ -22,6 +22,8 @@ pub(super) struct Place {
     pub thread_id: String,
     pub session_title: String,
     pub project: String,
+    /// The device its session runs on.
+    pub runs: SessionPlace,
 }
 
 /// The rows of `items`, oldest first. Steps a sub-agent took are its own business, but what it
@@ -429,8 +431,14 @@ fn ask_title(kind: &AskKind) -> String {
     title.and_then(line).unwrap_or_else(|| otherwise.into())
 }
 
-/// A chat's mark, as the window draws it.
-pub(super) fn mark(thread: &Thread) -> Mark {
+/// A chat's mark, as the window draws it. One that is not here can keep the status of a turn its
+/// move cut off, though nothing works on that turn here.
+pub(super) fn mark(thread: &Thread, session: &SessionPlace) -> Mark {
+    match session {
+        SessionPlace::Here => {}
+        SessionPlace::Moving { .. } => return Mark::Running,
+        SessionPlace::Moved { .. } | SessionPlace::Arriving { .. } => return Mark::Idle,
+    }
     match thread.status {
         ThreadStatus::NeedsApproval | ThreadStatus::NeedsAnswer => Mark::NeedsYou,
         _ if thread.background_agents > 0 => Mark::Running,

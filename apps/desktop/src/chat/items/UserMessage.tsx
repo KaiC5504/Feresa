@@ -1,4 +1,5 @@
 import { createResource, For, Show } from "solid-js";
+import { useIsHere } from "../../devices/context";
 import type { ImageInput } from "../../protocol/ImageInput";
 import type { ImageRef } from "../../protocol/ImageRef";
 import { messageOf } from "../../state/app";
@@ -35,6 +36,7 @@ function UserImage(props: { image: ImageRef; store: ThreadStore; onOpen(): void 
 
 export function UserMessage(props: ItemProps) {
   const body = bodyOf(props.item, "user_message");
+  const here = useIsHere(props.store);
   const attachments = () => body().attachments ?? [];
   // Claude got the attachments as references after the text; here they show as chips instead.
   const text = () => typedText(body().text, attachments());
@@ -91,9 +93,11 @@ export function UserMessage(props: ItemProps) {
       <Show when={body().queued && props.store.status() !== "failed"}>
         <div class="user-queued">
           <span>Queued</span>
-          <button type="button" class="user-send-now" disabled={sending()} onClick={sendNow}>
-            Send now
-          </button>
+          <Show when={here()}>
+            <button type="button" class="user-send-now" disabled={sending()} onClick={sendNow}>
+              Send now
+            </button>
+          </Show>
         </div>
       </Show>
       <Show when={problem()}>

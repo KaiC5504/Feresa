@@ -1,17 +1,20 @@
 //! Feresa's MCP server, which each Claude chat starts as `feresa-core mcp --data-dir <dir>
 //! --thread <id>`: MCP's stdio transport (one JSON-RPC 2.0 message per line) spoken by hand, with
-//! three tools for draft issues, one that proposes issues to work on together and one that finishes
-//! the session. Each call but the proposal reads `core.json` and opens a connection of its own, so the server outlives a core
-//! restart. Stdout carries nothing but JSON-RPC.
+//! three tools for draft issues, one that proposes issues to work on together, one that finishes
+//! the session and one that moves it to another device. Each call to the core reads `core.json`
+//! and opens a connection of its own, so the server outlives a core restart. Stdout carries
+//! nothing but JSON-RPC.
 
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use feresa_protocol::{
-    ClientFrame, DraftCreate, DraftCreateParams, DraftGet, DraftIdParams, DraftPost, DraftUpdate,
-    DraftUpdateParams, Hello, HelloParams, MCP_SERVER, Method, PROTOCOL_VERSION, ServerFrame,
-    SessionFinish, SessionFinishParams, ThreadId, draft_result_text,
+    ClientFrame, Device, DeviceList, DraftCreate, DraftCreateParams, DraftGet, DraftIdParams,
+    DraftPost, DraftUpdate, DraftUpdateParams, Empty, Hello, HelloParams, MCP_SERVER, Method,
+    MoveCheck, MoveRunning, PROTOCOL_VERSION, RunningKind, RunningThing, ServerFrame,
+    SessionFinish, SessionFinishParams, SessionMove, SessionMoveCheck, SessionMoveCheckParams,
+    SessionMoveParams, ThreadGet, ThreadGetParams, ThreadId, draft_result_text,
 };
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
@@ -26,8 +29,12 @@ use crate::instance::{INSTANCE_FILE, InstanceFile};
 
 /// How this server names itself to the core.
 pub(crate) const HELLO_CLIENT: &str = "feresa-mcp";
-const INSTRUCTIONS: &str = "When the owner asks for GitHub issues to be written, draft each one with draft_issue; it shows as a card they can edit. Post with post_issue only when they ask. Never use gh to create issues. When the owner asks which issues can be worked on together, call propose_issue_batch once per batch; each shows as a card they start one session and worktree from. When the work a session was started for is finished, or the owner asks whether it can be removed, call finish_session.";
+const INSTRUCTIONS: &str = "When the owner asks for GitHub issues to be written, draft each one with draft_issue; it shows as a card they can edit. Post with post_issue only when they ask. Never use gh to create issues. When the owner asks which issues can be worked on together, call propose_issue_batch once per batch; each shows as a card they start one session and worktree from. When the work a session was started for is finished, or the owner asks whether it can be removed, call finish_session. When the owner asks to move this session to another device, call move_session.";
 const BATCH_SHOWN: &str = "Shown to the owner as a card in this chat. They can untick issues and start one session and worktree for the rest, or a session each. Nothing has started yet.";
+const NO_ANSWER: &str = "Feresa did not answer in time.";
+const MOVE_ACCEPTED: &str = "The move starts when this turn ends. End your turn now.";
+/// The core finishes what it was asked, also once nobody waits for the answer any more.
+const MOVE_UNANSWERED: &str = "Feresa has no answer yet, and the move may still start. If it does, the card in this chat shows it. Do not call move_session again for this move: tell the owner to look at the card, and end your turn now.";
 /// Answered when a client's `initialize` names no version of its own.
 const LATEST_VERSION: &str = "2025-06-18";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -49,6 +56,7 @@ pub fn serve(data_dir: PathBuf, thread_id: ThreadId) -> io::Result<()> {
         data_dir,
         thread_id,
         runtime,
+        patience: CALL_TIMEOUT,
     };
     let mut stdout = io::stdout().lock();
     for line in io::stdin().lock().split(b'\n') {
@@ -70,6 +78,8 @@ struct Server {
     data_dir: PathBuf,
     thread_id: ThreadId,
     runtime: tokio::runtime::Runtime,
+    /// How long most calls to the core may take.
+    patience: Duration,
 }
 
 /// A JSON-RPC error: its code and message.
@@ -113,6 +123,7 @@ impl Server {
             "post_issue" => self.post(arguments),
             "propose_issue_batch" => propose_batch(arguments),
             "finish_session" => self.finish(arguments),
+            "move_session" => self.move_session(arguments),
             _ => return Err((INVALID_PARAMS, format!("Unknown tool {name}."))),
         };
         let (text, is_error) = match answer {
@@ -170,8 +181,64 @@ impl Server {
         let params = SessionFinishParams {
             thread_id: self.thread_id.clone(),
         };
-        let report = self.call_within::<SessionFinish>(params, FINISH_TIMEOUT)?;
+        let report = self
+            .answer_in_time::<SessionFinish>(params, FINISH_TIMEOUT)
+            .unwrap_or_else(|| Err(NO_ANSWER.into()))?;
         Ok(report.text())
+    }
+
+    /// Moves nothing while something is left for the owner to say; the answer is then what to ask.
+    fn move_session(&self, arguments: Value) -> Result<String, String> {
+        let args: MoveArgs = parse("move_session", arguments)?;
+        let devices = self.call::<DeviceList>(Empty {})?.devices;
+        if devices.is_empty() {
+            return Err(
+                "No other device is paired. The owner pairs one on Feresa's Devices page.".into(),
+            );
+        }
+        let Some(device) = named(&devices, args.device.as_deref()) else {
+            return Ok(which_device(&devices));
+        };
+        let thread = self.call::<ThreadGet>(ThreadGetParams {
+            thread_id: self.thread_id.clone(),
+        })?;
+        let check = self.call::<SessionMoveCheck>(SessionMoveCheckParams {
+            session_id: thread.session_id.clone(),
+            device_id: device.id.clone(),
+            thread_id: Some(self.thread_id.clone()),
+        })?;
+        // The check knows no folder, and naming one can be what settles its problem.
+        if let (Some(problem), None) = (&check.problem, &args.project_folder) {
+            return Err(problem.clone());
+        }
+        if let Some(open) = left_open(&check, &args, device) {
+            return Ok(open);
+        }
+        let params = SessionMoveParams {
+            session_id: thread.session_id,
+            device_id: device.id.clone(),
+            thread_id: Some(self.thread_id.clone()),
+            running: args.running,
+            project_folder: args.project_folder,
+            continue_with: args.continue_with,
+        };
+        let asked = self.answer_in_time::<SessionMove>(params, self.patience);
+        let answer = match asked {
+            Some(accepted) => accepted.map(|_| MOVE_ACCEPTED)?,
+            None => MOVE_UNANSWERED,
+        };
+        if check.shares_folder.is_empty() {
+            return Ok(answer.into());
+        }
+        Ok(format!(
+            "Tell the owner first that the uncommitted changes in this folder go along, and that these sessions work in it too:\n{}\n{answer}",
+            listed(
+                check
+                    .shares_folder
+                    .iter()
+                    .map(|title| format!("\"{title}\""))
+            )
+        ))
     }
 
     /// The core takes any chat's draft id, so this keeps Claude to its own chat's drafts.
@@ -187,20 +254,20 @@ impl Server {
 
     /// One call on a connection of its own; the error is the message to give Claude.
     fn call<M: Method>(&self, params: M::Params) -> Result<M::Result, String> {
-        self.call_within::<M>(params, CALL_TIMEOUT)
+        self.answer_in_time::<M>(params, self.patience)
+            .unwrap_or_else(|| Err(NO_ANSWER.into()))
     }
 
-    fn call_within<M: Method>(
+    /// `None` when no answer came in time: the core may still do what it was asked.
+    fn answer_in_time<M: Method>(
         &self,
         params: M::Params,
         limit: Duration,
-    ) -> Result<M::Result, String> {
+    ) -> Option<Result<M::Result, String>> {
         let call = call_core::<M>(&self.data_dir, params);
-        self.runtime.block_on(async {
-            tokio::time::timeout(limit, call)
-                .await
-                .unwrap_or_else(|_| Err("Feresa did not answer in time.".into()))
-        })
+        self.runtime
+            .block_on(async { tokio::time::timeout(limit, call).await })
+            .ok()
     }
 }
 
@@ -237,6 +304,75 @@ struct BatchArgs {
 #[derive(Deserialize)]
 struct FinishArgs {
     summary: String,
+}
+
+#[derive(Deserialize)]
+struct MoveArgs {
+    device: Option<String>,
+    running: Option<MoveRunning>,
+    project_folder: Option<String>,
+    continue_with: Option<String>,
+}
+
+fn named<'a>(devices: &'a [Device], name: Option<&str>) -> Option<&'a Device> {
+    let name = name?.trim().to_lowercase();
+    let mut same = devices.iter().filter(|it| it.name.to_lowercase() == name);
+    // Two of one name are for the owner to tell apart.
+    same.next().filter(|_| same.next().is_none())
+}
+
+fn which_device(devices: &[Device]) -> String {
+    let devices = devices.iter().map(|device| {
+        let state = if device.online { "on" } else { "off" };
+        format!("{} ({state})", device.name)
+    });
+    format!(
+        "Paired devices:\n{}\nAsk the owner which one.",
+        listed(devices)
+    )
+}
+
+/// What the owner still has to say before the session can move.
+fn left_open(check: &MoveCheck, args: &MoveArgs, device: &Device) -> Option<String> {
+    let mut open = Vec::new();
+    if !check.running.is_empty() && args.running.is_none() {
+        open.push(format!(
+            "Still running:\n{}\nAsk the owner whether to wait or stop.",
+            listed(check.running.iter().map(still_running))
+        ));
+    }
+    if let (Some(missing), None) = (&check.missing_project, &args.project_folder) {
+        open.push(format!(
+            "The project is not on {}. It takes {} MB and would go into {} there.\nAsk the owner if that folder is right.",
+            device.name,
+            missing.bytes.div_ceil(1_000_000).max(1),
+            missing.folder
+        ));
+    }
+    (!open.is_empty()).then(|| open.join("\n\n"))
+}
+
+fn still_running(thing: &RunningThing) -> String {
+    let what = match thing.kind {
+        RunningKind::Chat => "the answer in the chat",
+        RunningKind::Question => "an unanswered question in the chat",
+        RunningKind::BackgroundAgent => "the background agent",
+        RunningKind::BackgroundCommand => "the background command",
+        RunningKind::Terminal => "a program in the terminal",
+        RunningKind::OtherSession => "another session in this folder,",
+    };
+    let limit = match (thing.can_wait, thing.can_stop) {
+        (true, true) => "",
+        (false, true) => " (never ends by itself: it can only be stopped)",
+        (true, false) => " (can only be waited for)",
+        (false, false) => " (needs the owner's answer there first)",
+    };
+    format!("{what} \"{}\"{limit}", thing.name)
+}
+
+fn listed(lines: impl Iterator<Item = String>) -> String {
+    let lines: Vec<_> = lines.map(|line| format!("- {line}")).collect();
+    lines.join("\n")
 }
 
 /// The card is the chat's own item, made from the call itself, so the core keeps nothing.
@@ -349,6 +485,27 @@ fn tools() -> Value {
                 "additionalProperties": false,
             },
         },
+        {
+            "name": "move_session",
+            "description": "Move this session, with its chats and files, to another of the owner's paired devices, where it carries on. Only when the owner asks. Never choose the device: without one, this lists them for you to ask the owner. Pass continue_with with what is left to do.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "device": {"type": "string", "description": "The name the owner gave."},
+                    "running": {
+                        "type": "string",
+                        "enum": ["wait", "stop"],
+                        "description": "The owner's choice for what else still runs.",
+                    },
+                    "project_folder": {
+                        "type": "string",
+                        "description": "Full path there for a project that device lacks, once the owner agreed.",
+                    },
+                    "continue_with": {"type": "string"},
+                },
+                "additionalProperties": false,
+            },
+        },
     ])
 }
 
@@ -411,4 +568,99 @@ async fn call_core<M: Method>(data_dir: &Path, params: M::Params) -> Result<M::R
     }
     let _ = ws.close(None).await;
     serde_json::from_value(result).map_err(|err| err.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use feresa_protocol::{
+        AgentKind, DeviceId, DeviceKind, Devices, HelloResult, Move, RpcError, SessionId, Thread,
+        ThreadStatus,
+    };
+
+    use super::*;
+    use crate::router::Router;
+    use crate::{CoreConfig, start};
+
+    /// A core that takes a move and never says so.
+    fn silent_about_moves() -> Router {
+        let mut router = Router::new();
+        router.on::<Hello, _, _>(|_, _| async {
+            Ok(HelloResult {
+                protocol_version: PROTOCOL_VERSION,
+                core_version: "0".into(),
+                dev: true,
+                restored_from_ms: None,
+            })
+        });
+        router.on::<DeviceList, _, _>(|_, _| async {
+            Ok(Devices {
+                name: "PC".into(),
+                kind: DeviceKind::default(),
+                linked: true,
+                addresses: Vec::new(),
+                devices: vec![Device {
+                    id: DeviceId("ab12".into()),
+                    name: "Laptop".into(),
+                    kind: DeviceKind::default(),
+                    online: true,
+                    last_seen_ms: None,
+                }],
+                pairing: None,
+            })
+        });
+        router.on::<ThreadGet, _, _>(|_, params| async {
+            Ok(Thread {
+                id: params.thread_id,
+                session_id: SessionId("s-1".into()),
+                agent: AgentKind::Claude,
+                title: "Chat".into(),
+                status: ThreadStatus::Running,
+                unread: false,
+                agent_session_id: None,
+                background_agents: 0,
+                created_ms: 0,
+                updated_ms: 0,
+            })
+        });
+        router.on::<SessionMoveCheck, _, _>(|_, _| async {
+            Ok(MoveCheck {
+                problem: None,
+                running: Vec::new(),
+                missing_project: None,
+                shares_folder: vec!["The other one".into()],
+            })
+        });
+        router.on::<SessionMove, _, _>(|_, _| std::future::pending::<Result<Move, RpcError>>());
+        router
+    }
+
+    #[test]
+    fn a_move_without_an_answer_in_time_is_not_called_a_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = tokio::runtime::Runtime::new().unwrap();
+        let config = CoreConfig::new(dir.path().to_path_buf(), true);
+        let _running = core.block_on(start(config, silent_about_moves())).unwrap();
+        let server = Server {
+            data_dir: dir.path().to_path_buf(),
+            thread_id: ThreadId("t-1".into()),
+            runtime: tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap(),
+            patience: Duration::from_secs(3),
+        };
+        let asked = json!({"name": "move_session", "arguments": {"device": "Laptop"}});
+        let answer = server.call_tool(&asked).unwrap();
+        let text = answer["content"][0]["text"].as_str().unwrap();
+        assert_eq!(answer["isError"], false, "{text}");
+        for said in [
+            "no answer yet",
+            "may still start",
+            "card in this chat",
+            "Do not call move_session again",
+            "The other one",
+        ] {
+            assert!(text.contains(said), "{said:?} is not in {text:?}");
+        }
+    }
 }

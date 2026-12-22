@@ -1,8 +1,9 @@
-import { type Accessor, createEffect, createRoot, createSignal, on, type Setter } from "solid-js";
+import { type Accessor, batch, createEffect, createRoot, createSignal, on, type Setter } from "solid-js";
 import { type Connection, RpcFailure } from "../client/connection";
 import type { DraftUpdateParams } from "../protocol/DraftUpdateParams";
 import type { IssueDraft } from "../protocol/IssueDraft";
 import { messageOf } from "../state/app";
+import { createJournal } from "../state/journal";
 
 export type DraftEntry =
   | { state: "loading" }
@@ -13,7 +14,10 @@ export type DraftEntry =
 export type DraftsStore = {
   /** The draft as the core last told it, read from the core the first time it is asked for. */
   entry(id: string): DraftEntry;
-  /** The project's open drafts, oldest first; undefined until the core has listed them. */
+  /**
+   * The project's open drafts, oldest first; undefined until the core has listed them. Those of a
+   * session on another device are left out, as the core leaves them out.
+   */
   open(projectId: string): IssueDraft[] | undefined;
   listProblem(projectId: string): string | undefined;
   /** Takes a draft read elsewhere; an older version than the one held changes nothing. */
@@ -45,6 +49,15 @@ function createDraftsStore(conn: Connection): DraftsStore {
   const [known, setKnown] = createSignal<string[]>([]);
   const asked = new Set<string>();
   const listed = new Set<string>();
+  const journal = createJournal();
+  const [away, setAway] = createSignal<ReadonlySet<string>>(new Set());
+  const setAwayFor = (ids: string[], on: boolean) =>
+    setAway((now) => {
+      if (ids.every((id) => now.has(id) === on)) return now;
+      const next = new Set(now);
+      for (const id of ids) on ? next.add(id) : next.delete(id);
+      return next;
+    });
 
   const slot = <T>(map: Map<string, Slot<T>>, key: string): Slot<T> => {
     let found = map.get(key);
@@ -54,6 +67,15 @@ function createDraftsStore(conn: Connection): DraftsStore {
     }
     return found;
   };
+
+  /** The core told of the draft, so it is on this device. */
+  function heard(draft: IssueDraft) {
+    journal.touch(draft.id);
+    batch(() => {
+      setAwayFor([draft.id], false);
+      keep(draft);
+    });
+  }
 
   function keep(draft: IssueDraft) {
     const [entry, setEntry] = slot(slots, draft.id);
@@ -68,7 +90,13 @@ function createDraftsStore(conn: Connection): DraftsStore {
   async function load(id: string) {
     asked.add(id);
     try {
-      keep(await conn.request("draft.get", { draft_id: id }));
+      const draft = await conn.request("draft.get", { draft_id: id });
+      batch(() => {
+        // The project's list came without it: its chat can still be read, its session is on another device.
+        const known = slot(slots, id)[0]()?.state === "ready";
+        if (!known && slot(lists, draft.project_id)[0]()?.loaded) setAwayFor([id], true);
+        keep(draft);
+      });
     } catch (error) {
       const [entry, setEntry] = slot(slots, id);
       if (entry()?.state === "ready") return;
@@ -80,11 +108,27 @@ function createDraftsStore(conn: Connection): DraftsStore {
     }
   }
 
+  /** The project's drafts held here that were open when last read. */
+  const openHeld = (projectId: string) =>
+    known()
+      .map((id) => slot(slots, id)[0]())
+      .flatMap((entry) => (entry?.state === "ready" ? [entry.draft] : []))
+      .filter((draft) => draft.project_id === projectId && draft.state === "draft");
+
   async function loadList(projectId: string) {
     const [, setList] = slot(lists, projectId);
+    const mark = journal.now();
     try {
-      for (const draft of await conn.request("draft.list", { project_id: projectId })) keep(draft);
-      setList({ loaded: true });
+      const reply = await conn.request("draft.list", { project_id: projectId });
+      const touched = journal.since(mark);
+      batch(() => {
+        const ids = reply.map((draft) => draft.id);
+        const missing = openHeld(projectId).filter((draft) => !ids.includes(draft.id) && !touched(draft.id));
+        setAwayFor(missing.map((draft) => draft.id), true);
+        setAwayFor(ids, false);
+        for (const draft of reply) keep(draft);
+        setList({ loaded: true });
+      });
     } catch (error) {
       setList({ loaded: false, problem: messageOf(error) });
     }
@@ -93,7 +137,7 @@ function createDraftsStore(conn: Connection): DraftsStore {
   async function act(id: string, call: Promise<IssueDraft>) {
     try {
       const draft = await call;
-      keep(draft);
+      heard(draft);
       return draft;
     } catch (error) {
       // Posted or discarded elsewhere: read what it is now, so the card stops offering it.
@@ -102,7 +146,15 @@ function createDraftsStore(conn: Connection): DraftsStore {
     }
   }
 
-  conn.on("draft.changed", keep);
+  conn.on("draft.changed", heard);
+  // A session that leaves takes its drafts along, and brings them back with it.
+  const places = new Map<string, string>();
+  conn.on("session.changed", ({ id, project_id, place }) => {
+    const now = place?.type ?? "here";
+    if (places.get(id) === now) return;
+    places.set(id, now);
+    if (listed.has(project_id)) void loadList(project_id);
+  });
   // Changes made while the core was away, as across its restart, sent no event this window saw.
   createRoot(() =>
     createEffect(
@@ -127,14 +179,12 @@ function createDraftsStore(conn: Connection): DraftsStore {
         void loadList(projectId);
       }
       if (!slot(lists, projectId)[0]()?.loaded) return undefined;
-      return known()
-        .map((id) => slot(slots, id)[0]())
-        .flatMap((entry) => (entry?.state === "ready" ? [entry.draft] : []))
-        .filter((draft) => draft.project_id === projectId && draft.state === "draft")
+      return openHeld(projectId)
+        .filter((draft) => !away().has(draft.id))
         .sort((a, b) => a.created_ms - b.created_ms);
     },
     listProblem: (projectId) => slot(lists, projectId)[0]()?.problem,
-    keep,
+    keep: heard,
     reload(id) {
       slot(slots, id)[1](undefined);
       void load(id);

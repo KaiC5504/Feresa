@@ -12,6 +12,7 @@ mod tasks;
 pub mod wire;
 
 use std::io;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -34,6 +35,7 @@ const GRACE: Duration = Duration::from_secs(3);
 const KILL_WAIT: Duration = Duration::from_secs(5);
 const INPUT_QUEUE: usize = 64;
 const OUTPUT_QUEUE: usize = 1024;
+const FOLDER_NAME_MAX: usize = 200;
 
 /// Whether Claude Code's words say the conversation it was asked to resume is gone. It says
 /// `No conversation found with session ID: <id>` on stderr and in its one result line, then
@@ -41,6 +43,27 @@ const OUTPUT_QUEUE: usize = 1024;
 pub fn is_conversation_gone(text: &str) -> bool {
     text.to_lowercase()
         .contains("no conversation found with session id")
+}
+
+/// Whether this is an id as Claude Code gives its conversations: a UUID in lower case, which can
+/// be neither a program argument nor a path.
+pub fn is_conversation_id(id: &str) -> bool {
+    uuid::Uuid::try_parse(id).is_ok_and(|uuid| uuid.hyphenated().to_string() == id)
+}
+
+/// The folder Claude Code keeps a working folder's conversations in, under its projects folder.
+pub fn folder_name(cwd: &Path) -> String {
+    let mut name = String::new();
+    for c in cwd.to_string_lossy().chars() {
+        if c.is_ascii_alphanumeric() {
+            name.push(c);
+        } else {
+            // It counts as JavaScript does, where an emoji is two.
+            name.extend(std::iter::repeat_n('-', c.len_utf16()));
+        }
+    }
+    name.truncate(FOLDER_NAME_MAX);
+    name
 }
 
 pub(crate) async fn start(
@@ -60,7 +83,7 @@ pub(crate) async fn start(
             key,
             mode: Mode::Piped,
             exe: install.exe.clone(),
-            args: args::args(&spec),
+            args: args::args(&spec)?,
             cwd: spec.cwd.clone(),
             env: args::env(std::env::vars_os(), &spec),
             initial_input: Vec::new(),
@@ -121,6 +144,7 @@ pub(crate) async fn reattach(
     let Replayed {
         feed,
         silent,
+        given,
         live,
         unsent,
         stdin_closed,
@@ -147,7 +171,11 @@ pub(crate) async fn reattach(
         }
         agent.run(inputs, stdin_closed || !going).await;
     });
-    Ok(Reattached { running, silent })
+    Ok(Reattached {
+        running,
+        silent,
+        given,
+    })
 }
 
 /// How the loop over inputs and records stopped.
@@ -353,6 +381,8 @@ fn output(effect: Effect) -> Option<Output> {
         Effect::Event(event) => Output::Event(event),
         Effect::Session(id) => Output::AgentSession(id),
         Effect::Taken(item_id) => Output::Taken(item_id),
+        Effect::Dropped(item_id) => Output::Dropped(item_id),
+        Effect::Stopped(item_id) => Output::Stopped(item_id),
         Effect::Context(report) => Output::Context(report),
         Effect::Program(version) => Output::Program(version),
         Effect::Commands(commands) => Output::Commands(commands),

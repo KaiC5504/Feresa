@@ -1,6 +1,9 @@
+mod queue;
+mod sleep;
+
 use std::collections::HashMap;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,7 +18,7 @@ use feresa_agents::{
 use feresa_helper_protocol::read_tape;
 use feresa_protocol::{
     AgentKind, AlertKind, Compacted, ContextReport, Decision, Empty, FileAttachment, ImageInput,
-    ImageRef, Item, ItemBody, ItemId, NoticeKind, OnSessionChanged, OnThreadAlert, OnThreadChanged,
+    Item, ItemBody, ItemId, NoticeKind, OnSessionChanged, OnThreadAlert, OnThreadChanged,
     OnThreadEvent, ProjectId, RpcError, SessionId, SlashCommand, ThreadAlert, ThreadEvent,
     ThreadEventData, ThreadId, ThreadMeta, ThreadSendResult, ThreadSnapshot, ThreadState,
     ThreadStatus, TurnId, TurnOutcome,
@@ -25,20 +28,21 @@ use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::time::Instant;
 
+use super::agents::Listed;
 use super::notices;
 use super::policy::{DEFAULT_TAIL, Idle, MAX_PAGE, MAX_RESUMES};
 use super::store::{self as thread_store, AgentPoint, Loaded, Storage};
-use super::{Answer, Command, Reply, Scope, Watched, Work, lock};
+use super::{Answer, Command, Lifted, Reply, Scope, Watched, lock};
 use crate::claude_update::{HOLD_MAX, Hold, newer};
 use crate::events::{Conn, ConnId, event_frame};
 use crate::handlers::{images, sessions as session_handlers};
-use crate::live;
+use crate::live::Owner;
 use crate::load::warn::Told;
 use crate::prefs::{self, Catalog};
 use crate::router::{agent_busy, agent_missing, conflict, internal, not_found, unavailable};
 use crate::store::{new_id, now_ms, sessions, threads};
 use crate::titles;
-use crate::{Core, github, guard, made};
+use crate::{Core, github, guard, made, moves};
 
 const TITLE_CHARS: usize = 60;
 const ALERT_CHARS: usize = 120;
@@ -46,14 +50,32 @@ const ALERT_CHARS: usize = 120;
 const KILL_WAIT: Duration = Duration::from_secs(5);
 /// How long a handed-over agent's driver gets to stop.
 const DETACH_WAIT: Duration = Duration::from_secs(5);
+/// How long an agent that has messages left gets to exit as the core stops.
+const QUIT_WAIT: Duration = Duration::from_secs(2);
 
 struct Agent {
     input: mpsc::Sender<Input>,
     output: mpsc::Receiver<Output>,
     /// The host child it runs as, when its driver runs one; such a driver marks its outputs.
     link: Option<ChildLink>,
+    listed: Option<Listed>,
     /// The version of Claude Code it runs, as it said when it started.
     version: Option<String>,
+}
+
+/// Why an agent was not started.
+enum NotStarted {
+    /// The session does not run on this device.
+    NotHere(RpcError),
+    Failed(RpcError),
+}
+
+impl From<NotStarted> for RpcError {
+    fn from(err: NotStarted) -> RpcError {
+        match err {
+            NotStarted::NotHere(err) | NotStarted::Failed(err) => err,
+        }
+    }
 }
 
 /// How a turn was cut off.
@@ -63,6 +85,48 @@ enum Cut<'a> {
     CoreClosed,
     /// A core update left the agent running, and this core could not take it over.
     Updated,
+    /// The session was locked, and runs here again.
+    Locked,
+    /// It moved here from another device.
+    Arrived,
+    /// The agent never started on a message it was given, and was ended for it.
+    PassedOver,
+}
+
+impl From<Lifted> for Cut<'_> {
+    fn from(lifted: Lifted) -> Self {
+        match lifted {
+            Lifted::Unlocked => Cut::Locked,
+            Lifted::Arrived => Cut::Arrived,
+        }
+    }
+}
+
+/// What the agent is at. A message is the chat's to give (`queued`, not in `unread`), the agent's
+/// (`unread`), or one the agent has started on, which its conversation has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Work {
+    None,
+    /// To start on this message. A turn that started is no answer to it: the Claude driver starts
+    /// one the moment it is given a message.
+    Asked(ItemId),
+    /// To carry on a cut-off turn, which it has not started on yet, with the message that turn had
+    /// said nothing to.
+    CarryOn(Option<ItemId>),
+    /// In a turn, with the message it has said nothing to yet.
+    Turn(Option<ItemId>),
+    /// At what the owner stopped, until the turn's end says that it is over.
+    Stopped(Halted),
+}
+
+/// What the agent was at as the owner stopped it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Halted {
+    /// Asked to start on this message.
+    Before(ItemId),
+    Turn,
+    /// Asked to carry a turn on.
+    CarryOn,
 }
 
 struct ThreadTask {
@@ -79,14 +143,22 @@ struct ThreadTask {
     /// Get every event as subscribers do, without the chat counting as looked at.
     watchers: HashMap<ConnId, Conn>,
     agent: Option<Agent>,
-    /// From a send, or a turn the agent starts itself, until the turn ends: an agent that
-    /// exits in between exited mid-turn.
-    busy: bool,
+    work: Work,
     /// The last turn ended failed and without usage, which is how a driver closes a turn
-    /// whose program died. If the exit follows before a status, a new turn or a send, that
-    /// turn is resumed.
+    /// whose program died. If the exit follows before a status or a new turn, `work` was cut off.
     cut_off: bool,
     turn: Option<TurnId>,
+    /// The messages on their way to the agent, or given to it, that it has not started on, oldest
+    /// first. They are lost with the agent, so whatever ends it takes them back.
+    unread: Vec<ItemId>,
+    /// Since when the agent has had messages, nothing else to do, and nothing to say.
+    unread_since: Option<Instant>,
+    /// The message an agent was ended for not starting on.
+    passed_over: Option<ItemId>,
+    /// The agent did not take a queued message; when to offer it again.
+    clogged: Option<Instant>,
+    /// The message that what the agent has to know of a move went along with.
+    noted: Option<ItemId>,
     resumes: u32,
     /// The turn this failed thread gave up on was cut off, and Retry carries it on.
     resumable: bool,
@@ -98,6 +170,9 @@ struct ThreadTask {
     context: Option<ContextReport>,
     /// Waiting for the running agent's context report, each until its deadline.
     context_waiting: Vec<(Instant, Reply<ContextReport>)>,
+    /// The session did not run on this device when last looked: no agent runs, and a turn stored
+    /// as under way is left to whichever device runs it next.
+    asleep: bool,
     forgotten: bool,
     shut_down: bool,
     handed_over: bool,
@@ -141,6 +216,7 @@ pub(super) async fn run(
         }
     };
     let stored_agent = loaded.stored.agent.clone();
+    let here = loaded.session.place.is_here();
     let mut task = ThreadTask::new(core.clone(), loaded);
     let chat = id.clone();
     task.remote_wanted = match core
@@ -162,11 +238,17 @@ pub(super) async fn run(
             Told::default()
         }
     };
-    task.recover(stored_agent).await;
+    if here {
+        task.recover(stored_agent).await;
+    } else {
+        task.stay_asleep().await;
+    }
     task.tell_monitor();
     loop {
         let due = task.storage.due;
         let context_due = task.context_due();
+        let clogged = task.clogged;
+        let overdue = task.unread_due();
         tokio::select! {
             command = commands.recv() => match command {
                 Some(command) => task.command(command).await,
@@ -176,8 +258,12 @@ pub(super) async fn run(
                 }
             },
             output = next_output(&mut task.agent) => task.output(output).await,
-            () = until(due) => task.save().await,
+            () = until(due) => {
+                task.save().await;
+            }
             () = until(context_due) => task.context_overdue(),
+            () = until(clogged) => task.pass_waiting().await,
+            () = until(overdue) => task.passed_over().await,
         }
         task.tell_monitor();
         // Whatever is still queued is answered, so a caller never has to guess whether its
@@ -222,27 +308,7 @@ fn refuse(
     core.threads.unloaded(id, generation);
     commands.close();
     while let Ok(command) = commands.try_recv() {
-        match command {
-            Command::Open { reply, .. } => drop(reply.send(Err(err.clone()))),
-            Command::Watch { reply, .. } => drop(reply.send(Err(err.clone()))),
-            Command::Items { reply, .. } => drop(reply.send(Err(err.clone()))),
-            Command::Send { reply, .. } => drop(reply.send(Err(err.clone()))),
-            Command::Context { reply } => drop(reply.send(Err(err.clone()))),
-            Command::Prewarm { reply }
-            | Command::Retry { reply }
-            | Command::Stop { reply }
-            | Command::SendNow { reply, .. }
-            | Command::StopTask { reply, .. }
-            | Command::SetModel { reply, .. }
-            | Command::SetMode { reply, .. }
-            | Command::RemoteControl { reply, .. }
-            | Command::Answer { reply, .. } => drop(reply.send(Err(err.clone()))),
-            Command::Shutdown { done }
-            | Command::Forget { done, .. }
-            | Command::Handover { done } => drop(done.send(())),
-            Command::Work { reply } => drop(reply.send(Work::default())),
-            Command::Unsubscribe { .. } | Command::DropAgent { .. } | Command::ProgramChanged => {}
-        }
+        command.refuse(err.clone());
     }
 }
 
@@ -287,9 +353,14 @@ impl ThreadTask {
             subscribers: HashMap::new(),
             watchers: HashMap::new(),
             agent: None,
-            busy: false,
+            work: Work::None,
             cut_off: false,
             turn: None,
+            unread: Vec::new(),
+            unread_since: None,
+            passed_over: None,
+            clogged: None,
+            noted: None,
             resumes: 0,
             resumable,
             idle_since: None,
@@ -297,6 +368,7 @@ impl ThreadTask {
             told: Told::default(),
             context: None,
             context_waiting: Vec::new(),
+            asleep: false,
             forgotten: false,
             shut_down: false,
             handed_over: false,
@@ -312,7 +384,7 @@ impl ThreadTask {
     /// background.
     fn tell_monitor(&mut self) {
         let works = self.agent.is_some()
-            && (self.busy
+            && (self.busy()
                 || self
                     .state
                     .meta
@@ -336,8 +408,9 @@ impl ThreadTask {
     /// when the core stopped carries on.
     async fn recover(&mut self, stored: AgentPoint) {
         let live = lock(&self.core.live)
-            .as_mut()
-            .and_then(|live| live.chats.remove(&self.id));
+            .as_ref()
+            .and_then(|live| live.chats.get(&self.id).cloned());
+        let lifted = self.core.threads.lifted(&self.id);
         let cut = match live {
             Some((info, tag)) => {
                 if self.reattach(info, tag, stored).await {
@@ -345,16 +418,27 @@ impl ThreadTask {
                 }
                 Cut::Updated
             }
-            None => Cut::CoreClosed,
+            None => lifted.map_or(Cut::CoreClosed, Cut::from),
         };
-        let interrupted = threads::UNDER_WAY.contains(&self.state.status);
-        self.expire_prompts().await;
-        self.remote_control_ended().await;
-        self.compacting_ended().await;
-        self.background_ended().await;
-        if interrupted {
-            self.carry_on(cut).await;
+        self.pick_up(cut).await;
+    }
+
+    /// Nothing the chat shows as going on outlived its agent; a turn that was under way carries
+    /// on.
+    async fn pick_up(&mut self, cut: Cut<'_>) {
+        let status = self.state.status;
+        self.agent_state_ended().await;
+        if !threads::UNDER_WAY.contains(&status) {
+            return;
         }
+        // An agent that is only starting has no turn yet.
+        let turn = status != ThreadStatus::Starting;
+        let has_session = self.agent_session_id.is_some();
+        if !turn || !has_session {
+            self.put_back_last(turn).await;
+        }
+        let unanswered = self.unanswered();
+        self.carry_on(cut, turn, unanswered).await;
     }
 
     /// Rebuilds the agent a previous core left running from its child's records, and carries
@@ -366,7 +450,7 @@ impl ThreadTask {
             Some((saved_key, saved)) if saved_key == info.key => saved,
             _ => {
                 tracing::warn!(thread = %self.id.0, %key, "the agent left running is not the one this chat saved; ending it");
-                return self.end_child(info, tape).await;
+                return self.end_left_agent(&tape).await;
             }
         };
         let read = {
@@ -377,29 +461,33 @@ impl ThreadTask {
             Ok(Ok(read)) if read.key == info.key => read.records,
             Ok(Ok(_)) => {
                 tracing::warn!(thread = %self.id.0, %key, "the agent's tape belongs to another child; ending it");
-                return self.end_child(info, tape).await;
+                return self.end_left_agent(&tape).await;
             }
             Ok(Err(err)) => {
                 tracing::warn!(thread = %self.id.0, %key, %err, "the agent's tape cannot be read; ending it");
-                return self.end_child(info, tape).await;
+                return self.end_left_agent(&tape).await;
             }
             Err(err) => {
                 tracing::error!(thread = %self.id.0, %key, "reading the agent's tape failed: {err}");
-                return self.end_child(info, tape).await;
+                return self.end_left_agent(&tape).await;
             }
         };
         let Ok(driver) = self.driver().await else {
-            return self.end_child(info, tape).await;
+            return self.end_left_agent(&tape).await;
         };
         let from_seq = records.last().map_or(0, |record| record.seq) + 1;
         let child = match self.core.host.attach(&key, from_seq).await {
             Ok(child) => child,
             Err(err) => {
                 tracing::warn!(thread = %self.id.0, %key, %err, "cannot take over the agent left running");
+                if err.kind() == io::ErrorKind::NotFound {
+                    self.core.no_longer_left(&info.key);
+                }
                 return false;
             }
         };
         let control = child.control.clone();
+        let resumed = tag.start.continue_interrupted;
         let reattached = driver
             .reattach(Reattach {
                 child,
@@ -409,13 +497,21 @@ impl ThreadTask {
                 last_seq: info.last_seq,
             })
             .await;
-        let Reattached { running, silent } = match reattached {
+        let Reattached {
+            running,
+            silent,
+            given,
+        } = match reattached {
             Ok(reattached) => reattached,
             Err(failure) => {
                 tracing::warn!(thread = %self.id.0, %key, %failure, "the agent left running cannot be rebuilt");
-                // The driver has ended it; none of its records are wanted any more.
+                // The driver has killed it; none of its records are wanted any more.
+                let exited = tokio::time::timeout(KILL_WAIT, control.exited()).await;
                 control.saved(u64::MAX);
                 remove_tape(&tape);
+                if exited.is_ok() {
+                    self.core.no_longer_left(&info.key);
+                }
                 return false;
             }
         };
@@ -427,33 +523,48 @@ impl ThreadTask {
             Output::Commands(commands) => Some(commands.clone()),
             _ => None,
         });
+        let listed_commands = commands.is_some();
         if let Some(commands) = commands {
             // Other chats may have had newer ones since.
             self.remember_commands(commands, true).await;
         }
+        if resumed {
+            self.work = Work::CarryOn(None);
+        }
         for output in silent {
             self.silent(output).await;
         }
+        if self.work == Work::CarryOn(None) {
+            self.work = Work::None;
+        }
+        self.taken_over(given).await;
         self.link = running.link.clone();
         self.position = saved;
+        let listed = self.core.threads.started(&self.id, running.link.as_ref());
+        self.core.no_longer_left(&info.key);
         self.agent = Some(Agent {
             input: running.input,
             output: running.output,
             link: running.link,
+            listed,
             version,
         });
         self.restore_background().await;
-        // Timers from the old core start again from zero.
-        if !self.busy && !self.cut_off {
-            self.set_idle(true);
+        if listed_commands && self.carrying_on() {
+            self.nothing_to_carry_on().await;
+        } else {
+            self.pass_waiting().await;
         }
+        // Timers from the old core start again from zero.
+        self.set_idle(true);
         true
     }
 
-    /// Ends a child this chat will not take over, and waits for its exit.
-    async fn end_child(&self, info: ChildInfo, tape: PathBuf) -> bool {
-        live::end(self.core.host.clone(), vec![info]).await;
-        remove_tape(&tape);
+    /// Ends the agent left running, which this chat will not take over, and waits for its exit.
+    async fn end_left_agent(&self, tape: &Path) -> bool {
+        if self.core.end_left(&Owner::Chat(self.id.clone())).await {
+            remove_tape(tape);
+        }
         false
     }
 
@@ -462,15 +573,28 @@ impl ThreadTask {
         match output {
             Output::Event(ThreadEvent::TurnStarted { turn_id }) => {
                 self.turn = Some(turn_id);
-                self.busy = true;
+                self.work = match self.work {
+                    Work::Stopped(Halted::CarryOn) => Work::Stopped(Halted::Turn),
+                    _ => Work::Turn(None),
+                };
                 self.cut_off = false;
             }
             Output::Event(ThreadEvent::TurnEnded { outcome, usage, .. }) => {
                 self.turn = None;
-                self.busy = false;
                 self.cut_off = outcome == TurnOutcome::Failed && usage.is_none();
+                if !self.cut_off {
+                    self.work = Work::None;
+                }
             }
-            Output::Event(ThreadEvent::Status { .. }) => self.cut_off = false,
+            Output::Event(ThreadEvent::Status { .. }) => {
+                if std::mem::take(&mut self.cut_off) {
+                    self.work = Work::None;
+                }
+            }
+            Output::Taken(id) => self.started_on(&id),
+            Output::Stopped(None) => self.stopped(None).await,
+            Output::Stopped(Some(id)) => self.work = Work::Stopped(Halted::Before(id)),
+            Output::Commands(_) if self.carrying_on() => self.work = Work::None,
             Output::AgentSession(id) => self.remember_session(Some(id)).await,
             Output::Context(report) => {
                 if report.is_some() {
@@ -478,7 +602,7 @@ impl ThreadTask {
                 }
             }
             Output::Event(_)
-            | Output::Taken(_)
+            | Output::Dropped(_)
             | Output::Mark(_)
             | Output::Exited(_)
             | Output::Program(_)
@@ -491,10 +615,61 @@ impl ThreadTask {
         self.subscribers.is_empty()
             && self.watchers.is_empty()
             && self.agent.is_none()
-            && !self.busy
+            && !self.busy()
+    }
+
+    fn busy(&self) -> bool {
+        self.work != Work::None
+    }
+
+    /// In a turn that is carried on should the agent end now.
+    fn mid_turn(&self) -> bool {
+        matches!(self.work, Work::Turn(_) | Work::CarryOn(_))
+    }
+
+    /// Started to carry a turn on that has not started yet, stopped or not.
+    fn carrying_on(&self) -> bool {
+        matches!(self.work, Work::CarryOn(_) | Work::Stopped(Halted::CarryOn))
     }
 
     async fn command(&mut self, command: Command) {
+        let works = command.works();
+        let reads = matches!(
+            command,
+            Command::Open { .. } | Command::Watch { .. } | Command::Items { .. }
+        );
+        loop {
+            if works || (self.asleep && reads) {
+                match self.not_here().await {
+                    Ok(Some(refused)) if works => return command.refuse(refused),
+                    Ok(Some(_)) => {}
+                    Ok(None) => {
+                        if self.asleep {
+                            if let Err(err) = self.wake().await {
+                                return command.refuse(err);
+                            }
+                            let lifted = self.core.threads.lifted(&self.id);
+                            self.pick_up(lifted.map_or(Cut::Locked, Cut::from)).await;
+                        }
+                    }
+                    Err(err) if works && self.asleep => return command.refuse(err),
+                    // Whatever reaches the agent still does, a stop above all; a start asks again.
+                    Err(_) => {}
+                }
+            }
+            // Not as the chat loads: the command it loads for may be the stop.
+            if (works || reads) && !self.asleep && self.agent.is_none() {
+                if matches!(command, Command::Stop { .. }) {
+                    self.take_back_held().await;
+                } else {
+                    self.send_held_back().await;
+                }
+            }
+            // Either start can wait long enough for the session to be locked again.
+            if !(works && self.asleep) {
+                break;
+            }
+        }
         match command {
             Command::Open { conn, tail, reply } => {
                 let _ = reply.send(self.open(conn, tail).await);
@@ -529,6 +704,7 @@ impl ThreadTask {
                 attachments,
                 reply,
             } => {
+                self.stays_for_the_owner().await;
                 let _ = reply.send(self.send(text, images, mentions, attachments).await);
             }
             Command::Prewarm { reply } => {
@@ -538,8 +714,17 @@ impl ThreadTask {
                 let _ = reply.send(self.retry().await);
             }
             Command::Stop { reply } => {
-                let result = match self.agent {
-                    Some(_) => self.pass(Input::Stop),
+                let result = match &self.agent {
+                    Some(agent) => {
+                        let ended = agent.input.is_closed();
+                        let passed = self.pass(Input::Stop);
+                        if passed.is_ok() || ended {
+                            self.stop_work().await;
+                            Ok(Empty {})
+                        } else {
+                            passed
+                        }
+                    }
                     None => Ok(Empty {}),
                 };
                 let _ = reply.send(result);
@@ -573,16 +758,6 @@ impl ThreadTask {
                         .await;
                 }
                 let _ = reply.send(result);
-            }
-            Command::Work { reply } => {
-                let tasks = self.state.meta.background_tasks.iter();
-                let _ = reply.send(Work {
-                    busy: !self.quiet() && self.agent.is_some(),
-                    tasks: tasks
-                        .filter(|task| task.ended.is_none())
-                        .map(|task| task.name.clone())
-                        .collect(),
-                });
             }
             Command::SetMode { mode, reply } => {
                 let picked = mode.clone();
@@ -620,7 +795,7 @@ impl ThreadTask {
             }
             Command::DropAgent { since } => {
                 self.settle().await;
-                if !self.busy && self.idle_since == Some(since) {
+                if !self.busy() && self.idle_since == Some(since) {
                     self.drop_agent().await;
                 }
             }
@@ -647,6 +822,24 @@ impl ThreadTask {
                 self.handed_over = true;
                 let _ = done.send(());
             }
+            Command::Doing { reply } => {
+                let _ = reply.send(self.doing());
+            }
+            Command::Freeze { done } => {
+                // A freeze that gave up waiting may have been undone since.
+                if !done.is_closed() && matches!(self.not_here().await, Ok(Some(_))) {
+                    let saved = self.freeze().await;
+                    let _ = done.send(saved);
+                }
+            }
+            Command::Say { kind, text, reply } => {
+                self.notice(kind, text.clone()).await;
+                if kind == NoticeKind::Error {
+                    self.alert(AlertKind::Failed, None, text).await;
+                }
+                self.save().await;
+                let _ = reply.send(Ok(Empty {}));
+            }
         }
     }
 
@@ -659,13 +852,18 @@ impl ThreadTask {
             self.unmarked = true;
         }
         match output {
-            Some(Output::Event(event)) => self.driver_event(event).await,
+            Some(Output::Event(event)) => {
+                self.unread_since = None;
+                self.driver_event(event).await;
+            }
             Some(Output::AgentSession(id)) => self.remember_session(Some(id)).await,
             Some(Output::Taken(item_id)) => {
                 // `finish_session` may have run after the message was sent.
                 self.no_longer_safe().await;
-                self.unqueue(Some(&item_id)).await;
+                self.taken(&item_id).await;
             }
+            Some(Output::Dropped(item_id)) => self.dropped(&item_id).await,
+            Some(Output::Stopped(message)) => self.stopped(message).await,
             Some(Output::Context(report)) => {
                 if report.is_some() {
                     self.context = report;
@@ -679,7 +877,14 @@ impl ThreadTask {
                     agent.version = Some(version);
                 }
             }
-            Some(Output::Commands(commands)) => self.remember_commands(commands, false).await,
+            Some(Output::Commands(commands)) => {
+                self.remember_commands(commands, false).await;
+                // Claude Code starts on the turn it carries on before it lists them, so without
+                // one it has none.
+                if self.carrying_on() {
+                    self.nothing_to_carry_on().await;
+                }
+            }
             Some(Output::Hook(ask)) => self.hook(ask).await,
             None => self.agent_gone(None).await,
         }
@@ -692,7 +897,7 @@ impl ThreadTask {
         let answer = match ask.point {
             HookPoint::AfterTool | HookPoint::AfterFailure => {
                 core.commands.end(&core, &self.id, workdir, &ask).await;
-                warning = self.load_warning(ask.agent_id.as_deref());
+                warning = self.load_warning(ask.agent_id.as_deref()).await;
                 warning
                     .clone()
                     .map_or(HookAnswer::Nothing, HookAnswer::Tell)
@@ -746,10 +951,15 @@ impl ThreadTask {
         }
     }
 
-    /// Only for a turn that runs, so that a warning never makes a chat work.
-    fn load_warning(&mut self, subagent: Option<&str>) -> Option<String> {
-        let turn = self.turn.as_ref()?;
+    /// Only for a turn that runs in a session that runs here, so that a warning never makes a
+    /// chat work.
+    async fn load_warning(&mut self, subagent: Option<&str>) -> Option<String> {
+        self.turn.as_ref()?;
         let text = self.core.load.warning(&self.id)?;
+        if !matches!(self.not_here().await, Ok(None)) {
+            return None;
+        }
+        let turn = self.turn.as_ref()?;
         self.told.take(now_ms(), &turn.0, subagent).then_some(text)
     }
 
@@ -766,7 +976,9 @@ impl ThreadTask {
         {
             self.remember_compaction(compacted).await;
         }
+        self.answered(&event);
         let mut ended = None;
+        let started = matches!(event, ThreadEvent::TurnStarted { .. });
         let prompt = match &event {
             ThreadEvent::Upsert { item } if !self.state.items.iter().any(|i| i.id == item.id) => {
                 prompt_alert(&item.body).map(|(kind, text)| (kind, item.id.clone(), text))
@@ -777,8 +989,15 @@ impl ThreadTask {
         match &event {
             ThreadEvent::TurnStarted { turn_id } => {
                 self.turn = Some(turn_id.clone());
-                self.busy = true;
-                self.cut_off = false;
+                if std::mem::take(&mut self.cut_off) {
+                    self.work = Work::None;
+                }
+                match &mut self.work {
+                    Work::None => self.work = Work::Turn(None),
+                    Work::CarryOn(unanswered) => self.work = Work::Turn(unanswered.take()),
+                    Work::Stopped(halted @ Halted::CarryOn) => *halted = Halted::Turn,
+                    Work::Asked(_) | Work::Turn(_) | Work::Stopped(_) => {}
+                }
                 self.set_idle(false);
                 self.no_longer_safe().await;
             }
@@ -795,15 +1014,20 @@ impl ThreadTask {
             ThreadEvent::Status { .. } => {
                 let lived_on = std::mem::take(&mut self.cut_off);
                 if lived_on {
-                    self.unqueue(None).await;
-                    if !self.busy && self.agent.is_some() {
-                        self.set_idle(true);
-                    }
+                    self.turn_over(TurnOutcome::Failed).await;
+                    self.set_idle(true);
                 }
             }
             _ => {}
         }
+        if started && self.state.status == ThreadStatus::Failed {
+            // The owner went on from the phone, which leaves out what waits for Retry.
+            self.leave_out().await;
+        }
         self.emit(event).await;
+        if started {
+            self.pass_waiting().await;
+        }
         if self.remote_control_on() != remote_before {
             self.offer_to_reaper();
         }
@@ -816,10 +1040,8 @@ impl ThreadTask {
     }
 
     async fn turn_done(&mut self, outcome: TurnOutcome) {
-        self.busy = false;
-        // A turn cut off by its program's death took in none of the messages behind it.
         if !self.cut_off {
-            self.unqueue(None).await;
+            self.turn_over(outcome).await;
         }
         self.save().await;
         if outcome == TurnOutcome::Completed {
@@ -829,15 +1051,17 @@ impl ThreadTask {
         // Off the thread's task, so git and gh never hold up the chat.
         let (core, session_id) = (self.core.clone(), self.session_id.clone());
         tokio::spawn(async move {
+            // Both write to the session, whose row is packed once it is locked.
+            let Ok((_, _working)) = core.work_in(&session_id).await else {
+                return;
+            };
             if let Err(err) = session_handlers::refresh_branch(&core, session_id.clone()).await {
                 tracing::warn!("reading the session's branch failed: {err:#}");
             }
             github::link_session_pull_or_log(&core, &session_id).await;
         });
-        // An agent whose turn was cut off is about to exit, and must not be let go first.
-        if self.agent.is_some() && !self.cut_off {
-            self.set_idle(true);
-        }
+        self.set_idle(true);
+        moves::turn_ended(&self.core, &self.session_id);
     }
 
     async fn marked(&mut self, position: Position) {
@@ -862,11 +1086,15 @@ impl ThreadTask {
             && self.position.out_bytes > self.core.config.policy.max_tape_bytes
     }
 
-    /// The turn has ended, nothing waits for the owner and nothing runs in the background.
+    /// The agent has nothing left to do, and ending it loses nothing.
     fn quiet(&self) -> bool {
+        self.unread.is_empty() && self.clogged.is_none() && self.resting()
+    }
+
+    /// The turn has ended, nothing waits for the owner and nothing runs in the background.
+    fn resting(&self) -> bool {
         let meta = &self.state.meta;
-        !self.busy
-            && !self.cut_off
+        !self.busy()
             && meta.background_agents == 0
             && meta
                 .background_tasks
@@ -896,13 +1124,13 @@ impl ThreadTask {
         self.remote_control_ended().await;
     }
 
-    /// Lets go of the agent, which ends once its input has. The host is told to forget its
-    /// child once the child has exited.
+    /// Lets go of the agent, which ends once its input has.
     fn let_go(&mut self) {
         let Some(Agent {
             input,
-            mut output,
+            output,
             link,
+            listed,
             ..
         }) = self.agent.take()
         else {
@@ -911,13 +1139,7 @@ impl ThreadTask {
         self.core.commands.forget(&self.id);
         self.unmarked = false;
         drop(input);
-        if let Some(link) = link {
-            tokio::spawn(async move {
-                if let Some(seq) = until_exited(&mut output).await {
-                    link.control.saved(seq);
-                }
-            });
-        }
+        leave(output, link, listed);
     }
 
     /// Saves, then leaves the agent running for the next core: whatever its driver sends after
@@ -961,22 +1183,41 @@ impl ThreadTask {
         self.agent = None;
         self.core.commands.forget(&self.id);
         self.unmarked = false;
+        let gone = self.agent_session_id.is_some() && notices::is_conversation_gone(exit.as_ref());
+        self.agent_ended(Cut::Died(exit.as_ref()), gone).await;
+    }
+
+    /// The agent has exited: a turn it was in is carried on, and the messages it had not started
+    /// on go to the next one.
+    async fn agent_ended(&mut self, cut: Cut<'_>, conversation_gone: bool) {
+        let was_busy = self.busy();
+        let turn = self.mid_turn();
+        let unanswered = match &self.work {
+            Work::Turn(unanswered) | Work::CarryOn(unanswered) => unanswered.clone(),
+            Work::None | Work::Asked(_) | Work::Stopped(_) => None,
+        };
+        let waiting = if conversation_gone {
+            self.unread.clear();
+            false
+        } else {
+            let given = self.take_back().await;
+            given || self.clogged.is_some() || (was_busy && !self.queued().is_empty())
+        };
+        self.work = Work::None;
+        self.cut_off = false;
+        self.clogged = None;
         // Covers the exit, so the host deletes the tape, before a new agent takes the link.
         self.save().await;
         self.answer_context_waiting();
         self.set_idle(false);
-        self.expire_prompts().await;
-        self.remote_control_ended().await;
-        self.compacting_ended().await;
-        self.background_ended().await;
-        let mid_turn = self.busy || self.cut_off;
-        self.cut_off = false;
-        if self.agent_session_id.is_some() && notices::is_conversation_gone(exit.as_ref()) {
-            return self.start_afresh().await;
+        self.agent_state_ended().await;
+        if conversation_gone {
+            return self.start_afresh(was_busy).await;
         }
-        if mid_turn {
-            return self.carry_on(Cut::Died(exit.as_ref())).await;
+        if turn || waiting {
+            return self.carry_on(cut, turn, unanswered).await;
         }
+        self.turn_closed().await;
         if !matches!(self.state.status, ThreadStatus::Idle | ThreadStatus::Failed) {
             self.set_status(ThreadStatus::Idle).await;
         }
@@ -988,6 +1229,7 @@ impl ThreadTask {
             input,
             mut output,
             link,
+            listed,
             ..
         }) = self.agent.take()
         else {
@@ -1006,37 +1248,84 @@ impl ThreadTask {
                     link.control.saved(seq);
                 }
             }
-            Err(_) => tracing::warn!(thread = %self.id.0, "the agent did not end in time"),
+            Err(_) => {
+                tracing::warn!(thread = %self.id.0, "the agent did not end in time");
+                leave(output, link, listed);
+            }
         }
     }
 
-    /// Starts the agent again to finish a turn that was cut off, and says so in the chat; or
-    /// gives up on the turn when starting again cannot help.
-    async fn carry_on(&mut self, cut: Cut<'_>) {
+    /// Starts the agent again, to finish a `turn` that was cut off or else on the messages none has
+    /// started on, and says so in the chat; or gives up when starting again cannot help. The turn
+    /// had said nothing to the `unanswered` message.
+    async fn carry_on(&mut self, cut: Cut<'_>, turn: bool, unanswered: Option<ItemId>) {
+        // When the place cannot be read, the start asks again and says why it failed.
+        if matches!(self.not_here().await, Ok(Some(_))) {
+            return if turn {
+                self.lay_aside().await;
+            } else {
+                self.wait_for_session().await;
+            };
+        }
+        let waiting = self.queued();
+        if !turn && waiting.is_empty() {
+            return self.set_status(ThreadStatus::Idle).await;
+        }
         let kind = self.kind;
         let exit = match cut {
             Cut::Died(exit) => exit,
-            Cut::CoreClosed | Cut::Updated => None,
+            _ => None,
         };
-        let resumable = self.agent_session_id.is_some();
+        let has_session = self.agent_session_id.is_some();
+        let resumable = turn && has_session;
         if notices::is_signed_out(exit) {
             return self.fail(notices::signed_out(kind), resumable).await;
         }
-        if !resumable {
+        if !has_session {
             let message = match cut {
                 Cut::Died(exit) => notices::died_before_session(kind, exit),
-                Cut::CoreClosed | Cut::Updated => notices::closed_before_session(kind),
+                Cut::PassedOver => notices::not_taken(kind),
+                Cut::CoreClosed | Cut::Updated | Cut::Locked | Cut::Arrived => {
+                    notices::closed_before_session(kind)
+                }
             };
             return self.fail(message, false).await;
         }
         if self.resumes >= MAX_RESUMES {
-            let message = notices::gave_up(kind, self.resumes + 1, exit);
-            return self.fail(message, true).await;
+            let message = if turn {
+                notices::gave_up(kind, self.resumes + 1, exit)
+            } else {
+                notices::gave_up_unstarted(kind, self.resumes + 1, exit)
+            };
+            return self.fail(message, resumable).await;
         }
         let Ok(driver) = self.driver().await else {
-            return self.fail(notices::missing(kind), true).await;
+            return self.fail(notices::missing(kind), resumable).await;
         };
-        // Clients never see a turn start before the last one ended.
+        self.turn_closed().await;
+        let message = match cut {
+            Cut::Died(exit) if turn => notices::resuming(kind, exit),
+            Cut::Died(exit) => notices::died_unstarted(kind, exit),
+            Cut::PassedOver if turn => notices::resuming(kind, None),
+            Cut::PassedOver => notices::passed_over(kind),
+            _ if !turn => notices::closed_unstarted(kind),
+            Cut::CoreClosed => notices::resuming_after_restart(kind),
+            Cut::Updated => notices::updated_mid_answer(),
+            Cut::Locked => notices::resuming_after_lock(kind),
+            Cut::Arrived => notices::resuming_after_move(kind),
+        };
+        self.notice(NoticeKind::Resumed, message).await;
+        self.resumes += 1;
+        if turn {
+            self.work = Work::CarryOn(unanswered);
+            self.launch(&driver, true).await;
+        } else {
+            self.send_again(&driver, waiting).await;
+        }
+    }
+
+    /// Ends a turn its agent left open: clients never see one start before the last has ended.
+    async fn turn_closed(&mut self) {
         if let Some(turn_id) = self.turn.take() {
             self.emit(ThreadEvent::TurnEnded {
                 turn_id,
@@ -1045,32 +1334,14 @@ impl ThreadTask {
             })
             .await;
         }
-        let message = match cut {
-            Cut::Died(exit) => notices::resuming(kind, exit),
-            Cut::CoreClosed => notices::resuming_after_restart(kind),
-            Cut::Updated => notices::updated_mid_answer(),
-        };
-        self.unqueue(None).await;
-        self.notice(NoticeKind::Resumed, message).await;
-        self.resumes += 1;
-        self.busy = true;
-        self.launch(&driver, true).await;
     }
 
     /// The agent no longer has its side of the conversation, so resuming cannot work. Feresa's
     /// copy stays, and the next message starts the agent on a new conversation.
-    async fn start_afresh(&mut self) {
+    async fn start_afresh(&mut self, was_busy: bool) {
         self.remember_session(None).await;
-        if let Some(turn_id) = self.turn.take() {
-            self.emit(ThreadEvent::TurnEnded {
-                turn_id,
-                outcome: TurnOutcome::Failed,
-                usage: None,
-            })
-            .await;
-        }
+        self.turn_closed().await;
         self.unqueue(None).await;
-        let was_busy = std::mem::replace(&mut self.busy, false);
         self.resumes = 0;
         self.notice(NoticeKind::Info, notices::conversation_gone(self.kind))
             .await;
@@ -1088,19 +1359,12 @@ impl ThreadTask {
         self.set_idle(false);
         self.remote_control_ended().await;
         self.background_ended().await;
-        if let Some(turn_id) = self.turn.take() {
-            self.emit(ThreadEvent::TurnEnded {
-                turn_id,
-                outcome: TurnOutcome::Failed,
-                usage: None,
-            })
-            .await;
-        }
-        self.busy = false;
+        self.turn_closed().await;
+        self.take_back().await;
+        self.work = Work::None;
+        self.cut_off = false;
+        self.clogged = None;
         self.resumes = 0;
-        if !resumable {
-            self.requeue().await;
-        }
         self.notice(NoticeKind::Error, message.clone()).await;
         // Stored before the status, so a thread stored as failed always has its own answer.
         self.resumable = resumable;
@@ -1130,8 +1394,18 @@ impl ThreadTask {
                 self.set_agent(agent);
                 true
             }
-            Err(message) => {
-                self.fail(message, continue_interrupted).await;
+            Err(NotStarted::NotHere(_)) if continue_interrupted => {
+                self.lay_aside().await;
+                false
+            }
+            Err(NotStarted::NotHere(_)) => {
+                self.leave_out().await;
+                self.take_back().await;
+                self.wait_for_session().await;
+                false
+            }
+            Err(NotStarted::Failed(err)) => {
+                self.fail(err.message, continue_interrupted).await;
                 false
             }
         }
@@ -1141,7 +1415,7 @@ impl ThreadTask {
         &mut self,
         driver: &Arc<dyn AgentDriver>,
         continue_interrupted: bool,
-    ) -> Result<Agent, String> {
+    ) -> Result<Agent, NotStarted> {
         let mut driver = driver.clone();
         if self.kind == AgentKind::Claude && self.wait_for_claude_update().await {
             // The update found the program again.
@@ -1155,7 +1429,9 @@ impl ThreadTask {
         // process's current folder.
         let cwd = dunce::simplified(Path::new(&self.workdir)).to_path_buf();
         if !cwd.is_dir() {
-            return Err(notices::folder_missing(&self.workdir));
+            return Err(NotStarted::Failed(unavailable(notices::folder_missing(
+                &self.workdir,
+            ))));
         }
         let spec = ThreadStart {
             cwd: cwd.clone(),
@@ -1175,12 +1451,23 @@ impl ThreadTask {
                 None
             },
         };
+        if !self.earlier_agents_ended().await {
+            return Err(NotStarted::Failed(unavailable(
+                notices::earlier_agent_alive(),
+            )));
+        }
+        // The last thing before the start. A freeze of a session locked after this waits for this
+        // task, which then has the agent to end.
+        if let Some(refused) = self.not_here().await.map_err(NotStarted::Failed)? {
+            return Err(NotStarted::NotHere(refused));
+        }
         let running = driver.start(spec, &self.id.0).await.map_err(|err| {
             if err.kind() == io::ErrorKind::NotFound {
                 self.core.config.drivers.lost(driver);
             }
-            notices::cannot_start(self.kind, &cwd, &err)
+            NotStarted::Failed(unavailable(notices::cannot_start(self.kind, &cwd, &err)))
         })?;
+        let listed = self.core.threads.started(&self.id, running.link.as_ref());
         if self.remote_wanted && self.kind == AgentKind::Claude {
             // Queued behind the agent's own start, so it goes right after initialize.
             let _ = running
@@ -1191,8 +1478,21 @@ impl ThreadTask {
             input: running.input,
             output: running.output,
             link: running.link,
+            listed,
             version: None,
         })
+    }
+
+    /// Ends any agent this chat had before and has not seen exit, so two never work in it at
+    /// once; false when one is still there after the wait.
+    async fn earlier_agents_ended(&self) -> bool {
+        let ended = async {
+            self.core.threads.registry.agents.end(&self.id).await;
+            self.core.end_left(&Owner::Chat(self.id.clone())).await
+        };
+        tokio::time::timeout(KILL_WAIT, ended)
+            .await
+            .unwrap_or(false)
     }
 
     /// Holds the start while Claude Code is checked or updated, so the chat starts on the newest
@@ -1375,8 +1675,10 @@ impl ThreadTask {
         let driver = self.driver().await?;
         let refs = images::store(&self.core.config.data_dir, &self.id, &images).await?;
         let item_id = ItemId(new_id());
-        // After a turn cut off by its program's death, the messages behind it are not taken in yet.
-        let behind = self.busy || self.cut_off;
+        let behind = self.busy() || self.clogged.is_some();
+        if !behind && self.state.status == ThreadStatus::Idle {
+            self.leave_out().await;
+        }
         let has_attachments = !attachments.is_empty();
         let message = Item {
             id: item_id.clone(),
@@ -1389,6 +1691,7 @@ impl ThreadTask {
                 mentions,
                 attachments,
                 queued: behind,
+                held_back: false,
             },
         };
         // Attachments follow the typed text after a blank line, as `@` references; a name made
@@ -1401,9 +1704,15 @@ impl ThreadTask {
         self.name_after(typed).await;
         self.no_longer_safe().await;
 
-        let was_busy = std::mem::replace(&mut self.busy, true);
-        self.cut_off = false;
         self.set_idle(false);
+        if behind && (self.carrying_on() || self.ungiven().len() > 1) {
+            // It goes to the agent after the ones queued before it.
+            return Ok(ThreadSendResult { item_id });
+        }
+        self.unread.push(item_id.clone());
+        if !behind {
+            self.work = Work::Asked(self.unread[0].clone());
+        }
         if self.agent.is_none() {
             self.resumes = 0;
             if !self.launch(&driver, false).await {
@@ -1412,20 +1721,23 @@ impl ThreadTask {
         }
         let input = Input::Send {
             item_id: item_id.clone(),
-            text,
+            text: self.with_note(&item_id, text).await,
             images,
             uuid: uuid::Uuid::now_v7().to_string(),
         };
         if let Err(err) = self.pass(input) {
-            self.busy = was_busy;
-            if !was_busy && self.agent.is_some() {
-                self.set_idle(true);
+            self.unread.pop();
+            if !behind {
+                self.work = Work::None;
             }
+            self.set_idle(true);
+            // The owner has the text back, to send again.
+            self.unqueue(Some(&item_id)).await;
             return Err(err);
         }
         // This message starts over from any that no agent took in.
         if !behind {
-            self.unqueue(None).await;
+            self.leave_out().await;
         }
         Ok(ThreadSendResult { item_id })
     }
@@ -1449,14 +1761,9 @@ impl ThreadTask {
                 return Ok(Empty {});
             }
             let driver = self.driver().await?;
-            let agent = self
-                .start_agent(&driver, false)
-                .await
-                .map_err(unavailable)?;
+            let agent = self.start_agent(&driver, false).await?;
             self.set_agent(agent);
-            if !self.busy {
-                self.set_idle(true);
-            }
+            self.set_idle(true);
             if self.kind == AgentKind::Claude {
                 return Ok(Empty {});
             }
@@ -1531,14 +1838,9 @@ impl ThreadTask {
             return Ok(Empty {});
         }
         let driver = self.driver().await?;
-        let agent = self
-            .start_agent(&driver, false)
-            .await
-            .map_err(unavailable)?;
+        let agent = self.start_agent(&driver, false).await?;
         self.set_agent(agent);
-        if !self.busy {
-            self.set_idle(true);
-        }
+        self.set_idle(true);
         Ok(Empty {})
     }
 
@@ -1549,104 +1851,19 @@ impl ThreadTask {
         let driver = self.driver().await?;
         self.resumes = 0;
         if std::mem::take(&mut self.resumable) && self.agent_session_id.is_some() {
-            self.unqueue(None).await;
             self.notice(NoticeKind::Resumed, notices::retrying(self.kind))
                 .await;
-            self.busy = true;
+            self.work = Work::CarryOn(self.unanswered());
             self.launch(&driver, true).await;
             return Ok(Empty {});
         }
-        let mut waiting = Vec::new();
-        for (item_id, text, refs) in self.waiting_messages() {
-            let loaded = images::load(&self.core.config.data_dir, &self.id, &refs).await?;
-            if loaded.len() < refs.len() {
-                self.notice(NoticeKind::Info, notices::image_missing())
-                    .await;
-            }
-            waiting.push(Input::Send {
-                item_id,
-                text,
-                images: loaded,
-                uuid: uuid::Uuid::now_v7().to_string(),
-            });
-        }
-        // The first starts the turn; the rest wait behind it, as when they were sent.
-        if let Some(Input::Send { item_id, .. }) = waiting.first() {
-            self.unqueue(Some(item_id)).await;
-        }
-        if !self.launch(&driver, false).await {
-            return Ok(Empty {});
-        }
-        if waiting.is_empty() {
-            self.set_status(ThreadStatus::Idle).await;
-            self.set_idle(true);
-            return Ok(Empty {});
-        }
-        self.busy = true;
-        for input in waiting {
-            if let Err(err) = self.pass(input) {
-                tracing::warn!(thread = %self.id.0, "the agent did not take a message sent again: {}", err.message);
-                self.kill_agent().await;
-                self.fail(notices::not_taken(self.kind), false).await;
-                break;
-            }
-        }
-        Ok(Empty {})
-    }
-
-    /// The messages at the end of the chat, past any notices, that no agent took in, oldest
-    /// first. A turn that started is no answer: the Claude driver starts one the moment it is
-    /// given a message, before Claude Code has read it.
-    fn waiting_messages(&self) -> Vec<(ItemId, String, Vec<ImageRef>)> {
-        let mut last: Vec<_> = self.last_messages().collect();
-        if last.iter().any(|(_, queued)| *queued) {
-            last.retain(|(_, queued)| *queued);
-        } else {
+        if self.queued().is_empty() {
             // A chat stored as failed with none of them marked has only the last to go by.
-            last.truncate(1);
+            self.put_back_last(false).await;
         }
-        last.iter()
-            .rev()
-            .filter_map(|(item, _)| match &item.body {
-                ItemBody::UserMessage { text, images, .. } => {
-                    Some((item.id.clone(), text.clone(), images.clone()))
-                }
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// The owner's messages that only notices follow, newest first, and whether each is queued.
-    fn last_messages(&self) -> impl Iterator<Item = (&Item, bool)> {
-        self.state
-            .items
-            .iter()
-            .rev()
-            .take_while(|item| {
-                matches!(
-                    item.body,
-                    ItemBody::UserMessage { .. } | ItemBody::Notice { .. }
-                )
-            })
-            .filter_map(|item| match item.body {
-                ItemBody::UserMessage { queued, .. } => Some((item, queued)),
-                _ => None,
-            })
-    }
-
-    /// Marks the message whose turn has failed as queued again, when nothing answered it, so
-    /// Retry sends it with those still behind it.
-    async fn requeue(&mut self) {
-        let sent = self
-            .last_messages()
-            .find(|(_, queued)| !queued)
-            .map(|(item, _)| item.clone());
-        if let Some(mut item) = sent {
-            if let ItemBody::UserMessage { queued, .. } = &mut item.body {
-                *queued = true;
-            }
-            self.emit(ThreadEvent::Upsert { item }).await;
-        }
+        let waiting = self.queued();
+        self.send_again(&driver, waiting).await;
+        Ok(Empty {})
     }
 
     fn send_now(&self, item_id: ItemId) -> Result<Empty, RpcError> {
@@ -1766,11 +1983,8 @@ impl ThreadTask {
         if let Err(err) = saved {
             tracing::error!(thread = %self.id.0, "saving the chat's background agents failed: {err:#}");
         }
-        if agents > 0 {
-            self.set_idle(false);
-        } else if !self.busy && !self.cut_off && self.agent.is_some() {
-            self.set_idle(true);
-        }
+        self.set_idle(agents == 0);
+        moves::turn_ended(&self.core, &self.session_id);
     }
 
     /// The count is kept only as long as a core runs, so one that takes an agent over sets it again.
@@ -1957,6 +2171,14 @@ impl ThreadTask {
         self.agent_session_id = agent_session_id;
     }
 
+    /// What only lived in the agent's process.
+    async fn agent_state_ended(&mut self) {
+        self.expire_prompts().await;
+        self.remote_control_ended().await;
+        self.compacting_ended().await;
+        self.background_ended().await;
+    }
+
     /// Prompts nobody can answer any more, because the agent that asked is gone.
     async fn expire_prompts(&mut self) {
         let waiting: Vec<Item> = self
@@ -1972,25 +2194,6 @@ impl ThreadTask {
                 ItemBody::Question(question) => question.state = Decision::Expired,
                 ItemBody::PlanProposal { state, .. } => *state = Decision::Expired,
                 _ => {}
-            }
-            self.emit(ThreadEvent::Upsert { item }).await;
-        }
-    }
-
-    /// Follow-ups sent during a turn have reached the agent once it ends, or `only` one has
-    /// when the agent says it took it in.
-    async fn unqueue(&mut self, only: Option<&ItemId>) {
-        let queued: Vec<Item> = self
-            .state
-            .items
-            .iter()
-            .filter(|item| only.is_none_or(|id| item.id == *id))
-            .filter(|item| matches!(item.body, ItemBody::UserMessage { queued: true, .. }))
-            .cloned()
-            .collect();
-        for mut item in queued {
-            if let ItemBody::UserMessage { queued, .. } = &mut item.body {
-                *queued = false;
             }
             self.emit(ThreadEvent::Upsert { item }).await;
         }
@@ -2112,8 +2315,15 @@ impl ThreadTask {
         }
     }
 
+    /// The idle clock runs only while the agent has nothing to do.
     fn set_idle(&mut self, idle: bool) {
-        let since = (idle && self.state.meta.background_agents == 0).then(Instant::now);
+        let idle = idle
+            && self.agent.is_some()
+            && !self.busy()
+            && self.unread.is_empty()
+            && self.clogged.is_none()
+            && self.state.meta.background_agents == 0;
+        let since = idle.then(Instant::now);
         if since.is_none() && self.idle_since.is_none() {
             return;
         }
@@ -2124,29 +2334,61 @@ impl ThreadTask {
     }
 
     /// Saves the chat with its position in the agent's records, then lets the host forget the
-    /// records the save covers.
-    async fn save(&mut self) {
+    /// records the save covers. True once the chat is stored as it is.
+    async fn save(&mut self) -> bool {
         if self.unmarked {
             self.save_waiting = true;
             self.storage.due = None;
-            return;
+            return false;
         }
         let point = self.agent_point();
-        if self
+        let saved = self
             .storage
             .save(&self.core, &self.id, &self.state, point)
-            .await
-            && let Some(link) = &self.link
-        {
+            .await;
+        if saved && let Some(link) = &self.link {
             link.control.saved(self.position.seq);
         }
+        saved
     }
 
     async fn close_down(&mut self) {
         self.settle().await;
+        let waits = !self.unread.is_empty() || self.clogged.is_some();
+        if waits {
+            // What it started on in its last moments must not go to the next agent too.
+            self.end_agent(QUIT_WAIT).await;
+        }
+        if waits || matches!(self.work, Work::Stopped(_)) {
+            let resumable = self.mid_turn() && self.agent_session_id.is_some();
+            self.take_back().await;
+            let failed = self.state.status == ThreadStatus::Failed;
+            if !resumable && !failed {
+                self.turn_closed().await;
+                let status = if self.queued().is_empty() {
+                    ThreadStatus::Idle
+                } else {
+                    // The next core makes the start this one did not see through.
+                    ThreadStatus::Starting
+                };
+                self.set_status(status).await;
+            }
+        }
         self.save().await;
         self.let_go();
     }
+}
+
+/// Reads what an agent nobody waits for still says until it has exited, and tells the host to
+/// forget its child then.
+fn leave(mut output: mpsc::Receiver<Output>, link: Option<ChildLink>, listed: Option<Listed>) {
+    tokio::spawn(async move {
+        let last = until_exited(&mut output).await;
+        if let (Some(link), Some(seq)) = (link, last) {
+            link.control.saved(seq);
+        }
+        drop(listed);
+    });
 }
 
 /// Reads outputs until the exit; the seq of the mark that covers it.

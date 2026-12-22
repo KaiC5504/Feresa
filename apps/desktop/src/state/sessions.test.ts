@@ -66,6 +66,19 @@ describe("grouping the sidebar", () => {
     ]);
   });
 
+  it("counts one on its way out as active, and one that has moved away as idle whatever its last turn was", () => {
+    const device = { device_id: "d1", device: "Laptop" };
+    const groups = groupSessions(
+      [project],
+      [
+        session("moved", { position: 0, status: "running", place: { type: "moved", ...device } }),
+        session("here", { position: 1 }),
+        session("moving", { position: 2, place: { type: "moving", device: "Laptop" } }),
+      ],
+    );
+    expect(groups.projects[0]!.sessions.map((s) => s.id)).toEqual(["moving", "moved", "here"]);
+  });
+
   it("leaves the pinned out of the groups", () => {
     const groups = groupSessions(
       [project],

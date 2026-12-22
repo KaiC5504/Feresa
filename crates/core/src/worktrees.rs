@@ -288,7 +288,7 @@ async fn catch_up(repo: &Path, branch: &str) -> anyhow::Result<bool> {
     Ok(true)
 }
 
-async fn is_ancestor(repo: &Path, ancestor: &str, of: &str) -> anyhow::Result<bool> {
+pub(crate) async fn is_ancestor(repo: &Path, ancestor: &str, of: &str) -> anyhow::Result<bool> {
     let output = git::output(repo, &["merge-base", "--is-ancestor", ancestor, of]).await?;
     match output.status.code() {
         Some(0) => Ok(true),
@@ -300,12 +300,12 @@ async fn is_ancestor(repo: &Path, ancestor: &str, of: &str) -> anyhow::Result<bo
     }
 }
 
-async fn rev(repo: &Path, name: &str) -> anyhow::Result<String> {
+pub(crate) async fn rev(repo: &Path, name: &str) -> anyhow::Result<String> {
     let out = git::run(repo, &["rev-parse", "--verify", name]).await?;
     Ok(String::from_utf8_lossy(&out).trim().to_owned())
 }
 
-fn worktrees_root(repo: &Path) -> anyhow::Result<PathBuf> {
+pub(crate) fn worktrees_root(repo: &Path) -> anyhow::Result<PathBuf> {
     let name = repo.file_name().context("the project folder has no name")?;
     Ok(repo
         .parent()
@@ -314,17 +314,22 @@ fn worktrees_root(repo: &Path) -> anyhow::Result<PathBuf> {
         .join(name))
 }
 
-fn path_text(path: &Path) -> anyhow::Result<&str> {
+pub(crate) fn path_text(path: &Path) -> anyhow::Result<&str> {
     path.to_str()
         .context("the worktree folder is not valid text")
 }
 
 /// `name`, or `name-2` and on, whichever is neither a branch nor a folder yet.
-async fn free_branch(repo: &Path, root: &Path, name: &str) -> anyhow::Result<(String, PathBuf)> {
+pub(crate) async fn free_branch(
+    repo: &Path,
+    root: &Path,
+    name: &str,
+) -> anyhow::Result<(String, PathBuf)> {
+    let name = outside_others(&branches(repo).await?, name);
     for n in 1.. {
-        let branch = numbered(name, n);
+        let branch = numbered(&name, n);
         let path = root.join(branch.replace('/', "-"));
-        if path.exists() || branch_exists(repo, &branch).await? {
+        if path.exists() || name_taken(repo, &branch).await? {
             continue;
         }
         return Ok((branch, path));
@@ -332,7 +337,82 @@ async fn free_branch(repo: &Path, root: &Path, name: &str) -> anyhow::Result<(St
     unreachable!("the numbered names never run out")
 }
 
-fn free_folder(root: &Path, branch: &str) -> PathBuf {
+/// `free_branch` for a folder that is there already. `besides` is the branch that gets the name,
+/// which is not in its own way.
+pub(crate) async fn free_name(
+    repo: &Path,
+    name: &str,
+    besides: Option<&str>,
+) -> anyhow::Result<String> {
+    let mut others = branches(repo).await?;
+    others.retain(|branch| Some(branch.as_str()) != besides);
+    let name = outside_others(&others, name);
+    for n in 1.. {
+        let branch = numbered(&name, n);
+        if !taken(&others, &branch) {
+            return Ok(branch);
+        }
+    }
+    unreachable!("the numbered names never run out")
+}
+
+/// `topic-a` for `topic/a` where there is a branch `topic`, which leaves no room for branches
+/// under it.
+fn outside_others(branches: &[String], name: &str) -> String {
+    let mut name = name.to_owned();
+    while let Some((slash, _)) = name.match_indices('/').find(|(slash, _)| {
+        let above = name[..*slash].to_lowercase();
+        branches.iter().any(|branch| branch.to_lowercase() == above)
+    }) {
+        name.replace_range(slash..=slash, "-");
+    }
+    name
+}
+
+/// Whether a new branch of this name would meet one already there. Windows keeps a branch in a
+/// file of its name, so `fix` and `Fix` are one branch there, and `fix` cannot sit beside
+/// `fix/a`.
+async fn name_taken(repo: &Path, name: &str) -> anyhow::Result<bool> {
+    Ok(taken(&branches(repo).await?, name))
+}
+
+fn taken(branches: &[String], name: &str) -> bool {
+    let name = name.to_lowercase();
+    let under = format!("{name}/");
+    branches.iter().any(|branch| {
+        let branch = branch.to_lowercase();
+        branch == name || branch.starts_with(&under)
+    })
+}
+
+/// Where files go by any spelling, `git switch TOPIC` is on the branch `topic` and says `TOPIC`.
+pub(crate) async fn spelling(repo: &Path) -> anyhow::Result<fn(&str, &str) -> bool> {
+    let args = ["config", "--type=bool", "core.ignorecase"];
+    let said = git::output(repo, &args).await?;
+    // Exits 1 when it is not set.
+    if said.status.code() != Some(1) {
+        git::succeeded(repo, &args, said.status, &said.stderr)?;
+    }
+    Ok(if said.stdout.trim_ascii() == b"true" {
+        |a, b| a.to_lowercase() == b.to_lowercase()
+    } else {
+        |a, b| a == b
+    })
+}
+
+pub(crate) async fn branches(repo: &Path) -> anyhow::Result<Vec<String>> {
+    let names = git::run(
+        repo,
+        &["for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads"],
+    )
+    .await?;
+    Ok(String::from_utf8_lossy(&names)
+        .lines()
+        .map(str::to_owned)
+        .collect())
+}
+
+pub(crate) fn free_folder(root: &Path, branch: &str) -> PathBuf {
     let name = branch.replace('/', "-");
     (1..)
         .map(|n| root.join(numbered(&name, n)))
@@ -340,12 +420,13 @@ fn free_folder(root: &Path, branch: &str) -> PathBuf {
         .expect("the numbered names never run out")
 }
 
-async fn checked_out(repo: &Path, branch: &str) -> anyhow::Result<bool> {
+pub(crate) async fn checked_out(repo: &Path, branch: &str) -> anyhow::Result<bool> {
     let list = git::run(repo, &["worktree", "list", "--porcelain"]).await?;
-    let wanted = format!("branch refs/heads/{branch}");
+    let same = spelling(repo).await?;
     Ok(String::from_utf8_lossy(&list)
         .lines()
-        .any(|line| line.trim_end() == wanted))
+        .filter_map(|line| line.trim_end().strip_prefix("branch refs/heads/"))
+        .any(|used| same(used, branch)))
 }
 
 async fn fetch(repo: &Path, specs: &[String]) -> anyhow::Result<()> {
@@ -409,30 +490,37 @@ async fn remote_branch_missing(repo: &Path, branch: &str) -> Option<bool> {
 /// `origin`'s default branch, fetched first; the current branch when there is no `origin`.
 async fn base(repo: &Path) -> anyhow::Result<String> {
     let origin = git::output(repo, &["remote", "get-url", "origin"]).await?;
-    if origin.status.success() {
-        let head = git::output(
-            repo,
-            &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
-        )
-        .await?;
-        if head.status.success() {
-            let remote_head = String::from_utf8_lossy(&head.stdout).trim().to_owned();
-            let branch = remote_head.strip_prefix("origin/").unwrap_or(&remote_head);
-            // A failed fetch leaves the local copy of the remote branch, which is still a base.
-            match git::output_within(repo, &["fetch", "origin", branch], FETCH_TIMEOUT).await {
-                Ok(fetch) if fetch.status.success() => {}
-                Ok(fetch) => tracing::info!(
-                    "fetching {branch} failed: {}",
-                    String::from_utf8_lossy(&fetch.stderr).trim()
-                ),
-                Err(err) => tracing::info!("{err:#}"),
-            }
-            return Ok(remote_head);
+    if origin.status.success()
+        && let Some(remote_head) = origin_head(repo).await?
+    {
+        let branch = remote_head.strip_prefix("origin/").unwrap_or(&remote_head);
+        // A failed fetch leaves the local copy of the remote branch, which is still a base.
+        match git::output_within(repo, &["fetch", "origin", branch], FETCH_TIMEOUT).await {
+            Ok(fetch) if fetch.status.success() => {}
+            Ok(fetch) => tracing::info!(
+                "fetching {branch} failed: {}",
+                String::from_utf8_lossy(&fetch.stderr).trim()
+            ),
+            Err(err) => tracing::info!("{err:#}"),
         }
+        return Ok(remote_head);
     }
     git::current_branch(repo)
         .await
         .context("the project folder has no current branch")
+}
+
+/// `origin`'s default branch as last fetched, such as `origin/main`.
+pub(crate) async fn origin_head(repo: &Path) -> anyhow::Result<Option<String>> {
+    let head = git::output(
+        repo,
+        &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+    )
+    .await?;
+    Ok(head
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&head.stdout).trim().to_owned()))
 }
 
 /// The standard library cannot read the machine's time zone; SQLite's `localtime` asks the C
@@ -520,9 +608,10 @@ impl Losses {
 }
 
 /// What deleting the session would lose; `None` when nothing is left of its worktree and branch,
-/// or Feresa did not make them.
-pub async fn survey(session: &Session) -> Result<Option<Survey>, RpcError> {
-    look(session)
+/// or Feresa did not make them. With `sent`, all of the session's own work is on another device,
+/// so only what sits in the worktree without being part of it counts.
+pub async fn survey(session: &Session, sent: bool) -> Result<Option<Survey>, RpcError> {
+    look(session, sent)
         .await
         .map_err(|err| unreadable(&session.workdir, &err))
 }
@@ -534,7 +623,7 @@ fn unreadable(folder: &str, err: &anyhow::Error) -> RpcError {
     ))
 }
 
-async fn look(session: &Session) -> anyhow::Result<Option<Survey>> {
+async fn look(session: &Session, sent: bool) -> anyhow::Result<Option<Survey>> {
     let Some(worktree) = made_by_feresa(session) else {
         return Ok(None);
     };
@@ -548,7 +637,7 @@ async fn look(session: &Session) -> anyhow::Result<Option<Survey>> {
     let key = path_key(folder);
     let (mut files, mut loose) = (HashSet::new(), HashSet::new());
     if listed {
-        (files, loose) = held_only_by(folder, &worktrees).await?;
+        (files, loose) = held_only_by(folder, sent, &worktrees).await?;
     } else if let Some(gone) = worktrees.iter().find(|other| other.key == key)
         && commit_exists(&repo, &gone.head).await?
     {
@@ -564,7 +653,7 @@ async fn look(session: &Session) -> anyhow::Result<Option<Survey>> {
     if !there && files.is_empty() && loose.is_empty() {
         return Ok(None);
     }
-    let (unpushed, merged) = if there {
+    let (unpushed, merged) = if there && !sent {
         branch_state(&repo, worktree).await?
     } else {
         (HashSet::new(), true)
@@ -591,9 +680,11 @@ async fn look(session: &Session) -> anyhow::Result<Option<Survey>> {
     Ok(Some(Survey { check, losses }))
 }
 
-/// The files and commits that would go with a worktree's folder.
+/// The files and commits that would go with a worktree's folder. With `sent`, its own are on
+/// another device too.
 async fn held_only_by(
     folder: &Path,
+    sent: bool,
     worktrees: &[Entry],
 ) -> anyhow::Result<(HashSet<String>, HashSet<String>)> {
     let (mut files, mut loose) = (HashSet::new(), HashSet::new());
@@ -603,7 +694,8 @@ async fn held_only_by(
     let nested = worktrees
         .iter()
         .filter(|other| other.key.starts_with(&inside) && other.path.join(".git").exists());
-    for folder in [folder].into_iter().chain(nested.map(|other| &*other.path)) {
+    let own = (!sent).then_some(folder);
+    for folder in own.into_iter().chain(nested.map(|other| &*other.path)) {
         uncommitted_in(folder, &mut files, &mut loose).await?;
         loose.extend(unbranched_in(folder).await?);
     }
@@ -616,7 +708,7 @@ pub(crate) async fn survey_folder(folder: &Path) -> anyhow::Result<Survey> {
     let key = path_key(folder);
     let entry = worktrees.iter().find(|entry| entry.key == key);
     let entry = entry.context("git does not know the worktree")?;
-    let (files, loose) = held_only_by(folder, &worktrees).await?;
+    let (files, loose) = held_only_by(folder, false, &worktrees).await?;
     let branch = entry.branch.as_deref().unwrap_or_default();
     let branch = branch.trim_start_matches("refs/heads/").to_owned();
     Ok(folder_survey(folder, branch, files, loose))
@@ -826,6 +918,7 @@ impl Agreed {
 /// Refuses a delete that would lose more than was agreed to, or whose losses git cannot tell.
 pub async fn ensure_nothing_lost(
     session: &Session,
+    sent: bool,
     delete_branch: bool,
     agreed: &Agreed,
 ) -> Result<(), RpcError> {
@@ -834,7 +927,7 @@ pub async fn ensure_nothing_lost(
         Agreed::Losses(agreed) => Some(agreed),
         Agreed::Nothing => None,
     };
-    let Some(Survey { check, losses }) = survey(session).await? else {
+    let Some(Survey { check, losses }) = survey(session, sent).await? else {
         return Ok(());
     };
     let Some(agreed) = agreed else {
@@ -877,13 +970,14 @@ pub async fn ensure_nothing_lost(
 /// nothing more than `agreed` would be lost, no trouble git has keeps the worktree.
 pub async fn remove(
     session: &Session,
+    sent: bool,
     delete_branch: bool,
     agreed: &Agreed,
 ) -> Result<Removed, RpcError> {
     let Some(worktree) = made_by_feresa(session) else {
         return Ok(Removed::default());
     };
-    ensure_nothing_lost(session, delete_branch, agreed).await?;
+    ensure_nothing_lost(session, sent, delete_branch, agreed).await?;
     let folder = Path::new(&session.workdir);
     let repo = match find(folder).await {
         Ok(Found::Gone) => return Ok(Removed::default()),
@@ -1111,7 +1205,7 @@ async fn worktrees_of(repo: &Path) -> anyhow::Result<Vec<Entry>> {
     Ok(entries)
 }
 
-async fn listed(repo: &Path, folder: &Path) -> anyhow::Result<bool> {
+pub(crate) async fn listed(repo: &Path, folder: &Path) -> anyhow::Result<bool> {
     let key = path_key(folder);
     Ok(worktrees_of(repo)
         .await?
@@ -1135,7 +1229,7 @@ pub(crate) fn path_key(path: &Path) -> String {
         .to_lowercase()
 }
 
-async fn commit_exists(repo: &Path, name: &str) -> anyhow::Result<bool> {
+pub(crate) async fn commit_exists(repo: &Path, name: &str) -> anyhow::Result<bool> {
     let commit = format!("{name}^{{commit}}");
     let output = git::output(repo, &["rev-parse", "--verify", "--quiet", &commit]).await?;
     Ok(output.status.success())
@@ -1387,13 +1481,14 @@ mod tests {
             safe_to_remove: false,
             more_issues: Vec::new(),
             pull: None,
+            place: feresa_protocol::SessionPlace::Here,
             created_ms: 0,
             updated_ms: 0,
         }
     }
 
     async fn check(session: &Session) -> Result<Option<WorktreeCheck>, RpcError> {
-        Ok(survey(session).await?.map(|survey| survey.check))
+        Ok(survey(session, false).await?.map(|survey| survey.check))
     }
 
     async fn remove(session: &Session, branch: bool, force: bool) -> Result<Removed, RpcError> {
@@ -1402,7 +1497,7 @@ mod tests {
         } else {
             Agreed::Nothing
         };
-        super::remove(session, branch, &agreed).await
+        super::remove(session, false, branch, &agreed).await
     }
 
     fn on_branch(session: &Session, branch: &str) -> Session {
@@ -1675,10 +1770,12 @@ mod tests {
         let session = worktree_session(&project).await;
         let workdir = Path::new(&session.workdir);
         let commit = || git_in(workdir, &["commit", "-q", "--allow-empty", "-m", "work"]);
-        let told = async || Agreed::Losses(survey(&session).await.unwrap().unwrap().losses);
+        let told = async || Agreed::Losses(survey(&session, false).await.unwrap().unwrap().losses);
 
         let refused = async |agreed: &Agreed, what: &str| {
-            let refused = super::remove(&session, true, agreed).await.unwrap_err();
+            let refused = super::remove(&session, false, true, agreed)
+                .await
+                .unwrap_err();
             assert!(refused.message.contains(what), "{refused:?}");
             assert!(workdir.exists());
         };
@@ -1695,7 +1792,9 @@ mod tests {
             &["commit", "-q", "--amend", "--allow-empty", "-m", "other"],
         );
         refused(&agreed, "commits").await;
-        ensure_nothing_lost(&session, false, &agreed).await.unwrap();
+        ensure_nothing_lost(&session, false, false, &agreed)
+            .await
+            .unwrap();
 
         // A second file in a folder that is itself new.
         let folder = workdir.join("new");
@@ -1720,7 +1819,7 @@ mod tests {
         let agreed = told().await;
         std::fs::remove_file(folder.join("one.txt")).unwrap();
         std::fs::write(folder.join("three.txt"), "newer").unwrap();
-        super::remove(&session, true, &agreed).await.unwrap();
+        super::remove(&session, false, true, &agreed).await.unwrap();
         assert!(!workdir.exists());
     }
 
@@ -1734,17 +1833,27 @@ mod tests {
         std::fs::create_dir(&clone).unwrap();
         git_in(&clone, &["init", "-q"]);
         git_in(&clone, &["commit", "-q", "--allow-empty", "-m", "one"]);
-        let told = async || Agreed::Losses(survey(&session).await.unwrap().unwrap().losses);
+        let told = async || Agreed::Losses(survey(&session, false).await.unwrap().unwrap().losses);
 
         assert_eq!(check(&session).await.unwrap().unwrap().unbranched, 1);
         let agreed = told().await;
         git_in(&clone, &["commit", "-q", "--allow-empty", "-m", "two"]);
-        assert!(super::remove(&session, false, &agreed).await.is_err());
+        assert!(
+            super::remove(&session, false, false, &agreed)
+                .await
+                .is_err()
+        );
         let agreed = told().await;
         std::fs::write(clone.join("notes.txt"), "new").unwrap();
-        assert!(super::remove(&session, false, &agreed).await.is_err());
+        assert!(
+            super::remove(&session, false, false, &agreed)
+                .await
+                .is_err()
+        );
         let agreed = told().await;
-        super::remove(&session, false, &agreed).await.unwrap();
+        super::remove(&session, false, false, &agreed)
+            .await
+            .unwrap();
         assert!(!workdir.exists());
     }
 
@@ -1758,9 +1867,11 @@ mod tests {
         git_in(workdir, &["add", "."]);
         git_in(workdir, &["commit", "-q", "-m", "old"]);
         std::fs::rename(workdir.join("old.txt"), workdir.join("new.txt")).unwrap();
-        let agreed = Agreed::Losses(survey(&session).await.unwrap().unwrap().losses);
+        let agreed = Agreed::Losses(survey(&session, false).await.unwrap().unwrap().losses);
         git_in(workdir, &["add", "-A"]);
-        super::remove(&session, false, &agreed).await.unwrap();
+        super::remove(&session, false, false, &agreed)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -1821,10 +1932,10 @@ mod tests {
         // Files not committed inside the submodule are told apart, not only that it changed.
         let library = workdir.join("library");
         std::fs::write(library.join("one.txt"), "new").unwrap();
-        let told = survey(&session).await.unwrap().unwrap().losses;
+        let told = survey(&session, false).await.unwrap().unwrap().losses;
         std::fs::write(library.join("two.txt"), "new").unwrap();
         assert!(
-            super::remove(&session, false, &Agreed::Losses(told))
+            super::remove(&session, false, false, &Agreed::Losses(told))
                 .await
                 .is_err()
         );

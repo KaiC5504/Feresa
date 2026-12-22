@@ -68,14 +68,17 @@ pub fn in_project(db: &Connection, project_id: &ProjectId) -> anyhow::Result<Vec
     Ok(ids)
 }
 
-/// Threads whose status is one of [`UNDER_WAY`], longest untouched first.
+/// Threads whose status is one of [`UNDER_WAY`], in sessions that run on this device, longest
+/// untouched first.
 pub fn under_way(db: &Connection) -> anyhow::Result<Vec<ThreadId>> {
     let names = UNDER_WAY
         .iter()
         .map(sql_name)
         .collect::<anyhow::Result<Vec<_>>>()?;
     let mut statement = db.prepare_cached(
-        "SELECT id FROM threads WHERE status IN (?1, ?2, ?3, ?4, ?5) ORDER BY updated_ms, id",
+        "SELECT t.id FROM threads t JOIN sessions s ON s.id = t.session_id
+         WHERE t.status IN (?1, ?2, ?3, ?4, ?5) AND s.place_json IS NULL
+         ORDER BY t.updated_ms, t.id",
     )?;
     let ids = statement
         .query_map(rusqlite::params_from_iter(names), |row| {
@@ -128,6 +131,28 @@ pub fn create(
         ],
     )?;
     finish(tx, thread, &before, false).map(Some)
+}
+
+/// Adds a thread that has its id already.
+pub(crate) fn insert(db: &Connection, thread: &Thread, resumable: bool) -> anyhow::Result<()> {
+    db.execute(
+        "INSERT INTO threads (id, session_id, agent, title, status, unread, agent_session_id,
+             created_ms, updated_ms, resumable)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![
+            thread.id.0,
+            thread.session_id.0,
+            sql_name(&thread.agent)?,
+            thread.title,
+            sql_name(&thread.status)?,
+            thread.unread,
+            thread.agent_session_id,
+            thread.created_ms,
+            thread.updated_ms,
+            resumable
+        ],
+    )?;
+    Ok(())
 }
 
 /// `None` when there is no such thread.
@@ -255,6 +280,18 @@ pub fn set_unread(
     finish(tx, thread, &before, false).map(Some)
 }
 
+/// The chats that go on from this conversation of their agent.
+pub(crate) fn of_conversation(
+    db: &Connection,
+    agent_session_id: &str,
+) -> anyhow::Result<Vec<Thread>> {
+    let mut statement = db.prepare_cached(&format!("{SELECT} WHERE agent_session_id = ?1"))?;
+    let threads = statement
+        .query_map([agent_session_id], from_row)?
+        .collect::<Result<_, _>>()?;
+    Ok(threads)
+}
+
 pub fn set_agent_session(
     db: &Connection,
     id: &ThreadId,
@@ -351,4 +388,46 @@ fn from_row(row: &Row) -> rusqlite::Result<Thread> {
         created_ms: row.get(7)?,
         updated_ms: row.get(8)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use feresa_protocol::{DeviceId, SessionPlace};
+
+    use super::*;
+    use crate::store::testing;
+
+    #[test]
+    fn under_way_skips_sessions_not_here() {
+        let mut db = testing::db();
+        let session = testing::session(&db).id;
+        let thread = create(&mut db, &session, AgentKind::Claude)
+            .unwrap()
+            .unwrap()
+            .thread
+            .id;
+        set_status(&mut db, &thread, ThreadStatus::Running).unwrap();
+        assert_eq!(under_way(&db).unwrap(), std::slice::from_ref(&thread));
+
+        let (device_id, device) = (DeviceId("ab12".into()), "Laptop".to_owned());
+        for place in [
+            SessionPlace::Moving {
+                device: device.clone(),
+            },
+            SessionPlace::Moved {
+                device_id: device_id.clone(),
+                device: device.clone(),
+            },
+            SessionPlace::Arriving { device_id, device },
+        ] {
+            let set = sessions::set_place(&db, &session, &place, 1).unwrap();
+            assert_eq!(set.unwrap().place, place);
+            assert!(!sessions::runs_here(&db, &session).unwrap());
+            assert!(under_way(&db).unwrap().is_empty(), "{place:?}");
+        }
+
+        sessions::set_place(&db, &session, &SessionPlace::Here, 2).unwrap();
+        assert!(sessions::runs_here(&db, &session).unwrap());
+        assert_eq!(under_way(&db).unwrap(), [thread]);
+    }
 }

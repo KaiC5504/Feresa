@@ -39,6 +39,7 @@ pub(super) fn place_of(thread: &Thread, session: &Session, project: Option<&Proj
         project: project
             .map(|project| project.name.clone())
             .unwrap_or_default(),
+        runs: session.place.clone(),
     }
 }
 
@@ -62,7 +63,7 @@ pub(super) fn page(
         session_id: place.session_id.clone(),
         title: thread.title.clone(),
         project: place.project.clone(),
-        mark: rows::mark(thread),
+        mark: rows::mark(thread, &place.runs),
         first_item,
         rows,
     };
@@ -139,7 +140,10 @@ impl Chat {
         let now = rows::rows(&self.state.items, &self.place);
         let mut events = difference(thread_id, self.above.as_deref(), &self.sent, &now);
         self.sent = now;
-        let told = (self.thread.title.clone(), rows::mark(&self.thread));
+        let told = (
+            self.thread.title.clone(),
+            rows::mark(&self.thread, &self.place.runs),
+        );
         if told != self.told {
             events.push(Event::ChatMark {
                 thread_id: thread_id.clone(),

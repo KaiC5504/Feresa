@@ -18,12 +18,14 @@ export function PickSession(props: {
 }) {
   onMount(() => props.store.loadMeta(props.project.id));
   const base = () => props.store.meta(props.project.id)?.value?.default_branch ?? "main";
-  // A session that already has a pull request would push to it and open a second one.
+  // A session that already has a pull request would push to it and open a second one; one on another
+  // device has its branch there.
   const candidates = () =>
     props.sessions.filter(
       (s) =>
         s.project_id === props.project.id &&
         !s.archived &&
+        s.place === undefined &&
         s.pull === undefined &&
         s.branch !== undefined &&
         s.branch !== base(),

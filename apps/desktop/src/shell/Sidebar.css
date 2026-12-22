@@ -125,9 +125,18 @@
   padding: 4px 4px 0;
 }
 
+/* The devices' button at the foot, in line with GitHub's under the brand. */
+.sidebar-foot {
+  padding: 6px 6px 0;
+}
+
 /* Their places from the top as the sidebar opens; see panelMotion.css. */
 .sidebar-strip {
   --k: 1;
+}
+
+.sidebar-foot {
+  --k: 6;
 }
 
 .sidebar-list > :nth-child(1) {
@@ -386,8 +395,19 @@
 }
 
 /* The mark takes 8 px of the row and reaches past it, so titles keep close to their folder's name. */
-.sidebar-row > .status-mark {
+.sidebar-row > .status-mark,
+.sidebar-row > .icon {
   margin: -4px;
+}
+
+.sidebar-row > .icon {
+  color: var(--text-2);
+}
+
+/* On another device now: still there to read, a step back from the ones that work here. */
+.sidebar-row-moved .sidebar-row-title {
+  color: var(--text-3);
+  font-weight: 500;
 }
 
 .sidebar-row-title {

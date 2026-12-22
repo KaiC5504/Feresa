@@ -27,6 +27,37 @@ pub fn default_backup_dir(data_dir: &Path) -> PathBuf {
     data_dir.with_file_name(name)
 }
 
+/// The bytes that are free for this program on the drive of a folder that exists.
+#[cfg(windows)]
+pub fn free_space(folder: &Path) -> io::Result<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+
+    let mut name: Vec<u16> = folder.as_os_str().encode_wide().collect();
+    // Windows wants it to end so for a folder of a network drive.
+    name.extend([u16::from(b'\\'), 0]);
+    let mut free = 0;
+    // SAFETY: the name ends with a zero, `free` is there for the call, and the others may be null.
+    let answered = unsafe {
+        GetDiskFreeSpaceExW(
+            name.as_ptr(),
+            &mut free,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    match answered {
+        0 => Err(io::Error::last_os_error()),
+        _ => Ok(free),
+    }
+}
+
+/// Elsewhere what does not fit fails as it is written.
+#[cfg(not(windows))]
+pub fn free_space(_: &Path) -> io::Result<u64> {
+    Ok(u64::MAX)
+}
+
 /// A folder as a project stores it.
 pub(crate) struct ProjectFolder {
     /// Canonical, without the `\\?\` prefix unless the path needs it (over 260 characters).
@@ -75,6 +106,13 @@ pub(crate) fn project_folder(path: &str) -> Result<ProjectFolder, FolderError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_drive_says_what_is_free() {
+        assert!(free_space(&env::temp_dir()).unwrap() > 0);
+        assert!(free_space(Path::new(r"C:\no such folder")).is_err());
+    }
 
     #[test]
     fn data_dir_names() {

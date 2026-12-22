@@ -1,4 +1,5 @@
 import { children, createEffect, createMemo, createSignal, createUniqueId, For, type JSX, on, onCleanup, onMount, Show, untrack } from "solid-js";
+import type { DeviceKind } from "../protocol/DeviceKind";
 import type { Project } from "../protocol/Project";
 import type { Session } from "../protocol/Session";
 import type { SessionStatus } from "../protocol/SessionStatus";
@@ -7,7 +8,7 @@ import { PullMark, stateWord } from "../drafts/icons";
 import { GithubMark } from "../github/icons";
 import { refOf } from "../github/links";
 import { groupOf, type SessionGroup } from "../state/order";
-import { groupSessions, type SessionGroups } from "../state/sessions";
+import { groupSessions, isComingProject, type SessionGroups, statusHere } from "../state/sessions";
 import { Icon } from "../ui/Icon";
 import { createPixelRatio } from "../ui/pixelRatio";
 import { StatusMark } from "../ui/StatusMark";
@@ -59,6 +60,10 @@ export function Sidebar(props: {
   github?: { selected: boolean; onOpen(): void };
   /** The phone's icon button, after `action`; `selected` while the Phone page shows. */
   phone?: { selected: boolean; onOpen(): void };
+  /** The devices' icon button at the foot; `selected` while the Devices page shows. */
+  devices?: { selected: boolean; onOpen(): void };
+  /** What a paired device looks like. */
+  deviceKind?(deviceId: string): DeviceKind;
 }) {
   const action = children(() => props.action);
   const groups = createMemo(() => {
@@ -124,12 +129,13 @@ export function Sidebar(props: {
     onCleanup(() => sortable.dispose());
   });
 
-  // A session that stops running with nothing waiting on the owner sends a star across the sky.
+  // A session that stops running with nothing waiting on the owner sends a star across the sky; one
+  // that a move stopped did not finish.
   const [shots, setShots] = createSignal(0);
   let running = new Set<string>();
   createEffect(() => {
-    const finished = props.sessions.some((s) => s.status === "idle" && running.has(s.id));
-    running = new Set(props.sessions.filter((s) => s.status === "running").map((s) => s.id));
+    const finished = props.sessions.some((s) => s.status === "idle" && s.place === undefined && running.has(s.id));
+    running = new Set(props.sessions.filter((s) => s.place === undefined && s.status === "running").map((s) => s.id));
     if (finished) setShots((n) => n + 1);
   });
 
@@ -185,6 +191,7 @@ export function Sidebar(props: {
             onMenu={props.onSessionMenu}
             onRemove={props.onRemoveSession}
             onMoveKeys={moveKeys}
+            deviceKind={props.deviceKind}
           />
         </Show>
         <For each={projectIds()}>
@@ -197,7 +204,7 @@ export function Sidebar(props: {
                 project={{
                   id,
                   collapsed: group().project.collapsed,
-                  movable: props.onReorderProjects !== undefined,
+                  movable: props.onReorderProjects !== undefined && !isComingProject(id),
                   onToggle: () => props.onCollapse?.(id, !group().project.collapsed),
                 }}
                 sessions={group().sessions}
@@ -210,12 +217,17 @@ export function Sidebar(props: {
                 onMenu={props.onSessionMenu}
                 onRemove={props.onRemoveSession}
                 onMoveKeys={moveKeys}
-                add={{
-                  label: `New session in ${group().project.name}`,
-                  onClick: () => props.onNewSession(id),
-                }}
+                deviceKind={props.deviceKind}
+                add={
+                  isComingProject(id)
+                    ? undefined
+                    : {
+                        label: `New session in ${group().project.name}`,
+                        onClick: () => props.onNewSession(id),
+                      }
+                }
                 more={
-                  props.onProjectMenu === undefined
+                  props.onProjectMenu === undefined || isComingProject(id)
                     ? undefined
                     : {
                         label: `More for ${group().project.name}`,
@@ -227,6 +239,21 @@ export function Sidebar(props: {
           }}
         </For>
       </div>
+      <Show when={props.devices}>
+        {(devices) => (
+          <div class="sidebar-strip sidebar-foot motion-piece">
+            <button
+              type="button"
+              aria-label="Devices"
+              title="Devices"
+              aria-current={devices().selected ? "page" : undefined}
+              onClick={() => devices().onOpen()}
+            >
+              <Icon name="devices" />
+            </button>
+          </div>
+        )}
+      </Show>
       <div class="sidebar-announce" aria-live="polite">
         {said()}
       </div>
@@ -288,6 +315,7 @@ function Section(props: {
   onMenu?(sessionId: string, at: Point): void;
   onRemove?(sessionId: string): void;
   onMoveKeys(event: KeyboardEvent): void;
+  deviceKind?(deviceId: string): DeviceKind;
   add?: { label: string; onClick(): void };
   more?: { label: string; onClick(at: Point): void };
 }) {
@@ -329,7 +357,7 @@ function Section(props: {
   // unread, and whether the session in front is among them.
   const hidden = createMemo(() => {
     if (!collapsed()) return undefined;
-    const statuses = new Set(props.sessions.map((s) => s.status));
+    const statuses = new Set(props.sessions.map(statusHere));
     const unread = props.sessions.some((s) => props.unread?.has(s.id));
     return {
       mark: hiddenMarks.find((m) => statuses.has(m.status)) ?? (unread ? hiddenFinished : undefined),
@@ -433,11 +461,12 @@ function Section(props: {
                     unread={props.unread?.has(id) ?? false}
                     now={props.now}
                     movable={props.movable}
-                    group={props.grouped ? groupOf(session().status, props.unread?.has(id) ?? false) : undefined}
+                    group={props.grouped ? groupOf(statusHere(session()), props.unread?.has(id) ?? false) : undefined}
                     onSelect={props.onSelect}
                     onMenu={props.onMenu}
                     onRemove={props.onRemove}
                     onMoveKeys={props.onMoveKeys}
+                    deviceKind={props.deviceKind}
                   />
                 );
               }}
@@ -462,14 +491,27 @@ function Row(props: {
   onMenu?(sessionId: string, at: Point): void;
   onRemove?(sessionId: string): void;
   onMoveKeys(event: KeyboardEvent): void;
+  deviceKind?(deviceId: string): DeviceKind;
 }) {
+  /** The device the session is on or comes from, which its row shows in place of a status. */
+  const device = () => {
+    const place = props.session.place;
+    return place?.type === "moved" || place?.type === "arriving" ? place : undefined;
+  };
+  const where = () => {
+    const place = props.session.place;
+    if (place?.type === "moving") return `Moving to ${place.device}`;
+    if (place?.type === "moved") return `Moved to ${place.device}`;
+    if (place?.type === "arriving") return `Arriving from ${place.device}`;
+    return props.session.branch ?? folderName(props.session.workdir);
+  };
   // The spaces between the parts are not drawn (grid items) but keep the row's spoken name readable.
   return (
     <button
       type="button"
       role="option"
       class="sidebar-row"
-      classList={{ "sidebar-row-selected": props.selected }}
+      classList={{ "sidebar-row-selected": props.selected, "sidebar-row-moved": props.session.place?.type === "moved" }}
       style={{ "--i": Math.min(props.index, 8) }}
       aria-selected={props.selected}
       aria-keyshortcuts={props.movable ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
@@ -490,7 +532,18 @@ function Row(props: {
         );
       }}
     >
-      <StatusMark status={props.session.status} unread={props.unread} />{" "}
+      <Show
+        when={device()}
+        fallback={
+          <StatusMark
+            status={statusHere(props.session)}
+            unread={props.unread}
+            label={props.session.place === undefined ? undefined : "Moving"}
+          />
+        }
+      >
+        {(place) => <Icon name={props.deviceKind?.(place().device_id) ?? "desktop"} />}
+      </Show>{" "}
       <span class="sidebar-row-title" data-truncate>
         {props.session.title}
         <Show when={refOf(props.session)}>{(ref) => <span class="sidebar-row-ref"> {ref()}</span>}</Show>
@@ -520,7 +573,7 @@ function Row(props: {
       </Show>{" "}
       <span class="sidebar-row-place">
         <span class="sidebar-row-branch" data-truncate>
-          {props.session.branch ?? folderName(props.session.workdir)}
+          {where()}
         </span>
         <Show when={props.session.pull}>
           {(pull) => (

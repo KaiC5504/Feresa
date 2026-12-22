@@ -1,0 +1,297 @@
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use crate::{ProjectId, SessionId, ThreadId};
+
+/// The device's public key, in hex.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(transparent)]
+pub struct DeviceId(pub String);
+
+/// New for every attempt, so a late reply from a cancelled one is told apart.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(transparent)]
+pub struct MoveId(pub String);
+
+/// What a device looks like, for its icon.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceKind {
+    Laptop,
+    #[default]
+    Desktop,
+}
+
+/// A paired device.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Device {
+    pub id: DeviceId,
+    pub name: String,
+    #[serde(default)]
+    pub kind: DeviceKind,
+    pub online: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_seen_ms: Option<i64>,
+}
+
+/// A device on the network that has Pair a device open too.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct FoundDevice {
+    pub id: DeviceId,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct PairConfirm {
+    pub device: FoundDevice,
+    /// Six digits, the same on both screens.
+    pub digits: String,
+    /// The owner said yes on this device; the other one has yet to.
+    pub confirmed_here: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Pairing {
+    pub until_ms: i64,
+    pub found: Vec<FoundDevice>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub confirm: Option<PairConfirm>,
+    /// Why the last try paired nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub failed: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Devices {
+    /// This device's own name.
+    pub name: String,
+    /// What this device is.
+    #[serde(default)]
+    pub kind: DeviceKind,
+    /// Whether the link is open on the network; it stays closed until the first pairing.
+    pub linked: bool,
+    /// Where this device can be reached, to type on the other one.
+    pub addresses: Vec<String>,
+    pub devices: Vec<Device>,
+    /// Present while Pair a device is open.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pairing: Option<Pairing>,
+}
+
+/// Which device a session runs on; anywhere but `Here` it is locked on this one.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SessionPlace {
+    #[default]
+    Here,
+    /// On its way to `device`, and still this device's until it is handed over.
+    Moving {
+        device: String,
+    },
+    Moved {
+        device_id: DeviceId,
+        device: String,
+    },
+    /// Installed here from `device`, which has not yet said to go.
+    Arriving {
+        device_id: DeviceId,
+        device: String,
+    },
+}
+
+impl SessionPlace {
+    pub fn is_here(&self) -> bool {
+        *self == Self::Here
+    }
+}
+
+/// What to do with whatever else runs in the session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum MoveRunning {
+    Wait,
+    Stop,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum RunningKind {
+    Chat,
+    /// A chat with an unanswered question.
+    Question,
+    BackgroundAgent,
+    BackgroundCommand,
+    /// A program in a terminal.
+    Terminal,
+    /// Another session's turn in the same folder.
+    OtherSession,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct RunningThing {
+    pub kind: RunningKind,
+    pub name: String,
+    /// Whether it ends by itself.
+    pub can_wait: bool,
+    pub can_stop: bool,
+    /// When it started, where that is known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub started_ms: Option<i64>,
+}
+
+/// The project is not on the other device and would be sent there.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct MissingProject {
+    pub bytes: u64,
+    /// Where Feresa suggests putting it.
+    pub folder: String,
+}
+
+/// What stands between a session and its move.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct MoveCheck {
+    /// Why it cannot move at all.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub problem: Option<String>,
+    pub running: Vec<RunningThing>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub missing_project: Option<MissingProject>,
+    /// The other sessions working in the same folder, whose uncommitted changes go along.
+    pub shares_folder: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum MovePhase {
+    /// Until the session is quiet; the only phase that can be cancelled.
+    Waiting,
+    Closing,
+    /// In bytes.
+    Sending {
+        sent: u64,
+        total: u64,
+    },
+    Starting,
+    HandingOver,
+    Done,
+    Failed {
+        why: String,
+    },
+    Cancelled,
+}
+
+/// What a session on its way here is called, before it has a row of its own.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Arrival {
+    pub title: String,
+    /// Its project's name.
+    pub project: String,
+    /// Absent while the project itself is still being sent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub project_id: Option<ProjectId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Move {
+    pub id: MoveId,
+    pub session_id: SessionId,
+    /// The chat that asked for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub thread_id: Option<ThreadId>,
+    /// The other device: where the session goes, or where it comes from when `arriving`.
+    pub device_id: DeviceId,
+    pub device: String,
+    pub phase: MovePhase,
+    /// When it came to `phase`.
+    pub updated_ms: i64,
+    /// Files not sent because of their size or kind.
+    pub left_out: Vec<String>,
+    /// What else the owner should know of it, in whole sentences.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+    /// Present only on the device the session comes to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub arriving: Option<Arrival>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct DevicePairPickParams {
+    pub device_id: DeviceId,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct DevicePairAddressParams {
+    pub address: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct DevicePairConfirmParams {
+    /// Whether the owner sees the same digits on both devices.
+    pub same: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct DeviceRenameParams {
+    /// This device when absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub device_id: Option<DeviceId>,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct DeviceUnpairParams {
+    pub device_id: DeviceId,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct SessionMoveCheckParams {
+    pub session_id: SessionId,
+    pub device_id: DeviceId,
+    /// The chat that asks, whose own turn is not listed as running.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub thread_id: Option<ThreadId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct SessionMoveParams {
+    pub session_id: SessionId,
+    pub device_id: DeviceId,
+    /// The chat that asks; the move starts when its turn ends.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub thread_id: Option<ThreadId>,
+    /// Needed when the check lists something running.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub running: Option<MoveRunning>,
+    /// Where to put the project there; needed when the check says it is missing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub project_folder: Option<String>,
+    /// What Claude goes on with once there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub continue_with: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct SessionMoveCancelParams {
+    pub session_id: SessionId,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct SessionTakeParams {
+    pub session_id: SessionId,
+}

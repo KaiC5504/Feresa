@@ -24,6 +24,9 @@ pub struct Policy {
     /// An agent whose tape holds more stdout than this is let go at its next quiet moment, so
     /// a later core never has to replay more; the next message resumes it.
     pub max_tape_bytes: u64,
+    /// How long an agent with nothing else to do gets to start on a message it was given before
+    /// the message goes to a new one. Claude Code has taken 19 s to get to one.
+    pub unread_timeout: Duration,
     /// How often the PC's load is read while a chat works or a window shows it.
     pub load_every: Duration,
     /// How long CPU or RAM stays at the limit before it counts as too high.
@@ -37,6 +40,7 @@ impl Default for Policy {
             max_idle_agents: 5,
             context_timeout: Duration::from_secs(5),
             max_tape_bytes: 1 << 30,
+            unread_timeout: Duration::from_secs(2 * 60),
             load_every: Duration::from_secs(2),
             load_hold: Duration::from_secs(30),
         }

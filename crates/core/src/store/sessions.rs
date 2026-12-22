@@ -2,12 +2,14 @@ use std::path::Path;
 
 use anyhow::Context;
 use feresa_protocol::{
-    GithubLink, ProjectId, Session, SessionId, SessionStatus, ThreadStatus, Worktree,
+    GithubLink, ProjectId, Session, SessionId, SessionPlace, SessionStatus, ThreadStatus, Worktree,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::de::DeserializeOwned;
 
-use super::{Ordered, first_position, from_sql_name, made, new_id, now_ms, projects};
+use super::{
+    Ordered, drafts, first_position, from_sql_json, from_sql_name, made, new_id, now_ms, projects,
+};
 
 pub const DEFAULT_TITLE: &str = "New session";
 
@@ -19,7 +21,7 @@ const SELECT: &str =
         b.branch,
         EXISTS (SELECT 1 FROM threads t WHERE t.session_id = s.id AND t.unread),
         s.position, s.issue_json, s.pull_json, s.pinned_position, s.more_issues_json,
-        s.safe_to_remove
+        s.safe_to_remove, s.place_json
     FROM sessions s LEFT JOIN temp.session_branches b ON b.session_id = s.id";
 
 /// A folder session's branch is git's to know, so it lives only as long as the connection: every
@@ -130,6 +132,7 @@ pub fn create(
         safe_to_remove: false,
         more_issues: Vec::new(),
         pull: None,
+        place: SessionPlace::Here,
         created_ms: now,
         updated_ms: now,
     };
@@ -156,6 +159,75 @@ pub fn create(
         set_branch(db, &session.id, session.branch.as_deref())?;
     }
     Ok(Some(session))
+}
+
+/// Adds a session that has its id already, to run on this device, in place of the older copy of
+/// it here, whose chats and terminals go. It keeps the older copy's place in the lists; a first
+/// arrival comes first, and what the older copy made on this device stays the session's. The
+/// session's own drafts must be gone before.
+pub(crate) fn replace(
+    db: &Connection,
+    session: &Session,
+    branch_reused: bool,
+    epoch: u64,
+) -> anyhow::Result<Session> {
+    let older = get(db, &session.id)?;
+    let (position, pinned_position) = older.map_or((None, None), |older| {
+        (Some(older.position), older.pinned_position)
+    });
+    let position = match position {
+        Some(position) => position,
+        None => first_position(db, Ordered::Sessions)?,
+    };
+    let pinned_position = match (session.pinned, pinned_position) {
+        (true, None) => Some(first_position(db, Ordered::Pinned)?),
+        (true, was) => was,
+        (false, _) => None,
+    };
+    let made = made::of(db, &session.id)?;
+    db.execute("DELETE FROM sessions WHERE id = ?1", [&session.id.0])?;
+    let worktree = session.worktree.as_ref();
+    db.execute(
+        "INSERT INTO sessions (id, project_id, title, workdir, wt_branch, wt_base,
+             wt_made_by_feresa, wt_branch_reused, pinned, archived, created_ms, updated_ms,
+             position, pinned_position)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+        params![
+            session.id.0,
+            session.project_id.0,
+            session.title,
+            session.workdir,
+            worktree.map(|w| &w.branch),
+            worktree.map(|w| &w.base),
+            worktree.is_some_and(|w| w.made_by_feresa),
+            branch_reused,
+            session.pinned,
+            session.archived,
+            session.created_ms,
+            session.updated_ms,
+            position,
+            pinned_position
+        ],
+    )?;
+    for folder in made {
+        made::add(db, &session.id, &folder.path, folder.kind)?;
+    }
+    if worktree.is_some() {
+        made::forget(db, Path::new(&session.workdir))?;
+    }
+    let branch = match worktree {
+        Some(_) => None,
+        None => session.branch.as_deref(),
+    };
+    set_branch(db, &session.id, branch)?;
+    set_links(
+        db,
+        &session.id,
+        session.issue.as_ref(),
+        session.pull.as_ref(),
+    )?;
+    set_more_issues(db, &session.id, &session.more_issues)?;
+    set_place(db, &session.id, &SessionPlace::Here, epoch)?.context("a session just added vanished")
 }
 
 /// Whether a session other than `except` works in `workdir`.
@@ -259,6 +331,71 @@ pub fn set_more_issues(
     get(db, id)
 }
 
+/// Which device the session runs on, and its epoch: the number that goes up each time that
+/// changes hands, so of two devices that both claim it the higher one keeps it.
+pub fn place(db: &Connection, id: &SessionId) -> anyhow::Result<Option<(SessionPlace, u64)>> {
+    let mut statement =
+        db.prepare_cached("SELECT place_json, epoch FROM sessions WHERE id = ?1")?;
+    let stored = statement
+        .query_row([&id.0], |row| {
+            Ok((from_json(row, 0)?, row.get::<_, i64>(1)?))
+        })
+        .optional()?;
+    let Some((place, epoch)) = stored else {
+        return Ok(None);
+    };
+    let epoch = u64::try_from(epoch).context("a stored epoch is negative")?;
+    Ok(Some((place.unwrap_or_default(), epoch)))
+}
+
+/// Whether it is safe to remove was found of the work as it was here, so that is taken back.
+/// `None` when there is no such session.
+pub fn set_place(
+    db: &Connection,
+    id: &SessionId,
+    place: &SessionPlace,
+    epoch: u64,
+) -> anyhow::Result<Option<Session>> {
+    // Here is always stored as null, which queries for the sessions that run here rely on.
+    let json = if place.is_here() {
+        None
+    } else {
+        Some(serde_json::to_string(place)?)
+    };
+    let Some(before) = get(db, id)? else {
+        return Ok(None);
+    };
+    db.execute(
+        "UPDATE sessions SET place_json = ?2, epoch = ?3, safe_to_remove = 0 WHERE id = ?1",
+        params![id.0, json, i64::try_from(epoch)?],
+    )?;
+    let mut after = get(db, id)?.context("a session vanished while its place changed")?;
+    lift_if_regrouped(db, &before, &mut after)?;
+    Ok(Some(after))
+}
+
+/// Every session that runs on this device, with its epoch.
+pub fn running_here(db: &Connection) -> anyhow::Result<Vec<(SessionId, u64)>> {
+    let mut statement =
+        db.prepare_cached("SELECT id, epoch FROM sessions WHERE place_json IS NULL")?;
+    let rows = statement.query_map([], |row| {
+        Ok((SessionId(row.get(0)?), row.get::<_, i64>(1)?))
+    })?;
+    rows.map(|row| {
+        let (id, epoch) = row?;
+        Ok((
+            id,
+            u64::try_from(epoch).context("a stored epoch is negative")?,
+        ))
+    })
+    .collect()
+}
+
+/// Whether the session may run on this device; `false` when there is no such session.
+pub fn runs_here(db: &Connection, id: &SessionId) -> anyhow::Result<bool> {
+    Ok(place(db, id)?.is_some_and(|(place, _)| place.is_here()))
+}
+
 /// Changes the fields that are `Some`. `None` when there is no such session.
 pub fn update(
     db: &Connection,
@@ -353,10 +490,23 @@ enum Group {
 }
 
 fn group(session: &Session) -> Group {
-    match session.status {
-        SessionStatus::Running | SessionStatus::NeedsYou => Group::Active,
-        SessionStatus::Idle | SessionStatus::Failed if session.unread => Group::Done,
-        SessionStatus::Idle | SessionStatus::Failed => Group::Idle,
+    let active = match session.place {
+        SessionPlace::Here => {
+            matches!(
+                session.status,
+                SessionStatus::Running | SessionStatus::NeedsYou
+            )
+        }
+        SessionPlace::Moving { .. } => true,
+        // Its status can still be that of a turn the move cut off.
+        SessionPlace::Moved { .. } | SessionPlace::Arriving { .. } => false,
+    };
+    if active {
+        Group::Active
+    } else if session.unread {
+        Group::Done
+    } else {
+        Group::Idle
     }
 }
 
@@ -405,8 +555,13 @@ pub(super) fn lift_if_regrouped(
 }
 
 /// `false` when there is no such session. Its threads go with it.
-pub fn delete(db: &Connection, id: &SessionId) -> anyhow::Result<bool> {
-    Ok(db.execute("DELETE FROM sessions WHERE id = ?1", [&id.0])? == 1)
+pub fn delete(db: &mut Connection, id: &SessionId) -> anyhow::Result<bool> {
+    let tx = db.transaction()?;
+    // Without their thread, drafts another device owns would be listed here again.
+    drafts::remove_elsewhere(&tx, id)?;
+    let deleted = tx.execute("DELETE FROM sessions WHERE id = ?1", [&id.0])? == 1;
+    tx.commit()?;
+    Ok(deleted)
 }
 
 /// A session's status is never stored; it follows from its threads: each one's status and how
@@ -481,24 +636,33 @@ fn from_row(row: &Row) -> rusqlite::Result<Session> {
         issue: from_json(row, 15)?,
         more_issues: from_json(row, 18)?.unwrap_or_default(),
         pull: from_json(row, 16)?,
+        place: from_json(row, 20)?.unwrap_or_default(),
         created_ms: row.get(9)?,
         updated_ms: row.get(10)?,
     })
 }
 
 fn from_json<T: DeserializeOwned>(row: &Row, index: usize) -> rusqlite::Result<Option<T>> {
-    let Some(json) = row.get::<_, Option<String>>(index)? else {
-        return Ok(None);
-    };
-    serde_json::from_str(&json).map(Some).map_err(|err| {
-        rusqlite::Error::FromSqlConversionFailure(index, rusqlite::types::Type::Text, err.into())
-    })
+    let json: Option<String> = row.get(index)?;
+    json.map(|json| from_sql_json(index, &json)).transpose()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::testing;
     use ThreadStatus::*;
+
+    #[test]
+    fn a_session_goes_first_among_the_active_when_it_starts_to_move() {
+        let db = testing::db();
+        let (moving, other) = (testing::session(&db).id, testing::session(&db).id);
+        let first = || list(&db, None).unwrap()[0].id.clone();
+        assert_eq!(first(), other);
+        let device = "Laptop".to_owned();
+        set_place(&db, &moving, &SessionPlace::Moving { device }, 1).unwrap();
+        assert_eq!(first(), moving);
+    }
 
     #[test]
     fn session_status_is_derived_from_threads() {

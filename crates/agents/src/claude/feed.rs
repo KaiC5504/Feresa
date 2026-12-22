@@ -393,6 +393,11 @@ impl Feed {
         self.mapper.awaiting_answer()
     }
 
+    /// The messages given to the child that it has not started on, oldest first.
+    pub fn unread(&self) -> Vec<ItemId> {
+        self.mapper.unread()
+    }
+
     /// The hook requests waiting for an answer, oldest first.
     pub fn open_hooks(&self) -> &[HookAsk] {
         self.mapper.open_hooks()

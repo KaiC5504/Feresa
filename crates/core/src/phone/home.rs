@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use feresa_phone_protocol::{Ask, AskState, Group, HomeSession, Mark};
 use feresa_protocol::{
-    Item, ItemId, Project, ProjectId, RpcError, Session, SessionId, SessionStatus, Thread,
-    ThreadEvent, ThreadEventData, ThreadId, ThreadStatus,
+    Item, ItemId, Project, ProjectId, RpcError, Session, SessionId, SessionPlace, SessionStatus,
+    Thread, ThreadEvent, ThreadEventData, ThreadId, ThreadStatus,
 };
 use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
@@ -94,8 +94,8 @@ async fn follow(core: &Arc<Core>, home: &watch::Sender<Home>) -> anyhow::Result<
             message = queue.recv() => {
                 let Some(heard) = message.as_ref().and_then(Heard::parse) else { continue };
                 let Some(changed) = model.hear(heard) else { continue };
-                if let Some(id) = changed {
-                    let at_work = model.threads.get(&id).is_some_and(is_at_work);
+                for id in changed {
+                    let at_work = model.threads.get(&id).is_some_and(|thread| model.works(thread));
                     if at_work && !model.watched.contains_key(&id) {
                         asked.push(watch(&mut model, id));
                     } else if !at_work && model.watched.remove(&id).is_some() {
@@ -207,44 +207,55 @@ impl Model {
     }
 
     fn at_work(&self) -> Vec<ThreadId> {
-        let at_work = self.threads.values().filter(|thread| is_at_work(thread));
+        let at_work = self.threads.values().filter(|thread| self.works(thread));
         at_work.map(|thread| thread.id.clone()).collect()
     }
 
-    /// `None` when nothing on Home can have changed; else the chat whose state did, if one did.
-    fn hear(&mut self, heard: Heard) -> Option<Option<ThreadId>> {
+    /// A chat whose session was locked in the middle of a turn keeps that turn's status, but
+    /// nothing works on it here.
+    fn works(&self, thread: &Thread) -> bool {
+        let session = self.sessions.get(&thread.session_id);
+        is_at_work(thread) && session.is_none_or(|session| session.place.is_here())
+    }
+
+    /// `None` when nothing on Home can have changed; else the chats that may have begun or
+    /// stopped working.
+    fn hear(&mut self, heard: Heard) -> Option<Vec<ThreadId>> {
         match heard {
             Heard::Event(data) => {
                 let watched = self.watched.get_mut(&data.thread_id)?;
-                watched.hear(data).then_some(None)
+                watched.hear(data).then(Vec::new)
             }
             Heard::Thread(thread) => {
                 let id = thread.id.clone();
                 self.threads.insert(id.clone(), thread);
-                Some(Some(id))
+                Some(vec![id])
             }
             Heard::Session(session) => {
+                let of_it = |thread: &&Thread| thread.session_id == session.id;
+                let threads = self.threads.values().filter(of_it);
+                let threads = threads.map(|thread| thread.id.clone()).collect();
                 self.sessions.insert(session.id.clone(), session);
-                Some(None)
+                Some(threads)
             }
             Heard::Project(project) => {
                 self.projects.insert(project.id.clone(), project);
-                Some(None)
+                Some(Vec::new())
             }
             Heard::SessionGone(id) => {
                 self.sessions.remove(&id);
                 self.drop_strays();
-                Some(None)
+                Some(Vec::new())
             }
             Heard::ProjectGone(id) => {
                 self.sessions.retain(|_, session| session.project_id != id);
                 self.projects.remove(&id);
                 self.drop_strays();
-                Some(None)
+                Some(Vec::new())
             }
             Heard::Ended { thread_id, text } => {
                 self.endings.insert(thread_id, text);
-                Some(None)
+                Some(Vec::new())
             }
         }
     }
@@ -296,6 +307,7 @@ impl Model {
                     thread_id: thread.id.0.clone(),
                     session_title: session.title.clone(),
                     project: project.clone(),
+                    runs: session.place.clone(),
                 };
                 let asks = watched.waiting.iter();
                 asks.filter_map(move |item| rows::ask(item, &place))
@@ -308,6 +320,33 @@ impl Model {
             of.max_by_key(|thread| (thread.updated_ms, &thread.id))
                 .copied()
         };
+        let at_ms = session.updated_ms;
+        let elsewhere = match &session.place {
+            SessionPlace::Here => None,
+            SessionPlace::Moving { device } => {
+                let line = Some(format!("Moving to {device}"));
+                Some((Group::Working, Mark::Running, line))
+            }
+            SessionPlace::Moved { .. } | SessionPlace::Arriving { .. } => {
+                Some((Group::Quiet, Mark::Idle, None))
+            }
+        };
+        if let Some((group, mark, line)) = elsewhere {
+            if group == Group::Quiet && session.archived {
+                return None;
+            }
+            return Some(HomeSession {
+                session_id: session.id.0.clone(),
+                thread_id: newest(&|_| true)?.id.0.clone(),
+                title: session.title.clone(),
+                project,
+                group,
+                mark,
+                line,
+                asks: Vec::new(),
+                at_ms,
+            });
+        }
         let (status, thread) = match asks.first() {
             Some(ask) => {
                 let asking = threads.iter().find(|thread| thread.id.0 == ask.thread_id);
@@ -316,7 +355,7 @@ impl Model {
             None => {
                 // One that waits with nothing left to answer is about to carry on.
                 let status = sessions::derive_status(threads.iter().map(|thread| {
-                    let waits = rows::mark(thread) == Mark::NeedsYou;
+                    let waits = rows::mark(thread, &session.place) == Mark::NeedsYou;
                     let status = if waits {
                         ThreadStatus::Running
                     } else {
@@ -358,7 +397,7 @@ impl Model {
             mark,
             line,
             asks,
-            at_ms: session.updated_ms,
+            at_ms,
         })
     }
 

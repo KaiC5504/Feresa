@@ -6,6 +6,7 @@ import { createFakeConnection, type FakeConnection } from "../client/fake";
 import { makeItem, renderChat, settle, stubLayout } from "../chat/testing";
 import { rowsOf, summarise } from "../chat/runs";
 import { CHAT_THREAD_ID } from "../dev/chatFixtures";
+import { fixtures } from "../dev/fixtures";
 import type { GithubLink } from "../protocol/GithubLink";
 import type { GithubSummary } from "../protocol/GithubSummary";
 import type { IssueDraft } from "../protocol/IssueDraft";
@@ -375,5 +376,38 @@ describe("draft issue cards", () => {
     await settle();
     list.getByText("#61");
     expect(titles()).toHaveLength(3);
+  });
+
+  it("drafts_leave_and_come_back_with_their_session", async () => {
+    const { conn, view } = show(
+      () => <DraftList projectId="feresa" onOpenIssue={() => {}} />,
+      [draft("d1", { title: "Stays", created_ms: 1 }), draft("d2", { title: "Goes along", created_ms: 2 })],
+    );
+    await settle();
+    const titles = () => [...view.container.querySelectorAll(".draft-title")].map((t) => t.textContent);
+    expect(titles()).toEqual(["Stays", "Goes along"]);
+
+    // The core leaves out the drafts of a session that is on another device.
+    const request = conn.request.bind(conn);
+    let gone = true;
+    conn.request = async (method, params) => {
+      const reply = await request(method, params);
+      return method === "draft.list" && gone ? ((reply as IssueDraft[]).filter((d) => d.id !== "d2") as typeof reply) : reply;
+    };
+    const session = { ...fixtures.sessions[0]!, id: "s1", project_id: "feresa" };
+    const lists = () => called(conn, "draft.list").length;
+    conn.emit("session.changed", { ...session, place: { type: "moved", device_id: "5f0c", device: "Laptop" } });
+    await settle();
+    expect(titles()).toEqual(["Stays"]);
+    const asked = lists();
+    // Any other change of the session asks nothing.
+    conn.emit("session.changed", { ...session, title: "Renamed", place: { type: "moved", device_id: "5f0c", device: "Laptop" } });
+    await settle();
+    expect(lists()).toBe(asked);
+
+    gone = false;
+    conn.emit("session.changed", session);
+    await settle();
+    expect(titles()).toEqual(["Stays", "Goes along"]);
   });
 });

@@ -7,17 +7,23 @@ use std::time::Duration;
 use feresa_protocol::{
     GithubComment, GithubCommentParams, GithubCommit, GithubCreatePrParams, GithubKind, GithubLink,
     GithubRepo, GithubSetStateParams, GithubState, GithubSummary, OnSessionChanged, PrPreview,
-    Project, RpcError, Session, SessionId,
+    Project, RpcError, SessionId,
 };
 use serde_json::json;
 
-use super::{NO_REMOTE, gql, item_vars, missing_item, parse, queries, repo_of, rest, unreadable};
+use super::{
+    GH_LIMIT, NO_REMOTE, gql, item_vars, missing_item, parse, queries, repo_of, rest, unreadable,
+};
 use crate::router::{bad_request, conflict, github_unavailable, internal, unavailable};
 use crate::store::sessions;
 use crate::worktrees::PullHead;
 use crate::{Core, git};
 
 const PUSH_TIMEOUT: Duration = Duration::from_secs(60);
+/// The longest `create_pr` can take: the push, the post, and the four git reads before them.
+pub(crate) const CREATE_PR_MAX: Duration = PUSH_TIMEOUT
+    .saturating_add(GH_LIMIT)
+    .saturating_add(git::GIT_TIMEOUT.saturating_mul(4));
 /// More than the form shows; the count of the rest is in `ahead`.
 const MAX_LISTED: &str = "--max-count=100";
 
@@ -108,15 +114,6 @@ pub(crate) async fn pull_head(
         .ok_or_else(|| missing_item(GithubKind::Pull, number))
 }
 
-async fn session_and_repo(
-    core: &Core,
-    session_id: &SessionId,
-) -> Result<(Session, GithubRepo), RpcError> {
-    let session = core.session(session_id).await?;
-    let (_, repo) = repo_of(core, &session.project_id).await?;
-    Ok((session, repo))
-}
-
 /// The branch checked out in the session's folder, read now: the agent may have switched it.
 async fn branch_of(folder: &Path) -> Result<String, RpcError> {
     let output = git::output(folder, &["symbolic-ref", "--short", "-q", "HEAD"])
@@ -196,7 +193,8 @@ async fn uncommitted(folder: &Path) -> Result<u32, RpcError> {
 }
 
 pub async fn pr_preview(core: &Core, session_id: &SessionId) -> Result<PrPreview, RpcError> {
-    let (session, repo) = session_and_repo(core, session_id).await?;
+    let session = core.session_here(session_id).await?;
+    let (_, repo) = repo_of(core, &session.project_id).await?;
     let folder = Path::new(&session.workdir);
     let branch = branch_of(folder).await?;
     let vars = json!({ "owner": repo.owner, "name": repo.repo, "branch": branch });
@@ -241,7 +239,8 @@ pub async fn create_pr(core: &Core, params: &GithubCreatePrParams) -> Result<Git
     if title.is_empty() {
         return Err(bad_request("A title cannot be empty."));
     }
-    let (session, repo) = session_and_repo(core, &params.session_id).await?;
+    let (session, _working) = core.work_in(&params.session_id).await?;
+    let (_, repo) = repo_of(core, &session.project_id).await?;
     let folder = Path::new(&session.workdir);
     let branch = branch_of(folder).await?;
     if ahead(folder, &params.base).await? == Some(0) {

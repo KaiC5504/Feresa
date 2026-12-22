@@ -516,7 +516,7 @@ async fn a_bookmark_is_also_found_by_the_title_it_was_last_visited_under() {
 }
 
 #[tokio::test]
-async fn a_schema_10_database_moves_on_and_keeps_its_sessions() {
+async fn a_schema_10_database_moves_up_and_keeps_its_sessions() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("feresa.db");
     {

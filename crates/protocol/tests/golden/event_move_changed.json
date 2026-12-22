@@ -1,0 +1,12 @@
+{
+  "event": "move.changed",
+  "data": {
+    "id": "m-7d2k",
+    "session_id": "s1",
+    "device_id": "5f0c",
+    "device": "Laptop",
+    "phase": { "type": "sending", "sent": 88080384, "total": 125829120 },
+    "updated_ms": 1766200000000,
+    "left_out": ["certs/dev.pem"]
+  }
+}

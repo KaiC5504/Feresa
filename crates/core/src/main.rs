@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::Context;
 use feresa_agents::host::{HelperOptions, ProcessHost};
 use feresa_agents::{AgentDriver, ClaudeDriver, Install, find_claude};
+use feresa_core::claude_home::SystemClaudeHome;
 use feresa_core::claude_update::Releases;
 use feresa_core::issue_writer::ClaudeIssueWriter;
 use feresa_core::load::SystemLoad;
@@ -14,6 +15,7 @@ use feresa_core::{
     CoreConfig, DB_FILE, PhoneNet, StartError, Stop, backup, base_router, lock_data_dir, mcp,
     open_host, paths, start,
 };
+use feresa_link::net::{Bind, IrohLinks};
 use feresa_protocol::{AgentKind, PROTOCOL_VERSION, ThreadId};
 
 const USAGE: &str = "usage: feresa-core [--dev] [--data-dir <path>] [--backup] [--version]
@@ -129,6 +131,9 @@ async fn run(args: Args) -> ExitCode {
     let mut config = CoreConfig::new(data_dir.clone(), args.dev);
     config.backup_dir = Some(backup_dir);
     config.lock = Some(lock);
+    config.claude_home = Arc::new(SystemClaudeHome {
+        exe: stand_in_claude(),
+    });
     config.phone_net = phone_net();
     config.load_source = Some(Arc::new(SystemLoad::default()));
     // Debug builds run the fake or a Claude Code picked for a check, and leave the install alone.
@@ -136,6 +141,10 @@ async fn run(args: Args) -> ExitCode {
         let log = data_dir.join("logs").join("claude-update.log");
         config.claude_releases = Some(Arc::new(Releases::new(log)));
     }
+    config.link_bind = link_bind();
+    config.links = Some(Arc::new(IrohLinks {
+        bind: config.link_bind,
+    }));
     let host = match open_host(HelperOptions {
         data_dir: data_dir.clone(),
         helper_exe: helper_exe(),
@@ -258,6 +267,18 @@ fn stand_in_claude() -> Option<PathBuf> {
         _ => std::env::current_exe()
             .ok()
             .and_then(|core| core.parent().map(|dir| dir.join("feresa-fake-claude.exe"))),
+    }
+}
+
+/// Checks run two debug cores on this PC with `FERESA_LINK_LOOPBACK=1`, which opens nothing on the
+/// network and raises no firewall prompt.
+fn link_bind() -> Bind {
+    if cfg!(debug_assertions)
+        && std::env::var_os("FERESA_LINK_LOOPBACK").is_some_and(|it| it == "1")
+    {
+        Bind::Loopback
+    } else {
+        Bind::Lan
     }
 }
 

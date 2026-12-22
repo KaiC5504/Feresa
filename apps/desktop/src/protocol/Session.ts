@@ -2,6 +2,7 @@
 import type { GithubLink } from "./GithubLink";
 import type { ProjectId } from "./ProjectId";
 import type { SessionId } from "./SessionId";
+import type { SessionPlace } from "./SessionPlace";
 import type { SessionStatus } from "./SessionStatus";
 import type { Worktree } from "./Worktree";
 
@@ -42,4 +43,4 @@ more_issues?: Array<GithubLink>,
 /**
  * The pull request it was started from, or the one made from its branch.
  */
-pull?: GithubLink, created_ms: number, updated_ms: number, };
+pull?: GithubLink, place?: SessionPlace, created_ms: number, updated_ms: number, };

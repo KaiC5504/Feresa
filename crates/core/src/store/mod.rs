@@ -1,8 +1,10 @@
 pub mod browser;
+pub mod devices;
 pub mod drafts;
 pub mod items;
 pub mod made;
 pub mod migrations;
+pub mod moves;
 pub mod phones;
 pub mod prefs;
 pub mod projects;
@@ -136,6 +138,12 @@ pub(crate) fn new_id() -> String {
     uuid::Uuid::now_v7().to_string()
 }
 
+/// Whether `new_id` could have made this. In upper case it would name the same file on Windows
+/// while being another id to the database.
+pub(crate) fn is_id(id: &str) -> bool {
+    uuid::Uuid::try_parse(id).is_ok_and(|uuid| uuid.hyphenated().to_string() == id)
+}
+
 /// The lists the sidebar orders, each by a position column of its own.
 #[derive(Clone, Copy)]
 pub(crate) enum Ordered {
@@ -220,4 +228,49 @@ pub(crate) fn sql_name<T: Serialize>(value: &T) -> anyhow::Result<String> {
 pub(crate) fn from_sql_name<T: DeserializeOwned>(column: usize, name: &str) -> rusqlite::Result<T> {
     serde_json::from_value(serde_json::Value::String(name.to_owned()))
         .map_err(|err| rusqlite::Error::FromSqlConversionFailure(column, Type::Text, Box::new(err)))
+}
+
+pub(crate) fn from_sql_json<T: DeserializeOwned>(column: usize, json: &str) -> rusqlite::Result<T> {
+    serde_json::from_str(json)
+        .map_err(|err| rusqlite::Error::FromSqlConversionFailure(column, Type::Text, Box::new(err)))
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    use feresa_protocol::Session;
+    use rusqlite::Connection;
+
+    use super::sessions::{self, Place};
+    use super::{migrations, projects, threads};
+
+    /// An empty database at the latest schema.
+    pub fn db() -> Connection {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.pragma_update(None, "foreign_keys", true).unwrap();
+        migrations::migrate(&mut db).unwrap();
+        sessions::create_branch_table(&db).unwrap();
+        sessions::create_left_active_table(&db).unwrap();
+        threads::create_background_table(&db).unwrap();
+        db
+    }
+
+    /// A session in the folder of a project of its own.
+    pub fn session(db: &Connection) -> Session {
+        let path = format!(r"C:\nowhere\{}", super::new_id());
+        let project = projects::insert(
+            db,
+            projects::NewProject {
+                name: "app".into(),
+                path_key: path.to_lowercase(),
+                path,
+                is_git: true,
+                github: None,
+            },
+        )
+        .unwrap()
+        .unwrap();
+        sessions::create(db, &project.id, None, Place::Folder { branch: None })
+            .unwrap()
+            .unwrap()
+    }
 }

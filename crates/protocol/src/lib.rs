@@ -2,6 +2,7 @@
 
 mod browser;
 mod changes;
+mod device;
 mod drafts;
 mod event;
 mod export;
@@ -15,6 +16,7 @@ mod terminal;
 
 pub use browser::*;
 pub use changes::*;
+pub use device::*;
 pub use drafts::*;
 pub use event::*;
 pub use export::write_bindings;
@@ -26,4 +28,4 @@ pub use phone::*;
 pub use rpc::*;
 pub use terminal::*;
 
-pub const PROTOCOL_VERSION: u32 = 5;
+pub const PROTOCOL_VERSION: u32 = 6;

@@ -4,9 +4,9 @@ What stands today. `docs/decisions.md` holds the owner's decisions by topic, wit
 
 ## What it is
 
-The owner's own ADE: a Windows app for working with Claude Code (and later Codex) through the owner's installed CLIs, built from scratch because Orca and T3 Code do not look the way the owner wants. The look comes first, then features. Later it grows into one system across the owner's PC, laptop, Mac and iPhone (§16).
+The owner's own ADE: a Windows app for working with Claude Code (and later Codex) through the owner's installed CLIs, built from scratch because Orca and T3 Code do not look the way the owner wants. The look comes first, then features. Later it grows into one system across the owner's PC, laptop, Mac and iPhone (§16); moving a session between the PC and the laptop is its first part (§20).
 
-Built so far, all merged into `main`: Claude chat, sessions, worktrees, terminals, changes, the right panel, in-app updates, GitHub issues and pull requests with draft issues and cards of issues to work on together in the chat, the agent helper (a core update stops nothing), Claude Code kept on its newest release, browser tabs (§19; importing Chrome's cookies, Claude's own use of the browser and docked developer tools come later), and the first stage of the iPhone app: what waits, works and finished, answers to it, chats to read, and notifications (§16). The right panel shows the PC's CPU, RAM and disk, the Claudes overloading the PC are told to ease off (§5), and a session's Claude says when the session is safe to remove (§11, §13).
+Built so far, all merged into `main`: Claude chat, sessions, worktrees, terminals, changes, the right panel, in-app updates, GitHub issues and pull requests with draft issues and cards of issues to work on together in the chat, the agent helper (a core update stops nothing), Claude Code kept on its newest release, browser tabs (§19; importing Chrome's cookies, Claude's own use of the browser and docked developer tools come later), the first stage of the iPhone app (what waits, works and finished, answers to it, chats to read, and notifications, §16), and moving a session to another paired device (§20). The right panel shows the PC's CPU, RAM and disk, the Claudes overloading the PC are told to ease off (§5), and a session's Claude says when the session is safe to remove (§11, §13).
 
 ## Standing rules from the owner
 
@@ -19,6 +19,7 @@ The owner's own words for each are in §2.
 - **The real Claude Code only when a check truly needs it.** Everything else, tests and the dev app included, runs the fake `claude`; see `CLAUDE.md`, "Testing without spending tokens".
 - **Pull request or straight to `main`: Claude judges.** Big or risky changes get a PR reviewed by fresh agents before merging; small, simple ones go straight to `main`.
 - **Build every finished change for the owner** (§14): once it is merged into `main`, fast-forward the main checkout and run `tools\update.ps1`. It only stages the build for the running Feresa in `D:\Apps\Dev\Feresa`; it must not affect the owner's current work, and the owner is the one who clicks Update.
+- **The owner names the device, and a moving session never leaves the owner's network** (§20): Claude always asks which device a session moves to, and the owner's computers talk only over the owner's own network.
 - **Our own, not somebody else's** (§2): "We make ours and only ours". No ready-made tool or program does a feature's work.
 - **Checks stay out of the way** (§2): no sound, nothing on the owner's screen, never taking the front.
 - **Normal use first** (§2): rare cases go into an issue and hold nothing up.
@@ -29,7 +30,8 @@ The owner's own words for each are in §2.
 
 ## How it is built
 
-- Three programs side by side: `feresa.exe` (Tauri 2 window, SolidJS; the crate is still `feresa-desktop`), `feresa-core.exe` (Rust; sessions, database, GitHub through `gh`), `feresa-helper.exe` (holds every `claude` process and terminal shell). Window protocol 5, database schema 12, forward only (§5). Web pages are WebView2 windows `feresa.exe` lays over its own interface; nothing of them runs before the first page (§19).
+- Three programs side by side: `feresa.exe` (Tauri 2 window, SolidJS; the crate is still `feresa-desktop`), `feresa-core.exe` (Rust; sessions, database, GitHub through `gh`), `feresa-helper.exe` (holds every `claude` process and terminal shell). Window protocol 6, database schema 13, forward only (§5). Web pages are WebView2 windows `feresa.exe` lays over its own interface; nothing of them runs before the first page (§19).
+- Paired devices talk core to core over iroh (`crates/link`), with no relay and no lookup service. Nothing is open on the network before the first Pair a device (§20).
 - The core speaks `stream-json` straight to the installed `claude` (§4). Codex will speak `codex app-server`; not built yet.
 - The iPhone app (`ios/`, SwiftUI) reaches the core over a peer-to-peer link (iroh) that its Rust library `crates/phone` holds; the two speak `crates/phone-protocol`, which only grows. No link is open until a phone is paired (§16).
 - Performance targets, "beat the best": new session < 150 ms, typing while streaming < 45 ms, 2,000-item chat < 60 ms, and the measured checks enforce them (§5).
@@ -46,10 +48,10 @@ Island (§6), dark only, plain greys, colour only for meaning, blue always means
 - Attach, Add project folder and the browser's Open file open Feresa's own picker, Places; no click in it may redraw it (§18).
 - Motion: no bounce in a dev tool; panels ease on `cubic-bezier(0.22, 1, 0.36, 1)` over 420 ms; animations for new work can come from the Bencho MCP.
 - Icons: outline, fixed 16 px so they land on device pixels at 150 %.
-- Stars: a faint, still white scatter over the whole window, a constellation at the top of the sidebar, beside the New session title and above every empty page, and a shooting star when a session finishes. Primary buttons, Send, Stop and Update are dark grey `#333333` with a hairline, a small constellation and edge stars; other buttons keep their grey with fainter stars. Nothing is tinted.
-- Status marks on session rows, folded projects and chat tabs, one each: twinkling Frost stars running, a yellow moon needs you, a white ringed planet finished and not seen, a red falling star failed, a grey point idle (§6).
+- Stars: a faint, still white scatter over the whole window, a constellation at the top of the sidebar, beside the New session title, above the Devices page and above every empty page, and a shooting star when a session finishes. Primary buttons, Send, Stop and Update are dark grey `#333333` with a hairline, a small constellation and edge stars; other buttons keep their grey with fainter stars. Nothing is tinted.
+- Status marks on session rows, folded projects and chat tabs, one each: twinkling Frost stars running, a yellow moon needs you, a white ringed planet finished and not seen, a red falling star failed, a grey point idle (§6). A session that moved away or is arriving shows the other device's icon there instead (§8).
 - App icon: the fin over one straight line at every size, no tile, black on a light taskbar and white on a dark one (§7).
 
 ## Still open
 
-Open work is in GitHub issues (`gh issue list`): Codex (#5), appearance settings (#6), app tabs (#7), the rest of the browser (#37), the rest of the iPhone app (#8), Mac and SSH tabs (#9, #10), benchmarks against other apps (#11), and the known bugs. The owner's hand checks are in `docs/progress.md`, "What is next".
+Open work is in GitHub issues (`gh issue list`): Codex (#5), appearance settings (#6), app tabs (#7), the rest of the browser (#37), the rest of the iPhone app (#8), Mac and SSH tabs (#9, #10), using a session from another device and the Mac mini (#38), benchmarks against other apps (#11), and the known bugs. The owner's hand checks are in `docs/progress.md`, "What is next".

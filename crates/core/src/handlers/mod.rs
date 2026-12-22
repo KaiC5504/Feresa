@@ -1,12 +1,14 @@
 mod browser;
 mod changes;
 mod core;
+mod devices;
 mod drafts;
 mod files;
 mod github;
 mod hello;
 pub(crate) mod images;
 mod load;
+mod moves;
 mod phone;
 mod projects;
 pub(crate) mod sessions;
@@ -17,19 +19,21 @@ mod threads;
 use feresa_protocol::{
     ApprovalAnswer, AttachTerminal, BrowserAddDownload, BrowserBookmarks, BrowserDownloads,
     BrowserForget, BrowserHistory, BrowserSetBookmark, BrowserSuggest, BrowserVisit, ChangesDiff,
-    ChangesDiscard, ChangesList, CoreHandover, CoreShutdown, DraftCreate, DraftDiscard, DraftGet,
-    DraftList, DraftPost, DraftUpdate, FileSearch, FilesExist, GithubCommentAdd, GithubCountsGet,
-    GithubCreateIssue, GithubCreatePr, GithubImage, GithubIssueGet, GithubList, GithubMetaGet,
-    GithubPrPreview, GithubPullFiles, GithubPullGet, GithubSetState, GithubStatusGet,
-    GithubSummaryGet, GithubWriteIssue, GithubWriteIssueStop, Hello, ImageGet, LoadWatch,
-    PhonePairStart, PhonePairStop, PhoneRemove, PhoneSetPushKey, PhoneStatusGet, PhoneTestPush,
-    PlanAnswer, ProjectAdd, ProjectCommands, ProjectList, ProjectRemove, ProjectReorder,
-    ProjectUpdate, QuestionAnswer, RpcError, SessionCreate, SessionDelete, SessionDeleteCheck,
-    SessionFinish, SessionList, SessionMadeSizes, SessionReorder, SessionUpdate, TerminalClose,
-    TerminalCreate, TerminalDetach, TerminalInput, TerminalList, TerminalResize, ThreadClose,
-    ThreadContext, ThreadCreate, ThreadItems, ThreadList, ThreadMarkRead, ThreadOpen,
-    ThreadPrewarm, ThreadRemoteControl, ThreadRename, ThreadRetry, ThreadSend, ThreadSendNow,
-    ThreadSetMode, ThreadSetModel, ThreadStop, ThreadStopTask,
+    ChangesDiscard, ChangesList, CoreHandover, CoreShutdown, DeviceList, DevicePairAddress,
+    DevicePairConfirm, DevicePairPick, DevicePairStart, DevicePairStop, DeviceRename, DeviceUnpair,
+    DraftCreate, DraftDiscard, DraftGet, DraftList, DraftPost, DraftUpdate, FileSearch, FilesExist,
+    GithubCommentAdd, GithubCountsGet, GithubCreateIssue, GithubCreatePr, GithubImage,
+    GithubIssueGet, GithubList, GithubMetaGet, GithubPrPreview, GithubPullFiles, GithubPullGet,
+    GithubSetState, GithubStatusGet, GithubSummaryGet, GithubWriteIssue, GithubWriteIssueStop,
+    Hello, ImageGet, LoadWatch, MoveList, PhonePairStart, PhonePairStop, PhoneRemove,
+    PhoneSetPushKey, PhoneStatusGet, PhoneTestPush, PlanAnswer, ProjectAdd, ProjectCommands,
+    ProjectList, ProjectRemove, ProjectReorder, ProjectUpdate, QuestionAnswer, RpcError,
+    SessionCreate, SessionDelete, SessionDeleteCheck, SessionFinish, SessionList, SessionMadeSizes,
+    SessionMove, SessionMoveCancel, SessionMoveCheck, SessionReorder, SessionTake, SessionUpdate,
+    TerminalClose, TerminalCreate, TerminalDetach, TerminalInput, TerminalList, TerminalResize,
+    ThreadClose, ThreadContext, ThreadCreate, ThreadGet, ThreadItems, ThreadList, ThreadMarkRead,
+    ThreadOpen, ThreadPrewarm, ThreadRemoteControl, ThreadRename, ThreadRetry, ThreadSend,
+    ThreadSendNow, ThreadSetMode, ThreadSetModel, ThreadStop, ThreadStopTask,
 };
 
 use crate::router::{Router, bad_request};
@@ -53,6 +57,7 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<SessionDeleteCheck, _, _>(sessions::delete_check);
     router.on::<SessionMadeSizes, _, _>(sessions::made_sizes);
     router.on::<ThreadList, _, _>(threads::list);
+    router.on::<ThreadGet, _, _>(threads::get);
     router.on::<ThreadCreate, _, _>(threads::create);
     router.on::<ThreadRename, _, _>(threads::rename);
     router.on::<ThreadMarkRead, _, _>(threads::mark_read);
@@ -108,6 +113,19 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<DraftUpdate, _, _>(drafts::update);
     router.on::<DraftDiscard, _, _>(drafts::discard);
     router.on::<DraftPost, _, _>(drafts::post);
+    router.on::<DeviceList, _, _>(devices::list);
+    router.on::<DevicePairStart, _, _>(devices::pair_start);
+    router.on::<DevicePairStop, _, _>(devices::pair_stop);
+    router.on::<DevicePairPick, _, _>(devices::pair_pick);
+    router.on::<DevicePairAddress, _, _>(devices::pair_address);
+    router.on::<DevicePairConfirm, _, _>(devices::pair_confirm);
+    router.on::<DeviceRename, _, _>(devices::rename);
+    router.on::<DeviceUnpair, _, _>(devices::unpair);
+    router.on::<SessionMoveCheck, _, _>(moves::check);
+    router.on::<SessionMove, _, _>(moves::start);
+    router.on::<SessionMoveCancel, _, _>(moves::cancel);
+    router.on::<SessionTake, _, _>(moves::take);
+    router.on::<MoveList, _, _>(moves::list);
     router.on::<BrowserVisit, _, _>(browser::visit);
     router.on::<BrowserHistory, _, _>(browser::history);
     router.on::<BrowserSuggest, _, _>(browser::suggest);

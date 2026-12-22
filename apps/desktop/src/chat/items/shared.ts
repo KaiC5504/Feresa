@@ -19,6 +19,8 @@ export function hasRow(item: Item): boolean {
 }
 
 export const NOT_SENT = "That did not send. Try again.";
+/** What was asked in a session that has left this device, and nobody can answer here. */
+export const NOT_ANSWERED = "Not answered";
 
 /** Whether the item's fold is open, kept in the store. */
 export function foldState(props: ItemProps) {

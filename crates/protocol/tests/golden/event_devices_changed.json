@@ -1,0 +1,22 @@
+{
+  "event": "devices.changed",
+  "data": {
+    "name": "PC",
+    "kind": "desktop",
+    "linked": true,
+    "addresses": ["192.168.1.20:51820"],
+    "devices": [
+      { "id": "5f0c", "name": "Laptop", "kind": "laptop", "online": true },
+      { "id": "a91e", "name": "Mac mini", "kind": "desktop", "online": false, "last_seen_ms": 1766200000000 }
+    ],
+    "pairing": {
+      "until_ms": 1766200120000,
+      "found": [{ "id": "c3d7", "name": "Desk" }],
+      "confirm": {
+        "device": { "id": "c3d7", "name": "Desk" },
+        "digits": "048213",
+        "confirmed_here": true
+      }
+    }
+  }
+}

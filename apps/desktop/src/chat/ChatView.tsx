@@ -1,5 +1,7 @@
 import { createEffect, createMemo, createSignal, For, type JSX, on, onCleanup, onMount, Show, untrack } from "solid-js";
 import { useConnection } from "../client/connection";
+import { useMoves } from "../devices/context";
+import { MovedBar } from "../devices/MovedBar";
 import { Button } from "../ui/Button";
 import "./ChatView.css";
 import { Composer, chatDraftKey } from "./Composer";
@@ -103,6 +105,15 @@ function OneChat(props: {
   onLeftTyping(): void;
 }): JSX.Element {
   const conn = useConnection();
+  const moves = useMoves();
+  const away = () => {
+    const place = moves.placeOf(props.threadId);
+    return place?.type === "moved" ? place : undefined;
+  };
+  const locked = () => {
+    const place = moves.placeOf(props.threadId);
+    return place?.type === "moving" ? `Moving to ${place.device}` : undefined;
+  };
   let kept = untrack(props.workdir);
   const workdir = createMemo(() => (props.asked() ? (kept = props.workdir()) : kept));
   const store = props.storeOf?.(props.threadId) ?? createThreadStore(conn, props.threadId, workdir, props.status);
@@ -134,6 +145,29 @@ function OneChat(props: {
       props.onLeftTyping();
     view.toggleAttribute("inert", going);
   });
+  const Where = () => (
+    <>
+      <Show when={props.project()}>
+        {(name) => (
+          <span class="composer-quiet" title={workdir()}>
+            <ChatIcon name="folder" />
+            <span>{name()}</span>
+          </span>
+        )}
+      </Show>
+      <Show when={props.project() && props.branch()}>
+        <span class="composer-where-sep" />
+      </Show>
+      <Show when={props.branch()}>
+        {(branch) => (
+          <span class="composer-quiet" title="Branch">
+            <ChatIcon name="branch" />
+            <span>{branch()}</span>
+          </span>
+        )}
+      </Show>
+    </>
+  );
   return (
     <section
       class="chat-view"
@@ -152,37 +186,37 @@ function OneChat(props: {
         }
       >
         <ChatFolderContext.Provider value={workdir}>
-          <MessageList store={store} />
+          <MessageList
+            store={store}
+            move={moves.moveIn(props.threadId)}
+            onTryMoveAgain={() => moves.tryAgain(props.threadId)}
+            onUseHere={() => moves.useHere(props.threadId)}
+          />
         </ChatFolderContext.Provider>
       </Show>
       <div class="chat-dock" ref={dock}>
-        <Composer
-          store={store}
-          draftKey={chatDraftKey(props.threadId)}
-          where={
-            <>
-              <Show when={props.project()}>
-                {(name) => (
-                  <span class="composer-quiet" title={workdir()}>
-                    <ChatIcon name="folder" />
-                    <span>{name()}</span>
-                  </span>
-                )}
-              </Show>
-              <Show when={props.project() && props.branch()}>
-                <span class="composer-where-sep" />
-              </Show>
-              <Show when={props.branch()}>
-                {(branch) => (
-                  <span class="composer-quiet" title="Branch">
-                    <ChatIcon name="branch" />
-                    <span>{branch()}</span>
-                  </span>
-                )}
-              </Show>
-            </>
+        <Show
+          when={away()}
+          fallback={
+            <Composer
+              store={store}
+              draftKey={chatDraftKey(props.threadId)}
+              locked={locked()}
+              onSent={() => moves.wroteIn(props.threadId)}
+              where={<Where />}
+            />
           }
-        />
+        >
+          {(place) => (
+            <MovedBar
+              device={place().device}
+              kind={moves.kindOf(place().device_id)}
+              at={moves.movedAt(props.threadId)}
+              where={<Where />}
+              onUseHere={() => moves.useHere(props.threadId)}
+            />
+          )}
+        </Show>
       </div>
     </section>
   );

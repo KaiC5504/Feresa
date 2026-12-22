@@ -14,6 +14,7 @@ pub(super) async fn diff(ctx: Ctx, params: ChangesDiffParams) -> Result<FileDiff
 }
 
 pub(super) async fn discard(ctx: Ctx, params: ChangesDiscardParams) -> Result<Empty, RpcError> {
-    changes::discard(&ctx.core.session(&params.session_id).await?, &params.path).await?;
+    let (session, _working) = ctx.core.work_in(&params.session_id).await?;
+    changes::discard(&session, &params.path).await?;
     Ok(Empty {})
 }

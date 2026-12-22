@@ -9,8 +9,10 @@ import { Button } from "../ui/Button";
 import { Modal } from "./Modal";
 import "./flows.css";
 
-function Dialog(props: {
+/** A titled box over the dimmed page, with what it asks and its buttons; `class` adds to the box's own. */
+export function Dialog(props: {
   title: string;
+  class?: string;
   error?: string;
   busy: boolean;
   onClose(): void;
@@ -20,7 +22,7 @@ function Dialog(props: {
   const titleId = createUniqueId();
   const bodyId = createUniqueId();
   return (
-    <Modal class="dialog" labelledBy={titleId} describedBy={bodyId} busy={props.busy} onClose={props.onClose}>
+    <Modal class={`dialog ${props.class ?? ""}`} labelledBy={titleId} describedBy={bodyId} busy={props.busy} onClose={props.onClose}>
       <h2 id={titleId} class="dialog-title">
         {props.title}
       </h2>
@@ -40,7 +42,8 @@ function Dialog(props: {
 /** Asks before something is removed; stays open with the reason if it fails. */
 export function ConfirmDialog(props: {
   title: string;
-  body?: string;
+  /** Its text; a list is one paragraph each. */
+  body?: string | string[];
   /** What would be lost, by name, under a line that says so. */
   losses?: { lead: string; names: string[] };
   action: string;
@@ -91,9 +94,7 @@ export function ConfirmDialog(props: {
         </>
       }
     >
-      <Show when={props.body}>
-        <p>{props.body}</p>
-      </Show>
+      <For each={[props.body ?? []].flat()}>{(text) => <p>{text}</p>}</For>
       <Show when={props.losses?.names.length}>
         <p class="dialog-lead">{props.losses!.lead}</p>
         <ul class="dialog-losses dialog-names">

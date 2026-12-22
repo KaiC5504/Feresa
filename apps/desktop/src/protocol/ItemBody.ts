@@ -15,7 +15,11 @@ export type ItemBody = { "type": "user_message", text: string, images: Array<Ima
 /**
  * Sent as attachments, each also an `@` reference at the end of `text`.
  */
-attachments?: Array<FileAttachment>, queued: boolean, } | { "type": "assistant_text", text: string, streaming: boolean, } | { "type": "thinking", text: string, streaming: boolean, } | { "type": "tool_step" } & ToolStep | { "type": "approval" } & Approval | { "type": "question" } & Question | { "type": "plan_proposal", markdown: string, state: Decision, } | { "type": "todo", entries: Array<TodoEntry>, } | { "type": "subagent", label: string, prompt: string, 
+attachments?: Array<FileAttachment>, queued: boolean, 
+/**
+ * Queued for a session that does not run here, and sent by itself once it does.
+ */
+held_back?: boolean, } | { "type": "assistant_text", text: string, streaming: boolean, } | { "type": "thinking", text: string, streaming: boolean, } | { "type": "tool_step" } & ToolStep | { "type": "approval" } & Approval | { "type": "question" } & Question | { "type": "plan_proposal", markdown: string, state: Decision, } | { "type": "todo", entries: Array<TodoEntry>, } | { "type": "subagent", label: string, prompt: string, 
 /**
  * `running` while the agent works, in the background too.
  */

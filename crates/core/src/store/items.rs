@@ -1,6 +1,6 @@
 use anyhow::Context;
 use feresa_agents::claude::Position;
-use feresa_protocol::{Item, ThreadId, ThreadMeta};
+use feresa_protocol::{Item, SessionId, ThreadId, ThreadMeta};
 use rusqlite::{Connection, OptionalExtension, params};
 
 /// What is kept of a thread between runs.
@@ -78,6 +78,27 @@ pub fn load(db: &Connection, thread_id: &ThreadId) -> anyhow::Result<Stored> {
     })
 }
 
+/// 0 for a thread that is not here, too.
+pub fn seq(db: &Connection, thread_id: &ThreadId) -> anyhow::Result<u64> {
+    let seq: Option<i64> = db
+        .prepare_cached("SELECT seq FROM thread_state WHERE thread_id = ?1")?
+        .query_row([&thread_id.0], |row| row.get(0))
+        .optional()?;
+    u64::try_from(seq.unwrap_or(0)).context("a stored seq is negative")
+}
+
+/// The session's threads with messages that wait for it to run here.
+pub fn holding(db: &Connection, session_id: &SessionId) -> anyhow::Result<Vec<ThreadId>> {
+    let mut statement = db.prepare_cached(
+        r#"SELECT DISTINCT t.id FROM threads t JOIN items i ON i.thread_id = t.id
+         WHERE t.session_id = ?1 AND i.json LIKE '%"held_back":true%'"#,
+    )?;
+    let ids = statement
+        .query_map([&session_id.0], |row| Ok(ThreadId(row.get(0)?)))?
+        .collect::<Result<_, _>>()?;
+    Ok(ids)
+}
+
 /// The chat's last `count` stored items, in order.
 pub fn last(db: &Connection, thread_id: &ThreadId, count: u32) -> anyhow::Result<Vec<Item>> {
     let mut statement = db
@@ -91,7 +112,8 @@ pub fn last(db: &Connection, thread_id: &ThreadId, count: u32) -> anyhow::Result
 }
 
 /// Writes the changed items, the seq they are current at and where the agent stands in its
-/// child's records, all at once.
+/// child's records, all at once. A stored chat with a higher seq went on without this one, on
+/// another device: it stays as it is and gains only the items it lacks.
 pub fn save(
     db: &mut Connection,
     thread_id: &ThreadId,
@@ -100,36 +122,118 @@ pub fn save(
     rows: &[Row],
     agent: Option<(&str, Position)>,
 ) -> anyhow::Result<()> {
-    let (key, position) = agent.unzip();
-    let position = position.unwrap_or_default();
     let tx = db.transaction()?;
-    {
-        let mut upsert = tx.prepare_cached(
-            "INSERT INTO items (thread_id, item_id, pos, json) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT (thread_id, item_id) DO UPDATE SET pos = excluded.pos, json = excluded.json",
-        )?;
-        for row in rows {
-            upsert.execute(params![thread_id.0, row.item_id, row.pos, row.json])?;
-        }
-        tx.execute(
-            "INSERT INTO thread_state
-                (thread_id, seq, meta_json, agent_key, tape_seq, tape_out, tape_writes)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-             ON CONFLICT (thread_id) DO UPDATE SET seq = excluded.seq,
-                meta_json = excluded.meta_json, agent_key = excluded.agent_key,
-                tape_seq = excluded.tape_seq, tape_out = excluded.tape_out,
-                tape_writes = excluded.tape_writes",
-            params![
-                thread_id.0,
-                i64::try_from(seq)?,
-                meta_json,
-                key,
-                i64::try_from(position.seq)?,
-                i64::try_from(position.out_bytes)?,
-                i64::try_from(position.writes)?,
-            ],
-        )?;
-    }
+    save_in(&tx, thread_id, seq, meta_json, rows, agent)?;
     tx.commit()?;
     Ok(())
+}
+
+/// `save` as part of a caller's transaction.
+pub fn save_in(
+    db: &Connection,
+    thread_id: &ThreadId,
+    seq: u64,
+    meta_json: &str,
+    rows: &[Row],
+    agent: Option<(&str, Position)>,
+) -> anyhow::Result<()> {
+    if self::seq(db, thread_id)? > seq {
+        let mut add = db.prepare_cached(
+            "INSERT INTO items (thread_id, item_id, pos, json) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (thread_id, item_id) DO NOTHING",
+        )?;
+        for row in rows {
+            add.execute(params![thread_id.0, row.item_id, row.pos, row.json])?;
+        }
+        return Ok(());
+    }
+    let (key, position) = agent.unzip();
+    let position = position.unwrap_or_default();
+    let mut upsert = db.prepare_cached(
+        "INSERT INTO items (thread_id, item_id, pos, json) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (thread_id, item_id) DO UPDATE SET pos = excluded.pos, json = excluded.json",
+    )?;
+    for row in rows {
+        upsert.execute(params![thread_id.0, row.item_id, row.pos, row.json])?;
+    }
+    db.execute(
+        "INSERT INTO thread_state
+            (thread_id, seq, meta_json, agent_key, tape_seq, tape_out, tape_writes)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT (thread_id) DO UPDATE SET seq = excluded.seq,
+            meta_json = excluded.meta_json, agent_key = excluded.agent_key,
+            tape_seq = excluded.tape_seq, tape_out = excluded.tape_out,
+            tape_writes = excluded.tape_writes",
+        params![
+            thread_id.0,
+            i64::try_from(seq)?,
+            meta_json,
+            key,
+            i64::try_from(position.seq)?,
+            i64::try_from(position.out_bytes)?,
+            i64::try_from(position.writes)?,
+        ],
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use feresa_protocol::{AgentKind, ItemBody, ItemId};
+
+    use super::*;
+    use crate::store::{testing, threads};
+
+    fn row(id: &str, pos: u32, text: &str) -> Row {
+        let item = Item {
+            id: ItemId(id.into()),
+            turn_id: None,
+            parent_id: None,
+            at_ms: 1,
+            body: ItemBody::AssistantText {
+                text: text.into(),
+                streaming: false,
+            },
+        };
+        Row {
+            item_id: id.into(),
+            pos,
+            json: serde_json::to_string(&item).unwrap(),
+        }
+    }
+
+    #[test]
+    fn an_older_copy_of_a_chat_never_writes_over_a_newer_one() {
+        let mut db = testing::db();
+        let session = testing::session(&db).id;
+        let chat = threads::create(&mut db, &session, AgentKind::Claude)
+            .unwrap()
+            .unwrap()
+            .thread
+            .id;
+        let meta = |mode: &str| {
+            let meta = ThreadMeta {
+                mode: Some(mode.into()),
+                ..ThreadMeta::default()
+            };
+            serde_json::to_string(&meta).unwrap()
+        };
+        let newer = [row("a", 0, "new"), row("b", 1, "new")];
+        save(&mut db, &chat, 9, &meta("plan"), &newer, None).unwrap();
+
+        let older = [row("a", 0, "old"), row("c", 1, "said here")];
+        let agent = Some(("agent-key", Position::default()));
+        save(&mut db, &chat, 5, &meta("default"), &older, agent).unwrap();
+
+        let now = load(&db, &chat).unwrap();
+        assert_eq!(now.seq, 9);
+        assert_eq!(now.meta.mode.as_deref(), Some("plan"));
+        assert_eq!(now.agent, None);
+        let items = serde_json::to_string(&now.items).unwrap();
+        assert_eq!(now.items.len(), 3, "what only the older one had is kept");
+        assert!(
+            items.contains("said here") && !items.contains("old"),
+            "{items}"
+        );
+    }
 }

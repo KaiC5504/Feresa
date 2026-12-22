@@ -7,6 +7,7 @@ use std::time::Duration;
 use feresa_agents::driver::AgentDriver;
 use feresa_agents::host::LocalHost;
 use feresa_agents::{ClaudeDriver, Input, Install, find_claude};
+use feresa_core::store::sessions;
 use feresa_core::{CoreConfig, PhoneNet, RunningCore, Stop, TAPES_DIR};
 use feresa_phone_protocol::{
     Answer, Answered, AskState, Event, Failure, Group, HomeSession, Mark, PushSetup, Reply,
@@ -203,6 +204,54 @@ async fn an_answer_reaches_the_agent_and_comes_back_decided() {
         waiting(home).is_empty() && home[0].group == Group::Working
     })
     .await;
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_session_that_moves_away_neither_asks_nor_takes_answers() {
+    let mut lab = Lab::new().await;
+    let (thread, mut agent) = lab.chat("Moves").await;
+    asks(&agent, "one").await;
+    let (_phone, mut link) = lab.phone().await;
+    let mut home = link.watch_home().await;
+    link.home_until(&mut home, |home| waiting(home) == ["one"])
+        .await;
+    assert_eq!(link.open(&thread.id).await.mark, Mark::NeedsYou);
+    let core = lab.running.core.clone();
+    let put = async |place: SessionPlace| {
+        let id = thread.session_id.clone();
+        let put = core.commit(move |db, out| {
+            let session = sessions::set_place(db, &id, &place, 0)?.unwrap();
+            out.broadcast::<OnSessionChanged>(&session);
+            Ok(())
+        });
+        put.await.unwrap();
+    };
+
+    let device = || "Laptop".to_owned();
+    put(SessionPlace::Moving { device: device() }).await;
+    link.home_until(&mut home, |home| {
+        waiting(home).is_empty()
+            && home[0].group == Group::Working
+            && home[0].line.as_deref() == Some("Moving to Laptop")
+    })
+    .await;
+    let answer = give("a", &thread, "one", Answer::Allow);
+    assert_eq!(link.fails(answer).await, Failure::Unavailable);
+    agent.has_no_answer();
+
+    let device_id = DeviceId("5f0c".into());
+    let device = device();
+    put(SessionPlace::Moved { device_id, device }).await;
+    link.home_until(&mut home, |home| {
+        waiting(home).is_empty() && home[0].group == Group::Quiet
+    })
+    .await;
+    assert_eq!(link.open(&thread.id).await.mark, Mark::Idle);
+
+    put(SessionPlace::Here).await;
+    link.home_until(&mut home, |home| waiting(home) == ["one"])
+        .await;
     lab.stop().await;
 }
 

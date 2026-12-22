@@ -14,15 +14,14 @@ use crate::{Core, git, worktrees};
 
 pub(crate) async fn finish(core: &Core, chat: ThreadId) -> Result<FinishReport, RpcError> {
     let id = chat.clone();
-    let session = core
+    let thread = core
         .store
-        .call(move |db| {
-            let thread = threads::get(db, &id)?;
-            thread.map_or(Ok(None), |thread| sessions::get(db, &thread.session_id))
-        })
+        .call(move |db| threads::get(db, &id))
         .await
         .map_err(internal)?
         .ok_or_else(|| not_found("That chat does not exist."))?;
+    // Held to the end: a move must not pack what this removes.
+    let (session, _working) = core.work_in(&thread.session_id).await?;
     let session = with_its_branch(core, session).await;
     let report = look(core, &session, &chat).await;
     // One that was safe before is not any more once something is left, or nobody can tell.
@@ -147,13 +146,14 @@ async fn still_working(
         .map_err(internal)?;
     let mut left = Vec::new();
     for chat in chats {
-        let work = core.threads.work(&chat.id).await;
-        if !work.tasks.is_empty() {
+        let doing = core.threads.doing(&chat.id).await;
+        if !doing.background.is_empty() {
+            let tasks: Vec<_> = doing.background.iter().map(|it| it.name.as_str()).collect();
             left.push(format!(
                 "Still running in the background: {}. Wait for it or stop it.",
-                work.tasks.join(", ")
+                tasks.join(", ")
             ));
-        } else if work.busy && chat.id != *asks {
+        } else if doing.turn.is_some() && chat.id != *asks {
             left.push(format!(
                 "Another chat of this session, \"{}\", is still working.",
                 chat.title
@@ -182,7 +182,7 @@ async fn own_place(
         .call(move |db| sessions::reuses_branch(db, &id))
         .await
         .map_err(internal)?;
-    let check = match worktrees::survey(session).await {
+    let check = match worktrees::survey(session, false).await {
         Ok(survey) => survey.map(|survey| survey.check),
         Err(err) => return Ok(Err(vec![err.message])),
     };

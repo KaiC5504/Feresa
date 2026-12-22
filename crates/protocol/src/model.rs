@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::{Compacted, GithubLink, ItemId, ProjectId, SessionId, ThreadId};
+use crate::{Compacted, GithubLink, ItemId, ProjectId, SessionId, SessionPlace, ThreadId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -79,6 +79,8 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub pull: Option<GithubLink>,
+    #[serde(default, skip_serializing_if = "SessionPlace::is_here")]
+    pub place: SessionPlace,
     pub created_ms: i64,
     pub updated_ms: i64,
 }

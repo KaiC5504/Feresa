@@ -13,6 +13,7 @@ import type { GithubLink } from "../protocol/GithubLink";
 import type { ImageInput } from "../protocol/ImageInput";
 import type { MadeSize } from "../protocol/MadeSize";
 import type { Methods } from "../protocol/methods";
+import type { Move } from "../protocol/Move";
 import type { Project } from "../protocol/Project";
 import type { Session } from "../protocol/Session";
 import type { SessionDeleteParams } from "../protocol/SessionDeleteParams";
@@ -23,7 +24,15 @@ import { type Activity, createActivity } from "./idle";
 import { createJournal, mergeReply } from "./journal";
 import { firstPosition, reorder } from "./order";
 import { createProjects } from "./projects";
-import { createSessions, firstSession, groupSessions, type SessionGroups } from "./sessions";
+import {
+  comingRows,
+  createSessions,
+  firstSession,
+  groupSessions,
+  isArriving,
+  isComingProject,
+  type SessionGroups,
+} from "./sessions";
 import { createTabMemory, nextFront, orderTabs, parseTabKey as parseKey, sameTab, type TabRef, tabKey } from "./tabs";
 import { createThreads, type Loading } from "./threads";
 
@@ -55,6 +64,9 @@ export interface AppState {
   everOpen: Accessor<boolean>;
   lists: Accessor<Loading>;
   projects: Accessor<Project[]>;
+  /** The projects as the sidebar lists them: with one still being sent here, by its name. */
+  listedProjects: Accessor<Project[]>;
+  /** The sessions, with those on their way here. */
   sessions: Accessor<Session[]>;
   groups: Accessor<SessionGroups>;
   selectedProject: Accessor<Project | undefined>;
@@ -69,7 +81,7 @@ export interface AppState {
   /**
    * The tab in view: the front one, or the one before it while the selected session's chats first
    * load, so the message box is not swapped for a loading state for those frames. A page that is
-   * covered is not in view.
+   * covered is not in view, and neither is any tab of a session still arriving.
    */
   shownTab: Accessor<TabRef | undefined>;
   thread(threadId: string): Thread | undefined;
@@ -161,7 +173,7 @@ export interface AppState {
    * Opens a web page as a tab at the end of the strip, or right after the tab with the key `after`,
    * and answers its id. Those opened `behind` one tab stand after it in the order they were opened.
    * Without an address it is a new page. The shell names its own pop-ups with `id`. Does nothing in
-   * a session still being made.
+   * a session still being made or on its way here.
    */
   openPage(sessionId: string, address?: string, opts?: { id?: string; behind?: boolean; after?: string }): string;
   /** A page open as a tab in any session, as remembered. */
@@ -308,10 +320,12 @@ export function holdSends(conn: Connection): Connection {
   };
 }
 
+/** `moves` are those under way: `arrivals` bring sessions to this device, `departures` take them from it. */
 export function createAppState(
   conn: Connection,
   covered: Accessor<boolean> = () => false,
   activity: Activity = createActivity(),
+  moves: { arrivals: Accessor<Move[]>; departures: Accessor<Move[]> } = { arrivals: () => [], departures: () => [] },
 ): AppState {
   const sends = holdSends(conn);
   const projects = createProjects();
@@ -386,6 +400,21 @@ export function createAppState(
       else next.set(standInId, what);
       return next;
     });
+  const coming = createMemo(() => comingRows(moves.arrivals(), projects.list(), sessions.list()));
+  const listedProjects = createMemo(() =>
+    coming().projects.length === 0 ? projects.list() : [...projects.list(), ...coming().projects],
+  );
+  // By session, the device it is leaving for. One whose move only waits is still itself, and can call it off.
+  const leaving = createMemo(
+    () => new Map(moves.departures().flatMap((m) => (m.phase.type === "waiting" ? [] : [[m.session_id, m.device]]))),
+    undefined,
+    { equals: (a, b) => a.size === b.size && [...a].every(([id, device]) => b.get(id) === device) },
+  );
+  /** The core writes "moved" before the other device has answered; until it has, the session is on its way. */
+  const onItsWay = (session: Session): Session => {
+    const device = leaving().get(session.id);
+    return device === undefined ? session : { ...session, place: { type: "moving", device } };
+  };
   // Sessions the owner deleted that the core has not answered for yet.
   const [deleting, setDeleting] = createSignal<ReadonlyMap<string, Promise<unknown>>>(new Map());
   const setGoing = (sessionId: string, answer?: Promise<unknown>) =>
@@ -396,6 +425,10 @@ export function createAppState(
       return next;
     });
   const shownSessions = createMemo(() => {
+    const here = leaving().size === 0 ? heldBack() : heldBack().map(onItsWay);
+    return coming().sessions.length === 0 ? here : [...here, ...coming().sessions];
+  });
+  function heldBack() {
     const holds = [...held().values()];
     const going = deleting();
     const left = going.size === 0 ? sessions.list() : sessions.list().filter((s) => !going.has(s.id));
@@ -408,22 +441,22 @@ export function createAppState(
             : h.projectId === s.project_id && !h.known.has(s.id) && !standInSessions.has(s.id) && !handedOver.has(s.id),
         ),
     );
-  });
+  }
 
-  const groups = createMemo(() => groupSessions(projects.list(), shownSessions()));
+  const groups = createMemo(() => groupSessions(listedProjects(), shownSessions()));
 
   // What is shown: the wanted session while it exists, else the first one of its project, else the first of all.
   const selection = createMemo((): { projectId?: string; sessionId?: string } => {
     if (lists().state !== "ready") return {};
     const want = wanted();
     const hit = shownSessions().find((s) => s.id === want.sessionId && !s.archived);
-    if (hit !== undefined && projects.list().some((p) => p.id === hit.project_id))
+    if (hit !== undefined && listedProjects().some((p) => p.id === hit.project_id))
       return { projectId: hit.project_id, sessionId: hit.id };
     if (want.projectId !== undefined && projects.list().some((p) => p.id === want.projectId))
       return { projectId: want.projectId, sessionId: firstSession(groups(), want.projectId)?.id };
     const first = firstSession(groups());
     if (first !== undefined) return { projectId: first.project_id, sessionId: first.id };
-    return { projectId: groups().projects[0]?.project.id };
+    return { projectId: groups().projects.find((g) => !isComingProject(g.project.id))?.project.id };
   });
   const selectedSessionId = createMemo(() => selection().sessionId);
   const selectedProjectId = createMemo(() => selection().projectId);
@@ -491,6 +524,8 @@ export function createAppState(
 
   const chatLists = new Map<string, number>();
   async function openSession(sessionId: string) {
+    // Its chats are on their way too: they are read once it is here.
+    if (isArriving(shownSessions().find((s) => s.id === sessionId))) return;
     if (standInSessions.has(sessionId)) return threads.setStatus(sessionId, { state: "ready" });
     const status = threads.status(sessionId)?.state;
     if (status === "loading" || status === "ready") return;
@@ -508,7 +543,8 @@ export function createAppState(
       setTerminals((all) => ({ ...all, [sessionId]: terminalList }));
       threads.loaded(sessionId, list, journal.threads.since(mark));
       // A start that could not make its chat leaves the session for its retry to use.
-      if (threads.list(sessionId).length === 0 && !startingIn(sessionId) && !unstarted().has(sessionId))
+      const elsewhere = sessions.list().find((s) => s.id === sessionId)?.place !== undefined;
+      if (threads.list(sessionId).length === 0 && !elsewhere && !startingIn(sessionId) && !unstarted().has(sessionId))
         await newChat(sessionId, "claude");
     } catch (error) {
       if (chatLists.get(sessionId) === mine)
@@ -706,8 +742,11 @@ export function createAppState(
   }
 
   function upsertSession(reported: Session) {
-    const session = keepAhead("sessions", sessions.list().find((s) => s.id === reported.id), reported);
+    const shown = sessions.list().find((s) => s.id === reported.id);
+    const session = keepAhead("sessions", shown, reported);
     batch(() => {
+      // It came back with what was written on the other device.
+      if (isArriving(shown) && !isArriving(session)) threads.stale(session.id);
       if (session.archived && selectedSessionId() === session.id) setWanted({ projectId: session.project_id });
       sessions.upsert(session);
     });
@@ -883,6 +922,7 @@ export function createAppState(
   };
   const shownTab = createMemo<TabRef | undefined>(
     (before) => {
+      if (isArriving(selectedSession())) return undefined;
       const front = frontTab();
       if (front !== undefined) return front.kind === "page" && isCovered() ? undefined : front;
       const id = selectedSessionId();
@@ -919,8 +959,9 @@ export function createAppState(
     return threads.list(session.id).some((thread) => unreadChat(thread.id));
   }
 
+  const openedSessionId = createMemo(() => (isArriving(selectedSession()) ? undefined : selectedSessionId()));
   createEffect(
-    on(selectedSessionId, (id) => {
+    on(openedSessionId, (id) => {
       if (id === undefined) return;
       try {
         if (!standInSessions.has(id)) localStorage.setItem(SESSION_KEY, id);
@@ -936,6 +977,7 @@ export function createAppState(
     everOpen,
     lists,
     projects: projects.list,
+    listedProjects,
     sessions: shownSessions,
     groups,
     selectedProject,
@@ -1183,7 +1225,7 @@ export function createAppState(
     },
 
     reorderSessions(all) {
-      const sessionIds = all.filter((id) => !standInSessions.has(id));
+      const sessionIds = all.filter((id) => sessions.list().some((s) => s.id === id) && !standInSessions.has(id));
       return rightAway("sessions", sessions, reorder(sessions.list(), sessionIds), () =>
         conn.request("session.reorder", { session_ids: sessionIds }),
       );
@@ -1195,7 +1237,8 @@ export function createAppState(
       );
     },
 
-    collapseProject(projectId, collapsed) {
+    async collapseProject(projectId, collapsed) {
+      if (isComingProject(projectId)) return;
       const next = projects.list().map((p) => (p.id === projectId && p.collapsed !== collapsed ? { ...p, collapsed } : p));
       return rightAway("projects", projects, next, () =>
         conn.request("project.update", { project_id: projectId, collapsed }),
@@ -1270,7 +1313,7 @@ export function createAppState(
     },
 
     selectSession(sessionId) {
-      const session = sessions.list().find((s) => s.id === sessionId);
+      const session = shownSessions().find((s) => s.id === sessionId);
       batch(() => {
         leavePages();
         setWanted({ projectId: session?.project_id, sessionId });
@@ -1296,7 +1339,7 @@ export function createAppState(
     },
 
     openPage(sessionId, address = "", { id = crypto.randomUUID(), behind = false, after } = {}) {
-      if (standInSessions.has(sessionId)) return id;
+      if (standInSessions.has(sessionId) || isArriving(shownSessions().find((s) => s.id === sessionId))) return id;
       const last = tabsOf(sessionId).at(-1);
       const behindTab = after ?? (last === undefined ? undefined : tabKey(last));
       const page = { id, url: address, title: "", ...(behindTab === undefined ? {} : { after: behindTab }) };

@@ -780,12 +780,33 @@ describe.each(SCALES)("at display scale %s", (scale) => {
     }
   });
 
+  it("lays Devices out as a named icon at the sidebar's foot, in line with GitHub's", async () => {
+    const at = await page.evaluate(() => {
+      const rect = (q: string) => document.querySelector(q)!.getBoundingClientRect();
+      const button = document.querySelector<HTMLElement>(".sidebar-foot button")!;
+      const box = button.getBoundingClientRect();
+      return {
+        names: [button.getAttribute("aria-label"), button.title, button.textContent],
+        size: [box.width, box.height],
+        left: box.left,
+        githubLeft: rect('.sidebar-strip button[aria-label="GitHub"]').left,
+        belowList: box.top - rect(".sidebar-list").bottom,
+        aboveEnd: rect(".sidebar").bottom - box.bottom,
+      };
+    });
+    expect(at.names).toEqual(["Devices", "Devices", ""]);
+    expect(at.size).toEqual([32, 32]);
+    expect(at.left).toBeCloseTo(at.githubLeft, 1);
+    expect(at.belowList).toBeCloseTo(6 + 2, 1);
+    expect(at.aboveEnd).toBeGreaterThanOrEqual(0);
+  });
+
   it("lays GitHub, Add project folder and Phone out as named icons under the brand, the first under the fin", async () => {
     const strip = await page.evaluate(() => {
       const rect = (el: Element) => el.getBoundingClientRect();
       const brand = rect(document.querySelector(".sidebar-top")!);
       const fin = rect(document.querySelector(".sidebar-mark")!);
-      const buttons = [...document.querySelectorAll<HTMLElement>(".sidebar-strip button")];
+      const buttons = [...document.querySelectorAll<HTMLElement>(".sidebar-top + .sidebar-strip button")];
       const list = rect(document.querySelector(".sidebar-list")!);
       return {
         names: buttons.map((b) => [b.getAttribute("aria-label"), b.title, b.textContent]),

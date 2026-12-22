@@ -28,6 +28,9 @@ pub enum ItemBody {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<FileAttachment>,
         queued: bool,
+        /// Queued for a session that does not run here, and sent by itself once it does.
+        #[serde(default, skip_serializing_if = "is_false")]
+        held_back: bool,
     },
     AssistantText {
         text: String,

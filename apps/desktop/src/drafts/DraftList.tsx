@@ -6,7 +6,10 @@ import { DraftCard } from "./DraftCard";
 import { draftsOf } from "./draftsStore";
 import "./drafts.css";
 
-/** The project's open drafts, each the chat's card; one posted or discarded here stays in place to show it. */
+/**
+ * The project's open drafts, each the chat's card; one posted or discarded here stays in place to
+ * show it, while one still open that left with its session goes.
+ */
 export function DraftList(props: { projectId: string; onOpenIssue(link: GithubLink): void }) {
   const drafts = draftsOf(useConnection());
   let shownFor = props.projectId;
@@ -18,8 +21,13 @@ export function DraftList(props: { projectId: string; onOpenIssue(link: GithubLi
       shown = [];
     }
     if (open === undefined) return shown;
-    const fresh = open.map((draft) => draft.id).filter((id) => !shown.includes(id));
-    if (fresh.length > 0) shown = [...shown, ...fresh];
+    const openIds = open.map((draft) => draft.id);
+    const left = shown.filter((id) => {
+      const entry = drafts.entry(id);
+      return entry.state === "ready" && entry.draft.state === "draft" && !openIds.includes(id);
+    });
+    const fresh = openIds.filter((id) => !shown.includes(id));
+    if (fresh.length > 0 || left.length > 0) shown = [...shown.filter((id) => !left.includes(id)), ...fresh];
     return shown;
   });
   const titleOf = (id: string) => {

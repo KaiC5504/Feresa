@@ -100,6 +100,27 @@ pub fn choose_remote(db: &Connection, id: &ThreadId, on: bool) -> anyhow::Result
     prefs::set(db, &remote_key(id), &on)
 }
 
+pub fn forget_remote(db: &Connection, id: &ThreadId) -> anyhow::Result<()> {
+    prefs::remove(db, &remote_key(id))
+}
+
+fn note_key(id: &ThreadId) -> String {
+    format!("note.{}", id.0)
+}
+
+/// What the chat's agent is to hear ahead of the owner's next message.
+pub fn note(db: &Connection, id: &ThreadId) -> anyhow::Result<Option<String>> {
+    prefs::get(db, &note_key(id))
+}
+
+pub fn keep_note(db: &Connection, id: &ThreadId, note: &str) -> anyhow::Result<()> {
+    prefs::set(db, &note_key(id), &note)
+}
+
+pub fn forget_note(db: &Connection, id: &ThreadId) -> anyhow::Result<()> {
+    prefs::remove(db, &note_key(id))
+}
+
 fn told_key(id: &ThreadId) -> String {
     format!("load.told.{}", id.0)
 }

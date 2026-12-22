@@ -276,16 +276,17 @@ async fn the_mark_goes_once_a_chat_of_the_session_works_again() {
     on.agent.shell("ls", || {}).await;
     assert!(!on.marked().await);
     assert!(on.finish().await.safe && on.marked().await);
-    on.client.send(&other).await;
+    let sent = on.client.send(&other).await;
     assert!(!on.marked().await);
 
     // One sent while the turn went on, which it only takes in once it has asked.
     let chat = on.chat.clone();
-    on.client.send(&chat).await;
+    let message = on.client.send(&chat).await;
+    second.takes(sent).await;
     second.emit(ended("t3")).await;
     second.shell("ls", || {}).await;
     assert!(on.finish().await.safe && on.marked().await);
-    on.agent.takes(ItemId("message".into())).await;
+    on.agent.takes(message).await;
     on.agent.shell("ls", || {}).await;
     assert!(!on.marked().await);
     on.lab.stop().await;

@@ -6,10 +6,12 @@ use std::error::Error;
 use std::fmt;
 
 use feresa_helper_protocol::{Record, RecordBody};
+use feresa_protocol::ItemId;
 
 use super::control;
 use super::feed::{Feed, InTag, Outgoing, Position, SpawnTag};
 use super::map::Effect;
+use crate::driver::Input;
 use crate::process::Exit;
 
 #[derive(Debug)]
@@ -18,6 +20,9 @@ pub struct Replayed {
     pub feed: Feed,
     /// Effects of the records the saved chat already reflects.
     pub silent: Vec<Effect>,
+    /// The messages the child was given and had not started on as the chat was saved, oldest first.
+    /// What it started on later, `live` says.
+    pub given: Vec<ItemId>,
     /// Effects of the records after the save, in order.
     pub live: Vec<Effect>,
     /// Replies the child has not had, oldest first: to be written before anything else.
@@ -87,6 +92,7 @@ pub fn replay(
         next_input: 0,
         live: false,
         silent: Vec::new(),
+        given: Vec::new(),
         live_effects: Vec::new(),
         unsent: Vec::new(),
     };
@@ -109,6 +115,10 @@ pub fn replay(
     }
     if let Some((seq, at_ms, _)) = book.exit {
         walk.at(seq <= saved.seq)?;
+        if !walk.live {
+            // The exit empties the child's queue.
+            walk.given = walk.feed.unread();
+        }
         let effects = walk.feed.exited(seq, at_ms);
         walk.effects(effects);
     }
@@ -123,6 +133,7 @@ pub fn replay(
     let Walk {
         feed,
         silent,
+        given,
         live_effects,
         unsent,
         ..
@@ -130,6 +141,7 @@ pub fn replay(
     Ok(Replayed {
         feed,
         silent,
+        given,
         live: live_effects,
         unsent,
         stdin_closed: book.stdin_closed,
@@ -286,6 +298,7 @@ struct Walk<'a> {
     /// Past the save point.
     live: bool,
     silent: Vec<Effect>,
+    given: Vec<ItemId>,
     live_effects: Vec<Effect>,
     unsent: Vec<Outgoing>,
 }
@@ -307,6 +320,7 @@ impl Walk<'_> {
             return Err(ReplayFailure::Misaligned);
         }
         self.live = true;
+        self.given.extend(self.feed.unread());
         Ok(())
     }
 
@@ -363,6 +377,11 @@ impl Walk<'_> {
                 .clone()
                 .into_input(&echo.bytes())
                 .ok_or(diverged.clone())?;
+            if self.live
+                && let Input::Send { item_id, .. } = &input
+            {
+                self.given.push(item_id.clone());
+            }
             let (effects, outgoing) = self.feed.input(input);
             if outgoing.tag.n() != *n {
                 return Err(diverged);

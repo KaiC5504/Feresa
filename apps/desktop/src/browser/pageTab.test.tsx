@@ -549,6 +549,40 @@ describe("page tabs", () => {
     expect(app.browser.calls.slice(before)).toEqual([]);
   });
 
+  it("a_session_on_its_way_here_shows_and_opens_no_page_and_has_its_own_again_once_here", async () => {
+    remember("page:a", remembered("a"));
+    const app = await show();
+    const session = fixtures.sessions.find((s) => s.id === SESSION)!;
+    const before = app.browser.calls.length;
+    app.conn.emit("session.changed", { ...session, place: { type: "arriving", device_id: "5f0c", device: "Laptop" } });
+    await settle();
+    expect(app.queryByRole("combobox", { name: "Address" })).toBeNull();
+    expect(app.browser.calls.slice(before)).toEqual([["place", null], ["focus", null]]);
+    app.press("KeyT");
+    app.browser.emit.opened({ id: "b", opener: "a", url: "https://example.com/b", behind: true });
+    expect(app.lastCall("close")).toEqual(["close", "b"]);
+    app.conn.emit("session.changed", session);
+    await settle();
+    app.address();
+    expect(app.calls("open")).toHaveLength(1);
+    expect(app.tabs().filter((name) => name?.startsWith("https:"))).toEqual(["https://example.com/a"]);
+  });
+
+  it("a_page_beside_the_chat_of_a_moved_session_keeps_its_own_icon", async () => {
+    remember("page:a", remembered("a"));
+    const app = await show();
+    const session = fixtures.sessions.find((s) => s.id === SESSION)!;
+    app.conn.emit("session.changed", { ...session, place: { type: "moved", device_id: "5f0c", device: "Laptop" } });
+    await settle();
+    const icons = Object.fromEntries(
+      app.getAllByRole("tab").map((tab) => [tab.textContent, [...tab.querySelectorAll(".icon")].map((i) => i.innerHTML)]),
+    );
+    expect(icons["https://example.com/a"]).toHaveLength(1);
+    expect(icons["Claude Code"]).toHaveLength(1);
+    expect(icons["Claude Code"]).not.toEqual(icons["https://example.com/a"]);
+    expect(app.front()).toBe("https://example.com/a");
+  });
+
   it("a_full_screen_page_takes_the_whole_window_until_it_ends", async () => {
     remember("page:a", remembered("a"));
     const app = await show();

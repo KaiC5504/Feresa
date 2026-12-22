@@ -4,12 +4,14 @@ import type { Attempt } from "../flows/Notice";
 import { detectHost, type UpdateReady, type UpdateShell } from "../shell/host";
 import { type AppState, messageOf } from "./app";
 import { type Activity, createActivity, quiet } from "./idle";
+import { countWorking, type Going } from "./sessions";
 import { within } from "./within";
 
-/** "2 agents working, 1 terminal", for the confirm before the core restarts. */
-export function runningSummary(agents: number, terminals: number, deletes = 0): string {
+/** "2 agents working, 1 session moving, 1 terminal", for the confirm before the core restarts. */
+export function runningSummary(agents: number, terminals: number, moves = 0, deletes = 0): string {
   const parts: string[] = [];
   if (agents > 0) parts.push(`${agents} ${agents === 1 ? "agent" : "agents"} working`);
+  if (moves > 0) parts.push(`${moves} ${moves === 1 ? "session" : "sessions"} moving`);
   if (terminals > 0) parts.push(`${terminals} ${terminals === 1 ? "terminal" : "terminals"}`);
   if (deletes > 0) parts.push(`${deletes} ${deletes === 1 ? "session" : "sessions"} being deleted`);
   return parts.join(", ");
@@ -91,11 +93,13 @@ export interface Updater {
   waiting: Accessor<boolean>;
   /** A page alone has kept the update waiting long enough to offer its button, and still does. */
   heldByPages: Accessor<boolean>;
-  /** An update that restarts the core, held until nothing runs. */
+  /** An update that restarts the core, held until nothing runs; one that hands over, until it breaks no move. */
   waitingForQuiet: Accessor<boolean>;
   waitForQuiet(): void;
   /** What a core restart would interrupt; empty when nothing runs. */
   running(): Promise<string>;
+  /** Whether putting the staged update in now would stop something, so the owner is asked first. */
+  interrupts(): boolean;
   /**
    * Puts in what the owner agreed to. With the core, a seamless update hands its agents and terminals
    * over; any other restarts it. False when nothing was done, as the build ready by now would do more
@@ -128,6 +132,8 @@ export function createUpdater(
     /** Reports a window-only update that failed to put itself in. */
     attempt?: Attempt;
     activity?: Activity;
+    /** The sessions on their way to another device or from one. */
+    moving?: () => Going[];
     /** The web pages: whether one is in front, and those that would lose something. */
     pages?: { front(): boolean; holding(): { title: string; why: string }[]; settle(): Promise<void> };
     /** Something the owner has yet to read that the next window would not show. */
@@ -169,6 +175,10 @@ export function createUpdater(
     return status !== undefined && !status.with_core && failedBuild() !== status.built_ms;
   };
 
+  const moving = () => options.moving?.() ?? [];
+  /** Agents and terminals live on in the helper, but a new core undoes a move that is before its hand-over. */
+  const breaksMove = () => moving().some((move) => !move.handing);
+
   const { pages } = options;
   const held = createMemo(() => pages !== undefined && (pages.front() || pages.holding().length > 0));
   /** Before any program is swapped, so an update put off after it has changed nothing. */
@@ -206,6 +216,7 @@ export function createUpdater(
       await shell.undoUpdate();
       return false;
     }
+    const broke = breaksMove();
     let handedOver = false;
     if (withCore) {
       try {
@@ -216,7 +227,7 @@ export function createUpdater(
         throw error;
       }
     }
-    leaveHandover({ ...options.keep?.(), nothingStopped: !withCore || handedOver });
+    leaveHandover({ ...options.keep?.(), nothingStopped: !withCore || (handedOver && !broke) });
     try {
       await shell.relaunch(takeOver);
     } catch (error) {
@@ -283,11 +294,13 @@ export function createUpdater(
 
   const applyByHand = (offered: UpdateReady) =>
     once(async () => {
+      const agreed = breaksMove();
       await settlePages();
       const now = ready() ?? offered;
       if (!covers(offered, now)) return false;
       try {
-        return await apply(now, failedBuild() === undefined);
+        // A move that starts from here on was in no question the owner answered.
+        return await apply(now, failedBuild() === undefined, () => now.with_core && now.seamless && !agreed && breaksMove());
       } catch (error) {
         // While a page holds it no automatic try follows, whose failure would lead to the plain relaunch.
         if (!offered.with_core && held()) setFailedBuild(now.built_ms);
@@ -302,8 +315,7 @@ export function createUpdater(
     );
     const terminals = lists.flat().filter((t) => t.status === "running").length;
     // Only now, so one that started while the lists came counts too.
-    const agents = sessions().filter((s) => s.status === "running" || s.status === "needs_you").length;
-    return runningSummary(agents, terminals, state.beingDeleted());
+    return runningSummary(countWorking(sessions()), terminals, moving().length, state.beingDeleted());
   }
 
   /** The build the shell refused while this waits, as it turned out to restart the core. */
@@ -319,15 +331,17 @@ export function createUpdater(
   }
 
   async function updateIfQuiet() {
-    const quietNow = async () => (await running()) === "";
-    setNothingRuns(await quietNow());
+    // A delete ends in this window, so even a handover waits for it.
+    const quietFor = async (build: UpdateReady | undefined) =>
+      build?.seamless ? !breaksMove() && state.beingDeleted() === 0 : (await running()) === "";
+    setNothingRuns(await quietFor(ready()));
     if (!nothingRuns() || held()) return;
     await settlePages();
-    if (!(await quietNow())) return;
+    if (!(await quietFor(ready()))) return;
     const build = ready();
     if (applying || held() || !waitingForQuiet() || build?.with_core !== true) return;
-    // The swap checks files and backs up the data, long enough for an agent or terminal to start.
-    const calledOff = async () => (!build.seamless && !(await quietNow())) || held() || state.beingDeleted() > 0;
+    // The swap checks files and backs up the data, long enough for an agent, a terminal or a move to start.
+    const calledOff = async () => !(await quietFor(build)) || held();
     await attempt("Feresa could not update.", async () => {
       try {
         if (await once(() => apply(build, failedBuild() === undefined, calledOff))) setWaitingForQuiet(false);
@@ -360,6 +374,10 @@ export function createUpdater(
       setWaitingForQuiet(true);
     },
     running,
+    interrupts() {
+      const status = ready();
+      return status !== undefined && status.with_core && (!status.seamless || breaksMove());
+    },
     apply: applyByHand,
   };
 }

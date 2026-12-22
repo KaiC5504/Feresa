@@ -23,7 +23,7 @@ pub use self::images::Images;
 pub use self::links::link_session_pull;
 pub(crate) use self::links::{PullLookups, link_listed_pulls, link_session_pull_or_log};
 use self::remembered::Key;
-pub(crate) use self::writes::pull_head;
+pub(crate) use self::writes::{CREATE_PR_MAX, pull_head};
 pub use self::writes::{comment, create_issue, create_pr, pr_preview, set_state};
 use crate::Core;
 use crate::router::{conflict, github_unavailable, internal, not_found, unavailable};

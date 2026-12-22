@@ -2,8 +2,10 @@ import { createSignal } from "solid-js";
 import { fakeCode } from "../dev/fakeCode";
 import type { Bookmark } from "../protocol/Bookmark";
 import type { Changes } from "../protocol/Changes";
+import type { Devices } from "../protocol/Devices";
 import type { DownloadRecord } from "../protocol/DownloadRecord";
 import type { FileDiff } from "../protocol/FileDiff";
+import type { FoundDevice } from "../protocol/FoundDevice";
 import type { GithubCounts } from "../protocol/GithubCounts";
 import type { GithubIssue } from "../protocol/GithubIssue";
 import type { GithubKind } from "../protocol/GithubKind";
@@ -20,12 +22,17 @@ import type { MadeCheck } from "../protocol/MadeCheck";
 import type { MadeSize } from "../protocol/MadeSize";
 import type { Events, Methods } from "../protocol/methods";
 import { PROTOCOL_VERSION } from "../protocol/methods";
+import type { Move } from "../protocol/Move";
+import type { MoveCheck } from "../protocol/MoveCheck";
+import type { MovePhase } from "../protocol/MovePhase";
+import type { Pairing } from "../protocol/Pairing";
 import type { PageVisit } from "../protocol/PageVisit";
 import type { PairedPhone } from "../protocol/PairedPhone";
 import type { PhoneStatus } from "../protocol/PhoneStatus";
 import type { PrPreview } from "../protocol/PrPreview";
 import type { Project } from "../protocol/Project";
 import type { Session } from "../protocol/Session";
+import type { SessionPlace } from "../protocol/SessionPlace";
 import type { SlashCommand } from "../protocol/SlashCommand";
 import type { Terminal } from "../protocol/Terminal";
 import type { Thread } from "../protocol/Thread";
@@ -68,6 +75,20 @@ export type FakeGithub = {
 const PAGE = 30;
 const CODE_MS = 5 * 60_000;
 
+/** How long each phase of a move, or the other device's yes while pairing, takes. */
+const STEP_MS = 600;
+
+const MOVE_BYTES = 120_000_000;
+const MOVE_PHASES: MovePhase[] = [
+  { type: "closing" },
+  ...[0, 0.35, 0.7, 1].map((part) => ({ type: "sending" as const, sent: part * MOVE_BYTES, total: MOVE_BYTES })),
+  { type: "starting" },
+  { type: "handing_over" },
+  { type: "done" },
+];
+
+const FOUND: FoundDevice = { id: "c3d7".repeat(16), name: "Desk" };
+
 type Answers = { [M in keyof Methods]?: (params: Methods[M]["params"]) => Methods[M]["result"] };
 
 export function createFakeConnection(seed: {
@@ -90,6 +111,12 @@ export function createFakeConnection(seed: {
   /** What `changes.list` reports per session, and `changes.diff` per path. */
   changes?: Record<string, Changes>;
   diffs?: Record<string, FileDiff>;
+  /** What `session.move_check` reports per session, to a device that is on; nothing in the way unless given. */
+  moveChecks?: Record<string, MoveCheck>;
+  /** This device and what it is paired with; a laptop that is on and a Mac mini that is off unless given. */
+  devices?: Devices;
+  /** The moves the core already knows of. */
+  moves?: Move[];
   github?: FakeGithub;
   drafts?: IssueDraft[];
   /** What the core kept of the browser's pages; `visits` counts as one unless given. */
@@ -113,6 +140,18 @@ export function createFakeConnection(seed: {
     pull: [...(github.pages?.pull ?? [])],
   };
   let drafts = [...(seed.drafts ?? [])];
+  let devices: Devices = seed.devices ?? {
+    name: "PC",
+    kind: "desktop",
+    linked: true,
+    addresses: ["192.168.1.20:51820"],
+    devices: [
+      { id: "5f0c".repeat(16), name: "Laptop", kind: "laptop", online: true },
+      { id: "a91e".repeat(16), name: "Mac mini", kind: "desktop", online: false, last_seen_ms: Date.now() - 86_400_000 },
+    ],
+  };
+  /** The latest move of each session. */
+  let moves: Move[] = [...(seed.moves ?? [])];
   let pageVisits = (seed.browser?.history ?? []).map((v) => ({ ...v, visits: v.visits ?? 1 }));
   let bookmarks = [...(seed.browser?.bookmarks ?? [])];
   let downloads = [...(seed.browser?.downloads ?? [])];
@@ -252,8 +291,16 @@ export function createFakeConnection(seed: {
     return changed("draft.changed", draft);
   };
 
+  /** Whether the draft's session is on another device, which then has the draft. */
+  const elsewhere = (draft: IssueDraft) => {
+    const sessionId = threads.find((t) => t.id === draft.thread_id)?.session_id;
+    const place = sessions.find((s) => s.id === sessionId)?.place?.type;
+    return place === "moved" || place === "arriving";
+  };
+
   const openDraft = (id: string) => {
     const draft = draftNamed(id);
+    if (elsewhere(draft)) throw new RpcFailure("conflict", "That draft is on your other device, with its session.");
     if (draft.state !== "draft") throw new RpcFailure("conflict", `That draft was already ${draft.state}.`);
     return draft;
   };
@@ -262,6 +309,70 @@ export function createFakeConnection(seed: {
     if (new Set(ids).size !== ids.length) throw new RpcFailure("bad_request", "An id is given twice.");
   };
 
+  const saveDevices = (next: Devices) => {
+    devices = next;
+    return changed("devices.changed", next);
+  };
+
+  const savePairing = (pairing: Pairing | undefined, paired = devices.devices) => {
+    const { pairing: _, ...rest } = devices;
+    return saveDevices({ ...rest, devices: paired, ...(pairing === undefined ? {} : { pairing }) });
+  };
+
+  const openPairing = () => {
+    if (devices.pairing === undefined || devices.pairing.failed !== undefined)
+      throw new RpcFailure("conflict", "Press Pair a device on both devices first.");
+    return devices.pairing;
+  };
+
+  const askDigits = (device: FoundDevice) => {
+    const { until_ms, found } = openPairing();
+    savePairing({ until_ms, found, confirm: { device, digits: "048213", confirmed_here: false } });
+    return {};
+  };
+
+  const deviceNamed = (id: string) => {
+    const found = devices.devices.find((d) => d.id === id);
+    if (found === undefined) throw new RpcFailure("not_found", "That device is not paired.");
+    return found;
+  };
+
+  const movingNow = (move: Move) => !["done", "failed", "cancelled"].includes(move.phase.type);
+
+  const saveMove = (next: Omit<Move, "updated_ms">) => {
+    const move: Move = { ...next, updated_ms: Date.now() };
+    moves = [...moves.filter((m) => m.session_id !== move.session_id), move];
+    return changed("move.changed", move);
+  };
+
+  // As the core sends it, a session that is here says nothing of its place.
+  const setPlace = (sessionId: string, place: SessionPlace) => {
+    const { place: _, ...rest } = sessionNamed(sessionId);
+    const updated: Session = place.type === "here" ? rest : { ...rest, place };
+    sessions = sessions.map((s) => (s.id === sessionId ? updated : s));
+    return changed("session.changed", withUnread(updated));
+  };
+
+  const stepMove = (id: string, [phase, ...rest]: MovePhase[]) => {
+    if (phase === undefined) return;
+    setTimeout(() => {
+      const move = moves.find((m) => m.id === id);
+      // Its session may have been deleted meanwhile.
+      if (move === undefined || !movingNow(move)) return;
+      const { session_id, device_id, device } = move;
+      if (phase.type === "closing") setPlace(session_id, { type: "moving", device });
+      if (phase.type === "handing_over") setPlace(session_id, { type: "moved", device_id, device });
+      saveMove({ ...move, phase });
+      stepMove(id, rest);
+    }, STEP_MS);
+  };
+
+  const checkMove = (sessionId: string, deviceId: string): MoveCheck => {
+    sessionNamed(sessionId);
+    const device = deviceNamed(deviceId);
+    if (!device.online) return { problem: `${device.name} is off.`, running: [], shares_folder: [] };
+    return seed.moveChecks?.[sessionId] ?? { running: [], shares_folder: [] };
+  };
   const phoneChanged = (next: PhoneStatus) => changed("phone.changed", (phone = next));
 
   const answers: Answers = {
@@ -293,6 +404,7 @@ export function createFakeConnection(seed: {
       projects = projects.filter((p) => p.id !== project_id);
       sessions = sessions.filter((s) => !gone.has(s.id));
       threads = threads.filter((t) => !gone.has(t.session_id));
+      moves = moves.filter((m) => !gone.has(m.session_id));
       emit("project.removed", { project_id });
       return {};
     },
@@ -400,10 +512,16 @@ export function createFakeConnection(seed: {
       sessions = sessions.filter((s) => s.id !== session_id);
       threads = threads.filter((t) => t.session_id !== session_id);
       terminals = terminals.filter((t) => t.session_id !== session_id);
+      moves = moves.filter((m) => m.session_id !== session_id);
       emit("session.removed", { session_id });
       return {};
     },
     "thread.list": ({ session_id }) => threads.filter((t) => t.session_id === session_id),
+    "thread.get": ({ thread_id }) => {
+      const found = threads.find((t) => t.id === thread_id);
+      if (found === undefined) throw new RpcFailure("not_found", "That chat does not exist.");
+      return found;
+    },
     "thread.create": ({ session_id, agent }) => {
       sessionNamed(session_id);
       const now = Date.now();
@@ -471,7 +589,12 @@ export function createFakeConnection(seed: {
       const from = start - snapshot.first_index;
       return snapshot.items.slice(Math.max(0, from), Math.max(0, from + limit));
     },
-    "thread.send": () => ({ item_id: `fake-item-${nextId++}` }),
+    "thread.send": ({ thread_id }) => {
+      const sessionId = threads.find((t) => t.id === thread_id)?.session_id;
+      const waiting = moves.find((m) => m.session_id === sessionId && m.phase.type === "waiting");
+      if (waiting !== undefined) saveMove({ ...waiting, phase: { type: "cancelled" } });
+      return { item_id: `fake-item-${nextId++}` };
+    },
     "thread.stop": () => ({}),
     "thread.send_now": () => ({}),
     "thread.stop_task": () => ({}),
@@ -642,7 +765,7 @@ export function createFakeConnection(seed: {
     },
     "draft.list": ({ project_id }) =>
       drafts
-        .filter((d) => d.project_id === project_id && d.state === "draft")
+        .filter((d) => d.project_id === project_id && d.state === "draft" && !elsewhere(d))
         .sort((a, b) => a.created_ms - b.created_ms),
     "draft.get": ({ draft_id }) => draftNamed(draft_id),
     "draft.create": ({ thread_id, title, body, labels, assignees }) => {
@@ -679,6 +802,115 @@ export function createFakeConnection(seed: {
       const posted = open(draft.project_id, "issue", draft.title, draft.labels, { body: draft.body, assignees: draft.assignees });
       return saveDraft({ ...draft, state: "posted", posted, updated_ms: Date.now() });
     },
+    "device.list": () => devices,
+    "device.pair_start": () => savePairing({ until_ms: Date.now() + 120_000, found: [FOUND] }),
+    "device.pair_stop": () => savePairing(undefined),
+    "device.pair_pick": ({ device_id }) => {
+      const device = openPairing().found.find((d) => d.id === device_id);
+      if (device === undefined) throw new RpcFailure("not_found", "That device is no longer pairing.");
+      return askDigits(device);
+    },
+    "device.pair_address": () => askDigits(FOUND),
+    "device.pair_confirm": ({ same }) => {
+      const { confirm, ...pairing } = openPairing();
+      if (confirm === undefined) throw new RpcFailure("conflict", "Pick a device first.");
+      if (!same) {
+        savePairing({ ...pairing, failed: "The digits did not match, so nothing was paired." });
+        return {};
+      }
+      savePairing({ ...pairing, confirm: { ...confirm, confirmed_here: true } });
+      setTimeout(() => {
+        if (!devices.pairing?.confirm?.confirmed_here) return;
+        const others = devices.devices.filter((d) => d.id !== confirm.device.id);
+        savePairing(undefined, [...others, { ...confirm.device, kind: "desktop", online: true }]);
+      }, STEP_MS);
+      return {};
+    },
+    "device.rename": ({ device_id, name }) => {
+      if (device_id === undefined) saveDevices({ ...devices, name });
+      else {
+        const renamed = { ...deviceNamed(device_id), name };
+        saveDevices({ ...devices, devices: devices.devices.map((d) => (d.id === device_id ? renamed : d)) });
+      }
+      return {};
+    },
+    "device.unpair": ({ device_id }) => {
+      const device = deviceNamed(device_id);
+      if (moves.some((m) => m.device_id === device_id && movingNow(m)))
+        throw new RpcFailure("conflict", `A session is moving to ${device.name}.`);
+      saveDevices({ ...devices, devices: devices.devices.filter((d) => d.id !== device_id) });
+      return {};
+    },
+    "session.move_check": ({ session_id, device_id }) => checkMove(session_id, device_id),
+    "session.move": ({ session_id, device_id, thread_id, running, project_folder }) => {
+      const check = checkMove(session_id, device_id);
+      if (sessionNamed(session_id).place !== undefined || moves.some((m) => m.session_id === session_id && movingNow(m)))
+        throw new RpcFailure("conflict", "That session is already moving or has moved.");
+      if (check.problem !== undefined) throw new RpcFailure("bad_request", check.problem);
+      if (check.running.length > 0 && running === undefined)
+        throw new RpcFailure("bad_request", "Something is still running: wait for it or stop it.");
+      // Told to stop, it still waits for what only can be waited for, such as another session's turn.
+      const endless = running === "wait" ? check.running.find((thing) => !thing.can_wait) : undefined;
+      if (endless !== undefined) throw new RpcFailure("bad_request", `${endless.name} does not end by itself.`);
+      if (check.missing_project !== undefined && project_folder === undefined)
+        throw new RpcFailure("bad_request", "The project is not there yet: say which folder it goes in.");
+      const move = saveMove({
+        id: `fake-move-${nextId++}`,
+        session_id,
+        ...(thread_id === undefined ? {} : { thread_id }),
+        device_id,
+        device: deviceNamed(device_id).name,
+        phase: { type: "waiting" },
+        left_out: [],
+      });
+      stepMove(move.id, MOVE_PHASES);
+      return move;
+    },
+    "session.move_cancel": ({ session_id }) => {
+      const move = moves.find((m) => m.session_id === session_id);
+      if (move?.phase.type !== "waiting") throw new RpcFailure("conflict", "That session is not waiting to move.");
+      saveMove({ ...move, phase: { type: "cancelled" } });
+      return {};
+    },
+    "session.take": ({ session_id }) => {
+      const coming = moves.find((m) => m.session_id === session_id && m.arriving !== undefined);
+      if (coming?.arriving !== undefined && movingNow(coming)) {
+        const { title, project, project_id = `fake-project-${nextId++}` } = coming.arriving;
+        const now = Date.now();
+        if (!projects.some((p) => p.id === project_id)) {
+          const folder = `D:\\Repos\\Apps\\${project}`;
+          const position = firstPosition(projects);
+          const added = { id: project_id, name: project, path: folder, is_git: true, position, collapsed: false, created_ms: now };
+          projects.push(added);
+          emit("project.changed", added);
+        }
+        if (!sessions.some((s) => s.id === session_id)) {
+          sessions.push({
+            id: session_id,
+            project_id,
+            title,
+            workdir: `${projects.find((p) => p.id === project_id)?.path}-worktrees\\${session_id}`,
+            pinned: false,
+            archived: false,
+            status: "idle",
+            unread: true,
+            position: firstPosition(sessions),
+            created_ms: now,
+            updated_ms: now,
+          });
+        }
+        const taken = setPlace(session_id, { type: "here" });
+        saveMove({ ...coming, phase: { type: "done" } });
+        return taken;
+      }
+      const place = sessionNamed(session_id).place?.type;
+      if (place !== "moved" && place !== "arriving")
+        throw new RpcFailure("conflict", "That session is already on this device.");
+      const leaving = moves.find((m) => m.session_id === session_id && movingNow(m));
+      if (leaving !== undefined) saveMove({ ...leaving, phase: { type: "cancelled" } });
+      return setPlace(session_id, { type: "here" });
+    },
+    "move.list": () => moves,
     "browser.visit": ({ url, title, retitles }) => {
       if (retitles) {
         pageVisits = pageVisits.map((v) => (v.url === url ? { ...v, title } : v));

@@ -1,8 +1,11 @@
 import { Show } from "solid-js";
+import { useIsHere } from "../../devices/context";
 import { Button } from "../../ui/Button";
 import { Card } from "../../ui/Card";
 import { Markdown } from "../Markdown";
-import { bodyOf, type ItemProps, NOT_SENT } from "./shared";
+import { bodyOf, type ItemProps, NOT_ANSWERED, NOT_SENT } from "./shared";
+
+const outcomes = { approved: "Approved", kept: "Kept planning", expired: "No longer needed" };
 
 export function PlanProposal(props: ItemProps) {
   const body = bodyOf(props.item, "plan_proposal");
@@ -15,6 +18,13 @@ export function PlanProposal(props: ItemProps) {
     if (state === "pending") return sent();
     if (state === "expired") return "expired";
     return state === "denied" ? "kept" : "approved";
+  };
+
+  const here = useIsHere(props.store);
+  const settled = () => {
+    const made = outcome();
+    if (made !== undefined) return outcomes[made];
+    return here() ? undefined : NOT_ANSWERED;
   };
 
   const answer = (approve: boolean) => {
@@ -33,7 +43,7 @@ export function PlanProposal(props: ItemProps) {
         <p class="ask-header">Plan</p>
         <Markdown text={body().markdown} done />
         <Show
-          when={outcome()}
+          when={settled()}
           fallback={
             <>
               <textarea
@@ -56,11 +66,7 @@ export function PlanProposal(props: ItemProps) {
             </>
           }
         >
-          {(done) => (
-            <p class="ask-outcome">
-              {done() === "approved" ? "Approved" : done() === "kept" ? "Kept planning" : "No longer needed"}
-            </p>
-          )}
+          {(done) => <p class="ask-outcome">{done()}</p>}
         </Show>
       </div>
     </Card>

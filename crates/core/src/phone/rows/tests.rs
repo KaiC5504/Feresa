@@ -51,6 +51,7 @@ fn place() -> Place {
         thread_id: "t".into(),
         session_title: "Fix the queue".into(),
         project: "app".into(),
+        runs: SessionPlace::Here,
     }
 }
 
@@ -185,6 +186,7 @@ fn a_message_leaves_out_the_references_its_files_were_sent_as() {
                 folder: false,
             }],
             queued: true,
+            held_back: false,
         };
         rows(&[item("m", body)], &place()).remove(0)
     };

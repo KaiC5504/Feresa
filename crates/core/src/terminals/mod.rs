@@ -3,6 +3,8 @@
 //! carries the seq of the last record it holds, so a core that takes over a running shell asks
 //! the host for the records after it.
 
+mod children;
+
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::future::Future;
@@ -18,15 +20,16 @@ use feresa_protocol::{
     OnTerminalChanged, OnTerminalOutput, OnTerminalRemoved, RpcError, Session, SessionId, Terminal,
     TerminalAttach, TerminalId, TerminalOutput, TerminalRemoved, TerminalStatus,
 };
+use futures_util::future::join_all;
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::Core;
 use crate::events::{Conn, ConnId, event_frame};
-use crate::live::terminal_tag;
-use crate::router::{bad_request, blocking, internal, not_found};
-use crate::store::terminals as store;
+use crate::live::{Owner, terminal_tag};
+use crate::router::{bad_request, blocking, internal, not_found, unavailable};
+use crate::store::{sessions, terminals as store};
 
 /// At most one `terminal.output` per terminal this often, so a 144-240 Hz screen gets fresh
 /// output every frame...
@@ -64,7 +67,7 @@ impl Terminals {
 
     /// Takes in the stored terminals and detaches dropped connections everywhere. A terminal
     /// whose shell the host still runs carries on with it; the others have no shell until one
-    /// is attached or typed into.
+    /// is attached or typed into. A shell left running in a session that is not here is ended.
     pub(crate) async fn start(&self, core: &Arc<Core>) -> anyhow::Result<()> {
         let registry = self.registry.clone();
         core.events.on_disconnect(move |conn| {
@@ -72,18 +75,30 @@ impl Terminals {
                 term.detach(conn);
             }
         });
-        let stored = core.store.call(|db| store::all(db)).await?;
-        for terminal in stored {
+        let stored = core
+            .store
+            .call(|db| {
+                store::all(db)?
+                    .into_iter()
+                    .map(|terminal| Ok((sessions::runs_here(db, &terminal.session_id)?, terminal)))
+                    .collect::<anyhow::Result<Vec<_>>>()
+            })
+            .await?;
+        for (here, terminal) in stored {
             let child = core
                 .live
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .as_mut()
-                .and_then(|live| live.terminals.remove(&terminal.id));
+                .as_ref()
+                .and_then(|live| live.terminals.get(&terminal.id).cloned());
             let term = Term::new(terminal, &self.dir, true);
             lock(&self.registry).insert(term.id.clone(), term.clone());
             if let Some(info) = child {
                 term.take_back(core, info).await;
+                if !here {
+                    let core = core.clone();
+                    tokio::spawn(async move { term.end(&core).await });
+                }
             }
         }
         Ok(())
@@ -127,6 +142,7 @@ impl Terminals {
         conn: Conn,
     ) -> Result<TerminalAttach, RpcError> {
         let term = self.get(id)?;
+        core.session_here(&term.session_id).await?;
         term.load_scrollback().await?;
         if term.restored() {
             term.start(core).await?;
@@ -199,6 +215,92 @@ impl Terminals {
         first_error.map_or(Ok(()), Err)
     }
 
+    pub(crate) fn session_of(&self, id: &TerminalId) -> Result<SessionId, RpcError> {
+        Ok(self.get(id)?.session_id.clone())
+    }
+
+    /// The session's terminals whose shell is running a program.
+    pub fn busy(&self, id: &SessionId) -> Vec<Terminal> {
+        let shells: Vec<(Arc<Term>, u32)> = self
+            .in_session(id)
+            .into_iter()
+            .filter_map(|term| {
+                let pid = lock(&term.run).pid?;
+                Some((term, pid))
+            })
+            .collect();
+        if shells.is_empty() {
+            return Vec::new();
+        }
+        let parents = children::parents();
+        if let Err(err) = &parents {
+            tracing::error!("cannot tell which shells are busy, so all count as it: {err}");
+        }
+        shells
+            .into_iter()
+            .filter(|(_, pid)| {
+                parents
+                    .as_ref()
+                    .map_or(true, |parents| parents.contains(pid))
+            })
+            .map(|(term, _)| term.record())
+            .collect()
+    }
+
+    /// Ends the session's shells with everything they started and writes their scrollback; the
+    /// terminals stay. Only for a session that is locked, where no fresh shell can start after.
+    pub async fn end_session(&self, core: &Arc<Core>, id: &SessionId) -> Result<(), RpcError> {
+        if core.session(id).await?.place.is_here() {
+            return Err(internal(anyhow::anyhow!(
+                "the shells of a session that runs here were to be ended"
+            )));
+        }
+        let terms = self.in_session(id);
+        let ended = join_all(terms.iter().map(|term| term.end(core))).await;
+        save_all(terms).await;
+        if ended.into_iter().all(|ended| ended) {
+            Ok(())
+        } else {
+            Err(unavailable(
+                "A terminal in this session did not close in time.",
+            ))
+        }
+    }
+
+    fn in_session(&self, id: &SessionId) -> Vec<Arc<Term>> {
+        lock(&self.registry)
+            .values()
+            .filter(|term| &term.session_id == id)
+            .cloned()
+            .collect()
+    }
+
+    /// Forgets the terminals of a session that is not here, whose stored copies are about to be
+    /// written anew. Their shells have ended.
+    pub(crate) fn let_go(&self, id: &SessionId) {
+        lock(&self.registry).retain(|_, term| {
+            let stays = &term.session_id != id;
+            if !stays {
+                term.stop();
+            }
+            stays
+        });
+    }
+
+    /// Takes in the stored terminals of a session after `let_go`.
+    pub(crate) async fn take_in(&self, core: &Core, id: &SessionId) -> anyhow::Result<()> {
+        let (session, registry, dir) = (id.clone(), self.registry.clone(), self.dir.clone());
+        core.commit(move |db, out| {
+            for terminal in store::of_session(db, &session)? {
+                let term = Term::new(terminal, &dir, true);
+                out.broadcast::<OnTerminalChanged>(&term.record());
+                lock(&registry).insert(term.id.clone(), term);
+            }
+            Ok(())
+        })
+        .await
+    }
+
     /// Kills every shell and writes each terminal's scrollback.
     pub async fn shutdown(&self) {
         let terms: Vec<Arc<Term>> = lock(&self.registry).drain().map(|(_, t)| t).collect();
@@ -246,7 +348,7 @@ async fn save_all(terms: Vec<Arc<Term>>) {
 }
 
 /// `pwsh.exe` from PATH, else Windows PowerShell.
-fn shell_program() -> String {
+pub(crate) fn shell_program() -> String {
     ["pwsh.exe", "powershell.exe"]
         .into_iter()
         .find_map(on_path)
@@ -266,10 +368,14 @@ async fn remove(core: &Core, term: Arc<Term>) -> Result<(), RpcError> {
     }
     // Ending the job only starts the shell's end, and a shell still ending keeps the session's
     // folder in use, which deleting the session removes next.
-    let mut live = term.live.subscribe();
-    if tokio::time::timeout(SHELL_END, live.wait_for(|live| *live == 0))
+    let ended = async {
+        // Fails only when the sender is gone, and `term` holds it.
+        let _ = term.live.subscribe().wait_for(|live| *live == 0).await;
+        core.end_left(&Owner::Terminal(term.id.clone())).await
+    };
+    if !tokio::time::timeout(SHELL_END, ended)
         .await
-        .is_err()
+        .unwrap_or(false)
     {
         tracing::warn!(terminal = %term.id.0, "the shell did not end in time");
     }
@@ -329,6 +435,8 @@ struct Run {
     /// Counts shells started, so a shell that ended cannot touch the one after it.
     generation: u64,
     shell: Option<ChildControl>,
+    /// The running shell's.
+    pid: Option<u32>,
     size: (u16, u16),
     /// Input sent while no shell runs, for the next one.
     waiting: String,
@@ -376,6 +484,7 @@ impl Term {
                 exit_code: None,
                 generation: 0,
                 shell: None,
+                pid: None,
                 size: START_SIZE,
                 waiting: String::new(),
                 restored,
@@ -495,7 +604,7 @@ impl Term {
 
     /// Carries on with a shell an earlier core started, from the record after the last one its
     /// log holds, then has the console repaint the screen, which a full-screen program rebuilt
-    /// from scrollback needs.
+    /// from scrollback needs. A shell that cannot be taken back stays known as left running.
     async fn take_back(self: &Arc<Self>, core: &Arc<Core>, info: ChildInfo) {
         let term = self.clone();
         let Ok(log) = blocking(move || term.read_log()).await else {
@@ -510,6 +619,9 @@ impl Term {
             Ok(child) => child,
             Err(err) => {
                 tracing::warn!(terminal = %self.id.0, %err, "cannot take back the shell");
+                if err.kind() == io::ErrorKind::NotFound {
+                    core.no_longer_left(&info.key);
+                }
                 return;
             }
         };
@@ -530,8 +642,10 @@ impl Term {
             run.restored = false;
             run.size = size;
             run.shell = Some(child.control.clone());
+            run.pid = Some(child.pid);
         }
         self.live.send_modify(|live| *live += 1);
+        core.no_longer_left(&info.key);
         self.run_shell(core, child.control.clone(), child.records);
         child.control.resize(size.0, size.1);
     }
@@ -549,11 +663,19 @@ impl Term {
             }
             run.size
         };
+        // Asked while `starting` is held, which ending the session's shells takes next.
+        let workdir = match core.session_here(&self.session_id).await {
+            Ok(session) => PathBuf::from(session.workdir),
+            Err(err) => {
+                // What was typed is refused with it, not kept for a later shell.
+                lock(&self.run).waiting.clear();
+                return Err(err);
+            }
+        };
         self.load_scrollback().await?;
         // The shell before, if any, is saved through its exit, so the host forgets it.
         let term = self.clone();
         blocking(move || term.save()).await?;
-        let workdir = PathBuf::from(core.session(&self.session_id).await?.workdir);
         let exists = {
             let workdir = workdir.clone();
             blocking(move || workdir.is_dir()).await?
@@ -595,6 +717,7 @@ impl Term {
                 true
             } else {
                 run.shell = Some(child.control.clone());
+                run.pid = Some(child.pid);
                 run.status = TerminalStatus::Running;
                 run.exit_code = None;
                 run.restored = false;
@@ -650,6 +773,28 @@ impl Term {
             self.push_output("\r\n");
             format!("\x1b[{rows};1R")
         }
+    }
+
+    /// Ends the shell and everything it started, one just starting included; false when it did
+    /// not end in time.
+    async fn end(&self, core: &Core) -> bool {
+        let ended = async {
+            let _starting = self.starting.lock().await;
+            let shell = lock(&self.run).shell.clone();
+            if let Some(shell) = shell {
+                shell.kill();
+            }
+            // Fails only when the sender is gone, and `self` holds it.
+            let _ = self.live.subscribe().wait_for(|live| *live == 0).await;
+            core.end_left(&Owner::Terminal(self.id.clone())).await
+        };
+        let ended = tokio::time::timeout(SHELL_END, ended)
+            .await
+            .unwrap_or(false);
+        if !ended {
+            tracing::warn!(terminal = %self.id.0, "the shell did not end in time");
+        }
+        ended
     }
 
     /// Marks the terminal gone and hands back its shell, for the caller to end or leave.
@@ -882,6 +1027,7 @@ async fn read_records(
                 run.status = TerminalStatus::Exited;
                 run.exit_code = Some(code.unwrap_or(-1));
                 run.shell = None;
+                run.pid = None;
             }
             (current, run.gone)
         };

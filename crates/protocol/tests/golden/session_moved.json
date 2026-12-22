@@ -1,0 +1,15 @@
+{
+  "id": "s1",
+  "project_id": "p1",
+  "title": "Fix the login",
+  "workdir": "D:\\Repos\\Apps\\Feresa",
+  "branch": "main",
+  "pinned": false,
+  "archived": false,
+  "status": "idle",
+  "unread": false,
+  "position": 0,
+  "place": { "type": "moved", "device_id": "5f0c", "device": "Laptop" },
+  "created_ms": 1766200000000,
+  "updated_ms": 1766200000000
+}

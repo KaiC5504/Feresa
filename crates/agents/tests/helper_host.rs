@@ -509,6 +509,65 @@ async fn attach_replays_from_the_seq_asked_and_carries_on_the_tape() {
     assert_eq!(seqs, [1, 2, 3, 4]);
 }
 
+#[tokio::test]
+async fn attach_reaches_the_helper_again_after_a_lost_pipe() {
+    let dir = tempfile::tempdir().unwrap();
+    let info = |key: &str, child: u64| ChildInfo {
+        key: key.into(),
+        child,
+        pid: 4000 + child as u32,
+        tag: TAG.into(),
+        alive: true,
+        first_kept: 1,
+        last_seq: 6,
+        console: None,
+    };
+    let left = "0193f000-0000-7000-8000-000000000002";
+    let children = vec![info(KEY, 1), info(left, 2)];
+    let mut helper = Scripted::start(dir.path(), children.clone());
+    let host = connect_or_start(options(dir.path())).await.unwrap();
+    let mut taken = host.attach(&ChildKey(KEY.into()), 7).await.unwrap();
+    assert!(matches!(helper.next().await, Some(ToHelper::Replay { .. })));
+    helper.drop_pipe().await;
+    assert!(matches!(
+        take(&mut taken).await.map(|record| record.body),
+        Some(RecordBody::Exit { code: None, .. })
+    ));
+
+    let mut again = Scripted::start(dir.path(), children);
+    let mut child = host.attach(&ChildKey(left.into()), 7).await.unwrap();
+    assert_eq!(again.next().await, Some(ToHelper::Kill { child: 1 }));
+    assert_eq!(
+        again.next().await,
+        Some(ToHelper::Replay {
+            child: 2,
+            from_seq: 7
+        })
+    );
+    again.record(2, out(7, "hello\n"));
+    assert_eq!(take(&mut child).await, Some(out(7, "hello\n")));
+
+    // Being ended is not gone: it may still run.
+    let ending = host.attach(&ChildKey(KEY.into()), 7).await;
+    assert_eq!(
+        ending.err().map(|err| err.kind()),
+        Some(io::ErrorKind::AlreadyExists)
+    );
+}
+
+/// `NotFound` would say that the child is gone.
+#[tokio::test]
+async fn attach_with_no_helper_to_reach_or_start_does_not_say_the_child_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut helper = Scripted::start(dir.path(), Vec::new());
+    let host = connect_or_start(options(dir.path())).await.unwrap();
+    let mut child = spawn(&host, &mut helper, KEY, 1).await;
+    helper.drop_pipe().await;
+    take(&mut child).await;
+    let err = host.attach(&ChildKey(KEY.into()), 1).await.err().unwrap();
+    assert_ne!(err.kind(), io::ErrorKind::NotFound, "{err}");
+}
+
 /// A program the test started itself; ended and reaped on drop, so a failing test leaves none
 /// running.
 struct Started(std::process::Child);
@@ -725,6 +784,61 @@ async fn a_spawn_given_up_before_its_answer_is_killed_and_leaves_no_tape() {
     });
     assert_eq!(helper.next().await, Some(ToHelper::Kill { child: 1 }));
     assert!(!tape.exists());
+}
+
+#[tokio::test]
+async fn children_lost_with_the_pipe_are_waited_for_until_they_have_really_exited() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut helper = Scripted::start(dir.path(), Vec::new());
+    let host = connect_or_start(options(dir.path())).await.unwrap();
+    host.lost_children_ended().await.unwrap();
+    let mut first = spawn(&host, &mut helper, KEY, 1).await;
+    helper.drop_pipe().await;
+    assert!(matches!(
+        take(&mut first).await.map(|record| record.body),
+        Some(RecordBody::Exit { code: None, .. })
+    ));
+
+    let info = ChildInfo {
+        key: KEY.into(),
+        child: 1,
+        pid: 4001,
+        tag: TAG.into(),
+        alive: true,
+        first_kept: 1,
+        last_seq: 6,
+        console: None,
+    };
+    let exit = |seq| Record {
+        seq,
+        at_ms: 1,
+        body: RecordBody::Exit {
+            code: Some(1),
+            stderr_tail: String::new(),
+        },
+    };
+    // Lost once more before the exit came, which then still has to be waited for.
+    let mut again = Scripted::start(dir.path(), vec![info.clone()]);
+    let ending = tokio::spawn({
+        let host = host.clone();
+        async move { host.lost_children_ended().await }
+    });
+    assert_eq!(again.next().await, Some(ToHelper::Kill { child: 1 }));
+    let replay = ToHelper::Replay {
+        child: 1,
+        from_seq: 7,
+    };
+    assert_eq!(again.next().await, Some(replay.clone()));
+    let mut third = {
+        again.drop_pipe().await;
+        Scripted::start(dir.path(), vec![info])
+    };
+    assert_eq!(third.next().await, Some(ToHelper::Kill { child: 1 }));
+    assert_eq!(third.next().await, Some(replay));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!ending.is_finished(), "the child runs on");
+    third.record(1, exit(7));
+    ending.await.unwrap().unwrap();
 }
 
 /// A running helper with one child, whose core has left it for the next one.

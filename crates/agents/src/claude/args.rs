@@ -3,10 +3,12 @@
 //! sign-in and settings left to the program.
 
 use std::ffi::OsString;
+use std::io;
 
 use feresa_protocol::{BATCH_TOOL, DRAFT_TOOL, FINISH_TOOL, MCP_SERVER, UPDATE_TOOL};
 use serde_json::json;
 
+use super::is_conversation_id;
 use crate::driver::{McpLaunch, ThreadStart};
 use crate::env::claude_env;
 
@@ -14,7 +16,16 @@ pub const DEFAULT_MODE: &str = "auto";
 /// What programs, and Claude Code itself, take the folder for temporary files from.
 const TEMP: [&str; 3] = ["TEMP", "TMP", "CLAUDE_CODE_TMPDIR"];
 
-pub fn args(spec: &ThreadStart) -> Vec<OsString> {
+pub fn args(spec: &ThreadStart) -> io::Result<Vec<OsString>> {
+    // A session can come from another device, and with it the id that lands here.
+    if let Some(id) = &spec.resume
+        && !is_conversation_id(id)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the chat's conversation has an id Claude Code never makes",
+        ));
+    }
     let mut args: Vec<OsString> = [
         "--output-format",
         "stream-json",
@@ -49,15 +60,16 @@ pub fn args(spec: &ThreadStart) -> Vec<OsString> {
         args.push("--mcp-config".into());
         args.push(mcp_config(mcp).into());
         // A draft or a proposed batch reaches nobody, and finishing takes no paths and removes
-        // only what the session made, so these never wait for a permission; posting goes through the chat's permission mode like any other tool. Last,
-        // because the flag takes every value up to the next flag.
+        // only what the session made, so these never wait for a permission; posting and moving go
+        // through the chat's permission mode like any other tool. Last, because the flag takes
+        // every value up to the next flag.
         args.push("--allowedTools".into());
         args.push(DRAFT_TOOL.into());
         args.push(UPDATE_TOOL.into());
         args.push(BATCH_TOOL.into());
         args.push(FINISH_TOOL.into());
     }
-    args
+    Ok(args)
 }
 
 fn mcp_config(mcp: &McpLaunch) -> String {
@@ -99,9 +111,24 @@ mod tests {
 
     fn strings(spec: &ThreadStart) -> Vec<String> {
         args(spec)
+            .unwrap()
             .into_iter()
             .map(|arg| arg.into_string().unwrap())
             .collect()
+    }
+
+    #[test]
+    fn the_tool_is_not_pre_allowed() {
+        let spec = ThreadStart {
+            mcp: Some(McpLaunch {
+                command: PathBuf::from("feresa-core.exe"),
+                args: vec!["mcp".into()],
+            }),
+            ..ThreadStart::default()
+        };
+        let args = strings(&spec);
+        assert!(args.iter().any(|a| a == "--allowedTools"));
+        assert!(!args.iter().any(|a| a.contains("move_session")));
     }
 
     #[test]
@@ -181,6 +208,32 @@ mod tests {
                 ("TMP", "C:\\own")
             ])
         );
+    }
+
+    #[test]
+    fn only_an_id_claude_code_makes_is_resumed() {
+        let resuming = |id: &str| {
+            args(&ThreadStart {
+                resume: Some(id.into()),
+                ..ThreadStart::default()
+            })
+        };
+        let id = "3f1c2b7e-0000-4000-8000-00000000000a";
+        let made = resuming(id).unwrap();
+        let at = made.iter().position(|arg| arg == "--resume").unwrap();
+        assert_eq!(made[at + 1], id);
+        for other in [
+            "",
+            "memory",
+            "--dangerously-skip-permissions",
+            "-p",
+            "3F1C2B7E-0000-4000-8000-00000000000A",
+            "3f1c2b7e000040008000000000000001",
+            "{3f1c2b7e-0000-4000-8000-00000000000a}",
+            "3f1c2b7e-0000-4000-8000-00000000000a ",
+        ] {
+            assert!(resuming(other).is_err(), "{other:?}");
+        }
     }
 
     #[test]

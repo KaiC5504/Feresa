@@ -90,8 +90,13 @@ impl Storage {
         self.dirty.insert(id.clone());
     }
 
+    /// The chat itself holds something that is not saved, wherever its agent stands.
+    pub fn unsaved(&self, seq: u64) -> bool {
+        seq != self.saved_seq || !self.dirty.is_empty()
+    }
+
     fn unchanged(&self, seq: u64, agent: &AgentPoint) -> bool {
-        seq == self.saved_seq && self.dirty.is_empty() && *agent == self.saved_agent
+        !self.unsaved(seq) && *agent == self.saved_agent
     }
 
     /// Sets the next save no sooner than a second after the last one.
@@ -106,7 +111,7 @@ impl Storage {
         self.due = Some(due);
     }
 
-    /// True once the database holds `state` and `agent`.
+    /// True once the database holds `state` and `agent`, or a newer copy of the chat.
     pub async fn save(
         &mut self,
         core: &Core,

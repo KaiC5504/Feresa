@@ -201,7 +201,7 @@ describe("update", () => {
     expect(runningSummary(1, 0)).toBe("1 agent working");
     expect(runningSummary(0, 3)).toBe("3 terminals");
     expect(runningSummary(0, 0)).toBe("");
-    expect(runningSummary(1, 0, 1)).toBe("1 agent working, 1 session being deleted");
+    expect(runningSummary(1, 0, 1, 1)).toBe("1 agent working, 1 session moving, 1 session being deleted");
   });
 
   it("no_notice_without_a_staged_build_and_the_old_programs_go_once_connected", async () => {
@@ -362,6 +362,17 @@ describe("update", () => {
     fireEvent.click(dialog.getByRole("button", { name: "Update and restart" }));
     await settle();
     expect(steps).toEqual(["settled", "swap with core", "shutdown", "take over"]);
+  });
+
+  it("the_confirm_leaves_out_a_turn_that_waits_in_a_moved_session", async () => {
+    const away: Session = { ...session("s1", "running"), place: { type: "moved", device_id: "d1", device: "Laptop" } };
+    const { view, trayAsks } = show(withCore, { sessions: [away, session("s2", "idle")] });
+    await settle();
+    trayAsks();
+    await settle();
+    within(view.getByRole("dialog", { name: "Update and restart Feresa?" })).getByText(
+      `Running now: 1 terminal. ${RESTART_BODY}`,
+    );
   });
 
   it("a_core_that_will_not_stop_puts_the_old_programs_back", async () => {
@@ -1057,6 +1068,26 @@ describe("an update with pages open", () => {
     const { steps, updates, stage, conn } = await leftUntilQuiet("Chat");
     stage(seamless);
     onSwap(updates, () => conn.emit("session.changed", session("s1", "running")));
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(steps).toEqual(["settled", "swap with core", "handover", "take over"]);
+  });
+
+  it("a_handover_left_until_quiet_waits_for_a_delete_under_way", async () => {
+    const { steps, view, stage, conn } = await leftUntilQuiet("Chat");
+    stage(seamless);
+    const request = conn.request.bind(conn);
+    let done!: () => void;
+    conn.request = (async (method: string, params: never) => {
+      if (method === "session.delete") await new Promise<void>((resolve) => (done = resolve));
+      return request(method as "session.delete", params);
+    }) as typeof conn.request;
+    fireEvent.contextMenu(view.getByRole("option", { name: /Session s2/ }));
+    fireEvent.click(view.getByRole("menuitem", { name: "Delete session" }));
+    fireEvent.click(within(view.getByRole("dialog")).getByRole("button", { name: "Delete session" }));
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(steps).toEqual(["settled"]);
+    view.getByText("Update waits until nothing is running");
+    done();
     await vi.advanceTimersByTimeAsync(2_000);
     expect(steps).toEqual(["settled", "swap with core", "handover", "take over"]);
   });

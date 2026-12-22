@@ -7,19 +7,24 @@
 //! command and starts a background agent that ends `FAKE_CLAUDE_TASK_MS` (20,000) after it
 //! started. The turn ends at `N` once the answer has come. The command goes through the hooks the
 //! host registered in `initialize`: a refusal is its failed result, and text a hook adds shows in
-//! the answer as `told: <text>`. `compact slowly` compacts the
-//! conversation, which takes 40 intervals. `draft an issue` calls `draft_issue` on the `feresa`
+//! the answer as `told: <text>`. `compact slowly` compacts the conversation, which takes 40
+//! intervals, or N with `compact slowly N`. `draft an issue` calls `draft_issue` on the `feresa`
 //! server of `--mcp-config`, as Claude Code would, and shows the call and its answer;
 //! `propose a batch` calls `propose_issue_batch` there with issues 1 and 2, and
-//! `finish the session` calls `finish_session`. `say` and a text is answered with that text. Any
-//! other message is answered `ok`, as is the turn a resumed process carries on by itself. Messages
-//! sent during a turn wait for it.
+//! `move to <device> [wait|stop]` calls `move_session` there, and `finish the session` calls
+//! `finish_session`. `say` and a text is answered with that text. Any other message is answered
+//! `ok`, as is the turn a resumed process carries on by itself, which starts before the answer to
+//! `initialize`. Messages sent during a turn wait for it, and are lost when the process is killed.
 //!
 //! `-p` starts with an `init` line on the subscription, then answers the title call with a title,
 //! and the issue writer's call (`--json-schema`) with a fixed issue labelled `bug`, `auth` and one
 //! label no project has. A description with `take your time` waits a minute first; one with
 //! `fail to write` fails as a signed-out Claude Code does. A first message or description with
 //! `bill an api key` says it runs on an API key and then waits a minute.
+//!
+//! `auth status` answers signed in, with a made-up account. With `FAKE_CLAUDE_PROJECTS_DIR` set,
+//! that is where it says conversations are, each is written there as Claude Code does, and one
+//! that is not there under the working folder's name cannot be resumed.
 
 #![expect(
     clippy::disallowed_methods,
@@ -27,12 +32,15 @@
 )]
 
 use std::collections::VecDeque;
+use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitCode, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use feresa_protocol::{BATCH_TOOL, DRAFT_TOOL, FINISH_TOOL, MCP_SERVER};
+use feresa_agents::claude::folder_name;
+use feresa_protocol::{BATCH_TOOL, DRAFT_TOOL, FINISH_TOOL, MCP_SERVER, MOVE_TOOL};
 use serde_json::{Value, json};
 
 const VERSION: &str = "2.1.999";
@@ -64,6 +72,9 @@ fn main() -> ExitCode {
         println!("{VERSION} (Claude Code)");
         return ExitCode::SUCCESS;
     }
+    if args.starts_with(&["auth".into(), "status".into()]) {
+        return auth_status();
+    }
     if args.iter().any(|a| a == "-p") {
         // `-p` takes the whole prompt before it answers.
         let mut prompt = String::new();
@@ -88,6 +99,13 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let lines = read_lines();
+    if let Some(id) = arg(&args, "--resume")
+        && transcript(id).is_some_and(|file| !file.is_file())
+    {
+        // It says so once it is spoken to.
+        let _ = lines.recv();
+        return refuse_to_resume(id);
+    }
     let mut fake = Fake::new(&args);
     loop {
         let got = match fake.next_due() {
@@ -101,6 +119,55 @@ fn main() -> ExitCode {
         }
         fake.run_due(Instant::now());
     }
+}
+
+fn projects_dir() -> Option<PathBuf> {
+    std::env::var_os("FAKE_CLAUDE_PROJECTS_DIR")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Where the conversation is kept; `None` when none are.
+fn transcript(id: &str) -> Option<PathBuf> {
+    let cwd = std::env::current_dir().ok()?;
+    let folder = projects_dir()?.join(folder_name(&cwd));
+    Some(folder.join(format!("{id}.jsonl")))
+}
+
+fn auth_status() -> ExitCode {
+    let nowhere = || std::env::temp_dir().join("feresa-fake-claude-projects");
+    let status = json!({
+        "loggedIn": true,
+        "authMethod": "claude.ai",
+        "apiProvider": "firstParty",
+        "email": "fake@example.com",
+        "orgName": "Fake organization",
+        "subscriptionType": "max",
+        "projectsDirectory": projects_dir().unwrap_or_else(nowhere),
+    });
+    println!("{status:#}");
+    ExitCode::SUCCESS
+}
+
+fn refuse_to_resume(id: &str) -> ExitCode {
+    let why = format!("No conversation found with session ID: {id}");
+    emit(&json!({
+        "type": "result",
+        "subtype": "error_during_execution",
+        "duration_ms": 0,
+        "duration_api_ms": 0,
+        "is_error": true,
+        "num_turns": 0,
+        "stop_reason": null,
+        "session_id": id,
+        "total_cost_usd": 0,
+        "usage": usage(0),
+        "modelUsage": {},
+        "permission_denials": [],
+        "errors": [why],
+    }));
+    eprintln!("{why}");
+    ExitCode::from(1)
 }
 
 /// The rest of the issue writer's run as `--output-format stream-json --verbose` prints it: the
@@ -247,11 +314,34 @@ fn exchange(
     serde_json::from_str(&line).map_err(io::Error::other)
 }
 
+/// How many intervals `compact slowly` takes.
+fn compaction(text: &str) -> Option<u32> {
+    let text = text.trim().to_ascii_lowercase();
+    match text.strip_prefix("compact slowly")?.trim() {
+        "" => Some(COMPACT_TICKS),
+        ticks => ticks.parse().ok(),
+    }
+}
+
 /// `count to 30 slowly` gives 30.
 fn count_to(text: &str) -> Option<u64> {
     let text = text.trim().to_lowercase();
     let n = text.strip_prefix("count to ")?.strip_suffix(" slowly")?;
     n.trim().parse().ok().filter(|&n| n > 0)
+}
+
+/// What `move to Mac mini stop` calls `move_session` with.
+fn move_to(text: &str) -> Option<Value> {
+    let (asked, rest) = text.trim().split_at_checked("move to ".len())?;
+    if !asked.eq_ignore_ascii_case("move to ") {
+        return None;
+    }
+    Some(match rest.rsplit_once(' ') {
+        Some((device, running @ ("wait" | "stop"))) => {
+            json!({"device": device, "running": running})
+        }
+        _ => json!({"device": rest}),
+    })
 }
 
 fn text_of(content: &Value) -> String {
@@ -415,6 +505,29 @@ impl Fake {
         times.min()
     }
 
+    /// Adds a line to the conversation's file.
+    fn remember(&self, role: &str, uuid: &str, text: &str) {
+        let Some(file) = transcript(&self.session) else {
+            return;
+        };
+        let line = json!({
+            "type": role,
+            "uuid": uuid,
+            "sessionId": self.session,
+            "cwd": std::env::current_dir().unwrap_or_default(),
+            "version": VERSION,
+            "message": {"role": role, "content": text},
+        });
+        let written = file
+            .parent()
+            .map_or(Ok(()), fs::create_dir_all)
+            .and_then(|()| File::options().create(true).append(true).open(&file))
+            .and_then(|mut file| writeln!(file, "{line}"));
+        if let Err(err) = written {
+            eprintln!("cannot write {}: {err}", file.display());
+        }
+    }
+
     fn line(&mut self, line: &str) {
         let Ok(line) = serde_json::from_str::<Value>(line) else {
             return;
@@ -465,7 +578,10 @@ impl Fake {
                 "pid": std::process::id(),
                 "claude_code_version": VERSION,
             }),
-            "interrupt" => json!({"still_queued": []}),
+            "interrupt" => {
+                let queued: Vec<&str> = self.queued.iter().map(|m| m.uuid.as_str()).collect();
+                json!({"still_queued": queued})
+            }
             "set_model" => {
                 self.model = field("model");
                 json!({"model": self.model})
@@ -484,6 +600,13 @@ impl Fake {
             }),
             _ => json!({}),
         };
+        if subtype == "initialize" && std::mem::take(&mut self.resume_turn) {
+            let uuid = uuid::Uuid::now_v7().to_string();
+            self.begin(Message {
+                uuid,
+                text: String::new(),
+            });
+        }
         emit(&json!({
             "type": "control_response",
             "response": {
@@ -493,13 +616,6 @@ impl Fake {
             },
         }));
         match subtype {
-            "initialize" if std::mem::take(&mut self.resume_turn) => {
-                let uuid = uuid::Uuid::now_v7().to_string();
-                self.begin(Message {
-                    uuid,
-                    text: String::new(),
-                });
-            }
             "set_permission_mode" => emit(&json!({
                 "type": "system",
                 "subtype": "status",
@@ -539,6 +655,10 @@ impl Fake {
             "user_message_uuids": [message.uuid],
             "session_id": self.session,
         }));
+        // A turn carried on by itself has no message of its own.
+        if !message.text.is_empty() {
+            self.remember("user", &message.uuid, &message.text);
+        }
         let turn = Turn {
             uuid: message.uuid,
             message_id: self.id("msg"),
@@ -560,14 +680,20 @@ impl Fake {
             "index": 0,
             "content_block": {"type": "text", "text": ""},
         })));
-        if message.text.trim().eq_ignore_ascii_case("compact slowly") {
+        if let Some(ticks) = compaction(&message.text) {
             emit(&json!({
                 "type": "system",
                 "subtype": "status",
                 "status": "compacting",
                 "session_id": self.session,
             }));
-            self.compact = Some((turn, Instant::now() + self.interval * COMPACT_TICKS));
+            self.compact = Some((turn, Instant::now() + self.interval * ticks));
+            return;
+        }
+        if let Some(input) = move_to(&message.text) {
+            self.call_feresa(MOVE_TOOL, input);
+            self.delta("Asked.");
+            self.end_turn(&turn, "Asked.", false);
             return;
         }
         match count_to(&message.text) {
@@ -971,6 +1097,7 @@ impl Fake {
     fn end_turn(&mut self, turn: &Turn, text: &str, stopped: bool) {
         let output_tokens = text.lines().count() as u64 + 1;
         if !text.is_empty() {
+            self.remember("assistant", &turn.message_id, text);
             emit(&json!({
                 "type": "assistant",
                 "message": {

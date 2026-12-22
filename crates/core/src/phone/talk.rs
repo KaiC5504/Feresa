@@ -507,9 +507,11 @@ impl Talk {
                 for open in self.chats.values_mut() {
                     if let Open::Ready(chat) = open
                         && chat.place.session_id == session.id.0
-                        && chat.place.session_title != session.title
+                        && (chat.place.session_title != session.title
+                            || chat.place.runs != session.place)
                     {
                         chat.place.session_title.clone_from(&session.title);
+                        chat.place.runs.clone_from(&session.place);
                         chat.changed = true;
                         self.due.get_or_insert_with(|| Instant::now() + GATHER);
                     }

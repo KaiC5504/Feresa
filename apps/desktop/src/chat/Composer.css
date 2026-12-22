@@ -36,6 +36,11 @@
   outline-offset: -1px;
 }
 
+/* Closed while the session is moving: what is in it stays, dimmed. */
+.composer-off > :not(.composer-locked) {
+  opacity: 0.5;
+}
+
 .composer-drop {
   position: absolute;
   inset: 0;
@@ -81,8 +86,14 @@
   color: var(--text-2);
 }
 
+.composer-locked {
+  padding: 5px 8px 0;
+  color: var(--text-2);
+}
+
 .composer-images,
 .composer-files,
+.composer-locked,
 .composer-problem {
   grid-column: 1 / -1;
 }
