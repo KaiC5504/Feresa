@@ -961,6 +961,186 @@ async fn deleting_refuses_uncommitted_work_unless_forced() {
 }
 
 #[tokio::test]
+async fn a_session_whose_branch_was_renamed_deletes() {
+    let core = TestCore::start().await;
+    let folders = tempfile::tempdir().unwrap();
+    let mut client = core.client().await;
+    let repo = repo_with_a_commit(folders.path(), "app").await;
+    let project = client.add_project(&repo).await.unwrap();
+    let session = worktree_session(&mut client, &project.id).await;
+    let workdir = PathBuf::from(&session.workdir);
+    git(&workdir, &["branch", "-m", "feat/renamed"]).await;
+
+    let check = delete_check(&mut client, &session.id).await;
+    assert_eq!(check.branch, "feat/renamed");
+    let known = listed(&mut client, &session.id).await;
+    assert_eq!(known.branch.as_deref(), Some("feat/renamed"));
+    client
+        .call::<SessionDelete>(SessionDeleteParams {
+            session_id: session.id.clone(),
+            delete_branch: false,
+            force: false,
+        })
+        .await
+        .unwrap();
+    assert!(!workdir.exists());
+    assert!(git_says(&repo, &["show-ref", "--verify", "refs/heads/feat/renamed"]).is_some());
+    let left = client
+        .call::<SessionList>(SessionListParams { project_id: None })
+        .await
+        .unwrap();
+    assert!(left.iter().all(|s| s.id != session.id));
+    core.stop().await;
+}
+
+#[tokio::test]
+async fn a_session_whose_project_folder_is_gone_deletes_once_forced() {
+    let core = TestCore::start().await;
+    let folders = tempfile::tempdir().unwrap();
+    let mut client = core.client().await;
+    let repo = repo_with_a_commit(folders.path(), "app").await;
+    let project = client.add_project(&repo).await.unwrap();
+    let session = worktree_session(&mut client, &project.id).await;
+    std::fs::rename(&repo, folders.path().join("moved")).unwrap();
+
+    let delete = |force| SessionDeleteParams {
+        session_id: session.id.clone(),
+        delete_branch: false,
+        force,
+    };
+    let refused = assert_code(
+        client.call::<SessionDelete>(delete(false)).await,
+        ErrorCode::Unavailable,
+    );
+    assert!(
+        refused.message.contains(&session.workdir),
+        "{}",
+        refused.message
+    );
+    client.call::<SessionDelete>(delete(true)).await.unwrap();
+    assert!(!Path::new(&session.workdir).exists());
+    core.stop().await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_folder_a_program_holds_does_not_keep_the_session_and_goes_later() {
+    let dir = tempfile::tempdir().unwrap();
+    let folders = tempfile::tempdir().unwrap();
+    let config = || CoreConfig::new(dir.path().to_path_buf(), true);
+    let first = start(config(), base_router()).await.unwrap();
+    let mut a = client(first.port, &first.token).await;
+    let repo = repo_with_a_commit(folders.path(), "app").await;
+    let project = a.add_project(&repo).await.unwrap();
+    let session = worktree_session(&mut a, &project.id).await;
+    let workdir = PathBuf::from(&session.workdir);
+    let mut sitter = tokio::process::Command::new("ping")
+        .args(["-n", "60", "127.0.0.1"])
+        .current_dir(&workdir)
+        .stdout(std::process::Stdio::null())
+        .creation_flags(0x0800_0000)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+
+    a.call::<SessionDelete>(SessionDeleteParams {
+        session_id: session.id.clone(),
+        delete_branch: true,
+        force: false,
+    })
+    .await
+    .unwrap();
+    let left = a
+        .call::<SessionList>(SessionListParams { project_id: None })
+        .await
+        .unwrap();
+    assert!(left.is_empty());
+    assert!(workdir.exists());
+    drop(a);
+    first.stop(Stop::Quit).await;
+    sitter.kill().await.unwrap();
+
+    let second = start(config(), base_router()).await.unwrap();
+    for _ in 0..100 {
+        if !workdir.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(!workdir.exists());
+    second.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn a_folder_another_session_works_in_is_never_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let folders = tempfile::tempdir().unwrap();
+    let config = || CoreConfig::new(dir.path().to_path_buf(), true);
+    let first = start(config(), base_router()).await.unwrap();
+    let mut a = client(first.port, &first.token).await;
+    let repo = repo_with_a_commit(folders.path(), "app").await;
+    let project = a.add_project(&repo).await.unwrap();
+    let old = worktree_session(&mut a, &project.id).await;
+    let new = worktree_session(&mut a, &project.id).await;
+    let workdir = PathBuf::from(&new.workdir);
+    drop(a);
+    first.stop(Stop::Quit).await;
+    // The new session got the folder the old one had, which is also still waiting to be deleted.
+    std::fs::remove_file(workdir.join(".git")).unwrap();
+    {
+        let db = rusqlite::Connection::open(dir.path().join(feresa_core::DB_FILE)).unwrap();
+        db.execute(
+            "UPDATE sessions SET workdir = ?1 WHERE id = ?2",
+            [&new.workdir, &old.id.0],
+        )
+        .unwrap();
+        let waiting = json!([new.workdir]).to_string();
+        db.execute(
+            "INSERT INTO prefs (key, json) VALUES ('worktrees.leftover', ?1)",
+            [waiting],
+        )
+        .unwrap();
+    }
+
+    let second = start(config(), base_router()).await.unwrap();
+    let mut b = client(second.port, &second.token).await;
+    let check = b
+        .call::<SessionDeleteCheck>(SessionDeleteCheckParams {
+            session_id: old.id.clone(),
+        })
+        .await
+        .unwrap();
+    assert!(check.shared && check.worktree.is_none());
+    b.call::<SessionDelete>(SessionDeleteParams {
+        session_id: old.id.clone(),
+        delete_branch: true,
+        force: true,
+    })
+    .await
+    .unwrap();
+    let waiting = || {
+        let db = rusqlite::Connection::open(dir.path().join(feresa_core::DB_FILE)).unwrap();
+        db.query_row(
+            "SELECT count(*) FROM prefs WHERE key = 'worktrees.leftover'",
+            [],
+            |row| row.get::<_, u32>(0),
+        )
+        .unwrap()
+    };
+    for _ in 0..100 {
+        if waiting() == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(waiting(), 0);
+    assert!(workdir.exists());
+    assert_eq!(listed(&mut b, &new.id).await.id, new.id);
+    drop(b);
+    second.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
 async fn deleting_a_folder_session_never_touches_files() {
     let core = TestCore::start().await;
     let folders = tempfile::tempdir().unwrap();
@@ -1171,7 +1351,7 @@ async fn session_and_thread_records() {
             force: false,
         })
         .await;
-    assert_eq!(deleted.unwrap(), Empty {});
+    assert_eq!(deleted.unwrap(), SessionDeleted { branch_stays: None });
     assert_eq!(
         b.next_event::<OnSessionRemoved>().await,
         SessionRemoved {

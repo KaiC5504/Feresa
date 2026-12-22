@@ -850,7 +850,10 @@ export function App(props: {
               <DeleteWorktreeDialog
                 session={ask.session}
                 check={() => state.deleteCheck(ask.session.id)}
-                onDelete={(options) => state.deleteSession(ask.session.id, options)}
+                onDelete={async (options) => {
+                  const stays = await state.deleteSession(ask.session.id, options);
+                  if (stays !== undefined) notice.tell(stays);
+                }}
                 onClose={close}
               />
             );
@@ -900,7 +903,7 @@ export function App(props: {
                 title={`Delete “${ask.session.title}”?`}
                 body={`Its chats are removed from Feresa. ${KEPT}`}
                 action="Delete session"
-                onConfirm={() => state.deleteSession(ask.session.id)}
+                onConfirm={async () => void (await state.deleteSession(ask.session.id))}
                 onClose={close}
               />
             );
