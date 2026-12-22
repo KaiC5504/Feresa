@@ -1,0 +1,11 @@
+{
+  "method": "browser.bookmarks",
+  "params": {},
+  "result": [
+    {
+      "url": "http://localhost:5173/",
+      "title": "My app",
+      "created_ms": 1790000000000
+    }
+  ]
+}

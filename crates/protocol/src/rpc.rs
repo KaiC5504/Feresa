@@ -2,13 +2,15 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use ts_rs::TS;
 
 use crate::{
-    AgentKind, Changes, ContextReport, Decision, DeleteCheck, DraftCreateParams, DraftIdParams,
-    DraftUpdateParams, FileAttachment, FileDiff, GithubComment, GithubCommentParams, GithubCounts,
-    GithubCreateIssueParams, GithubCreatePrParams, GithubImageParams, GithubIssue,
-    GithubItemParams, GithubLink, GithubListParams, GithubMeta, GithubPage, GithubPrPreviewParams,
-    GithubProjectParams, GithubPull, GithubSetStateParams, GithubStatus, GithubSummary,
-    GithubSummaryParams, GithubWriteIssueParams, GithubWriteIssueStopParams, IssueDraft, Item,
-    ItemId, PrPreview, Project, ProjectId, Session, SessionId, SlashCommand, Terminal,
+    AgentKind, Bookmark, BrowserForgetParams, BrowserHistoryParams, BrowserSetBookmarkParams,
+    BrowserSuggestParams, BrowserVisitParams, Changes, ContextReport, Decision, DeleteCheck,
+    DownloadRecord, DraftCreateParams, DraftIdParams, DraftUpdateParams, FileAttachment, FileDiff,
+    GithubComment, GithubCommentParams, GithubCounts, GithubCreateIssueParams,
+    GithubCreatePrParams, GithubImageParams, GithubIssue, GithubItemParams, GithubLink,
+    GithubListParams, GithubMeta, GithubPage, GithubPrPreviewParams, GithubProjectParams,
+    GithubPull, GithubSetStateParams, GithubStatus, GithubSummary, GithubSummaryParams,
+    GithubWriteIssueParams, GithubWriteIssueStopParams, IssueDraft, Item, ItemId, PageSuggestion,
+    PageVisit, PrPreview, Project, ProjectId, Session, SessionId, SlashCommand, Terminal,
     TerminalAttach, TerminalId, TerminalOutput, TerminalRemoved, Thread, ThreadAlert, ThreadEvent,
     ThreadId, ThreadMeta, WrittenIssue,
 };
@@ -588,6 +590,24 @@ methods! {
     DraftDiscard = "draft.discard": DraftIdParams => IssueDraft;
     /// Posts the draft as it is now, edits included.
     DraftPost = "draft.post": DraftIdParams => IssueDraft;
+    /// A page visited again moves to the top of the history instead of being listed twice.
+    /// `about:`, `data:` and `blob:` pages and addresses over 4096 bytes are not kept, here or as
+    /// bookmarks, and titles are cut to 300 characters.
+    BrowserVisit = "browser.visit": BrowserVisitParams => Empty;
+    /// The last 90 days, newest first.
+    BrowserHistory = "browser.history": BrowserHistoryParams => Vec<PageVisit>;
+    /// Bookmarks first, then the most visited pages; an empty query matches every page. A bookmark
+    /// is also found by the title its page was last visited under.
+    BrowserSuggest = "browser.suggest": BrowserSuggestParams => Vec<PageSuggestion>;
+    /// Bookmarks stay.
+    BrowserForget = "browser.forget": BrowserForgetParams => Empty;
+    /// Oldest first.
+    BrowserBookmarks = "browser.bookmarks": Empty => Vec<Bookmark>;
+    BrowserSetBookmark = "browser.set_bookmark": BrowserSetBookmarkParams => Vec<Bookmark>;
+    /// The last 90 days, newest first.
+    BrowserDownloads = "browser.downloads": Empty => Vec<DownloadRecord>;
+    /// Always kept; a `data:` address or one over 4096 bytes is kept as only its scheme.
+    BrowserAddDownload = "browser.add_download": DownloadRecord => Empty;
 }
 
 pub(crate) trait EventVisitor {
