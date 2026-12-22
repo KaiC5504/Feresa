@@ -893,31 +893,109 @@ describe("an update with pages open", () => {
     expect(steps).toEqual(["settled", "swap with core", "shutdown", "take over"]);
   });
 
-  /** Refuses as the shell does: a swap that would cost the owner more than was offered. */
-  function refuseHarsherThanOffered(updates: UpdateShell, staged: UpdateReady) {
+  const REFUSED = "The update changed since it was offered. Look at it again, then update.";
+  /** Refuses as the shell does: a swap that would cost the owner more than was offered, saying what is staged. */
+  function refuseHarsherThanOffered({ updates, stage }: Pick<ReturnType<typeof show>, "updates" | "stage">, staged: UpdateReady) {
     const swap = updates.swapUpdate;
     updates.swapUpdate = async (offered) => {
-      if (staged.with_core !== offered.with_core || (offered.seamless && !staged.seamless))
-        throw new Error("The update changed since it was offered. Look at it again, then update.");
+      if (staged.with_core !== offered.with_core || (offered.seamless && !staged.seamless)) {
+        stage(staged);
+        throw new Error(REFUSED);
+      }
       await swap(offered);
+    };
+  }
+  /** Runs `then` once, when the programs have been swapped. */
+  function onSwap(updates: UpdateShell, then: () => unknown) {
+    const swap = updates.swapUpdate;
+    updates.swapUpdate = async (offered) => {
+      await swap(offered);
+      updates.swapUpdate = swap;
+      await then();
     };
   }
 
   it("a_restart_left_until_quiet_goes_in_when_the_core_can_hand_over", async () => {
     const unseen = await leftUntilQuiet("Chat");
-    refuseHarsherThanOffered(unseen.updates, seamless);
+    refuseHarsherThanOffered(unseen, seamless);
     await vi.advanceTimersByTimeAsync(2_000);
     expect(unseen.steps).toEqual(["settled", "swap with core", "shutdown", "take over"]);
     cleanup();
     localStorage.clear();
 
-    // Told that it hands over, while it has to restart after all: a restart is what was agreed to.
     const told = await leftUntilQuiet("Chat");
-    refuseHarsherThanOffered(told.updates, withCore);
     told.stage(seamless);
-    await vi.advanceTimersByTimeAsync(2_500);
-    expect(told.steps).toEqual(["settled", "swap with core", "shutdown", "take over"]);
-    expect(told.view.queryByRole("alert")).toBeNull();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(told.steps).toEqual(["settled", "swap with core", "handover", "take over"]);
+  });
+
+  it("a_restart_left_until_quiet_that_was_heard_of_as_a_handover_goes_in_at_the_next_look", async () => {
+    const app = await leftUntilQuiet("Chat");
+    refuseHarsherThanOffered(app, withCore);
+    app.stage(seamless);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(app.steps).toEqual(["settled"]);
+    expect(app.view.queryByRole("alert")).toBeNull();
+    app.view.getByText("Update waits until nothing is running");
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(app.steps).toEqual(["settled", "swap with core", "shutdown", "take over"]);
+    expect(app.view.queryByRole("alert")).toBeNull();
+  });
+
+  it("a_build_refused_twice_or_for_another_reason_gives_up_and_says_why", async () => {
+    const twice = await leftUntilQuiet("Chat");
+    const tries = vi.fn();
+    twice.updates.swapUpdate = async () => {
+      tries();
+      twice.stage(withCore);
+      // Offered as a handover again before the next look.
+      setTimeout(() => twice.stage(seamless), 500);
+      throw new Error(REFUSED);
+    };
+    twice.stage(seamless);
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(tries).toHaveBeenCalledTimes(2);
+    within(twice.view.getByRole("alert")).getByText(`Feresa could not update. ${REFUSED}`);
+    cleanup();
+    localStorage.clear();
+
+    const full = await leftUntilQuiet("Chat");
+    full.stage(seamless);
+    full.updates.swapUpdate = async () => {
+      throw new Error("The data could not be backed up.");
+    };
+    await vi.advanceTimersByTimeAsync(2_000);
+    within(full.view.getByRole("alert")).getByText("Feresa could not update. The data could not be backed up.");
+    within(full.view.getByRole("status")).getByText("Update ready");
+  });
+
+  it("an_agent_or_a_terminal_started_during_the_swap_calls_a_restart_off", async () => {
+    const { steps, view, updates, conn } = await leftUntilQuiet("Chat");
+    onSwap(updates, () => conn.emit("session.changed", session("s1", "running")));
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(steps).toEqual(["settled", "swap with core", "undo"]);
+    view.getByText("Update waits until nothing is running");
+
+    let terminal = "";
+    onSwap(updates, async () => {
+      terminal = (await conn.request("terminal.create", { session_id: "s2" })).id;
+    });
+    conn.emit("session.changed", session("s1", "idle"));
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(steps).toEqual(["settled", "swap with core", "undo", "swap with core", "undo"]);
+    expect(view.queryByRole("alert")).toBeNull();
+
+    await conn.request("terminal.close", { terminal_id: terminal });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(steps.slice(5)).toEqual(["swap with core", "shutdown", "take over"]);
+  });
+
+  it("an_agent_started_during_the_swap_is_handed_over", async () => {
+    const { steps, updates, stage, conn } = await leftUntilQuiet("Chat");
+    stage(seamless);
+    onSwap(updates, () => conn.emit("session.changed", session("s1", "running")));
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(steps).toEqual(["settled", "swap with core", "handover", "take over"]);
   });
 
   it("a_restart_agreed_to_asks_nothing_more_when_the_core_can_hand_over", async () => {

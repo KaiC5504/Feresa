@@ -2,7 +2,7 @@ import { type Accessor, createEffect, createMemo, createSignal, on, onCleanup } 
 import { type Connection, RpcFailure } from "../client/connection";
 import type { Attempt } from "../flows/Notice";
 import { detectHost, type UpdateReady, type UpdateShell } from "../shell/host";
-import type { AppState } from "./app";
+import { type AppState, messageOf } from "./app";
 import { type Activity, createActivity, quiet } from "./idle";
 import { within } from "./within";
 
@@ -107,6 +107,9 @@ export interface Updater {
 const covers = (agreed: UpdateReady, now: UpdateReady) =>
   agreed.with_core === now.with_core && (now.seamless || !agreed.seamless);
 
+/** The staged programs were not put in place, so nothing has changed. */
+class NotSwapped extends Error {}
+
 /** What a core from before protocol 4 answers to `core.handover`. */
 function unknownMethod(error: unknown): boolean {
   return error instanceof RpcFailure && error.code === "bad_request" && error.message.startsWith("Unknown method");
@@ -188,13 +191,15 @@ export function createUpdater(
   const heldByPages = () => overdue() && heldByPageAlone();
 
   /** `calledOff` is asked once the programs are swapped; false when it was. */
-  async function apply(offered: UpdateReady, takeOver: boolean, calledOff = () => false): Promise<boolean> {
+  async function apply(offered: UpdateReady, takeOver: boolean, calledOff?: () => boolean | Promise<boolean>): Promise<boolean> {
     const { with_core: withCore, seamless } = offered;
     // A core that cannot be asked to stop would still hold the data folder when the new one starts.
     if (withCore && conn.state() !== "open")
       throw new Error("Feresa's core is not answering. Update once it is back.");
-    await shell.swapUpdate(offered);
-    if (calledOff()) {
+    await shell.swapUpdate(offered).catch((error: unknown) => {
+      throw new NotSwapped(messageOf(error));
+    });
+    if (calledOff !== undefined && (await calledOff())) {
       await shell.undoUpdate();
       return false;
     }
@@ -295,6 +300,18 @@ export function createUpdater(
     return runningSummary(agents, terminals);
   }
 
+  /** The build the shell refused while this waits, as it turned out to restart the core. */
+  let refusedBuild: number | undefined;
+  /** Whether the next look can offer what the shell has now; a second refusal of one build ends the wait. */
+  async function refusedForItsKind(build: UpdateReady): Promise<boolean> {
+    if (refusedBuild === build.built_ms) return false;
+    const now = await shell.updateStatus().catch(() => null);
+    if (now === null || !now.with_core || covers(build, now)) return false;
+    refusedBuild = build.built_ms;
+    setReady(now);
+    return true;
+  }
+
   async function updateIfQuiet() {
     const quietNow = async () => (await running()) === "";
     setNothingRuns(await quietNow());
@@ -303,12 +320,13 @@ export function createUpdater(
     if (!(await quietNow())) return;
     const build = ready();
     if (applying || held() || !waitingForQuiet() || build?.with_core !== true) return;
-    // A restart is what was agreed to, and what the shell never refuses; with nothing running it interrupts nothing.
-    const offered = { ...build, seamless: false };
+    // The swap checks files and backs up the data, long enough for an agent or terminal to start.
+    const calledOff = async () => (!build.seamless && !(await quietNow())) || held();
     await attempt("Feresa could not update.", async () => {
       try {
-        if (await once(() => apply(offered, failedBuild() === undefined, held))) setWaitingForQuiet(false);
+        if (await once(() => apply(build, failedBuild() === undefined, calledOff))) setWaitingForQuiet(false);
       } catch (error) {
+        if (error instanceof NotSwapped && (await refusedForItsKind(build))) return;
         setWaitingForQuiet(false);
         throw error;
       }
@@ -332,6 +350,7 @@ export function createUpdater(
     waitingForQuiet,
     waitForQuiet() {
       setNothingRuns(false);
+      refusedBuild = undefined;
       setWaitingForQuiet(true);
     },
     running,
