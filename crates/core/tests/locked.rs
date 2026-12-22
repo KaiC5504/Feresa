@@ -9,10 +9,13 @@
 mod common;
 
 use std::collections::VecDeque;
+use std::future::poll_fn;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::Command;
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 
 use feresa_agents::claude::SpawnTag;
@@ -179,6 +182,12 @@ impl AgentDriver for ScriptedDriver {
 enum Claude {
     Scripted(Arc<ScriptedDriver>),
     Fake(Install),
+    /// Looked for as a chat needs it, and found once `found` gives a permit.
+    Sought {
+        driver: Arc<ScriptedDriver>,
+        looking: Arc<Semaphore>,
+        found: Arc<Semaphore>,
+    },
 }
 
 /// A data folder with one session in a project on GitHub, and the host that outlives each core,
@@ -202,6 +211,23 @@ struct Script {
 }
 
 impl Script {
+    fn new() -> (Arc<ScriptedDriver>, Script) {
+        let (starts, agents) = mpsc::unbounded_channel();
+        let gate = Arc::new(Semaphore::new(1000));
+        let asked = Arc::new(Semaphore::new(0));
+        let driver = Arc::new(ScriptedDriver {
+            starts,
+            gate: gate.clone(),
+            asked: asked.clone(),
+        });
+        let script = Script {
+            agents,
+            gate,
+            asked,
+        };
+        (driver, script)
+    }
+
     async fn agent(&mut self) -> Agent {
         tokio::time::timeout(TIMEOUT, self.agents.recv())
             .await
@@ -220,20 +246,8 @@ impl Lab {
     }
 
     async fn scripted_with(idle_timeout: Duration) -> (Lab, Script, RunningCore, Client) {
-        let (starts, agents) = mpsc::unbounded_channel();
-        let gate = Arc::new(Semaphore::new(1000));
-        let asked = Arc::new(Semaphore::new(0));
-        let driver = Arc::new(ScriptedDriver {
-            starts,
-            gate: gate.clone(),
-            asked: asked.clone(),
-        });
+        let (driver, script) = Script::new();
         let (lab, running, client) = Lab::with(Claude::Scripted(driver), idle_timeout).await;
-        let script = Script {
-            agents,
-            gate,
-            asked,
-        };
         (lab, script, running, client)
     }
 
@@ -322,6 +336,21 @@ impl Lab {
                 install: install.clone(),
                 host: self.host.clone(),
             })),
+            Claude::Sought {
+                driver,
+                looking,
+                found,
+            } => {
+                let (driver, looking, found) = (driver.clone(), looking.clone(), found.clone());
+                config.drivers.find_with(move |_| {
+                    let (driver, found) = (driver.clone(), found.clone());
+                    looking.add_permits(1);
+                    Box::pin(async move {
+                        found.acquire().await.unwrap().forget();
+                        Some(driver as Arc<dyn AgentDriver>)
+                    })
+                });
+            }
         }
         start(config, base_router()).await.unwrap()
     }
@@ -411,6 +440,20 @@ fn git(folder: &Path, args: &[&str]) {
         "git {args:?}: {}",
         String::from_utf8_lossy(&done.stderr)
     );
+}
+
+/// Polls once, then returns when it is woken to be polled again.
+async fn poll_once<F: Future>(mut future: Pin<&mut F>) {
+    let mut polled = false;
+    poll_fn(|cx| {
+        if polled {
+            return Poll::Ready(());
+        }
+        polled = true;
+        assert!(future.as_mut().poll(cx).is_pending());
+        Poll::Pending
+    })
+    .await;
 }
 
 async fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
@@ -831,25 +874,33 @@ async fn an_agent_and_a_shell_left_running_in_a_locked_session_are_ended_by_the_
     running.stop(Stop::Quit).await;
 }
 
-/// The core has only just started, and may not have loaded the chat yet.
+/// The core has only just started and has not loaded the chat, which holds its agent.
 #[tokio::test]
 async fn freeze_ends_an_agent_the_core_has_not_taken_back_yet() {
     let (lab, running, mut client) = Lab::fake().await;
-    client.send(&lab.thread, "count to 500 slowly").await;
+    client.send(&lab.thread, "Say ok").await;
     client
-        .chat_until(&lab.thread, "the count starts", |chat| {
-            chat.thread.status == ThreadStatus::Running
+        .chat_until(&lab.thread, "the turn ends", |chat| {
+            chat.thread.status == ThreadStatus::Idle && chat.thread.agent_session_id.is_some()
         })
         .await;
-    client.terminal(&lab.session).await;
     lab.put(&running, moving()).await;
     running.stop(Stop::Handover).await;
-    assert_eq!(lab.children_alive(), 2);
+    assert_eq!(lab.agents_alive(), 1);
 
     let running = lab.start().await;
-    let frozen = lab.freeze(&running).await.unwrap();
-    assert_eq!(lab.children_alive(), 0);
-    assert!(frozen[0].cut_off);
+    let live = |put: Option<_>| {
+        let mut live = running.core.live.lock().unwrap();
+        std::mem::replace(&mut live.as_mut().unwrap().chats, put.unwrap_or_default())
+    };
+    // Hidden while the core looks for the chats to load.
+    let left = live(None);
+    assert_eq!(left.len(), 1);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    live(Some(left));
+    assert_eq!(lab.agents_alive(), 1);
+    assert!(!lab.freeze(&running).await.unwrap()[0].cut_off);
+    assert_eq!(lab.agents_alive(), 0);
     running.stop(Stop::Quit).await;
 }
 
@@ -969,6 +1020,35 @@ async fn an_agent_starting_as_the_session_is_locked_is_ended() {
     running.stop(Stop::Quit).await;
 }
 
+/// Looking for the program, or waiting for its update, can take long enough for a lock.
+#[tokio::test]
+async fn a_session_locked_while_a_start_is_prepared_starts_no_agent() {
+    let (driver, mut script) = Script::new();
+    let (looking, found) = (Arc::new(Semaphore::new(0)), Arc::new(Semaphore::new(0)));
+    let claude = Claude::Sought {
+        driver,
+        looking: looking.clone(),
+        found: found.clone(),
+    };
+    let (lab, running, mut client) = Lab::with(claude, Duration::from_secs(1800)).await;
+    let thread = lab.thread.clone();
+    let warming = tokio::spawn(async move {
+        client
+            .call::<ThreadPrewarm>(ThreadPrewarmParams { thread_id: thread })
+            .await
+    });
+    looking.acquire().await.unwrap().forget();
+    lab.put(&running, moving()).await;
+    let freezing = lab.freezing(&running);
+    found.add_permits(1);
+    assert!(!freezing.await.unwrap().unwrap()[0].cut_off);
+    let err = warming.await.unwrap().unwrap_err();
+    assert_eq!(err.code, ErrorCode::Conflict);
+    assert_eq!(err.message, "This session is moving to Laptop.");
+    script.no_new_agent();
+    running.stop(Stop::Quit).await;
+}
+
 /// An idle agent that was let go has a few seconds to leave, with no chat holding it.
 #[tokio::test]
 async fn freeze_waits_for_an_agent_let_go_before_it() {
@@ -1036,6 +1116,51 @@ async fn queued_messages_stay_queued_through_a_freeze() {
     assert_eq!(queued(&items, &waiting), Some(true));
     let chat = client.open(&lab.thread).await;
     assert_eq!(chat.items, items);
+    running.stop(Stop::Quit).await;
+}
+
+/// What an agent has said by the time its chat is told to freeze still counts. The chat takes
+/// the two in either order, so several are tried at once.
+#[tokio::test]
+async fn freeze_takes_in_what_the_agents_have_said_already() {
+    let (lab, mut script, running, mut client) = Lab::scripted().await;
+    let mut chats = Vec::new();
+    for _ in 0..8 {
+        let thread = lab.new_thread(&mut client).await;
+        client.send(&thread, "Take your time").await;
+        let agent = script.agent().await;
+        agent.turn_starts().await;
+        let behind = client.send(&thread, "And then this").await;
+        chats.push((thread, behind, agent));
+    }
+    lab.put(&running, moving()).await;
+
+    let mut freezing = Box::pin(lab.freeze(&running));
+    // Two reads of the database, and the third poll tells the chats, which run only after it.
+    for _ in 0..2 {
+        poll_once(freezing.as_mut()).await;
+    }
+    poll_fn(|cx| {
+        assert!(freezing.as_mut().poll(cx).is_pending());
+        for (_, behind, agent) in &chats {
+            agent
+                .output
+                .try_send(Output::Taken(behind.clone()))
+                .unwrap();
+        }
+        Poll::Ready(())
+    })
+    .await;
+    let agents = chats.into_iter().map(|(thread, behind, agent)| {
+        agent.obey();
+        (thread, behind)
+    });
+    let taken: Vec<_> = agents.collect();
+    freezing.await.unwrap();
+    for (thread, behind) in taken {
+        let chat = client.open(&thread).await;
+        assert_eq!(queued(&chat.items, &behind), Some(false));
+    }
     running.stop(Stop::Quit).await;
 }
 
