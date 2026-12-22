@@ -35,7 +35,7 @@ jobs:
           TOKEN: ${{ github.token }}
         run: |
           git init -q . || exit /b 1
-          git -c protocol.version=2 -c "http.extraheader=Authorization: bearer %TOKEN%" fetch -q --no-tags --depth=1 %GITHUB_SERVER_URL%/%GITHUB_REPOSITORY% %GITHUB_SHA% || exit /b 1
+          git -c protocol.version=2 fetch -q --no-tags --depth=1 https://x-access-token:%TOKEN%@github.com/%GITHUB_REPOSITORY% %GITHUB_SHA% || exit /b 1
           git -c advice.detachedHead=false checkout -q FETCH_HEAD || exit /b 1
       - name: Setup
         id: setup
@@ -79,15 +79,11 @@ jobs:
       fail-fast: false
       matrix:
         part: [1/3, 2/3, 3/3]
-    defaults:
-      run:
-        shell: cmd
-        working-directory: apps/desktop
     steps:
       - *checkout
       - name: Setup
         id: setup
-        working-directory: .
+        shell: cmd
         run: node tools/ci/setup.mjs web
       - &node
         uses: actions/setup-node@v7
@@ -103,11 +99,17 @@ jobs:
           key: ${{ steps.setup.outputs.key }}
       - name: npm ci
         if: steps.modules.outputs.cache-hit != 'true'
+        shell: cmd
+        working-directory: apps/desktop
         run: npm ci --no-audit --no-fund
       - name: Typecheck
         if: matrix.part == '1/3'
+        shell: cmd
+        working-directory: apps/desktop
         run: npm run typecheck
       - name: Interface tests
+        shell: cmd
+        working-directory: apps/desktop
         run: npm test -- --shard=${{ matrix.part }}
 
   passed:

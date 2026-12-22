@@ -31,7 +31,7 @@ jobs:
           TOKEN: ${{ github.token }}
         run: |
           git init -q . || exit /b 1
-          git -c protocol.version=2 -c "http.extraheader=Authorization: bearer %TOKEN%" fetch -q --no-tags --depth=1 %GITHUB_SERVER_URL%/%GITHUB_REPOSITORY% %GITHUB_SHA% || exit /b 1
+          git -c protocol.version=2 fetch -q --no-tags --depth=1 https://x-access-token:%TOKEN%@github.com/%GITHUB_REPOSITORY% %GITHUB_SHA% || exit /b 1
           git -c advice.detachedHead=false checkout -q FETCH_HEAD || exit /b 1
       - name: Setup
         id: setup
