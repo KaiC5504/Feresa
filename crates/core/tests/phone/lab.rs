@@ -105,6 +105,11 @@ impl Agent {
             .expect("the agent was dropped")
     }
 
+    /// Leaves once the core lets it go, which otherwise waits for it.
+    pub async fn leaves_when_let_go(mut self) {
+        while self.input.recv().await.is_some() {}
+    }
+
     pub fn has_no_answer(&mut self) {
         if let Ok(input) = self.input.try_recv() {
             panic!("the agent got {input:?}");
@@ -149,7 +154,13 @@ impl Lab {
 
     /// Another core on the same data folder, and a window on it.
     pub async fn restart(self) -> Lab {
+        self.restart_after(|_| {}).await
+    }
+
+    /// As `restart`, with something done to the data folder while no core runs on it.
+    pub async fn restart_after(self, meanwhile: impl FnOnce(&Path)) -> Lab {
         self.running.stop(Stop::Quit).await;
+        meanwhile(self.dir.path());
         let (starts, agents) = mpsc::unbounded_channel();
         let mut config = CoreConfig::new(self.dir.path().to_path_buf(), true);
         config.phone_net = PhoneNet::Local;
@@ -168,12 +179,17 @@ impl Lab {
     pub async fn chat(&mut self, title: &str) -> (Thread, Agent) {
         let thread = self.window.new_chat(&self.project.id, title).await;
         self.window.send(&thread.id, "go").await;
-        let mut agent = within("no agent was started", self.agents.recv())
-            .await
-            .unwrap();
+        let mut agent = self.agent().await;
         assert!(matches!(agent.answer().await, Input::Send { .. }));
         agent.begins("turn").await;
         (thread, agent)
+    }
+
+    /// The next agent the core starts.
+    pub async fn agent(&mut self) -> Agent {
+        within("no agent was started", self.agents.recv())
+            .await
+            .unwrap()
     }
 
     /// Shows a code and reads it off its picture.

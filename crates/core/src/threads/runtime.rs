@@ -15,7 +15,7 @@ use feresa_helper_protocol::read_tape;
 use feresa_protocol::{
     AgentKind, AlertKind, Compacted, ContextReport, Decision, Empty, FileAttachment, ImageInput,
     ImageRef, Item, ItemBody, ItemId, NoticeKind, OnSessionChanged, OnThreadAlert, OnThreadChanged,
-    OnThreadEvent, ProjectId, RpcError, SessionId, SlashCommand, Thread, ThreadAlert, ThreadEvent,
+    OnThreadEvent, ProjectId, RpcError, SessionId, SlashCommand, ThreadAlert, ThreadEvent,
     ThreadEventData, ThreadId, ThreadMeta, ThreadSendResult, ThreadSnapshot, ThreadState,
     ThreadStatus, TurnId, TurnOutcome,
 };
@@ -27,7 +27,7 @@ use tokio::time::Instant;
 use super::notices;
 use super::policy::{DEFAULT_TAIL, Idle, MAX_PAGE, MAX_RESUMES};
 use super::store::{self as thread_store, AgentPoint, Loaded, Storage};
-use super::{Answer, Command, Reply, Scope, lock};
+use super::{Answer, Command, Reply, Scope, Watched, lock};
 use crate::claude_update::{HOLD_MAX, Hold, newer};
 use crate::events::{Conn, ConnId, event_frame};
 use crate::handlers::{images, sessions as session_handlers};
@@ -199,9 +199,8 @@ fn refuse(
     commands.close();
     while let Ok(command) = commands.try_recv() {
         match command {
-            Command::Open { reply, .. } | Command::Watch { reply, .. } => {
-                drop(reply.send(Err(err.clone())))
-            }
+            Command::Open { reply, .. } => drop(reply.send(Err(err.clone()))),
+            Command::Watch { reply, .. } => drop(reply.send(Err(err.clone()))),
             Command::Items { reply, .. } => drop(reply.send(Err(err.clone()))),
             Command::Send { reply, .. } => drop(reply.send(Err(err.clone()))),
             Command::Context { reply } => drop(reply.send(Err(err.clone()))),
@@ -449,8 +448,17 @@ impl ThreadTask {
             Command::Open { conn, tail, reply } => {
                 let _ = reply.send(self.open(conn, tail).await);
             }
-            Command::Watch { conn, tail, reply } => {
-                let _ = reply.send(self.watch(conn, tail).await);
+            Command::Watch {
+                conn,
+                wanted,
+                reply,
+            } => {
+                self.watchers.insert(conn.id(), conn);
+                let items = self.state.items.iter().filter(|item| wanted(item));
+                let _ = reply.send(Ok(Watched {
+                    seq: self.state.seq,
+                    items: items.cloned().collect(),
+                }));
             }
             Command::Unsubscribe { conn } => {
                 self.subscribers.remove(&conn);
@@ -1192,33 +1200,17 @@ impl ThreadTask {
                 return Err(err);
             }
         };
-        Ok(self.snapshot(thread, tail.unwrap_or(DEFAULT_TAIL)))
-    }
-
-    async fn watch(&mut self, conn: Conn, tail: u32) -> Result<ThreadSnapshot, RpcError> {
-        let id = self.id.clone();
-        let thread = self
-            .core
-            .store
-            .call(move |db| threads::get(db, &id))
-            .await
-            .map_err(internal)?
-            .ok_or_else(|| not_found("That chat does not exist."))?;
-        self.watchers.insert(conn.id(), conn);
-        Ok(self.snapshot(thread, tail))
-    }
-
-    fn snapshot(&self, thread: Thread, tail: u32) -> ThreadSnapshot {
         let total = self.state.items.len();
-        let first = total.saturating_sub(tail.min(MAX_PAGE) as usize);
-        ThreadSnapshot {
+        let tail = tail.unwrap_or(DEFAULT_TAIL).min(MAX_PAGE);
+        let first = total.saturating_sub(tail as usize);
+        Ok(ThreadSnapshot {
             thread,
             seq: self.state.seq,
             total_items: total as u32,
             first_index: first as u32,
             items: self.state.items[first..].to_vec(),
             meta: self.state.meta.clone(),
-        }
+        })
     }
 
     fn items(&self, start: u32, limit: u32) -> Vec<Item> {

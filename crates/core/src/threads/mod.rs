@@ -102,12 +102,12 @@ pub(crate) enum Command {
         tail: Option<u32>,
         reply: Reply<ThreadSnapshot>,
     },
-    /// As `Open`, but nobody is looking at the chat: it is not marked read, and it still turns
-    /// unread by itself.
+    /// The connection gets every event from here on, as after `Open`, but nobody is looking at
+    /// the chat: it is not marked read, and it still turns unread by itself.
     Watch {
         conn: Conn,
-        tail: u32,
-        reply: Reply<ThreadSnapshot>,
+        wanted: Wanted,
+        reply: Reply<Watched>,
     },
     Unsubscribe {
         conn: ConnId,
@@ -181,6 +181,14 @@ pub(crate) enum Command {
     Handover {
         done: oneshot::Sender<()>,
     },
+}
+
+/// Which of a chat's items a watcher needs, wherever they are in it.
+pub(crate) type Wanted = Arc<dyn Fn(&Item) -> bool + Send + Sync>;
+
+pub(crate) struct Watched {
+    pub seq: u64,
+    pub items: Vec<Item>,
 }
 
 pub(crate) enum Answer {

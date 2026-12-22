@@ -37,8 +37,9 @@ pub enum Request {
     CloseChat {
         thread_id: String,
     },
-    /// Answers `Answered` once the item has changed. The same `answer_id` again gets the first
-    /// one's result.
+    /// Answers `Answered` once the item has changed, and `Failure::Unavailable` when the agent has
+    /// not taken the answer in time. The same `answer_id` again is the same answer: it is given
+    /// once, and gets the first one's result.
     Answer {
         answer_id: String,
         thread_id: String,
