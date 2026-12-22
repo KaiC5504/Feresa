@@ -7,13 +7,31 @@ extension Animation {
     static let glide = Animation.timingCurve(0.22, 1, 0.36, 1, duration: 0.42)
 }
 
+private struct Type: ViewModifier {
+    let size: CGFloat
+    let weight: Font.Weight
+    let design: Font.Design
+    @ScaledMetric(relativeTo: .body) private var scale = 1.0
+
+    func body(content: Content) -> some View {
+        content.font(.system(size: size * scale, weight: weight, design: design))
+    }
+}
+
+extension View {
+    /// The system font at a size of the design's, which grows with the text size chosen in iOS.
+    func type(_ size: CGFloat, _ weight: Font.Weight = .regular, _ design: Font.Design = .default) -> some View {
+        modifier(Type(size: size, weight: weight, design: design))
+    }
+}
+
 struct PillButton: ButtonStyle {
     var main = false
     @Environment(\.isEnabled) private var enabled
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 16, weight: .medium))
+            .type(16, .medium)
             .foregroundStyle(Color.text1)
             .lineLimit(1)
             .minimumScaleFactor(0.8)
@@ -37,7 +55,7 @@ struct QuietButton: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 15.5))
+            .type(15.5)
             .foregroundStyle(color)
             .frame(maxWidth: .infinity, minHeight: 44)
             .contentShape(.rect)
@@ -48,7 +66,7 @@ struct QuietButton: ButtonStyle {
 struct RoundButton: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 18, weight: .medium))
+            .type(18, .medium)
             .foregroundStyle(Color.text1)
             .frame(width: 44, height: 44)
             .background(Color.composer, in: .circle)
@@ -126,12 +144,12 @@ struct SectionTitle: View {
     var body: some View {
         HStack(spacing: 9) {
             Text(text.uppercased())
-                .font(.system(size: 13, weight: .semibold))
+                .type(13, .semibold)
                 .tracking(0.8)
                 .accessibilityLabel(text)
             if count > 1 {
                 Text(count, format: .number)
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .type(12.5, .semibold)
                     .monospacedDigit()
                     .padding(.horizontal, 8)
                     .frame(height: 20)
@@ -152,6 +170,7 @@ struct Ago: View {
         TimelineView(.everyMinute) { now in
             Text(Self.words(since: ms, now: now.date)).monospacedDigit()
         }
+        .fixedSize()
     }
 
     static func words(since ms: Int64, now: Date) -> String {

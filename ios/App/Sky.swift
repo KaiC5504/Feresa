@@ -93,7 +93,7 @@ struct TwoStars: View {
                 Spacer(minLength: 0)
                 Text(pc).lineLimit(1).frame(width: 100)
             }
-            .font(.system(size: 15, weight: .medium))
+            .type(15, .medium)
             .foregroundStyle(Color.text2)
         }
         .frame(maxWidth: 316)

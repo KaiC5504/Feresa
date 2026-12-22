@@ -40,14 +40,12 @@ git fetch -q origin build
 git checkout -q -f --detach FETCH_HEAD
 IPHONEOS_DEPLOYMENT_TARGET=26.0 nice -n 10 cargo build -q --release -p feresa-phone --lib --target "$RUST_TARGET"
 lib=target/$RUST_TARGET/release/libferesa_phone.a
-nice -n 10 cargo run -q -p feresa-phone --features bindgen --bin uniffi-bindgen -- \
-  generate "$lib" --language swift --out-dir ios/Generated/All > "$LOGS/bindgen.log" 2>&1 \
-  || { tail -5 "$LOGS/bindgen.log"; exit 1; }
-rm -rf ios/Generated/Link ios/Generated/Module
+rm -rf ios/Generated
 mkdir -p ios/Generated/Link ios/Generated/Module
-cp ios/Generated/All/*.swift ios/Generated/Link/
-cp ios/Generated/All/*.h ios/Generated/Module/
-cat ios/Generated/All/*.modulemap > ios/Generated/Module/module.modulemap
+nice -n 10 cargo run -q -p feresa-phone --features bindgen --bin uniffi-bindgen -- \
+  --swift-sources --headers --modulemap --module-name FeresaPhoneFFI --modulemap-filename module.modulemap \
+  "$lib" ios/Generated/Module > "$LOGS/bindgen.log" 2>&1 || { tail -5 "$LOGS/bindgen.log"; exit 1; }
+mv ios/Generated/Module/*.swift ios/Generated/Link/
 cd ios
 xcodegen generate --quiet > "$LOGS/xcodegen.log" 2>&1 || { tail -5 "$LOGS/xcodegen.log"; exit 1; }
 

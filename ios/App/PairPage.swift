@@ -1,4 +1,4 @@
-import AVFoundation
+@preconcurrency import AVFoundation
 import SwiftUI
 
 /// The first start: the PC shows a code, the round camera reads it, and a line joins the two stars.
@@ -18,7 +18,7 @@ struct PairPage: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            words.frame(height: 130, alignment: .top).padding(.top, 58)
+            words.fixedSize(horizontal: false, vertical: true).frame(minHeight: 130, alignment: .top).padding(.top, 58)
             lens
             TwoStars(joined: pc != nil, pc: pc ?? "PC").padding(.top, 60)
             Spacer(minLength: 20)
@@ -40,8 +40,8 @@ struct PairPage: View {
 
     private var words: some View {
         VStack(spacing: 8) {
-            Text(title).font(.system(size: 26, weight: .semibold)).tracking(-0.5)
-            Text(detail).font(.system(size: 17)).foregroundStyle(Color.text2)
+            Text(title).type(26, .semibold).tracking(-0.5)
+            Text(detail).type(17).foregroundStyle(Color.text2)
         }
         .multilineTextAlignment(.center)
         .padding(.horizontal, 32)
@@ -73,7 +73,7 @@ struct PairPage: View {
                 colors: [Color(hex: 0x3b4048), Color(hex: 0x1b1e23)], center: .center, startRadius: 0, endRadius: 150))
             if camera == true, pc == nil { Scanner(found: found).clipShape(.circle) }
             if pc != nil {
-                Image(systemName: "checkmark").font(.system(size: 64, weight: .medium))
+                Image(systemName: "checkmark").type(64, .medium)
                     .transition(.scale(scale: 0.82).combined(with: .opacity))
             }
         }

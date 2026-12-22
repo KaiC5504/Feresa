@@ -7,7 +7,7 @@ struct CommandText: View {
 
     var body: some View {
         Text(text)
-            .font(.system(size: 14, design: .monospaced))
+            .type(14, .regular, .monospaced)
             .foregroundStyle(Color(hex: 0xdddddd))
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -47,7 +47,7 @@ struct PermissionButtons: View {
 struct UnsentLine: View {
     var body: some View {
         Text("Your answer has not reached your PC. It goes again by itself.")
-            .font(.system(size: 14.5))
+            .type(14.5)
             .foregroundStyle(Color.failed)
             .padding(.bottom, 4)
     }
@@ -58,7 +58,7 @@ struct AskOutcome: View {
     init(_ words: String) { self.words = words }
 
     var body: some View {
-        Text(words).font(.system(size: 15.5, weight: .medium)).foregroundStyle(Color.text2)
+        Text(words).type(15.5, .medium).foregroundStyle(Color.text2)
     }
 }
 
@@ -93,7 +93,7 @@ struct AskCard: View {
     private func heading(_ text: String) -> some View {
         HStack(spacing: 10) {
             if ask.state == .pending { StatusMark(kind: .needsYou) }
-            Text(text).font(.system(size: 17, weight: .semibold))
+            Text(text).type(17, .semibold)
         }
     }
 
@@ -151,9 +151,9 @@ private struct QuestionForm: View {
                 if open { StatusMark(kind: .needsYou, size: 16) }
                 SectionTitle(text: prompts.count > 1 ? "Question \(i + 1) of \(prompts.count)" : "Question")
             }
-            Text(prompt.question).font(.system(size: 17, weight: .semibold))
+            Text(prompt.question).type(17, .semibold)
             if prompt.multiSelect, open {
-                Text("Pick any that fit").font(.system(size: 14)).foregroundStyle(Color.text3)
+                Text("Pick any that fit").type(14).foregroundStyle(Color.text3)
             }
             ForEach(prompt.options, id: \.label) { option in
                 Button { pick(option.label, in: i) } label: { OptionLabel(option: option, on: isOn(option.label, in: i)) }
@@ -198,14 +198,14 @@ private struct OptionLabel: View {
     var body: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(option.label).font(.system(size: 16, weight: .medium))
+                Text(option.label).type(16, .medium)
                 if !option.description.isEmpty {
-                    Text(option.description).font(.system(size: 14)).foregroundStyle(Color.text2)
+                    Text(option.description).type(14).foregroundStyle(Color.text2)
                 }
             }
             .multilineTextAlignment(.leading)
             .frame(maxWidth: .infinity, alignment: .leading)
-            Image(systemName: "checkmark").font(.system(size: 14, weight: .semibold)).opacity(on ? 1 : 0)
+            Image(systemName: "checkmark").type(14, .semibold).opacity(on ? 1 : 0)
                 .accessibilityHidden(true)
         }
         .padding(.horizontal, 14)

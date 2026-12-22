@@ -19,7 +19,7 @@ struct ChatScreen: View {
                     if page.mark == .running {
                         HStack(spacing: 10) {
                             StatusMark(kind: .running)
-                            Text("Working…").font(.system(size: 15)).foregroundStyle(Color.frost)
+                            Text("Working…").type(15).foregroundStyle(Color.frost)
                         }
                     }
                 }
@@ -64,7 +64,7 @@ private struct LinkLine: View {
 
     var body: some View {
         Text(words)
-            .font(.system(size: 13.5, weight: .medium))
+            .type(13.5, .medium)
             .foregroundStyle(Color.text2)
             .padding(.horizontal, 14)
             .frame(height: 30)
@@ -82,8 +82,8 @@ extension View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     VStack(alignment: .leading, spacing: 0) {
-                        Text(title).font(.system(size: 17, weight: .semibold))
-                        Text(project).font(.system(size: 13.5)).foregroundStyle(Color.text3)
+                        Text(title).type(17, .semibold)
+                        Text(project).type(13.5).foregroundStyle(Color.text3)
                     }
                     .lineLimit(1)
                     .frame(maxWidth: 250, alignment: .leading)
@@ -111,8 +111,8 @@ private struct RowView: View {
         case .steps(let steps): StepsRow(title: row.title, steps: steps)
         case .ask(let ask): AskCard(ask: ask)
         case .notice(let text, let error):
-            Text(text).font(.system(size: 15)).foregroundStyle(error ? Color.failed : .text3)
-        case .unknown: Text(row.title).font(.system(size: 15)).foregroundStyle(Color.text3)
+            Text(text).type(15).foregroundStyle(error ? Color.failed : .text3)
+        case .unknown: Text(row.title).type(15).foregroundStyle(Color.text3)
         }
     }
 }
@@ -127,7 +127,7 @@ private struct YouRow: View {
         VStack(alignment: .trailing, spacing: 5) {
             if !text.isEmpty {
                 Text(text)
-                    .font(.system(size: 16))
+                    .type(16)
                     .foregroundStyle(Color.text1)
                     .textSelection(.enabled)
                     .padding(.horizontal, 15)
@@ -140,7 +140,7 @@ private struct YouRow: View {
             if pictures > 0 { Label(pictures == 1 ? "1 picture" : "\(pictures) pictures", systemImage: "photo") }
             if queued { Text("Waiting for its turn") }
         }
-        .font(.system(size: 14))
+        .type(14)
         .foregroundStyle(Color.text3)
         .frame(maxWidth: .infinity, alignment: .trailing)
         .padding(.leading, 60)
@@ -156,9 +156,9 @@ private struct StepsRow: View {
         VStack(alignment: .leading, spacing: 10) {
             Button { withAnimation(.glide) { open.toggle() } } label: {
                 HStack(spacing: 9) {
-                    Image(systemName: "terminal").font(.system(size: 13)).frame(width: 17)
+                    Image(systemName: "terminal").type(13).frame(width: 17)
                     Text(title).lineLimit(2).multilineTextAlignment(.leading)
-                    Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold))
+                    Image(systemName: "chevron.right").type(11, .semibold)
                         .rotationEffect(.degrees(open ? 90 : 0))
                 }
                 .frame(minHeight: 28)
@@ -172,7 +172,7 @@ private struct StepsRow: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(step.title).foregroundStyle(step.state == .failed ? Color.failed : .text2)
                             if let detail = step.detail {
-                                Text(detail).font(.system(size: 13, design: .monospaced)).lineLimit(3)
+                                Text(detail).type(13, .regular, .monospaced).lineLimit(3)
                             }
                         }
                     }
@@ -181,7 +181,7 @@ private struct StepsRow: View {
                 .transition(.opacity)
             }
         }
-        .font(.system(size: 15))
+        .type(15)
         .foregroundStyle(Color.text3)
     }
 }

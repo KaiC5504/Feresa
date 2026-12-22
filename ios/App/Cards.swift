@@ -107,8 +107,8 @@ import UserNotifications
     func show(_ card: Card) {
         guard ActivityAuthorizationInfo().areActivitiesEnabled, let state = card.state else { return }
         let content = ActivityContent(state: state, staleDate: nil)
-        let live = Activity<FeresaCard>.activities.filter { $0.activityState == .active || $0.activityState == .stale }
-        if live.isEmpty {
+        let live = Activity<FeresaCard>.activities.contains { $0.activityState == .active || $0.activityState == .stale }
+        if !live {
             // iOS lets only an app in front start one.
             guard Model.shared.isInFront else { return }
             #if targetEnvironment(simulator)
@@ -121,7 +121,7 @@ import UserNotifications
                 attributes: FeresaCard(id: UUID().uuidString), content: content, pushType: push)) != nil else { return }
         }
         shown = card
-        Task { for activity in live { await activity.update(content) } }
+        if live { Task { for activity in Activity<FeresaCard>.activities { await activity.update(content) } } }
     }
 
     func endAll() {

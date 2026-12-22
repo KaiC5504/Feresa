@@ -55,7 +55,7 @@ struct HomePage: View {
     private var header: some View {
         HStack(spacing: 10) {
             Fin().fill(.white).frame(width: 28, height: 28)
-            Text("Feresa").font(.system(size: 24, weight: .semibold)).tracking(-0.5)
+            Text("Feresa").type(24, .semibold).tracking(-0.5)
             Spacer()
             Button("Settings", systemImage: "slider.horizontal.3") { model.path.append(.settings) }
                 .labelStyle(.iconOnly)
@@ -68,7 +68,7 @@ struct HomePage: View {
         VStack(spacing: 14) {
             StatusMark(kind: .finished, size: 56).accessibilityHidden(true)
             Text(model.home.seenMs == nil && !model.away ? "Connecting to your PC…" : "Nothing here yet")
-                .font(.system(size: 20, weight: .semibold))
+                .type(20, .semibold)
             if model.home.seenMs != nil {
                 Text("Sessions you start on your PC show up here.").foregroundStyle(Color.text2)
             }
@@ -86,14 +86,14 @@ private struct AwayCard: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 11) {
                 StatusMark(kind: .idle)
-                Text("Can't reach your PC").font(.system(size: 17, weight: .semibold))
+                Text("Can't reach your PC").type(17, .semibold)
                 Spacer()
                 if let seen = model.home.seenMs {
-                    Text(lastSeen(seen)).font(.system(size: 14)).foregroundStyle(Color.text3)
+                    Text(lastSeen(seen)).type(14).foregroundStyle(Color.text3)
                 }
             }
             Text("It may be asleep, off or without internet. This is how things were when it was last seen.")
-                .font(.system(size: 15.5))
+                .type(15.5)
                 .foregroundStyle(Color.text2)
         }
         .padding(16)
@@ -129,7 +129,7 @@ private struct SessionEntry: View {
                 VStack(alignment: .leading, spacing: 6) {
                     head(detail: session.project)
                     if let line = session.line {
-                        Text(line).font(.system(size: 14.5)).foregroundStyle(Color.text3).lineLimit(1)
+                        Text(line).type(14.5).foregroundStyle(Color.text3).lineLimit(1)
                     }
                 }
                 .padding(16)
@@ -142,15 +142,15 @@ private struct SessionEntry: View {
                 HStack(spacing: 13) {
                     StatusMark(kind: session.mark.kind)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(session.title).font(.system(size: 17, weight: .medium))
+                        Text(session.title).type(17, .medium)
                         Text(session.group == .unread ? session.line ?? session.project : session.project)
-                            .font(.system(size: 14))
+                            .type(14)
                             .foregroundStyle(Color.text3)
                     }
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     Ago(ms: session.atMs)
-                        .font(.system(size: 14))
+                        .type(14)
                         .foregroundStyle(Color.text3)
                         .frame(maxHeight: .infinity, alignment: .top)
                         .padding(.top, 2)
@@ -167,15 +167,14 @@ private struct SessionEntry: View {
     private func head(detail: String) -> some View {
         HStack(spacing: 11) {
             StatusMark(kind: session.mark.kind)
-            Text(session.title).font(.system(size: 17, weight: .semibold)).lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            Text(session.title).type(17, .semibold).lineLimit(1)
+            Spacer(minLength: 0)
             HStack(spacing: 0) {
                 Text(detail).lineLimit(1)
                 if session.group == .working { Text(", "); Ago(ms: session.atMs) }
             }
-            .font(.system(size: 14))
+            .type(14)
             .foregroundStyle(Color.text3)
-            .layoutPriority(-1)
         }
     }
 
@@ -190,7 +189,7 @@ private struct HomeAsk: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(words)
-                .font(.system(size: 15.5))
+                .type(15.5)
                 .foregroundStyle(Color.text2)
                 .lineLimit(4)
                 .padding(.top, 8)

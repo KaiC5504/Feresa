@@ -260,6 +260,10 @@ private nonisolated final class Ears: Listener {
     func linkChanged(link: LinkState) { Task { @MainActor in Model.shared.linkChanged(link) } }
 }
 
+extension PhoneError: @retroactive LocalizedError {
+    public var errorDescription: String? { description }
+}
+
 extension Ask {
     var hasOwnPage: Bool {
         switch kind {

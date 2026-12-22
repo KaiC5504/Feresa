@@ -15,6 +15,29 @@ nonisolated struct FeresaCard: ActivityAttributes {
         var sealed: String
         /// How an answer given on this card is doing. Only the app sets it; the PC's next push clears it.
         var answer: CardAnswer?
+
+        init(kind: Kind, thread: String, item: String, waiting: Int, working: Int, cut: Bool, sealed: String) {
+            self.kind = kind
+            self.thread = thread
+            self.item = item
+            self.waiting = waiting
+            self.working = working
+            self.cut = cut
+            self.sealed = sealed
+        }
+
+        /// The push that ends a card says nothing about it, and iOS drops a push it cannot decode.
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            kind = try values.decodeIfPresent(Kind.self, forKey: .kind) ?? .working
+            thread = try values.decodeIfPresent(String.self, forKey: .thread) ?? ""
+            item = try values.decodeIfPresent(String.self, forKey: .item) ?? ""
+            waiting = try values.decodeIfPresent(Int.self, forKey: .waiting) ?? 0
+            working = try values.decodeIfPresent(Int.self, forKey: .working) ?? 0
+            cut = try values.decodeIfPresent(Bool.self, forKey: .cut) ?? false
+            sealed = try values.decodeIfPresent(String.self, forKey: .sealed) ?? ""
+            answer = try values.decodeIfPresent(CardAnswer.self, forKey: .answer)
+        }
     }
 
     enum Kind: String, Codable {

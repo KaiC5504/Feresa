@@ -10,7 +10,7 @@ struct MarkdownText: View {
                 BlockView(block: block)
             }
         }
-        .font(.system(size: 16))
+        .type(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .textSelection(.enabled)
         .tint(Color.frost)
@@ -133,13 +133,13 @@ private struct BlockView: View {
         switch block.kind {
         case .paragraph: Text(styled).lineSpacing(3)
         case .heading(let level):
-            Text(styled).font(.system(size: level == 1 ? 21 : level == 2 ? 19 : 17, weight: .semibold))
+            Text(styled).type(level == 1 ? 21 : level == 2 ? 19 : 17, .semibold)
                 .padding(.top, 4)
                 .accessibilityAddTraits(.isHeader)
         case .code:
             ScrollView(.horizontal) {
                 Text(String(block.text.characters).trimmingCharacters(in: .newlines))
-                    .font(.system(size: 13.5, design: .monospaced))
+                    .type(13.5, .regular, .monospaced)
                     .foregroundStyle(Color(hex: 0xdddddd))
                     .padding(12)
             }
@@ -159,7 +159,7 @@ private struct BlockView: View {
     private var styled: AttributedString {
         var text = block.text
         for (intent, range) in text.runs[\.inlinePresentationIntent] where intent?.contains(.code) == true {
-            text[range].font = .system(size: 14.5, design: .monospaced)
+            text[range].font = .system(size: UIFontMetrics.default.scaledValue(for: 14.5), design: .monospaced)
             text[range].backgroundColor = .raised
         }
         return text
@@ -183,7 +183,7 @@ private struct TableView: View {
                     if row < rows.count - 1 { Rectangle().fill(Color.hair).frame(height: 1).gridCellUnsizedAxes(.horizontal) }
                 }
             }
-            .font(.system(size: 14.5))
+            .type(14.5)
             .padding(12)
         }
         .scrollIndicators(.hidden)

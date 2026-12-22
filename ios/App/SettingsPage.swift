@@ -43,7 +43,7 @@ struct SettingsPage: View {
                     row { Toggle(isOn: $cards.showCard) { words("Card on the lock screen", "While agents work or wait") } }
                 }
                 Text("Finished and failed work never notifies you.")
-                    .font(.system(size: 14))
+                    .type(14)
                     .foregroundStyle(Color.text3)
                     .padding(.init(top: 9, leading: 32, bottom: 0, trailing: 32))
                 heading("Privacy")
@@ -61,7 +61,7 @@ struct SettingsPage: View {
                     .padding(.horizontal, 16)
                     .padding(.top, 26)
                 Text("Feresa \(AppInfo.this.version)")
-                    .font(.system(size: 14))
+                    .type(14)
                     .foregroundStyle(Color.text3)
                     .frame(maxWidth: .infinity)
                     .padding(.top, 18)
@@ -73,7 +73,7 @@ struct SettingsPage: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
-                Text("Settings").font(.system(size: 22, weight: .semibold)).tracking(-0.4).fixedSize()
+                Text("Settings").type(22, .semibold).tracking(-0.4).fixedSize()
                     .accessibilityAddTraits(.isHeader)
             }
             .sharedBackgroundVisibility(.hidden)
@@ -121,8 +121,8 @@ struct SettingsPage: View {
 
     private func words(_ title: String, _ detail: String?) -> some View {
         VStack(alignment: .leading, spacing: 1) {
-            Text(title).font(.system(size: 16.5))
-            if let detail { Text(detail).font(.system(size: 14)).foregroundStyle(Color.text3) }
+            Text(title).type(16.5)
+            if let detail { Text(detail).type(14).foregroundStyle(Color.text3) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
