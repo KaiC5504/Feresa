@@ -458,16 +458,45 @@ describe.each(SCALES)("at display scale %s", (scale) => {
     expect(contrast(rings.label.color, rings.page), "selected tab ring on the page").toBeGreaterThanOrEqual(3);
   });
 
-  it("keeps the running dot 3:1 against the light selected tab", async () => {
-    const dot = await page.evaluate(() => {
+  it("keeps every status mark 3:1 against the light selected tab", async () => {
+    const marks = await page.evaluate(() => {
       const tab = document.querySelector<HTMLElement>(".tab-selected")!;
-      const running = tab.querySelector<HTMLElement>(".tab-dot-accent-text");
-      return running === null
-        ? undefined
-        : { color: getComputedStyle(running).backgroundColor, tabOn: getComputedStyle(tab).backgroundColor };
+      const running = tab.querySelector(".status-mark-running");
+      if (running === null) return undefined;
+      const tabOn = getComputedStyle(tab).backgroundColor;
+      return ["running", "needs_you", "finished", "failed"].map((state) => {
+        const mark = running.cloneNode(true) as Element;
+        mark.setAttribute("class", `status-mark status-mark-${state}`);
+        running.after(mark);
+        const color = getComputedStyle(mark).color;
+        mark.remove();
+        return { state, color, tabOn };
+      });
     });
-    expect(dot, "the fixture's selected tab is running").toBeDefined();
-    expect(contrast(dot!.color, dot!.tabOn), "running dot on the selected tab").toBeGreaterThanOrEqual(3);
+    expect(marks, "the fixture's selected tab is running").toBeDefined();
+    for (const { state, color, tabOn } of marks!) {
+      expect(contrast(color, tabOn), `${state} mark on the selected tab`).toBeGreaterThanOrEqual(3);
+    }
+  });
+
+  it("centres each row's mark where the row's text leaves room for it", async () => {
+    const rows = await page.evaluate(() =>
+      [...document.querySelectorAll<HTMLElement>(".sidebar-row")].map((row) => {
+        const mark = row.querySelector(".status-mark")!.getBoundingClientRect();
+        const title = row.querySelector(".sidebar-row-title")!.getBoundingClientRect();
+        return {
+          size: mark.width,
+          gap: title.left - mark.right,
+          off: mark.top + mark.height / 2 - (title.top + title.height / 2),
+        };
+      }),
+    );
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) {
+      expect(row.size).toBeCloseTo(16, 1);
+      expect(row.gap).toBeCloseTo(6, 1);
+      expect(Math.abs(row.off)).toBeLessThanOrEqual(0.5);
+    }
   });
 
   it("marks the focused sidebar edge 3:1 against the frame and the island", async () => {
