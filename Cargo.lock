@@ -1450,8 +1450,11 @@ dependencies = [
  "feresa-protocol",
  "futures-util",
  "getrandom 0.4.4",
+ "h2",
  "ignore",
  "image",
+ "reqwest",
+ "ring",
  "rusqlite",
  "rustls",
  "serde",
@@ -1464,6 +1467,7 @@ dependencies = [
  "trash",
  "ureq",
  "uuid",
+ "webpki-roots",
  "windows-sys 0.61.2",
 ]
 

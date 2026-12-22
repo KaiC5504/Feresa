@@ -19,6 +19,8 @@ futures-util.workspace = true
 getrandom.workspace = true
 ignore.workspace = true
 image.workspace = true
+reqwest.workspace = true
+ring.workspace = true
 rusqlite.workspace = true
 rustls.workspace = true
 serde.workspace = true
@@ -30,9 +32,11 @@ tracing-subscriber.workspace = true
 trash.workspace = true
 ureq.workspace = true
 uuid.workspace = true
+webpki-roots.workspace = true
 
 [dev-dependencies]
 feresa-helper.workspace = true
+h2 = "0.4"
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 windows-sys = { version = "0.61", features = ["Win32_System_Console"] }

@@ -27,6 +27,9 @@ ignore = "0.4"
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 # Not the defaults: `fast-apple-datapath` uses private Apple calls, which the App Store refuses.
 iroh = { version = "1.7", default-features = false, features = ["tls-ring"] }
+# The same TLS as everything else, over the HTTP/2 that Apple's push service insists on.
+reqwest = { version = "0.13", default-features = false, features = ["http2", "rustls-no-provider"] }
+ring = "0.17"
 rusqlite = { version = "0.44", features = ["backup", "bundled"] }
 # ring needs no build tools beyond the C compiler the bundled SQLite already uses.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
@@ -40,6 +43,7 @@ trash = "5"
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 uniffi = { version = "0.33", features = ["tokio"] }
 uuid = { version = "1", features = ["v7"] }
+webpki-roots = "1"
 
 # Shrinking a phone screenshot for an issue page takes seconds unoptimised, longer than fetching
 # it, so debug builds optimise the crates that decode, resize and encode it.
