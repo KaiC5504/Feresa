@@ -1,0 +1,98 @@
+.page-address-form {
+  position: relative;
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 60px;
+  height: 32px;
+  margin: 0 6px;
+  border-radius: var(--r-pill);
+  background: var(--raised);
+}
+
+.page-address-form:has(.page-address:focus-visible) {
+  outline: 1px solid var(--text-2);
+}
+
+.page-address {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  text-overflow: ellipsis;
+}
+
+/* The box around it shows the focus. */
+.page-address:focus-visible {
+  outline: none;
+}
+
+.page-address::placeholder {
+  color: var(--text-3);
+}
+
+/* Not positioned, so the card hangs from the whole address. */
+.page-site-anchor {
+  flex: none;
+  margin-left: 3px;
+}
+
+.page-site-anchor + .page-address {
+  padding-left: 6px;
+}
+
+.page-site {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--r-pill);
+  color: var(--text-2);
+}
+
+.page-site:hover:enabled,
+.page-site[aria-expanded="true"] {
+  background: var(--tone);
+}
+
+.page-site > img {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+}
+
+.page-suggestions {
+  position: absolute;
+  inset: calc(100% + 4px) 0 auto;
+  z-index: 12;
+  padding: 6px;
+  border: 1px solid var(--line-2);
+  border-radius: 14px;
+  background: var(--pop);
+  box-shadow: var(--sh-focal);
+}
+
+.page-suggestion {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--r-row);
+  cursor: pointer;
+}
+
+.page-suggestion:hover,
+.page-suggestion[aria-selected="true"] {
+  background: var(--tone);
+}
+
+.page-suggestion > .icon {
+  color: var(--text-3);
+}

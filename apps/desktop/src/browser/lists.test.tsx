@@ -1,0 +1,551 @@
+import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { App } from "../App";
+import { type Connection, ConnectionContext, RpcFailure } from "../client/connection";
+import { createFakeConnection } from "../client/fake";
+import { fixtures } from "../dev/fixtures";
+import { pickRequest } from "../picker/request";
+import { createFakeBrowser, type FakeBrowser } from "./fake";
+import type { Download, PageState } from "./shell";
+
+vi.mock("../chat/ChatView", () => ({
+  ChatView: () => document.createElement("section"),
+}));
+
+const SESSION = "issue-view";
+const MINUTE = 60_000;
+const NOW = Date.now();
+const visit = (url: string, title: string, minutes: number) => ({ url, title, visited_ms: NOW - minutes * MINUTE });
+const kept = {
+  history: [
+    visit("http://localhost:5173/checkout", "Kite Shop", 1),
+    visit("http://localhost:5173/checkout#cart", "Kite Shop, cart", 2),
+    visit("https://docs.test/grid", "Grid layout", 3),
+    visit("https://docs.test/flex", "Flex layout", 4),
+    visit("file:///D:/kites/report%201.html", "", 5),
+    visit("https://news.test/", "News", 6),
+    visit("http://127.0.0.1:8080/", "Admin", 7),
+    visit("http://[::1]:3000/", "Fourth", 8),
+  ],
+  bookmarks: [
+    { url: "https://old.test/", title: "Old one", created_ms: 1 },
+    { url: "https://docs.test/grid", title: "Grid layout", created_ms: 2 },
+  ],
+  downloads: [
+    { id: "d-old", url: "https://a.test/old.pdf", path: "D:\\Downloads\\old.pdf", started_ms: NOW - 60 * MINUTE, state: "done" as const },
+  ],
+};
+const pageState = (change: Partial<PageState> = {}): PageState => ({
+  id: "a",
+  url: "https://example.com/a",
+  title: "Page a",
+  loading: false,
+  can_go_back: false,
+  can_go_forward: false,
+  zoom: 1,
+  full_screen: false,
+  gone: false,
+  ...change,
+});
+const download = (change: Partial<Download> = {}): Download => ({
+  id: "d1",
+  page: "a",
+  url: "https://example.com/photos.zip",
+  path: "D:\\Downloads\\photos.zip",
+  received: 18.4 * 1024 * 1024,
+  total: 29.6 * 1024 * 1024,
+  speed: 12.1 * 1024 * 1024,
+  state: "running",
+  ...change,
+});
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+/** The app with a page at example.com in front, or with a new page. */
+async function show(opts: { fresh?: boolean; browser?: FakeBrowser; wrap?(conn: Connection): Connection } = {}) {
+  const page = { id: "a", url: opts.fresh ? "" : "https://example.com/a", title: "Page a", after: "chat:issue-view-claude" };
+  localStorage.setItem("feresa.session", SESSION);
+  localStorage.setItem("feresa.tabs", JSON.stringify({ [SESSION]: { front: "page:a", closed: [], diffs: [], pages: [page] } }));
+  const browser = opts.browser ?? createFakeBrowser();
+  const conn = createFakeConnection({ ...structuredClone(fixtures), browser: structuredClone(kept) });
+  const view = render(() => (
+    <ConnectionContext.Provider value={opts.wrap?.(conn) ?? conn}>
+      <App browser={browser} />
+    </ConnectionContext.Provider>
+  ));
+  await view.findByRole("textbox", { name: "Address" });
+  await settle();
+  const click = (name: string | RegExp, role = "button") => fireEvent.click(view.getByRole(role, { name }));
+  const menu = (item: string) => {
+    click("Browser menu");
+    click(item, "menuitem");
+  };
+  return {
+    ...view,
+    browser,
+    click,
+    menu,
+    async open(list: string) {
+      menu(list);
+      await settle();
+      return within(view.getAllByRole("region", { name: list }).find((el) => el.matches(".page-pop"))!);
+    },
+    address: () => view.getByRole("textbox", { name: "Address" }) as HTMLInputElement,
+    calls: (method: string) => browser.calls.filter(([name]) => name === method),
+    lastCall: (method: string) => browser.calls.findLast(([name]) => name === method),
+    asked: (method: string) => conn.calls.filter((call) => call.method === method).map((call) => call.params),
+  };
+}
+
+const rows = (list: ReturnType<typeof within>) =>
+  (list.queryAllByRole("button") as HTMLElement[]).filter((el) => el.matches(".entry-page")).map((el) => el.querySelector(".entry-title")?.textContent);
+
+beforeEach(() => {
+  localStorage.clear();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+});
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe("the new page", () => {
+  it("own_pages_come_first_and_stand_in_no_other_list", async () => {
+    const app = await show({ fresh: true });
+    const local = within(app.getByRole("region", { name: "On this PC" }));
+    // One page at two places in it is one page, a file without a title goes by its name, and only three show.
+    expect(local.getAllByRole("button").map((el) => el.textContent)).toEqual(["Kite Shop", "report 1.html", "Admin"].map((name) => expect.stringContaining(name)));
+    expect(rows(within(app.getByRole("region", { name: "Recent sites" })))).toEqual(["Grid layout", "News"]);
+    expect(rows(within(app.getByRole("region", { name: "Bookmarks" })))).toEqual(["Grid layout", "Old one"]);
+    expect(document.activeElement).toBe(app.address());
+
+    app.click(/News/);
+    await settle();
+    expect(app.calls("go")).toEqual([["go", "a", "https://news.test/"]]);
+    expect(app.queryByRole("region", { name: "Recent sites" })).toBeNull();
+  });
+
+  it("with_no_own_page_the_first_section_is_left_out", async () => {
+    const app = await show({ fresh: true, wrap: (conn) => refusing(conn, (method) => method === "browser.history") });
+    expect(app.queryByRole("region", { name: "On this PC" })).toBeNull();
+    app.getByRole("region", { name: "Recent sites" });
+  });
+});
+
+const refusing = (conn: Connection, refused: (method: string) => boolean): Connection => ({
+  ...conn,
+  request: (method, params) =>
+    refused(method) ? Promise.reject(new RpcFailure("bad_request", `unknown method ${method}`)) : conn.request(method, params),
+});
+
+describe("the address row", () => {
+  it("suggestions_follow_what_is_typed_and_enter_goes_to_the_typed_text", async () => {
+    const app = await show();
+    const type = async (text: string) => {
+      app.address().focus();
+      fireEvent.input(app.address(), { target: { value: text } });
+      await settle();
+    };
+    const options = () => app.queryAllByRole("option", { name: /test/ }).map((el) => el.querySelector(".entry-title")?.textContent);
+    await type("layout");
+    expect(options()).toEqual(["Grid layout", "Flex layout"]);
+    await type("news");
+    expect(options()).toEqual(["News"]);
+    fireEvent.submit(app.address().form!);
+    await settle();
+    expect(app.lastCall("go")).toEqual(["go", "a", "news"]);
+    expect(options()).toEqual([]);
+
+    await type("layout");
+    fireEvent.keyDown(app.address(), { key: "ArrowDown" });
+    fireEvent.keyDown(app.address(), { key: "ArrowDown" });
+    expect(app.getByRole("option", { selected: true, name: /test/ }).id).toBe(app.address().getAttribute("aria-activedescendant"));
+    fireEvent.submit(app.address().form!);
+    await settle();
+    expect(app.lastCall("go")).toEqual(["go", "a", "https://docs.test/flex"]);
+
+    await type("layout");
+    fireEvent.keyDown(app.address(), { key: "Escape" });
+    expect(options()).toEqual([]);
+  });
+
+  it("an_answer_for_an_older_text_shows_nothing", async () => {
+    const waiting: (() => void)[] = [];
+    const app = await show({
+      wrap: (conn) => ({
+        ...conn,
+        request: async (method, params) => {
+          if (method === "browser.suggest") await new Promise<void>((resolve) => waiting.push(resolve));
+          return conn.request(method, params);
+        },
+      }),
+    });
+    app.address().focus();
+    fireEvent.input(app.address(), { target: { value: "layout" } });
+    fireEvent.input(app.address(), { target: { value: "" } });
+    waiting[0]!();
+    await settle();
+    expect(app.queryByRole("listbox", { name: "Suggestions" })).toBeNull();
+  });
+
+  it("the_star_adds_and_removes_the_page", async () => {
+    const app = await show();
+    const star = () => app.getByRole("button", { name: "Bookmark" }).getAttribute("aria-pressed");
+    expect(star()).toBe("false");
+    app.click("Bookmark");
+    await settle();
+    expect(star()).toBe("true");
+    expect(rows(await app.open("Bookmarks"))[0]).toBe("https://example.com/a");
+    app.click("Bookmark");
+    await settle();
+    expect(star()).toBe("false");
+    expect(app.asked("browser.set_bookmark").map((params) => (params as { on: boolean }).on)).toEqual([true, false]);
+  });
+
+  it("the_star_stays_empty_for_an_address_the_core_refuses", async () => {
+    const app = await show();
+    app.browser.emit.state(pageState({ url: "about:blank" }));
+    app.click("Bookmark");
+    await settle();
+    expect(app.getByRole("button", { name: "Bookmark" }).getAttribute("aria-pressed")).toBe("false");
+    expect(app.getByRole("alert").textContent).toContain("The page was not bookmarked.");
+  });
+
+  it("a_blocked_permission_is_changed_from_the_site_icon", async () => {
+    const browser = createFakeBrowser();
+    vi.spyOn(browser, "permissions").mockResolvedValue([{ permission: "camera", allowed: false }]);
+    const app = await show({ browser });
+    app.click("Site permissions");
+    await settle();
+    expect(browser.permissions).toHaveBeenCalledWith("https://example.com");
+    const camera = within(app.getByRole("group", { name: "Camera" }));
+    expect(camera.getByRole("button", { pressed: true }).textContent).toBe("Block");
+    fireEvent.click(camera.getByRole("button", { name: "Allow" }));
+    await settle();
+    expect(camera.getByRole("button", { pressed: true }).textContent).toBe("Allow");
+    fireEvent.click(camera.getByRole("button", { name: "Ask" }));
+    await settle();
+    expect(app.calls("setPermission")).toEqual([
+      ["setPermission", "https://example.com", "camera", true],
+      ["setPermission", "https://example.com", "camera", null],
+    ]);
+  });
+
+  it("a_file_has_no_site_to_ask_about", async () => {
+    const app = await show();
+    app.browser.emit.state(pageState({ url: "file:///D:/a.html" }));
+    expect((app.getByRole("button", { name: "Site permissions" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+});
+
+describe("the menu and its lists", () => {
+  it("a_pop_up_takes_the_keyboard_and_gives_it_back_when_it_closes", async () => {
+    const app = await show();
+    app.click("Browser menu");
+    expect(app.lastCall("focus")).toEqual(["focus", null]);
+    expect(document.activeElement?.textContent).toContain("Find");
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(app.queryByRole("menu")).toBeNull();
+    expect(app.lastCall("focus")).toEqual(["focus", "a"]);
+
+    // A press elsewhere in the interface keeps the keyboard there.
+    await app.open("History");
+    expect(document.activeElement).toBe(app.getByRole("textbox", { name: "Search history" }));
+    fireEvent.pointerDown(app.getByRole("button", { name: "Reload" }));
+    expect(app.queryByRole("region", { name: "History" })).toBeNull();
+    expect(app.lastCall("focus")).toEqual(["focus", null]);
+  });
+
+  it("zoom_is_changed_in_the_menu_which_stays_open", async () => {
+    const app = await show();
+    app.click("Browser menu");
+    app.click("Zoom in", "menuitem");
+    app.browser.emit.state(pageState({ zoom: 1.1 }));
+    app.click("Reset zoom, now 110 %", "menuitem");
+    await settle();
+    expect(app.calls("act").map((call) => call[2])).toEqual(["zoom_in", "zoom_reset"]);
+    app.getByRole("menu", { name: "Browser menu" });
+  });
+
+  it("history_is_searched_and_one_page_is_removed_without_clearing_the_rest", async () => {
+    const app = await show();
+    const list = await app.open("History");
+    expect(rows(list)).toHaveLength(8);
+    fireEvent.input(list.getByRole("textbox"), { target: { value: "docs.test" } });
+    await settle();
+    expect(rows(list)).toEqual(["Grid layout", "Flex layout"]);
+    fireEvent.click(list.getByRole("button", { name: "Remove from history: Grid layout" }));
+    await settle();
+    expect(rows(list)).toEqual(["Flex layout"]);
+    expect(app.asked("browser.forget")).toEqual([{ url: "https://docs.test/grid" }]);
+  });
+
+  it("more_history_comes_in_as_the_list_is_scrolled", async () => {
+    const many = Array.from({ length: 70 }, (_, i) => visit(`https://many.test/${i}`, `Page ${i}`, i));
+    const app = await show({
+      wrap: (conn) => ({
+        ...conn,
+        request: ((method: string, params: { before_ms?: number; limit: number }) =>
+          method === "browser.history"
+            ? Promise.resolve(many.filter((v) => v.visited_ms < (params.before_ms ?? Infinity)).slice(0, params.limit))
+            : conn.request(method as "browser.bookmarks", params as never)) as Connection["request"],
+      }),
+    });
+    const list = await app.open("History");
+    expect(rows(list)).toHaveLength(50);
+    fireEvent.scroll(document.querySelector(".page-pop-list")!);
+    await settle();
+    expect(rows(list)).toHaveLength(70);
+  });
+
+  it("clearing_history_asks_first", async () => {
+    const app = await show();
+    const list = await app.open("History");
+    fireEvent.click(list.getByRole("button", { name: "Clear" }));
+    const dialog = within(app.getByRole("dialog", { name: "Clear history and downloads?" }));
+    expect(app.asked("browser.forget")).toEqual([]);
+    // The shortcuts wait for the answer.
+    fireEvent.keyDown(document.body, { code: "KeyW", ctrlKey: true });
+    app.getByRole("dialog");
+    fireEvent.click(dialog.getByRole("button", { name: "Clear" }));
+    await settle();
+    expect(app.asked("browser.forget")).toEqual([{}]);
+    expect(app.queryByRole("dialog")).toBeNull();
+    expect(rows(await app.open("History"))).toEqual([]);
+    expect(rows(await app.open("Bookmarks"))).toHaveLength(2);
+  });
+
+  it("clearing_all_cookies_asks_first", async () => {
+    const app = await show();
+    app.menu("Clear cookies");
+    const dialog = within(app.getByRole("dialog", { name: "Clear cookies?" }));
+    dialog.getByText(/signs you out there\. Clear them for example\.com only/);
+    expect(app.calls("clearCookies")).toEqual([]);
+    fireEvent.click(dialog.getByRole("button", { name: "All sites" }));
+    await settle();
+    expect(app.calls("clearCookies")).toEqual([["clearCookies", null]]);
+
+    app.menu("Clear cookies");
+    app.click("Only this site");
+    await settle();
+    expect(app.lastCall("clearCookies")).toEqual(["clearCookies", "https://example.com"]);
+    expect(app.queryByRole("dialog")).toBeNull();
+  });
+
+  it("a_core_without_these_methods_shows_empty_lists", async () => {
+    const app = await show({ fresh: true, wrap: (conn) => refusing(conn, (method) => method.startsWith("browser.")) });
+    app.getByText("Sites you open show here.");
+    for (const [list, says] of [
+      ["History", "Pages you open show here."],
+      ["Bookmarks", "The star beside the address keeps a page here."],
+      ["Downloads", "Files you download show here."],
+    ] as const) {
+      const shown = await app.open(list);
+      shown.getByText(says);
+    }
+    expect(app.queryByRole("alert")).toBeNull();
+  });
+
+  it("open_file_takes_an_html_file_from_the_picker", async () => {
+    const app = await show();
+    app.menu("Open file");
+    expect(pickRequest()?.kind).toBe("files");
+    pickRequest()!.answer(["D:\\kites\\report 1.html"]);
+    await settle();
+    expect(app.calls("go")).toEqual([["go", "a", "D:\\kites\\report 1.html"]]);
+
+    app.menu("Open file");
+    pickRequest()!.answer([]);
+    await settle();
+    expect(app.calls("go")).toHaveLength(1);
+    expect(app.lastCall("focus")).toEqual(["focus", "a"]);
+  });
+});
+
+describe("the cards over a page", () => {
+  it("allow_and_block_answer_the_ask_for_its_site", async () => {
+    const app = await show();
+    const before = app.browser.calls.length;
+    app.browser.emit.ask({ id: 1, page: "a", kind: "permission", site: "http://localhost:5173", permission: "camera" });
+    app.browser.emit.ask({ id: 2, page: "a", kind: "program", site: "https://other.test", scheme: "vscode" });
+    app.browser.emit.ask({ id: 3, page: "elsewhere", kind: "permission", site: "https://hidden.test", permission: "location" });
+    const cards = () => app.queryAllByRole("group", { name: "Question from the page" });
+    expect(cards().map((card) => card.querySelector("p")!.textContent)).toEqual([
+      "localhost:5173 wants to use your camera",
+      "other.test wants to open another program (vscode:)",
+    ]);
+    // Neither takes the keyboard from the page.
+    expect(app.browser.calls.slice(before)).toEqual([]);
+    fireEvent.click(within(cards()[0]!).getByRole("button", { name: "Allow" }));
+    fireEvent.click(within(cards()[0]!).getByRole("button", { name: "Block" }));
+    await settle();
+    expect(app.calls("answer")).toEqual([
+      ["answer", 1, true],
+      ["answer", 2, false],
+    ]);
+    expect(cards()).toEqual([]);
+
+    app.browser.emit.ask({ id: 4, page: "a", kind: "permission", site: "https://other.test", permission: "clipboard" });
+    app.browser.emit.askGone(4);
+    expect(cards()).toEqual([]);
+  });
+
+  it("a_running_download_can_be_cancelled_and_a_finished_one_opened", async () => {
+    const app = await show();
+    app.browser.emit.download(download());
+    const card = () => within(app.getByRole("group", { name: "photos.zip" }));
+    card().getByText("18.4 of 29.6 MB · 12.1 MB/s");
+    fireEvent.click(card().getByRole("button", { name: "Pause" }));
+    app.browser.emit.download(download({ state: "paused", speed: undefined }));
+    card().getByText("Paused · 18.4 of 29.6 MB");
+    fireEvent.click(card().getByRole("button", { name: "Resume" }));
+    app.browser.emit.download(download());
+    fireEvent.click(card().getByRole("button", { name: "Cancel" }));
+    app.browser.emit.download(download({ state: "cancelled" }));
+    expect(app.queryByRole("group", { name: "photos.zip" })).toBeNull();
+
+    app.browser.emit.download(download({ id: "d2", state: "done" }));
+    fireEvent.click(card().getByRole("button", { name: "Open" }));
+    fireEvent.click(card().getByRole("button", { name: "Show in folder" }));
+    await settle();
+    expect(app.calls("downloadAct")).toEqual([
+      ["downloadAct", "d1", "pause"],
+      ["downloadAct", "d1", "resume"],
+      ["downloadAct", "d1", "cancel"],
+      ["downloadAct", "d2", "open"],
+      ["downloadAct", "d2", "show"],
+    ]);
+  });
+
+  it("a_finished_card_goes_by_itself_but_not_under_the_pointer_and_a_failed_one_stays", async () => {
+    const app = await show();
+    vi.useFakeTimers();
+    app.browser.emit.download(download({ state: "done" }));
+    app.browser.emit.download(download({ id: "d2", path: "D:\\Downloads\\bad.zip", state: "failed" }));
+    const card = app.getByRole("group", { name: "photos.zip" }).closest(".page-note")!;
+    fireEvent.pointerEnter(card);
+    vi.advanceTimersByTime(20_000);
+    app.getByRole("group", { name: "photos.zip" });
+    fireEvent.pointerLeave(card);
+    vi.advanceTimersByTime(5_900);
+    app.getByRole("group", { name: "photos.zip" });
+    vi.advanceTimersByTime(200);
+    expect(app.queryByRole("group", { name: "photos.zip" })).toBeNull();
+    app.getByText("Failed");
+    app.click("Close");
+    expect(app.queryByText("Failed")).toBeNull();
+  });
+
+  it("three_downloads_show_and_the_rest_are_in_the_list_each_once", async () => {
+    const browser = createFakeBrowser();
+    vi.spyOn(browser, "downloads").mockResolvedValue([
+      download({ id: "before", page: "closed", path: "D:\\Downloads\\before.iso", state: "paused", speed: undefined }),
+      download({ id: "n1", path: "D:\\Downloads\\stale.zip" }),
+    ]);
+    const app = await show({ browser });
+    for (const n of [1, 2, 3, 4, 5]) app.browser.emit.download(download({ id: `n${n}`, path: `D:\\Downloads\\n${n}.zip` }));
+    expect(app.getAllByRole("group", { name: /zip/ })).toHaveLength(3);
+    app.click("and 2 more");
+    await settle();
+    const list = within(app.getByRole("region", { name: "Downloads" }));
+    const names = list.getAllByRole("group").map((el) => el.getAttribute("aria-label"));
+    expect([...names].sort()).toEqual(["before.iso", "n1.zip", "n2.zip", "n3.zip", "n4.zip", "n5.zip", "old.pdf"]);
+    expect(names.at(-1)).toBe("old.pdf");
+  });
+
+  it("a_download_is_kept_once_it_ends", async () => {
+    const app = await show();
+    app.browser.emit.download(download());
+    expect(app.asked("browser.add_download")).toEqual([]);
+    app.browser.emit.download(download({ state: "done" }));
+    app.browser.emit.download(download({ state: "done" }));
+    const { id, url, path } = download();
+    expect(app.asked("browser.add_download")).toEqual([{ id, url, path, state: "done", started_ms: expect.any(Number) }]);
+  });
+
+  it("find_shows_which_match_of_how_many", async () => {
+    const browser = createFakeBrowser();
+    const find = vi.spyOn(browser, "find").mockImplementation(async (_id, text, back) => (text === "kite" ? { at: back ? 1 : 2, of: 3 } : { at: 0, of: 0 }));
+    const app = await show({ browser });
+    app.browser.emit.key({ page: "a", code: "KeyF", ctrl: true, shift: false, alt: false });
+    expect(app.lastCall("focus")).toEqual(["focus", null]);
+    const box = app.getByRole("textbox", { name: "Find in page" });
+    expect(document.activeElement).toBe(box);
+    fireEvent.input(box, { target: { value: "kite" } });
+    await app.findByText("2 of 3");
+    fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
+    await app.findByText("1 of 3");
+    app.click("Next");
+    await app.findByText("2 of 3");
+    expect(find.mock.calls).toEqual([
+      ["a", "kite", false],
+      ["a", "kite", true],
+      ["a", "kite", false],
+    ]);
+    fireEvent.input(box, { target: { value: "boat" } });
+    await app.findByText("No match");
+    fireEvent.keyDown(box, { key: "Escape" });
+    expect(app.queryByRole("search")).toBeNull();
+    expect(app.calls("endFind")).toEqual([["endFind", "a"]]);
+    expect(app.lastCall("focus")).toEqual(["focus", "a"]);
+  });
+
+  it("find_ends_when_its_page_goes_elsewhere", async () => {
+    const app = await show();
+    app.menu("Find");
+    app.browser.emit.state(pageState({ url: "https://example.com/a#part" }));
+    app.browser.emit.state(pageState({ url: "https://example.com/b" }));
+    expect(app.queryByRole("search")).toBeNull();
+    expect(app.calls("endFind")).toHaveLength(1);
+  });
+
+  it("names_from_outside_cannot_turn_their_ending_around", async () => {
+    const app = await show();
+    app.browser.emit.download(download({ path: "D:\\Downloads\\photo\u202Egpj.exe" }));
+    app.getByRole("group", { name: "photogpj.exe" });
+  });
+});
+
+describe("what is kept of a page", () => {
+  it("a_page_is_kept_in_history_once_it_has_loaded_with_its_title", async () => {
+    const app = await show({ fresh: true });
+    fireEvent.input(app.address(), { target: { value: "example.com" } });
+    fireEvent.submit(app.address().form!);
+    await settle();
+    app.browser.emit.state(pageState({ loading: true, title: "" }));
+    app.browser.emit.state(pageState({ title: "" }));
+    app.browser.emit.state(pageState({ title: "Page a" }));
+    expect(app.asked("browser.visit")).toEqual([]);
+    await waitFor(() => expect(app.asked("browser.visit")).toEqual([{ url: "https://example.com/a", title: "Page a" }]));
+    app.browser.emit.state(pageState({ title: "(1) Page a" }));
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(app.asked("browser.visit")).toHaveLength(1);
+  });
+
+  it("only_an_own_page_in_front_is_pictured", async () => {
+    const app = await show();
+    vi.useFakeTimers();
+    app.browser.emit.state(pageState());
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(app.calls("still")).toEqual([]);
+
+    app.browser.emit.state(pageState({ url: "http://localhost:5173/" }));
+    await vi.advanceTimersByTimeAsync(1_000);
+    fireEvent.click(app.getByRole("tab", { name: "Codex" }));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(app.calls("still")).toEqual([]);
+
+    fireEvent.click(app.getByRole("tab", { name: "Page a" }));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(app.calls("still")).toEqual([["still", "a"]]);
+  });
+});

@@ -1,7 +1,9 @@
 import { batch, createEffect, createMemo, createSignal, lazy, Match, on, onCleanup, Show, Switch } from "solid-js";
 import "./App.css";
+import { createBrowsing } from "./browser/browsing";
 import { editAddress, PageTab } from "./browser/PageTab";
 import { createPages, pageKey } from "./browser/pages";
+import { BrowserQuestions } from "./browser/Questions";
 import type { BrowserShell, PageKey } from "./browser/shell";
 import { movedPath, typedText } from "./chat/attachments";
 import { ChatView } from "./chat/ChatView";
@@ -119,6 +121,7 @@ export function App(props: {
   const { lastError, hello, rolledBack } = conn as Partial<Pick<WsConnection, "lastError" | "hello" | "rolledBack">>;
   const [rollbackDismissed, setRollbackDismissed] = createSignal(false);
   const notice = createNotice();
+  const browsing = props.browser && createBrowsing(props.browser, conn, pages, notice.attempt);
   const restored = createRestoredNotice(() => hello?.());
   const newChat = createNewChat(state, notice.attempt);
   const newTerminal = createNewTerminal(state, notice.attempt);
@@ -589,11 +592,12 @@ export function App(props: {
 
   // `code` names the key's place, so the shortcuts stay put on any keyboard layout.
   function shortcut(key: Omit<PageKey, "page">): boolean {
-    if (asking() !== undefined || pickRequest() !== undefined) return false;
+    if (asking() !== undefined || pickRequest() !== undefined || browsing?.question() !== undefined) return false;
     const page = pages.front();
     const asked = page === undefined ? undefined : pageKey(key);
     if (page !== undefined && asked !== undefined) {
       if (asked === "address") editAddress(pages);
+      else if (asked === "find") browsing?.find.open();
       else void notice.attempt("That did not reach the page.", () => pages.act(page, asked));
       return true;
     }
@@ -781,11 +785,12 @@ export function App(props: {
                         />
                       )}
                     </Match>
-                    <Match when={pages.front()} keyed>
+                    <Match when={browsing && pages.front()} keyed>
                       {(id) => (
                         <PageTab
                           id={id}
                           pages={pages}
+                          browsing={browsing!}
                           moving={sidebarMotion.moving() || panelMotion.moving()}
                           attempt={notice.attempt}
                         />
@@ -884,6 +889,7 @@ export function App(props: {
       <Show when={props.disk !== undefined && pickRequest()} keyed>
         {(asked) => <FilePicker disk={props.disk!} request={asked} projects={state.projects()} />}
       </Show>
+      <BrowserQuestions browsing={browsing} />
       <Show when={asking()} keyed>
         {(ask) => {
           const close = () => setAsking();

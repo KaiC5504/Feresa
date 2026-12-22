@@ -4,7 +4,7 @@ import { tabKey } from "../state/tabs";
 import type { Area, BrowserShell, PageAction, PageKey, PageState } from "./shell";
 
 /** What a key asks of the page in front; the rest are Feresa's own shortcuts. */
-export function pageKey({ code, ctrl, shift, alt }: Omit<PageKey, "page">): PageAction | "address" | undefined {
+export function pageKey({ code, ctrl, shift, alt }: Omit<PageKey, "page">): PageAction | "address" | "find" | undefined {
   if (alt) {
     if (ctrl || shift) return undefined;
     return code === "ArrowLeft" ? "back" : code === "ArrowRight" ? "forward" : undefined;
@@ -12,6 +12,10 @@ export function pageKey({ code, ctrl, shift, alt }: Omit<PageKey, "page">): Page
   if (code === "F5") return ctrl || shift ? "hard_reload" : "reload";
   if (code === "KeyR" && ctrl) return shift ? "hard_reload" : "reload";
   if (code === "KeyL" && ctrl && !shift) return "address";
+  if (code === "KeyF" && ctrl && !shift) return "find";
+  if (ctrl && (code === "Equal" || code === "NumpadAdd")) return "zoom_in";
+  if (ctrl && (code === "Minus" || code === "NumpadSubtract")) return "zoom_out";
+  if (ctrl && !shift && (code === "Digit0" || code === "Numpad0")) return "zoom_reset";
   if (code === "F12" && !ctrl && !shift) return "devtools";
   return undefined;
 }
@@ -255,6 +259,8 @@ export function createPages(shell: BrowserShell | undefined, state: AppState) {
     of: (id: string): PageState | undefined => states()[id],
     /** The page tab in front, a new page's included; undefined while the start page or the GitHub page covers it. */
     front,
+    /** A tab that has had no address yet. */
+    isNew: (id: string) => states()[id] === undefined && !state.page(id)?.url,
     /** Why the page could not be opened, until it is asked for again. */
     problem,
     /** What stands in the address box in place of the page's address. */

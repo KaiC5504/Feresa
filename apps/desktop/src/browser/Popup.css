@@ -1,0 +1,85 @@
+.page-pop.popover {
+  position: absolute;
+  inset: 36px 10px auto auto;
+  z-index: 12;
+  display: flex;
+  flex-direction: column;
+  width: 260px;
+  max-width: calc(100% - 20px);
+  max-height: min(520px, 100vh - 130px);
+  padding: 6px;
+  overflow: hidden;
+  border: 1px solid var(--line-2);
+  border-radius: 14px;
+  outline: none;
+  background: var(--pop);
+  box-shadow: var(--sh-focal);
+}
+
+.page-pop.page-pop-wide {
+  width: 400px;
+  padding: 10px;
+}
+
+.page-pop .btn,
+.page-note .btn {
+  height: 28px;
+  font-size: 12.5px;
+}
+
+.page-pop-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 0 4px 8px;
+}
+
+.page-pop-title {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+}
+
+.page-search {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--r-pill);
+  background: var(--raised);
+  color: var(--text-3);
+}
+
+.page-search:focus-within {
+  box-shadow: 0 0 0 1px var(--text-2);
+}
+
+.page-search > input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.page-search > input::placeholder {
+  color: var(--text-3);
+}
+
+.page-pop-list {
+  flex: 1;
+  min-height: 0;
+  margin-top: 8px;
+  overflow-y: auto;
+}
+
+.page-pop .entry-page {
+  min-height: 32px;
+}
