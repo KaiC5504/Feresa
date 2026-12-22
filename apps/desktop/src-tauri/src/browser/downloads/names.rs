@@ -4,7 +4,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use super::work;
-use crate::browser::fetch::{self, numbered};
+use crate::browser::fetch::{self, numbered, with_ending};
 
 const LONGEST_PATH: usize = 259;
 const LONGEST_ENDING: usize = 20;
@@ -29,7 +29,11 @@ const READ_BY_ITSELF: [&str; 8] = [
 pub fn free_name(folder: &Path, name: &str, taken: &[PathBuf]) -> PathBuf {
     let target = safe_path(folder, name);
     let is_free = |path: &PathBuf| {
-        let there = [path.clone(), with(path, ".part"), with(path, ".part.json")];
+        let there = [
+            path.clone(),
+            with_ending(path, ".part"),
+            with_ending(path, ".part.json"),
+        ];
         !there.iter().any(|path| path.symlink_metadata().is_ok()) && !is_among(path, taken)
     };
     (0..)
@@ -134,15 +138,9 @@ fn shortened(folder: &Path, name: &str) -> PathBuf {
     }
 }
 
-fn with(path: &Path, ending: &str) -> PathBuf {
-    let mut path = path.as_os_str().to_owned();
-    path.push(ending);
-    path.into()
-}
-
 /// Whether the fast downloader still has files under this name.
 pub fn has_parts(target: &Path) -> bool {
-    with(target, ".part").exists() || with(target, ".part.json").exists()
+    with_ending(target, ".part").exists() || with_ending(target, ".part.json").exists()
 }
 
 #[cfg(test)]

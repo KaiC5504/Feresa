@@ -5,6 +5,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 use std::{fs, io, process};
 
@@ -29,10 +30,16 @@ pub struct Note {
     /// Where the finished file goes.
     pub path: PathBuf,
     pub total: Option<u64>,
+    /// Every byte came, but WebView2 still holds the file.
+    #[serde(default)]
+    pub held: bool,
     /// WebView2 is done with it: Windows has checked and marked the file.
     #[serde(default)]
     pub whole: bool,
 }
+
+/// Held while a note changes or goes, or one that was taken away could come back.
+static NOTES: Mutex<()> = Mutex::new(());
 
 /// A folder of its own for one download of WebView2's.
 pub fn make(folder: &Path, note: &Note) -> io::Result<PathBuf> {
@@ -76,10 +83,30 @@ fn spare_of(own: &Path) -> PathBuf {
     own.with_extension("spare")
 }
 
-/// WebView2 deletes a whole file it still holds when it exits. This other name of the same file
-/// keeps it for the next start.
+/// WebView2 deletes a whole file it still holds when it exits. This other name of the same file, or
+/// a copy where the disk has no such names, keeps it for the next start.
 pub fn keep_whole(own: &Path, target: &Path) -> io::Result<()> {
-    fs::hard_link(file_in(own, target), spare_of(own))
+    keep_by(fs::hard_link, own, target)
+}
+
+fn keep_by(
+    link: fn(PathBuf, PathBuf) -> io::Result<()>,
+    own: &Path,
+    target: &Path,
+) -> io::Result<()> {
+    let _ = change(own, |note| note.held = true);
+    let (file, spare) = (file_in(own, target), spare_of(own));
+    if link(file.clone(), spare.clone()).is_err() {
+        // Under another name first: half a copy must never pass for the file.
+        let copy = own.with_extension("copy");
+        fs::copy(file, &copy)?;
+        fs::rename(&copy, spare)?;
+    }
+    if !note_of(own).exists() {
+        // The owner decided meanwhile.
+        remove(own);
+    }
+    Ok(())
 }
 
 /// Its file, or the spare one in its place.
@@ -103,11 +130,16 @@ fn read(own: &Path) -> io::Result<Note> {
     Ok(serde_json::from_slice(&text)?)
 }
 
+fn change(own: &Path, change: impl FnOnce(&mut Note)) -> io::Result<()> {
+    let _one = NOTES.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut note = read(own)?;
+    change(&mut note);
+    write(own, &note)
+}
+
 /// For a size WebView2 told only later.
 pub fn write_total(own: &Path, total: u64) -> io::Result<()> {
-    let mut note = read(own)?;
-    note.total = Some(total);
-    write(own, &note)
+    change(own, |note| note.total = Some(total))
 }
 
 /// Takes the folder away with everything in it, and `WORK` with the last one.
@@ -117,10 +149,15 @@ pub fn remove(own: &Path) {
         done => done,
     };
     // First, so that a Feresa that ends in here does not bring the file back.
-    if patiently(PATIENCE, || gone(fs::remove_file(note_of(own)))).is_err() {
+    let note_is_gone = {
+        let _one = NOTES.lock().unwrap_or_else(PoisonError::into_inner);
+        patiently(PATIENCE, || gone(fs::remove_file(note_of(own))))
+    };
+    if note_is_gone.is_err() {
         return;
     }
     let _ = fs::remove_file(own.with_extension("tmp"));
+    let _ = fs::remove_file(own.with_extension("copy"));
     let _ = patiently(PATIENCE, || gone(fs::remove_file(spare_of(own))));
     let _ = patiently(PATIENCE, || gone(fs::remove_dir_all(own)));
     if let Some(all) = own.parent() {
@@ -130,20 +167,20 @@ pub fn remove(own: &Path) {
 
 /// Moves a file WebView2 is done with to its name.
 pub fn finish(own: &Path, target: &Path) -> io::Result<PathBuf> {
-    if let Ok(note) = read(own)
-        && !note.whole
-    {
-        let _ = write(
-            own,
-            &Note {
-                whole: true,
-                ..note
-            },
-        );
-    }
-    let path = fetch::move_into_place(&there(own, target), target)?;
+    let _ = change(own, |note| note.whole = true);
+    let path = place(own, target)?;
     remove(own);
     Ok(path)
+}
+
+fn place(own: &Path, target: &Path) -> io::Result<PathBuf> {
+    let there = there(own, target);
+    let spare = spare_of(own);
+    if there != spare && spare.exists() {
+        // Left beside a file that has moved, the next start would take it for that file.
+        patiently(PATIENCE, || fs::remove_file(&spare))?;
+    }
+    fetch::move_into_place(&there, target)
 }
 
 /// A whole file from an ended Feresa, and where it is now.
@@ -151,6 +188,8 @@ pub fn finish(own: &Path, target: &Path) -> io::Result<PathBuf> {
 pub struct Left {
     pub note: Note,
     pub path: Result<PathBuf, String>,
+    /// The next start tries again.
+    pub waits: bool,
 }
 
 /// Finishes the whole files an ended Feresa left in this folder and clears away the rest.
@@ -185,6 +224,17 @@ fn take(own: &Path, mark: Mark) -> Option<Left> {
     };
     let file = there(own, &note.path);
     let size = fs::metadata(&file).ok().map(|file| file.len());
+    let gone = |note, why: &str| {
+        remove(own);
+        Some(Left {
+            note,
+            path: Err(why.into()),
+            waits: false,
+        })
+    };
+    if size.is_none() && note.held && !note.whole {
+        return gone(note, LOST);
+    }
     if size.is_none() || !(note.whole || size == note.total) {
         remove(own);
         return None;
@@ -195,17 +245,14 @@ fn take(own: &Path, mark: Mark) -> Option<Left> {
         match mark(&file, &name.to_string_lossy(), &[]) {
             Marked::Fine if file.exists() => {}
             Marked::Unchecked => return Some(kept(note, own, "Windows could not check it")),
-            _ => {
-                remove(own);
-                let path = Err("Windows blocked this file.".into());
-                return Some(Left { note, path });
-            }
+            _ => return gone(note, "Windows blocked this file."),
         }
     }
     match finish(own, &note.path) {
         Ok(path) => Some(Left {
             note,
             path: Ok(path),
+            waits: false,
         }),
         Err(err) => Some(kept(note, own, &err.to_string())),
     }
@@ -215,8 +262,13 @@ fn kept(note: Note, own: &Path, why: &str) -> Left {
     Left {
         note,
         path: Err(still_whole(own, why)),
+        waits: true,
     }
 }
+
+/// For a whole file that WebView2 took along and that could not be kept.
+pub const LOST: &str = "Every byte of it came, but the browser ended before you decided, and this \
+                        disk could not keep it. It is lost. Start it again from its page.";
 
 /// For a whole file that has not got its name.
 pub fn still_whole(own: &Path, why: &str) -> String {
@@ -237,6 +289,7 @@ mod tests {
             url: "https://a.com/a.zip".into(),
             path: folder.join("a.zip"),
             total,
+            held: false,
             whole,
         }
     }
@@ -297,6 +350,52 @@ mod tests {
         assert_eq!(taken(folder)[0].path, Ok(folder.join("a.zip")));
         assert_eq!(fs::read(folder.join("a.zip")).unwrap(), b"file");
         assert!(!folder.join(WORK).exists());
+    }
+
+    fn no_link(_: PathBuf, _: PathBuf) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    #[test]
+    fn a_disk_without_links_keeps_a_copy() {
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path();
+        let own = left(folder, Some(&note(folder, Some(4), false)), "file");
+        keep_by(no_link, &own, &folder.join("a.zip")).unwrap();
+        fs::remove_file(own.join("a.zip")).unwrap();
+        assert_eq!(taken(folder)[0].path, Ok(folder.join("a.zip")));
+        assert_eq!(fs::read(folder.join("a.zip")).unwrap(), b"file");
+        assert!(!folder.join(WORK).exists());
+    }
+
+    #[test]
+    fn a_whole_file_that_is_gone_is_said_to_be_lost() {
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path();
+        let own = left(folder, Some(&note(folder, Some(4), false)), "file");
+        fs::create_dir(own.with_extension("copy")).unwrap();
+        assert!(keep_by(no_link, &own, &folder.join("a.zip")).is_err());
+        fs::remove_file(own.join("a.zip")).unwrap();
+        let left = taken(folder);
+        assert_eq!(left[0].path, Err(LOST.into()));
+        assert!(taken(folder).is_empty(), "once");
+    }
+
+    #[test]
+    fn a_file_that_was_moved_just_before_an_end_is_not_brought_back() {
+        for has_file in [true, false] {
+            let folder = tempfile::tempdir().unwrap();
+            let folder = folder.path();
+            let target = folder.join("a.zip");
+            let own = left(folder, Some(&note(folder, Some(4), true)), "file");
+            keep_whole(&own, &target).unwrap();
+            if !has_file {
+                fs::remove_file(own.join("a.zip")).unwrap();
+            }
+            assert_eq!(place(&own, &target).unwrap(), target);
+            assert!(taken(folder).is_empty());
+            assert_eq!(fs::read_dir(folder).unwrap().count(), 1);
+        }
     }
 
     #[test]

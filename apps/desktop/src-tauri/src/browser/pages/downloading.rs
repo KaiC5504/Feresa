@@ -21,13 +21,13 @@ use super::{KeptWindow, Pages, here, with};
 use crate::browser::downloads::kept::{Change, Record};
 use crate::browser::downloads::work;
 use crate::browser::downloads::{
-    BrowserState, Browsers, Download, DownloadAction, Downloads, Found, MEASURED_OVER, Next,
+    BrowserState, Browsers, Cause, Download, DownloadAction, Downloads, Found, MEASURED_OVER, Next,
     NotMoved, Shown, Start, TOLD_EVERY, names,
 };
 use crate::browser::fetch::{self, Cookies, Progress, Unanswered, Unfinished};
 use crate::browser::main_thread::{Last, Reply, after, aside};
 use crate::browser::page::Page;
-use crate::browser::view::{Name, text};
+use crate::browser::view::{Name, flag, text};
 use crate::browser::{DOWNLOAD_EVENT, cdp, cookies, shell, tell, tell_notice};
 
 /// The browser may have to start first.
@@ -84,6 +84,14 @@ impl Browsers for Own {
     fn has_finished(&self) -> bool {
         self.state() == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED
     }
+
+    fn refusal(&self) -> Option<String> {
+        if self.state() != COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED {
+            return None;
+        }
+        let (cause, why) = stopped_by(self.reason());
+        (cause == Cause::Refusal).then(|| why.into())
+    }
 }
 
 impl Own {
@@ -94,47 +102,89 @@ impl Own {
     }
 
     fn told(&self) -> BrowserState {
-        use BrowserState::{Cancelled, Failed, Finished, Interrupted, Paused, Running};
+        use BrowserState::{Cancelled, Finished, Paused, Running};
         match self.state() {
             COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED => return Finished,
             COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED => {}
             _ => return Running,
         }
-        let mut reason = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NONE;
-        let _ = unsafe { self.0.InterruptReason(&mut reason) };
-        let can_resume = crate::browser::view::flag(|to| unsafe { self.0.CanResume(to) });
-        match reason {
+        match self.reason() {
             COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED => Cancelled,
             COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED => Paused,
-            _ if can_resume => Interrupted(why(reason).into()),
-            _ => Failed(why(reason).into()),
+            reason => {
+                let (cause, why) = stopped_by(reason);
+                let can_resume = flag(|to| unsafe { self.0.CanResume(to) });
+                if can_resume {
+                    BrowserState::Interrupted(cause, why.into())
+                } else {
+                    BrowserState::Failed(cause, why.into())
+                }
+            }
         }
+    }
+
+    fn reason(&self) -> COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON {
+        let mut reason = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NONE;
+        let _ = unsafe { self.0.InterruptReason(&mut reason) };
+        reason
     }
 }
 
-fn why(reason: COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON) -> &'static str {
+/// Why WebView2 stopped, and what that means for the one that fetches it too. What Windows, a
+/// policy or a security check refused stays refused.
+fn stopped_by(reason: COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON) -> (Cause, &'static str) {
     match reason {
-        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_NO_SPACE => {
-            "There is not enough room on the disk."
-        }
         COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_MALICIOUS
         | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_BLOCKED_BY_POLICY
         | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_SECURITY_CHECK_FAILED => {
-            "Windows blocked it as unsafe."
+            (Cause::Refusal, "Windows blocked it as unsafe.")
+        }
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_HASH_MISMATCH => {
+            (Cause::Refusal, "It is not the file it should be.")
+        }
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_CERTIFICATE_PROBLEM => {
+            (Cause::Refusal, "The server could not prove who it is.")
+        }
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_CROSS_ORIGIN_REDIRECT => (
+            Cause::Refusal,
+            "The server passed it on to another site, which its page does not allow.",
+        ),
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_NO_SPACE => {
+            (Cause::File, "There is not enough room on the disk.")
+        }
+        // Also what a scanner that takes the file away looks like.
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_FAILED
+        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_ACCESS_DENIED
+        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_NAME_TOO_LONG
+        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_TOO_LARGE
+        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_TRANSIENT_ERROR
+        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_TOO_SHORT => {
+            (Cause::File, "The file could not be written.")
         }
         COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_FAILED
         | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_TIMEOUT
         | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_DISCONNECTED
-        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_SERVER_DOWN => "The connection was lost.",
-        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_UNAUTHORIZED
-        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_FORBIDDEN => "The server refused it.",
-        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_FAILED
-        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_ACCESS_DENIED
-        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_TRANSIENT_ERROR => {
-            "The file could not be written."
+        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_SERVER_DOWN
+        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_INVALID_REQUEST => {
+            (Cause::Connection, "The connection was lost.")
         }
-        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_DOWNLOAD_PROCESS_CRASHED => "The browser stopped.",
-        _ => "The server stopped sending it.",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_UNAUTHORIZED
+        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_FORBIDDEN => {
+            (Cause::Connection, "The server refused it.")
+        }
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_FAILED
+        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_NO_RANGE
+        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_BAD_CONTENT
+        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_UNEXPECTED_RESPONSE
+        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_CONTENT_LENGTH_MISMATCH => {
+            (Cause::Connection, "The server stopped sending it.")
+        }
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_SHUTDOWN
+        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_DOWNLOAD_PROCESS_CRASHED => {
+            (Cause::Connection, "The browser stopped.")
+        }
+        // A reason nobody knows could be a refusal, so the other one does not go on.
+        _ => (Cause::File, "The browser stopped it."),
     }
 }
 
@@ -361,10 +411,16 @@ impl Pages {
                     here(move |pages| pages.with_downloads(|all| all.is_closed(&id, size)));
                 },
             ),
-            Next::KeepWhole(work, path) => {
-                // A disk without links has no other way.
-                thread::spawn(move || work::keep_whole(&work, &path));
-            }
+            Next::KeepWhole { id, work, path } => aside(
+                &self.app,
+                move || work::keep_whole(&work, &path),
+                move |kept| {
+                    if let Err(err) = &kept {
+                        eprintln!("a held download could not be kept: {err}");
+                    }
+                    here(move |pages| pages.with_downloads(|all| all.is_kept(&id, kept.is_ok())));
+                },
+            ),
             Next::Clear(work) => {
                 thread::spawn(move || work::remove(&work));
             }

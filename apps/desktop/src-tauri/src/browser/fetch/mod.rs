@@ -24,7 +24,9 @@ use tauri::Url;
 
 use ask::Check;
 use files::{Files, Side};
-pub use files::{Mark, Marked, PATIENCE, held, mark, move_into_place, numbered, patiently};
+pub use files::{
+    Mark, Marked, PATIENCE, held, mark, move_into_place, numbered, patiently, with_ending,
+};
 use run::{Event, Job};
 
 /// Smaller files are over before more connections help.

@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use super::{Downloads, Engine, Entry, Next, Shown, work};
+use super::{Change, Downloads, Engine, Entry, Next, Shown, work};
 
 const HELD_AFTER: Duration = Duration::from_secs(5);
 /// A page that comes and goes for a scan would be a nuisance.
@@ -19,10 +19,25 @@ pub struct Held {
     is_asking: bool,
     /// Its page was opened again for the question, and closing it again is the owner's choice.
     has_page: bool,
+    /// Whether the next start would find it. None until that is known.
+    is_kept: Option<bool>,
+    /// The browser ended, and with it WebView2's hold on the file.
+    is_left: bool,
+}
+
+impl Held {
+    pub fn is_kept(&self) -> bool {
+        self.is_kept == Some(true)
+    }
 }
 
 impl Downloads {
     pub fn look_for_held(&mut self, front: Option<&str>, is_open: impl Fn(&str) -> bool) {
+        let running = self.all.iter().filter(|(_, it)| it.state == Shown::Running);
+        for id in running.map(|(id, _)| id.clone()).collect::<Vec<_>>() {
+            // The last bytes can come too soon after the ones before to be told.
+            self.judge(&id);
+        }
         for (id, entry) in &mut self.all {
             let note = entry.read_total();
             self.next.extend(note);
@@ -55,8 +70,11 @@ impl Downloads {
                 // The last bytes came too soon after the ones before to be told.
                 entry.received = entry.total.unwrap_or_default();
                 self.next.push(Next::Tell(entry.shown(id, None)));
-                self.next
-                    .push(Next::KeepWhole(entry.work.clone(), entry.path.clone()));
+                self.next.push(Next::KeepWhole {
+                    id: id.clone(),
+                    work: entry.work.clone(),
+                    path: entry.path.clone(),
+                });
                 let name = entry.name();
                 self.next.push(Next::Say(format!(
                     "{name} is all here, but Windows holds it: it is still being checked, or \
@@ -102,12 +120,46 @@ impl Downloads {
         let Some(entry) = self.all.get_mut(id).filter(|it| it.held.is_said) else {
             return false;
         };
-        let why = work::still_whole(&entry.work, "the browser stopped");
         entry.engine = Engine::Over;
         entry.state = Shown::Failed;
+        entry.held.is_left = true;
         self.tell(id);
-        self.say(id, &why);
+        self.say_left(id);
         true
+    }
+
+    /// The word on `Next::KeepWhole`: whether the file would outlive the browser.
+    pub fn is_kept(&mut self, id: &str, is_kept: bool) {
+        let Some(entry) = self.all.get_mut(id).filter(|it| it.held.is_said) else {
+            return;
+        };
+        entry.held.is_kept = Some(is_kept);
+        if entry.is_unfinished() || entry.held.is_left {
+            if is_kept {
+                let known = entry.known(id, false);
+                self.next.push(Next::Record(Change::Keep(known)));
+            }
+            self.say_left(id);
+        }
+    }
+
+    /// Waits until both are known: that the browser ended, and whether the file was kept.
+    fn say_left(&mut self, id: &str) {
+        let Some(entry) = self.all.get(id).filter(|it| it.held.is_left) else {
+            return;
+        };
+        match entry.held.is_kept {
+            None => {}
+            Some(true) => {
+                let why = work::still_whole(&entry.work, "the browser stopped");
+                self.say(id, &why);
+            }
+            Some(false) => {
+                self.next.push(Next::Clear(entry.work.clone()));
+                self.next.push(Next::Record(Change::Forget(id.into())));
+                self.say(id, work::LOST);
+            }
+        }
     }
 
     /// Lets the question come back when the owner turns to a held one whose page he closed.
@@ -170,7 +222,7 @@ mod tests {
         heard.received.set(SIZE);
         assert_eq!(look(HELD_AFTER, Some("p"), true), [], "just whole");
         let first = look(HELD_AFTER, Some("p"), true);
-        let [Next::Tell(told), Next::KeepWhole(..), Next::Say(_), asked] = &first[..] else {
+        let [Next::Tell(told), Next::KeepWhole { .. }, Next::Say(_), asked] = &first[..] else {
             panic!("{first:?}");
         };
         assert_eq!((told.received, asked), (SIZE, &asks[0]));
@@ -237,14 +289,44 @@ mod tests {
         assert_eq!(look(&mut downloads, 9).len(), 3, "told, kept and said");
     }
 
-    #[test]
-    fn a_held_file_is_not_cleared_when_the_browser_ends() {
+    /// A held one after the browser ended, and what is said when it is known whether it was kept
+    /// before that, or only after.
+    fn left(is_kept: bool, is_known: bool) -> (Downloads, Vec<Next>) {
         let (mut downloads, heard) = begun();
         heard.received.set(SIZE);
         look(&mut downloads, HELD_AFTER, None, true);
         look(&mut downloads, HELD_AFTER, None, true);
+        if is_known {
+            downloads.is_kept("d", is_kept);
+        }
         downloads.browser_died();
-        let next = downloads.take_next();
-        assert!(matches!(&next[..], [Next::Tell(it), Next::Say(_)] if it.state == Shown::Failed));
+        let mut next = downloads.take_next();
+        assert_eq!(downloads.state("d"), Some(Shown::Failed));
+        if !is_known {
+            assert!(!next.iter().any(|it| matches!(it, Next::Say(_))), "{next:?}");
+            downloads.is_kept("d", is_kept);
+            next.extend(downloads.take_next());
+        }
+        (downloads, next)
+    }
+
+    #[test]
+    fn a_held_file_is_not_cleared_when_the_browser_ends() {
+        for is_known in [true, false] {
+            let (_, next) = left(true, is_known);
+            let said = |it: &Next| matches!(it, Next::Say(it) if it.contains("when it starts"));
+            assert_eq!(next.iter().filter(|it| said(it)).count(), 1, "{next:?}");
+            assert!(!next.iter().any(|it| matches!(it, Next::Clear(_))));
+        }
+    }
+
+    #[test]
+    fn a_held_file_that_could_not_be_kept_is_said_to_be_lost() {
+        for is_known in [true, false] {
+            let (_, next) = left(false, is_known);
+            let lost = Next::Say(format!("a.zip: {}", work::LOST));
+            assert_eq!(next.iter().filter(|it| **it == lost).count(), 1, "{next:?}");
+            assert!(next.iter().any(|it| matches!(it, Next::Clear(_))));
+        }
     }
 }

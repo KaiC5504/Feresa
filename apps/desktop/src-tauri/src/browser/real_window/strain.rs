@@ -573,6 +573,18 @@ fn a_page_opened_as_the_browser_dies(real: &Real) {
         assert!(longest < STARTS_AFTER_A_KILL);
         real.close("after");
     }
+    // The browser that was killed can take the page before it ends.
+    real.open("before", &real.web("127.0.0.1", "/before"));
+    let process = real.browser_process();
+    let url = real.web("127.0.0.1", "/taken").parse().unwrap();
+    real.on_main(move |pages| {
+        pages.open("taken".into(), url, false, None, no_reply());
+        kill(process);
+    });
+    real.until("taken", "loaded", |state| {
+        state["title"] == "/taken" && state["loading"] == false && state["gone"] == false
+    });
+    real.close("taken");
     for delay in [0, 3, 6, 9, 12] {
         real.open("before", &real.web("127.0.0.1", "/before"));
         let process = real.browser_process();

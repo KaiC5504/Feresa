@@ -27,6 +27,9 @@ pub struct Known {
     /// It was the page itself that went there, and no frame in it.
     #[serde(default)]
     pub is_top: bool,
+    /// What there is of it waits in the folder, also for the next start.
+    #[serde(default)]
+    pub goes_on: bool,
     pub finished: bool,
     #[serde(default)]
     pub at: u64,
@@ -36,8 +39,8 @@ pub struct Known {
 pub enum Change {
     Keep(Known),
     Forget(String),
-    /// Every finished one.
-    ForgetEnded,
+    /// All but those that go on, and these.
+    ForgetEnded(Vec<String>),
 }
 
 /// The file, and what is still to be written to it in the order it happened.
@@ -106,7 +109,9 @@ fn write(file: &Path, changes: &[Change]) -> io::Result<()> {
                 all.push(known);
             }
             Change::Forget(id) => all.retain(|other| other.id != *id),
-            Change::ForgetEnded => all.retain(|other| !other.finished),
+            Change::ForgetEnded(open) => {
+                all.retain(|it| !it.finished && (it.goes_on || open.contains(&it.id)));
+            }
         }
     }
     if all == before {
@@ -135,6 +140,7 @@ mod tests {
             path: format!(r"C:\{id}.zip").into(),
             from: None,
             is_top: false,
+            goes_on: false,
             finished,
             at: 0,
         }
@@ -155,7 +161,7 @@ mod tests {
         record.add(Change::Keep(known("b", false)));
         record.add(Change::Keep(known("a", true)));
         assert_eq!(ids(&record), [("b".into(), false), ("a".into(), true)]);
-        record.add(Change::ForgetEnded);
+        record.add(Change::ForgetEnded(vec!["b".into()]));
         assert_eq!(ids(&record), [("b".into(), false)]);
         record.add(Change::Forget("b".into()));
         assert_eq!(record.read(), []);
@@ -164,6 +170,20 @@ mod tests {
         fs::write(&file, "damaged").unwrap();
         assert_eq!(record.read(), []);
         assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn one_that_cannot_go_on_is_forgotten_with_the_ended_ones() {
+        let folder = tempfile::tempdir().unwrap();
+        let record = Record::new(folder.path().join("downloads.json"));
+        let mut goes_on = known("paused", false);
+        goes_on.goes_on = true;
+        for known in [known("killed", false), goes_on, known("running", false)] {
+            record.add(Change::Keep(known));
+        }
+        record.add(Change::ForgetEnded(vec!["running".into()]));
+        let left = [("paused".into(), false), ("running".into(), false)];
+        assert_eq!(ids(&record), left);
     }
 
     #[test]

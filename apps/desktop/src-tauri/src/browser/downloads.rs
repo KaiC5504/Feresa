@@ -74,6 +74,8 @@ pub trait Browsers {
     /// Some servers do not say, and then it is known only at the end.
     fn total(&self) -> Option<u64>;
     fn has_finished(&self) -> bool;
+    /// Why it was refused, also when that was not told yet.
+    fn refusal(&self) -> Option<String>;
 }
 
 /// Feresa's.
@@ -98,15 +100,26 @@ impl Fast for Fetch {
     }
 }
 
+/// What stopped WebView2's download.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Cause {
+    /// The server or the way to it. Another try may do better.
+    Connection,
+    /// The disk, or something that holds or takes the file there.
+    File,
+    /// Windows, a policy or a security check does not want the owner to have it.
+    Refusal,
+}
+
 pub enum BrowserState {
     Running,
     Paused,
     Finished,
     /// It can go on when the owner resumes it.
-    Interrupted(String),
+    Interrupted(Cause, String),
     /// By the owner in WebView2's own window, or by Feresa itself.
     Cancelled,
-    Failed(String),
+    Failed(Cause, String),
 }
 
 /// What has to be done outside of here, in this order.
@@ -130,7 +143,11 @@ pub enum Next {
         path: PathBuf,
     },
     /// The one in this folder is whole, but still WebView2's.
-    KeepWhole(PathBuf, PathBuf),
+    KeepWhole {
+        id: String,
+        work: PathBuf,
+        path: PathBuf,
+    },
     /// WebView2 needs its folder no more.
     Clear(PathBuf),
     /// A second copy of a finished file.
@@ -266,7 +283,7 @@ impl Downloads {
     /// Where the fast downloader should put it, if it is still to have it.
     pub fn wants_fast(&self, id: &str, run: u64) -> Option<PathBuf> {
         let entry = self.all.get(id)?;
-        let waits = matches!(entry.engine, Engine::Browser(_, None));
+        let waits = matches!(entry.engine, Engine::Browser(_, None)) && !entry.has_every_byte();
         let wants = waits && entry.run == run && entry.state == Shown::Running;
         wants.then(|| entry.path.clone())
     }
@@ -299,7 +316,13 @@ impl Downloads {
         let (Engine::Browser(own, Some(trial)), Some(total)) = (&entry.engine, entry.total) else {
             return;
         };
-        match trial.verdict(own.received(), total) {
+        // Windows checks a whole file, and can leave it to the owner to decide.
+        let verdict = if entry.has_every_byte() {
+            Verdict::Loses
+        } else {
+            trial.verdict(own.received(), total)
+        };
+        match verdict {
             Verdict::Wait => {}
             Verdict::Wins => self.take_over(id),
             Verdict::Loses => {
@@ -327,12 +350,18 @@ impl Downloads {
     }
 
     pub fn browser_state(&mut self, id: &str, state: BrowserState) {
+        use Cause::{Connection, Refusal};
+        if let BrowserState::Interrupted(Refusal, why) | BrowserState::Failed(Refusal, why) = state
+        {
+            return self.refuse(id, &why);
+        }
         let Some(entry) = self.all.get_mut(id) else {
             return;
         };
-        let Engine::Browser(_, trial) = &mut entry.engine else {
+        let Engine::Browser(_, trial) = &entry.engine else {
             return;
         };
+        let can_take_over = trial.is_some() && !entry.has_every_byte();
         match state {
             BrowserState::Cancelled => {
                 let _ = self.cancel(id);
@@ -347,6 +376,7 @@ impl Downloads {
             }
             BrowserState::Paused => {
                 entry.state = Shown::Paused;
+                self.end_trial(id);
                 self.tell(id);
             }
             BrowserState::Finished => {
@@ -354,19 +384,49 @@ impl Downloads {
                 self.move_into_place(id, false);
             }
             // The one on trial has every chance WebView2's had, and may do better.
-            BrowserState::Interrupted(_) | BrowserState::Failed(_) if trial.is_some() => {
+            BrowserState::Interrupted(Connection, _) | BrowserState::Failed(Connection, _)
+                if can_take_over =>
+            {
                 self.take_over(id);
             }
-            BrowserState::Interrupted(why) => {
+            BrowserState::Interrupted(_, why) => {
                 entry.state = Shown::Paused;
+                self.end_trial(id);
                 self.tell(id);
                 self.say(id, &why);
             }
-            BrowserState::Failed(why) => {
+            BrowserState::Failed(_, why) => {
                 self.next.push(Next::Clear(entry.work.clone()));
+                self.end_trial(id);
                 self.fail(id, &why);
             }
         }
+    }
+
+    /// Whoever has the download by now, nothing of it stays. The refusal can come after the other
+    /// took over, or even finished.
+    fn refuse(&mut self, id: &str, why: &str) {
+        let Some(entry) = self.all.get_mut(id) else {
+            return;
+        };
+        entry.run += 1;
+        match &entry.engine {
+            Engine::Browser(own, _) => {
+                own.cancel();
+                self.next.push(Next::Clear(entry.work.clone()));
+                self.end_trial(id);
+            }
+            Engine::Fast(fast) => {
+                fast.cancel();
+                self.next.push(Next::AwaitGone(fast.target()));
+            }
+            Engine::Left => self.next.push(Next::RemoveLeft(entry.path.clone())),
+            Engine::Over if entry.state == Shown::Done => {
+                self.next.push(Next::Remove(entry.path.clone()));
+            }
+            Engine::Starting | Engine::Moving(_) | Engine::Over => return,
+        }
+        self.fail(id, why);
     }
 
     /// Leaves the download with WebView2. Whatever else comes from the fast one is old.
@@ -403,6 +463,8 @@ impl Downloads {
             Ok(path) => self.finish(id, path),
             Err(NotMoved { is_held: true, .. }) => {
                 if !matches!(entry.engine, Engine::Moving(true)) {
+                    let known = entry.known(id, false);
+                    self.next.push(Next::Record(Change::Keep(known)));
                     self.say(
                         id,
                         "It is whole, but another program holds it. Feresa keeps trying.",
@@ -411,9 +473,10 @@ impl Downloads {
                 self.move_into_place(id, true);
             }
             Err(NotMoved { why, .. }) => {
-                // It stays in the record, so the next start looks for it.
+                let known = entry.known(id, false);
                 entry.engine = Engine::Over;
                 entry.state = Shown::Failed;
+                self.next.push(Next::Record(Change::Keep(known)));
                 self.tell(id);
                 self.say(id, &why);
             }
@@ -425,6 +488,9 @@ impl Downloads {
         let Some(entry) = self.all.get_mut(id) else {
             return;
         };
+        if let Some(why) = entry.refusal() {
+            return self.refuse(id, &why);
+        }
         match std::mem::replace(&mut entry.engine, Engine::Over) {
             Engine::Browser(own, Some(Trial { fast, received, .. })) => {
                 own.cancel();
@@ -460,7 +526,9 @@ impl Downloads {
             }
             return;
         }
-        if let Engine::Browser(own, Some(trial)) = &mut entry.engine {
+        let is_webview2s = entry.has_every_byte();
+        let refusal = entry.refusal();
+        if let Engine::Browser(_, Some(trial)) = &mut entry.engine {
             trial.received = progress.received;
             trial.refused |= progress.refused;
             match &progress.state {
@@ -471,11 +539,14 @@ impl Downloads {
                         return;
                     }
                 }
-                State::Done(_) if !own.has_finished() => self.take_over(id),
-                State::Done(path) => {
+                State::Done(path) if is_webview2s || refusal.is_some() => {
                     self.next.push(Next::Remove(path.clone()));
-                    return self.end_trial(id);
+                    return match refusal {
+                        Some(why) => self.refuse(id, &why),
+                        None => self.end_trial(id),
+                    };
                 }
+                State::Done(_) => self.take_over(id),
                 State::Paused(_) | State::Failed(_) => return self.end_trial(id),
             }
         }
@@ -649,7 +720,8 @@ impl Downloads {
     /// The finished, failed and cancelled ones, here and in the record. No file goes.
     pub fn forget_ended(&mut self) {
         self.all.retain(|_, it| it.is_unfinished());
-        self.next.push(Next::Record(Change::ForgetEnded));
+        let open = self.all.keys().cloned().collect();
+        self.next.push(Next::Record(Change::ForgetEnded(open)));
     }
 
     /// WebView2 says nothing more about any of its downloads.
@@ -660,7 +732,7 @@ impl Downloads {
             match self.all[&id].engine {
                 Engine::Browser(..) => {
                     if !self.leave_held(&id) {
-                        self.browser_state(&id, BrowserState::Failed(WHY.into()));
+                        self.browser_state(&id, BrowserState::Failed(Cause::Connection, WHY.into()));
                     }
                 }
                 // Nobody was told of it yet.
@@ -731,6 +803,9 @@ impl Downloads {
         if self.all.get(&id).is_some_and(Entry::is_unfinished) {
             return;
         }
+        if left.path.is_err() && !left.waits {
+            self.next.push(Next::Record(Change::Forget(id.clone())));
+        }
         let entry = Entry {
             page,
             received: total.unwrap_or_default(),
@@ -798,6 +873,7 @@ impl Downloads {
             url: it.url.clone(),
             path: PathBuf::new(),
             total: it.total,
+            held: false,
             whole: false,
         })
     }

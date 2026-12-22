@@ -488,7 +488,7 @@ pub fn held(err: &io::Error) -> bool {
     err.kind() == io::ErrorKind::WouldBlock || codes.contains(&code)
 }
 
-fn with_ending(path: &Path, ending: &str) -> PathBuf {
+pub fn with_ending(path: &Path, ending: &str) -> PathBuf {
     let mut path = path.as_os_str().to_owned();
     path.push(ending);
     path.into()

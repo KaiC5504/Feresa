@@ -94,6 +94,21 @@ impl Entry {
         is_new.then(|| Next::NoteTotal(self.work.clone(), total))
     }
 
+    /// WebView2 has nothing more to fetch: it checks the file, or waits for the owner.
+    pub fn has_every_byte(&self) -> bool {
+        let (Engine::Browser(own, _), Some(total)) = (&self.engine, self.total) else {
+            return false;
+        };
+        own.has_finished() || own.received().max(self.received) >= total
+    }
+
+    pub fn refusal(&self) -> Option<String> {
+        match &self.engine {
+            Engine::Browser(own, _) => own.refusal(),
+            _ => None,
+        }
+    }
+
     pub fn is_unfinished(&self) -> bool {
         matches!(self.state, Shown::Running | Shown::Paused)
     }
@@ -112,12 +127,14 @@ impl Entry {
     }
 
     pub fn known(&self, id: &str, finished: bool) -> Known {
+        let is_whole = matches!(self.engine, Engine::Moving(_)) || self.held.is_kept();
         Known {
             id: id.into(),
             page: self.page.clone(),
             path: self.path.clone(),
             from: site_of(self.from.as_deref()).filter(|_| !finished),
             is_top: self.is_top && !finished,
+            goes_on: !finished && (is_whole || self.outlives_feresa()),
             finished,
             at: 0,
         }
