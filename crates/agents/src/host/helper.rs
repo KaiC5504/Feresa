@@ -3,8 +3,8 @@
 //! in order and one reader task that hands each record to its child.
 
 use std::collections::HashMap;
-use std::ffi::OsString;
-use std::fs;
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, OpenOptions, TryLockError};
 use std::io;
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -16,8 +16,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use feresa_helper_protocol::{
-    ChildInfo, Frame, FromHelper, Hello, HelperFile, MAGIC, MAX_SPAWN, MAX_SPAWN_TAG, PROTOCOL,
-    TapeWriter, ToHelper, Welcome, codes, pipe_name, read_frame_async, write_frame_async,
+    ChildInfo, Frame, FromHelper, HELPER_LOCK, Hello, HelperFile, MAGIC, MAX_SPAWN, MAX_SPAWN_TAG,
+    PROTOCOL, TapeWriter, ToHelper, Welcome, codes, is_program, pipe_name, read_frame_async,
+    write_frame_async,
 };
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncWriteExt, BufReader, BufWriter, ReadHalf, WriteHalf};
@@ -47,6 +48,8 @@ const WELCOME_WAIT: Duration = Duration::from_secs(5);
 /// The helper gives each tree up to this long to end on Shutdown.
 const SHUTDOWN_PER_TREE: Duration = Duration::from_secs(5);
 const SHUTDOWN_SLACK: Duration = Duration::from_secs(5);
+/// How long a helper the core cannot reach has to be gone once it is ended.
+const END_WAIT: Duration = Duration::from_secs(5);
 /// How long Detach waits for the writes before it, should the helper stop reading.
 const LEAVE_WAIT: Duration = Duration::from_secs(10);
 const READ_BUFFER: usize = 64 << 10;
@@ -86,6 +89,89 @@ pub async fn connect_or_start(opts: HelperOptions) -> io::Result<Arc<HelperHost>
         reconnecting: tokio::sync::Mutex::new(()),
         left: AtomicBool::new(false),
     }))
+}
+
+/// `connect_or_start`, but a helper that runs and cannot be reached is ended, its children with
+/// it, and a new one started: its chats are about to be resumed, and one left running there would
+/// have two agents. `None` when no helper can be started and none runs; an error when one still
+/// runs, so nothing may be resumed.
+pub async fn take_over(opts: HelperOptions) -> io::Result<Option<Arc<HelperHost>>> {
+    for _ in 0..2 {
+        match connect_or_start(opts.clone()).await {
+            Ok(host) => return Ok(Some(host)),
+            Err(err) => tracing::error!("cannot reach the helper: {err}"),
+        }
+        if !end_unreachable(&opts).await? {
+            break;
+        }
+    }
+    Ok(None)
+}
+
+/// Ends the data folder's helper without its pipe. False when none runs.
+async fn end_unreachable(opts: &HelperOptions) -> io::Result<bool> {
+    if !helper_runs(&opts.data_dir)? {
+        return Ok(false);
+    }
+    let failed = match end_process(opts) {
+        Ok(pid) => {
+            tracing::warn!(pid, "ended a helper that could not be reached");
+            None
+        }
+        Err(err) => Some(err),
+    };
+    // Also when it could not be ended: it may have been on its way out.
+    let deadline = Instant::now() + END_WAIT;
+    while helper_runs(&opts.data_dir)? {
+        if Instant::now() >= deadline {
+            let why = failed.map_or_else(|| "it did not end".into(), |err| err.to_string());
+            return Err(io::Error::other(format!(
+                "a helper that cannot be reached still runs the agents and could not be ended: {why}"
+            )));
+        }
+        tokio::time::sleep(POLL).await;
+    }
+    Ok(true)
+}
+
+/// A helper holds `helper.lock` for its whole life, and Windows lets go of it when it dies.
+fn helper_runs(data_dir: &Path) -> io::Result<bool> {
+    let lock = match OpenOptions::new()
+        .write(true)
+        .open(data_dir.join(HELPER_LOCK))
+    {
+        Ok(lock) => lock,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(err),
+    };
+    match lock.try_lock() {
+        Ok(()) => Ok(false),
+        Err(TryLockError::WouldBlock) => Ok(true),
+        Err(TryLockError::Error(err)) => Err(err),
+    }
+}
+
+/// Goes by a looser name than `runs_the_helper`, since a name that one refuses is a reason to be
+/// here; a pid reused since `helper.json` was written still does not pass.
+fn end_process(opts: &HelperOptions) -> io::Result<u32> {
+    let pid = HelperFile::read(&opts.data_dir)?.pid;
+    let process = open_process(pid)?;
+    let image = image_path(&process)?;
+    let lower = |name: Option<&OsStr>| name.map(|name| name.to_string_lossy().to_lowercase());
+    let named = lower(image.file_name())
+        .zip(lower(opts.helper_exe.file_stem()))
+        .is_some_and(|(running, stem)| running.starts_with(&stem));
+    if pid == std::process::id() || !named {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("process {pid} runs {}", image.display()),
+        ));
+    }
+    // SAFETY: the handle is open and carries PROCESS_TERMINATE.
+    if unsafe { TerminateProcess(process.as_raw_handle(), 1) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(pid)
 }
 
 /// The first 16 hex digits of the SHA-256 of a helper file.
@@ -627,7 +713,7 @@ async fn find(opts: &HelperOptions) -> io::Result<Option<Link>> {
     }
 }
 
-/// The server runs the helper's program (or its renamed `.old` copy), so a pid reused since
+/// The server runs the helper's program (or a copy an update set aside), so a pid reused since
 /// `helper.json` was written does not pass.
 fn checked(opts: &HelperOptions, pipe: NamedPipeClient, file: HelperFile) -> io::Result<Link> {
     let process = if opts.trust_this_process && file.pid == std::process::id() {
@@ -655,14 +741,10 @@ fn checked(opts: &HelperOptions, pipe: NamedPipeClient, file: HelperFile) -> io:
 }
 
 fn runs_the_helper(image: &Path, helper_exe: &Path) -> bool {
-    let (Some(running), Some(stem), Some(name)) = (
-        image.file_name().and_then(|name| name.to_str()),
-        helper_exe.file_stem().and_then(|stem| stem.to_str()),
-        helper_exe.file_name().and_then(|name| name.to_str()),
-    ) else {
-        return false;
-    };
-    running.eq_ignore_ascii_case(name) || running.eq_ignore_ascii_case(&format!("{stem}.old.exe"))
+    let name = |path: &Path| Some(path.file_name()?.to_str()?.to_owned());
+    name(image)
+        .zip(name(helper_exe))
+        .is_some_and(|(running, exe)| is_program(&running, &exe))
 }
 
 /// Starts the helper and waits for it to answer on its pipe. Another helper that comes up
@@ -901,27 +983,5 @@ async fn exited_within(process: &OwnedHandle, wait: Duration) -> bool {
             return false;
         }
         tokio::time::sleep(POLL).await;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_helper_runs_from_its_file_or_its_renamed_copy() {
-        let exe = Path::new(r"C:\Feresa\feresa-helper.exe");
-        assert!(runs_the_helper(
-            Path::new(r"C:\Feresa\FERESA-HELPER.EXE"),
-            exe
-        ));
-        assert!(runs_the_helper(
-            Path::new(r"C:\Feresa\feresa-helper.old.exe"),
-            exe
-        ));
-        assert!(!runs_the_helper(
-            Path::new(r"C:\Feresa\feresa-core.exe"),
-            exe
-        ));
     }
 }

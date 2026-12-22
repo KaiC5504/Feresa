@@ -136,14 +136,18 @@ async fn run(args: Args) -> ExitCode {
         let log = data_dir.join("logs").join("claude-update.log");
         config.claude_releases = Some(Arc::new(Releases::new(log)));
     }
-    let host = open_host(HelperOptions {
+    let host = match open_host(HelperOptions {
         data_dir: data_dir.clone(),
         helper_exe: helper_exe(),
         dev: args.dev,
         tapes: config.tapes_dir(),
         trust_this_process: false,
     })
-    .await;
+    .await
+    {
+        Ok(host) => host,
+        Err(err) => return not_started(err),
+    };
     config.host = Some(host.clone());
     // Without it the core still runs: Claude chats answer `agent_missing` and look again.
     let finder_host = host.clone();

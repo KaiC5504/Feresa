@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use feresa_agents::host::{
     Child, ChildInfo, ChildKey, HelperHost, HelperOptions, Mode, ProcessHost, Record, RecordBody,
-    SpawnSpec, WriteError, connect_or_start, tape_path,
+    SpawnSpec, WriteError, connect_or_start, take_over, tape_path,
 };
 use feresa_helper_protocol::{
     FromHelper, HelperFile, MAX_WRITE_CHUNK, PROTOCOL, TapeWriter, ToHelper, Welcome, codes,
@@ -725,4 +725,112 @@ async fn a_spawn_given_up_before_its_answer_is_killed_and_leaves_no_tape() {
     });
     assert_eq!(helper.next().await, Some(ToHelper::Kill { child: 1 }));
     assert!(!tape.exists());
+}
+
+/// A running helper with one child, whose core has left it for the next one.
+struct LeftBehind {
+    install: tempfile::TempDir,
+    data: tempfile::TempDir,
+    helper: Started,
+    child: Process,
+}
+
+impl LeftBehind {
+    async fn new() -> LeftBehind {
+        let install = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let exe = install.path().join("feresa-helper.exe");
+        std::fs::copy(STAND_IN, &exe).unwrap();
+        let helper = Started::new(
+            Command::new(&exe)
+                .arg("--data-dir")
+                .arg(data.path())
+                .arg("--serve")
+                .arg(std::env::current_exe().unwrap()),
+        );
+        helper_file_of(data.path(), helper.id()).await;
+        let opts = LeftBehind::options(&install, &data);
+        let host = connect_or_start(opts).await.unwrap();
+        let child = host
+            .spawn(SpawnSpec {
+                exe: PathBuf::from(STAND_IN),
+                args: ["--wait", "--data-dir", "."].map(Into::into).into(),
+                cwd: data.path().to_path_buf(),
+                env: std::env::vars_os().collect(),
+                ..spec(KEY, false)
+            })
+            .await
+            .unwrap();
+        let child = Process::open(child.pid);
+        host.detach().await;
+        LeftBehind {
+            install,
+            data,
+            helper,
+            child,
+        }
+    }
+
+    fn options(install: &tempfile::TempDir, data: &tempfile::TempDir) -> HelperOptions {
+        HelperOptions {
+            helper_exe: install.path().join("feresa-helper.exe"),
+            trust_this_process: false,
+            ..options(data.path())
+        }
+    }
+
+    fn rename(&self, from: &str, to: &str) {
+        let dir = self.install.path();
+        std::fs::rename(dir.join(from), dir.join(to)).unwrap();
+    }
+
+    /// Another build of the helper: the same program with a byte more.
+    fn install_new_helper(&self) {
+        let mut program = std::fs::read(STAND_IN).unwrap();
+        program.push(0);
+        std::fs::write(self.install.path().join("feresa-helper.exe"), program).unwrap();
+    }
+
+    async fn next_core(&self) -> io::Result<Option<std::sync::Arc<HelperHost>>> {
+        take_over(LeftBehind::options(&self.install, &self.data)).await
+    }
+}
+
+#[tokio::test]
+async fn a_helper_two_updates_old_keeps_its_children_for_the_next_core() {
+    let left = LeftBehind::new().await;
+    left.rename("feresa-helper.exe", "feresa-helper.old.exe");
+    left.rename(
+        "feresa-helper.old.exe",
+        "feresa-helper.old.exe.4242-1.failed",
+    );
+    left.install_new_helper();
+
+    let host = left.next_core().await.unwrap().unwrap();
+    assert_eq!(host.helper_pid(), left.helper.id());
+    let children = host.children();
+    assert_eq!(children.len(), 1);
+    assert_eq!(children[0].key, KEY);
+    assert!(children[0].alive);
+    assert!(!left.child.exited_within(Duration::ZERO));
+    host.shutdown().await;
+    assert!(left.child.exited_within(WAIT));
+}
+
+#[tokio::test]
+async fn a_live_helper_out_of_reach_is_ended_with_its_children() {
+    let left = LeftBehind::new().await;
+    left.rename("feresa-helper.exe", "feresa-helper-unknown.exe");
+    left.install_new_helper();
+
+    let host = left.next_core().await.unwrap().unwrap();
+    let new_helper = Process::open(host.helper_pid());
+    assert_ne!(host.helper_pid(), left.helper.id());
+    assert!(host.children().is_empty());
+    assert!(
+        left.child.exited_within(WAIT),
+        "the old helper's agent runs on beside the new core"
+    );
+    host.shutdown().await;
+    assert!(new_helper.exited_within(WAIT));
 }
