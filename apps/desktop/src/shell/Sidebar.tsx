@@ -8,6 +8,7 @@ import { GithubMark } from "../github/icons";
 import { refOf } from "../github/links";
 import { groupSessions, type SessionGroups } from "../state/sessions";
 import { Icon } from "../ui/Icon";
+import { StatusMark } from "../ui/StatusMark";
 import { finPaths } from "./fin";
 import { prefersReducedMotion } from "./panelMotion";
 import { SidebarSky } from "./SidebarSky";
@@ -17,19 +18,13 @@ import "./Sidebar.css";
 type Point = { x: number; y: number };
 type Group = SessionGroups["projects"][number];
 
-const dots: Record<SessionStatus, { class: string; label: string }> = {
-  running: { class: "sidebar-dot-accent-text", label: "Running" },
-  needs_you: { class: "sidebar-dot-warn", label: "Needs you" },
-  idle: { class: "sidebar-dot-text-3", label: "Idle" },
-  failed: { class: "sidebar-dot-del", label: "Failed" },
-};
-
 /** What a folded project's row says for the sessions it hides, most pressing first. */
-const hiddenMarks: { status: SessionStatus; class: string; label: string }[] = [
-  { status: "needs_you", class: "sidebar-dot-warn", label: "A session needs you" },
-  { status: "running", class: "sidebar-dot-accent-text", label: "A session is running" },
-  { status: "failed", class: "sidebar-dot-del", label: "A session failed" },
+const hiddenMarks: { status: SessionStatus; label: string }[] = [
+  { status: "needs_you", label: "A session needs you" },
+  { status: "running", label: "A session is running" },
+  { status: "failed", label: "A session failed" },
 ];
+const hiddenFinished = { status: "idle", label: "A session finished" } as const;
 
 /** How long a project's list takes to fold or unfold: the panels' timing. */
 export const FOLD_MS = 420;
@@ -277,14 +272,15 @@ function Section(props: {
   const byId = createMemo(() => new Map(props.sessions.map((s) => [s.id, s])));
   const collapsed = () => props.project?.collapsed === true;
   const folding = createFold(collapsed);
-  // Folded away, nothing about its sessions may hide: the most pressing status, unread, and
-  // whether the session in front is among them.
+  // Folded away, nothing about its sessions may hide: the most pressing status, whether any is
+  // unread, and whether the session in front is among them.
   const hidden = createMemo(() => {
     if (!collapsed()) return undefined;
     const statuses = new Set(props.sessions.map((s) => s.status));
+    const unread = props.sessions.some((s) => props.unread?.has(s.id));
     return {
-      mark: hiddenMarks.find((m) => statuses.has(m.status)),
-      unread: props.sessions.some((s) => props.unread?.has(s.id)),
+      mark: hiddenMarks.find((m) => statuses.has(m.status)) ?? (unread ? hiddenFinished : undefined),
+      unread,
       current: props.sessions.some((s) => s.id === props.selected),
     };
   });
@@ -322,15 +318,11 @@ function Section(props: {
                 onKeyDown={(event) => props.onMoveKeys(event)}
               >
                 {title()}
-                <Show when={hidden()?.unread}>
-                  {" "}
-                  <span class="sidebar-row-unread" role="img" aria-label="Unread" />
-                </Show>
                 <Show when={hidden()?.mark}>
                   {(mark) => (
                     <>
                       {" "}
-                      <span class={`sidebar-dot ${mark().class}`} role="img" aria-label={mark().label} />
+                      <StatusMark status={mark().status} unread={hidden()?.unread} label={mark().label} />
                     </>
                   )}
                 </Show>
@@ -414,7 +406,6 @@ function Row(props: {
   onMenu?(sessionId: string, at: Point): void;
   onMoveKeys(event: KeyboardEvent): void;
 }) {
-  const dot = () => dots[props.session.status];
   // The spaces between the parts are not drawn (grid items) but keep the row's spoken name readable.
   return (
     <button
@@ -441,19 +432,14 @@ function Row(props: {
         );
       }}
     >
-      <span class={`sidebar-dot ${dot().class}`} role="img" aria-label={dot().label} />{" "}
+      <StatusMark status={props.session.status} unread={props.unread} />{" "}
       <span class="sidebar-row-title" data-truncate>
         {props.session.title}
         <Show when={refOf(props.session)}>{(ref) => <span class="sidebar-row-ref"> {ref()}</span>}</Show>
       </span>{" "}
-      <span class="sidebar-row-end">
-        <Show when={props.unread}>
-          <span class="sidebar-row-unread" role="img" aria-label="Unread" />{" "}
-        </Show>
-        <time class="sidebar-row-age" dateTime={new Date(props.session.updated_ms).toISOString()}>
-          {age(props.session.updated_ms, props.now)}
-        </time>
-      </span>{" "}
+      <time class="sidebar-row-age" dateTime={new Date(props.session.updated_ms).toISOString()}>
+        {age(props.session.updated_ms, props.now)}
+      </time>{" "}
       <span class="sidebar-row-place">
         <span class="sidebar-row-branch" data-truncate>
           {props.session.branch ?? folderName(props.session.workdir)}

@@ -58,6 +58,8 @@ export interface AppState {
   frontTab: Accessor<TabRef | undefined>;
   thread(threadId: string): Thread | undefined;
   terminal(terminalId: string): Terminal | undefined;
+  /** Whether the owner has not seen the chat since an alert. */
+  unreadChat(threadId: string): boolean;
   /** Sessions with a chat the owner has not seen since an alert. */
   unreadSessions: Accessor<Set<string>>;
   windowFocused: Accessor<boolean>;
@@ -791,21 +793,33 @@ export function createAppState(conn: Connection, covered: Accessor<boolean> = ()
   function markRead(threadId: string) {
     if (reading.has(threadId)) return;
     reading.add(threadId);
-    // A chat left unread costs only a dot, and the next focus or select asks again.
+    // A chat left unread costs only its mark, and the next focus or select asks again.
     conn
       .request("thread.mark_read", { thread_id: threadId })
       .catch(() => {})
       .finally(() => reading.delete(threadId));
   }
 
-  // The chat in front is seen while the window has focus; an alert for it marks it unread, and
-  // this marks it read again.
-  createEffect(() => {
+  /** The chat in front, while the window has focus and nothing covers it. */
+  const watched = createMemo(() => {
     const sessionId = selectedSessionId();
-    if (!windowFocused() || isCovered() || sessionId === undefined) return;
+    if (!windowFocused() || isCovered() || sessionId === undefined) return undefined;
     const front = frontOf(sessionId);
-    if (front?.kind === "chat" && threads.find(front.id)?.unread === true) markRead(front.id);
+    return front?.kind === "chat" ? front.id : undefined;
   });
+
+  // An alert for the watched chat marks it unread, and this marks it read again.
+  createEffect(() => {
+    const id = watched();
+    if (id !== undefined && threads.find(id)?.unread === true) markRead(id);
+  });
+
+  // The watched chat is unread only until the core hears it was seen, which would flash its mark.
+  const unreadChat = (id: string) => id !== watched() && threads.find(id)?.unread === true;
+  function unreadSession(session: Session) {
+    if (!session.unread || watched() === undefined || session.id !== selectedSessionId()) return session.unread;
+    return threads.list(session.id).some((thread) => unreadChat(thread.id));
+  }
 
   createEffect(
     on(selectedSessionId, (id) => {
@@ -842,7 +856,8 @@ export function createAppState(conn: Connection, covered: Accessor<boolean> = ()
     },
     thread: threads.find,
     terminal: findTerminal,
-    unreadSessions: () => new Set(shownSessions().filter((s) => s.unread).map((s) => s.id)),
+    unreadChat,
+    unreadSessions: () => new Set(shownSessions().filter(unreadSession).map((s) => s.id)),
     windowFocused,
     covered: isCovered,
     github,

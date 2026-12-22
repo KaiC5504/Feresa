@@ -387,24 +387,31 @@ describe("folding a project", () => {
 
   it("shows on the folded row what its sessions would have shown", () => {
     const { folder, view } = renderSidebar({
-      projects: [project("p1", "Feresa", { collapsed: true }), project("p2", "Lockbox", { position: 1, collapsed: true })],
+      projects: [
+        project("p1", "Feresa", { collapsed: true }),
+        project("p2", "Lockbox", { position: 1, collapsed: true }),
+        project("p3", "Kazumi", { position: 2, collapsed: true }),
+      ],
       sessions: [
         session("s1", "p1", 0, { status: "running" }),
         session("s2", "p1", 1, { status: "needs_you" }),
         session("s3", "p1", 2),
         session("s4", "p2", 3),
+        session("s5", "p3", 4),
       ],
       selected: "s3",
-      unread: ["s1"],
+      unread: ["s1", "s5"],
     });
     const feresa = folder("Feresa");
-    within(feresa).getByRole("img", { name: "A session needs you" });
-    within(feresa).getByRole("img", { name: "Unread" });
+    const mark = within(feresa).getByRole("img");
+    expect(mark.getAttribute("aria-label")).toBe("A session needs you, unread");
+    expect(mark.classList.contains("status-mark-needs_you")).toBe(true);
     expect(feresa.closest("section")!.classList.contains("sidebar-folder-current")).toBe(true);
 
     const lockbox = folder("Lockbox");
     expect(within(lockbox).queryByRole("img")).toBeNull();
     expect(lockbox.closest("section")!.classList.contains("sidebar-folder-current")).toBe(false);
+    within(folder("Kazumi")).getByRole("img", { name: "A session finished, unread" });
 
     // Unfolded, the rows say it themselves.
     fireEvent.click(feresa);
