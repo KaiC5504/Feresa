@@ -1,0 +1,450 @@
+//! Home as every phone and the pushes see it, kept up to date from what the core broadcasts and
+//! from the chats that are at work.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use feresa_phone_protocol::{Ask, AskState, Group, HomeSession, Mark};
+use feresa_protocol::{
+    Item, ItemId, Project, ProjectId, RpcError, Session, SessionId, SessionStatus, Thread,
+    ThreadEvent, ThreadEventData, ThreadId, ThreadSnapshot, ThreadStatus,
+};
+use futures_util::StreamExt;
+use futures_util::future::BoxFuture;
+use futures_util::stream::FuturesUnordered;
+use tokio::sync::{mpsc, watch};
+use tokio::time::Instant;
+
+use super::rows::{self, Place};
+use super::{Client, GATHER, Heard};
+use crate::Core;
+use crate::events::OUTBOUND_QUEUE;
+use crate::store::threads::UNDER_WAY;
+use crate::store::{items, projects, sessions, threads};
+use crate::threads::Command;
+
+/// Every session on Home, in Home's order; `None` until it is first known, and while no phone is
+/// paired.
+pub(crate) type Home = Option<Arc<Vec<HomeSession>>>;
+
+/// How many of a chat's last items are read for what waits in it.
+const TAIL: u32 = 1000;
+/// Where a stopped chat's last words are looked for.
+const ENDING_TAIL: u32 = 30;
+/// How long the first Home waits for chats that are slow to answer.
+const PATIENCE: Duration = Duration::from_secs(3);
+const RETRY: Duration = Duration::from_secs(1);
+
+type Snapshot = (ThreadId, u64, Result<ThreadSnapshot, RpcError>);
+
+pub(super) async fn keep(core: Arc<Core>, home: watch::Sender<Home>) {
+    loop {
+        match follow(&core, &home).await {
+            Ok(()) => tracing::warn!("Home fell behind; reading it again"),
+            Err(err) => tracing::error!("keeping Home for phones failed: {err:#}"),
+        }
+        tokio::time::sleep(RETRY).await;
+    }
+}
+
+/// Returns once it has fallen behind and has to start over.
+async fn follow(core: &Arc<Core>, home: &watch::Sender<Home>) -> anyhow::Result<()> {
+    let (frames, mut queue) = mpsc::channel(OUTBOUND_QUEUE);
+    let client = Client::open(core, frames);
+    let (events, conn) = (core.events.clone(), client.conn.clone());
+    // The database is held meanwhile, so no change falls between the reading and the listening.
+    let mut model = core
+        .store
+        .call(move |db| {
+            events.said_hello(&conn);
+            Model::read(db)
+        })
+        .await?;
+    let mut asked = FuturesUnordered::<BoxFuture<Snapshot>>::new();
+    let mut watches = 0;
+    let mut watch = |model: &mut Model, id: ThreadId| -> BoxFuture<'static, _> {
+        watches += 1;
+        let watch = watches;
+        model.watched.insert(id.clone(), Watched::new(watch));
+        let conn = client.conn.clone();
+        let snapshot = core.threads.ask(core, &id, move |reply| Command::Watch {
+            conn: conn.clone(),
+            tail: TAIL,
+            reply,
+        });
+        Box::pin(async move { (id, watch, snapshot.await) })
+    };
+    for id in model.at_work() {
+        asked.push(watch(&mut model, id));
+    }
+    let patience = Instant::now() + PATIENCE;
+    let mut told = false;
+    let mut due = Some(Instant::now());
+    loop {
+        tokio::select! {
+            message = queue.recv() => {
+                let Some(heard) = message.as_ref().and_then(Heard::parse) else { continue };
+                let Some(changed) = model.hear(heard) else { continue };
+                if let Some(id) = changed {
+                    let at_work = model.threads.get(&id).is_some_and(is_at_work);
+                    if at_work && !model.watched.contains_key(&id) {
+                        asked.push(watch(&mut model, id));
+                    } else if !at_work && model.watched.remove(&id).is_some() {
+                        // A subscriber keeps a chat loaded.
+                        let conn = client.conn.id();
+                        core.threads.tell(&id, Command::Unsubscribe { conn });
+                    }
+                }
+            }
+            Some((id, watch, snapshot)) = asked.next(), if !asked.is_empty() => {
+                let watched = model.watched.get_mut(&id).filter(|watched| watched.watch == watch);
+                match (watched, snapshot) {
+                    (Some(watched), Ok(snapshot)) => watched.read(snapshot),
+                    (Some(_), Err(err)) => {
+                        tracing::warn!(thread = %id.0, "a chat cannot be watched for phones: {}", err.message);
+                        model.watched.remove(&id);
+                    }
+                    (None, _) => {}
+                }
+            }
+            () = tokio::time::sleep_until(due.unwrap_or_else(Instant::now)), if due.is_some() => {
+                due = None;
+                if told || asked.is_empty() || Instant::now() >= patience {
+                    told = true;
+                    let sessions = model.home();
+                    home.send_if_modified(|home| {
+                        let changed = home.as_ref().is_none_or(|home| **home != sessions);
+                        if changed {
+                            *home = Some(Arc::new(sessions));
+                        }
+                        changed
+                    });
+                    continue;
+                }
+            }
+            () = client.conn.stalled() => return Ok(()),
+        }
+        due.get_or_insert_with(|| Instant::now() + GATHER);
+    }
+}
+
+struct Model {
+    projects: HashMap<ProjectId, Project>,
+    sessions: HashMap<SessionId, Session>,
+    threads: HashMap<ThreadId, Thread>,
+    watched: HashMap<ThreadId, Watched>,
+    /// How chats that stopped ended, as far as it is known.
+    endings: HashMap<ThreadId, String>,
+}
+
+/// What a chat at work asks and does, from its own events.
+struct Watched {
+    /// Which asking for its snapshot this is, so one asked for before is not taken for it.
+    watch: u64,
+    /// `None` until the chat has answered; its events are held until then.
+    seq: Option<u64>,
+    held: Vec<ThreadEventData>,
+    waiting: Vec<Item>,
+    doing: Vec<(ItemId, String)>,
+}
+
+fn is_at_work(thread: &Thread) -> bool {
+    UNDER_WAY.contains(&thread.status) || thread.background_agents > 0
+}
+
+impl Model {
+    fn read(db: &rusqlite::Connection) -> anyhow::Result<Model> {
+        let threads = threads::all(db)?;
+        let mut endings = HashMap::new();
+        for thread in &threads {
+            let failed = thread.status == ThreadStatus::Failed;
+            if (failed || thread.unread) && !is_at_work(thread) {
+                let last = items::last(db, &thread.id, ENDING_TAIL)?;
+                if let Some(ending) = rows::ending(&last, failed) {
+                    endings.insert(thread.id.clone(), ending);
+                }
+            }
+        }
+        Ok(Model {
+            projects: by(projects::list(db)?, |project| project.id.clone()),
+            sessions: by(sessions::list(db, None)?, |session| session.id.clone()),
+            threads: by(threads, |thread| thread.id.clone()),
+            watched: HashMap::new(),
+            endings,
+        })
+    }
+
+    fn at_work(&self) -> Vec<ThreadId> {
+        let at_work = self.threads.values().filter(|thread| is_at_work(thread));
+        at_work.map(|thread| thread.id.clone()).collect()
+    }
+
+    /// `None` when nothing on Home can have changed; else the chat whose state did, if one did.
+    fn hear(&mut self, heard: Heard) -> Option<Option<ThreadId>> {
+        match heard {
+            Heard::Event(data) => {
+                let watched = self.watched.get_mut(&data.thread_id)?;
+                watched.hear(data).then_some(None)
+            }
+            Heard::Thread(thread) => {
+                let id = thread.id.clone();
+                self.threads.insert(id.clone(), thread);
+                Some(Some(id))
+            }
+            Heard::Session(session) => {
+                self.sessions.insert(session.id.clone(), session);
+                Some(None)
+            }
+            Heard::Project(project) => {
+                self.projects.insert(project.id.clone(), project);
+                Some(None)
+            }
+            Heard::SessionGone(id) => {
+                self.sessions.remove(&id);
+                self.drop_strays();
+                Some(None)
+            }
+            Heard::ProjectGone(id) => {
+                self.sessions.retain(|_, session| session.project_id != id);
+                self.projects.remove(&id);
+                self.drop_strays();
+                Some(None)
+            }
+            Heard::Ended { thread_id, text } => {
+                self.endings.insert(thread_id, text);
+                Some(None)
+            }
+        }
+    }
+
+    fn drop_strays(&mut self) {
+        let sessions = &self.sessions;
+        self.threads
+            .retain(|_, thread| sessions.contains_key(&thread.session_id));
+        let threads = &self.threads;
+        self.watched.retain(|id, _| threads.contains_key(id));
+        self.endings.retain(|id, _| threads.contains_key(id));
+    }
+
+    fn home(&self) -> Vec<HomeSession> {
+        let mut threads: HashMap<&SessionId, Vec<&Thread>> = HashMap::new();
+        for thread in self.threads.values() {
+            threads.entry(&thread.session_id).or_default().push(thread);
+        }
+        let mut home: Vec<HomeSession> = self
+            .sessions
+            .values()
+            .filter_map(|session| self.session(session, threads.get(&session.id)?))
+            .collect();
+        home.sort_by_cached_key(|session| {
+            let at = match session.asks.first() {
+                Some(oldest) => oldest.at_ms,
+                None => -session.at_ms,
+            };
+            (session.group, at, session.session_id.clone())
+        });
+        home
+    }
+
+    fn session(&self, session: &Session, threads: &[&Thread]) -> Option<HomeSession> {
+        let project = self.projects.get(&session.project_id);
+        let project = project
+            .map(|project| project.name.clone())
+            .unwrap_or_default();
+        let mut asks: Vec<Ask> = threads
+            .iter()
+            .filter_map(|thread| Some((thread, self.watched.get(&thread.id)?)))
+            .flat_map(|(thread, watched)| {
+                let place = Place {
+                    session_id: session.id.0.clone(),
+                    thread_id: thread.id.0.clone(),
+                    session_title: session.title.clone(),
+                    project: project.clone(),
+                };
+                let asks = watched.waiting.iter();
+                asks.filter_map(move |item| rows::ask(item, &place))
+            })
+            .collect();
+        asks.sort_by(|a, b| (a.at_ms, &a.item_id).cmp(&(b.at_ms, &b.item_id)));
+
+        let newest = |of: &dyn Fn(&Thread) -> bool| {
+            let of = threads.iter().filter(|thread| of(thread));
+            of.max_by_key(|thread| (thread.updated_ms, &thread.id))
+                .copied()
+        };
+        let (status, thread) = match asks.first() {
+            Some(ask) => {
+                let asking = threads.iter().find(|thread| thread.id.0 == ask.thread_id);
+                (SessionStatus::NeedsYou, *asking?)
+            }
+            None => {
+                // One that waits with nothing left to answer is about to carry on.
+                let status = sessions::derive_status(threads.iter().map(|thread| {
+                    let waits = rows::mark(thread) == Mark::NeedsYou;
+                    let status = if waits {
+                        ThreadStatus::Running
+                    } else {
+                        thread.status
+                    };
+                    (status, thread.background_agents)
+                }));
+                (status, newest(&is_at_work).or_else(|| newest(&|_| true))?)
+            }
+        };
+        let unread = threads.iter().any(|thread| thread.unread);
+        let (group, mark) = match status {
+            SessionStatus::NeedsYou => (Group::NeedsYou, Mark::NeedsYou),
+            SessionStatus::Running => (Group::Working, Mark::Running),
+            SessionStatus::Failed if unread => (Group::Unread, Mark::Failed),
+            SessionStatus::Failed => (Group::Quiet, Mark::Failed),
+            SessionStatus::Idle if unread => (Group::Unread, Mark::Finished),
+            SessionStatus::Idle => (Group::Quiet, Mark::Idle),
+        };
+        if group == Group::Quiet && session.archived {
+            return None;
+        }
+        let ending = |otherwise: &str| {
+            let ending = self.endings.get(&thread.id).cloned();
+            Some(ending.unwrap_or_else(|| otherwise.to_owned()))
+        };
+        let line = match mark {
+            Mark::NeedsYou | Mark::Idle => None,
+            Mark::Running => Some(self.doing(thread)),
+            Mark::Failed => ending("Failed"),
+            Mark::Finished => ending("Finished"),
+        };
+        Some(HomeSession {
+            session_id: session.id.0.clone(),
+            thread_id: thread.id.0.clone(),
+            title: session.title.clone(),
+            project,
+            group,
+            mark,
+            line,
+            asks,
+            at_ms: session.updated_ms,
+        })
+    }
+
+    fn doing(&self, thread: &Thread) -> String {
+        let latest = self.watched.get(&thread.id).and_then(|w| w.doing.last());
+        match (latest, thread.status, thread.background_agents) {
+            (Some((_, doing)), ..) => doing.clone(),
+            (None, ThreadStatus::Starting, _) => "Starting".into(),
+            (None, ThreadStatus::Resuming, _) => "Carrying on".into(),
+            (None, ThreadStatus::Idle | ThreadStatus::Failed, 1) => {
+                "1 agent in the background".into()
+            }
+            (None, ThreadStatus::Idle | ThreadStatus::Failed, n) => {
+                format!("{n} agents in the background")
+            }
+            _ => "Working".into(),
+        }
+    }
+}
+
+impl Watched {
+    fn new(watch: u64) -> Watched {
+        Watched {
+            watch,
+            seq: None,
+            held: Vec::new(),
+            waiting: Vec::new(),
+            doing: Vec::new(),
+        }
+    }
+
+    fn read(&mut self, snapshot: ThreadSnapshot) {
+        for item in snapshot.items {
+            self.take(item);
+        }
+        self.seq = Some(snapshot.seq);
+        for data in std::mem::take(&mut self.held) {
+            self.hear(data);
+        }
+    }
+
+    /// Whether anything Home shows may have changed.
+    fn hear(&mut self, data: ThreadEventData) -> bool {
+        let Some(seq) = self.seq else {
+            self.held.push(data);
+            return false;
+        };
+        if data.seq <= seq {
+            return false;
+        }
+        self.seq = Some(data.seq);
+        match data.event {
+            ThreadEvent::Upsert { item } => self.take(item),
+            _ => false,
+        }
+    }
+
+    fn take(&mut self, item: Item) -> bool {
+        let doing = match item.parent_id {
+            None => rows::doing(&item.body),
+            Some(_) => None,
+        };
+        let at = self.doing.iter().position(|(id, _)| *id == item.id);
+        let mut changed = match (at, doing) {
+            (Some(at), Some(doing)) => {
+                std::mem::replace(&mut self.doing[at].1, doing.clone()) != doing
+            }
+            (Some(at), None) => {
+                self.doing.remove(at);
+                true
+            }
+            (None, Some(doing)) => {
+                self.doing.push((item.id.clone(), doing));
+                true
+            }
+            (None, None) => false,
+        };
+        let at = self.waiting.iter().position(|asked| asked.id == item.id);
+        match (at, rows::ask_state(&item.body)) {
+            (Some(at), Some(AskState::Pending)) => {
+                changed |= self.waiting[at] != item;
+                self.waiting[at] = item;
+            }
+            (None, Some(AskState::Pending)) => {
+                self.waiting.push(item);
+                changed = true;
+            }
+            (Some(at), _) => {
+                self.waiting.remove(at);
+                changed = true;
+            }
+            (None, _) => {}
+        }
+        changed
+    }
+}
+
+fn by<K: std::hash::Hash + Eq, T>(all: Vec<T>, key: impl Fn(&T) -> K) -> HashMap<K, T> {
+    all.into_iter().map(|one| (key(&one), one)).collect()
+}
+
+/// The sessions of `now` that are not as `told` has them, and those that left.
+pub(super) fn difference(
+    told: &[HomeSession],
+    now: &[HomeSession],
+) -> (Vec<HomeSession>, Vec<String>) {
+    let known: HashMap<&str, &HomeSession> =
+        told.iter().map(|s| (s.session_id.as_str(), s)).collect();
+    let stays: std::collections::HashSet<&str> = now
+        .iter()
+        .map(|session| session.session_id.as_str())
+        .collect();
+    let changed = now
+        .iter()
+        .filter(|session| known.get(session.session_id.as_str()) != Some(session))
+        .cloned()
+        .collect();
+    let removed = told
+        .iter()
+        .filter(|session| !stays.contains(session.session_id.as_str()))
+        .map(|session| session.session_id.clone())
+        .collect();
+    (changed, removed)
+}

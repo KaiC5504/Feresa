@@ -23,6 +23,7 @@ pub mod threads;
 pub mod titles;
 mod worktrees;
 
+pub use phone::PhoneNet;
 pub use threads::{Drivers, Policy};
 
 use std::fmt;
@@ -48,6 +49,7 @@ use crate::instance::InstanceFile;
 pub use crate::instance::InstanceLock;
 use crate::issue_writer::{IssueWriter, NoIssueWriter};
 use crate::live::LiveChildren;
+use crate::phone::Phones;
 use crate::router::{Router, internal, not_found};
 use crate::store::{Store, sessions};
 use crate::terminals::Terminals;
@@ -57,6 +59,7 @@ use crate::titles::{NoTitler, Titler};
 pub const DB_FILE: &str = "feresa.db";
 const TERMINALS_DIR: &str = "terminals";
 pub const TAPES_DIR: &str = "tapes";
+const PHONE_CODE_LIFE: Duration = Duration::from_secs(5 * 60);
 const BACKUP_EVERY: Duration = Duration::from_secs(30 * 60);
 
 pub struct CoreConfig {
@@ -84,6 +87,10 @@ pub struct CoreConfig {
     pub gh: Arc<dyn GhRunner>,
     /// Keeps Claude Code on its newest release; `None` leaves it as it is.
     pub claude_releases: Option<Arc<dyn ClaudeReleases>>,
+    /// Where paired phones reach this core from.
+    pub phone_net: PhoneNet,
+    /// How long a code to pair a phone with may be used.
+    pub phone_code_life: Duration,
 }
 
 impl CoreConfig {
@@ -110,6 +117,8 @@ impl CoreConfig {
             lock: None,
             gh: Arc::new(SystemGh::new()),
             claude_releases: None,
+            phone_net: PhoneNet::Off,
+            phone_code_life: PHONE_CODE_LIFE,
         }
     }
 
@@ -134,6 +143,7 @@ pub struct Core {
     pub github_images: github::Images,
     pub(crate) pull_lookups: github::PullLookups,
     pub(crate) claude_updates: ClaudeUpdates,
+    pub(crate) phones: Phones,
     /// Woken by `core.shutdown`; whoever runs the core stops it with `Stop::Quit`.
     pub shutdown: Notify,
     /// Woken by `core.handover`; whoever runs the core stops it with `Stop::Handover`.
@@ -223,7 +233,9 @@ impl RunningCore {
         let _ = stop.send(true);
         core.issue_runs.close();
         core.claude_updates.stop();
-        if let Err(err) = server.await {
+        // Before the chats are saved: a phone's request could load one again after that.
+        let (server, ()) = tokio::join!(server, core.phones.stop());
+        if let Err(err) = server {
             tracing::error!("the server task failed: {err}");
         }
         match how {
@@ -351,6 +363,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
     let terminals = Terminals::new(config.data_dir.join(TERMINALS_DIR));
     let github_images = github::Images::new(config.data_dir.join("cache").join("github-images"));
     let claude_updates = ClaudeUpdates::new(config.claude_releases.clone());
+    let phones = Phones::new(config.phone_net, config.phone_code_life);
     let core = Arc::new(Core {
         config,
         store,
@@ -364,6 +377,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         github_images,
         pull_lookups: github::PullLookups::default(),
         claude_updates,
+        phones,
         shutdown: Notify::new(),
         handover: Notify::new(),
         handing_over: AtomicBool::new(false),
@@ -372,6 +386,10 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
     core.terminals.start(&core).await?;
     core.threads.start(&core);
     ClaudeUpdates::start(&core);
+    let router = Arc::new(router);
+    if let Err(err) = core.phones.start(&core, router.clone()).await {
+        tracing::error!("phones cannot reach this core: {err:#}");
+    }
 
     let instance = InstanceFile {
         port,

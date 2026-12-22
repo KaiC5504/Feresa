@@ -30,7 +30,7 @@ const STOP_GRACE: Duration = Duration::from_secs(5);
 
 pub(crate) struct Shared {
     pub core: Arc<Core>,
-    pub router: Router,
+    pub router: Arc<Router>,
     pub token: String,
 }
 
@@ -299,7 +299,7 @@ fn refusal(status: StatusCode, message: &str) -> ErrorResponse {
 
 /// Compares in time that does not depend on where the inputs differ, so timing cannot be used
 /// to guess the token a character at a time.
-fn same_secret(a: &str, b: &str) -> bool {
+pub(crate) fn same_secret(a: &str, b: &str) -> bool {
     a.len() == b.len()
         && a.bytes()
             .zip(b.bytes())
