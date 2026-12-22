@@ -203,6 +203,33 @@ struct DownloadRecord { id: String, url: String, path: String, started_ms: i64, 
 - [ ] Tests: `a_page_visited_twice_is_one_entry_at_its_newest_time`; `visits_older_than_90_days_go`; `suggestions_put_bookmarks_first_then_the_most_visited`, matching title or address, ignoring case, with `%` and `_` in the query taken literally; `forgetting_everything_keeps_bookmarks`; `a_schema_9_database_moves_to_10_and_keeps_its_sessions`; `about_blank_is_never_kept`; one golden file per method.
 - [ ] Fail, implement, pass (`cargo test -p feresa-protocol -p feresa-core`), commit.
 
+### Task 14: The fast downloader
+
+Built beside the shell lane, before Task 7 uses it. No window and no WebView2 in it.
+
+**Files:** Create `apps/desktop/src-tauri/src/browser/fetch.rs` (split into `fetch/` by responsibility if it passes about 600 lines), tests with their own small server; modify `src-tauri/Cargo.toml` (`ureq`)
+
+**Produces:**
+- `pub struct Request { pub url: Url, pub referer: Option<String>, pub user_agent: String, pub size: u64 }`
+- `pub trait Cookies: Send + Sync { fn header(&self, url: &Url) -> Option<String>; }`, asked again for every address, redirects included; the value never reaches a log, an error, `Debug` or the disk
+- `pub fn probe(request: &Request, cookies: &dyn Cookies) -> Option<Ready>`: `None` whenever WebView2 should keep the download
+- `pub fn start(ready: Ready, target: PathBuf, cookies: Arc<dyn Cookies>, report: impl Fn(Progress) + Send + 'static) -> Fetch`; `Fetch::pause(&self)`, `Fetch::cancel(&self)` (removes the files)
+- `pub fn unfinished(folder: &Path) -> Vec<Unfinished>`; `pub fn resume(unfinished: Unfinished, cookies, report) -> Fetch`
+- `Progress { received: u64, total: u64, bytes_per_second: u64, state: Running | Paused | Done | Failed(reason) }`, at most 4 a second
+
+Decided:
+- HTTP/1.1, one connection per part, so parts do not share one. Each part asks from its place to the end of the file and stops reading at its own end, so an end can move without a new request.
+- Limits from the design: 8 to start, halving down to 512 KiB, 4 more while the gain in speed is at least 0.8 of the gain in connections, over 5 steady one-second samples, 32 at most. 429, 503 and refused connections lower the count and wait as `Retry-After` says.
+- The data goes to `<name>.part` at full size from the start (free space checked first), the parts' places to `<name>.part.json` after the data they describe is written. The final name is taken at the end, never over a file.
+- `If-Range` with a strong `ETag`, else `Last-Modified`; every 206's range and total are checked. A changed file starts over. With neither header it is not resumed after a restart.
+- A part that stops for 30 s is asked again; a lost connection is retried for 2 minutes and then the download pauses by itself.
+- Before the final name: `IAttachmentExecute` with the source address, which scans and marks the file. A refused file is deleted and the download fails with "Windows blocked this file."
+- Redirects are followed by hand, at most 10, never from https to http.
+
+- [ ] Tests against a server in the test, seen failing first: `parts_make_the_same_file` (hash of 40 MB at 1, 8 and 32 connections); `a_finished_connection_takes_half_of_the_largest_part`; `connections_are_added_only_while_speed_rises`; `a_server_that_refuses_more_than_two_still_finishes`; `a_server_without_parts_is_left_to_the_browser`; `another_size_is_left_to_the_browser`; `a_pause_and_a_restart_go_on_where_they_were`; `a_file_changed_on_the_server_starts_over`; `a_cut_connection_is_asked_again_from_its_place`; `cookies_go_only_to_their_own_site_through_a_redirect`; `a_failed_or_refused_file_never_has_the_final_name`; `a_full_disk_says_so`; `a_finished_file_is_marked_as_downloaded`.
+- [ ] A measured check, `faster_where_each_connection_is_limited`: a server that gives each connection 2 MB/s sends 64 MB at least 5 times faster than one connection does. Put the figures in the report.
+- [ ] Pass, commit.
+
 ### Task 7: Permissions, other programs and downloads
 
 **Files:** Create `browser/asks.rs`, `browser/downloads.rs`; modify `pages.rs`, `mod.rs`
@@ -210,6 +237,7 @@ struct DownloadRecord { id: String, url: String, path: String, started_ms: i64, 
 **Consumes:** `pages::with`, `pages::Pages`. **Produces:** commands `browser_answer, _permissions, _set_permission, _download_act`; `pub fn downloads::free_name(folder: &Path, name: &str) -> PathBuf`
 
 - [ ] Tests: `a_taken_name_gets_a_number` (`a.zip`, then `a (1).zip`, also against a download still running); `a_name_cannot_leave_the_folder` (`..\x.exe`, `C:x`, `con.txt`, a trailing dot); `an_unanswered_ask_is_a_no_when_its_page_goes_elsewhere`; `web_schemes_never_ask_for_a_program`.
+- [ ] Downloads: WebView2's own goes on while `fetch::probe` runs off the main thread; on `Some` it is cancelled and `fetch::start` takes over under the same download id, with cookies from the profile. Contract additions: `Download` gains `speed?: number` and the state `"paused"`; `downloadAct` gains `"pause"` and `"resume"` (WebView2's own downloads pause and resume through it); `downloads(): Promise<Download[]>` gives the running and unfinished ones without starting the browser. Tests: `a_download_the_probe_refuses_stays_with_webview2`, `taking_over_shows_one_download_not_two`.
 - [ ] Implement: answers kept per site by WebView2's profile (`SavesInProfile`); the ask names the origin that asked, not the page's title; "open" is refused for a download that did not finish and otherwise goes through the shell with Windows' own warning for downloaded programs. Pass, commit.
 
 ### Task 8: The page tab
