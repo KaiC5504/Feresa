@@ -2,7 +2,8 @@
 """Build the iPhone app on the Mac over `ssh mac`.
 
     mac.py sim [screen ...]   pictures of the debug app's made-up screens, into ios/build/ (all of them by default)
-    mac.py sim --pair CODE    the debug app paired with a PC by the text of its code, for a check of the two together
+    mac.py sim --pair CODE    the debug app against a PC by the text of its code: pairs, allows the first command that
+                              waits and opens its chat
     mac.py phone              the development app, installed on the iPhone
     mac.py build              the same without installing it
     mac.py stop               shut the simulator down
@@ -127,6 +128,18 @@ shot() { xcrun simctl io "$udid" screenshot "$HERE/shots/$1.png" > /dev/null 2>&
 open_app() { xcrun simctl launch --terminate-running-process "$udid" __APP_ID__ "$@" > /dev/null; }
 """
 
+PAIR = r"""
+xcrun simctl uninstall "$udid" __APP_ID__
+if ! TEST_RUNNER_PAIR_CODE=__CODE__ TEST_RUNNER_SHOTS="$HERE/shots" nice -n 10 xcodebuild -project Feresa.xcodeproj \
+    -scheme Feresa -destination "id=$udid" -derivedDataPath "$HERE/DerivedData" CODE_SIGNING_ALLOWED=NO \
+    COMPILER_INDEX_STORE_ENABLE=NO test > "$LOGS/check.log" 2>&1; then
+  grep -E "error:" "$LOGS/check.log" | sort -u | sed "s|$PWD/||" | head -20 || true
+  echo "the check failed"
+else
+  echo "paired, allowed and followed"
+fi
+"""
+
 STOP = r"""
 udid=$(xcrun simctl list devices | sed -nE "s/^ *__SIMULATOR__ \(([0-9A-F-]+)\) \(Booted\).*/\1/p" | head -1)
 if [ -n "$udid" ]; then xcrun simctl shutdown "$udid" && echo "simulator shut down"; else echo "not running"; fi
@@ -165,7 +178,6 @@ def main() -> None:
     sim.add_argument("screens", nargs="*", metavar="screen", help=", ".join(SCREENS))
     sim.add_argument("--text-size", default="large", help="a simctl content size, such as accessibility-large")
     sim.add_argument("--pair", metavar="CODE")
-    sim.add_argument("--wait", type=int, default=20, help="seconds before the picture of a paired app")
     commands.add_parser("phone")
     commands.add_parser("build")
     commands.add_parser("stop")
@@ -186,7 +198,7 @@ def main() -> None:
     on_mac("sim", "true")
     push()
     if args.pair:
-        steps = f"open_app -PairCode {shlex.quote(args.pair)}\nsleep {args.wait}\nshot paired\n"
+        steps = PAIR.replace("__CODE__", shlex.quote(args.pair))
     else:
         steps = "".join(f"open_app -Screen {name}\nsleep 3\nshot {name}\n" for name in args.screens or SCREENS)
     on_mac("sim", "RUST_TARGET=aarch64-apple-ios-sim\n" + BUILD + SIM.replace("__TEXT_SIZE__", args.text_size) + steps)

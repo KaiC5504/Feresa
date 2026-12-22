@@ -273,6 +273,21 @@ async fn two_calls_share_one_connection() {
 }
 
 #[tokio::test]
+async fn home_is_not_seen_before_the_pc_has_told_it() {
+    let (dir, pc) = (tempdir().unwrap(), Pc::new().await);
+    let phone = TestPhone::connected(dir.path(), &new_key(), &pc).await;
+    until("Home comes", || !phone.home().sessions.is_empty()).await;
+    assert!(phone.home().seen_ms.is_some());
+    for home in phone.ears.homes.lock().unwrap().iter() {
+        assert_eq!(
+            home.seen_ms.is_some(),
+            !home.sessions.is_empty(),
+            "{home:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn home_is_readable_with_the_pc_away() {
     let (dir, pc, key) = (tempdir().unwrap(), Pc::new().await, new_key());
     let phone = TestPhone::connected(dir.path(), &key, &pc).await;

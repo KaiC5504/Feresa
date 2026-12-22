@@ -78,8 +78,10 @@ pub struct State {
     pub nudges: u64,
     pub failures: u32,
     home: Vec<HomeSession>,
-    /// When the PC was last there; while connected that is now.
+    /// When `home` was last true; while the PC tells it of every change that is now.
     seen_ms: Option<i64>,
+    /// This connection has told Home, so `home` is how things are.
+    home_told: bool,
     chats: HashMap<String, Chat>,
     outbox: Vec<Kept>,
     push: Option<Push>,
@@ -191,6 +193,7 @@ impl State {
             failures: 0,
             home: Vec::new(),
             seen_ms: None,
+            home_told: false,
             chats: HashMap::new(),
             outbox: Vec::new(),
             push: saved.push.map(|saved| Push {
@@ -248,7 +251,7 @@ impl State {
 
     fn seen(&self, now_ms: i64) -> Option<i64> {
         match self.link_state {
-            LinkState::Connected { .. } => Some(now_ms),
+            LinkState::Connected { .. } if self.home_told => Some(now_ms),
             _ => self.seen_ms,
         }
     }
@@ -286,6 +289,7 @@ impl State {
         self.link = None;
         self.home.clear();
         self.seen_ms = None;
+        self.home_told = false;
         for kept in self.outbox.drain(..) {
             tell(kept.waiters, &Err(PhoneError::NotPaired));
         }
@@ -316,6 +320,7 @@ impl State {
             chat.due = Due::Now;
         }
         self.link = Some(link);
+        self.home_told = false;
         self.drop_old_answers(now_ms);
         self.send_due();
         self.ask(Request::WatchHome, What::Home);
@@ -325,7 +330,9 @@ impl State {
     pub fn link_down(&mut self, last_ms: i64) {
         self.link = None;
         if matches!(self.link_state, LinkState::Connected { .. }) {
-            self.seen_ms = self.seen_ms.max(Some(last_ms));
+            if std::mem::take(&mut self.home_told) {
+                self.seen_ms = self.seen_ms.max(Some(last_ms));
+            }
             self.unsaved.home = true;
             self.set_link_state(LinkState::Connecting);
         }
@@ -736,6 +743,7 @@ impl State {
             }
             (What::Home, Reply::Home { sessions }) => {
                 self.home = sessions;
+                self.home_told = true;
                 self.home_changed();
             }
             (What::Hello | What::Home, _) => return false,

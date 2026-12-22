@@ -94,10 +94,25 @@ targets:
         NSExtension:
           NSExtensionPointIdentifier: com.apple.usernotifications.service
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
+  FeresaCheck:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [Check]
+    dependencies:
+      - target: Feresa
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(APP_ID).check
+        GENERATE_INFOPLIST_FILE: true
+        SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
 schemes:
   Feresa:
     build:
       targets:
         Feresa: all
+        FeresaCheck: [test]
     run:
       config: Debug
+    test:
+      config: Debug
+      targets: [FeresaCheck]

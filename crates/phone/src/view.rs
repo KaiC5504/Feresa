@@ -19,7 +19,7 @@ pub struct HomeView {
     pub sessions: Vec<HomeSession>,
     pub link: LinkState,
     pub pc_name: String,
-    /// When the PC was last heard from.
+    /// When the PC last said that this is how things are; `None` until it first has.
     pub seen_ms: Option<i64>,
 }
 
