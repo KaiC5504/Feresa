@@ -18,6 +18,7 @@ use windows_sys::Win32::Security::Cryptography::{
 };
 
 const FILE: &str = "phone.keys";
+const DAMAGED: &str = "phone.keys.damaged";
 
 /// 32 secret bytes. It has no `Debug`, so it cannot end up in a log.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -44,31 +45,34 @@ struct Kept {
 pub(crate) struct Secrets {
     path: PathBuf,
     kept: Mutex<Kept>,
+    /// Held while the file is written, which readers of `kept` need not wait for.
+    writing: Mutex<()>,
 }
 
 impl Secrets {
-    /// Reads what is kept in `data_dir`; the file is first made by the first change.
+    /// Reads what is kept in `data_dir`; the file is first made by the first change. A damaged
+    /// one is set aside and the keys start over. An error means the file may well be whole, so
+    /// nothing may be written over it.
     pub fn open(data_dir: &Path) -> anyhow::Result<Secrets> {
-        let secrets = Secrets::empty(data_dir);
-        let sealed = match fs::read(&secrets.path) {
-            Ok(sealed) => sealed,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(secrets),
+        let path = data_dir.join(FILE);
+        let kept = match fs::read(&path) {
+            Ok(sealed) => match unseal(&sealed) {
+                Ok(kept) => kept,
+                Err(err) => {
+                    tracing::error!("{err:#}");
+                    fs::rename(&path, data_dir.join(DAMAGED))
+                        .context("setting the damaged phone keys aside")?;
+                    Kept::default()
+                }
+            },
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Kept::default(),
             Err(err) => return Err(err).context("reading the phone keys"),
         };
-        let json = unprotect(&sealed).context("unlocking the phone keys")?;
-        // What is wrong with it is left out: an error of serde's may quote what it read.
-        let kept = serde_json::from_slice(&json)
-            .map_err(|_| anyhow::anyhow!("the phone keys are damaged"))?;
-        *secrets.lock() = kept;
-        Ok(secrets)
-    }
-
-    /// Holds nothing, and replaces whatever the file holds at the first change.
-    pub fn empty(data_dir: &Path) -> Secrets {
-        Secrets {
-            path: data_dir.join(FILE),
-            kept: Mutex::default(),
-        }
+        Ok(Secrets {
+            path,
+            kept: Mutex::new(kept),
+            writing: Mutex::default(),
+        })
     }
 
     pub fn link(&self) -> Option<Key> {
@@ -105,12 +109,12 @@ impl Secrets {
 
     /// Written before it counts, so what a caller was told is kept is on the disk.
     fn change(&self, change: impl FnOnce(&mut Kept)) -> anyhow::Result<()> {
-        let mut kept = self.lock();
-        let mut next = kept.clone();
+        let _writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut next = self.lock().clone();
         change(&mut next);
         let sealed = protect(&serde_json::to_vec(&next)?).context("locking the phone keys")?;
         write_whole(&self.path, &sealed).context("saving the phone keys")?;
-        *kept = next;
+        *self.lock() = next;
         Ok(())
     }
 
@@ -146,6 +150,12 @@ impl<'de> Deserialize<'de> for Key {
         let text = String::deserialize(deserializer)?;
         Key::from_base64(&text).ok_or_else(|| serde::de::Error::custom("not a key"))
     }
+}
+
+fn unseal(sealed: &[u8]) -> anyhow::Result<Kept> {
+    let json = unprotect(sealed).context("unlocking the phone keys")?;
+    // What is wrong with it is left out: an error of serde's may quote what it read.
+    serde_json::from_slice(&json).map_err(|_| anyhow::anyhow!("the phone keys are damaged"))
 }
 
 /// Whether `pem` is a private key as Apple issues them for pushes: P-256, in PKCS#8.
@@ -280,12 +290,32 @@ mod tests {
     }
 
     #[test]
-    fn a_damaged_file_is_an_error_and_a_change_replaces_it() {
+    fn a_damaged_file_is_set_aside_and_the_keys_start_over() {
         let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join(FILE), b"not sealed").unwrap();
-        assert!(Secrets::open(dir.path()).is_err());
+        let file = dir.path().join(FILE);
+        for damaged in [b"not sealed".to_vec(), protect(b"not keys").unwrap()] {
+            fs::write(&file, &damaged).unwrap();
+            let secrets = Secrets::open(dir.path()).unwrap();
+            assert!(!file.exists());
+            assert_eq!(fs::read(dir.path().join(DAMAGED)).unwrap(), damaged);
+            let link = Key::random().unwrap();
+            secrets.set_link(link).unwrap();
+            assert!(Secrets::open(dir.path()).unwrap().link() == Some(link));
+        }
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_left_as_it_is() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
         let link = Key::random().unwrap();
-        Secrets::empty(dir.path()).set_link(link).unwrap();
+        Secrets::open(dir.path()).unwrap().set_link(link).unwrap();
+        let file = dir.path().join(FILE);
+        let held = fs::OpenOptions::new().read(true).share_mode(0).open(&file);
+        let held = held.unwrap();
+        assert!(Secrets::open(dir.path()).is_err());
+        drop(held);
         assert!(Secrets::open(dir.path()).unwrap().link() == Some(link));
     }
 

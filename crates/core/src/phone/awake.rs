@@ -38,7 +38,7 @@ impl StayAwake {
     }
 
     #[cfg(test)]
-    fn is_on(&self) -> bool {
+    pub fn is_on(&self) -> bool {
         self.request.lock().unwrap().is_some()
     }
 }

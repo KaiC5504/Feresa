@@ -546,7 +546,7 @@ async fn a_chat_that_could_not_be_read_is_followed_once_it_can() {
         assert_ne!(db.execute(sql, [from, to]).unwrap(), 0);
     };
     let (good, bad) = ("\"assistant_text\"", "\"unreadable\"");
-    let mut lab = lab.restart_after(|folder| rename(folder, good, bad)).await;
+    let (mut lab, ()) = lab.restart_after(|folder| rename(folder, good, bad)).await;
     phone.moved_to(&lab.code().await);
     let mut link = phone.link().await;
     let mut home = link.watch_home().await;
