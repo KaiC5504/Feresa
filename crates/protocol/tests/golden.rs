@@ -636,6 +636,12 @@ fn method_names_are_unique_and_match_the_table() {
         "browser.set_bookmark",
         "browser.downloads",
         "browser.add_download",
+        "phone.status",
+        "phone.pair_start",
+        "phone.pair_stop",
+        "phone.remove",
+        "phone.set_push_key",
+        "phone.test_push",
     ]);
     assert_eq!(unique, table);
 }
@@ -660,6 +666,7 @@ fn event_names_are_unique_and_match_the_table() {
         "terminal.removed",
         "thread.alert",
         "draft.changed",
+        "phone.changed",
         "load.changed",
     ]);
     assert_eq!(unique, table);

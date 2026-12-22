@@ -1379,6 +1379,38 @@ fn a_permission_asked_inside_a_subagent_shows_in_the_main_list() {
 }
 
 #[test]
+fn a_permission_keeps_what_claudes_own_words_leave_out() {
+    let asked = |tool: &str, input: Value, title: &str| {
+        let ask = json!({"type": "control_request", "request_id": "req-1", "request": {
+            "subtype": "can_use_tool", "tool_name": tool, "input": input, "description": title,
+        }});
+        let mut replay = Replay::default();
+        replay.take(Mapper::new(&ThreadStart::default(), "t").line(&ask.to_string(), 5));
+        match &replay.items().last().unwrap().body {
+            ItemBody::Approval(body) => (body.title.clone(), body.detail.clone().unwrap()),
+            other => panic!("not an approval: {other:?}"),
+        }
+    };
+    let told = |title: &str, detail: &str| (title.to_owned(), detail.to_owned());
+    let fetch = json!({"url": "https://a.b/c", "prompt": "Sum it up"});
+    assert_eq!(
+        asked("WebFetch", fetch, "Fetch a page"),
+        told("Fetch a page", "https://a.b/c\nSum it up")
+    );
+    assert_eq!(
+        asked("mcp__files__delete", json!({}), "Removes a file"),
+        told("Removes a file", "files: delete")
+    );
+    let write = json!({"file_path": "D:\\app\\a.rs", "content": "x"});
+    assert_eq!(asked("Write", write, "a.rs"), told("a.rs", "D:\\app\\a.rs"));
+    let watch = json!({"command": "tail -f log", "description": "Watch the log"});
+    assert_eq!(
+        asked("Monitor", watch, "Watch the log"),
+        told("Watch the log", "Monitor\ntail -f log")
+    );
+}
+
+#[test]
 fn a_long_tool_error_is_cut_like_any_result() {
     let mut mapper = Mapper::new(&ThreadStart::default(), "t");
     let mut replay = Replay::default();

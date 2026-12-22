@@ -13,9 +13,9 @@ const DOWNLOADS = String.raw`C:\Users\me\Downloads`;
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-async function show(kind: PickKind, disk = createFakeDisk()) {
+async function show(kind: PickKind, disk = createFakeDisk(), one?: { title: string; action: string }) {
   const answer = vi.fn();
-  const view = render(() => <FilePicker disk={disk} request={{ kind, answer }} projects={PROJECTS} />);
+  const view = render(() => <FilePicker disk={disk} request={{ kind, one, answer }} projects={PROJECTS} />);
   await settle();
   await settle();
   const dialog = view.getByRole("dialog");
@@ -53,6 +53,43 @@ async function show(kind: PickKind, disk = createFakeDisk()) {
 
 beforeEach(() => localStorage.clear());
 afterEach(cleanup);
+
+describe("choosing one file", () => {
+  const key = { title: "Choose a push key", action: "Choose" };
+
+  it("takes_a_single_file_under_its_own_name", async () => {
+    localStorage.setItem("feresa.picker.folder", String.raw`D:\Repos\Apps`);
+    const p = await show("files", undefined, key);
+    p.view.getByRole("dialog", { name: "Choose a push key" });
+    // The browser saved it there, wherever files were last attached from.
+    expect(p.at()).toBe(DOWNLOADS);
+    p.inside.getByText("Tick a file");
+    await p.click(p.row(/brief\.pdf/));
+    await p.click(p.row(/session\.log/));
+    expect(p.row(/brief\.pdf/).getAttribute("aria-selected")).toBe("false");
+    fireEvent.click(p.inside.getByRole("button", { name: "Choose" }));
+    await settle();
+    expect(p.answer.mock.calls[0]).toEqual([[`${DOWNLOADS}\\session.log`]]);
+    expect(localStorage.getItem("feresa.picker.folder")).toBe(String.raw`D:\Repos\Apps`);
+  });
+
+  it("a_folder_only_opens", async () => {
+    const p = await show("files", undefined, key);
+    p.tick(/Fonts/);
+    await settle();
+    expect(p.at()).toBe(`${DOWNLOADS}\\Fonts`);
+    expect((p.inside.getByRole("button", { name: "Choose" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("a_typed_path_replaces_the_file_ticked_before", async () => {
+    const p = await show("files", undefined, key);
+    await p.click(p.row(/brief\.pdf/));
+    await p.type(`${DOWNLOADS}\\session.log`);
+    fireEvent.click(p.inside.getByRole("button", { name: "Choose" }));
+    await settle();
+    expect(p.answer.mock.calls[0]).toEqual([[`${DOWNLOADS}\\session.log`]]);
+  });
+});
 
 describe("attaching", () => {
   it("opens_in_downloads_newest_first_with_the_filter_ready", async () => {

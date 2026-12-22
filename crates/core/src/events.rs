@@ -71,6 +71,11 @@ impl Conn {
         }
     }
 
+    /// Completes once the connection is gone.
+    pub(crate) async fn gone(&self) {
+        self.inner.frames.closed().await;
+    }
+
     /// Completes once the connection's queue has overflowed.
     pub(crate) async fn stalled(&self) {
         self.inner.stall.notified().await;

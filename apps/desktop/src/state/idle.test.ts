@@ -1,7 +1,7 @@
-import { createRoot } from "solid-js";
+import { createEffect, createRoot } from "solid-js";
 import { afterEach, describe, expect, it } from "vitest";
 import type { FileDrag } from "../shell/host";
-import { AWAY_MS, createActivity, IDLE_MS, type Moment, quiet, somethingOpen } from "./idle";
+import { AWAY_MS, createActivity, HERE_MS, IDLE_MS, type Moment, quiet, somethingOpen } from "./idle";
 
 const at = (moment: Partial<Moment>): Moment => ({
   now: 100_000,
@@ -91,5 +91,50 @@ describe("idle", () => {
       expect(activity.moment().dragging).toBe(false);
       dispose();
     });
+  });
+
+  it("the_owner_is_here_for_two_minutes_after_input_and_again_at_the_next", () => {
+    let now = 1_000;
+    const said: boolean[] = [];
+    let read!: () => boolean;
+    const dispose = createRoot((dispose) => {
+      const activity = createActivity({ now: () => now });
+      read = activity.here;
+      createEffect(() => said.push(activity.here()));
+      return dispose;
+    });
+    said.length = 0;
+    // A window that has just started has not been used by anyone.
+    expect(read()).toBe(false);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
+    expect(said).toContain(true);
+    now += HERE_MS;
+    expect(read()).toBe(true);
+    now += 1;
+    expect(read()).toBe(false);
+    said.length = 0;
+    window.dispatchEvent(new WheelEvent("wheel"));
+    expect(said).toEqual([true]);
+    window.dispatchEvent(new WheelEvent("wheel"));
+    expect(said).toEqual([true]);
+    dispose();
+  });
+
+  it("a_pointer_that_did_not_move_is_nobody", () => {
+    createRoot((dispose) => {
+      const activity = createActivity({ now: () => 1_000 });
+      const move = (x: number) => window.dispatchEvent(new MouseEvent("pointermove", { screenX: x, screenY: 5 }));
+      move(40);
+      move(40);
+      expect(activity.here()).toBe(false);
+      move(41);
+      expect(activity.here()).toBe(true);
+      dispose();
+    });
+  });
+
+  it("a_code_waiting_to_be_scanned_counts_as_open", () => {
+    document.body.innerHTML = `<div class="phone-code"></div>`;
+    expect(somethingOpen()).toBe(true);
   });
 });

@@ -23,6 +23,26 @@ pub fn pipe_name(data_dir: &Path) -> String {
     name
 }
 
+/// Whether a program file named `running` is `exe` or a copy an update set aside while it ran:
+/// `<stem>.old.exe`, or either name with `.<pid>-<n>.failed` after it.
+pub fn is_program(running: &str, exe: &str) -> bool {
+    let running = running.to_lowercase();
+    let exe = exe.to_lowercase();
+    let name = running
+        .strip_suffix(".failed")
+        .and_then(|name| name.rsplit_once('.'))
+        .filter(|(_, tag)| {
+            tag.split_once('-').is_some_and(|(pid, n)| {
+                [pid, n]
+                    .iter()
+                    .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+            })
+        })
+        .map_or(running.as_str(), |(name, _)| name);
+    let stem = exe.strip_suffix(".exe").unwrap_or(&exe);
+    name == exe || name.strip_prefix(stem) == Some(".old.exe")
+}
+
 /// What a core needs to reach the running helper, in `helper.json` in the data folder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HelperFile {

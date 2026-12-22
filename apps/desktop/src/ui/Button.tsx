@@ -6,12 +6,17 @@ export function Button(props: {
   size?: "md" | "sm";
   onClick?(): void;
   disabled?: boolean;
+  /** Its spoken name, where the words on it need the row they are in. */
+  label?: string;
+  ref?: HTMLButtonElement | ((button: HTMLButtonElement) => void);
   children: JSX.Element;
 }) {
   return (
     <button
+      ref={props.ref as (button: HTMLButtonElement) => void}
       type="button"
       class={`btn btn-${props.kind ?? "tone"} btn-${props.size ?? "md"}`}
+      aria-label={props.label}
       disabled={props.disabled}
       onClick={() => props.onClick?.()}
     >

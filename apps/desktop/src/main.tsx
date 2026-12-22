@@ -32,13 +32,14 @@ if (host === undefined) {
   hidePointerWhileTyping(() => host.hidesPointerWhileTyping());
 }
 
+const disk = host ?? createFakeDisk();
 const pickFolder = async () => (await pick("folder"))[0];
 
 const app = () => (
   <ConnectionContext.Provider value={connection}>
     <App
       pickFolder={pickFolder}
-      disk={host ?? createFakeDisk()}
+      disk={disk}
       shell={host}
       updates={host}
       browser={browser}

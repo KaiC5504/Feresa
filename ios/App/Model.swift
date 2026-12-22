@@ -1,0 +1,394 @@
+import FeresaLink
+import SwiftUI
+import UIKit
+import UserNotifications
+
+/// Where a tap leads.
+enum Page: Hashable {
+    case chat(thread: String)
+    /// A question or a plan on a page of its own.
+    case ask(thread: String, item: String)
+    case settings
+
+    func isAbout(_ thread: String) -> Bool {
+        switch self {
+        case .chat(let shown), .ask(let shown, _): shown == thread
+        case .settings: false
+        }
+    }
+}
+
+@Observable final class Model {
+    static let shared = Model()
+
+    private(set) var home = HomeView(sessions: [], link: .unpaired, pcName: "", seenMs: nil, current: false)
+    private(set) var paired = false
+    private(set) var chats: [String: ChatPage] = [:]
+    /// Answers on their way, by item.
+    private(set) var answering: [String: Answer] = [:]
+    /// Answers the PC has not confirmed; the library sends them again by itself.
+    private(set) var unsent: Set<String> = []
+    /// Why the PC would not take an answer, by item.
+    private(set) var refusals: [String: String] = [:]
+    /// Picked and typed but not sent yet, by item, so that leaving the page loses nothing.
+    var drafts: [String: Draft] = [:]
+    /// Unpaired without the PC knowing, so it still lists this iPhone.
+    var pcNotTold = false
+    /// Why nothing works at all, in words for the owner.
+    private(set) var trouble: String?
+    var path: [Page] = []
+
+    let cards = Cards()
+    let lock = Lock()
+    @ObservationIgnored private var going: [String: Task<Outcome, Never>] = [:]
+    @ObservationIgnored private var phone: Phone?
+    @ObservationIgnored private var inFront = false
+
+    var away: Bool { home.link == .away }
+    /// Known to have no PC, unlike an app that could not read its keys yet.
+    var isUnpaired: Bool { phone != nil && !paired }
+
+    /// Also runs when iOS wakes the app in the background, so it only gets ready and goes online for nothing.
+    func start() {
+        guard phone == nil else { return }
+        do {
+            let dir = try FileManager.default.url(
+                for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
+            ).appendingPathComponent("Feresa")
+            try FileManager.default.createDirectory(
+                at: dir, withIntermediateDirectories: true,
+                attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+            let phone = try Phone(
+                dir: dir.path, key: key("link"), pushKey: key("push"), app: AppInfo.this, listener: Ears())
+            Secrets.shareWithCard()
+            self.phone = phone
+            trouble = nil
+            home = phone.home()
+            paired = phone.isPaired()
+            readUnsent()
+        } catch {
+            trouble = error.localizedDescription
+        }
+    }
+
+    private func key(_ name: String) throws -> Data {
+        if let key = Secrets.read(name) { return key }
+        guard Secrets.isMissing(name) else { throw Locked() }
+        let key = newKey()
+        try Secrets.write(name, key)
+        return key
+    }
+
+    private struct Locked: LocalizedError {
+        var errorDescription: String? { "Unlock your iPhone once, then open Feresa again." }
+    }
+
+    func cameToFront() async {
+        inFront = true
+        start()
+        guard paired, let phone else { return }
+        cards.cameToFront()
+        await phone.connect()
+        await askToNotify()
+    }
+
+    func leftFront() {
+        inFront = false
+        phone?.rest()
+    }
+
+    // MARK: Pairing
+
+    func pair(_ code: String) async throws -> String {
+        guard let phone else { throw PhoneError.NotPaired }
+        return try await phone.pair(code: code, name: UIDevice.current.name)
+    }
+
+    /// After the two stars have joined, so the pairing page is not pulled away under them.
+    func finishPairing() async {
+        paired = true
+        UIApplication.shared.registerForRemoteNotifications()
+        await cameToFront()
+    }
+
+    /// iOS asks once; when that was missed at pairing, the next launch asks.
+    private func askToNotify() async {
+        let center = UNUserNotificationCenter.current()
+        guard await center.notificationSettings().authorizationStatus == .notDetermined else { return }
+        _ = try? await center.requestAuthorization(options: [.alert, .sound])
+        await sendPush()
+    }
+
+    func unpair() async {
+        guard let phone else { return }
+        let told = await phone.unpair()
+        forget()
+        pcNotTold = !told
+    }
+
+    /// New keys too: a PC that was not told goes on sending, and this phone must no longer be able to read it.
+    private func forget() {
+        guard paired else { return }
+        paired = false
+        UIApplication.shared.unregisterForRemoteNotifications()
+        Secrets.remove("link")
+        Secrets.remove("push")
+        Secrets.stopSharingWithCard()
+        refusals = [:]
+        drafts = [:]
+        path = []
+        chats = [:]
+        answering = [:]
+        unsent = []
+        cards.forget()
+        UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+        phone = nil
+        start()
+    }
+
+    // MARK: Chats
+
+    func chat(_ thread: String) -> ChatPage? { chats[thread] ?? phone?.savedChat(threadId: thread) }
+
+    /// Nil once it is open, or why it is not.
+    func open(_ thread: String) async -> String? {
+        guard let phone else { return nil }
+        do {
+            chats[thread] = try await phone.openChat(threadId: thread)
+            return nil
+        } catch PhoneError.OutOfReach {
+            // The library opens it when the PC is back, and the page says so by itself.
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    func older(_ thread: String) async {
+        if let page = try? await phone?.older(threadId: thread) { chats[thread] = page }
+    }
+
+    func close(_ thread: String) {
+        // The question page and the chat over it are the same chat.
+        if shows(thread) { return }
+        phone?.closeChat(threadId: thread)
+        chats[thread] = nil
+    }
+
+    private func shows(_ thread: String) -> Bool { path.contains { $0.isAbout(thread) } }
+
+    func show(thread: String, item: String) {
+        let ask = home.sessions.flatMap(\.asks).first { $0.itemId == item }
+        let page: Page = if let ask, ask.hasOwnPage { .ask(thread: thread, item: item) } else { .chat(thread: thread) }
+        if path.last != page { path = [page] }
+    }
+
+    func ask(thread: String, item: String) -> Ask? {
+        for row in chats[thread]?.rows ?? [] {
+            if case .ask(let ask) = row.body, ask.itemId == item { return ask }
+        }
+        return home.sessions.flatMap(\.asks).first { $0.itemId == item }
+    }
+
+    // MARK: Answers
+
+    private static let finalNote = "final-"
+
+    enum Outcome {
+        case answered(Answered)
+        /// Not confirmed in time; the library sends it again by itself.
+        case kept
+        case refused(String)
+    }
+
+    struct Draft {
+        var picked: [Int: [String]] = [:]
+        var typed: [Int: String] = [:]
+        var feedback = ""
+    }
+
+    @discardableResult
+    func answer(_ ask: Ask, _ answer: Answer) async -> Outcome {
+        await self.answer(thread: ask.threadId, item: ask.itemId, answer)
+    }
+
+    /// A second press while the first is on its way gets what the first comes to.
+    func answer(thread: String, item: String, _ answer: Answer) async -> Outcome {
+        start()
+        guard let phone, paired else { return .refused(trouble ?? PhoneError.NotPaired.description) }
+        if let first = going[item] { return await first.value }
+        let sending = Task { await send(phone, thread, item, answer) }
+        going[item] = sending
+        return await sending.value
+    }
+
+    private func send(_ phone: Phone, _ thread: String, _ item: String, _ answer: Answer) async -> Outcome {
+        // iOS would otherwise pause the app halfway through.
+        let time = UIApplication.shared.beginBackgroundTask()
+        defer { UIApplication.shared.endBackgroundTask(time) }
+        answering[item] = answer
+        refusals[item] = nil
+        let outcome: Outcome
+        do {
+            outcome = .answered(try await phone.answer(threadId: thread, itemId: item, answer: answer, withinMs: 15_000))
+            drafts[item] = nil
+        } catch PhoneError.OutOfReach {
+            outcome = .kept
+        } catch {
+            outcome = .refused(error.localizedDescription)
+        }
+        going[item] = nil
+        withAnimation(.glide) {
+            answering[item] = nil
+            if case .refused(let why) = outcome { refusals[item] = why }
+            readUnsent()
+        }
+        return outcome
+    }
+
+    /// How an answer to this stands, as the card says it; nil when none is under way.
+    func cardAnswer(_ item: String) -> CardAnswer? {
+        if let answer = answering[item] { return answer == .deny ? .denying : .allowing }
+        return unsent.contains(item) || refusals[item] != nil ? .unsent : nil
+    }
+
+    private func readUnsent() {
+        unsent = Set(phone?.unsent().map(\.itemId) ?? []).subtracting(answering.keys)
+    }
+
+    // MARK: Being told
+
+    func sendPush() async {
+        guard paired, let phone else { return }
+        try? await phone.setPush(push: await cards.setup())
+    }
+
+    var card: Card? { phone?.card() }
+    var isInFront: Bool { inFront }
+
+    /// Whether the owner can see this on screen now, as it is on the PC.
+    func isShown(thread: String, item: String) -> Bool {
+        guard inFront, !lock.covers, home.current, path.last?.isAbout(thread) ?? true else { return false }
+        return home.sessions.contains { $0.asks.contains { $0.itemId == item } }
+    }
+
+    // MARK: What the library says
+
+    fileprivate func homeChanged(_ new: HomeView) {
+        withAnimation(.glide) { home = new }
+        readUnsent()
+        cards.homeChanged()
+        clearAnswered()
+    }
+
+    fileprivate func chatChanged(_ page: ChatPage) {
+        if shows(page.threadId) { chats[page.threadId] = page }
+    }
+
+    fileprivate func chatGone(_ thread: String) {
+        chats[thread] = nil
+        path.removeAll { $0.isAbout(thread) }
+    }
+
+    fileprivate func linkChanged(_ link: LinkState) {
+        withAnimation(.glide) { home.link = link }
+        if link == .unpaired, paired { forget() }
+    }
+
+    fileprivate func answerRefused(_ thread: String, _ item: String, _ why: String) {
+        withAnimation(.glide) {
+            refusals[item] = why
+            readUnsent()
+        }
+        if !inFront { Task { await note("Your PC did not take your answer", why, thread: thread, item: item) } }
+    }
+
+    /// A notification of the app's own, about an answer. One that is `final` stays when its item no longer waits.
+    func note(_ title: String, _ body: String, thread: String, item: String, final: Bool = true) async {
+        let note = UNMutableNotificationContent()
+        note.title = title
+        note.body = body
+        note.userInfo = ["thread": thread, "item": item]
+        try? await UNUserNotificationCenter.current().add(
+            UNNotificationRequest(identifier: (final ? Self.finalNote : "unsent-") + item, content: note, trigger: nil))
+    }
+
+    /// A notification about something answered since has nothing left to say.
+    private func clearAnswered() {
+        guard home.current else { return }
+        let waiting = Set(home.sessions.flatMap(\.asks).filter { $0.state == .pending }.map(\.itemId))
+        Task {
+            let center = UNUserNotificationCenter.current()
+            let done = await center.deliveredNotifications().filter {
+                guard !$0.request.identifier.hasPrefix(Self.finalNote),
+                    let item = $0.request.content.userInfo["item"] as? String
+                else { return false }
+                return !waiting.contains(item)
+            }
+            center.removeDeliveredNotifications(withIdentifiers: done.map(\.request.identifier))
+        }
+    }
+
+    #if DEBUG
+    func show(_ demo: Demo, card: Bool) {
+        home = demo.home
+        paired = true
+        chats[demo.chat.threadId] = demo.chat
+        if card, let made = demo.card { cards.show(made) }
+    }
+    #endif
+}
+
+/// The library calls from its own threads.
+private nonisolated final class Ears: Listener {
+    func homeChanged(home: HomeView) { Task { @MainActor in Model.shared.homeChanged(home) } }
+    func chatChanged(page: ChatPage) { Task { @MainActor in Model.shared.chatChanged(page) } }
+    func chatGone(threadId: String) { Task { @MainActor in Model.shared.chatGone(threadId) } }
+    func linkChanged(link: LinkState) { Task { @MainActor in Model.shared.linkChanged(link) } }
+    func answerRefused(threadId: String, itemId: String, error: PhoneError) {
+        Task { @MainActor in Model.shared.answerRefused(threadId, itemId, error.localizedDescription) }
+    }
+}
+
+extension PhoneError: @retroactive LocalizedError {
+    public var errorDescription: String? { description }
+}
+
+extension Ask {
+    var hasOwnPage: Bool {
+        switch kind {
+        case .question, .plan: true
+        case .permission, .unknown: false
+        }
+    }
+}
+
+extension AppInfo {
+    static var this: AppInfo {
+        let bundle = Bundle.main
+        return AppInfo(
+            bundleId: bundle.bundleIdentifier ?? "", teamId: team, apple: isTestBuild ? .test : .live,
+            version: bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
+    }
+
+    /// The keychain names every item's group, which starts with the team the app was signed by.
+    private static var team: String {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "feresa",
+            kSecAttrAccount as String: "link", kSecReturnAttributes as String: true,
+        ]
+        var out: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &out) == errSecSuccess,
+              let group = (out as? [String: Any])?[kSecAttrAccessGroup as String] as? String else { return "" }
+        return String(group.prefix { $0 != "." })
+    }
+
+    /// Only a build put on the phone from a Mac carries a profile, and that one says which service it may use.
+    private static var isTestBuild: Bool {
+        guard let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+              let data = try? Data(contentsOf: url) else { return false }
+        let text = String(decoding: data, as: UTF8.self)
+        guard let at = text.range(of: "<key>aps-environment</key>") else { return false }
+        return text[at.upperBound...].prefix(60).contains("development")
+    }
+}

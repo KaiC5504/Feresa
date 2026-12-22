@@ -516,15 +516,15 @@ async fn a_bookmark_is_also_found_by_the_title_it_was_last_visited_under() {
 }
 
 #[tokio::test]
-async fn a_schema_9_database_moves_to_10_and_keeps_its_sessions() {
+async fn a_schema_10_database_moves_to_11_and_keeps_its_sessions() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("feresa.db");
     {
         let db = rusqlite::Connection::open(&path).unwrap();
-        for script in &MIGRATIONS[..9] {
+        for script in &MIGRATIONS[..10] {
             db.execute_batch(script).unwrap();
         }
-        db.pragma_update(None, "user_version", 9).unwrap();
+        db.pragma_update(None, "user_version", 10).unwrap();
         db.execute_batch(
             r"INSERT INTO projects (id, name, path, path_key, is_git, created_ms)
                   VALUES ('p', 'app', 'C:\app', 'c:\app', 0, 0);
@@ -552,7 +552,7 @@ async fn a_schema_9_database_moves_to_10_and_keeps_its_sessions() {
         })
         .await
         .unwrap();
-    assert_eq!(schema, 10);
+    assert_eq!(schema, 11);
     assert_eq!(session.unwrap().title, "Kept session");
     assert_eq!(rows, (1, 1, 1, 0));
 }

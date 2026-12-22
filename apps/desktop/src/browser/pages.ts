@@ -344,7 +344,7 @@ export function createPages(shell: BrowserShell | undefined, state: AppState, ha
   return {
     /** The page as the shell last reported it; undefined until it is asked to load. */
     of: (id: string): PageState | undefined => states()[id],
-    /** The page tab in front, a new page's included; undefined while the start page or the GitHub page covers it. */
+    /** The page tab in front, a new page's included; undefined while a page of Feresa's own covers it. */
     front,
     /** A tab that has had no address yet. */
     isNew: (id: string) => states()[id] === undefined && !state.page(id)?.url,

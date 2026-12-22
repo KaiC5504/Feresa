@@ -32,6 +32,9 @@
   --tab-on: #eeeeee;
   --tab-on-text: #151515;
   --scrim: rgb(0 0 0 / 0.55);
+  /* A code to scan: cameras want it dark on white, whatever the window looks like. */
+  --code-dark: #111111;
+  --code-light: #ffffff;
   /* Star tiles, made by styles/stars.ts as the window starts. */
   --stars-page: none;
   --stars-frame: none;

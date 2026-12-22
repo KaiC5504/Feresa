@@ -1,0 +1,684 @@
+//! Home, chats and answers as a paired phone sees them.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use feresa_agents::driver::AgentDriver;
+use feresa_agents::host::LocalHost;
+use feresa_agents::{ClaudeDriver, Input, Install, find_claude};
+use feresa_core::{CoreConfig, PhoneNet, RunningCore, Stop, TAPES_DIR};
+use feresa_phone_protocol::{
+    Answer, Answered, AskState, Event, Failure, Group, HomeSession, Mark, PushSetup, Reply,
+    Request, Row, RowBody,
+};
+use feresa_protocol::*;
+use tokio::sync::Semaphore;
+
+use super::common::fake_claude;
+use super::keys::{NAMED, new_key, set};
+use super::lab::{Agent, Lab, Link, Phone, Window, item, permission, read_code, start_core, text};
+use super::pushes::{DEVICE, FakeApple, notes_only, tell_pc};
+
+fn waiting(home: &[HomeSession]) -> Vec<&str> {
+    let asks = home.iter().flat_map(HomeSession::waiting);
+    asks.map(|ask| ask.item_id.as_str()).collect()
+}
+
+async fn asks(agent: &Agent, id: &str) {
+    agent.put(permission(id, Decision::Pending)).await;
+    agent.status(ThreadStatus::NeedsApproval).await;
+}
+
+fn give(id: &str, thread: &Thread, item: &str, answer: Answer) -> Request {
+    Request::Answer {
+        answer_id: id.into(),
+        thread_id: thread.id.0.clone(),
+        item_id: item.into(),
+        answer,
+    }
+}
+
+fn answered(state: AskState, yours: bool) -> Reply {
+    Reply::Answered(Answered { state, yours })
+}
+
+fn is_decision(input: &Input, item: &str, wanted: Decision) -> bool {
+    matches!(input, Input::Approval { item_id, decision }
+        if item_id.0 == item && *decision == wanted)
+}
+
+#[tokio::test]
+async fn home_shows_what_waits_and_what_works() {
+    let mut lab = Lab::new().await;
+    let (asking, agent) = lab.chat("Asks").await;
+    asks(&agent, "one").await;
+    let (_, busy) = lab.chat("Works").await;
+    busy.put(item(
+        "edit",
+        ItemBody::ToolStep(ToolStep {
+            kind: ToolKind::Edit,
+            title: "src/queue.rs".into(),
+            detail: None,
+            status: StepStatus::Running,
+            input: serde_json::json!({}),
+            result: None,
+            duration_ms: None,
+            elapsed_s: None,
+        }),
+    ))
+    .await;
+    let (_, done) = lab.chat("Done").await;
+    done.put(text("said", "All good", false)).await;
+    done.ends("turn").await;
+
+    let (_phone, mut link) = lab.phone().await;
+    let mut home = link.watch_home().await;
+    link.home_until(&mut home, |home| {
+        let is = |title: &str, group, mark| {
+            let session = home.iter().find(|session| session.title == title);
+            session.is_some_and(|session| (session.group, session.mark) == (group, mark))
+        };
+        waiting(home) == ["one"]
+            && is("Asks", Group::NeedsYou, Mark::NeedsYou)
+            && is("Works", Group::Working, Mark::Running)
+            && is("Done", Group::Unread, Mark::Finished)
+    })
+    .await;
+    let titled = |title: &str| home.iter().find(|session| session.title == title).unwrap();
+    assert_eq!(titled("Asks").thread_id, asking.id.0);
+    assert_eq!(titled("Asks").asks[0].session_title, "Asks");
+    assert_eq!(titled("Asks").project, lab.project.name);
+    let line = titled("Works").line.as_deref().unwrap();
+    assert!(line.contains("queue.rs"), "{line}");
+
+    busy.ends("turn").await;
+    link.home_until(&mut home, |home| {
+        home.iter().all(|session| session.group != Group::Working)
+    })
+    .await;
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn watching_home_marks_nothing_read() {
+    let mut lab = Lab::new().await;
+    // Unread before Home starts to follow it.
+    let (asking, asker) = lab.chat("Asks").await;
+    asks(&asker, "one").await;
+    lab.window
+        .event::<OnThreadChanged>(|changed| changed.unread)
+        .await;
+    let (_phone, mut link) = lab.phone().await;
+    let mut home = link.watch_home().await;
+    link.home_until(&mut home, |home| waiting(home) == ["one"])
+        .await;
+    assert!(lab.window.unread(&asking).await);
+
+    let (thread, agent) = lab.chat("Quiet work").await;
+    link.home_until(&mut home, |home| {
+        home.iter().any(|session| session.group == Group::Working)
+    })
+    .await;
+    agent.ends("turn").await;
+    link.home_until(&mut home, |home| {
+        home.iter().any(|session| session.group == Group::Unread)
+    })
+    .await;
+    assert!(lab.window.unread(&thread).await);
+
+    link.watch_home().await;
+    assert!(lab.window.unread(&thread).await);
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn opening_a_chat_marks_it_read() {
+    let mut lab = Lab::new().await;
+    let (thread, agent) = lab.chat("Read me").await;
+    agent.put(text("said", "All good", false)).await;
+    agent.ends("turn").await;
+    let is_unread = |unread| {
+        let id = thread.id.clone();
+        move |changed: &Thread| changed.id == id && changed.unread == unread
+    };
+    lab.window.event::<OnThreadChanged>(is_unread(true)).await;
+
+    let (_phone, mut link) = lab.phone().await;
+    let mut home = link.watch_home().await;
+    let page = link.open(&thread.id).await;
+    let said = page.rows.iter().any(
+        |row| matches!(&row.body, RowBody::Reply { text, streaming: false } if text == "All good"),
+    );
+    assert!(said, "{:?}", page.rows);
+    lab.window.event::<OnThreadChanged>(is_unread(false)).await;
+    link.home_until(&mut home, |home| home[0].group == Group::Quiet)
+        .await;
+
+    // What ends while the phone shows the chat has been seen too.
+    agent.begins("next").await;
+    agent.ends("next").await;
+    let running = |changed: &Thread| changed.status == ThreadStatus::Running;
+    lab.window.event::<OnThreadChanged>(running).await;
+    let seen = |changed: &Thread| changed.status == ThreadStatus::Idle && !changed.unread;
+    lab.window.event::<OnThreadChanged>(seen).await;
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_closed_chat_turns_unread_again() {
+    let mut lab = Lab::new().await;
+    let (thread, agent) = lab.chat("Left").await;
+    let (_phone, mut link) = lab.phone().await;
+    link.open(&thread.id).await;
+    let thread_id = thread.id.0.clone();
+    assert_eq!(
+        link.ask(Request::CloseChat { thread_id }).await,
+        Reply::Done {}
+    );
+    agent.ends("turn").await;
+    let unread = |changed: &Thread| changed.unread;
+    lab.window.event::<OnThreadChanged>(unread).await;
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn an_answer_reaches_the_agent_and_comes_back_decided() {
+    let mut lab = Lab::new().await;
+    let (thread, mut agent) = lab.chat("Asks").await;
+    asks(&agent, "one").await;
+    let (_phone, mut link) = lab.phone().await;
+    let mut home = link.watch_home().await;
+    link.home_until(&mut home, |home| waiting(home) == ["one"])
+        .await;
+
+    let id = link.fire(give("a", &thread, "one", Answer::Allow)).await;
+    assert!(is_decision(&agent.answer().await, "one", Decision::Allowed));
+    // Home is answered while the answer is still on its way.
+    link.watch_home().await;
+    agent.put(permission("one", Decision::Allowed)).await;
+    agent.status(ThreadStatus::Running).await;
+    assert_eq!(link.reply(id).await, answered(AskState::Allowed, true));
+    link.home_until(&mut home, |home| {
+        waiting(home).is_empty() && home[0].group == Group::Working
+    })
+    .await;
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_question_is_answered_in_the_phones_words() {
+    let mut lab = Lab::new().await;
+    let (thread, mut agent) = lab.chat("Asks").await;
+    let question = |state, answers| {
+        item(
+            "which",
+            ItemBody::Question(Question {
+                prompts: vec![QuestionPrompt {
+                    header: "Colour".into(),
+                    question: "Which one?".into(),
+                    multi_select: false,
+                    options: vec![],
+                }],
+                answers,
+                state,
+            }),
+        )
+    };
+    agent.put(question(Decision::Pending, None)).await;
+    agent.status(ThreadStatus::NeedsAnswer).await;
+    let (_phone, mut link) = lab.phone().await;
+    let answers = vec![vec!["Blue".to_owned()]];
+    let wrong = link.ask(give("a", &thread, "which", Answer::Allow)).await;
+    assert!(matches!(wrong, Reply::Failed { .. }), "{wrong:?}");
+    let given = Answer::Question {
+        answers: answers.clone(),
+    };
+    let id = link.fire(give("b", &thread, "which", given)).await;
+    match agent.answer().await {
+        Input::Question { answers: got, .. } => assert_eq!(got, answers),
+        other => panic!("expected an answer, got {other:?}"),
+    }
+    agent.put(question(Decision::Allowed, Some(answers))).await;
+    assert_eq!(link.reply(id).await, answered(AskState::Allowed, true));
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn the_same_answer_twice_is_one_decision() {
+    let mut lab = Lab::new().await;
+    let (thread, mut agent) = lab.chat("Asks").await;
+    asks(&agent, "one").await;
+    let (phone, mut link) = lab.phone().await;
+    let same = || give("a", &thread, "one", Answer::Allow);
+    let first = link.fire(same()).await;
+    let second = link.fire(same()).await;
+    assert!(is_decision(&agent.answer().await, "one", Decision::Allowed));
+    // The phone lost its connection before it heard, and asks again on the next.
+    let mut again = phone.link().await;
+    let third = again.fire(same()).await;
+    again.watch_home().await;
+    agent.put(permission("one", Decision::Allowed)).await;
+    let allowed = answered(AskState::Allowed, true);
+    assert_eq!(link.reply(first).await, allowed);
+    assert_eq!(link.reply(second).await, allowed);
+    assert_eq!(again.reply(third).await, allowed);
+    assert_eq!(again.ask(same()).await, allowed);
+    agent.has_no_answer();
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn the_window_and_the_phone_agree_on_who_was_first() {
+    let mut lab = Lab::new().await;
+    let (thread, mut agent) = lab.chat("Asks").await;
+    let (_phone, mut link) = lab.phone().await;
+
+    // Decided on the PC before the phone's answer comes.
+    asks(&agent, "early").await;
+    let mut home = link.watch_home().await;
+    link.home_until(&mut home, |home| waiting(home) == ["early"])
+        .await;
+    let window = &mut lab.window;
+    window
+        .decide(&thread.id, "early", Decision::Denied)
+        .await
+        .unwrap();
+    agent.answer().await;
+    agent.put(permission("early", Decision::Denied)).await;
+    link.home_until(&mut home, |home| waiting(home).is_empty())
+        .await;
+    let late = link.ask(give("a", &thread, "early", Answer::Allow)).await;
+    assert_eq!(late, answered(AskState::Denied, false));
+
+    // Both at the same moment: the agent takes the first.
+    asks(&agent, "both").await;
+    link.home_until(&mut home, |home| waiting(home) == ["both"])
+        .await;
+    window
+        .decide(&thread.id, "both", Decision::Denied)
+        .await
+        .unwrap();
+    let id = link.fire(give("b", &thread, "both", Answer::Allow)).await;
+    agent.answer().await;
+    agent.answer().await;
+    agent.put(permission("both", Decision::Denied)).await;
+    assert_eq!(link.reply(id).await, answered(AskState::Denied, false));
+
+    // The phone first: the window is told it is too late.
+    asks(&agent, "phone").await;
+    let id = link.fire(give("c", &thread, "phone", Answer::Allow)).await;
+    agent.answer().await;
+    agent.put(permission("phone", Decision::Allowed)).await;
+    assert_eq!(link.reply(id).await, answered(AskState::Allowed, true));
+    let late = window.decide(&thread.id, "phone", Decision::Denied).await;
+    assert_eq!(late.unwrap_err().code, ErrorCode::Conflict);
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn two_asks_in_one_chat_are_told_apart() {
+    let mut lab = Lab::new().await;
+    let (thread, mut agent) = lab.chat("Asks twice").await;
+    asks(&agent, "one").await;
+    asks(&agent, "two").await;
+    let (_phone, mut link) = lab.phone().await;
+    let mut home = link.watch_home().await;
+    link.home_until(&mut home, |home| waiting(home) == ["one", "two"])
+        .await;
+    let id = link.fire(give("a", &thread, "two", Answer::Deny)).await;
+    assert!(is_decision(&agent.answer().await, "two", Decision::Denied));
+    agent.put(permission("two", Decision::Denied)).await;
+    assert_eq!(link.reply(id).await, answered(AskState::Denied, true));
+    link.home_until(&mut home, |home| waiting(home) == ["one"])
+        .await;
+    assert_eq!(home[0].group, Group::NeedsYou);
+    agent.has_no_answer();
+    lab.stop().await;
+}
+
+/// The chat's rows as a phone keeps them, and how many of the changes were text at the end.
+async fn follow(link: &mut Link, rows: &mut Vec<Row>, until: impl Fn(&[Row]) -> bool) -> usize {
+    let mut appends = 0;
+    while !until(rows) {
+        match link.event().await {
+            Event::Rows {
+                after, rows: new, ..
+            } => {
+                let kept = after.map_or(0, |after| {
+                    1 + rows.iter().position(|row| row.id == after).unwrap()
+                });
+                rows.truncate(kept);
+                rows.extend(new);
+            }
+            Event::Append {
+                row_id, text: more, ..
+            } => {
+                let row = rows.iter_mut().find(|row| row.id == row_id).unwrap();
+                let RowBody::Reply { text, .. } = &mut row.body else {
+                    panic!("text for a row that is no reply");
+                };
+                text.push_str(&more);
+                appends += 1;
+            }
+            _ => {}
+        }
+    }
+    appends
+}
+
+fn last_reply(rows: &[Row]) -> Option<(&str, bool)> {
+    match &rows.last()?.body {
+        RowBody::Reply { text, streaming } => Some((text, *streaming)),
+        _ => None,
+    }
+}
+
+#[tokio::test]
+async fn text_streams_as_appends() {
+    let mut lab = Lab::new().await;
+    let (thread, agent) = lab.chat("Streams").await;
+    let (_phone, mut link) = lab.phone().await;
+    let mut rows = link.open(&thread.id).await.rows;
+    agent.put(text("said", "", true)).await;
+    let mut whole = String::new();
+    let mut appends = 0;
+    for n in 0..30 {
+        let word = format!("word {n} ");
+        whole.push_str(&word);
+        agent
+            .emit(ThreadEvent::TextDelta {
+                item_id: ItemId("said".into()),
+                field: DeltaField::Text,
+                text: word,
+            })
+            .await;
+        if n % 10 == 9 {
+            let so_far = Some((whole.as_str(), true));
+            appends += follow(&mut link, &mut rows, |rows| last_reply(rows) == so_far).await;
+        }
+    }
+    assert!(appends >= 2, "the text was sent whole each time");
+    agent.put(text("said", &whole, false)).await;
+    let ended = Some((whole.as_str(), false));
+    follow(&mut link, &mut rows, |rows| last_reply(rows) == ended).await;
+    assert_eq!(rows, link.open(&thread.id).await.rows);
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn older_rows_come_page_by_page() {
+    let mut lab = Lab::new().await;
+    let (thread, agent) = lab.chat("Long").await;
+    for n in 0..60 {
+        agent
+            .put(text(&format!("said-{n}"), &format!("line {n}"), false))
+            .await;
+    }
+    agent.ends("turn").await;
+    let unread = |changed: &Thread| changed.unread;
+    lab.window.event::<OnThreadChanged>(unread).await;
+    let (_phone, mut link) = lab.phone().await;
+    let thread_id = thread.id.0.clone();
+    let items = 20;
+    let mut request = Request::OpenChat { thread_id, items };
+    let mut rows: Vec<Row> = Vec::new();
+    loop {
+        let Reply::Chat { page } = link.ask(request).await else {
+            panic!("no page");
+        };
+        rows.splice(0..0, page.rows);
+        if page.first_item == 0 {
+            break;
+        }
+        request = Request::OlderRows {
+            thread_id: thread.id.0.clone(),
+            before: page.first_item,
+            items,
+        };
+    }
+    let said: Vec<&str> = rows
+        .iter()
+        .filter_map(|row| match &row.body {
+            RowBody::Reply { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    let expected: Vec<String> = (0..60).map(|n| format!("line {n}")).collect();
+    assert_eq!(said, expected);
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn an_ask_is_found_however_much_came_after_it() {
+    let mut lab = Lab::new().await;
+    let (thread, mut agent) = lab.chat("Asks").await;
+    asks(&agent, "one").await;
+    // A background agent works on meanwhile.
+    for n in 0..=1000 {
+        let mut said = text(&format!("said-{n}"), "on it", false);
+        said.parent_id = Some(ItemId("helper".into()));
+        agent.put(said).await;
+    }
+    let (_phone, mut link) = lab.phone().await;
+    let mut home = link.watch_home().await;
+    link.home_until(&mut home, |home| waiting(home) == ["one"])
+        .await;
+    let id = link.fire(give("a", &thread, "one", Answer::Allow)).await;
+    assert!(is_decision(&agent.answer().await, "one", Decision::Allowed));
+    agent.put(permission("one", Decision::Allowed)).await;
+    assert_eq!(link.reply(id).await, answered(AskState::Allowed, true));
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn an_answer_the_agent_does_not_take_is_given_once() {
+    let mut lab = Lab::with(|config| {
+        config.phone_waits.answer = Duration::from_millis(300);
+    })
+    .await;
+    let (thread, mut agent) = lab.chat("Asks").await;
+    asks(&agent, "one").await;
+    asks(&agent, "two").await;
+    let (_phone, mut link) = lab.phone().await;
+    let not_taken = |reply: Reply| {
+        let code = Failure::Unavailable;
+        assert!(
+            matches!(&reply, Reply::Failed { code: got, .. } if *got == code),
+            "{reply:?}"
+        );
+    };
+    let one = || give("a", &thread, "one", Answer::Allow);
+    not_taken(link.ask(one()).await);
+    assert!(is_decision(&agent.answer().await, "one", Decision::Allowed));
+    for _ in 0..2 {
+        not_taken(link.ask(one()).await);
+    }
+    agent.has_no_answer();
+    agent.put(permission("one", Decision::Allowed)).await;
+    assert_eq!(link.ask(one()).await, answered(AskState::Allowed, true));
+
+    // It ends with the chat, too.
+    let two = || give("b", &thread, "two", Answer::Allow);
+    not_taken(link.ask(two()).await);
+    tokio::spawn(agent.leaves_when_let_go());
+    let deleted = SessionDeleteParams {
+        session_id: thread.session_id.clone(),
+        delete_branch: false,
+        force: false,
+        agreed: None,
+    };
+    lab.window.call::<SessionDelete>(deleted).await.unwrap();
+    let gone = loop {
+        match link.ask(two()).await {
+            Reply::Failed {
+                code: Failure::Unavailable,
+                ..
+            } => {}
+            other => break other,
+        }
+    };
+    // Asked while the chat is being deleted, what it waited for is over but still there.
+    let not_found = matches!(
+        gone,
+        Reply::Failed {
+            code: Failure::NotFound,
+            ..
+        }
+    );
+    assert!(
+        not_found || gone == answered(AskState::Expired, false),
+        "{gone:?}"
+    );
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_chat_that_could_not_be_read_is_followed_once_it_can() {
+    let mut lab = Lab::new().await;
+    let (_thread, agent) = lab.chat("Works").await;
+    agent.put(text("said", "On it", false)).await;
+    let (mut phone, mut link) = lab.phone().await;
+    let mut home = link.watch_home().await;
+    let is_marked = |mark| move |home: &[HomeSession]| home.iter().any(|one| one.mark == mark);
+    link.home_until(&mut home, is_marked(Mark::Running)).await;
+
+    let rename = |folder: &Path, from: &str, to: &str| {
+        let db = rusqlite::Connection::open(folder.join("feresa.db")).unwrap();
+        let sql = "UPDATE items SET json = replace(json, ?1, ?2) WHERE instr(json, ?1)";
+        assert_ne!(db.execute(sql, [from, to]).unwrap(), 0);
+    };
+    let (good, bad) = ("\"assistant_text\"", "\"unreadable\"");
+    let (mut lab, ()) = lab.restart_after(|folder| rename(folder, good, bad)).await;
+    phone.moved_to(&lab.code().await);
+    let mut link = phone.link().await;
+    let mut home = link.watch_home().await;
+    assert!(is_marked(Mark::Running)(&home), "{home:?}");
+
+    // Once it is read, it says that its agent went with the last core.
+    rename(lab.dir.path(), bad, good);
+    link.home_until(&mut home, is_marked(Mark::Failed)).await;
+    lab.stop().await;
+}
+
+/// Agents that live on in the host while one core hands over to the next, as in an update.
+struct Hosted {
+    dir: tempfile::TempDir,
+    folders: tempfile::TempDir,
+    host: Arc<LocalHost>,
+    install: Install,
+    apple: FakeApple,
+}
+
+impl Hosted {
+    async fn new() -> Hosted {
+        let dir = tempfile::tempdir().unwrap();
+        Hosted {
+            host: LocalHost::new(Some(dir.path().join(TAPES_DIR))),
+            dir,
+            folders: tempfile::tempdir().unwrap(),
+            install: find_claude(Some(fake_claude())).await.unwrap(),
+            apple: FakeApple::start().await,
+        }
+    }
+
+    async fn core(&self) -> (RunningCore, Window) {
+        self.core_that_reads_once(Arc::new(Semaphore::new(1))).await
+    }
+
+    /// The core finds the agent's program, and so reads a chat, once `found` has a permit.
+    async fn core_that_reads_once(&self, found: Arc<Semaphore>) -> (RunningCore, Window) {
+        let mut config = CoreConfig::new(self.dir.path().to_path_buf(), true);
+        config.phone_net = PhoneNet::Local;
+        config.apple_push = Some(self.apple.base.clone());
+        config.phone_waits.first_home = Duration::from_millis(200);
+        config.host = Some(self.host.clone());
+        let driver: Arc<dyn AgentDriver> = Arc::new(ClaudeDriver {
+            install: self.install.clone(),
+            host: self.host.clone(),
+        });
+        config.drivers.find_with(move |_| {
+            let (driver, found) = (driver.clone(), found.clone());
+            Box::pin(async move {
+                let _found = found.acquire().await.unwrap();
+                Some(driver)
+            })
+        });
+        let running = start_core(config).await;
+        let window = Window::connect(&running).await;
+        (running, window)
+    }
+
+    /// A paired phone, and a chat about to ask it something.
+    async fn asking(&self, window: &mut Window, push: PushSetup) -> (Phone, Link, Thread) {
+        let project = window.add_project(self.folders.path()).await;
+        let status = window.call::<PhonePairStart>(Empty {}).await.unwrap();
+        let code = read_code(&status.code.unwrap());
+        let phone = Phone::new(&code).await;
+        phone.pair(&code).await.unwrap();
+        let mut link = phone.link().await;
+        set(window, self.folders.path(), NAMED, &new_key(), None)
+            .await
+            .unwrap();
+        tell_pc(&mut link, push).await;
+        let thread = window.new_chat(&project.id, "Counts").await;
+        window.send(&thread.id, "count to 12 slowly").await;
+        (phone, link, thread)
+    }
+}
+
+async fn link_again(phone: &mut Phone, window: &mut Window) -> Link {
+    let status = window.call::<PhonePairStart>(Empty {}).await.unwrap();
+    phone.moved_to(&read_code(&status.code.unwrap()));
+    phone.link().await
+}
+
+#[tokio::test]
+async fn asks_survive_a_restart_of_the_core() {
+    let mut hosted = Hosted::new().await;
+    let (first, mut window) = hosted.core().await;
+    let (mut phone, mut link, thread) = hosted.asking(&mut window, notes_only()).await;
+    let mut home = link.watch_home().await;
+    link.home_until(&mut home, |home| !waiting(home).is_empty())
+        .await;
+    let ask = waiting(&home)[0].to_owned();
+    assert_eq!(hosted.apple.next().await.token, DEVICE);
+    hosted.apple.is_quiet().await;
+    first.stop(Stop::Handover).await;
+    assert_ne!(link.closed().await, super::NOT_PAIRED);
+
+    // The next core shows Home before it has read the chat.
+    let found = Arc::new(Semaphore::new(0));
+    let (second, mut window) = hosted.core_that_reads_once(found.clone()).await;
+    let mut link = link_again(&mut phone, &mut window).await;
+    let mut home = link.watch_home().await;
+    assert!(waiting(&home).is_empty(), "{home:?}");
+    found.add_permits(1);
+    link.home_until(&mut home, |home| waiting(home) == [ask.as_str()])
+        .await;
+    hosted.apple.is_quiet().await;
+    let reply = link.ask(give("a", &thread, &ask, Answer::Allow)).await;
+    assert_eq!(reply, answered(AskState::Allowed, true));
+    link.home_until(&mut home, |home| waiting(home).is_empty())
+        .await;
+    second.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn a_push_on_its_way_as_the_core_stops_is_not_sent_again() {
+    let mut hosted = Hosted::new().await;
+    let (first, mut window) = hosted.core().await;
+    hosted.apple.answers_after(Duration::from_millis(600));
+    let (mut phone, link, _) = hosted.asking(&mut window, notes_only()).await;
+    assert_eq!(hosted.apple.next().await.token, DEVICE);
+    first.stop(Stop::Handover).await;
+    link.closed().await;
+
+    let (second, mut window) = hosted.core().await;
+    let mut link = link_again(&mut phone, &mut window).await;
+    let mut home = link.watch_home().await;
+    link.home_until(&mut home, |home| !waiting(home).is_empty())
+        .await;
+    hosted.apple.is_quiet().await;
+    second.stop(Stop::Quit).await;
+}

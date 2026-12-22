@@ -7,7 +7,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use feresa_helper_protocol::{HelperFile, negotiate};
+use feresa_helper_protocol::{HelperFile, is_program, negotiate};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -146,15 +146,12 @@ pub fn installed_built_ms(install_dir: &Path) -> Option<u64> {
 }
 
 /// The `[min, max]` from `helper.json`, only while its pid runs the helper program from
-/// `install_dir` or the `.old.exe` an update left it running from: another folder's helper, or a
+/// `install_dir` or a copy updates set aside there: another folder's helper, or a
 /// reused pid, says nothing about the helper this install's core talks to.
 pub fn running_helper(data_dir: &Path, install_dir: &Path) -> Option<[u32; 2]> {
     let file = HelperFile::read(data_dir).ok()?;
     let image = crate::core_link::image_of(file.pid)?;
-    let name = image.file_name()?;
-    let named = [HELPER_EXE.to_owned(), old_name(HELPER_EXE)]
-        .iter()
-        .any(|helper| name.eq_ignore_ascii_case(helper));
+    let named = is_program(image.file_name()?.to_str()?, HELPER_EXE);
     let folder = fs::canonicalize(image.parent()?).ok()?;
     let install = fs::canonicalize(install_dir).ok()?;
     (named && folder.as_os_str().eq_ignore_ascii_case(install.as_os_str())).then_some(file.protocol)
@@ -535,7 +532,8 @@ pub fn schema_on_disk(data_dir: &Path) -> Option<u32> {
         .then(|| u32::from_be_bytes([header[60], header[61], header[62], header[63]]))
 }
 
-/// A name no other file has, beside `path`, for a file that must move out of the way.
+/// A name no other file has, beside `path`, for a file that must move out of the way. The helper
+/// may run on under it, so `is_program` must know its form.
 fn aside_name(path: &Path) -> PathBuf {
     use std::sync::atomic::{AtomicU32, Ordering};
     static NEXT: AtomicU32 = AtomicU32::new(0);
@@ -592,11 +590,9 @@ pub fn remove_leftovers(install_dir: &Path) {
     };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        let program = [DESKTOP_EXE, CORE_EXE, HELPER_EXE].into_iter().find(|exe| {
-            let aside_of =
-                |file: &str| name.starts_with(&format!("{file}.")) && name.ends_with(".failed");
-            name == old_name(exe) || aside_of(exe) || aside_of(&old_name(exe))
-        });
+        let program = [DESKTOP_EXE, CORE_EXE, HELPER_EXE]
+            .into_iter()
+            .find(|exe| !name.eq_ignore_ascii_case(exe) && is_program(&name, exe));
         if let Some(program) = program
             && install_dir.join(program).is_file()
         {
@@ -1248,6 +1244,50 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         assert_eq!(files(install.path()), [CORE_EXE, HELPER_EXE, DESKTOP_EXE]);
+    }
+
+    #[test]
+    fn a_helper_that_ran_through_two_updates_still_counts_as_running() {
+        let install = tempfile::tempdir().unwrap();
+        let update = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        write(install.path(), DESKTOP_EXE, "window 0");
+        fs::copy(stand_in(), install.path().join(HELPER_EXE)).unwrap();
+        let mut helper = Running::start(&install.path().join(HELPER_EXE), data.path());
+        HelperFile {
+            pid: helper.0.id(),
+            pipe: r"\\.\pipe\feresa-helper-test".into(),
+            token: "t".into(),
+            build: "b".into(),
+            protocol: [1, 2],
+        }
+        .write(data.path())
+        .unwrap();
+
+        for n in 1..=3 {
+            let (window, program) = (format!("window {n}"), format!("helper {n}"));
+            write(update.path(), DESKTOP_EXE, &window);
+            write(update.path(), HELPER_EXE, &program);
+            let mut manifest = manifest_for(&window, "core", 4, n);
+            manifest.helper = Some(stamp(&program));
+            let ready = Ready {
+                app_version: manifest.app_version.clone(),
+                built_ms: n,
+                with_core: false,
+                seamless: false,
+                helper_changed: true,
+                manifest,
+            };
+            swap(update.path(), install.path(), &ready).unwrap();
+            remove_leftovers(install.path());
+            assert!(helper.alive());
+            assert_eq!(
+                running_helper(data.path(), install.path()),
+                Some([1, 2]),
+                "after update {n}: {:?}",
+                files(install.path())
+            );
+        }
     }
 
     #[test]

@@ -31,7 +31,9 @@ export type IconName =
   | "location"
   | "bell"
   | "clipboard"
-  | "program";
+  | "program"
+  | "phone"
+  | "key";
 
 const paths: Record<IconName, string> = {
   plus: "M12 5v14M5 12h14",
@@ -65,6 +67,8 @@ const paths: Record<IconName, string> = {
   clipboard: "M6 6h12v15H6zM9.5 3.5h5V7h-5z",
   program: "M11 5H5v14h14v-6M14 4h6v6M20 4l-9 9",
   globe: "M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM4 12h16M12 4c5 5 5 11 0 16M12 4c-5 5-5 11 0 16",
+  phone: "M8 3h8a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM11 18h2",
+  key: "M13 8.5a4.5 4.5 0 1 0-9 0 4.5 4.5 0 0 0 9 0zM11.7 11.7 20 20M16.5 16.5 14 19",
 };
 
 /** The same marks drawn smaller on whole units, for small buttons such as a tab's close. */

@@ -3477,28 +3477,24 @@ async fn a_restarted_agent_has_remote_control_off() {
 }
 
 #[tokio::test]
-async fn remote_control_turns_on_by_default_when_the_agent_starts() {
-    let mut h = Harness::with(|config| config.policy.remote_by_default = true).await;
+async fn remote_control_starts_only_in_a_chat_it_was_turned_on_in() {
+    let mut h = harness().await;
     let mut a = h.client().await;
     let thread_id = h.thread.id.clone();
     a.open(&thread_id).await;
     a.send(&thread_id, "Hello").await;
     let mut agent = h.agent().await;
-    assert_eq!(agent.input().await, Input::RemoteControl { enabled: true });
     assert!(matches!(agent.input().await, Input::Send { text, .. } if text == "Hello"));
 
-    // A chat the owner turned it off in keeps it off when its agent starts again.
     let other = h.new_thread(&mut a, AgentKind::Claude).await;
     a.open(&other.id).await;
-    a.call::<ThreadRemoteControl>(ThreadRemoteControlParams {
-        thread_id: other.id.clone(),
-        enabled: false,
-    })
-    .await
-    .unwrap();
-    a.send(&other.id, "Quiet").await;
+    let agent = turn_remote_control_on(&mut h, &mut a, &other.id).await;
+    agent.exit_with(0, "").await;
+    a.sync().await;
+    a.send(&other.id, "Again").await;
     let mut agent = h.agent().await;
-    assert!(matches!(agent.input().await, Input::Send { text, .. } if text == "Quiet"));
+    assert_eq!(agent.input().await, Input::RemoteControl { enabled: true });
+    assert!(matches!(agent.input().await, Input::Send { text, .. } if text == "Again"));
     h.stop().await;
 }
 

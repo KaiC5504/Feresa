@@ -51,6 +51,9 @@ import type { Load } from "./Load";
 import type { LoadWatchParams } from "./LoadWatchParams";
 import type { PageSuggestion } from "./PageSuggestion";
 import type { PageVisit } from "./PageVisit";
+import type { PhoneRemoveParams } from "./PhoneRemoveParams";
+import type { PhoneSetPushKeyParams } from "./PhoneSetPushKeyParams";
+import type { PhoneStatus } from "./PhoneStatus";
 import type { PlanAnswerParams } from "./PlanAnswerParams";
 import type { PrPreview } from "./PrPreview";
 import type { Project } from "./Project";
@@ -107,7 +110,7 @@ import type { ThreadStopParams } from "./ThreadStopParams";
 import type { ThreadStopTaskParams } from "./ThreadStopTaskParams";
 import type { WrittenIssue } from "./WrittenIssue";
 
-export const PROTOCOL_VERSION = 4;
+export const PROTOCOL_VERSION = 5;
 
 export interface Methods {
   "hello": { params: HelloParams; result: HelloResult };
@@ -189,6 +192,12 @@ export interface Methods {
   "browser.set_bookmark": { params: BrowserSetBookmarkParams; result: Array<Bookmark> };
   "browser.downloads": { params: Empty; result: Array<DownloadRecord> };
   "browser.add_download": { params: DownloadRecord; result: Empty };
+  "phone.status": { params: Empty; result: PhoneStatus };
+  "phone.pair_start": { params: Empty; result: PhoneStatus };
+  "phone.pair_stop": { params: Empty; result: PhoneStatus };
+  "phone.remove": { params: PhoneRemoveParams; result: PhoneStatus };
+  "phone.set_push_key": { params: PhoneSetPushKeyParams; result: PhoneStatus };
+  "phone.test_push": { params: Empty; result: Empty };
 }
 
 export interface Events {
@@ -203,5 +212,6 @@ export interface Events {
   "terminal.removed": TerminalRemoved;
   "thread.alert": ThreadAlert;
   "draft.changed": IssueDraft;
+  "phone.changed": PhoneStatus;
   "load.changed": Load;
 }

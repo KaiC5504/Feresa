@@ -7,6 +7,7 @@ mod github;
 mod hello;
 pub(crate) mod images;
 mod load;
+mod phone;
 mod projects;
 pub(crate) mod sessions;
 mod terminals;
@@ -21,6 +22,7 @@ use feresa_protocol::{
     GithubCreateIssue, GithubCreatePr, GithubImage, GithubIssueGet, GithubList, GithubMetaGet,
     GithubPrPreview, GithubPullFiles, GithubPullGet, GithubSetState, GithubStatusGet,
     GithubSummaryGet, GithubWriteIssue, GithubWriteIssueStop, Hello, ImageGet, LoadWatch,
+    PhonePairStart, PhonePairStop, PhoneRemove, PhoneSetPushKey, PhoneStatusGet, PhoneTestPush,
     PlanAnswer, ProjectAdd, ProjectCommands, ProjectList, ProjectRemove, ProjectReorder,
     ProjectUpdate, QuestionAnswer, RpcError, SessionCreate, SessionDelete, SessionDeleteCheck,
     SessionList, SessionReorder, SessionUpdate, TerminalClose, TerminalCreate, TerminalDetach,
@@ -112,6 +114,12 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<BrowserSetBookmark, _, _>(browser::set_bookmark);
     router.on::<BrowserDownloads, _, _>(browser::downloads);
     router.on::<BrowserAddDownload, _, _>(browser::add_download);
+    router.on::<PhoneStatusGet, _, _>(phone::status);
+    router.on::<PhonePairStart, _, _>(phone::pair_start);
+    router.on::<PhonePairStop, _, _>(phone::pair_stop);
+    router.on::<PhoneRemove, _, _>(phone::remove);
+    router.on::<PhoneSetPushKey, _, _>(phone::set_push_key);
+    router.on::<PhoneTestPush, _, _>(phone::test_push);
 }
 
 /// A reorder names each id once.
