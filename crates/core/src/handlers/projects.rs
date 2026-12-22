@@ -8,6 +8,7 @@ use feresa_protocol::{
 
 use super::{each_once, images};
 use crate::git;
+use crate::moves;
 use crate::paths::{self, FolderError};
 use crate::prefs;
 use crate::router::{Ctx, bad_request, blocking, conflict, internal, not_found};
@@ -69,6 +70,10 @@ pub(super) async fn remove(ctx: Ctx, params: ProjectRemoveParams) -> Result<Empt
             if let Err(refused) = ensure_settled(&in_project) {
                 return Ok(Err(refused));
             }
+            // A session that has never been here has no row until it is.
+            if let Some(title) = moves::arriving_in(db, &id)? {
+                return Ok(Err(still_moving(&title)));
+            }
             let threads = threads::in_project(db, &id)?;
             let removed = store::remove(db, &id)?;
             if removed {
@@ -103,12 +108,15 @@ fn ensure_settled(in_project: &[Session]) -> Result<(), RpcError> {
         .iter()
         .find(|session| on_the_move(&session.place).is_some())
     {
-        Some(session) => Err(conflict(format!(
-            "The session \"{}\" is moving between your devices. Remove the project once it has moved.",
-            session.title
-        ))),
+        Some(session) => Err(still_moving(&session.title)),
         None => Ok(()),
     }
+}
+
+fn still_moving(title: &str) -> RpcError {
+    conflict(format!(
+        "The session \"{title}\" is moving between your devices. Remove the project once it has moved."
+    ))
 }
 
 pub(super) async fn update(ctx: Ctx, params: ProjectUpdateParams) -> Result<Project, RpcError> {

@@ -24,6 +24,10 @@ updated_ms: number,
  */
 left_out: Array<string>, 
 /**
+ * What else the owner should know of it, in whole sentences.
+ */
+notes?: Array<string>, 
+/**
  * Present only on the device the session comes to.
  */
 arriving?: Arrival, };

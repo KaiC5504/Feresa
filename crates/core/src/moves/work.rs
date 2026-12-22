@@ -37,7 +37,7 @@ use crate::worktrees;
 
 /// Hashing, bundling or writing out a large project takes minutes.
 const LONG: Duration = Duration::from_secs(20 * 60);
-const MOVE_REFS: &str = "refs/feresa/move/";
+pub(super) const MOVE_REFS: &str = "refs/feresa/move/";
 const HEADS: &str = "refs/heads/";
 
 /// Over the owner's settings that would leave a file out or start a watcher that holds the

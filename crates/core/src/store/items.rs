@@ -1,6 +1,6 @@
 use anyhow::Context;
 use feresa_agents::claude::Position;
-use feresa_protocol::{Item, ThreadId, ThreadMeta};
+use feresa_protocol::{Item, SessionId, ThreadId, ThreadMeta};
 use rusqlite::{Connection, OptionalExtension, params};
 
 /// What is kept of a thread between runs.
@@ -76,6 +76,27 @@ pub fn load(db: &Connection, thread_id: &ThreadId) -> anyhow::Result<Stored> {
         items,
         agent,
     })
+}
+
+/// 0 for a thread that is not here, too.
+pub fn seq(db: &Connection, thread_id: &ThreadId) -> anyhow::Result<u64> {
+    let seq: Option<i64> = db
+        .prepare_cached("SELECT seq FROM thread_state WHERE thread_id = ?1")?
+        .query_row([&thread_id.0], |row| row.get(0))
+        .optional()?;
+    u64::try_from(seq.unwrap_or(0)).context("a stored seq is negative")
+}
+
+/// The session's threads with messages that wait for it to run here.
+pub fn holding(db: &Connection, session_id: &SessionId) -> anyhow::Result<Vec<ThreadId>> {
+    let mut statement = db.prepare_cached(
+        r#"SELECT DISTINCT t.id FROM threads t JOIN items i ON i.thread_id = t.id
+         WHERE t.session_id = ?1 AND i.json LIKE '%"held_back":true%'"#,
+    )?;
+    let ids = statement
+        .query_map([&session_id.0], |row| Ok(ThreadId(row.get(0)?)))?
+        .collect::<Result<_, _>>()?;
+    Ok(ids)
 }
 
 /// Writes the changed items, the seq they are current at and where the agent stands in its

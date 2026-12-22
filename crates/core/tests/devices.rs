@@ -27,7 +27,7 @@ use tokio::sync::mpsc;
 use tokio::time::{Instant, advance, pause, resume, timeout};
 
 use pair::{Device, pair, show_digits};
-use played::{Played, TIMEOUT, hello, peer, receiving, two, two_paired, write_file};
+use played::{Played, TIMEOUT, announce, hello, peer, receiving, two, two_paired, write_file};
 
 const DIFFERENT: &str = "The digits did not match, so nothing was paired.";
 
@@ -149,6 +149,7 @@ async fn two_cores_pair_over_the_real_link() {
     let (move_id, staging) = receiving(&laptop, &at_laptop, "m1").await;
     let (_dir, path, content) = write_file(3 << 20);
     let part = Part::of(move_id, "work", &path).unwrap();
+    announce(&laptop, &part).await;
     let sending = pc.core().devices.send_part(&id, part, &path, |_| ());
     sending.await.unwrap();
     assert!(std::fs::read(staging.join("work")).unwrap() == content);

@@ -107,8 +107,8 @@ struct BusInner {
 }
 
 impl EventBus {
-    /// Sends to every connection that said hello. Only `Core::commit` calls it, so record
-    /// events cannot overtake each other.
+    /// Sends to every connection that said hello. `Core::commit` calls it for what it has
+    /// saved, so record events cannot overtake each other.
     pub(crate) fn publish(&self, outbox: Outbox) {
         if outbox.frames.is_empty() {
             return;

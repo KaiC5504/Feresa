@@ -134,6 +134,11 @@ pub(super) fn died_before_session(kind: AgentKind, exit: Option<&Exit>) -> Strin
     )
 }
 
+pub(super) fn resuming_after_move(kind: AgentKind) -> String {
+    let name = agent_name(kind);
+    format!("This chat moved here in the middle of an answer. Starting {name} again to carry on.")
+}
+
 pub(super) fn closed_before_session(kind: AgentKind) -> String {
     format!(
         "Feresa was closed before {} could start this chat. {RETRY}",

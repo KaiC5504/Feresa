@@ -17,7 +17,7 @@ use crate::store::sessions::{self as store, Place};
 use crate::store::{projects, threads};
 use crate::threads::Scope;
 use crate::worktrees::FetchFailed;
-use crate::{Core, git, github, worktrees};
+use crate::{Core, git, github, moves, worktrees};
 
 pub(super) async fn list(ctx: Ctx, params: SessionListParams) -> Result<Vec<Session>, RpcError> {
     let mut sessions = ctx
@@ -246,13 +246,21 @@ pub(super) async fn delete_check(
         .call(move |db| store::reuses_branch(db, &id))
         .await
         .map_err(internal)?;
-    let worktree = worktrees::check(&session)
+    let mut worktree = worktrees::check(&session)
         .await
         .map_err(internal)?
         .map(|check| WorktreeCheck {
             branch_kept: kept,
             ..check
         });
+    if let Some(check) = &mut worktree
+        && moves::is_as_sent(&ctx.core, &session)
+            .await
+            .map_err(internal)?
+    {
+        // All of it is on the other device.
+        (check.uncommitted, check.unpushed, check.merged) = (0, 0, true);
+    }
     Ok(DeleteCheck { worktree })
 }
 
@@ -269,8 +277,12 @@ pub(super) async fn delete(ctx: Ctx, params: SessionDeleteParams) -> Result<Empt
         .await
         .map_err(internal)?;
     let delete_branch = params.delete_branch && !reused;
+    let force = params.force
+        || moves::is_as_sent(&ctx.core, &session)
+            .await
+            .map_err(internal)?;
     // Refused before anything stops, so a refusal leaves running chats running.
-    worktrees::ensure_nothing_lost(&session, delete_branch, params.force).await?;
+    worktrees::ensure_nothing_lost(&session, delete_branch, force).await?;
     // The agents and terminals working in the folder end before the folder goes.
     ctx.core
         .threads
@@ -280,7 +292,8 @@ pub(super) async fn delete(ctx: Ctx, params: SessionDeleteParams) -> Result<Empt
         .terminals
         .close_session(&ctx.core, &session.id)
         .await?;
-    worktrees::remove(&session, delete_branch, params.force).await?;
+    worktrees::remove(&session, delete_branch, force).await?;
+    moves::forget_work(&ctx.core, &session).await;
     let id = params.session_id.clone();
     let deleted = ctx
         .core

@@ -1,0 +1,467 @@
+//! Sessions that arrive.
+
+use std::path::Path;
+
+use feresa_protocol::*;
+
+use crate::lab::*;
+
+/// The files of a folder, but not what git keeps.
+fn is_empty(folder: &Path) -> bool {
+    match std::fs::read_dir(folder) {
+        Ok(mut inside) => inside.next().is_none(),
+        Err(_) => true,
+    }
+}
+
+fn assert_nothing_staged(lab: &Lab) {
+    for device in [&lab.pc, &lab.laptop] {
+        for folder in ["incoming", "outgoing"] {
+            assert!(is_empty(&device.data_dir().join(folder)), "{folder}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_worktree_session_moves_and_answers_there() {
+    let mut lab = Lab::new(WORKTREE).await;
+    let chat = lab.thread.clone();
+    ask(&mut lab.pc, &chat, "hello").await;
+    let before = lab.session_at(&lab.pc).await.unwrap();
+    let old = Path::new(&before.workdir);
+    write(old, "login.txt", "half done\n");
+    write(old, "new.txt", "new\n");
+    write(old, ".env", "KEY=1\n");
+    let branch = git(old, &["branch", "--show-current"]);
+
+    let mut way = lab.there();
+    let check = way.check(None).await;
+    assert_eq!(check.problem, None);
+    assert!(check.running.is_empty(), "{check:?}");
+    assert_eq!(check.missing_project, None);
+    let params = way.params();
+    let done = way.go(params).await;
+    assert!(
+        done.left_out.is_empty() && done.notes.is_empty(),
+        "{done:?}"
+    );
+
+    assert_eq!(lab.runs_on().await, ["Laptop"]);
+    let left = lab.session_at(&lab.pc).await.unwrap();
+    let place = SessionPlace::Moved {
+        device_id: lab.laptop_id.clone(),
+        device: "Laptop".into(),
+    };
+    assert_eq!(left.place, place);
+    let there = lab.session_at(&lab.laptop).await.unwrap();
+    assert_eq!(there.title, "Fix the login");
+    let new = Path::new(&there.workdir);
+    assert!(new.starts_with(lab.root.join("laptop")), "{new:?}");
+    assert_eq!(git(new, &["branch", "--show-current"]), branch);
+    assert_eq!(read(new, "login.txt"), "half done\n");
+    assert_eq!(read(new, "new.txt"), "new\n");
+    assert_eq!(read(new, ".env"), "KEY=1\n");
+    assert_nothing_staged(&lab);
+
+    let (_, items) = stored(&lab.laptop, &chat).await;
+    assert_eq!(messages(&items), ["hello"]);
+    assert_eq!(notices(&items), ["Moved here from PC."]);
+    assert!(lab.thread_at(&lab.laptop, &chat).await.unread);
+    ask(&mut lab.laptop, &chat, "more").await;
+    let (_, items) = stored(&lab.laptop, &chat).await;
+    assert_eq!(messages(&items), ["hello", "more"]);
+
+    let phases: Vec<_> = lab
+        .pc
+        .client
+        .heard
+        .iter()
+        .filter(|(name, _)| name == OnMoveChanged::NAME || name == OnSessionChanged::NAME)
+        .map(|(name, data)| match name == OnMoveChanged::NAME {
+            true => data["phase"]["type"].as_str().unwrap().to_owned(),
+            false => format!(
+                "session {}",
+                data["place"]["type"].as_str().unwrap_or("here")
+            ),
+        })
+        .collect();
+    let at = |what: &str| phases.iter().rposition(|it| it == what);
+    assert!(at("session moved") < at("handing_over"), "{phases:?}");
+    assert!(at("handing_over") < at("done"), "{phases:?}");
+    assert!(at("session moved").is_some(), "{phases:?}");
+}
+
+#[tokio::test]
+async fn a_folder_session_moves() {
+    let mut lab = Lab::new(FOLDER).await;
+    let chat = lab.thread.clone();
+    ask(&mut lab.pc, &chat, "hello").await;
+    let project = lab.root.join("pc/app");
+    write(&project, "login.txt", "half done\n");
+    let there = lab.root.join("laptop/app");
+    write(&there, "login.txt", "the owner's own\n");
+
+    let mut way = lab.there();
+    let params = way.params();
+    way.go(params).await;
+
+    assert_eq!(lab.runs_on().await, ["Laptop"]);
+    assert_eq!(read(&project, "login.txt"), "half done\n");
+    assert_eq!(read(&there, "login.txt"), "the owner's own\n");
+    let session = lab.session_at(&lab.laptop).await.unwrap();
+    let new = Path::new(&session.workdir);
+    assert_eq!(read(new, "login.txt"), "half done\n");
+    let worktree = session.worktree.unwrap();
+    assert_eq!(worktree.branch, "main-from-pc");
+    let (_, items) = stored(&lab.laptop, &chat).await;
+    assert_eq!(
+        notices(&items),
+        ["Moved here from PC. Its branch is now main-from-pc (it was main)."]
+    );
+    ask(&mut lab.laptop, &chat, "more").await;
+    assert_nothing_staged(&lab);
+}
+
+#[tokio::test]
+async fn a_missing_project_asks_for_its_folder_then_arrives() {
+    let mut lab = Lab::new(Begin {
+        on_both: false,
+        ..WORKTREE
+    })
+    .await;
+    let chat = lab.thread.clone();
+    ask(&mut lab.pc, &chat, "hello").await;
+    let folder = lab.root.join("laptop").join("work").join("app");
+    let folder_text = folder.to_str().unwrap().to_owned();
+
+    let mut way = lab.there();
+    let missing = way.check(None).await.missing_project.unwrap();
+    assert!(Path::new(&missing.folder).is_absolute(), "{missing:?}");
+    let mut params = way.params();
+    let refused = way.start(params.clone()).await.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::BadRequest);
+    assert!(refused.message.contains(&missing.folder), "{refused:?}");
+
+    params.project_folder = Some(folder_text.clone());
+    way.go(params).await;
+    assert_eq!(lab.runs_on().await, ["Laptop"]);
+    let listed = lab.laptop.client.call::<ProjectList>(ProjectListParams {});
+    let projects = listed.await.unwrap();
+    assert_eq!(projects.len(), 1);
+    assert_eq!(
+        (&*projects[0].path, &*projects[0].name),
+        (&*folder_text, "app")
+    );
+    let session = lab.session_at(&lab.laptop).await.unwrap();
+    assert_eq!(session.project_id, projects[0].id);
+    assert_eq!(read(&folder, "login.txt").trim(), "first");
+    ask(&mut lab.laptop, &chat, "more").await;
+    assert_nothing_staged(&lab);
+}
+
+fn none_queued(items: &[Item]) -> bool {
+    let queued = |item: &Item| matches!(item.body, ItemBody::UserMessage { queued: true, .. });
+    !items.iter().any(queued)
+}
+
+/// How often each of these was said to Claude Code, whatever went ahead of it.
+fn times(told: &[String], message: &str) -> usize {
+    told.iter().filter(|text| text.ends_with(message)).count()
+}
+
+#[tokio::test]
+async fn a_cut_off_turn_carries_on_there_and_queued_messages_follow() {
+    let mut lab = Lab::new(WORKTREE).await;
+    let chat = lab.thread.clone();
+    send(&mut lab.pc, &chat, "count to 500 slowly").await;
+    stored_until(&lab.pc, &chat, "it never counted", |_, items| {
+        let counts = |item: &Item| matches!(item.body, ItemBody::AssistantText { .. });
+        items.iter().any(counts)
+    })
+    .await;
+    send(&mut lab.pc, &chat, "one?").await;
+    send(&mut lab.pc, &chat, "two?").await;
+
+    let mut way = lab.there();
+    let mut params = way.params();
+    params.running = Some(MoveRunning::Stop);
+    way.go(params).await;
+    let items = stored_until(&lab.laptop, &chat, "not all was said", |status, items| {
+        status == ThreadStatus::Idle && none_queued(items)
+    })
+    .await;
+    assert_eq!(messages(&items), ["count to 500 slowly", "one?", "two?"]);
+    assert_eq!(
+        notices(&items),
+        [
+            "Moved here from PC.",
+            "This chat moved here in the middle of an answer. Starting Claude Code again to carry on."
+        ]
+    );
+    let told = lab.told(&lab.laptop, &chat).await;
+    assert_eq!((times(&told, "one?"), times(&told, "two?")), (1, 1));
+    let place = |message: &str| told.iter().position(|text| text.ends_with(message));
+    assert!(place("one?") < place("two?"), "{told:?}");
+}
+
+#[tokio::test]
+async fn a_message_not_started_on_is_answered_there_by_itself() {
+    let mut lab = Lab::new(WORKTREE).await;
+    let chat = lab.thread.clone();
+    ask(&mut lab.pc, &chat, "hello").await;
+    let new = lab.new_chat().await;
+    lab.pc_starts_after
+        .store(2000, std::sync::atomic::Ordering::SeqCst);
+    let sent = send(&mut lab.pc, &new, "are you there?").await;
+
+    let mut way = lab.there();
+    let mut params = way.params();
+    params.running = Some(MoveRunning::Stop);
+    way.go(params).await;
+    until_answered(&lab.laptop, &new, &sent).await;
+    let (_, items) = stored(&lab.laptop, &new).await;
+    assert_eq!(messages(&items), ["are you there?"]);
+    assert!(none_queued(&items));
+    let told = lab.told(&lab.laptop, &new).await;
+    assert_eq!(times(&told, "are you there?"), 1, "{told:?}");
+}
+
+#[tokio::test]
+async fn claude_goes_on_there_with_what_it_was_given() {
+    let mut lab = Lab::new(WORKTREE).await;
+    let chat = lab.thread.clone();
+    ask(&mut lab.pc, &chat, "hello").await;
+    let other = lab.new_chat().await;
+    ask(&mut lab.pc, &other, "hello").await;
+    let old = lab.session_at(&lab.pc).await.unwrap().workdir;
+    write(Path::new(&old), "cert.pem", "secret\n");
+
+    let mut way = lab.there();
+    let mut params = way.params();
+    params.thread_id = Some(chat.clone());
+    params.continue_with = Some("Run the tests.".into());
+    let done = way.go(params).await;
+    assert_eq!(done.thread_id.as_ref(), Some(&chat));
+    assert_eq!(done.left_out, ["cert.pem (a key or certificate)"]);
+
+    let new = lab.session_at(&lab.laptop).await.unwrap().workdir;
+    let text = format!(
+        "This session moved from PC to Laptop. Its folder is now {new} (it was {old}). \
+         Left out: cert.pem (a key or certificate).\n\nRun the tests."
+    );
+    let items = stored_until(&lab.laptop, &chat, "it was not sent", |status, items| {
+        status == ThreadStatus::Idle && messages(items).len() == 2 && none_queued(items)
+    })
+    .await;
+    assert_eq!(messages(&items), ["hello", &text]);
+    assert_eq!(lab.told(&lab.laptop, &chat).await, ["hello", &text]);
+
+    let (_, items) = stored(&lab.laptop, &other).await;
+    assert_eq!(messages(&items), ["hello"]);
+    assert!(lab.thread_at(&lab.laptop, &chat).await.unread);
+}
+
+#[tokio::test]
+async fn the_note_goes_with_the_next_message_when_there_is_nothing_to_go_on_with() {
+    let mut lab = Lab::new(WORKTREE).await;
+    let chat = lab.thread.clone();
+    ask(&mut lab.pc, &chat, "hello").await;
+    let mut way = lab.there();
+    let params = way.params();
+    way.go(params).await;
+
+    ask(&mut lab.laptop, &chat, "/cost").await;
+    ask(&mut lab.laptop, &chat, "more").await;
+    ask(&mut lab.laptop, &chat, "again").await;
+    let (_, items) = stored(&lab.laptop, &chat).await;
+    assert_eq!(messages(&items), ["hello", "/cost", "more", "again"]);
+    let told = lab.told(&lab.laptop, &chat).await;
+    assert_eq!(
+        (&*told[0], &*told[1], &*told[3]),
+        ("hello", "/cost", "again")
+    );
+    assert!(told[2].starts_with("This session moved from PC to Laptop. "));
+    assert!(told[2].ends_with(").\n\nmore"), "{told:?}");
+}
+
+#[tokio::test]
+async fn the_message_names_the_folders_that_were_not_sent() {
+    let mut lab = Lab::new(WORKTREE).await;
+    let chat = lab.thread.clone();
+    ask(&mut lab.pc, &chat, "hello").await;
+    let old = lab.session_at(&lab.pc).await.unwrap().workdir;
+    write(Path::new(&old), "node_modules/a/index.js", "1\n");
+    write(Path::new(&old), "target/debug/app.txt", "1\n");
+    let mut way = lab.there();
+    let params = way.params();
+    way.go(params).await;
+
+    ask(&mut lab.laptop, &chat, "more").await;
+    let told = lab.told(&lab.laptop, &chat).await;
+    let named =
+        "These folders were not sent and can be made again when needed: node_modules, target.";
+    assert!(told[1].contains(named), "{told:?}");
+}
+
+#[tokio::test]
+async fn there_and_back_again() {
+    let mut lab = Lab::new(WORKTREE).await;
+    let chat = lab.thread.clone();
+    ask(&mut lab.pc, &chat, "hello").await;
+    let before = lab.session_at(&lab.pc).await.unwrap();
+    let old = Path::new(&before.workdir);
+    write(old, "login.txt", "half done\n");
+    write(old, ".env", "KEY=1\n");
+    let mut way = lab.there();
+    let params = way.params();
+    way.go(params).await;
+
+    let there = lab.session_at(&lab.laptop).await.unwrap();
+    let new = Path::new(&there.workdir);
+    write(new, "login.txt", "done\n");
+    git(new, &["commit", "-q", "-a", "-m", "done there"]);
+    write(new, "notes.txt", "later\n");
+    write(new, ".env", "KEY=2\n");
+    ask(&mut lab.laptop, &chat, "more").await;
+    let mut way = lab.back();
+    let params = way.params();
+    way.go(params).await;
+
+    assert_eq!(lab.runs_on().await, ["PC"]);
+    let after = lab.session_at(&lab.pc).await.unwrap();
+    assert_eq!(
+        (&after.workdir, &after.worktree),
+        (&before.workdir, &before.worktree)
+    );
+    assert_eq!(after.project_id, lab.project);
+    assert_eq!(git(old, &["log", "-1", "--format=%s"]), "done there");
+    assert_eq!(read(old, "login.txt"), "done\n");
+    assert_eq!(read(old, "notes.txt"), "later\n");
+    assert_eq!(read(old, ".env"), "KEY=2\n");
+    ask(&mut lab.pc, &chat, "last").await;
+    let (_, items) = stored(&lab.pc, &chat).await;
+    assert_eq!(messages(&items), ["hello", "more", "last"]);
+    assert_eq!(
+        notices(&items),
+        ["Moved here from PC.", "Moved here from Laptop."]
+    );
+    assert_nothing_staged(&lab);
+
+    // And once more: each device knows the other's copy as the older one.
+    let mut way = lab.there();
+    let params = way.params();
+    way.go(params).await;
+    assert_eq!(lab.runs_on().await, ["Laptop"]);
+    let again = lab.session_at(&lab.laptop).await.unwrap();
+    assert_eq!(again.workdir, there.workdir);
+}
+
+#[tokio::test]
+async fn a_chat_left_open_shows_what_happened_on_the_other_device() {
+    let mut lab = Lab::new(WORKTREE).await;
+    let chat = lab.thread.clone();
+    ask(&mut lab.pc, &chat, "hello").await;
+    let seen = open(&mut lab.pc, &chat).await;
+
+    let mut way = lab.there();
+    let params = way.params();
+    way.go(params).await;
+    ask(&mut lab.laptop, &chat, "more").await;
+    lab.pc.client.heard.clear();
+    let mut way = lab.back();
+    let params = way.params();
+    way.go(params).await;
+
+    // The window opens a chat again when it sees a gap.
+    let deadline = std::time::Instant::now() + TIMEOUT;
+    let told = loop {
+        lab.pc.client.devices().await;
+        let mut heard = lab.pc.client.heard.iter();
+        let event = heard.find(|(name, data)| {
+            name == OnThreadEvent::NAME && data["thread_id"] == chat.0.as_str()
+        });
+        if let Some((_, data)) = event {
+            break data["seq"].as_u64().unwrap();
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the window was not told"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    };
+    assert!(told > seen.seq + 1, "{told} follows {}", seen.seq);
+    let now = open(&mut lab.pc, &chat).await;
+    assert_eq!(messages(&now.items), ["hello", "more"]);
+
+    ask(&mut lab.pc, &chat, "last").await;
+    let (_, items) = stored(&lab.pc, &chat).await;
+    assert_eq!(messages(&items), ["hello", "more", "last"]);
+}
+
+async fn delete_check(lab: &mut Lab) -> WorktreeCheck {
+    let checked = lab
+        .pc
+        .client
+        .call::<SessionDeleteCheck>(SessionDeleteCheckParams {
+            session_id: lab.session.clone(),
+        });
+    checked.await.unwrap().worktree.unwrap()
+}
+
+async fn delete(lab: &mut Lab) -> Result<Empty, RpcError> {
+    let deleted = lab.pc.client.call::<SessionDelete>(SessionDeleteParams {
+        session_id: lab.session.clone(),
+        delete_branch: true,
+        force: false,
+    });
+    deleted.await
+}
+
+async fn moved_with_changes() -> Lab {
+    let mut lab = Lab::new(WORKTREE).await;
+    let chat = lab.thread.clone();
+    ask(&mut lab.pc, &chat, "hello").await;
+    let folder = lab.session_at(&lab.pc).await.unwrap().workdir;
+    write(Path::new(&folder), "login.txt", "done\n");
+    git(Path::new(&folder), &["commit", "-q", "-a", "-m", "done"]);
+    write(Path::new(&folder), "new.txt", "new\n");
+    let mut way = lab.there();
+    let params = way.params();
+    way.go(params).await;
+    lab
+}
+
+#[tokio::test]
+async fn deleting_a_moved_session_unchanged_since_asks_nothing() {
+    let mut lab = moved_with_changes().await;
+    let folder = lab.session_at(&lab.pc).await.unwrap().workdir;
+    let check = delete_check(&mut lab).await;
+    assert_eq!(
+        (check.uncommitted, check.unpushed, check.merged),
+        (0, 0, true)
+    );
+    delete(&mut lab).await.unwrap();
+    assert!(!Path::new(&folder).exists());
+    let project = lab.root.join("pc/app");
+    assert_eq!(git(&project, &["for-each-ref", "refs/feresa/move"]), "");
+    assert_eq!(
+        git(&project, &["branch", "--format=%(refname:short)"]),
+        "main"
+    );
+    assert_eq!(lab.runs_on().await, ["Laptop"]);
+}
+
+#[tokio::test]
+async fn deleting_a_moved_session_changed_since_still_refuses() {
+    let mut lab = moved_with_changes().await;
+    let folder = lab.session_at(&lab.pc).await.unwrap().workdir;
+    write(Path::new(&folder), "new.txt", "changed here since\n");
+    let check = delete_check(&mut lab).await;
+    assert_eq!(
+        (check.uncommitted, check.unpushed, check.merged),
+        (1, 1, false)
+    );
+    let refused = delete(&mut lab).await.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Conflict);
+    assert_eq!(read(Path::new(&folder), "new.txt"), "changed here since\n");
+}

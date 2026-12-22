@@ -30,6 +30,7 @@ mod worktrees;
 pub use threads::{Drivers, Policy};
 
 use std::fmt;
+use std::io;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -56,6 +57,7 @@ use crate::instance::InstanceFile;
 pub use crate::instance::InstanceLock;
 use crate::issue_writer::{IssueWriter, NoIssueWriter};
 use crate::live::LiveChildren;
+use crate::moves::Moving;
 use crate::router::{Router, internal, not_found};
 use crate::session_work::SessionWork;
 use crate::store::{Store, sessions};
@@ -99,6 +101,8 @@ pub struct CoreConfig {
     pub link_bind: Bind,
     /// Whether Claude Code is signed in here, and where it keeps its conversations.
     pub claude_home: Arc<dyn ClaudeHome>,
+    /// The bytes that are free for Feresa on a folder's drive.
+    pub free_space: fn(&Path) -> io::Result<u64>,
 }
 
 impl CoreConfig {
@@ -128,6 +132,7 @@ impl CoreConfig {
             links: None,
             link_bind: Bind::Lan,
             claude_home: Arc::new(NoClaudeHome),
+            free_space: paths::free_space,
         }
     }
 
@@ -154,6 +159,7 @@ pub struct Core {
     pub(crate) pull_lookups: github::PullLookups,
     pub(crate) claude_updates: ClaudeUpdates,
     pub devices: Devices,
+    pub(crate) moving: Moving,
     /// Woken by `core.shutdown`; whoever runs the core stops it with `Stop::Quit`.
     pub shutdown: Notify,
     /// Woken by `core.handover`; whoever runs the core stops it with `Stop::Handover`.
@@ -243,6 +249,8 @@ impl RunningCore {
         let _ = stop.send(true);
         core.issue_runs.close();
         core.threads.refuse_freezes();
+        // Before the chats are let go, which would otherwise look like the end of their turns.
+        core.moving.stop().await;
         core.claude_updates.stop();
         // Beside the rest, so waiting for a device that does not answer adds little to a stop.
         let unlinked = tokio::spawn({
@@ -394,6 +402,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         pull_lookups: github::PullLookups::default(),
         claude_updates,
         devices,
+        moving: Moving::default(),
         shutdown: Notify::new(),
         handover: Notify::new(),
         handing_over: AtomicBool::new(false),
@@ -406,6 +415,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
     core.terminals.start(&core).await?;
     core.threads.start(&core);
     ClaudeUpdates::start(&core);
+    moves::clean_up(&core).await;
 
     let instance = InstanceFile {
         port,

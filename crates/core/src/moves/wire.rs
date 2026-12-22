@@ -14,7 +14,7 @@ use std::pin::pin;
 use std::time::Duration;
 
 use feresa_link::{LINK_VERSION, Stream, frame};
-use feresa_protocol::{DeviceKind, MoveId, SessionId};
+use feresa_protocol::{DeviceKind, GithubRepo, MoveId, SessionId, ThreadId};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -22,6 +22,7 @@ use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
 
+use super::work::Work;
 use crate::store::moves::MoveState;
 
 /// The most JSON bytes of one message.
@@ -42,6 +43,7 @@ const CHUNK: usize = 256 << 10;
 #[serde(rename_all = "snake_case")]
 pub enum Ask {
     Hello(Hello),
+    Check(Check),
     Prepare(Prepare),
     Install { move_id: MoveId },
     Go { move_id: MoveId },
@@ -54,12 +56,16 @@ pub enum Ask {
 #[serde(rename_all = "snake_case")]
 pub enum Answer {
     Hello(Hello),
+    Checked(Found),
     Prepared(Prepared),
     Installed {
         left_out: Vec<String>,
     },
     Live,
-    Cancelled,
+    Cancelled {
+        /// What stays of the move there, in sentences for the owner.
+        left: Vec<String>,
+    },
     MoveIs(MoveState),
     Epochs(Vec<(SessionId, u64)>),
     /// Why not, in words for the owner of the device that asked.
@@ -84,6 +90,43 @@ fn kind_or_default<'de, D: Deserializer<'de>>(kind: D) -> Result<DeviceKind, D::
     Ok(serde_json::from_value(kind).unwrap_or_default())
 }
 
+/// What tells a project apart on another device.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectMarks {
+    pub name: String,
+    pub path: String,
+    pub github: Option<GithubRepo>,
+    /// The commits its history starts from.
+    pub roots: Vec<String>,
+}
+
+/// Asks whether a session could move there, changing nothing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Check {
+    /// What the owner of the asking device calls the other one, for its refusals.
+    pub called: String,
+    pub session_id: SessionId,
+    pub epoch: u64,
+    pub project: ProjectMarks,
+    /// Where the owner wants the project, should it not be there.
+    pub folder: Option<String>,
+    /// The version of Claude Code that has written the conversations.
+    pub claude: String,
+    /// The bytes the session's files take.
+    pub work_bytes: u64,
+    /// And its project's history, which is sent only when the project is not there.
+    pub project_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Found {
+    /// The project is there and has these commits.
+    Here { tips: Vec<String> },
+    /// It is not, and would go into this folder.
+    Missing { folder: String },
+}
+
 /// Announces a move, before any of its parts.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Prepare {
@@ -92,6 +135,37 @@ pub struct Prepare {
     pub title: String,
     /// The name of the session's project.
     pub project: String,
+    pub called: String,
+    /// The session's epoch once it is handed over.
+    pub epoch: u64,
+    pub marks: ProjectMarks,
+    pub folder: Option<String>,
+    /// `origin`'s address without a login, and its default branch: for a project sent whole.
+    pub origin: Option<String>,
+    pub origin_head: Option<String>,
+    pub work: Work,
+    pub parts: Vec<Announced>,
+    pub note: Note,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Announced {
+    pub name: String,
+    pub bytes: u64,
+    pub sha256: String,
+}
+
+/// What Claude is told once the session runs there.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Note {
+    /// The chat that goes on.
+    pub thread_id: Option<ThreadId>,
+    pub old_folder: String,
+    pub stopped: Vec<String>,
+    pub left_out: Vec<String>,
+    /// Wholly ignored folders, which stay behind.
+    pub folders: Vec<String>,
+    pub continue_with: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -138,7 +212,7 @@ pub fn staging(data_dir: &Path, move_id: &MoveId) -> Option<PathBuf> {
 
 /// Whether a file of that name stays in its folder and is a file at all: Windows drops a dot at
 /// the end, and opens a device for `nul` and its like, whatever extension follows.
-fn is_plain_name(name: &str) -> bool {
+pub(crate) fn is_plain_name(name: &str) -> bool {
     let of_a_device = || {
         let stem = name.split('.').next().unwrap_or_default();
         let stem = stem.to_ascii_lowercase();
@@ -208,8 +282,24 @@ pub(crate) async fn read_opening(stream: &mut Stream) -> io::Result<Option<Openi
     if version == LINK_VERSION {
         let mut opening = understand(said)?;
         if let Opening::Ask(Ask::Prepare(prepare)) = &mut opening {
-            prepare.title = one_line(&prepare.title);
-            prepare.project = one_line(&prepare.project);
+            for text in [
+                &mut prepare.title,
+                &mut prepare.project,
+                &mut prepare.called,
+                &mut prepare.note.old_folder,
+            ] {
+                *text = one_line(text);
+            }
+            for names in [
+                &mut prepare.note.stopped,
+                &mut prepare.note.left_out,
+                &mut prepare.note.folders,
+            ] {
+                *names = lines(names);
+            }
+        }
+        if let Opening::Ask(Ask::Check(check)) = &mut opening {
+            check.called = one_line(&check.called);
         }
         return Ok(Some(opening));
     }
@@ -233,12 +323,24 @@ pub(crate) async fn read_reply(stream: &mut Stream, device: &str) -> io::Result<
     Ok(match reply? {
         Reply::Answer(Answer::Refused(why)) => Reply::Answer(Answer::Refused(one_line(&why))),
         Reply::Answer(Answer::Installed { left_out }) => {
-            let names = left_out.iter().take(MAX_LEFT_OUT);
-            let left_out = names.map(|name| one_line(name)).collect();
+            let left_out = lines(&left_out);
             Reply::Answer(Answer::Installed { left_out })
+        }
+        Reply::Answer(Answer::Cancelled { left }) => {
+            let left = lines(&left);
+            Reply::Answer(Answer::Cancelled { left })
+        }
+        Reply::Answer(Answer::Checked(Found::Missing { folder })) => {
+            let folder = one_line(&folder);
+            Reply::Answer(Answer::Checked(Found::Missing { folder }))
         }
         reply => reply,
     })
+}
+
+fn lines(names: &[String]) -> Vec<String> {
+    let names = names.iter().take(MAX_LEFT_OUT);
+    names.map(|name| one_line(name)).collect()
 }
 
 pub(crate) fn one_line(text: &str) -> String {
@@ -319,18 +421,20 @@ async fn in_time<T>(step: impl Future<Output = io::Result<T>>) -> Result<T, NotS
 }
 
 /// Takes in the bytes that follow `part` and keeps them in `staging` under its name, once they
-/// are what it says. An earlier part of that name is replaced.
+/// are what it says. An earlier part of that name is replaced. `progress` is told how many of its
+/// bytes are here.
 pub(crate) async fn receive_part(
     from: &mut Stream,
     part: &Part,
     staging: &Path,
+    progress: impl Fn(u64),
 ) -> Result<Arrived, String> {
     if !is_plain_name(&part.name) {
         return Err("A part of the move has a name that cannot be used.".into());
     }
     // No name of a part has a tilde.
     let unfinished = Unfinished(staging.join(format!("{}~{}", part.name, uuid::Uuid::now_v7())));
-    match write_down(from, part, &unfinished.0).await {
+    match write_down(from, part, &unfinished.0, progress).await {
         Ok(sha256) if sha256.eq_ignore_ascii_case(&part.sha256) => Ok(Arrived {
             unfinished,
             path: staging.join(&part.name),
@@ -350,7 +454,12 @@ pub(crate) async fn receive_part(
 
 /// Writes the bytes to a new file at `path` and answers their hash. Says now and then that they
 /// keep coming: the sender only sees them leave, and much can be on its way when the last has.
-async fn write_down(from: &mut Stream, part: &Part, path: &Path) -> io::Result<String> {
+async fn write_down(
+    from: &mut Stream,
+    part: &Part,
+    path: &Path,
+    progress: impl Fn(u64),
+) -> io::Result<String> {
     let bytes = part.bytes;
     let path = path.to_owned();
     let mut writing = blocking(move || {
@@ -380,6 +489,7 @@ async fn write_down(from: &mut Stream, part: &Part, path: &Path) -> io::Result<S
             Ok((file, hash))
         })
         .await?;
+        progress(bytes - missing);
         if last_word.elapsed() >= STILL_WORKING {
             timeout(STANDSTILL, write(from, &Reply::Working)).await??;
             last_word = Instant::now();
@@ -469,13 +579,23 @@ mod tests {
             assert!(text.chars().count() <= 300, "{text}");
         };
         let prepare = json!({"ask": {"prepare": {
-            "move_id": "m", "session_id": "s", "title": long, "project": long
+            "move_id": "m", "session_id": "s", "title": long, "project": long, "called": long,
+            "epoch": 1, "marks": {"name": "app", "path": "C:\\app", "github": null, "roots": []},
+            "folder": null, "origin": null, "origin_head": null, "parts": [],
+            "work": {"branch": "main", "line": "", "head": "", "staged": "", "work": "", "base": null},
+            "note": {"thread_id": null, "old_folder": long, "stopped": [long],
+                "left_out": vec![long.clone(); 700], "folders": [long], "continue_with": null},
         }}});
         let message = json!({"version": LINK_VERSION, "said": prepare});
         match read_opening(&mut said(message).await).await.unwrap() {
             Some(Opening::Ask(Ask::Prepare(prepare))) => {
                 is_clean(&prepare.title);
                 is_clean(&prepare.project);
+                is_clean(&prepare.called);
+                is_clean(&prepare.note.old_folder);
+                is_clean(&prepare.note.stopped[0]);
+                is_clean(&prepare.note.folders[0]);
+                assert_eq!(prepare.note.left_out.len(), 200);
             }
             other => panic!("{other:?}"),
         }

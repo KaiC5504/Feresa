@@ -6,6 +6,7 @@ mod files;
 mod github;
 mod hello;
 pub(crate) mod images;
+mod moves;
 mod projects;
 pub(crate) mod sessions;
 mod terminals;
@@ -20,13 +21,13 @@ use feresa_protocol::{
     GithubCountsGet, GithubCreateIssue, GithubCreatePr, GithubImage, GithubIssueGet, GithubList,
     GithubMetaGet, GithubPrPreview, GithubPullFiles, GithubPullGet, GithubSetState,
     GithubStatusGet, GithubSummaryGet, GithubWriteIssue, GithubWriteIssueStop, Hello, ImageGet,
-    PlanAnswer, ProjectAdd, ProjectCommands, ProjectList, ProjectRemove, ProjectReorder,
+    MoveList, PlanAnswer, ProjectAdd, ProjectCommands, ProjectList, ProjectRemove, ProjectReorder,
     ProjectUpdate, QuestionAnswer, RpcError, SessionCreate, SessionDelete, SessionDeleteCheck,
-    SessionList, SessionReorder, SessionUpdate, TerminalClose, TerminalCreate, TerminalDetach,
-    TerminalInput, TerminalList, TerminalResize, ThreadClose, ThreadContext, ThreadCreate,
-    ThreadItems, ThreadList, ThreadMarkRead, ThreadOpen, ThreadPrewarm, ThreadRemoteControl,
-    ThreadRename, ThreadRetry, ThreadSend, ThreadSendNow, ThreadSetMode, ThreadSetModel,
-    ThreadStop, ThreadStopTask,
+    SessionList, SessionMove, SessionMoveCancel, SessionMoveCheck, SessionReorder, SessionUpdate,
+    TerminalClose, TerminalCreate, TerminalDetach, TerminalInput, TerminalList, TerminalResize,
+    ThreadClose, ThreadContext, ThreadCreate, ThreadItems, ThreadList, ThreadMarkRead, ThreadOpen,
+    ThreadPrewarm, ThreadRemoteControl, ThreadRename, ThreadRetry, ThreadSend, ThreadSendNow,
+    ThreadSetMode, ThreadSetModel, ThreadStop, ThreadStopTask,
 };
 
 use crate::router::{Router, bad_request};
@@ -110,6 +111,10 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<DevicePairConfirm, _, _>(devices::pair_confirm);
     router.on::<DeviceRename, _, _>(devices::rename);
     router.on::<DeviceUnpair, _, _>(devices::unpair);
+    router.on::<SessionMoveCheck, _, _>(moves::check);
+    router.on::<SessionMove, _, _>(moves::start);
+    router.on::<SessionMoveCancel, _, _>(moves::cancel);
+    router.on::<MoveList, _, _>(moves::list);
 }
 
 /// A reorder names each id once.

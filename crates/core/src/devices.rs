@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use feresa_link::{Incoming, LINK_VERSION, Link, LinkEvent, PeerId, Stream};
 use feresa_protocol::{
-    Device, DeviceId, DeviceKind, Devices as DeviceList, FoundDevice, MoveId, OnDevicesChanged,
+    Device, DeviceId, DeviceKind, Devices as DeviceList, FoundDevice, OnDevicesChanged,
     Pairing as PairingShown, RpcError,
 };
 use rusqlite::Connection;
@@ -26,7 +26,7 @@ use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATU
 use crate::moves::wire::{self, Answer, Ask, Hello, NotSent, Opening, Part, Reply};
 use crate::router::{bad_request, conflict, internal, not_found};
 use crate::store::devices::{self as store, PairedDevice};
-use crate::store::moves::{self, MoveState};
+use crate::store::moves;
 use crate::store::{now_ms, prefs};
 use crate::{Core, moves as moving};
 
@@ -303,6 +303,11 @@ impl Devices {
             Ok(stream)
         })
         .await?
+    }
+
+    /// What the owner calls the device.
+    pub(crate) fn name_of(&self, id: &DeviceId) -> String {
+        self.state().named(id).to_owned()
     }
 
     fn is_paired(&self, id: &DeviceId) -> bool {
@@ -699,33 +704,18 @@ async fn take_part(
 ) -> Result<(), String> {
     const UNKNOWN: &str = "The other device knows nothing of this move.";
     let staging = wire::staging(&core.config.data_dir, &part.move_id).ok_or(UNKNOWN)?;
-    if !is_receiving(core, &from, &part.move_id).await {
-        return Err(UNKNOWN.into());
-    }
-    let arrived = wire::receive_part(stream, &part, &staging).await?;
+    moving::expects(core, &from, &part).await?;
+    let progress = |bytes| {
+        core.moving.progress(core, &part.move_id, &part.name, bytes);
+    };
+    let arrived = wire::receive_part(stream, &part, &staging, progress).await?;
     // The move may have been cancelled while the part was on its way.
-    if !is_receiving(core, &from, &part.move_id).await {
-        return Err(UNKNOWN.into());
-    }
+    moving::expects(core, &from, &part).await?;
     let kept = tokio::task::spawn_blocking(move || arrived.keep()).await;
     kept.map_err(io::Error::from).flatten().map_err(|err| {
         tracing::error!("cannot keep a part of a move: {err}");
         "What was sent could not be saved on the other device.".into()
     })
-}
-
-async fn is_receiving(core: &Core, from: &DeviceId, move_id: &MoveId) -> bool {
-    let move_id = move_id.clone();
-    let row = core.store.call(move |db| moves::get(db, &move_id)).await;
-    match row {
-        Ok(row) => row.is_some_and(|it| {
-            !it.outgoing && it.device_id == *from && it.state == MoveState::Receiving
-        }),
-        Err(err) => {
-            tracing::error!("cannot look up a move: {err:#}");
-            false
-        }
-    }
 }
 
 /// Names this device, or with `id` another one, whose own name for itself no longer counts here.

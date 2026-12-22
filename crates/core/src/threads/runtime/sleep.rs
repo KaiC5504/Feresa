@@ -5,15 +5,18 @@ use std::time::Duration;
 
 use feresa_agents::Input;
 use feresa_agents::driver::Output;
-use feresa_protocol::{ItemBody, ItemId, RpcError, RunningKind, ThreadStatus};
+use feresa_protocol::{ItemBody, ItemId, RpcError, RunningKind, ThreadEvent, ThreadStatus};
 use tokio::time::Instant;
 
 use super::{KILL_WAIT, ThreadTask, Work, is_waiting};
 use crate::live::Owner;
+use crate::moves;
+use crate::prefs;
 use crate::router::{internal, not_found};
 use crate::session_work::not_here;
 use crate::store::sessions;
-use crate::threads::{Doing, lock};
+use crate::threads::store as thread_store;
+use crate::threads::{Doing, Lifted, lock};
 
 impl ThreadTask {
     /// The session runs on another device: an agent the host still runs for this chat is ended,
@@ -21,6 +24,82 @@ impl ThreadTask {
     pub(super) async fn stay_asleep(&mut self) {
         self.asleep = true;
         self.core.end_left(&Owner::Chat(self.id.clone())).await;
+    }
+
+    /// The session runs here again. The chat went on elsewhere if it moved in between, so it is
+    /// read anew; a window that has it open is told, sees a gap, and opens it again.
+    pub(super) async fn wake(&mut self) -> Result<(), RpcError> {
+        // What could not be saved as the chat was stopped is all there is of it.
+        self.save().await;
+        let loaded = match thread_store::load(&self.core, &self.id).await {
+            Ok(Some(loaded)) => loaded,
+            Ok(None) => {
+                self.forgotten = true;
+                return Err(not_found("That chat does not exist."));
+            }
+            Err(err) => return Err(internal(err.context("loading a chat"))),
+        };
+        let moved = loaded.stored.seq != self.state.seq;
+        let id = self.id.clone();
+        let remote = self
+            .core
+            .store
+            .call(move |db| prefs::remote_choice(db, &id));
+        let remote = remote.await.unwrap_or_default();
+        let subscribers = std::mem::take(&mut self.subscribers);
+        *self = ThreadTask {
+            subscribers,
+            remote_wanted: remote.unwrap_or(self.core.config.policy.remote_by_default),
+            ..ThreadTask::new(self.core.clone(), loaded)
+        };
+        if moved {
+            let meta = self.state.meta.clone();
+            self.emit(ThreadEvent::Meta { meta }).await;
+        }
+        Ok(())
+    }
+
+    /// The owner says something in the session, so a move that waits for it to come to rest is
+    /// off.
+    pub(super) async fn stays_for_the_owner(&mut self) {
+        if let Err(err) = moves::call_off(&self.core, &self.session_id).await {
+            tracing::error!(thread = %self.id.0, "cannot call off a waiting move: {err:#}");
+        }
+    }
+
+    /// The message as the agent gets it: with what it has to know of a move ahead of it, until a
+    /// message with that has been read. A command must stay the first thing Claude Code sees.
+    pub(super) async fn with_note(&mut self, id: &ItemId, text: String) -> String {
+        if text.starts_with('/') || self.noted.is_some() {
+            return text;
+        }
+        let chat = self.id.clone();
+        match self.core.store.call(move |db| prefs::note(db, &chat)).await {
+            Ok(Some(note)) => {
+                self.noted = Some(id.clone());
+                format!("{note}\n\n{text}")
+            }
+            Ok(None) => text,
+            Err(err) => {
+                tracing::error!(thread = %self.id.0, "cannot read what the agent is to know: {err:#}");
+                text
+            }
+        }
+    }
+
+    pub(super) async fn note_read(&mut self, id: &ItemId) {
+        if self.noted.as_ref() != Some(id) {
+            return;
+        }
+        self.noted = None;
+        let chat = self.id.clone();
+        let forgotten = self
+            .core
+            .store
+            .call(move |db| prefs::forget_note(db, &chat));
+        if let Err(err) = forgotten.await {
+            tracing::error!(thread = %self.id.0, "cannot forget what the agent knows: {err:#}");
+        }
     }
 
     /// Why the chat cannot work on this device now; `None` when it can, and an error when where
@@ -151,7 +230,7 @@ impl ThreadTask {
         self.cut_off = false;
         self.clogged = None;
         self.asleep = true;
-        lock(&self.core.threads.registry.locked).insert(self.id.clone());
+        lock(&self.core.threads.registry.lifted).insert(self.id.clone(), Lifted::Unlocked);
         self.set_status(ThreadStatus::Running).await;
         self.save().await;
     }

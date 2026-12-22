@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use feresa_core::Stop;
-use feresa_core::moves::wire::{self, Answer, Ask, Part, Prepare};
+use feresa_core::moves::wire::{self, Answer, Ask, Part};
 use feresa_core::store::moves::{self, MoveRow, MoveState};
 use feresa_link::memory::Network;
 use feresa_link::{Stream, frame};
@@ -21,7 +21,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::{Instant, pause, resume, timeout};
 
 use pair::Device;
-use played::{Played, TIMEOUT, Tapped, hello, peer, receiving, reply, two_paired, write_file};
+use played::{
+    Played, TIMEOUT, Tapped, announce, hello, peer, prepare, receiving, reply, two_paired,
+    write_file,
+};
 
 fn files_in(folder: &Path) -> Vec<String> {
     let entries = std::fs::read_dir(folder).unwrap();
@@ -86,6 +89,7 @@ async fn a_part_arrives_whole() {
         let (_dir, path, content) = write_file(bytes);
         let part = Part::of(move_id.clone(), "work", &path).unwrap();
         assert_eq!(part.bytes, bytes as u64);
+        announce(&laptop, &part).await;
         let sent = Arc::new(Mutex::new(Vec::new()));
         let told = sent.clone();
         let progress = move |sent| told.lock().unwrap().push(sent);
@@ -109,20 +113,28 @@ async fn a_part_named_with_dots_and_slashes_is_refused() {
     let outside = staging.parent().unwrap().to_path_buf();
 
     let sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-    let part = |move_id: &str, name: &str| json!({"part": {"move_id": move_id, "name": name, "bytes": 0, "sha256": sha256}});
+    let part = |name: &str| Part {
+        move_id: MoveId("m1".into()),
+        name: name.into(),
+        bytes: 0,
+        sha256: sha256.into(),
+    };
     let long = "a".repeat(101);
     for name in [
         "../up", "..\\up", "a/b", "a\\b", "..", ".", "...", "", "C:up", "a b", "up.", "NUL",
         "con.txt", "Lpt1", "naïve", &long,
     ] {
-        let answer = laptop.ask(&pc, 1, part("m1", name)).await;
+        announce(&pc, &part(name)).await;
+        let answer = laptop.ask(&pc, 1, json!({"part": part(name)})).await;
         let refused = &answer["said"]["answer"]["refused"];
         assert!(refused.is_string(), "{name}: {answer}");
     }
     assert!(files_in(&staging).is_empty());
     assert_eq!(files_in(&outside), ["m1"]);
 
-    let answer = laptop.ask(&pc, 1, part("m1", "work-1.a_B")).await;
+    let plain = part("work-1.a_B");
+    announce(&pc, &plain).await;
+    let answer = laptop.ask(&pc, 1, json!({"part": plain})).await;
     assert_eq!(answer["said"], "received");
     assert_eq!(files_in(&staging), ["work-1.a_B"]);
 }
@@ -149,6 +161,7 @@ async fn a_part_with_a_wrong_hash_is_refused() {
     let (_dir, path, _) = write_file(300_000);
     let mut part = Part::of(move_id, "work", &path).unwrap();
     part.sha256 = "0".repeat(64);
+    announce(&laptop, &part).await;
     let devices = &pc.core().devices;
     let sending = devices.send_part(&to, part.clone(), &path, |_| ());
     let refused = sending.await.unwrap_err().to_string();
@@ -157,6 +170,7 @@ async fn a_part_with_a_wrong_hash_is_refused() {
 
     // The file is shorter by now than the part says.
     part.bytes += 1;
+    announce(&laptop, &part).await;
     let sending = devices.send_part(&to, part, &path, |_| ());
     let unread = sending.await.unwrap_err().to_string();
     assert_eq!(unread, "A file of the move could not be read.");
@@ -199,23 +213,66 @@ async fn a_part_of_no_move_from_that_device_is_refused() {
 }
 
 #[tokio::test]
+async fn a_part_that_was_not_announced_is_refused() {
+    let (_network, mut pc, mut laptop) = two_paired().await;
+    let to = pc.paired_with().await.id;
+    let from = laptop.paired_with().await.id;
+    let (move_id, staging) = receiving(&laptop, &from, "m1").await;
+    let (_dir, path, _) = write_file(300);
+    let part = Part::of(move_id, "work", &path).unwrap();
+    let devices = &pc.core().devices;
+    let none_yet = devices.send_part(&to, part.clone(), &path, |_| ()).await;
+    assert!(none_yet.is_err());
+    announce(&laptop, &part).await;
+
+    for other in [
+        Part {
+            name: "work2".into(),
+            ..part.clone()
+        },
+        Part {
+            bytes: 299,
+            ..part.clone()
+        },
+        Part {
+            sha256: "0".repeat(64),
+            ..part.clone()
+        },
+    ] {
+        let refused = devices.send_part(&to, other, &path, |_| ()).await;
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "The other device was not told of this part of the move."
+        );
+        assert!(files_in(&staging).is_empty());
+    }
+    devices.send_part(&to, part, &path, |_| ()).await.unwrap();
+    assert_eq!(files_in(&staging), ["work"]);
+}
+
+#[tokio::test]
 async fn a_part_cut_short_leaves_nothing_behind() {
     let network = Network::new();
     let mut pc = Device::start(network.clone(), "PC").await;
     let laptop = Played::paired(&network, &mut pc, hello("Laptop")).await;
     let from = pc.paired_with().await.id;
     let (_, staging) = receiving(&pc, &from, "m1").await;
-    let part = json!({"part": {
-        "move_id": "m1", "name": "work", "bytes": 100, "sha256": "0".repeat(64)
-    }});
-    let mut stream = laptop.say(&pc, 1, part.clone()).await;
+    let part = |bytes| Part {
+        move_id: MoveId("m1".into()),
+        name: "work".into(),
+        bytes,
+        sha256: "0".repeat(64),
+    };
+    announce(&pc, &part(100)).await;
+    let half = json!({"part": part(100)});
+    let mut stream = laptop.say(&pc, 1, half.clone()).await;
     stream.send.write_all(&[1; 40]).await.unwrap();
     drop(stream.send);
     let answer: Value = frame::read(&mut stream.recv).await.unwrap();
     assert!(answer["said"]["answer"]["refused"].is_string(), "{answer}");
     assert!(files_in(&staging).is_empty());
 
-    let mut stream = laptop.say(&pc, 1, part).await;
+    let mut stream = laptop.say(&pc, 1, half).await;
     stream.send.write_all(&[1; 40]).await.unwrap();
     until(|| !files_in(&staging).is_empty()).await;
     network.cut(peer(&from), laptop.id_at(&pc));
@@ -223,10 +280,8 @@ async fn a_part_cut_short_leaves_nothing_behind() {
 
     network.heal(peer(&from), laptop.id_at(&pc));
     pc.client.until_online(true).await;
-    let huge = json!({"part": {
-        "move_id": "m1", "name": "work", "bytes": 1u64 << 60, "sha256": "0".repeat(64)
-    }});
-    let answer = laptop.ask(&pc, 1, huge).await;
+    announce(&pc, &part(1 << 60)).await;
+    let answer = laptop.ask(&pc, 1, json!({"part": part(1 << 60)})).await;
     assert!(answer["said"]["answer"]["refused"].is_string(), "{answer}");
     assert!(files_in(&staging).is_empty());
 }
@@ -245,18 +300,10 @@ async fn a_move_is_refused_in_plain_words() {
     let (_network, mut pc, _laptop) = two_paired().await;
     let to = pc.paired_with().await.id;
     let move_id = || MoveId("m".into());
-    let prepare = Prepare {
-        move_id: move_id(),
-        session_id: SessionId("s".into()),
-        title: "Fix the login".into(),
-        project: "app".into(),
-    };
     for ask in [
-        Ask::Prepare(prepare),
+        Ask::Prepare(prepare(&move_id())),
         Ask::Install { move_id: move_id() },
         Ask::Go { move_id: move_id() },
-        Ask::Cancel { move_id: move_id() },
-        Ask::WhatOf { move_id: move_id() },
         Ask::Epochs(vec![(SessionId("s".into()), 3)]),
     ] {
         let answer = pc.core().devices.ask(&to, ask).await.unwrap();
@@ -264,6 +311,19 @@ async fn a_move_is_refused_in_plain_words() {
             matches!(&answer, Answer::Refused(why) if why.ends_with('.')),
             "{answer:?}"
         );
+    }
+    // One it does not know leaves nothing to undo, and nothing to wait for.
+    for (ask, wanted) in [
+        (
+            Ask::Cancel { move_id: move_id() },
+            Answer::Cancelled { left: Vec::new() },
+        ),
+        (
+            Ask::WhatOf { move_id: move_id() },
+            Answer::MoveIs(MoveState::Cancelled),
+        ),
+    ] {
+        assert_eq!(pc.core().devices.ask(&to, ask).await.unwrap(), wanted);
     }
 }
 
@@ -302,6 +362,7 @@ async fn half_a_part() -> (Arc<Tapped>, Device, Stream, PathBuf) {
     let (move_id, staging) = receiving(&pc, &id, "m1").await;
     let (_dir, path, content) = write_file(100);
     let part = Part::of(move_id, "work", &path).unwrap();
+    announce(&pc, &part).await;
     let mut stream = links.slip_in(&id).await;
     let said = json!({"version": 1, "said": {"part": part}});
     frame::write(&mut stream.send, &said).await.unwrap();
@@ -378,6 +439,7 @@ async fn a_sleeping_device_is_given_up() {
     let (move_id, _) = receiving(&laptop, &from, "m1").await;
     let (_dir, path, _) = write_file(5 << 20);
     let part = Part::of(move_id, "work", &path).unwrap();
+    announce(&laptop, &part).await;
     let devices = &pc.core().devices;
 
     network.stall(peer(&to), peer(&from));
@@ -452,6 +514,7 @@ async fn a_slow_part_is_said_to_be_coming() {
     receiving(&pc, &from, "m1").await;
     let (_dir, path, content) = write_file(1 << 20);
     let part = Part::of(MoveId("m1".into()), "work", &path).unwrap();
+    announce(&pc, &part).await;
     pause();
     let mut stream = laptop.say(&pc, 1, json!({"part": part})).await;
     for chunk in content.chunks(100 << 10) {

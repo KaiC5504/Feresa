@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, Match, on, Show, Switch } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Match, on, Show, Switch } from "solid-js";
 import type { DeviceKind } from "../protocol/DeviceKind";
 import type { Move } from "../protocol/Move";
 import type { MovePhase } from "../protocol/MovePhase";
@@ -89,7 +89,7 @@ export function MoveCard(props: {
   let text!: HTMLDivElement;
   const phase = createMemo(() => props.move.phase.type);
   const shown = () => shownAs[phase()];
-  const said = createMemo(() => words(props.move, props.stillHere, props.reach));
+  const said = createMemo(() => ({ ...words(props.move, props.stillHere, props.reach), notes: props.move.notes }));
 
   /** Nobody can say whether the other device has it, so the owner may take it back. */
   const inDoubt = () => phase() === "handing_over" && props.reach !== "on";
@@ -168,6 +168,7 @@ export function MoveCard(props: {
       <div ref={text} class="path-words">
         <b role="status">{said().title}</b>
         <Show when={said().sub}>{(sub) => <p>{sub()}</p>}</Show>
+        <For each={said().notes}>{(note) => <p>{note}</p>}</For>
         <Show when={shown() === "failed" && refused()}>
           {(why) => (
             <p class="path-refused" role="alert">

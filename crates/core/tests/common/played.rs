@@ -7,7 +7,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use feresa_core::moves::wire;
+use feresa_core::moves::wire::{self, Announced, Note, Part, Prepare, ProjectMarks};
+use feresa_core::moves::work::Work;
 use feresa_core::store::moves::{self, MoveRow, MoveState};
 use feresa_link::memory::Network;
 use feresa_link::pairing::{Side, confirm, exchange};
@@ -213,6 +214,57 @@ pub async fn receiving(core: &Device, from: &DeviceId, id: &str) -> (MoveId, Pat
     let staging = wire::staging(&core.data_dir(), &row.id).unwrap();
     std::fs::create_dir_all(&staging).unwrap();
     (row.id, staging)
+}
+
+/// Has the move expect this one part.
+pub async fn announce(core: &Device, part: &Part) {
+    let part = part.clone();
+    let store = &core.core().store;
+    let announced = store.call(move |db| {
+        let mut row = moves::get(db, &part.move_id)?.expect("the move is there");
+        let prepare = Prepare {
+            parts: vec![Announced {
+                name: part.name,
+                bytes: part.bytes,
+                sha256: part.sha256,
+            }],
+            ..prepare(&row.id)
+        };
+        row.plan = json!({"prepare": prepare});
+        moves::save(db, &row)
+    });
+    announced.await.unwrap();
+}
+
+/// What a device says ahead of a move that has no parts.
+pub fn prepare(id: &MoveId) -> Prepare {
+    Prepare {
+        move_id: id.clone(),
+        session_id: SessionId("s".into()),
+        title: "Fix the login".into(),
+        project: "app".into(),
+        called: "Laptop".into(),
+        epoch: 1,
+        marks: ProjectMarks {
+            name: "app".into(),
+            path: r"C:\app".into(),
+            github: None,
+            roots: Vec::new(),
+        },
+        folder: None,
+        origin: None,
+        origin_head: None,
+        work: Work {
+            branch: "main".into(),
+            line: String::new(),
+            head: String::new(),
+            staged: String::new(),
+            work: String::new(),
+            base: None,
+        },
+        parts: Vec::new(),
+        note: Note::default(),
+    }
 }
 
 pub fn write_file(bytes: usize) -> (tempfile::TempDir, PathBuf, Vec<u8>) {

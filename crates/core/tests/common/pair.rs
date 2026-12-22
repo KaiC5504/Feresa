@@ -23,21 +23,29 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 pub struct Device {
     dir: tempfile::TempDir,
     links: Arc<dyn Links>,
+    setup: Setup,
     running: Option<RunningCore>,
     pub client: Client,
 }
 
+/// What else a test sets in the config, at each start.
+pub type Setup = Arc<dyn Fn(&mut CoreConfig) + Send + Sync>;
+
 impl Device {
     pub async fn start(links: Arc<dyn Links>, name: &str) -> Device {
+        Device::start_with(links, name, Arc::new(|_| ())).await
+    }
+
+    pub async fn start_with(links: Arc<dyn Links>, name: &str, setup: Setup) -> Device {
         let dir = tempfile::tempdir().unwrap();
-        let running = start(config(&dir, links.clone()), base_router())
-            .await
-            .unwrap();
+        let config = config(&dir, links.clone(), &setup);
+        let running = start(config, base_router()).await.unwrap();
         let mut client = Client::connect(&running).await;
         client.rename(None, name).await.unwrap();
         Device {
             dir,
             links,
+            setup,
             running: Some(running),
             client,
         }
@@ -57,10 +65,15 @@ impl Device {
 
     /// Runs the core again on the same data folder.
     pub async fn start_again(&mut self) {
-        let config = config(&self.dir, self.links.clone());
+        let config = config(&self.dir, self.links.clone(), &self.setup);
         let running = start(config, base_router()).await.unwrap();
         self.client = Client::connect(&running).await;
         self.running = Some(running);
+    }
+
+    /// A window of its own.
+    pub async fn window(&self) -> Client {
+        Client::connect(self.running.as_ref().expect("the core runs")).await
     }
 
     /// The one device it is paired with.
@@ -71,10 +84,11 @@ impl Device {
     }
 }
 
-fn config(dir: &tempfile::TempDir, links: Arc<dyn Links>) -> CoreConfig {
+fn config(dir: &tempfile::TempDir, links: Arc<dyn Links>, setup: &Setup) -> CoreConfig {
     let mut config = CoreConfig::new(dir.path().join("data"), true);
     config.links = Some(links);
     config.link_bind = Bind::Loopback;
+    setup(&mut config);
     config
 }
 
@@ -104,6 +118,8 @@ pub async fn pair(a: &mut Device, b: &mut Device) {
 pub struct Client {
     ws: WebSocketStream<MaybeTlsStream<TcpStream>>,
     next_id: u64,
+    /// Every event so far, with its name.
+    pub heard: Vec<(String, serde_json::Value)>,
 }
 
 impl Client {
@@ -117,7 +133,11 @@ impl Client {
             HeaderValue::from_str(&protocols).unwrap(),
         );
         let (ws, _) = connect_async(request).await.unwrap();
-        let mut client = Client { ws, next_id: 1 };
+        let mut client = Client {
+            ws,
+            next_id: 1,
+            heard: Vec::new(),
+        };
         client
             .call::<Hello>(HelloParams {
                 protocol_version: PROTOCOL_VERSION,
@@ -164,7 +184,11 @@ impl Client {
                 .expect("the connection closed")
                 .expect("reading a frame failed");
             if let Message::Text(text) = message {
-                return serde_json::from_str(&text).unwrap();
+                let frame = serde_json::from_str(&text).unwrap();
+                if let ServerFrame::Event { event, data } = &frame {
+                    self.heard.push((event.clone(), data.clone()));
+                }
+                return frame;
             }
         }
     }

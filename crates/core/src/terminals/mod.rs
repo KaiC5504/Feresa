@@ -275,6 +275,32 @@ impl Terminals {
             .collect()
     }
 
+    /// Forgets the terminals of a session that is not here, whose stored copies are about to be
+    /// written anew. Their shells have ended.
+    pub(crate) fn let_go(&self, id: &SessionId) {
+        lock(&self.registry).retain(|_, term| {
+            let stays = &term.session_id != id;
+            if !stays {
+                term.stop();
+            }
+            stays
+        });
+    }
+
+    /// Takes in the stored terminals of a session after `let_go`.
+    pub(crate) async fn take_in(&self, core: &Core, id: &SessionId) -> anyhow::Result<()> {
+        let (session, registry, dir) = (id.clone(), self.registry.clone(), self.dir.clone());
+        core.commit(move |db, out| {
+            for terminal in store::of_session(db, &session)? {
+                let term = Term::new(terminal, &dir, true);
+                out.broadcast::<OnTerminalChanged>(&term.record());
+                lock(&registry).insert(term.id.clone(), term);
+            }
+            Ok(())
+        })
+        .await
+    }
+
     /// Kills every shell and writes each terminal's scrollback.
     pub async fn shutdown(&self) {
         let terms: Vec<Arc<Term>> = lock(&self.registry).drain().map(|(_, t)| t).collect();

@@ -31,7 +31,7 @@ use super::agents::Listed;
 use super::notices;
 use super::policy::{DEFAULT_TAIL, Idle, MAX_PAGE, MAX_RESUMES};
 use super::store::{self as thread_store, AgentPoint, Loaded, Storage};
-use super::{Answer, Command, Reply, Scope, lock};
+use super::{Answer, Command, Lifted, Reply, Scope, lock};
 use crate::claude_update::{HOLD_MAX, Hold, newer};
 use crate::events::{Conn, ConnId, event_frame};
 use crate::handlers::{images, sessions as session_handlers};
@@ -40,7 +40,7 @@ use crate::prefs::{self, Catalog};
 use crate::router::{agent_busy, agent_missing, conflict, internal, not_found, unavailable};
 use crate::store::{new_id, now_ms, sessions, threads};
 use crate::titles;
-use crate::{Core, github};
+use crate::{Core, github, moves};
 
 const TITLE_CHARS: usize = 60;
 const ALERT_CHARS: usize = 120;
@@ -85,8 +85,19 @@ enum Cut<'a> {
     Updated,
     /// The session was locked, and runs here again.
     Locked,
+    /// It moved here from another device.
+    Arrived,
     /// The agent never started on a message it was given, and was ended for it.
     PassedOver,
+}
+
+impl From<Lifted> for Cut<'_> {
+    fn from(lifted: Lifted) -> Self {
+        match lifted {
+            Lifted::Unlocked => Cut::Locked,
+            Lifted::Arrived => Cut::Arrived,
+        }
+    }
 }
 
 /// What the agent is at. A message is the chat's to give (`queued`, not in `unread`), the agent's
@@ -130,6 +141,8 @@ struct ThreadTask {
     passed_over: Option<ItemId>,
     /// The agent did not take a queued message; when to offer it again.
     clogged: Option<Instant>,
+    /// The message that what the agent has to know of a move went along with.
+    noted: Option<ItemId>,
     resumes: u32,
     /// The turn this failed thread gave up on was cut off, and Retry carries it on.
     resumable: bool,
@@ -308,6 +321,7 @@ impl ThreadTask {
             unread_since: None,
             passed_over: None,
             clogged: None,
+            noted: None,
             resumes: 0,
             resumable,
             idle_since: None,
@@ -332,7 +346,7 @@ impl ThreadTask {
         let live = lock(&self.core.live)
             .as_ref()
             .and_then(|live| live.chats.get(&self.id).cloned());
-        let locked = self.core.threads.was_locked(&self.id);
+        let lifted = self.core.threads.lifted(&self.id);
         let cut = match live {
             Some((info, tag)) => {
                 if self.reattach(info, tag, stored).await {
@@ -340,8 +354,7 @@ impl ThreadTask {
                 }
                 Cut::Updated
             }
-            None if locked => Cut::Locked,
-            None => Cut::CoreClosed,
+            None => lifted.map_or(Cut::CoreClosed, Cut::from),
         };
         self.pick_up(cut).await;
     }
@@ -546,9 +559,12 @@ impl ThreadTask {
                     Ok(Some(refused)) if works => return command.refuse(refused),
                     Ok(Some(_)) => {}
                     Ok(None) => {
-                        if std::mem::take(&mut self.asleep) {
-                            self.core.threads.was_locked(&self.id);
-                            self.pick_up(Cut::Locked).await;
+                        if self.asleep {
+                            if let Err(err) = self.wake().await {
+                                return command.refuse(err);
+                            }
+                            let lifted = self.core.threads.lifted(&self.id);
+                            self.pick_up(lifted.map_or(Cut::Locked, Cut::from)).await;
                         }
                     }
                     Err(err) if works && self.asleep => return command.refuse(err),
@@ -590,6 +606,7 @@ impl ThreadTask {
                 attachments,
                 reply,
             } => {
+                self.stays_for_the_owner().await;
                 let _ = reply.send(self.send(text, images, mentions, attachments).await);
             }
             Command::Prewarm { reply } => {
@@ -713,6 +730,14 @@ impl ThreadTask {
                     let saved = self.freeze().await;
                     let _ = done.send(saved);
                 }
+            }
+            Command::Say { kind, text, reply } => {
+                self.notice(kind, text.clone()).await;
+                if kind == NoticeKind::Error {
+                    self.alert(AlertKind::Failed, None, text).await;
+                }
+                self.save().await;
+                let _ = reply.send(Ok(Empty {}));
             }
         }
     }
@@ -855,6 +880,7 @@ impl ThreadTask {
             github::link_session_pull_or_log(&core, &session_id).await;
         });
         self.set_idle(true);
+        moves::turn_ended(&self.core, &self.session_id);
     }
 
     async fn marked(&mut self, position: Position) {
@@ -1062,7 +1088,7 @@ impl ThreadTask {
         let kind = self.kind;
         let exit = match cut {
             Cut::Died(exit) => exit,
-            Cut::CoreClosed | Cut::Updated | Cut::Locked | Cut::PassedOver => None,
+            _ => None,
         };
         let has_session = self.agent_session_id.is_some();
         let resumable = turn && has_session;
@@ -1073,7 +1099,7 @@ impl ThreadTask {
             let message = match cut {
                 Cut::Died(exit) => notices::died_before_session(kind, exit),
                 Cut::PassedOver => notices::not_taken(kind),
-                Cut::CoreClosed | Cut::Updated | Cut::Locked => {
+                Cut::CoreClosed | Cut::Updated | Cut::Locked | Cut::Arrived => {
                     notices::closed_before_session(kind)
                 }
             };
@@ -1100,6 +1126,7 @@ impl ThreadTask {
             Cut::CoreClosed => notices::resuming_after_restart(kind),
             Cut::Updated => notices::updated_mid_answer(),
             Cut::Locked => notices::resuming_after_lock(kind),
+            Cut::Arrived => notices::resuming_after_move(kind),
         };
         self.notice(NoticeKind::Resumed, message).await;
         self.resumes += 1;
@@ -1502,7 +1529,7 @@ impl ThreadTask {
         }
         let input = Input::Send {
             item_id: item_id.clone(),
-            text,
+            text: self.with_note(&item_id, text).await,
             images,
             uuid: uuid::Uuid::now_v7().to_string(),
         };
@@ -1765,6 +1792,7 @@ impl ThreadTask {
             tracing::error!(thread = %self.id.0, "saving the chat's background agents failed: {err:#}");
         }
         self.set_idle(agents == 0);
+        moves::turn_ended(&self.core, &self.session_id);
     }
 
     /// Background agents and commands live in the agent's process, so they end with it.

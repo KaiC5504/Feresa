@@ -6,16 +6,18 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use feresa_agents::ChildLink;
-use feresa_protocol::{RunningKind, RunningThing, SessionId, TaskKind, Thread, ThreadId};
+use feresa_protocol::{
+    NoticeKind, RunningKind, RunningThing, SessionId, TaskKind, Thread, ThreadId,
+};
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use super::agents::Listed;
-use super::{Command, Doing, Threads, lock};
+use super::{Command, Doing, Lifted, Threads, lock};
 use crate::Core;
 use crate::github::CREATE_PR_MAX;
 use crate::live::Owner;
-use crate::store::{sessions, threads};
+use crate::store::{items, sessions, threads};
 
 /// How long work already on its way gets before a freeze gives up: as long as the longest of it,
 /// a pull request, can take.
@@ -236,9 +238,75 @@ impl Threads {
         self.registry.agents.list(id, link)
     }
 
-    /// Whether a lock cut the chat's turn off while this core ran. Asking forgets it.
-    pub(super) fn was_locked(&self, id: &ThreadId) -> bool {
-        lock(&self.registry.locked).remove(id)
+    /// How the chat came to run here, when a lock cut it off while this core ran. Asking forgets
+    /// it.
+    pub(super) fn lifted(&self, id: &ThreadId) -> Option<Lifted> {
+        lock(&self.registry.lifted).remove(id)
+    }
+
+    /// These chats are about to move here.
+    pub(crate) fn arriving(&self, ids: &[ThreadId]) {
+        let arrived = ids.iter().map(|id| (id.clone(), Lifted::Arrived));
+        lock(&self.registry.lifted).extend(arrived);
+    }
+
+    /// A session that did not run here does now: loads each chat that was cut off or holds
+    /// messages, so it carries on without being opened, and each one that a window shows, so it
+    /// shows what happened elsewhere.
+    pub(crate) async fn wake(&self, core: &Arc<Core>, id: &SessionId) {
+        let session = id.clone();
+        let read = core
+            .store
+            .call(move |db| Ok((threads::list(db, &session)?, items::holding(db, &session)?)));
+        let (all, holding) = match read.await {
+            Ok(read) => read,
+            Err(err) => {
+                return tracing::error!("cannot read the chats of a session to wake: {err:#}");
+            }
+        };
+        let to_wake = {
+            let loaded = lock(&self.registry.loaded);
+            let mut all = all;
+            all.retain(|thread| {
+                threads::UNDER_WAY.contains(&thread.status)
+                    || holding.contains(&thread.id)
+                    || loaded.contains_key(&thread.id)
+            });
+            all.into_iter().map(|thread| thread.id).collect()
+        };
+        self.load_all(core, to_wake).await;
+    }
+
+    /// Whether the chat is in a turn, or has yet to start on what it was asked.
+    pub(crate) async fn in_turn(&self, core: &Arc<Core>, id: &ThreadId) -> bool {
+        let (reply, doing) = oneshot::channel();
+        if !self.ask_if_working(core, id, Command::Doing { reply }) {
+            return false;
+        }
+        match tokio::time::timeout(DOING_GRACE, doing).await {
+            Ok(Ok(doing)) => doing.turn.is_some(),
+            // It did not load, so nothing of it runs here.
+            Ok(Err(_)) => false,
+            Err(_) => true,
+        }
+    }
+
+    /// Adds a line to the chat; an error is an alert too.
+    pub(crate) async fn say(
+        &self,
+        core: &Arc<Core>,
+        id: &ThreadId,
+        kind: NoticeKind,
+        text: String,
+    ) {
+        let said = self.ask(core, id, move |reply| Command::Say {
+            kind,
+            text: text.clone(),
+            reply,
+        });
+        if let Err(err) = said.await {
+            tracing::warn!(thread = %id.0, "a chat could not be told something: {}", err.message);
+        }
     }
 }
 

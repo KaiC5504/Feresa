@@ -107,19 +107,36 @@ pub fn unfinished(db: &Connection) -> anyhow::Result<Vec<MoveRow>> {
     Ok(rows)
 }
 
-/// The newest attempt of each session that exists or is arriving, oldest first.
+/// The attempt that last gave the session away.
+pub fn last_handed_over(db: &Connection, session: &SessionId) -> anyhow::Result<Option<MoveRow>> {
+    let mut statement = db.prepare_cached(&format!(
+        "SELECT {COLUMNS} FROM moves WHERE session_id = ?1 AND outgoing AND state IN (?2, ?3)
+         ORDER BY created_ms DESC, rowid DESC LIMIT 1"
+    ))?;
+    let [moved, done] = [MoveState::Moved, MoveState::Done];
+    let states = (sql_name(&moved)?, sql_name(&done)?);
+    Ok(statement
+        .query_row(params![session.0, states.0, states.1], from_row)
+        .optional()?)
+}
+
+/// The newest attempt of each session that exists or is arriving, oldest first. One that was to
+/// bring back a session that is here in an older copy and was undone does not count.
 pub fn latest(db: &Connection) -> anyhow::Result<Vec<MoveRow>> {
     let mut statement = db.prepare_cached(&format!(
         "SELECT {COLUMNS} FROM (
              SELECT *, rowid AS added, row_number() OVER (
                  PARTITION BY session_id ORDER BY created_ms DESC, rowid DESC
              ) AS age FROM moves
+             WHERE state != ?3 OR session_id NOT IN (SELECT id FROM sessions)
          )
          WHERE age = 1 AND (state IN (?1, ?2) OR session_id IN (SELECT id FROM sessions))
          ORDER BY created_ms, added"
     ))?;
+    let [receiving, ready] = ARRIVING;
+    let states = names(&[receiving, ready, MoveState::Undone])?;
     let rows = statement
-        .query_map(rusqlite::params_from_iter(names(&ARRIVING)?), from_row)?
+        .query_map(rusqlite::params_from_iter(states), from_row)?
         .collect::<Result<_, _>>()?;
     Ok(rows)
 }
@@ -357,11 +374,12 @@ mod tests {
             row("here-new", &here, true, MoveState::Done),
             row("here-old", &here, true, MoveState::Cancelled),
             row("arriving", &arriving, false, MoveState::Ready),
+            row("here-undone", &here, false, MoveState::Undone),
             row("undone-old", &undone, false, MoveState::Receiving),
             row("undone-new", &undone, false, MoveState::Undone),
             row("deleted", &deleted, true, MoveState::Moved),
         ];
-        for (row, created_ms) in rows.iter().zip([20, 10, 30, 40, 50, 60]) {
+        for (row, created_ms) in rows.iter().zip([20, 10, 30, 70, 40, 50, 60]) {
             save(&db, row).unwrap();
             aged(&db, &row.id.0, created_ms);
         }

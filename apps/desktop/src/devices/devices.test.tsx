@@ -51,6 +51,15 @@ describe("devices", () => {
     );
   });
 
+  it("the_card_says_what_else_the_owner_should_know", async () => {
+    const notes = ["Left on Laptop, as it was changed there meanwhile: .env.", "Kept on Laptop: C:\\kept\\.env."];
+    const { conn } = await open({ moves: [moveOf({ type: "failed", why: "Laptop went off." })] });
+    conn.emit("move.changed", moveOf({ type: "failed", why: "Laptop went off." }, { notes }));
+    await settle();
+    const lines = [...card()!.querySelectorAll(".path-words p")].map((line) => line.textContent);
+    expect(lines).toEqual(["Laptop went off. The session stays here and you can go on.", ...notes]);
+  });
+
   it("shows the card in the chat that asked while it is open", async () => {
     const { conn, view } = await open({}, "issue-view");
     const chat = (id: string) => fireEvent.click(view.getByRole("tab", { name: id }));

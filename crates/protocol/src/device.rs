@@ -215,6 +215,9 @@ pub struct Move {
     pub updated_ms: i64,
     /// Files not sent because of their size or kind.
     pub left_out: Vec<String>,
+    /// What else the owner should know of it, in whole sentences.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
     /// Present only on the device the session comes to.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

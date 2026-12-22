@@ -8,7 +8,7 @@ pub mod policy;
 mod runtime;
 mod store;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -17,7 +17,7 @@ use std::time::Duration;
 use feresa_agents::AgentDriver;
 use feresa_protocol::{
     AgentKind, BackgroundTask, ContextReport, Decision, Empty, FileAttachment, ImageInput, Item,
-    ItemId, ProjectId, RpcError, RunningKind, SessionId, ThreadId, ThreadSendResult,
+    ItemId, NoticeKind, ProjectId, RpcError, RunningKind, SessionId, ThreadId, ThreadSendResult,
     ThreadSnapshot,
 };
 use futures_util::future::BoxFuture;
@@ -188,6 +188,12 @@ pub(crate) enum Command {
     Freeze {
         done: oneshot::Sender<bool>,
     },
+    /// The core has something to say in the chat; an error is also an alert.
+    Say {
+        kind: NoticeKind,
+        text: String,
+        reply: Reply<Empty>,
+    },
 }
 
 impl Command {
@@ -214,7 +220,8 @@ impl Command {
             | Command::Shutdown { .. }
             | Command::Handover { .. }
             | Command::Doing { .. }
-            | Command::Freeze { .. } => false,
+            | Command::Freeze { .. }
+            | Command::Say { .. } => false,
         }
     }
 
@@ -233,7 +240,8 @@ impl Command {
             | Command::SetModel { reply, .. }
             | Command::SetMode { reply, .. }
             | Command::RemoteControl { reply, .. }
-            | Command::Answer { reply, .. } => drop(reply.send(Err(err))),
+            | Command::Answer { reply, .. }
+            | Command::Say { reply, .. } => drop(reply.send(Err(err))),
             Command::Shutdown { done }
             | Command::Forget { done, .. }
             | Command::Handover { done } => drop(done.send(())),
@@ -288,9 +296,18 @@ struct Registry {
     reaper: Mutex<Option<JoinHandle<()>>>,
     recovery: Mutex<Option<JoinHandle<()>>>,
     agents: Agents,
-    /// Chats whose turn a lock cut off, for when they are loaded again.
-    locked: Mutex<HashSet<ThreadId>>,
+    /// Chats a lock may have cut off, for when they are loaded again.
+    lifted: Mutex<HashMap<ThreadId, Lifted>>,
     stopping: AtomicBool,
+}
+
+/// Why a chat that was cut off can carry on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lifted {
+    /// The session was locked here, and is not any more.
+    Unlocked,
+    /// It moved here from another device.
+    Arrived,
 }
 
 struct Entry {
@@ -340,26 +357,26 @@ impl Threads {
                     ids.push(id);
                 }
             }
-            let answers: Vec<_> = ids
-                .iter()
-                .map(|id| {
-                    core.threads.ask(&core, id, |reply| Command::Items {
-                        start: 0,
-                        limit: 0,
-                        reply,
-                    })
-                })
-                .collect();
-            for (id, answer) in ids
-                .iter()
-                .zip(futures_util::future::join_all(answers).await)
-            {
-                if let Err(err) = answer {
-                    tracing::warn!(thread = %id.0, "a chat the last stop cut off did not load: {}", err.message);
-                }
-            }
+            core.threads.load_all(&core, ids).await;
         });
         *lock(&self.registry.recovery) = Some(recovery);
+    }
+
+    async fn load_all(&self, core: &Arc<Core>, ids: Vec<ThreadId>) {
+        let ask = |id| {
+            self.ask(core, id, |reply| Command::Items {
+                start: 0,
+                limit: 0,
+                reply,
+            })
+        };
+        let answers: Vec<_> = ids.iter().map(ask).collect();
+        let answers = futures_util::future::join_all(answers).await;
+        for (id, answer) in ids.iter().zip(answers) {
+            if let Err(err) = answer {
+                tracing::warn!(thread = %id.0, "a chat that was cut off did not load: {}", err.message);
+            }
+        }
     }
 
     /// Queues a command for the thread's task at once, loading the thread first when needed,

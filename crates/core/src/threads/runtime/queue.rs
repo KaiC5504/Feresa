@@ -113,6 +113,7 @@ impl ThreadTask {
     pub(super) async fn taken(&mut self, id: &ItemId) {
         self.unread.retain(|unread| unread != id);
         self.started_on(id);
+        self.note_read(id).await;
         self.unqueue(Some(id)).await;
     }
 
@@ -252,6 +253,14 @@ impl ThreadTask {
                 .collect()
         };
         let mut inputs = Vec::new();
+        // Whatever had the note before is gone, or it would not be given again.
+        if self
+            .noted
+            .as_ref()
+            .is_some_and(|id| !self.unread.contains(id))
+        {
+            self.noted = None;
+        }
         for (item_id, text, refs) in messages {
             let images = images::load(&self.core.config.data_dir, &self.id, &refs)
                 .await
@@ -264,8 +273,8 @@ impl ThreadTask {
                     .await;
             }
             inputs.push(Input::Send {
+                text: self.with_note(&item_id, text).await,
                 item_id,
-                text,
                 images,
                 uuid: uuid::Uuid::now_v7().to_string(),
             });
