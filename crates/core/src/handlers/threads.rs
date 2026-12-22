@@ -1,6 +1,6 @@
 use feresa_protocol::{
-    AgentKind, Empty, RpcError, Thread, ThreadCreateParams, ThreadListParams, ThreadMarkReadParams,
-    ThreadRenameParams,
+    AgentKind, Empty, RpcError, Thread, ThreadCreateParams, ThreadGetParams, ThreadListParams,
+    ThreadMarkReadParams, ThreadRenameParams,
 };
 
 use super::title;
@@ -16,6 +16,15 @@ pub(super) async fn list(ctx: Ctx, params: ThreadListParams) -> Result<Vec<Threa
         .call(move |db| store::list(db, &params.session_id))
         .await
         .map_err(internal)
+}
+
+pub(super) async fn get(ctx: Ctx, params: ThreadGetParams) -> Result<Thread, RpcError> {
+    ctx.core
+        .store
+        .call(move |db| store::get(db, &params.thread_id))
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| not_found("That chat does not exist."))
 }
 
 pub(super) async fn create(ctx: Ctx, params: ThreadCreateParams) -> Result<Thread, RpcError> {

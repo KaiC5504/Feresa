@@ -1,16 +1,18 @@
 //! Feresa's MCP server, which each Claude chat starts as `feresa-core mcp --data-dir <dir>
 //! --thread <id>`: MCP's stdio transport (one JSON-RPC 2.0 message per line) spoken by hand, with
-//! three tools for draft issues and one that proposes issues to work on together. Each draft
-//! tool call reads `core.json` and opens a connection of its own, so the server outlives a core
-//! restart. Stdout carries nothing but JSON-RPC.
+//! three tools for draft issues, one that proposes issues to work on together, and one that moves
+//! the session to another device. Each call to the core reads `core.json` and opens a connection
+//! of its own, so the server outlives a core restart. Stdout carries nothing but JSON-RPC.
 
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use feresa_protocol::{
-    ClientFrame, DraftCreate, DraftCreateParams, DraftGet, DraftIdParams, DraftPost, DraftUpdate,
-    DraftUpdateParams, Hello, HelloParams, MCP_SERVER, Method, PROTOCOL_VERSION, ServerFrame,
+    ClientFrame, Device, DeviceList, DraftCreate, DraftCreateParams, DraftGet, DraftIdParams,
+    DraftPost, DraftUpdate, DraftUpdateParams, Empty, Hello, HelloParams, MCP_SERVER, Method,
+    MoveCheck, MoveRunning, PROTOCOL_VERSION, RunningKind, RunningThing, ServerFrame, SessionMove,
+    SessionMoveCheck, SessionMoveCheckParams, SessionMoveParams, ThreadGet, ThreadGetParams,
     ThreadId, draft_result_text,
 };
 use futures_util::{SinkExt, StreamExt};
@@ -26,8 +28,9 @@ use crate::instance::{INSTANCE_FILE, InstanceFile};
 
 /// How this server names itself to the core.
 pub(crate) const HELLO_CLIENT: &str = "feresa-mcp";
-const INSTRUCTIONS: &str = "When the owner asks for GitHub issues to be written, draft each one with draft_issue; it shows as a card they can edit. Post with post_issue only when they ask. Never use gh to create issues. When the owner asks which issues can be worked on together, call propose_issue_batch once per batch; each shows as a card they start one session and worktree from.";
+const INSTRUCTIONS: &str = "When the owner asks for GitHub issues to be written, draft each one with draft_issue; it shows as a card they can edit. Post with post_issue only when they ask. Never use gh to create issues. When the owner asks which issues can be worked on together, call propose_issue_batch once per batch; each shows as a card they start one session and worktree from. When the owner asks to move this session to another device, call move_session.";
 const BATCH_SHOWN: &str = "Shown to the owner as a card in this chat. They can untick issues and start one session and worktree for the rest, or a session each. Nothing has started yet.";
+const MOVE_ACCEPTED: &str = "The move starts when this turn ends. End your turn now.";
 /// Answered when a client's `initialize` names no version of its own.
 const LATEST_VERSION: &str = "2025-06-18";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -110,6 +113,7 @@ impl Server {
             "update_draft_issue" => self.update(arguments),
             "post_issue" => self.post(arguments),
             "propose_issue_batch" => propose_batch(arguments),
+            "move_session" => self.move_session(arguments),
             _ => return Err((INVALID_PARAMS, format!("Unknown tool {name}."))),
         };
         let (text, is_error) = match answer {
@@ -156,6 +160,55 @@ impl Server {
             Some(issue) => format!("Posted {} as #{}: {}", draft.id, issue.number, issue.url),
             None => format!("Posted {}.", draft.id),
         })
+    }
+
+    /// Moves nothing while something is left for the owner to say; the answer is then what to ask.
+    fn move_session(&self, arguments: Value) -> Result<String, String> {
+        let args: MoveArgs = parse("move_session", arguments)?;
+        let devices = self.call::<DeviceList>(Empty {})?.devices;
+        if devices.is_empty() {
+            return Err(
+                "No other device is paired. The owner pairs one on Feresa's Devices page.".into(),
+            );
+        }
+        let Some(device) = named(&devices, args.device.as_deref()) else {
+            return Ok(which_device(&devices));
+        };
+        let thread = self.call::<ThreadGet>(ThreadGetParams {
+            thread_id: self.thread_id.clone(),
+        })?;
+        let check = self.call::<SessionMoveCheck>(SessionMoveCheckParams {
+            session_id: thread.session_id.clone(),
+            device_id: device.id.clone(),
+            thread_id: Some(self.thread_id.clone()),
+        })?;
+        // The check knows no folder, and naming one can be what settles its problem.
+        if let (Some(problem), None) = (&check.problem, &args.project_folder) {
+            return Err(problem.clone());
+        }
+        if let Some(open) = left_open(&check, &args, device) {
+            return Ok(open);
+        }
+        self.call::<SessionMove>(SessionMoveParams {
+            session_id: thread.session_id,
+            device_id: device.id.clone(),
+            thread_id: Some(self.thread_id.clone()),
+            running: args.running,
+            project_folder: args.project_folder,
+            continue_with: args.continue_with,
+        })?;
+        if check.shares_folder.is_empty() {
+            return Ok(MOVE_ACCEPTED.into());
+        }
+        Ok(format!(
+            "Tell the owner first that the uncommitted changes in this folder go along, and that these sessions work in it too:\n{}\n{MOVE_ACCEPTED}",
+            listed(
+                check
+                    .shares_folder
+                    .iter()
+                    .map(|title| format!("\"{title}\""))
+            )
+        ))
     }
 
     /// The core takes any chat's draft id, so this keeps Claude to its own chat's drafts.
@@ -208,6 +261,75 @@ struct PostArgs {
 struct BatchArgs {
     issues: Vec<u64>,
     reason: String,
+}
+
+#[derive(Deserialize)]
+struct MoveArgs {
+    device: Option<String>,
+    running: Option<MoveRunning>,
+    project_folder: Option<String>,
+    continue_with: Option<String>,
+}
+
+fn named<'a>(devices: &'a [Device], name: Option<&str>) -> Option<&'a Device> {
+    let name = name?.trim().to_lowercase();
+    let mut same = devices.iter().filter(|it| it.name.to_lowercase() == name);
+    // Two of one name are for the owner to tell apart.
+    same.next().filter(|_| same.next().is_none())
+}
+
+fn which_device(devices: &[Device]) -> String {
+    let devices = devices.iter().map(|device| {
+        let state = if device.online { "on" } else { "off" };
+        format!("{} ({state})", device.name)
+    });
+    format!(
+        "Paired devices:\n{}\nAsk the owner which one.",
+        listed(devices)
+    )
+}
+
+/// What the owner still has to say before the session can move.
+fn left_open(check: &MoveCheck, args: &MoveArgs, device: &Device) -> Option<String> {
+    let mut open = Vec::new();
+    if !check.running.is_empty() && args.running.is_none() {
+        open.push(format!(
+            "Still running:\n{}\nAsk the owner whether to wait or stop.",
+            listed(check.running.iter().map(still_running))
+        ));
+    }
+    if let (Some(missing), None) = (&check.missing_project, &args.project_folder) {
+        open.push(format!(
+            "The project is not on {}. It takes {} MB and would go into {} there.\nAsk the owner if that folder is right.",
+            device.name,
+            missing.bytes.div_ceil(1_000_000).max(1),
+            missing.folder
+        ));
+    }
+    (!open.is_empty()).then(|| open.join("\n\n"))
+}
+
+fn still_running(thing: &RunningThing) -> String {
+    let what = match thing.kind {
+        RunningKind::Chat => "the answer in the chat",
+        RunningKind::Question => "an unanswered question in the chat",
+        RunningKind::BackgroundAgent => "the background agent",
+        RunningKind::BackgroundCommand => "the background command",
+        RunningKind::Terminal => "a program in the terminal",
+        RunningKind::OtherSession => "another session in this folder,",
+    };
+    let limit = match (thing.can_wait, thing.can_stop) {
+        (true, true) => "",
+        (false, true) => " (never ends by itself: it can only be stopped)",
+        (true, false) => " (can only be waited for)",
+        (false, false) => " (needs the owner's answer there first)",
+    };
+    format!("{what} \"{}\"{limit}", thing.name)
+}
+
+fn listed(lines: impl Iterator<Item = String>) -> String {
+    let lines: Vec<_> = lines.map(|line| format!("- {line}")).collect();
+    lines.join("\n")
 }
 
 /// The card is the chat's own item, made from the call itself, so the core keeps nothing.
@@ -305,6 +427,27 @@ fn tools() -> Value {
                     "reason": {"type": "string", "description": "One line on why they go together."},
                 },
                 "required": ["issues", "reason"],
+                "additionalProperties": false,
+            },
+        },
+        {
+            "name": "move_session",
+            "description": "Move this session, with its chats and files, to another of the owner's paired devices, where it carries on. Only when the owner asks. Never choose the device: without one, this lists them for you to ask the owner. Pass continue_with with what is left to do.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "device": {"type": "string", "description": "The name the owner gave."},
+                    "running": {
+                        "type": "string",
+                        "enum": ["wait", "stop"],
+                        "description": "The owner's choice for what else still runs.",
+                    },
+                    "project_folder": {
+                        "type": "string",
+                        "description": "Full path there for a project that device lacks, once the owner agreed.",
+                    },
+                    "continue_with": {"type": "string"},
+                },
                 "additionalProperties": false,
             },
         },

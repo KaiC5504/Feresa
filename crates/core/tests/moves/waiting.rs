@@ -10,9 +10,9 @@ const A_WHILE: &str = "compact slowly 80";
 /// One that only a stop ends in time.
 const FOR_LONG: &str = "compact slowly 4000";
 /// A turn that soon asks to run a command, and waits for the answer.
-const ASKS: &str = "count to 500 slowly";
+pub const ASKS: &str = "count to 500 slowly";
 
-async fn until_status(device: &Device, chat: &ThreadId, wanted: ThreadStatus) {
+pub async fn until_status(device: &Device, chat: &ThreadId, wanted: ThreadStatus) {
     stored_until(device, chat, &format!("never {wanted:?}"), |status, _| {
         status == wanted
     })
@@ -32,7 +32,7 @@ async fn terminal(lab: &mut Lab) -> TerminalId {
 }
 
 /// Another session in the project's folder, with a chat.
-async fn another_session(lab: &mut Lab) -> ThreadId {
+pub async fn another_session(lab: &mut Lab) -> ThreadId {
     let client = &mut lab.pc.client;
     let made = client.call::<SessionCreate>(SessionCreateParams {
         project_id: lab.project.clone(),

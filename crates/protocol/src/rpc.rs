@@ -231,6 +231,11 @@ pub struct ThreadListParams {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ThreadGetParams {
+    pub thread_id: ThreadId,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct ThreadCreateParams {
     pub session_id: SessionId,
     pub agent: AgentKind,
@@ -493,6 +498,8 @@ methods! {
     SessionDelete = "session.delete": SessionDeleteParams => Empty;
     SessionDeleteCheck = "session.delete_check": SessionDeleteCheckParams => DeleteCheck;
     ThreadList = "thread.list": ThreadListParams => Vec<Thread>;
+    /// Unlike `thread.open`, neither subscribes to the chat nor marks it read.
+    ThreadGet = "thread.get": ThreadGetParams => Thread;
     ThreadCreate = "thread.create": ThreadCreateParams => Thread;
     /// Also subscribes the connection to the thread's events. Those events can arrive before
     /// this reply: a client holds every `thread.event` for the thread until the snapshot is
