@@ -46,6 +46,9 @@ const GREETING: Duration = Duration::from_secs(10);
 const FIRST_RETRY: Duration = Duration::from_secs(1);
 const LAST_RETRY: Duration = Duration::from_secs(30);
 
+/// How long the other devices have to answer that this one closes. They are told at once.
+const CLOSING: Duration = Duration::from_secs(3);
+
 /// Connections that have not greeted or shown a paired key yet.
 const UNKNOWN: usize = 64;
 /// Pairing streams from other devices at the same time.
@@ -287,7 +290,8 @@ impl Inner {
         state.peers.clear();
         let endpoint = self.endpoint.clone();
         let closing = self.runtime.spawn(async move {
-            endpoint.close().await;
+            // Up to a minute for a silent device whose answers were slow before, as after a sleep.
+            let _ = timeout(CLOSING, endpoint.close()).await;
             drop(events);
         });
         let closing = closing.map(drop).boxed().shared();

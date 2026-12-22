@@ -74,10 +74,10 @@ async fn greet_by_hand(from: &Endpoint, to: &Arc<dyn Link>, alpn: &str) -> io::R
 }
 
 /// A stranger who pairs by hand and then stands still, sockets open and nothing answering, until
-/// it is woken.
-fn stranger_who_falls_asleep(key: u8, to: &Arc<dyn Link>) -> Sender<()> {
+/// it is woken for some time.
+fn stranger_who_falls_asleep(key: u8, to: &Arc<dyn Link>) -> Sender<Duration> {
     let to = to.clone();
-    let (wake, woken) = channel::<()>();
+    let (wake, woken) = channel::<Duration>();
     std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -88,8 +88,8 @@ fn stranger_who_falls_asleep(key: u8, to: &Arc<dyn Link>) -> Sender<()> {
             let by_hand = greet_by_hand(&stranger, &to, "feresa/pair/1").await;
             (stranger, by_hand.unwrap())
         });
-        if woken.recv().is_ok() {
-            runtime.block_on(by_hand.0.closed());
+        while let Ok(awake) = woken.recv() {
+            let _ = runtime.block_on(async { timeout(awake, by_hand.0.closed()).await });
         }
     });
     wake
@@ -444,7 +444,7 @@ async fn a_dropped_pairing_stream_keeps_its_place_as_long_as_its_connection() {
     sleep(Duration::from_secs(1)).await;
     assert!(pair().await.is_err(), "the connections are still there");
 
-    wakes.send(()).unwrap();
+    wakes.send(Duration::from_secs(60)).unwrap();
     let mut third = pair().await;
     while third.is_err() && dropped.elapsed() < Duration::from_secs(7) {
         sleep(Duration::from_millis(200)).await;
@@ -496,6 +496,20 @@ async fn a_closed_link_says_so_and_an_unpaired_device_is_refused() {
         }
         assert_eq!(close_code(&connection).await, code);
     }
+}
+
+#[tokio::test]
+async fn closing_does_not_wait_long_for_a_device_that_was_slow_and_is_silent() {
+    let (laptop, mut laptop_events) = device(&LINKS, 2, "Laptop").await;
+    laptop.set_pairing(true);
+    let slow = stranger_who_falls_asleep(4, &laptop);
+    let (_, mut stream) = incoming_pairing(&mut laptop_events).await;
+    stream.send.write_all(&[7; 1000]).await.unwrap();
+    sleep(Duration::from_secs(4)).await;
+    slow.send(Duration::from_millis(500)).unwrap();
+    sleep(Duration::from_secs(1)).await;
+    let closing = timeout(Duration::from_secs(5), laptop.close()).await;
+    closing.expect("it is still closing");
 }
 
 #[tokio::test]
