@@ -25,7 +25,7 @@ The goal: a first version the owner uses for real work, then Feresa is developed
 - **The real Claude Code.** "only use real claude code for agents own self checking if its actually needed. If its not needed, just use FAKE. IMPORTANT." `CLAUDE.md` says how.
 - **Pull request or straight to main.** "This should be judged by the Claude itself, if the changes are big that needs extra review, Submit PRs and have agents to review PR. IF its simple like changing some small things, no need File PR." Big or risky (a feature, core or protocol changes, many files): have a fresh agent review the diff before it is pushed, fix, push once and open the PR (`Fixes #n`), merge when CI passes. Rare cases go in the report, not in a fix, unless they could lose data, open a security hole or not be undone. Small (a few lines, a doc, a style tweak): straight to `main`.
 - **Build every finished change.** "always build for me as long as it doesnt affect my current work (I will still be the one to click the update button)." Once merged, fast-forward the main checkout and run `tools\update.ps1`; it only stages (§14).
-- **No extra apps to install** for a feature (Tailscale was rejected). Everything lives in the Windows app and, later, the iOS app.
+- **No extra apps to install** for a feature (Tailscale was rejected). Everything lives in the Windows app and the iPhone app.
 - **Our own, not somebody else's.** "A. dont use outsiders stuff. We make ours and only ours because that is the most matches for my whole system." So the browser's tabs and downloader are Feresa's own, and Claude's browser tools and the Chrome extension will be (§19).
 - **Checks stay out of the way.** "Can u make it dont make sound when testing? its making those windows clicking wrong part sound": a check that opens a window is silent, lies off the screen, never takes the front, and never changes the owner's Windows settings to get there.
 - **Normal use first.** "Do not keep fixing for very rare cases, most of the time its only a normal use. So try to focus on the things to do first. Rare cases can come next, only do and fix whats important." Normal use, lost files or sign-ins and a real security hole hold work up; the rest goes into an issue.
@@ -249,7 +249,7 @@ The owner: no alt-tabbing between a game and the agents, and "Not only games": a
 - **Notifications**: when an agent finishes while an app tab is in front, Windows' own notification plus a badge on the agent's tab; clicking either jumps to it.
 - **First, a throwaway spike** on an administrator window such as Task Manager, then the game: reading its position and bringing it to the front from a normal program; the hole showing the right window with clicks landing on it; the game's title bar in the hole; Windows notifications while the game is in front.
 
-## 16. The iPhone app and other machines (#8 to #10 and the rest of #38)
+## 16. The iPhone app and other machines (#8 to #10, #69, #70)
 
 - **The phone is a remote for the agents on the PC**, nothing else: list sessions and their status, read and reply, approve or deny permissions, start a session, and get a push when an agent needs the owner. No app tabs or games on it. It works from anywhere; the PC must be on.
 - **References**: T3 Code's phone registration (`apps/mobile/src/features/agent-awareness/remoteRegistration.ts`) and Orca's push (`src/main/runtime/push`) and remote simulator (`src/main/emulator`).
@@ -268,7 +268,7 @@ The owner: no alt-tabbing between a game and the agents, and "Not only games": a
 
 ## 17. Still open
 
-Open work is tracked as GitHub issues, not here. Planned features: Codex in the chat (#5), appearance settings (#6), app tabs (#7), the rest of the iPhone app (#8), Mac tabs (#9), SSH host tabs (#10), using a session from another device and the Mac mini (#38), benchmarks against the other apps on this PC (#11). Still to be sampled: the look of the settings screen and the game tab's chrome.
+Open work is tracked as GitHub issues, not here. Planned features: Codex in the chat (#5), appearance settings (#6), app tabs (#7), the rest of the iPhone app (#8), Mac tabs (#9), SSH host tabs (#10), using a session from another device (#69), the Mac mini (#70), benchmarks against the other apps on this PC (#11). Still to be sampled: the look of the settings screen and the game tab's chrome.
 
 ## 18. The file and folder picker
 

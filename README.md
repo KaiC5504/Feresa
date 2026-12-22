@@ -19,6 +19,9 @@ Feresa is named after the pygmy killer whale, a small cousin of the orca.
   - start sessions from them, several at once if you like
   - see a session's pull request
   - let Claude draft issues from the chat or the New issue page
+- **Browser tabs** open web pages beside the chat.
+- **Moving a session** to another of your paired computers on the same network, where it carries on.
+- **An iPhone app**, at an early stage: see what your agents are doing, answer their questions and permission prompts, and read chats.
 - **Updates that keep your work running.** Agents and terminals live in a small helper process, so most updates swap in without stopping a running turn.
 
 ## How it works
@@ -99,6 +102,11 @@ crates/agents/         drives agent CLIs (Claude Code), plus the fake claude for
 crates/helper/         feresa-helper: holds agent processes and terminals
 crates/protocol/       the window <-> core protocol, exported to TypeScript
 crates/helper-protocol/ the core <-> helper protocol
+crates/link/           the link between paired computers
+crates/phone/          the iPhone app's link and saved data
+crates/phone-protocol/ the phone <-> core protocol
+ios/                   the iPhone app: SwiftUI
+scripts/               builds the iPhone app on a Mac
 tools/                 install, update, end-to-end, icon and font scripts
 docs/                  brief, decisions, progress and protocol notes
 ```

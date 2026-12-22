@@ -99,7 +99,7 @@ Every pull request and push to `main` runs fmt, typecheck, `npm test`, clippy an
 
 | Check | Command | Result |
 |---|---|---|
-| Rust tests | `cargo test --workspace` | all pass on GitHub Actions (this merge) |
+| Rust tests | `cargo test --workspace` | all pass on GitHub Actions |
 | Lints and format | `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check` | clean |
 | Interface tests | `npm test` in `apps\desktop` | 965 pass |
 | Types | `npm run typecheck` | clean |
@@ -120,7 +120,7 @@ Measured numbers from the last runs, at 100 to 175 % display scale:
 | Switching between long and short chats (sessions and tabs) | the chat left, then the next one at its end, no frame between; snapshot to painted < 60 ms | passes; 3 to 12 ms, and 33 to 37 ms for the first long-to-short switch in a fresh browser |
 | The start page and the GitHub page opened from a chat with the right panel, and the chat after | nothing moves from the first frame to 600 ms later; the panel open on the first frame back | passes |
 
-The files run one at a time, and a second `npm run measure` on the PC waits for the first to end (`tests/measure/lock.ts`; decisions §5). A run on a busy PC missed two: the 200 KB paste (218 ms against 200) and the first long-to-short switch (107 ms against 60); the build before the change missed both too, plus the 2,000-item chat. A run beside a debug build, with every core at 100 % for its first 12 seconds, missed one: the paste's key median at 100 % scale, 17 ms against 16. The last full run, at 32 % CPU on average, missed only the 2,000-item chat, at every scale (medians 64 to 65 ms). Run in turns with `main` without the moving of sessions, 168 openings each, both missed at every scale: median 66 ms with it, 65 ms without. So the miss is the PC's load, and the moving costs about 1 ms at most; a run on a quiet PC is still to be done.
+The files run one at a time, and a second `npm run measure` on the PC waits for the first to end (`tests/measure/lock.ts`; decisions §5). The last full run, at 32 % CPU on average, missed only the 2,000-item chat, at every scale (medians 64 to 65 ms), and so did the build before it: that is the PC's load. A run on a quiet PC is still to be done.
 
 ## Updating
 
@@ -152,7 +152,7 @@ Each running program is renamed to `.old.exe` and the new one moved into its pla
    - A message from the phone through Remote Control.
    - The real tray icon and Windows notifications, and the tray and taskbar fin turning white and back when the taskbar is switched to dark and light in Settings, Personalization, Colors (decisions §7), with Feresa pinned to the taskbar and not pinned.
    - Right-click "Open link in new window" on a link in a chat, and dragging a link out.
-   - The iPhone app, once it is on the phone: scanning the code, the card on the lock screen and in the Dynamic Island, Allow and Deny behind Face ID, a notification with the card turned off, and all of it on mobile data with the app closed.
+   - The iPhone app: scanning the code, the card on the lock screen and in the Dynamic Island, Allow and Deny behind Face ID, a notification with the card turned off, and all of it on mobile data with the app closed.
    - GitHub: ticking three issues and starting them both ways (one session each, one for all).
    - The browser, where a check cannot use the real mouse or a real answer from Windows: a click in a page moves the keyboard there and closes an open menu; a middle click opens behind; the page has the keyboard again when Feresa comes back to the front; a quick tap in the address box keeps it there. The camera and microphone questions, "Save as", WebView2's Keep or Delete for a program Windows does not know, and opening a downloaded file and a link to another program. Dragging a link or a picture out of a local page into Explorer.
-2. **Everything else is in GitHub issues** (`gh issue list`): planned features, known bugs and the small findings put off from stage 2 (#19).
+2. **Everything else is in GitHub issues** (`gh issue list`): planned features, known bugs and rare cases left for later.
