@@ -1,9 +1,11 @@
 //! Carrying files between devices: a list of paths and one file with all their bytes, so that
 //! nothing named by another device reaches the disk before its path was checked.
 //!
-//! An install first writes every file into a folder of its own under the root, then renames each
-//! into place, and an undo renames them out again. So at any moment a file still in that folder
-//! is one that is not in place, which is how an undo knows what the install put there.
+//! An install first writes every file into a folder of its own under the root. For each it then
+//! moves the older one in there too, puts the new one in place without ever writing over
+//! another, and only then deletes the older one; an undo does the same the other way round. So
+//! at any moment a new file still in that folder is one that is not in place, unless both names
+//! lead to the same file. That is how an undo knows what the install put there.
 
 mod disk;
 mod finish;
@@ -19,10 +21,11 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use self::disk::{
-    Stuck, There, check_path, copy, copy_file, make_folders, mark, no_link_on_the_way, patiently,
-    rename_while, state,
+    Stuck, There, check_path, copy, copy_file, delete, is, look, make_folders, mark,
+    no_link_on_the_way, patiently, state,
 };
 pub(super) use self::disk::{is_real_folder, link_on_the_way, read_list};
+use super::exchange::{has_links, patiently_blocking, put};
 
 pub(super) const MB: u64 = 1024 * 1024;
 
@@ -34,6 +37,8 @@ const LONGEST_LIST: u64 = 32 * MB;
 const BEGUN: &str = "begun";
 /// In the folder set aside: every file was written, so one no longer waiting is in place.
 const PLACING: &str = "placing";
+/// In the folder set aside: the root's drive has hard links.
+const LINKS: &str = "links";
 /// What `PLACING` becomes once an undo has taken every file out again.
 const TAKEN_OUT: &str = "taken-out";
 /// What `BEGUN` becomes once the install is there to stay, so that no undo follows.
@@ -368,7 +373,13 @@ fn place(install: &Install<'_>, entries: &[Entry], undo: &FilesUndo) -> anyhow::
     mark(&undo.aside.join(BEGUN))?;
     step()?;
     let waiting = undo.waiting();
-    fs::create_dir_all(&waiting)?;
+    let trial = undo.trial();
+    fs::create_dir_all(&trial)?;
+    step()?;
+    if has_links(&trial)? {
+        mark(&undo.aside.join(LINKS))?;
+    }
+    patiently(|| fs::remove_dir(&trial))?;
     step()?;
     let data = install.from.join(format!("{}.data", install.name));
     let mut data = BufReader::new(File::open(data)?);
@@ -398,22 +409,63 @@ fn place(install: &Install<'_>, entries: &[Entry], undo: &FilesUndo) -> anyhow::
     for (at, placed) in undo.files.iter().enumerate() {
         make_folders(&undo.root, &placed.path)?;
         step()?;
-        let file = undo.root.join(&placed.path);
-        let as_planned = || {
-            no_link_on_the_way(&undo.root, &placed.path)?;
-            Ok(match (state(&file)?, &placed.was) {
-                (There::Nothing, None) => true,
-                (There::File(hash), Some(was)) => hash == *was,
-                _ => false,
-            })
-        };
-        let put = rename_while(&waiting.join(at.to_string()), &file, as_planned)
-            .with_context(|| format!("writing {}", placed.path))?;
-        anyhow::ensure!(put, "{} was changed at the same moment", placed.path);
-        step()?;
+        place_one(undo, at).with_context(|| format!("writing {}", placed.path))?;
     }
     patiently(|| fs::remove_dir(&waiting))
         .with_context(|| format!("deleting {}", waiting.display()))
+}
+
+/// Leaves what it did when it fails, for the undo.
+fn place_one(undo: &FilesUndo, at: usize) -> anyhow::Result<()> {
+    let placed = &undo.files[at];
+    let path = &placed.path;
+    let changed = || format!("{path} was changed at the same moment");
+    let in_use = || format!("{path} is open in another program");
+    let mut older = None;
+    if let Some(was) = &placed.was {
+        match undo.move_out(at, &undo.replaced(at), was)? {
+            MovedOut::Yes => {}
+            MovedOut::Changed => anyhow::bail!(changed()),
+            MovedOut::InUse => anyhow::bail!(in_use()),
+        }
+        step()?;
+        // What was moved may have been put there since it was looked at.
+        let held = look(&undo.replaced(at))?.with_context(in_use)?;
+        anyhow::ensure!(
+            matches!(&held.there, There::File(hash) if hash == was),
+            changed()
+        );
+        // Until it is deleted, so no program can still write to it by then.
+        older = Some(held);
+        step()?;
+    }
+    let (new, links) = (undo.incoming(at), undo.has_links());
+    let done = patiently_blocking(
+        || no_link_on_the_way(&undo.root, path),
+        || put(&new, &undo.root.join(path), links),
+    );
+    match done {
+        Err(err) if is(&err, ErrorKind::AlreadyExists) => anyhow::bail!(changed()),
+        done => done?,
+    }
+    step()?;
+    if links {
+        delete(&new)?;
+        step()?;
+    }
+    if let Some(older) = older {
+        older.delete()?;
+        step()?;
+    }
+    Ok(())
+}
+
+/// Whether a file was moved out of its place.
+enum MovedOut {
+    Yes,
+    /// It is not as it was expected to be.
+    Changed,
+    InUse,
 }
 
 impl FilesUndo {

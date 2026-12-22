@@ -1,17 +1,15 @@
-//! Reading, comparing and renaming single files where other programs may be at them too.
+//! Reading, comparing and moving single files where other programs may be at them too.
 
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::{self, ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Read, Seek, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use anyhow::Context;
 use sha2::{Digest, Sha256};
 
-/// A virus scanner or an indexer opens a file for a moment after it is written.
-pub(super) const ATTEMPTS: u32 = 10;
-pub(super) const RETRY_PAUSE: Duration = Duration::from_millis(100);
+use super::step;
+use crate::moves::exchange::{hold, patiently_blocking};
 
 pub(super) enum There {
     Nothing,
@@ -37,12 +35,73 @@ pub(super) fn state(file: &Path) -> anyhow::Result<There> {
     Ok(There::File(hash))
 }
 
+/// What was found under a name. Until this is dropped nobody else can read or write it, where
+/// the system can do that.
+pub(super) struct Held {
+    pub there: There,
+    path: PathBuf,
+    file: Option<File>,
+}
+
+/// `None` when a program has the file open for longer than it is waited for.
+pub(super) fn look(path: &Path) -> anyhow::Result<Option<Held>> {
+    let mut file = None;
+    let held = patiently(|| {
+        // A handle from the last attempt would keep this one out as well.
+        file = None;
+        file = hold(path)?;
+        Ok(())
+    });
+    let there = match (held, &mut file) {
+        (Err(err), _) if is(&err, ErrorKind::NotFound) => There::Nothing,
+        (Err(err), _) => {
+            tracing::warn!("cannot hold {}: {err:#}", path.display());
+            return Ok(None);
+        }
+        (Ok(()), None) => state(path)?,
+        (Ok(()), Some(file)) if file.metadata()?.is_file() => {
+            let (_, hash) = copy(file, &mut io::sink())
+                .with_context(|| format!("reading {}", path.display()))?;
+            There::File(hash)
+        }
+        (Ok(()), Some(_)) => There::Other,
+    };
+    Ok(Some(Held {
+        there,
+        path: path.to_path_buf(),
+        file,
+    }))
+}
+
+impl Held {
+    pub fn copy_to(&mut self, to: &Path) -> anyhow::Result<()> {
+        match &mut self.file {
+            Some(file) => {
+                file.seek(io::SeekFrom::Start(0))?;
+                copy_open(file, to)?;
+            }
+            None => {
+                copy_file(&self.path, to)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn delete(self) -> anyhow::Result<()> {
+        step()?;
+        delete(&self.path)
+    }
+}
+
 /// The hash of what was copied. The copy keeps the modified time, by which the newest of several
 /// copies of a conversation is told.
 pub(super) fn copy_file(from: &Path, to: &Path) -> anyhow::Result<String> {
-    let mut from = File::open(from)?;
+    copy_open(&mut File::open(from)?, to)
+}
+
+fn copy_open(from: &mut File, to: &Path) -> anyhow::Result<String> {
     let mut to = File::create(to)?;
-    let (_, hash) = copy(&mut from, &mut to)?;
+    let (_, hash) = copy(from, &mut to)?;
     to.set_modified(from.metadata()?.modified()?)?;
     to.sync_all()?;
     Ok(hash)
@@ -108,60 +167,61 @@ pub(super) fn gone(removed: io::Result<()>) -> io::Result<()> {
     }
 }
 
-/// Renames a file while `still` holds, which is asked again before every try. `false` when it
-/// no longer does.
-pub(super) fn rename_while(
-    from: &Path,
-    to: &Path,
-    still: impl Fn() -> anyhow::Result<bool>,
-) -> anyhow::Result<bool> {
-    change_while(still, || fs::rename(from, to))
+pub(super) fn patiently(attempt: impl FnMut() -> io::Result<()>) -> anyhow::Result<()> {
+    patiently_blocking(|| Ok(()), attempt)
 }
 
-/// Deletes a file while `still` holds, which is asked again before every try. `false` when it
-/// no longer does.
-pub(super) fn remove_while(
-    file: &Path,
-    still: impl Fn() -> anyhow::Result<bool>,
-) -> anyhow::Result<bool> {
-    change_while(still, || gone(fs::remove_file(file)))
+pub(super) fn delete(file: &Path) -> anyhow::Result<()> {
+    patiently(|| gone(fs::remove_file(file)))
 }
 
-fn change_while(
-    still: impl Fn() -> anyhow::Result<bool>,
-    change: impl Fn() -> io::Result<()>,
-) -> anyhow::Result<bool> {
-    let mut holds = true;
-    retrying(|| {
-        holds = still()?;
-        Ok(if holds { change() } else { Ok(()) })
-    })?;
-    Ok(holds)
+/// Whether an attempt failed for this reason.
+pub(super) fn is(err: &anyhow::Error, kind: ErrorKind) -> bool {
+    err.downcast_ref::<io::Error>()
+        .is_some_and(|err| err.kind() == kind)
 }
 
-pub(super) fn patiently(mut attempt: impl FnMut() -> io::Result<()>) -> io::Result<()> {
-    for _ in 1..ATTEMPTS {
-        match attempt() {
-            Err(err) if err.kind() != ErrorKind::NotFound => std::thread::sleep(RETRY_PAUSE),
-            done => return done,
-        }
+/// Whether both names lead to one and the same file, as hard links do.
+pub(super) fn is_same(one: &Path, other: &Path) -> anyhow::Result<bool> {
+    let identity = |file| match identity(file) {
+        Ok(found) => Ok(Some(found)),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err).with_context(|| format!("reading {}", file.display())),
+    };
+    let one = identity(one)?;
+    Ok(one.is_some() && one == identity(other)?)
+}
+
+/// The drive, and what the file is known by there.
+#[cfg(windows)]
+fn identity(file: &Path) -> io::Result<(u64, u64)> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        GetFileInformationByHandle,
+    };
+
+    // Asking for no access works whatever a program has open.
+    let file = File::options()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(file)?;
+    let mut about = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the handle is open for as long as the call takes, and `about` is there to write to.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut about) } == 0 {
+        return Err(io::Error::last_os_error());
     }
-    attempt()
+    let index = (u64::from(about.nFileIndexHigh) << 32) | u64::from(about.nFileIndexLow);
+    Ok((about.dwVolumeSerialNumber.into(), index))
 }
 
-/// `patiently` for a try that first looks again whether it still should; that failing ends it.
-fn retrying(mut attempt: impl FnMut() -> anyhow::Result<io::Result<()>>) -> anyhow::Result<()> {
-    let mut stopped = None;
-    let done = patiently(|| {
-        attempt().unwrap_or_else(|err| {
-            stopped = Some(err);
-            Ok(())
-        })
-    });
-    match stopped {
-        Some(err) => Err(err),
-        None => Ok(done?),
-    }
+#[cfg(unix)]
+fn identity(file: &Path) -> io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let about = file.symlink_metadata()?;
+    Ok((about.dev(), about.ino()))
 }
 
 fn folders_above(path: &str) -> impl Iterator<Item = &str> {

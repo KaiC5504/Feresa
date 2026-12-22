@@ -1,17 +1,29 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::io::Write;
+use std::rc::Rc;
 use std::time::Duration;
 
-use super::disk::RETRY_PAUSE;
 use super::*;
+
+/// Well within the time a file is tried again.
+const PAUSE: Duration = Duration::from_millis(100);
 
 thread_local! {
     static STEPS_LEFT: Cell<Option<u32>> = const { Cell::new(None) };
     static MEANWHILE: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
+    static ASIDE: RefCell<PathBuf> = const { RefCell::new(PathBuf::new()) };
+    static HAS_LINKS: Cell<bool> = const { Cell::new(true) };
 }
 
 pub(super) fn step() -> anyhow::Result<()> {
+    if !HAS_LINKS.get() {
+        ASIDE.with_borrow(|aside| {
+            for entry in fs::read_dir(aside).into_iter().flatten().flatten() {
+                let _ = fs::remove_file(entry.path().join(LINKS));
+            }
+        });
+    }
     MEANWHILE.with_borrow_mut(|meanwhile| {
         if let Some(meanwhile) = meanwhile {
             meanwhile();
@@ -41,6 +53,15 @@ fn cut_off_at(n: u32, work: impl FnOnce() -> anyhow::Result<()>) -> bool {
     }
 }
 
+/// Does it on a drive with hard links and on one without.
+fn on_both_drives(test: impl Fn()) {
+    for links in [true, false] {
+        HAS_LINKS.set(links);
+        test();
+    }
+    HAS_LINKS.set(true);
+}
+
 struct Place {
     dir: tempfile::TempDir,
 }
@@ -63,6 +84,7 @@ impl Place {
         for (path, text) in SENT {
             write(&place.path("pc"), path, text);
         }
+        ASIDE.set(place.path("aside"));
         place.pack(&SENT.map(|(path, _)| path));
         write(&place.root(), ".env", "KEY=old");
         write(&place.root(), "same.env", "same");
@@ -187,46 +209,52 @@ fn files_land_and_undo_puts_everything_back() {
 
 #[test]
 fn an_install_cut_off_anywhere_is_undone_even_by_undos_cut_off_too() {
-    for cut in 0.. {
-        let mut done = false;
-        for undo_cut in 0.. {
-            let place = Place::new();
-            let before = snapshot(&place.root());
-            let (undo, whole) = place.install_until(cut);
-            done = whole;
-            let cut_off = cut_off_at(undo_cut, || undo.undo().map(drop));
-            let undone = undo.undo().unwrap();
-            assert_eq!(undone, FilesUndone::default(), "{cut} {undo_cut}");
-            assert_eq!(snapshot(&place.root()), before, "{cut} {undo_cut}");
-            if !cut_off {
-                break;
+    on_both_drives(|| {
+        for cut in 0.. {
+            let mut done = false;
+            for undo_cut in 0.. {
+                let place = Place::new();
+                // One that replaces a file and one that does not, as there are many pairs.
+                place.pack(&[".env", "config/local/.env"]);
+                let before = snapshot(&place.root());
+                let (undo, whole) = place.install_until(cut);
+                done = whole;
+                let cut_off = cut_off_at(undo_cut, || undo.undo().map(drop));
+                let undone = undo.undo().unwrap();
+                assert_eq!(undone, FilesUndone::default(), "{cut} {undo_cut}");
+                assert_eq!(snapshot(&place.root()), before, "{cut} {undo_cut}");
+                if !cut_off {
+                    break;
+                }
+            }
+            if done {
+                assert!(cut > 8, "only {cut} steps");
+                return;
             }
         }
-        if done {
-            assert!(cut > 8, "only {cut} steps");
-            return;
-        }
-    }
+    });
 }
 
 /// The same bytes are no proof: the file has to have been put there by the install.
 #[test]
 fn a_file_made_where_a_cut_off_install_never_put_one_stays() {
-    for cut in 0.. {
-        let place = Place::new();
-        let (undo, whole) = place.install_until(cut);
-        if whole {
-            return;
+    on_both_drives(|| {
+        for cut in 0.. {
+            let place = Place::new();
+            let (undo, whole) = place.install_until(cut);
+            if whole {
+                return;
+            }
+            let deep = place.root().join("config/local/.env");
+            if deep.exists() {
+                continue;
+            }
+            write(&place.root(), "config/local/.env", "deep");
+            undo.undo().unwrap();
+            assert_eq!(read(&place, "config/local/.env"), "deep", "cut at {cut}");
+            assert_eq!(read(&place, ".env"), "KEY=old");
         }
-        let deep = place.root().join("config/local/.env");
-        if deep.exists() {
-            continue;
-        }
-        write(&place.root(), "config/local/.env", "deep");
-        undo.undo().unwrap();
-        assert_eq!(read(&place, "config/local/.env"), "deep", "cut at {cut}");
-        assert_eq!(read(&place, ".env"), "KEY=old");
-    }
+    });
 }
 
 #[test]
@@ -416,21 +444,47 @@ fn the_way_back_can_take_in_what_a_program_wrote_on_purpose() {
 
 #[cfg(windows)]
 #[test]
-fn an_undo_stopped_by_an_open_file_can_be_run_again() {
+fn a_file_open_for_longer_is_named_and_stays_as_it_is() {
     use std::os::windows::fs::OpenOptionsExt;
 
+    // The second lets others do anything with the file, but could still be written with.
+    for (writes, shares) in [(false, 1), (true, 7)] {
+        let place = Place::new();
+        let before = snapshot(&place.root());
+        let open = || {
+            File::options()
+                .read(true)
+                .append(writes)
+                .share_mode(shares)
+                .open(place.root().join("notes.txt"))
+                .unwrap()
+        };
+        let held = open();
+        let err = format!("{:#}", place.install().unwrap_err());
+        assert!(err.contains("notes.txt is open in another"), "{err}");
+        assert_eq!(snapshot(&place.root()), before);
+        drop(held);
+
+        let undo = place.install().unwrap();
+        let held = open();
+        let undone = undo.undo().unwrap();
+        drop(held);
+        for undone in [undone, undo.undo().unwrap()] {
+            let expected = (vec!["notes.txt".into()], vec!["old notes".into()]);
+            assert_eq!(told(&undone), expected);
+            assert_eq!(read(&place, "notes.txt"), "new notes");
+            assert_eq!(read(&place, ".env"), "KEY=old");
+        }
+        assert!(!undo.waiting().exists());
+    }
+}
+
+#[test]
+fn what_a_try_of_the_drive_left_behind_is_cleared_away() {
     let place = Place::new();
     let before = snapshot(&place.root());
-    let undo = place.install().unwrap();
-    // Lets others read it, but not rename or delete it.
-    let held = File::options()
-        .read(true)
-        .share_mode(1)
-        .open(place.root().join("notes.txt"))
-        .unwrap();
-    assert!(undo.undo().is_err());
-    assert_eq!(read(&place, "notes.txt"), "new notes");
-    drop(held);
+    let (undo, _) = place.install_until(2);
+    write(&undo.trial(), "probe", "");
     assert_eq!(undo.undo().unwrap(), FilesUndone::default());
     assert_eq!(snapshot(&place.root()), before);
 }
@@ -449,9 +503,9 @@ fn saved_while_held(root: &Path, env: &'static str) -> std::thread::JoinHandle<(
     let first = root.join(".env");
     std::thread::spawn(move || {
         while !fs::read_to_string(&first).is_ok_and(|text| text == env) {
-            std::thread::sleep(RETRY_PAUSE / 10);
+            std::thread::sleep(PAUSE / 10);
         }
-        std::thread::sleep(RETRY_PAUSE * 3);
+        std::thread::sleep(PAUSE * 3);
         held.set_len(0).unwrap();
         held.write_all(b"saved").unwrap();
     })
@@ -568,7 +622,7 @@ fn a_failed_install_says_what_its_undo_kept() {
     let (env, notes) = (place.root().join(".env"), place.root().join("notes.txt"));
     // The owner saves both once the first is in place and the second is still to come.
     MEANWHILE.set(Some(Box::new(move || {
-        if fs::read_to_string(&env).unwrap() == "KEY=new" {
+        if fs::read_to_string(&env).is_ok_and(|text| text == "KEY=new") {
             fs::write(&env, "KEY=mine").unwrap();
             fs::write(&notes, "my notes").unwrap();
         }
@@ -881,4 +935,193 @@ fn a_kept_version_is_named_also_without_the_one_before_it() {
     let kept = undo.finish(&data, &id).unwrap();
     fs::remove_file(&kept[0]).unwrap();
     assert_eq!(undo.finish(&data, &id).unwrap(), kept[1..]);
+}
+
+/// Runs `work` with `act` called at each of its steps, with the number of the step.
+fn at_each_step<T>(mut act: impl FnMut(u32) + 'static, work: impl FnOnce() -> T) -> T {
+    let mut n = 0;
+    MEANWHILE.set(Some(Box::new(move || {
+        act(n);
+        n += 1;
+    })));
+    let done = work();
+    MEANWHILE.set(None);
+    done
+}
+
+/// Saves as many editors do, with a new file renamed over the older one, at step `n`. Answers
+/// what `work` does, and what was there before the save if it came to that step.
+fn saved_at<T>(n: u32, file: &Path, work: impl FnOnce() -> T) -> (T, Option<Option<String>>) {
+    let before = Rc::new(RefCell::new(None));
+    let (seen, file) = (before.clone(), file.to_path_buf());
+    let save = move |step| {
+        if step == n {
+            seen.replace(Some(fs::read_to_string(&file).ok()));
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            let new = file.with_extension("saving");
+            fs::write(&new, "saved").unwrap();
+            fs::rename(new, &file).unwrap();
+        }
+    };
+    let done = at_each_step(save, work);
+    (done, before.take())
+}
+
+#[test]
+fn a_file_saved_by_a_rename_at_any_moment_of_an_install_stays_and_is_named() {
+    on_both_drives(|| {
+        for path in ["notes.txt", "config/local/.env"] {
+            for n in 0.. {
+                let place = Place::new();
+                let file = place.root().join(path);
+                let (installed, saved) = saved_at(n, &file, || place.install());
+                if saved.is_none() {
+                    assert!(n > 8, "only {n} steps");
+                    break;
+                }
+                assert_eq!(read(&place, path), "saved", "{path} {n}");
+                match installed {
+                    Ok(undo) => assert_eq!(undo.undo().unwrap().left, [path], "{n}"),
+                    Err(err) => assert!(format!("{err:#}").contains(path), "{n}: {err:#}"),
+                }
+                assert_eq!(read(&place, path), "saved", "{path} {n}");
+            }
+        }
+    });
+}
+
+#[test]
+fn a_file_saved_by_a_rename_at_any_moment_of_an_undo_stays_and_is_named() {
+    on_both_drives(|| {
+        for (path, new, older) in [
+            ("notes.txt", "new notes", Some("old notes")),
+            ("config/local/.env", "deep", None),
+        ] {
+            for n in 0.. {
+                let place = Place::new();
+                let undo = place.install().unwrap();
+                let file = place.root().join(path);
+                let (undone, saved) = saved_at(n, &file, || undo.undo().unwrap());
+                let Some(before) = saved else {
+                    assert!(n > 8, "only {n} steps");
+                    break;
+                };
+                assert_eq!(read(&place, path), "saved", "{path} {n}");
+                let was_back = before.as_deref() == older;
+                if !was_back {
+                    let kept: Vec<_> = older.into_iter().map(String::from).collect();
+                    assert_eq!(told(&undone), (vec![path.into()], kept), "{path} {n}");
+                }
+                assert!(before.is_none_or(|text| text == new || was_back), "{n}");
+            }
+        }
+    });
+}
+
+/// Has the notes open for writing from step `n` to the next, wherever they are by then, and
+/// writes to them at the end of that. Answers what `work` does, whether it came to that step,
+/// and whether there was something to open.
+fn written_to_from<T>(n: u32, root: &Path, work: impl FnOnce() -> T) -> (T, bool, bool) {
+    let (came, opened) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+    let theirs = Rc::new(RefCell::new(None::<File>));
+    let act = {
+        let (came, opened, theirs) = (came.clone(), opened.clone(), theirs.clone());
+        let root = root.to_path_buf();
+        move |step| {
+            if let Some(mut file) = theirs.take() {
+                file.write_all(b", late").unwrap();
+            }
+            if step == n {
+                came.set(true);
+                let waiting = fs::read_dir(&root)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path())
+                    .find(|path| path.to_string_lossy().contains(".feresa-"));
+                let names = waiting.iter().flat_map(|w| [w.join("2.was"), w.join("2")]);
+                let file = names
+                    .chain([root.join("notes.txt")])
+                    .find_map(|file| File::options().append(true).open(file).ok());
+                opened.set(file.is_some());
+                theirs.replace(file);
+            }
+        }
+    };
+    let done = at_each_step(act, work);
+    if let Some(mut file) = theirs.take() {
+        file.write_all(b", late").unwrap();
+    }
+    (done, came.get(), opened.get())
+}
+
+/// What was written late is in place, or in a file or a folder that is named.
+fn assert_late_is_kept(place: &Place, undone: &FilesUndone, n: u32) {
+    let named = |file: &PathBuf| {
+        *file == place.root().join("notes.txt")
+            || undone
+                .left
+                .iter()
+                .any(|left| Path::new(left).is_absolute() && file.starts_with(left))
+    };
+    let mut files = snapshot(&place.root());
+    files.retain(|file, _| named(file));
+    let in_place = files.into_values().flatten();
+    let kept = undone.kept.iter().map(|k| fs::read_to_string(k).unwrap());
+    let all: Vec<_> = in_place.chain(kept).collect();
+    assert!(
+        all.iter().any(|text| text.ends_with(", late")),
+        "{n}: only {all:?}, {undone:?}"
+    );
+}
+
+#[test]
+fn what_a_program_writes_at_any_moment_is_not_lost() {
+    for n in 0.. {
+        let place = Place::new();
+        let (installed, came, opened) = written_to_from(n, &place.root(), || place.install());
+        if !came {
+            break;
+        }
+        let undone = match installed {
+            Ok(_) => FilesUndone::default(),
+            Err(err) => err.downcast_ref().cloned().unwrap_or_default(),
+        };
+        if opened {
+            assert_late_is_kept(&place, &undone, n);
+        }
+    }
+    for n in 0.. {
+        let place = Place::new();
+        let undo = place.install().unwrap();
+        let (undone, came, opened) = written_to_from(n, &place.root(), || undo.undo().unwrap());
+        if !came {
+            return;
+        }
+        if opened {
+            assert_late_is_kept(&place, &undone, n);
+        }
+    }
+}
+
+/// Also while the file still has the name it was written under, where the owner's change shows
+/// as well.
+#[test]
+fn a_file_changed_after_an_install_was_cut_off_stays_and_is_named() {
+    on_both_drives(|| {
+        for cut in 0.. {
+            let place = Place::new();
+            let (undo, whole) = place.install_until(cut);
+            let notes = place.root().join("notes.txt");
+            if fs::read_to_string(&notes).is_ok_and(|text| text == "new notes") {
+                fs::write(&notes, "mine").unwrap();
+                let undone = undo.undo().unwrap();
+                let expected = (vec!["notes.txt".into()], vec!["old notes".into()]);
+                assert_eq!(told(&undone), expected, "{cut}");
+                assert_eq!(read(&place, "notes.txt"), "mine", "{cut}");
+                assert!(!undo.waiting().exists(), "{cut}");
+            }
+            if whole {
+                return;
+            }
+        }
+    });
 }

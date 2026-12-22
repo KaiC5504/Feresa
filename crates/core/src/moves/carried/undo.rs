@@ -7,10 +7,14 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 
 use super::disk::{
-    There, copy_file, gone, is_real_folder, link_on_the_way, no_link_on_the_way, numbered,
-    patiently, remove_while, rename_while, state,
+    There, copy_file, delete, gone, is, is_real_folder, is_same, link_on_the_way, look, names_in,
+    no_link_on_the_way, numbered, patiently, state,
 };
-use super::{BEGUN, Entry, FilesUndo, FilesUndone, OUTCOME, PLACING, Placed, TAKEN_OUT, step};
+use super::{
+    BEGUN, Entry, FilesUndo, FilesUndone, LINKS, MovedOut, OUTCOME, PLACING, Placed, TAKEN_OUT,
+    step,
+};
+use crate::moves::exchange::{patiently_blocking, put, there};
 
 impl FilesUndo {
     /// Puts everything back as it was, except for what was changed since. After an install that
@@ -63,6 +67,25 @@ impl FilesUndo {
     /// Where files are before they are in place, on the same drive as that.
     pub(super) fn waiting(&self) -> PathBuf {
         self.root.join(format!(".feresa-{}", self.id))
+    }
+
+    /// Where a new file is until it is in place.
+    pub(super) fn incoming(&self, at: usize) -> PathBuf {
+        self.waiting().join(at.to_string())
+    }
+
+    /// Where the file that a new one replaces is until that is in place.
+    pub(super) fn replaced(&self, at: usize) -> PathBuf {
+        self.waiting().join(format!("{at}.was"))
+    }
+
+    /// Where the drive is tried out.
+    pub(super) fn trial(&self) -> PathBuf {
+        self.waiting().join("trial")
+    }
+
+    pub(super) fn has_links(&self) -> bool {
+        self.aside.join(LINKS).exists()
     }
 
     pub(super) fn older(&self, at: usize) -> PathBuf {
@@ -126,27 +149,44 @@ impl FilesUndo {
         if !waiting.exists() {
             return Ok(());
         }
-        for at in 0..self.files.len() {
-            let ours = waiting.join(at.to_string());
-            // A program that had it open while it was taken out can still write to it.
-            let as_expected = || {
-                Ok(!whole
-                    || match state(&ours)? {
-                        There::Nothing => true,
-                        there => self.is_ours(at, &there),
-                    })
-            };
-            if !remove_while(&ours, as_expected)
-                .with_context(|| format!("deleting {}", ours.display()))?
-            {
-                self.keep_changed(at, &ours, undone)?;
+        for (at, placed) in self.files.iter().enumerate() {
+            let ours = Some(&placed.sha256);
+            for (file, expected) in [
+                (self.incoming(at), ours),
+                (self.replaced(at), placed.was.as_ref()),
+            ] {
+                match look(&file)? {
+                    // It stays, and so does the folder, which is named for it.
+                    None if whole => self.leave(at, undone)?,
+                    None => {}
+                    Some(held) => match &held.there {
+                        There::Nothing => {}
+                        There::File(hash) if !whole || Some(hash) == expected => held.delete()?,
+                        _ => {
+                            drop(held);
+                            self.keep_changed(at, &file, undone)?;
+                        }
+                    },
+                }
+                step()?;
             }
-            // A copy of what is set aside.
-            patiently(|| gone(fs::remove_file(waiting.join(format!("{at}.older")))))?;
+            // A copy of what is set aside, or a second name of the file in place. If it cannot
+            // go, the folder is named below.
+            let _ = delete(&self.on_its_way_back(at));
             step()?;
         }
+        let trial = self.trial();
+        for name in names_in(&trial)? {
+            let file = trial.join(name);
+            let about = file.symlink_metadata()?;
+            // What a try cut off leaves is empty.
+            if about.is_file() && about.len() == 0 {
+                delete(&file)?;
+            }
+        }
+        let _ = fs::remove_dir(&trial);
         match patiently(|| gone(fs::remove_dir(&waiting))) {
-            Err(err) if err.kind() == ErrorKind::DirectoryNotEmpty => {
+            Err(err) if is(&err, ErrorKind::DirectoryNotEmpty) => {
                 add(&mut undone.left, waiting.display().to_string());
                 self.save(undone)
             }
@@ -157,66 +197,96 @@ impl FilesUndo {
     fn take_out(&self, at: usize, undone: &mut FilesUndone) -> anyhow::Result<()> {
         let placed = &self.files[at];
         let file = self.root.join(&placed.path);
-        let waiting = self.waiting();
-        let ours = waiting.join(at.to_string());
-        let older = waiting.join(format!("{at}.older"));
+        let ours = self.incoming(at);
         if link_on_the_way(&self.root, &placed.path)?.is_some() {
             return self.leave(at, undone);
         }
-        if ours.exists() {
-            // Not in place. An older file still waiting was on its way back.
-            if older.exists() {
-                self.put_back(at, &older, &file, undone)?;
+        if is_same(&ours, &file)? {
+            // In place, only cut off before its first name was taken away.
+            if delete(&ours).is_err() {
+                return self.leave(at, undone);
             }
-            if !self.is_ours(at, &state(&ours)?) {
-                self.keep_changed(at, &ours, undone)?;
-            }
-            return Ok(());
-        }
-        match (state(&file)?, &placed.was) {
-            (there, _) if self.is_ours(at, &there) => {}
-            (There::File(hash), Some(was)) if hash == *was => return Ok(()),
-            (There::Nothing, None) => return Ok(()),
-            _ => return self.leave(at, undone),
-        }
-        fs::create_dir_all(&waiting)?;
-        if let Some(was) = &placed.was {
-            anyhow::ensure!(
-                copy_file(&self.older(at), &older)? == *was,
-                "the older version set aside is damaged"
-            );
-        }
-        step()?;
-        let still_ours = || {
-            Ok(link_on_the_way(&self.root, &placed.path)?.is_none()
-                && self.is_ours(at, &state(&file)?))
-        };
-        if !rename_while(&file, &ours, still_ours)? {
-            return self.leave(at, undone);
-        }
-        step()?;
-        // Looked at once more where nobody else can change it.
-        if !self.is_ours(at, &state(&ours)?) {
-            self.keep_changed(at, &ours, undone)?;
-        } else if placed.was.is_some() {
-            self.put_back(at, &older, &file, undone)?;
             step()?;
         }
+        if !there(&ours) {
+            match (look(&file)?.map(|held| held.there), &placed.was) {
+                (Some(there), _) if self.is_ours(at, &there) => {}
+                (Some(There::File(hash)), Some(was)) if hash == *was => return Ok(()),
+                (Some(There::Nothing), None) => return Ok(()),
+                _ => return self.leave(at, undone),
+            }
+            fs::create_dir_all(self.waiting())?;
+            if let Some(was) = &placed.was
+                && !there(&self.replaced(at))
+            {
+                let older = self.on_its_way_back(at);
+                delete(&older)?;
+                anyhow::ensure!(
+                    copy_file(&self.older(at), &older)? == *was,
+                    "the older version set aside is damaged"
+                );
+            }
+            step()?;
+            match self.move_out(at, &ours, &placed.sha256)? {
+                MovedOut::Yes => step()?,
+                MovedOut::Changed | MovedOut::InUse => return self.leave(at, undone),
+            }
+        }
+        // Looked at once more where nobody else can change it.
+        let taken = look(&ours)?;
+        if !taken.is_some_and(|held| self.is_ours(at, &held.there)) {
+            self.keep_changed(at, &ours, undone)?;
+        }
+        let replaced = self.replaced(at);
+        if there(&replaced) {
+            let held = look(&replaced)?.map(|held| held.there);
+            if !matches!((&held, &placed.was), (Some(There::File(hash)), Some(was)) if hash == was)
+            {
+                return self.keep_changed(at, &replaced, undone);
+            }
+        }
+        for older in [replaced, self.on_its_way_back(at)] {
+            if there(&older) {
+                if !self.put_back(at, &older)? {
+                    self.leave(at, undone)?;
+                }
+                break;
+            }
+        }
         Ok(())
+    }
+
+    /// Moves a file out of its place to a free name, if it still has this hash. What was moved
+    /// has to be looked at again: a program can put another file there in between.
+    pub(super) fn move_out(&self, at: usize, to: &Path, hash: &str) -> anyhow::Result<MovedOut> {
+        let path = &self.files[at].path;
+        let file = self.root.join(path);
+        anyhow::ensure!(!there(to), "{} is there already", to.display());
+        no_link_on_the_way(&self.root, path)?;
+        let Some(held) = look(&file)? else {
+            return Ok(MovedOut::InUse);
+        };
+        if !matches!(&held.there, There::File(now) if now == hash) {
+            return Ok(MovedOut::Changed);
+        }
+        step()?;
+        let moved = patiently_blocking(
+            || no_link_on_the_way(&self.root, path),
+            || fs::rename(&file, to),
+        );
+        match moved {
+            Err(err) if is(&err, ErrorKind::NotFound) => Ok(MovedOut::Changed),
+            moved => moved.map(|()| MovedOut::Yes),
+        }
     }
 
     fn is_ours(&self, at: usize, there: &There) -> bool {
         matches!(there, There::File(hash) if *hash == self.files[at].sha256)
     }
 
-    /// Whether a file can go back to its place: the folder is still there, and nothing in it has
-    /// the name.
-    fn is_free(&self, at: usize) -> anyhow::Result<bool> {
-        let path = &self.files[at].path;
-        let file = self.root.join(path);
-        Ok(link_on_the_way(&self.root, path)?.is_none()
-            && file.parent().is_some_and(is_real_folder)
-            && matches!(state(&file)?, There::Nothing))
+    /// Where a copy of the older file is before it is back in place.
+    fn on_its_way_back(&self, at: usize) -> PathBuf {
+        self.waiting().join(format!("{at}.older"))
     }
 
     fn leave(&self, at: usize, undone: &mut FilesUndone) -> anyhow::Result<()> {
@@ -224,8 +294,8 @@ impl FilesUndo {
         add(&mut undone.left, placed.path.clone());
         let is_back = link_on_the_way(&self.root, &placed.path)?.is_none()
             && matches!(
-                (state(&self.root.join(&placed.path))?, &placed.was),
-                (There::File(hash), Some(was)) if hash == *was
+                (state(&self.root.join(&placed.path)), &placed.was),
+                (Ok(There::File(hash)), Some(was)) if hash == *was
             );
         if placed.was.is_some() && !is_back {
             add(&mut undone.kept, self.older(at));
@@ -233,63 +303,76 @@ impl FilesUndo {
         self.save(undone)
     }
 
-    fn put_back(
-        &self,
-        at: usize,
-        older: &Path,
-        file: &Path,
-        undone: &mut FilesUndone,
-    ) -> anyhow::Result<()> {
-        if !rename_while(older, file, || self.is_free(at))? {
-            self.leave(at, undone)?;
+    /// Puts a file into its place. `false` when that is taken by now, or its folder gone.
+    fn put_back(&self, at: usize, from: &Path) -> anyhow::Result<bool> {
+        let path = &self.files[at].path;
+        let file = self.root.join(path);
+        // A run cut off may have done it before.
+        if !is_same(from, &file)? {
+            if link_on_the_way(&self.root, path)?.is_some()
+                || !file.parent().is_some_and(is_real_folder)
+            {
+                return Ok(false);
+            }
+            step()?;
+            // A folder or a link to one has no hard links.
+            let links = self.has_links() && from.symlink_metadata()?.is_file();
+            let done = patiently_blocking(
+                || no_link_on_the_way(&self.root, path),
+                || put(from, &file, links),
+            );
+            match done {
+                Err(err) if is(&err, ErrorKind::AlreadyExists) || is(&err, ErrorKind::NotFound) => {
+                    return Ok(false);
+                }
+                done => done?,
+            }
+            step()?;
         }
-        Ok(())
+        // Only a second name by now, which `clear_waiting` finds if a program is at the file.
+        let _ = delete(from);
+        step()?;
+        Ok(true)
     }
 
     /// Puts back a file that was changed at the very moment it was taken out, or keeps it aside
     /// when its place is taken by now.
-    fn keep_changed(&self, at: usize, ours: &Path, undone: &mut FilesUndone) -> anyhow::Result<()> {
-        let path = &self.files[at].path;
-        if !rename_while(ours, &self.root.join(path), || self.is_free(at))? {
-            let copy = self.aside.join(format!("{at}.copying"));
-            let hash = copy_file(ours, &copy)?;
-            let is_copy = |there: There| matches!(there, There::File(now) if now == hash);
-            // A run cut off right here has copied it before.
-            let mut kept = None;
-            for changed in self.changed(at)? {
-                if is_copy(state(&changed)?) {
-                    kept = Some(changed);
-                }
-            }
-            let kept = match kept {
-                Some(kept) => kept,
-                None => {
-                    let mut n = 1;
-                    let mut kept = self.aside.join(format!("{at}.changed-{n}"));
-                    while kept.exists() {
-                        n += 1;
-                        kept = self.aside.join(format!("{at}.changed-{n}"));
-                    }
-                    patiently(|| fs::rename(&copy, &kept))?;
-                    kept
-                }
-            };
-            step()?;
-            add(&mut undone.kept, kept);
-            self.leave(at, undone)?;
-            let as_copied = || {
-                Ok(match state(ours)? {
-                    There::Nothing => true,
-                    there => is_copy(there),
-                })
-            };
-            anyhow::ensure!(
-                remove_while(ours, as_copied)?,
-                "{path} is still being written to"
-            );
-            return Ok(());
+    fn keep_changed(&self, at: usize, from: &Path, undone: &mut FilesUndone) -> anyhow::Result<()> {
+        if self.put_back(at, from)? {
+            return self.leave(at, undone);
         }
-        self.leave(at, undone)
+        // One that a program has open, or that is no file, stays, and so does the folder it is
+        // in, which `clear_waiting` names for it.
+        let Some(mut held) = look(from)? else {
+            return self.leave(at, undone);
+        };
+        let There::File(hash) = &held.there else {
+            return self.leave(at, undone);
+        };
+        // A run cut off right here has copied it before.
+        let mut kept = None;
+        for changed in self.changed(at)? {
+            if matches!(state(&changed)?, There::File(now) if now == *hash) {
+                kept = Some(changed);
+            }
+        }
+        let kept = match kept {
+            Some(kept) => kept,
+            None => {
+                let copy = self.aside.join(format!("{at}.copying"));
+                held.copy_to(&copy)?;
+                let kept = (1..)
+                    .map(|n| self.aside.join(format!("{at}.changed-{n}")))
+                    .find(|kept| !there(kept))
+                    .context("there is no name left")?;
+                patiently(|| fs::rename(&copy, &kept))?;
+                kept
+            }
+        };
+        step()?;
+        add(&mut undone.kept, kept);
+        self.leave(at, undone)?;
+        held.delete()
     }
 
     /// The versions of a file kept because they were changed while it was taken out.

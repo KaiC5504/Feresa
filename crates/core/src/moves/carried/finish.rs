@@ -8,9 +8,10 @@ use anyhow::Context;
 use feresa_protocol::MoveId;
 
 use super::disk::{
-    There, gone, link_on_the_way, names_in, numbered, patiently, remove_while, rename_while, state,
+    There, delete, gone, link_on_the_way, look, names_in, numbered, patiently, state,
 };
-use super::{BEGUN, FINISHED, FilesUndo, FilesUndone, OUTCOME, PLACING, TAKEN_OUT, step};
+use super::{BEGUN, FINISHED, FilesUndo, FilesUndone, LINKS, OUTCOME, PLACING, TAKEN_OUT, step};
+use crate::moves::exchange::put;
 use crate::store::is_id;
 
 /// Under the data folder, with a folder for each move.
@@ -119,27 +120,17 @@ impl FilesUndo {
             anyhow::bail!("{} is not a file any more", file.display());
         };
         for place in places(kept, path) {
-            match state(&place)? {
+            let there = look(&place)?
+                .with_context(|| format!("{} is open in another program", place.display()))?;
+            match &there.there {
                 There::Nothing => {
                     if let Some(folder) = place.parent() {
                         fs::create_dir_all(folder)?;
                     }
-                    let is_free = || Ok(matches!(state(&place)?, There::Nothing));
-                    let moved = rename_while(file, &place, is_free)
-                        .with_context(|| format!("keeping an older {path}"))?;
-                    anyhow::ensure!(moved, "{} was made just now", place.display());
-                    return Ok(());
+                    return patiently(|| put(file, &place, false))
+                        .with_context(|| format!("keeping an older {path}"));
                 }
-                There::File(there) if there == hash => {
-                    let is_there =
-                        || Ok(matches!(state(&place)?, There::File(there) if there == hash));
-                    anyhow::ensure!(
-                        remove_while(file, is_there)?,
-                        "{} was changed just now",
-                        place.display()
-                    );
-                    return Ok(());
-                }
+                There::File(there) if *there == hash => return delete(file),
                 _ => {}
             }
         }
@@ -154,7 +145,7 @@ impl FilesUndo {
             self.delete_aside(&format!("{at}.copying"))?;
         }
         self.delete_aside(&format!("{OUTCOME}.new"))?;
-        let marks = [PLACING, TAKEN_OUT, OUTCOME, FINISHED];
+        let marks = [LINKS, PLACING, TAKEN_OUT, OUTCOME, FINISHED];
         let mut others = names_in(&self.aside)?;
         others.retain(|name| !marks.iter().any(|mark| name == mark));
         if !others.is_empty() {
@@ -170,8 +161,7 @@ impl FilesUndo {
 
     fn delete_aside(&self, name: &str) -> anyhow::Result<()> {
         let file = self.aside.join(name);
-        patiently(|| gone(fs::remove_file(&file)))
-            .with_context(|| format!("deleting {}", file.display()))?;
+        delete(&file).with_context(|| format!("deleting {}", file.display()))?;
         step()
     }
 }
