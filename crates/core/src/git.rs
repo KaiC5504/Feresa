@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::io;
 use std::path::Path;
 use std::process::{ExitStatus, Output, Stdio};
@@ -6,7 +7,7 @@ use std::time::Duration;
 use anyhow::Context;
 use feresa_agents::spawn_alone;
 use feresa_protocol::GithubRepo;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Child;
 
 #[cfg(windows)]
@@ -102,14 +103,60 @@ pub(crate) async fn output_within(
     args: &[&str],
     limit: Duration,
 ) -> anyhow::Result<Output> {
-    let git = start(folder, args)?;
-    match tokio::time::timeout(limit, git.wait_with_output()).await {
+    let extra = Extra {
+        limit,
+        ..Extra::default()
+    };
+    output_with(folder, args, &extra).await
+}
+
+/// What a git command can be given besides its arguments.
+pub(crate) struct Extra<'a> {
+    pub limit: Duration,
+    pub stdin: &'a [u8],
+    pub env: &'a [(&'a str, &'a OsStr)],
+}
+
+impl Default for Extra<'_> {
+    fn default() -> Self {
+        Self {
+            limit: GIT_TIMEOUT,
+            stdin: &[],
+            env: &[],
+        }
+    }
+}
+
+pub(crate) async fn output_with(
+    folder: &Path,
+    args: &[&str],
+    extra: &Extra<'_>,
+) -> anyhow::Result<Output> {
+    let mut command = command(folder, args);
+    command.envs(extra.env.iter().copied());
+    if !extra.stdin.is_empty() {
+        command.stdin(Stdio::piped());
+    }
+    let mut git = spawn_alone(&mut command).context("cannot run git")?;
+    let stdin = git.stdin.take();
+    let feed = async {
+        if let Some(mut stdin) = stdin {
+            // A git that fails stops reading; its exit status and what it said tell why.
+            let _ = stdin.write_all(extra.stdin).await;
+        }
+    };
+    let both = async { tokio::join!(feed, git.wait_with_output()).1 };
+    match tokio::time::timeout(extra.limit, both).await {
         Ok(output) => output.context("cannot run git"),
-        Err(_) => Err(too_slow(args, limit)),
+        Err(_) => Err(too_slow(args, extra.limit)),
     }
 }
 
 fn start(folder: &Path, args: &[&str]) -> anyhow::Result<Child> {
+    spawn_alone(&mut command(folder, args)).context("cannot run git")
+}
+
+fn command(folder: &Path, args: &[&str]) -> tokio::process::Command {
     let mut git = tokio::process::Command::new("git");
     git.arg("-C")
         .arg(folder)
@@ -126,7 +173,7 @@ fn start(folder: &Path, args: &[&str]) -> anyhow::Result<Child> {
         .kill_on_drop(true);
     #[cfg(windows)]
     git.creation_flags(CREATE_NO_WINDOW);
-    spawn_alone(&mut git).context("cannot run git")
+    git
 }
 
 fn too_slow(args: &[&str], limit: Duration) -> anyhow::Error {
@@ -179,7 +226,7 @@ pub(crate) async fn run_up_to(
     Ok((printed, more))
 }
 
-fn succeeded(
+pub(crate) fn succeeded(
     folder: &Path,
     args: &[&str],
     status: ExitStatus,

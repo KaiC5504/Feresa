@@ -12,6 +12,8 @@ pub mod instance;
 pub mod issue_writer;
 pub mod live;
 pub mod mcp;
+#[doc(hidden)]
+pub mod moves;
 pub mod paths;
 mod prefs;
 pub mod router;

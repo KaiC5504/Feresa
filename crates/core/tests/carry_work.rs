@@ -1,0 +1,1406 @@
+//! A session's work in progress, packed in one repository and landed in another, over real git
+//! in temp folders.
+
+#![expect(
+    clippy::disallowed_methods,
+    reason = "in a test, a pipe end one of these takes only delays a child's exit"
+)]
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+use feresa_core::moves::work::{
+    Landed, Landing, LandingPlace, Work, WorkUndo, install, install_recording, pack, refuse_reason,
+    saved_as, set_up_project, tips, undo,
+};
+use feresa_protocol::SessionId;
+
+fn git_output(folder: &Path, args: &[&str]) -> Output {
+    let mut command = Command::new("git");
+    command
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+        .args(["-c", "protocol.file.allow=always"])
+        .args(["-c", "core.longpaths=true"])
+        .args(args)
+        .current_dir(folder)
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        )
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .stdin(Stdio::null());
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+    command.output().unwrap()
+}
+
+fn git(folder: &Path, args: &[&str]) -> String {
+    let output = git_output(folder, args);
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .trim_end()
+        .to_owned()
+}
+
+/// The machine's own git settings must not decide a test, and the code under test reads them.
+fn settle_config(repo: &Path, autocrlf: &str) {
+    git(repo, &["config", "core.autocrlf", autocrlf]);
+    git(repo, &["config", "core.excludesFile", ""]);
+}
+
+fn write(folder: &Path, path: &str, bytes: impl AsRef<[u8]>) {
+    let file = folder.join(path);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, bytes).unwrap();
+}
+
+fn commit_all(folder: &Path, message: &str) {
+    git(folder, &["add", "-A"]);
+    git(folder, &["commit", "-q", "-m", message]);
+}
+
+fn status(folder: &Path) -> Vec<String> {
+    let mut lines: Vec<_> = git(
+        folder,
+        &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+    )
+    .split('\0')
+    .map(str::to_owned)
+    .collect();
+    lines.sort();
+    lines
+}
+
+/// Every file with its bytes, git's own aside.
+fn files(folder: &Path) -> BTreeMap<String, Vec<u8>> {
+    fn walk(root: &Path, folder: &Path, into: &mut BTreeMap<String, Vec<u8>>) {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_name() == ".git" {
+                continue;
+            }
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                walk(root, &path, into);
+            } else {
+                let name = path.strip_prefix(root).unwrap().to_string_lossy();
+                into.insert(name.replace('\\', "/"), std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    let mut found = BTreeMap::new();
+    walk(folder, folder, &mut found);
+    found
+}
+
+/// Everything of a repository the owner would miss: refs, worktrees, files, index.
+fn snapshot(repo: &Path) -> (String, String, BTreeMap<String, Vec<u8>>, Vec<u8>, String) {
+    (
+        git(repo, &["for-each-ref"]),
+        git(repo, &["worktree", "list", "--porcelain"]),
+        files(repo.parent().unwrap()),
+        std::fs::read(repo.join(".git/index")).unwrap_or_default(),
+        std::fs::read_to_string(repo.join(".git/config")).unwrap(),
+    )
+}
+
+struct Devices {
+    dir: tempfile::TempDir,
+    pc: PathBuf,
+    laptop: PathBuf,
+}
+
+const S1: &str = "0197-s1";
+
+impl Devices {
+    /// One project on both, `main` checked out in each.
+    fn new() -> Self {
+        Self::with(|repo| write(repo, "readme.md", "hello\n"), "false", "false")
+    }
+
+    fn with(fill: impl Fn(&Path), pc_autocrlf: &str, laptop_autocrlf: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        let (pc, laptop) = (root.join("pc/app"), root.join("laptop/app"));
+        std::fs::create_dir_all(&pc).unwrap();
+        std::fs::create_dir_all(laptop.parent().unwrap()).unwrap();
+        git(&pc, &["init", "-q", "--initial-branch=main"]);
+        settle_config(&pc, pc_autocrlf);
+        fill(&pc);
+        commit_all(&pc, "first");
+        git(
+            &root,
+            &[
+                "-c",
+                &format!("core.autocrlf={laptop_autocrlf}"),
+                "clone",
+                "-q",
+                pc.to_str().unwrap(),
+                laptop.to_str().unwrap(),
+            ],
+        );
+        git(&laptop, &["remote", "remove", "origin"]);
+        settle_config(&laptop, laptop_autocrlf);
+        Self { dir, pc, laptop }
+    }
+
+    fn worktree(&self, branch: &str) -> PathBuf {
+        let folder = self
+            .pc
+            .parent()
+            .unwrap()
+            .join(".feresa-worktrees/app")
+            .join(branch);
+        git(
+            &self.pc,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                branch,
+                folder.to_str().unwrap(),
+            ],
+        );
+        folder
+    }
+
+    fn bundle(&self) -> PathBuf {
+        self.dir.path().join("work.bundle")
+    }
+
+    async fn send(&self, from: &Path, to: &Path) -> Work {
+        let known = tips(to).await.unwrap();
+        pack(from, &SessionId(S1.into()), &known, false, &self.bundle())
+            .await
+            .unwrap()
+    }
+
+    async fn land(&self, work: &Work, repo: &Path, place: LandingPlace) -> anyhow::Result<Landed> {
+        let to = Landing {
+            repo: repo.to_path_buf(),
+            place,
+        };
+        install(&self.bundle(), work, to).await
+    }
+
+    async fn move_new(&self, from: &Path, branch: &str) -> (Work, Landed) {
+        let work = self.send(from, &self.laptop).await;
+        let landed = self.land(&work, &self.laptop, new(branch)).await.unwrap();
+        (work, landed)
+    }
+}
+
+fn new(branch: &str) -> LandingPlace {
+    LandingPlace::New {
+        branch: branch.into(),
+    }
+}
+
+fn back(folder: &Path, last: &Work) -> LandingPlace {
+    LandingPlace::Back {
+        folder: folder.to_path_buf(),
+        last: last.clone(),
+    }
+}
+
+fn same_state(a: &Path, b: &Path) {
+    assert_eq!(status(a), status(b));
+    assert_eq!(files(a), files(b));
+    assert_eq!(
+        git(a, &["rev-parse", "HEAD"]),
+        git(b, &["rev-parse", "HEAD"])
+    );
+    assert_eq!(git(a, &["ls-files", "-s"]), git(b, &["ls-files", "-s"]));
+}
+
+fn every_state(folder: &Path) {
+    write(folder, "unpushed.txt", "committed here\n");
+    commit_all(folder, "unpushed");
+    write(folder, "staged.txt", "staged\n");
+    git(folder, &["add", "staged.txt"]);
+    write(folder, "both.txt", "staged version\n");
+    git(folder, &["add", "both.txt"]);
+    write(folder, "both.txt", "changed after staging\n");
+    std::fs::remove_file(folder.join("gone.txt")).unwrap();
+    git(folder, &["rm", "-q", "gone-staged.txt"]);
+    git(folder, &["mv", "old-name.txt", "new-name.txt"]);
+    write(folder, "changed.txt", "changed\n");
+    write(folder, "new.txt", "new\n");
+    write(folder, "sub/deep/new.bin", [0u8, 255, 13, 10, 0, 10]);
+    write(folder, "run.sh", "#!/bin/sh\n");
+    git(folder, &["add", "run.sh"]);
+    git(folder, &["update-index", "--chmod=+x", "run.sh"]);
+}
+
+fn starting_files(repo: &Path) {
+    for name in ["gone.txt", "gone-staged.txt", "old-name.txt", "changed.txt"] {
+        write(repo, name, format!("this is {name}\n").repeat(5));
+    }
+}
+
+#[tokio::test]
+async fn every_state_arrives_as_it_was() {
+    let devices = Devices::with(starting_files, "false", "false");
+    let session = devices.worktree("issue-1");
+    every_state(&session);
+    let (work, landed) = devices.move_new(&session, "issue-1").await;
+    assert_eq!(
+        (landed.branch.as_str(), landed.made_branch),
+        ("issue-1", true)
+    );
+    assert_eq!(work.branch, "issue-1");
+    same_state(&session, &landed.folder);
+    let said = git(&landed.folder, &["status", "--porcelain=v1"]);
+    for line in ["A  staged.txt", "AM both.txt", " D gone.txt", "?? new.txt"] {
+        assert!(said.lines().any(|l| l == line), "{line} is not in {said}");
+    }
+    assert!(git(&landed.folder, &["ls-files", "-s", "run.sh"]).starts_with("100755"));
+    assert!(landed.folder.ends_with(".feresa-worktrees/app/issue-1"));
+}
+
+#[tokio::test]
+async fn the_source_is_untouched() {
+    let devices = Devices::with(starting_files, "false", "false");
+    every_state(&devices.pc);
+    let index = devices.pc.join(".git/index");
+    let before = (
+        std::fs::read(&index).unwrap(),
+        git(&devices.pc, &["rev-parse", "HEAD", "main"]),
+        files(&devices.pc),
+        git(&devices.pc, &["stash", "list"]),
+    );
+    devices.send(&devices.pc, &devices.laptop).await;
+    let after = (
+        std::fs::read(&index).unwrap(),
+        git(&devices.pc, &["rev-parse", "HEAD", "main"]),
+        files(&devices.pc),
+        git(&devices.pc, &["stash", "list"]),
+    );
+    assert!(before == after);
+    assert_eq!(
+        git(&devices.pc, &["for-each-ref", "--format=%(refname)"]),
+        format!("refs/feresa/move/{S1}\nrefs/heads/main")
+    );
+}
+
+#[tokio::test]
+async fn a_change_gits_stat_cache_hides_arrives() {
+    let devices = Devices::with(|repo| write(repo, "a.txt", "aaaa\n"), "false", "false");
+    let earlier = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    let write_at_that_time = |text: &str| {
+        write(&devices.pc, "a.txt", text);
+        let file = std::fs::File::options()
+            .write(true)
+            .open(devices.pc.join("a.txt"))
+            .unwrap();
+        file.set_modified(earlier).unwrap();
+    };
+    write_at_that_time("aaaa\n");
+    git(&devices.pc, &["update-index", "--refresh"]);
+    write_at_that_time("bbbb\n");
+    assert_eq!(status(&devices.pc), [""], "git itself sees the change");
+    let (_, landed) = devices.move_new(&devices.pc, "main-from-pc").await;
+    assert_eq!(
+        std::fs::read(landed.folder.join("a.txt")).unwrap(),
+        b"bbbb\n"
+    );
+    assert_eq!(status(&landed.folder), ["", " M a.txt"]);
+}
+
+#[tokio::test]
+async fn files_marked_to_be_left_out_of_git_arrive_marked() {
+    let devices = Devices::with(
+        |repo| {
+            write(repo, ".gitignore", "*.log\n");
+            write(repo, "local.json", "{}\n");
+            write(repo, "quiet.json", "{}\n");
+            write(repo, "absent.json", "{}\n");
+        },
+        "false",
+        "false",
+    );
+    let pc = &devices.pc;
+    write(pc, "planned.txt", "planned\n");
+    write(pc, "forced.log", "forced\n");
+    git(pc, &["add", "-N", "planned.txt"]);
+    git(pc, &["add", "-N", "-f", "forced.log"]);
+    write(pc, "local.json", "{\"mine\":1}\n");
+    write(pc, "quiet.json", "{\"mine\":2}\n");
+    git(
+        pc,
+        &[
+            "update-index",
+            "--skip-worktree",
+            "local.json",
+            "absent.json",
+        ],
+    );
+    git(pc, &["update-index", "--assume-unchanged", "quiet.json"]);
+    std::fs::remove_file(pc.join("absent.json")).unwrap();
+
+    let (_, landed) = devices.move_new(pc, "main-from-pc").await;
+    let there = &landed.folder;
+    assert_eq!(status(there), ["", " A forced.log", " A planned.txt"]);
+    assert_eq!(status(there), status(pc));
+    for name in ["local.json", "quiet.json", "forced.log", "planned.txt"] {
+        assert_eq!(
+            std::fs::read(there.join(name)).unwrap(),
+            std::fs::read(pc.join(name)).unwrap()
+        );
+    }
+    assert_eq!(std::fs::read(there.join("absent.json")).unwrap(), b"{}\n");
+}
+
+#[tokio::test]
+async fn a_sparse_checkout_and_a_link_kept_as_a_file_arrive_whole() {
+    let devices = Devices::with(
+        |repo| {
+            write(repo, "in/a.txt", "a\n");
+            write(repo, "out/b.txt", "b\n");
+            write(repo, "in/target.txt", "in/a.txt");
+            let id = git(repo, &["hash-object", "-w", "in/target.txt"]);
+            git(repo, &["config", "core.symlinks", "false"]);
+            write(repo, "in/link", "in/a.txt");
+            let entry = format!("120000,{id},in/link");
+            git(repo, &["update-index", "--add", "--cacheinfo", &entry]);
+        },
+        "false",
+        "false",
+    );
+    git(&devices.laptop, &["config", "core.symlinks", "false"]);
+    git(&devices.laptop, &["sparse-checkout", "set", "in"]);
+    let (pc, laptop) = (&devices.pc, &devices.laptop);
+    git(pc, &["sparse-checkout", "set", "in"]);
+    write(pc, "in/a.txt", "changed\n");
+    assert!(!pc.join("out/b.txt").exists());
+    let (work, landed) = devices.move_new(pc, "main-from-pc").await;
+    assert_eq!(status(&landed.folder), ["", " M in/a.txt"]);
+    assert_eq!(
+        std::fs::read(landed.folder.join("out/b.txt")).unwrap(),
+        b"b\n"
+    );
+    let link = git(&landed.folder, &["ls-files", "-s", "in/link"]);
+    assert!(link.starts_with("120000"), "{link}");
+    assert!(saved_as(pc, &work).await.unwrap());
+    assert_eq!(status(laptop), [""]);
+}
+
+#[tokio::test]
+async fn odd_names_and_long_paths_arrive() {
+    let devices = Devices::new();
+    let session = devices.worktree("odd");
+    let deep = format!("{}/end.txt", ["a-folder-with-a-long-name"; 12].join("/"));
+    let names = [
+        "with space.txt",
+        " leading.txt",
+        "ünï cödé 文件.txt",
+        "-dash.txt",
+        "[glob]",
+        "#hash.txt",
+        "it's.txt",
+        deep.as_str(),
+    ];
+    for name in names {
+        write(&session, name, name);
+    }
+    git(&session, &["add", "-N", "--", "[glob]"]);
+    let (_, landed) = devices.move_new(&session, "odd").await;
+    assert!(landed.folder.join(&deep).to_string_lossy().len() > 260);
+    assert_eq!(files(&session), files(&landed.folder));
+    assert_eq!(status(&session), status(&landed.folder));
+    // Without this git there would take the long path for a deleted file.
+    assert_eq!(
+        git(&devices.laptop, &["config", "--local", "core.longpaths"]),
+        "true"
+    );
+    undo(&landed.undo).await.unwrap();
+    assert!(!landed.folder.exists());
+    let left = git_output(&devices.laptop, &["config", "--local", "core.longpaths"]);
+    assert_eq!(left.status.code(), Some(1));
+}
+
+#[tokio::test]
+async fn different_autocrlf_keeps_the_bytes() {
+    for (pc_setting, laptop_setting) in [("true", "false"), ("false", "true"), ("true", "true")] {
+        let devices = Devices::with(
+            |repo| {
+                write(repo, "clean.txt", "one\ntwo\n");
+                write(repo, "changed.txt", "one\ntwo\n");
+                write(
+                    repo,
+                    ".gitattributes",
+                    "*.bat text eol=crlf\n*.sh text eol=lf\n",
+                );
+                write(repo, "go.bat", "echo\r\n");
+                write(repo, "go.sh", "echo\n");
+            },
+            pc_setting,
+            laptop_setting,
+        );
+        let session = devices.worktree("eol");
+        write(&session, "changed.txt", "one\r\ntwo\r\nthree\n");
+        write(&session, "new-crlf.txt", "a\r\nb\r\n");
+        write(&session, "new-lf.txt", "a\nb\n");
+        write(&session, "staged.txt", "s\r\nt\r\n");
+        git(&session, &["add", "staged.txt"]);
+
+        let (_, landed) = devices.move_new(&session, "eol").await;
+        let why = format!("from {pc_setting} to {laptop_setting}");
+        assert_eq!(status(&session), status(&landed.folder), "{why}");
+        let (mut here, mut there) = (files(&session), files(&landed.folder));
+        if pc_setting == "true" && laptop_setting == "false" {
+            // Nothing unstaged in these on the PC, where git keeps them with Windows line ends.
+            // Those bytes would count as a change here, so they are checked out by this
+            // repository's own setting.
+            for name in ["clean.txt", "staged.txt", ".gitattributes"] {
+                let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
+                let (pc, laptop) = (here.remove(name).unwrap(), there.remove(name).unwrap());
+                assert_eq!(text(pc), text(laptop).replace('\n', "\r\n"), "{name}");
+            }
+        }
+        assert_eq!(here, there, "{why}");
+    }
+}
+
+#[tokio::test]
+async fn a_missing_project_is_set_up_whole() {
+    let devices = Devices::new();
+    let pc = &devices.pc;
+    git(pc, &["tag", "v1"]);
+    git(pc, &["tag", "-a", "v2", "-m", "two"]);
+    git(pc, &["branch", "other"]);
+    git(pc, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(pc, &["update-ref", "refs/remotes/origin/topic", "HEAD"]);
+    git(
+        pc,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    );
+    write(pc, "readme.md", "stashed\n");
+    git(pc, &["stash", "-q"]);
+    let session = devices.worktree("issue-2");
+    write(&session, "unsaved.txt", "unsaved\n");
+
+    let work = pack(
+        &session,
+        &SessionId(S1.into()),
+        &[],
+        true,
+        &devices.bundle(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(work.base.as_deref(), Some("origin/main"));
+    let project = devices.dir.path().join("new/place/app");
+    let origin = "https://github.com/acme/app.git";
+    set_up_project(&devices.bundle(), &project, Some(origin), Some("main"))
+        .await
+        .unwrap();
+    settle_config(&project, "true");
+    assert_eq!(
+        git(&project, &["for-each-ref", "--format=%(refname)"])
+            .lines()
+            .collect::<Vec<_>>(),
+        [
+            "refs/heads/issue-2",
+            "refs/heads/main",
+            "refs/heads/other",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+            "refs/remotes/origin/topic",
+            "refs/tags/v1",
+            "refs/tags/v2",
+        ]
+    );
+    assert_eq!(git(&project, &["remote", "get-url", "origin"]), origin);
+    assert_eq!(
+        git(&project, &["symbolic-ref", "refs/remotes/origin/HEAD"]),
+        "refs/remotes/origin/main"
+    );
+    assert_eq!(git(&project, &["symbolic-ref", "--short", "HEAD"]), "main");
+    assert_eq!(
+        git(&project, &["rev-parse", "--abbrev-ref", "main@{u}"]),
+        "origin/main"
+    );
+    assert_eq!(git(&project, &["status", "--porcelain"]), "");
+    assert_eq!(git(&project, &["stash", "list"]), "");
+    git(&project, &["fsck", "--connectivity-only"]);
+
+    let landed = devices.land(&work, &project, new("issue-2")).await.unwrap();
+    assert_eq!(
+        (landed.branch.as_str(), landed.made_branch),
+        ("issue-2", false)
+    );
+    assert_eq!(status(&session), status(&landed.folder));
+}
+
+#[tokio::test]
+async fn a_project_is_never_set_up_over_something() {
+    let devices = Devices::new();
+    pack(
+        &devices.pc,
+        &SessionId(S1.into()),
+        &[],
+        true,
+        &devices.bundle(),
+    )
+    .await
+    .unwrap();
+    let taken = devices.dir.path().join("taken");
+    write(&taken, "mine.txt", "mine");
+    assert!(
+        set_up_project(&devices.bundle(), &taken, None, None)
+            .await
+            .is_err()
+    );
+    assert_eq!(files(&taken).len(), 1);
+
+    let broken = devices.dir.path().join("broken.bundle");
+    std::fs::write(&broken, "not a bundle").unwrap();
+    let folder = devices.dir.path().join("fresh/app");
+    assert!(set_up_project(&broken, &folder, None, None).await.is_err());
+    assert!(!folder.exists());
+    std::fs::create_dir_all(&folder).unwrap();
+    assert!(set_up_project(&broken, &folder, None, None).await.is_err());
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn a_taken_or_diverged_branch_gets_a_number() {
+    let devices = Devices::new();
+    let session = devices.worktree("topic");
+    write(&session, "a.txt", "a\n");
+    commit_all(&session, "here");
+    let laptop = &devices.laptop;
+
+    // Diverged.
+    git(laptop, &["switch", "-q", "-c", "topic"]);
+    write(laptop, "b.txt", "b\n");
+    commit_all(laptop, "there");
+    git(laptop, &["switch", "-q", "main"]);
+    let theirs = git(laptop, &["rev-parse", "topic"]);
+    let (_, landed) = devices.move_new(&session, "topic").await;
+    assert_eq!(
+        (landed.branch.as_str(), landed.made_branch),
+        ("topic-2", true)
+    );
+    assert_eq!(git(laptop, &["rev-parse", "topic"]), theirs);
+    undo(&landed.undo).await.unwrap();
+
+    // Behind, but checked out.
+    git(laptop, &["switch", "-q", "topic"]);
+    git(laptop, &["reset", "-q", "--hard", "main"]);
+    let (_, landed) = devices.move_new(&session, "topic").await;
+    assert_eq!(landed.branch, "topic-2");
+    undo(&landed.undo).await.unwrap();
+
+    // Behind, and held by a rebase that has detached HEAD.
+    git(laptop, &["switch", "-q", "--detach"]);
+    std::fs::create_dir(laptop.join(".git/rebase-merge")).unwrap();
+    let (_, landed) = devices.move_new(&session, "topic").await;
+    assert_eq!(landed.branch, "topic-2");
+    undo(&landed.undo).await.unwrap();
+    std::fs::remove_dir(laptop.join(".git/rebase-merge")).unwrap();
+
+    // Ahead: the owner's newer commits stay on their branch.
+    git(
+        laptop,
+        &["fetch", "-q", devices.pc.to_str().unwrap(), "topic"],
+    );
+    git(laptop, &["update-ref", "refs/heads/topic", "FETCH_HEAD"]);
+    git(laptop, &["switch", "-q", "topic"]);
+    write(laptop, "c.txt", "c\n");
+    commit_all(laptop, "further");
+    git(laptop, &["switch", "-q", "main"]);
+    let (_, landed) = devices.move_new(&session, "topic").await;
+    assert_eq!(landed.branch, "topic-2");
+    undo(&landed.undo).await.unwrap();
+
+    // Another case, which Windows takes for the same branch.
+    let theirs = git(laptop, &["rev-parse", "topic"]);
+    git(laptop, &["branch", "-q", "-D", "topic"]);
+    git(laptop, &["branch", "Topic", &theirs]);
+    git(laptop, &["pack-refs", "--all"]);
+    let (_, landed) = devices.move_new(&session, "topic").await;
+    assert_eq!(landed.branch, "topic-2");
+    assert_eq!(git(laptop, &["rev-parse", "Topic"]), theirs);
+}
+
+#[tokio::test]
+async fn a_branch_behind_is_fast_forwarded() {
+    let devices = Devices::new();
+    git(&devices.laptop, &["branch", "topic"]);
+    let session = devices.worktree("topic");
+    write(&session, "a.txt", "a\n");
+    commit_all(&session, "more");
+    write(&session, "b.txt", "b\n");
+    let (work, landed) = devices.move_new(&session, "topic").await;
+    assert_eq!(
+        (landed.branch.as_str(), landed.made_branch),
+        ("topic", false)
+    );
+    assert_eq!(git(&devices.laptop, &["rev-parse", "topic"]), work.head);
+    same_state(&session, &landed.folder);
+}
+
+#[tokio::test]
+async fn a_folder_session_lands_on_main_from_pc() {
+    let devices = Devices::new();
+    write(&devices.pc, "loose.txt", "loose\n");
+    let before = files(&devices.laptop);
+    let (work, landed) = devices.move_new(&devices.pc, "main-from-pc").await;
+    assert_eq!(work.branch, "main");
+    assert_eq!(
+        (landed.branch.as_str(), landed.made_branch),
+        ("main-from-pc", true)
+    );
+    same_state(&devices.pc, &landed.folder);
+    assert_eq!(files(&devices.laptop), before);
+    assert_eq!(status(&devices.laptop), [""]);
+
+    // A name that is not the session's own is always a new branch, even where it could be
+    // fast-forwarded.
+    git(
+        &devices.laptop,
+        &[
+            "worktree",
+            "remove",
+            "--force",
+            landed.folder.to_str().unwrap(),
+        ],
+    );
+    write(&devices.pc, "more.txt", "more\n");
+    commit_all(&devices.pc, "more");
+    let (_, again) = devices.move_new(&devices.pc, "main-from-pc").await;
+    assert_eq!(again.branch, "main-from-pc-2");
+}
+
+/// Moves to the laptop, works there, and packs the way back.
+async fn there_and_worked(devices: &Devices, session: &Path, branch: &str) -> (Work, Work, Landed) {
+    let (last, landed) = devices.move_new(session, branch).await;
+    write(&landed.folder, "readme.md", "worked on there\n");
+    write(&landed.folder, "there.txt", "there\n");
+    commit_all(&landed.folder, "there");
+    write(&landed.folder, "there-unsaved.txt", "unsaved\n");
+    std::fs::remove_file(landed.folder.join("here.txt")).unwrap();
+    let work = devices.send(&landed.folder, &devices.pc).await;
+    (last, work, landed)
+}
+
+#[tokio::test]
+async fn moving_back_reuses_an_unchanged_place() {
+    let devices = Devices::new();
+    let session = devices.worktree("topic");
+    write(&session, "here.txt", "here\n");
+    let (last, work, there) = there_and_worked(&devices, &session, "topic").await;
+    let landed = devices
+        .land(&work, &devices.pc, back(&session, &last))
+        .await
+        .unwrap();
+    assert_eq!(landed.folder, session);
+    assert_eq!(
+        (landed.branch.as_str(), landed.made_branch),
+        ("topic", false)
+    );
+    same_state(&there.folder, &session);
+
+    // The project folder itself, on the branch it was on.
+    let devices = Devices::new();
+    write(&devices.pc, "here.txt", "here\n");
+    let (last, work, there) = there_and_worked(&devices, &devices.pc, "main-from-pc").await;
+    let landed = devices
+        .land(&work, &devices.pc, back(&devices.pc, &last))
+        .await
+        .unwrap();
+    assert_eq!(landed.folder, devices.pc);
+    assert_eq!(landed.branch, "main");
+    same_state(&there.folder, &devices.pc);
+}
+
+#[tokio::test]
+async fn moving_back_to_a_changed_place_is_left_alone() {
+    let devices = Devices::new();
+    let session = devices.worktree("topic");
+    write(&session, "here.txt", "here\n");
+    let (last, work, there) = there_and_worked(&devices, &session, "topic").await;
+    write(&session, "since.txt", "the owner worked here since\n");
+    let before = (
+        files(&session),
+        status(&session),
+        git(&session, &["rev-parse", "HEAD"]),
+    );
+    let landed = devices
+        .land(&work, &devices.pc, back(&session, &last))
+        .await
+        .unwrap();
+    assert_ne!(landed.folder, session);
+    assert_eq!(
+        (landed.branch.as_str(), landed.made_branch),
+        ("topic-2", true)
+    );
+    same_state(&there.folder, &landed.folder);
+    let after = (
+        files(&session),
+        status(&session),
+        git(&session, &["rev-parse", "HEAD"]),
+    );
+    assert_eq!(before, after);
+}
+
+#[tokio::test]
+async fn an_ignored_file_in_the_way_is_left_alone() {
+    let devices = Devices::with(
+        |repo| {
+            write(repo, "readme.md", "hello\n");
+            write(repo, ".gitignore", "*.env\n");
+        },
+        "false",
+        "false",
+    );
+    let session = devices.worktree("topic");
+    write(&session, "here.txt", "here\n");
+    write(&session, "my.env", "the owner's\n");
+    let (last, landed) = devices.move_new(&session, "topic").await;
+    write(&landed.folder, "my.env", "theirs\n");
+    git(&landed.folder, &["add", "-f", "my.env"]);
+    let work = devices.send(&landed.folder, &devices.pc).await;
+    let home = devices
+        .land(&work, &devices.pc, back(&session, &last))
+        .await
+        .unwrap();
+    assert_ne!(home.folder, session);
+    assert_eq!(
+        std::fs::read(session.join("my.env")).unwrap(),
+        b"the owner's\n"
+    );
+}
+
+#[tokio::test]
+async fn a_file_that_became_ignored_there_stays_here() {
+    let devices = Devices::with(|repo| write(repo, "my.env", "here\n"), "false", "false");
+    let session = devices.worktree("topic");
+    let (last, landed) = devices.move_new(&session, "topic").await;
+    git(&landed.folder, &["rm", "-q", "--cached", "my.env"]);
+    write(&landed.folder, ".gitignore", "*.env\n");
+    commit_all(&landed.folder, "ignore it");
+    let work = devices.send(&landed.folder, &devices.pc).await;
+    let home = devices
+        .land(&work, &devices.pc, back(&session, &last))
+        .await
+        .unwrap();
+    assert_eq!(home.folder, session);
+    assert_eq!(std::fs::read(session.join("my.env")).unwrap(), b"here\n");
+    assert_eq!(status(&session), [""]);
+}
+
+#[tokio::test]
+async fn undo_restores_a_fast_forwarded_branch_and_an_old_worktree() {
+    // A new worktree on a branch the laptop had.
+    let devices = Devices::with(starting_files, "false", "false");
+    git(&devices.laptop, &["branch", "topic"]);
+    let session = devices.worktree("topic");
+    every_state(&session);
+    let work = devices.send(&session, &devices.laptop).await;
+    let before = snapshot(&devices.laptop);
+    let landed = devices
+        .land(&work, &devices.laptop, new("topic"))
+        .await
+        .unwrap();
+    assert!(!landed.made_branch);
+    undo(&saved(&landed.undo)).await.unwrap();
+    assert!(before == snapshot(&devices.laptop));
+    assert!(
+        !devices
+            .laptop
+            .parent()
+            .unwrap()
+            .join(".feresa-worktrees")
+            .exists()
+    );
+    undo(&landed.undo).await.unwrap();
+    assert!(before == snapshot(&devices.laptop));
+
+    // A new branch goes again.
+    let landed = devices
+        .land(&work, &devices.laptop, new("fresh"))
+        .await
+        .unwrap();
+    assert!(landed.made_branch);
+    undo(&landed.undo).await.unwrap();
+    assert!(before == snapshot(&devices.laptop));
+
+    // An old worktree moved back into.
+    let landed = devices
+        .land(&work, &devices.laptop, new("topic"))
+        .await
+        .unwrap();
+    std::fs::remove_file(landed.folder.join("changed.txt")).unwrap();
+    write(&landed.folder, "both.txt", "worked on there\n");
+    write(&landed.folder, "extra/there.txt", "there\n");
+    git(&landed.folder, &["add", "-A"]);
+    git(&landed.folder, &["commit", "-q", "-m", "there"]);
+    write(&landed.folder, "loose.txt", "loose\n");
+    let home = devices.send(&landed.folder, &devices.pc).await;
+    let state = || {
+        (
+            files(&session),
+            status(&session),
+            git(&session, &["ls-files", "-s"]),
+            git(&devices.pc, &["for-each-ref"]),
+        )
+    };
+    let before = state();
+    let landed = devices
+        .land(&home, &devices.pc, back(&session, &work))
+        .await
+        .unwrap();
+    assert_eq!(landed.folder, session);
+    assert!(before != state());
+    undo(&saved(&landed.undo)).await.unwrap();
+    assert_eq!(before, state());
+    assert!(!session.join("extra").exists());
+    assert!(saved_as(&session, &work).await.unwrap());
+    undo(&landed.undo).await.unwrap();
+    assert_eq!(before, state());
+}
+
+/// The undo as it comes back from the file it was kept in.
+fn saved(undo: &WorkUndo) -> WorkUndo {
+    serde_json::from_str(&serde_json::to_string(undo).unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn undo_leaves_a_branch_the_owner_moved() {
+    let devices = Devices::new();
+    git(&devices.laptop, &["branch", "topic"]);
+    let session = devices.worktree("topic");
+    write(&session, "a.txt", "a\n");
+    commit_all(&session, "more");
+    let (_, landed) = devices.move_new(&session, "topic").await;
+    git(
+        &landed.folder,
+        &["commit", "-q", "--allow-empty", "-m", "the owner's"],
+    );
+    let theirs = git(&devices.laptop, &["rev-parse", "topic"]);
+    undo(&landed.undo).await.unwrap();
+    assert_eq!(git(&devices.laptop, &["rev-parse", "topic"]), theirs);
+}
+
+#[tokio::test]
+async fn undo_leaves_a_folder_the_owner_worked_in() {
+    let devices = Devices::new();
+    let session = devices.worktree("topic");
+    write(&session, "here.txt", "here\n");
+    let (last, work, landed) = there_and_worked(&devices, &session, "topic").await;
+    write(&landed.folder, "owner.txt", "the owner's\n");
+    let before = files(&landed.folder);
+    undo(&landed.undo).await.unwrap();
+    assert_eq!(files(&landed.folder), before);
+    git(&devices.laptop, &["rev-parse", "--verify", "topic"]);
+
+    let home = devices
+        .land(&work, &devices.pc, back(&session, &last))
+        .await
+        .unwrap();
+    write(&session, "owner.txt", "the owner's\n");
+    let before = files(&session);
+    undo(&home.undo).await.unwrap();
+    assert_eq!(files(&session), before);
+    assert_eq!(git(&session, &["rev-parse", "HEAD"]), work.head);
+}
+
+/// The record written before the first change is enough to put everything back, however far the
+/// landing came before the core died.
+#[tokio::test]
+async fn the_first_record_undoes_a_landing_cut_off_at_any_point() {
+    let devices = Devices::new();
+    let bundle = devices.bundle();
+    git(&devices.laptop, &["branch", "topic"]);
+    let session = devices.worktree("topic");
+    write(&session, "here.txt", "here\n");
+    commit_all(&session, "here");
+    write(&session, "loose.txt", "loose\n");
+    let work = devices.send(&session, &devices.laptop).await;
+    let before = snapshot(&devices.laptop);
+    let mut record = None;
+    let to = Landing {
+        repo: devices.laptop.clone(),
+        place: new("topic"),
+    };
+    let landed = install_recording(&bundle, &work, to, |undo| {
+        record = Some(undo.clone());
+        Ok(())
+    })
+    .await
+    .unwrap();
+    assert!(landed.folder.exists());
+    undo(&record.unwrap()).await.unwrap();
+    assert!(before == snapshot(&devices.laptop));
+
+    // Nothing has changed yet when the record cannot be written.
+    let to = Landing {
+        repo: devices.laptop.clone(),
+        place: new("topic"),
+    };
+    let refused = install_recording(&bundle, &work, to, |_| anyhow::bail!("disk full"));
+    assert!(refused.await.is_err());
+    assert!(before == snapshot(&devices.laptop));
+
+    // An old place, stopped with some files new, some old and one half written.
+    let landed = devices
+        .land(&work, &devices.laptop, new("topic"))
+        .await
+        .unwrap();
+    write(&landed.folder, "readme.md", "changed there\n");
+    write(&landed.folder, "new-there.txt", "new there\n");
+    std::fs::remove_file(landed.folder.join("loose.txt")).unwrap();
+    commit_all(&landed.folder, "there");
+    let home = devices.send(&landed.folder, &devices.pc).await;
+    let before = (
+        files(&session),
+        status(&session),
+        git(&devices.pc, &["for-each-ref"]),
+    );
+    let mut record = None;
+    let to = Landing {
+        repo: devices.pc.clone(),
+        place: back(&session, &work),
+    };
+    let stopped = install_recording(&bundle, &home, to, |undo| {
+        record = Some(undo.clone());
+        anyhow::bail!("stopped")
+    });
+    assert!(stopped.await.is_err());
+    write(&session, "readme.md", "changed th");
+    write(&session, "new-there.txt", "new there\n");
+    undo(&record.unwrap()).await.unwrap();
+    let after = (files(&session), status(&session));
+    assert_eq!((before.0, before.1), after);
+    assert_eq!(git(&devices.pc, &["rev-parse", "topic"]), work.head);
+}
+
+/// The owner can be at work in the old place when the session comes back to it.
+#[tokio::test]
+async fn a_file_changed_while_landing_keeps_the_change() {
+    let devices = Devices::new();
+    let bundle = devices.bundle();
+    let session = devices.worktree("topic");
+    write(&session, "here.txt", "here\n");
+    let (last, work, _) = there_and_worked(&devices, &session, "topic").await;
+    for path in ["readme.md", "there.txt"] {
+        let to = Landing {
+            repo: devices.pc.clone(),
+            place: back(&session, &last),
+        };
+        let before = files(&session);
+        let edit = |_: &WorkUndo| {
+            write(&session, path, "the owner's\n");
+            Ok(())
+        };
+        assert!(install_recording(&bundle, &work, to, edit).await.is_err());
+        let mut now = files(&session);
+        assert_eq!(
+            now.insert(path.into(), Vec::new()).unwrap(),
+            b"the owner's\n"
+        );
+        let mut expected = before.clone();
+        expected.insert(path.into(), Vec::new());
+        assert_eq!(now, expected);
+        assert_eq!(git(&session, &["rev-parse", "HEAD"]), last.head);
+        match before.get(path) {
+            Some(bytes) => write(&session, path, bytes),
+            None => std::fs::remove_file(session.join(path)).unwrap(),
+        }
+        assert!(saved_as(&session, &last).await.unwrap());
+    }
+}
+
+/// The core can die before a landing's first change, and the undo then come much later.
+#[tokio::test]
+async fn an_undo_of_a_landing_that_never_began_touches_nothing_made_since() {
+    let devices = Devices::new();
+    let bundle = devices.bundle();
+    let session = devices.worktree("topic");
+    write(&session, "here.txt", "here\n");
+    let (last, work, _) = there_and_worked(&devices, &session, "topic").await;
+    let stopped_before = async |repo: &Path, place: LandingPlace| {
+        let mut record = None;
+        let to = Landing {
+            repo: repo.to_path_buf(),
+            place,
+        };
+        let stop = |undo: &WorkUndo| {
+            record = Some(undo.clone());
+            anyhow::bail!("stopped")
+        };
+        assert!(install_recording(&bundle, &work, to, stop).await.is_err());
+        record.unwrap()
+    };
+
+    let record = stopped_before(&devices.pc, new("fresh")).await;
+    let taken = devices.worktree("fresh");
+    write(&taken, "mine.txt", "mine\n");
+    undo(&record).await.unwrap();
+    assert_eq!(files(&taken)["mine.txt"], b"mine\n");
+    assert_eq!(status(&taken), ["", "?? mine.txt"]);
+
+    let record = stopped_before(&devices.pc, back(&session, &last)).await;
+    write(&session, "readme.md", "the owner's\n");
+    git(&session, &["add", "readme.md"]);
+    let before = (files(&session), status(&session));
+    undo(&record).await.unwrap();
+    assert_eq!((files(&session), status(&session)), before);
+}
+
+#[tokio::test]
+async fn a_failed_landing_leaves_nothing() {
+    let devices = Devices::new();
+    let session = devices.worktree("topic");
+    write(&session, "here.txt", "here\n");
+    let mut work = devices.send(&session, &devices.laptop).await;
+    let before = snapshot(&devices.laptop);
+    work.head = work.staged.clone();
+    assert!(
+        devices
+            .land(&work, &devices.laptop, new("topic"))
+            .await
+            .is_err()
+    );
+    assert!(before == snapshot(&devices.laptop));
+
+    // A bundle that needs commits the laptop does not have.
+    write(&session, "here.txt", "again\n");
+    commit_all(&session, "more");
+    let known = tips(&devices.pc).await.unwrap();
+    let work = pack(
+        &session,
+        &SessionId(S1.into()),
+        &known,
+        false,
+        &devices.bundle(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        devices
+            .land(&work, &devices.laptop, new("topic"))
+            .await
+            .is_err()
+    );
+    assert!(before == snapshot(&devices.laptop));
+}
+
+#[tokio::test]
+async fn a_shallow_clone_there_still_gets_everything() {
+    let devices = Devices::new();
+    let session = devices.worktree("topic");
+    write(&devices.pc, "later.txt", "later\n");
+    commit_all(&devices.pc, "later");
+    write(&session, "a.txt", "a\n");
+    let shallow = devices.dir.path().join("shallow/app");
+    std::fs::create_dir_all(shallow.parent().unwrap()).unwrap();
+    let url = format!(
+        "file:///{}",
+        devices.pc.to_string_lossy().replace('\\', "/")
+    );
+    git(
+        devices.dir.path(),
+        &["clone", "-q", "--depth=1", &url, shallow.to_str().unwrap()],
+    );
+    settle_config(&shallow, "false");
+    assert_eq!(tips(&shallow).await.unwrap(), Vec::<String>::new());
+    let work = devices.send(&session, &shallow).await;
+    let landed = devices.land(&work, &shallow, new("topic")).await.unwrap();
+    same_state(&session, &landed.folder);
+}
+
+#[tokio::test]
+async fn an_unchanged_folder_is_saved_as() {
+    let devices = Devices::with(starting_files, "true", "false");
+    let session = devices.worktree("topic");
+    every_state(&session);
+    let work = devices.send(&session, &devices.laptop).await;
+    assert!(saved_as(&session, &work).await.unwrap());
+    // Git reading the folder, or a file written again as it was, changes nothing.
+    git(&session, &["update-index", "-q", "--refresh"]);
+    let new = std::fs::read(session.join("new.txt")).unwrap();
+    write(&session, "new.txt", new);
+    assert!(saved_as(&session, &work).await.unwrap());
+}
+
+async fn changed_since(change: impl Fn(&Path)) {
+    let devices = Devices::with(starting_files, "false", "false");
+    let session = devices.worktree("topic");
+    write(&session, "changed.txt", "unstaged\n");
+    let work = devices.send(&session, &devices.laptop).await;
+    assert!(saved_as(&session, &work).await.unwrap());
+    change(&session);
+    assert!(!saved_as(&session, &work).await.unwrap());
+}
+
+#[tokio::test]
+async fn a_new_commit_is_not_saved_as() {
+    changed_since(|folder| {
+        git(folder, &["commit", "-q", "--allow-empty", "-m", "new"]);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_changed_file_is_not_saved_as() {
+    changed_since(|folder| write(folder, "gone.txt", "changed\n")).await;
+}
+
+#[tokio::test]
+async fn a_new_file_is_not_saved_as() {
+    changed_since(|folder| write(folder, "new.txt", "new\n")).await;
+}
+
+#[tokio::test]
+async fn a_staged_change_is_not_saved_as() {
+    changed_since(|folder| {
+        git(folder, &["add", "changed.txt"]);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn another_branch_a_merge_and_a_missing_folder_are_not_saved_as() {
+    changed_since(|folder| {
+        git(folder, &["switch", "-q", "-c", "elsewhere"]);
+    })
+    .await;
+    changed_since(|folder| {
+        let git_dir = git(folder, &["rev-parse", "--absolute-git-dir"]);
+        let head = git(folder, &["rev-parse", "HEAD"]);
+        std::fs::write(Path::new(&git_dir).join("MERGE_HEAD"), head).unwrap();
+    })
+    .await;
+    changed_since(|folder| std::fs::remove_dir_all(folder).unwrap()).await;
+}
+
+/// The sentence a folder is refused with, after `spoil`; nothing is refused before it, and
+/// packing refuses with the same words.
+async fn refused(spoil: impl Fn(&Devices)) -> String {
+    let devices = Devices::new();
+    assert_eq!(refuse_reason(&devices.pc).await.unwrap(), None);
+    spoil(&devices);
+    let reason = refuse_reason(&devices.pc).await.unwrap().unwrap();
+    let err = pack(
+        &devices.pc,
+        &SessionId(S1.into()),
+        &[],
+        false,
+        &devices.bundle(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.to_string(), reason);
+    reason
+}
+
+fn names(reason: &str, words: &[&str]) {
+    for word in words {
+        assert!(reason.contains(word), "{word:?} is not in {reason:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_submodule_is_refused() {
+    let reason = refused(|devices| {
+        let other = devices.laptop.to_str().unwrap();
+        git(
+            &devices.pc,
+            &["submodule", "add", "-q", other, "libs/thing"],
+        );
+        commit_all(&devices.pc, "submodule");
+    })
+    .await;
+    names(&reason, &["submodule", "libs/thing"]);
+}
+
+#[tokio::test]
+async fn git_lfs_is_refused() {
+    let reason = refused(|devices| {
+        write(
+            &devices.pc,
+            "art/.gitattributes",
+            "*.psd filter=lfs diff=lfs -text\n",
+        );
+    })
+    .await;
+    names(&reason, &["Git LFS"]);
+}
+
+#[tokio::test]
+async fn a_nested_repository_is_refused() {
+    let reason = refused(|devices| {
+        let inner = devices.pc.join("tools/inner");
+        std::fs::create_dir_all(&inner).unwrap();
+        git(&inner, &["init", "-q"]);
+    })
+    .await;
+    names(&reason, &["another repository", "tools/inner"]);
+
+    // One made around files the project already has is easy to miss.
+    let reason = refused(|devices| {
+        write(&devices.pc, "vendor/a.txt", "a\n");
+        commit_all(&devices.pc, "vendor");
+        git(&devices.pc.join("vendor"), &["init", "-q"]);
+    })
+    .await;
+    names(&reason, &["another repository", "vendor"]);
+}
+
+#[tokio::test]
+async fn a_shallow_clone_is_refused() {
+    let reason = refused(|devices| {
+        write(&devices.pc, "b.txt", "b\n");
+        commit_all(&devices.pc, "second");
+        let head = git(&devices.pc, &["rev-parse", "HEAD"]);
+        std::fs::write(devices.pc.join(".git/shallow"), format!("{head}\n")).unwrap();
+    })
+    .await;
+    names(&reason, &["shallow"]);
+}
+
+#[tokio::test]
+async fn a_partial_clone_is_refused() {
+    let reason = refused(|devices| {
+        git(&devices.pc, &["config", "remote.origin.promisor", "true"]);
+    })
+    .await;
+    names(&reason, &["partial"]);
+}
+
+#[tokio::test]
+async fn a_detached_head_is_refused() {
+    let reason = refused(|devices| {
+        git(&devices.pc, &["switch", "-q", "--detach"]);
+    })
+    .await;
+    names(&reason, &["not on a branch"]);
+}
+
+/// Two branches that change one line.
+fn conflicting(repo: &Path) {
+    git(repo, &["switch", "-q", "-c", "other"]);
+    write(repo, "readme.md", "other\n");
+    commit_all(repo, "other");
+    git(repo, &["switch", "-q", "main"]);
+    write(repo, "readme.md", "main\n");
+    commit_all(repo, "main");
+}
+
+#[tokio::test]
+async fn something_unfinished_is_refused() {
+    for (args, name) in [
+        (&["merge", "other"][..], "merge"),
+        (&["rebase", "other"], "rebase"),
+        (&["cherry-pick", "other"], "cherry-pick"),
+        (&["revert", "HEAD~1"], "revert"),
+        (&["bisect", "start"], "bisect"),
+    ] {
+        let reason = refused(|devices| {
+            conflicting(&devices.pc);
+            git_output(&devices.pc, args);
+        })
+        .await;
+        names(&reason, &[name, "not finished"]);
+    }
+}
+
+#[tokio::test]
+async fn unresolved_conflicts_are_refused() {
+    let reason = refused(|devices| {
+        write(&devices.pc, "readme.md", "stashed\n");
+        git(&devices.pc, &["stash", "-q"]);
+        write(&devices.pc, "readme.md", "since\n");
+        commit_all(&devices.pc, "since");
+        git_output(&devices.pc, &["stash", "pop"]);
+    })
+    .await;
+    names(&reason, &["conflict", "readme.md"]);
+}
+
+#[tokio::test]
+async fn a_repository_without_commits_and_a_plain_folder_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let reason = refuse_reason(dir.path()).await.unwrap().unwrap();
+    names(&reason, &["not a git repository"]);
+    git(dir.path(), &["init", "-q"]);
+    write(dir.path(), "a.txt", "a");
+    let reason = refuse_reason(dir.path()).await.unwrap().unwrap();
+    names(&reason, &["no commits"]);
+}
+
+#[tokio::test]
+async fn a_signing_key_git_would_take_is_refused() {
+    let reason = refused(|devices| write(&devices.pc, "ios/AuthKey.P8", "secret")).await;
+    names(&reason, &["ios/AuthKey.P8", "signing key"]);
+    let reason = refused(|devices| {
+        write(&devices.pc, "cert.pem", "secret");
+        git(&devices.pc, &["add", "cert.pem"]);
+    })
+    .await;
+    names(&reason, &["cert.pem"]);
+
+    // Ignored, or already part of the project's history, it is no reason to refuse.
+    let devices = Devices::with(
+        |repo| {
+            write(repo, "tests/fixture.pem", "public");
+            write(repo, ".gitignore", "*.p8\n");
+        },
+        "false",
+        "false",
+    );
+    write(&devices.pc, "AuthKey.p8", "secret");
+    assert_eq!(refuse_reason(&devices.pc).await.unwrap(), None);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_file_windows_reserves_the_name_of_is_refused() {
+    let reason = refused(|devices| {
+        // What `> nul` in Git Bash leaves behind.
+        let folder = devices.pc.to_string_lossy().replace('/', "\\");
+        let path = format!(r"\\?\{folder}\nul");
+        std::fs::write(path, "x").unwrap();
+    })
+    .await;
+    names(&reason, &["nul"]);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_link_to_a_folder_elsewhere_is_refused() {
+    let reason = refused(|devices| {
+        write(&devices.laptop, "elsewhere/secret.txt", "secret");
+        let made = Command::new("cmd")
+            .args(["/C", "mklink", "/J", "linked"])
+            .arg(
+                devices
+                    .laptop
+                    .join("elsewhere")
+                    .to_string_lossy()
+                    .replace('/', "\\"),
+            )
+            .current_dir(&devices.pc)
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+    })
+    .await;
+    names(&reason, &["linked", "link"]);
+}
