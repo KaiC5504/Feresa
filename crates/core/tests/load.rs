@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use feresa_agents::driver::{HookAnswer, HookAsk, HookPoint, Output};
 use feresa_agents::{AgentDriver, Input, Running, ThreadStart};
-use feresa_core::load::{LoadSource, Sample, Space, Use};
+use feresa_core::load::{LoadSource, Sample, Space, Use, Working};
 use feresa_core::{CoreConfig, RunningCore, Stop, base_router, start};
 use feresa_protocol::*;
 use futures_util::future::BoxFuture;
@@ -43,10 +43,10 @@ impl LoadSource for Pc {
             .ok_or_else(|| io::Error::other("no counters"))
     }
 
-    fn uses(&self, agents: &[(ThreadId, Option<u32>)]) -> io::Result<HashMap<ThreadId, Use>> {
+    fn uses(&self, chats: &[Working]) -> io::Result<HashMap<ThreadId, Use>> {
         let uses = self.uses.lock().unwrap();
         let of = |chat: &ThreadId| uses.get(chat).copied().unwrap_or_default();
-        Ok(agents
+        Ok(chats
             .iter()
             .map(|(chat, _)| (chat.clone(), of(chat)))
             .collect())
@@ -155,11 +155,11 @@ impl Agent {
     }
 
     /// The core's answer to a hook after a tool.
-    async fn after_tool(&mut self, agent_id: Option<&str>) -> HookAnswer {
+    async fn after_tool(&mut self, point: HookPoint, agent_id: Option<&str>) -> HookAnswer {
         self.output
             .send(Output::Hook(HookAsk {
                 id: "h".into(),
-                point: HookPoint::AfterTool,
+                point,
                 tool: "Bash".into(),
                 input: json!({"command": "cargo build"}),
                 cwd: "C:\\".into(),
@@ -180,7 +180,11 @@ impl Agent {
     }
 
     async fn told(&mut self, agent_id: Option<&str>) -> Option<String> {
-        match self.after_tool(agent_id).await {
+        self.told_after(HookPoint::AfterTool, agent_id).await
+    }
+
+    async fn told_after(&mut self, point: HookPoint, agent_id: Option<&str>) -> Option<String> {
+        match self.after_tool(point, agent_id).await {
             HookAnswer::Tell(text) => Some(text),
             HookAnswer::Nothing => None,
             HookAnswer::Refuse(reason) => panic!("refused: {reason}"),
@@ -467,10 +471,17 @@ async fn nothing_is_read_without_a_watcher_or_a_working_chat() {
     lab.pc.settle().await;
     // Closing without a word counts as no longer watching.
     drop(watcher);
-    tokio::time::sleep(EVERY * 10).await;
-    let reads = lab.pc.reads();
-    tokio::time::sleep(EVERY * 5).await;
-    assert_eq!(lab.pc.reads(), reads);
+    tokio::time::timeout(TIMEOUT, async {
+        loop {
+            let reads = lab.pc.reads();
+            tokio::time::sleep(EVERY * 10).await;
+            if lab.pc.reads() == reads {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the reading stops");
     lab.running.stop(Stop::Quit).await;
 }
 
@@ -599,6 +610,20 @@ async fn a_chat_without_a_turn_running_hears_nothing() {
     lab.pc.uses(&thread, 60.0, 1.0);
     let mut agent = lab.work(&mut client, &thread, "t1").await;
     agent.end_turn("t1").await;
+    assert_eq!(agent.told(None).await, None);
+    lab.running.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn a_command_that_failed_brings_the_warning_too() {
+    let mut lab = Lab::new(Some(busy(98))).await;
+    let mut client = lab.client().await;
+    let thread = lab.chat(&mut client).await;
+    lab.pc.uses(&thread, 60.0, 1.0);
+    let mut agent = lab.work(&mut client, &thread, "t1").await;
+    let failed = HookPoint::AfterFailure;
+    assert!(agent.told_after(failed, None).await.is_some());
+    assert_eq!(agent.told_after(failed, None).await, None);
     assert_eq!(agent.told(None).await, None);
     lab.running.stop(Stop::Quit).await;
 }

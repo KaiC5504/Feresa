@@ -36,11 +36,15 @@ pub fn reply_error(request_id: &str, error: &str) -> String {
 
 const BEFORE_SHELL: &str = "before-shell";
 const AFTER_TOOL: &str = "after-tool";
+const AFTER_FAILURE: &str = "after-failure";
+/// The tools that can start something heavy.
+const HEAVY_TOOLS: &str = "Bash|PowerShell|Agent|Task";
 
 pub fn hook_point(callback_id: &str) -> Option<HookPoint> {
     match callback_id {
         BEFORE_SHELL => Some(HookPoint::BeforeShell),
         AFTER_TOOL => Some(HookPoint::AfterTool),
+        AFTER_FAILURE => Some(HookPoint::AfterFailure),
         _ => None,
     }
 }
@@ -50,6 +54,7 @@ pub fn hook_output(point: HookPoint, answer: &HookAnswer) -> Value {
     let event = match point {
         HookPoint::BeforeShell => "PreToolUse",
         HookPoint::AfterTool => "PostToolUse",
+        HookPoint::AfterFailure => "PostToolUseFailure",
     };
     match (answer, point) {
         (HookAnswer::Tell(text), _) => json!({"hookSpecificOutput": {
@@ -99,8 +104,14 @@ pub fn initialize() -> Value {
                 "timeout": 30,
             }],
             "PostToolUse": [{
-                "matcher": "Bash|PowerShell|Agent|Task",
+                "matcher": HEAVY_TOOLS,
                 "hookCallbackIds": [AFTER_TOOL],
+                "timeout": 2,
+            }],
+            // `PostToolUse` leaves out a command that failed, such as a red test run.
+            "PostToolUseFailure": [{
+                "matcher": HEAVY_TOOLS,
+                "hookCallbackIds": [AFTER_FAILURE],
                 "timeout": 2,
             }],
         },

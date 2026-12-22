@@ -420,6 +420,6 @@ pub struct Drive {
     pub letter: String,
     pub free: u64,
     pub total: u64,
-    /// So little space is left that working Claudes are told.
+    /// So little space is left that it needs attention.
     pub low: bool,
 }

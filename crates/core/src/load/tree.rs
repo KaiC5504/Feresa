@@ -4,21 +4,30 @@ use std::collections::HashMap;
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 
-use windows_sys::Win32::Foundation::{FILETIME, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{FILETIME, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+use windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 use windows_sys::Win32::System::Threading::{
     GetPriorityClass, GetProcessTimes, OpenProcess, PROCESS_ACCESS_RIGHTS,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION, SetPriorityClass,
 };
 
-/// Every process, by the id of the one that started it.
-pub(super) struct Tree(HashMap<u32, Vec<u32>>);
+/// A process for good: its id, which Windows gives out again, and when it started.
+pub(super) type Key = (u32, u64);
+
+/// Every process at one moment, with the one that started it.
+pub(super) struct Tree {
+    at: u64,
+    parents: HashMap<u32, u32>,
+    children: HashMap<u32, Vec<u32>>,
+}
 
 impl Tree {
     pub fn read() -> io::Result<Tree> {
+        let at = clock();
         // SAFETY: plain call; the result is checked before use and owned right after.
         let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
         if raw == INVALID_HANDLE_VALUE {
@@ -30,10 +39,12 @@ impl Tree {
             dwSize: size_of::<PROCESSENTRY32W>() as u32,
             ..Default::default()
         };
+        let mut parents = HashMap::new();
         let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
         // SAFETY: the snapshot is open and `entry` carries its own size.
         let mut more = unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut entry) } != 0;
         while more {
+            parents.insert(entry.th32ProcessID, entry.th32ParentProcessID);
             children
                 .entry(entry.th32ParentProcessID)
                 .or_default()
@@ -41,29 +52,35 @@ impl Tree {
             // SAFETY: as above.
             more = unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) } != 0;
         }
-        Ok(Tree(children))
+        Ok(Tree {
+            at,
+            parents,
+            children,
+        })
     }
 
-    /// What `parent` started that still runs. Windows gives ids out again, so one older than its
-    /// parent belongs to another process that had the parent's id.
-    pub fn children(&self, parent: u32, started: u64) -> Vec<Process> {
-        let ids = self.0.get(&parent).map_or(&[][..], Vec::as_slice);
+    /// The id a process was started from, whether or not that one still runs.
+    pub fn parent(&self, id: u32) -> Option<u32> {
+        self.parents.get(&id).copied()
+    }
+
+    /// What `parent` started that still runs. One older than its parent belongs to another process
+    /// that had the parent's id, and one newer than the tree has taken the id of an ended one.
+    fn children(&self, (parent, started): Key) -> Vec<Process> {
+        let ids = self.children.get(&parent).map_or(&[][..], Vec::as_slice);
         ids.iter()
             .filter(|&&id| id != parent)
             .filter_map(|&id| Process::open(id))
-            .filter(|child| child.started >= started)
+            .filter(|child| (started..=self.at).contains(&child.started))
             .collect()
     }
 
     /// Everything `root` started, and what that started in turn.
-    pub fn under(&self, root: u32) -> Vec<Process> {
-        let Some(root) = Process::open(root) else {
-            return Vec::new();
-        };
-        let mut found = self.children(root.id, root.started);
+    pub fn under(&self, root: Key) -> Vec<Process> {
+        let mut found = self.children(root);
         let mut at = 0;
         while at < found.len() {
-            let children = self.children(found[at].id, found[at].started);
+            let children = self.children(found[at].key());
             found.extend(children);
             at += 1;
         }
@@ -85,23 +102,29 @@ impl Process {
     /// `None` for one that has ended or that this program may not look at.
     pub fn open(id: u32) -> Option<Process> {
         let handle = open(id, PROCESS_QUERY_LIMITED_INFORMATION)?;
-        let [mut started, mut ended, mut kernel, mut user] = [FILETIME::default(); 4];
-        // SAFETY: the handle is open with the right asked for; the out pointers are live.
-        let ok = unsafe {
-            GetProcessTimes(
-                handle.as_raw_handle(),
-                &mut started,
-                &mut ended,
-                &mut kernel,
-                &mut user,
-            )
-        };
-        (ok != 0).then(|| Process {
+        let (started, _, cpu) = times(&handle)?;
+        Some(Process {
             id,
-            started: ticks(started),
-            cpu: ticks(kernel) + ticks(user),
+            started,
+            cpu,
             handle,
         })
+    }
+
+    pub fn key(&self) -> Key {
+        (self.id, self.started)
+    }
+
+    pub fn cpu_now(&self) -> Option<u64> {
+        times(&self.handle).map(|(_, _, cpu)| cpu)
+    }
+
+    pub fn running(&self) -> bool {
+        times(&self.handle).is_some_and(|(_, ended, _)| ended == 0)
+    }
+
+    pub fn raw(&self) -> HANDLE {
+        self.handle.as_raw_handle()
     }
 
     /// Memory it holds, in bytes.
@@ -134,11 +157,35 @@ impl Process {
     }
 }
 
-fn open(id: u32, rights: PROCESS_ACCESS_RIGHTS) -> Option<OwnedHandle> {
+/// When it started and ended, 0 while it runs, and its CPU time.
+fn times(process: &OwnedHandle) -> Option<(u64, u64, u64)> {
+    let [mut started, mut ended, mut kernel, mut user] = [FILETIME::default(); 4];
+    // SAFETY: the handle is open with the right this needs; the out pointers are live.
+    let ok = unsafe {
+        GetProcessTimes(
+            process.as_raw_handle(),
+            &mut started,
+            &mut ended,
+            &mut kernel,
+            &mut user,
+        )
+    };
+    (ok != 0).then(|| (ticks(started), ticks(ended), ticks(kernel) + ticks(user)))
+}
+
+pub(super) fn open(id: u32, rights: PROCESS_ACCESS_RIGHTS) -> Option<OwnedHandle> {
     // SAFETY: plain call with no pointers; a null result is checked below.
     let raw = unsafe { OpenProcess(rights, 0, id) };
     // SAFETY: `raw` is a handle just opened here and owned by nothing else.
     (!raw.is_null()).then(|| unsafe { OwnedHandle::from_raw_handle(raw) })
+}
+
+/// Now, by the clock Windows stamps a process's start with.
+pub(super) fn clock() -> u64 {
+    let mut now = FILETIME::default();
+    // SAFETY: the out pointer is live.
+    unsafe { GetSystemTimeAsFileTime(&mut now) };
+    ticks(now)
 }
 
 pub(super) fn ticks(time: FILETIME) -> u64 {
@@ -156,6 +203,11 @@ pub(super) mod tests {
     use std::time::Duration;
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    pub const WAIT: &str = "ping -n 30 127.0.0.1";
+    /// Runs a command alone for some seconds, then one whose own parent ends at once.
+    pub const ORPHAN: &str =
+        "ping -n 4 127.0.0.1 & cmd /d /c start /b ping -n 30 127.0.0.1 & ping -n 30 127.0.0.1";
 
     /// A `cmd` standing for an agent, running `script`; its tree ends with it.
     pub struct Agent(Child);

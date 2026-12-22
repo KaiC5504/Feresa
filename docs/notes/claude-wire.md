@@ -397,6 +397,9 @@ Claude Code then sends `hook_callback` for each matching call. `input` holds `ho
 - `PreToolUse`, `{hookSpecificOutput: {hookEventName, permissionDecision: "deny",
   permissionDecisionReason}}`: the command does not run, and its result is the error
   `PreToolUse:Bash hook error: <reason>`.
+- From the docs, not observed: a call that failed, a command with a non-zero exit code included,
+  sends `PostToolUseFailure` in place of `PostToolUse`, with `error` for `tool_response` and the same
+  answer under its own `hookEventName`.
 - From the docs, not observed: with no answer in time `PostToolUse` carries on and `PreToolUse`
   blocks the call.
 

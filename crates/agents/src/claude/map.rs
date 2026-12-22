@@ -1397,7 +1397,7 @@ impl Mapper {
                 tracing::warn!(?point, %error, "a hook request without the expected fields");
                 let answer = match point {
                     HookPoint::BeforeShell => HookAnswer::Refuse(UNREADABLE_COMMAND.into()),
-                    HookPoint::AfterTool => HookAnswer::Nothing,
+                    HookPoint::AfterTool | HookPoint::AfterFailure => HookAnswer::Nothing,
                 };
                 let output = control::hook_output(point, &answer);
                 out.push(Effect::Write(control::reply(&id, output)));

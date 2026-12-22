@@ -650,8 +650,11 @@ impl ThreadTask {
     }
 
     async fn hook(&mut self, ask: HookAsk) {
+        let told_before = self.told.clone();
         let warning = match ask.point {
-            HookPoint::AfterTool => self.load_warning(ask.agent_id.as_deref()),
+            HookPoint::AfterTool | HookPoint::AfterFailure => {
+                self.load_warning(ask.agent_id.as_deref())
+            }
             HookPoint::BeforeShell => None,
         };
         let input = Input::Hook {
@@ -662,6 +665,7 @@ impl ThreadTask {
         };
         if let Err(err) = self.pass(input) {
             tracing::warn!(thread = %self.id.0, err = %err.message, "a hook request went unanswered");
+            self.told = told_before;
             return;
         }
         let Some(text) = warning else { return };

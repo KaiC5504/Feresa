@@ -1,78 +1,129 @@
 //! While the CPU is overloaded, what the chats started runs at a lower Windows priority, so the
 //! PC stays usable; it goes back once that is over.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use windows_sys::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS};
 
-use super::tree::{Process, Tree};
+use super::family::Family;
+use super::tree::{Key, Process, Tree, clock};
+
+/// Restoring goes over the processes again for any that a lowered one started meanwhile.
+const ROUNDS: usize = 3;
 
 #[derive(Default)]
 pub(super) struct Lowered {
-    /// When each process lowered here started, by its id.
-    processes: HashMap<u32, u64>,
+    /// By its agent.
+    chats: HashMap<Key, Chat>,
     stopped: bool,
+}
+
+struct Chat {
+    family: Arc<Family>,
+    since: u64,
+    lowered: HashSet<Key>,
+    /// Below normal by its own choice.
+    kept: HashSet<Key>,
 }
 
 impl Lowered {
     pub fn is_empty(&self) -> bool {
-        self.processes.is_empty()
+        self.chats.is_empty()
     }
 
-    /// Lowers what runs under these agents at normal priority; the agents themselves stay.
-    pub fn lower(&mut self, agents: &[u32]) {
+    /// Lowers what these chats run at normal priority; the agents themselves stay.
+    pub fn lower(&mut self, families: &[Arc<Family>]) {
         if self.stopped {
             return;
         }
-        let Some(tree) = read() else { return };
-        self.adopt(&tree);
-        for &agent in agents {
-            for process in tree.under(agent) {
-                if process.priority() == NORMAL_PRIORITY_CLASS
-                    && process.set_priority(BELOW_NORMAL_PRIORITY_CLASS)
-                {
-                    self.processes.insert(process.id, process.started);
-                }
-            }
+        for family in families {
+            self.chats.entry(family.agent()).or_insert_with(|| Chat {
+                family: family.clone(),
+                since: clock(),
+                lowered: HashSet::new(),
+                kept: HashSet::new(),
+            });
         }
-    }
-
-    /// Windows starts the child of a lowered process lowered too, and it has to go back with it.
-    fn adopt(&mut self, tree: &Tree) {
-        let mut parents: Vec<(u32, u64)> =
-            self.processes.iter().map(|(&id, &at)| (id, at)).collect();
-        while let Some((parent, started)) = parents.pop() {
-            for child in tree.children(parent, started) {
-                if child.priority() == BELOW_NORMAL_PRIORITY_CLASS
-                    && self.processes.insert(child.id, child.started) != Some(child.started)
-                {
-                    parents.push((child.id, child.started));
-                }
+        let Some(tree) = read() else { return };
+        for family in families {
+            let chat = self.chats.get_mut(&family.agent());
+            for process in chat.into_iter().flat_map(|chat| chat.adopt(&tree)) {
+                process.set_priority(BELOW_NORMAL_PRIORITY_CLASS);
             }
         }
     }
 
     pub fn restore(&mut self) {
-        if self.processes.is_empty() {
-            return;
-        }
-        if let Some(tree) = read() {
-            self.adopt(&tree);
-        }
-        for (id, started) in self.processes.drain() {
-            if let Some(process) = Process::open(id)
-                && process.started == started
-                && process.priority() == BELOW_NORMAL_PRIORITY_CLASS
-            {
-                process.set_priority(NORMAL_PRIORITY_CLASS);
+        for _ in 0..ROUNDS {
+            let tree = read();
+            let mut any = false;
+            for chat in self.chats.values_mut() {
+                if let Some(tree) = &tree {
+                    chat.look(tree);
+                }
+                for (id, started) in chat.lowered.drain() {
+                    any = true;
+                    if let Some(process) = Process::open(id)
+                        && process.started == started
+                        && process.priority() == BELOW_NORMAL_PRIORITY_CLASS
+                    {
+                        process.set_priority(NORMAL_PRIORITY_CLASS);
+                    }
+                }
+            }
+            if !any {
+                break;
             }
         }
+        self.chats.clear();
     }
 
     /// Restores, and lowers nothing any more.
     pub fn stop(&mut self) {
         self.restore();
         self.stopped = true;
+    }
+}
+
+impl Chat {
+    /// Counts what is at normal priority as lowered, and gives it for that to be done.
+    fn adopt(&mut self, tree: &Tree) -> Vec<Process> {
+        let normal = self.look(tree);
+        self.lowered.extend(normal.iter().map(Process::key));
+        normal
+    }
+
+    /// Windows starts the child of a lowered process lowered too, and it has to go back as well.
+    /// One that was low before anything was lowered, or under such a one, chose so and stays.
+    /// Gives what is at normal priority.
+    fn look(&mut self, tree: &Tree) -> Vec<Process> {
+        let members = self.family.members(tree).into_iter();
+        let mut members: Vec<Process> = members.map(|(process, _)| process).collect();
+        // Parents first.
+        members.sort_by_key(|process| process.started);
+        members.retain(|process| {
+            let key = process.key();
+            match process.priority() {
+                NORMAL_PRIORITY_CLASS => return true,
+                BELOW_NORMAL_PRIORITY_CLASS if !self.lowered.contains(&key) => {
+                    let parent = tree.parent(process.id);
+                    let chose = process.started < self.since
+                        || self
+                            .kept
+                            .iter()
+                            .any(|&(id, at)| Some(id) == parent && at <= process.started);
+                    if chose {
+                        self.kept.insert(key);
+                    } else {
+                        self.lowered.insert(key);
+                    }
+                }
+                _ => {}
+            }
+            false
+        });
+        members
     }
 }
 
@@ -86,83 +137,87 @@ fn read() -> Option<Tree> {
 mod tests {
     use windows_sys::Win32::System::Threading::IDLE_PRIORITY_CLASS;
 
-    use super::super::tree::tests::{Agent, wait_until};
+    use super::super::tree::tests::{Agent, ORPHAN, WAIT, wait_until};
     use super::*;
 
+    const NORMAL: u32 = NORMAL_PRIORITY_CLASS;
+    const LOW: u32 = BELOW_NORMAL_PRIORITY_CLASS;
+
+    fn family(agent: &Agent) -> Arc<Family> {
+        Arc::new(Family::of(agent.id()).unwrap())
+    }
+
     /// Counts the console host, which Windows runs under a command that has no window.
-    fn under(agent: &Agent) -> Vec<u32> {
-        let mut found: Vec<u32> = Tree::read()
-            .unwrap()
-            .under(agent.id())
-            .iter()
-            .map(Process::priority)
-            .collect();
+    fn under(family: &Family) -> Vec<u32> {
+        let members = family.members(&Tree::read().unwrap());
+        let mut found: Vec<u32> = members.iter().map(|(p, _)| p.priority()).collect();
+        // By the classes' numbers: normal 32, idle 64, below normal 16384.
         found.sort();
         found
     }
 
-    fn own(agent: &Agent) -> u32 {
-        Process::open(agent.id()).unwrap().priority()
-    }
-
-    const WAIT: &str = "ping -n 30 127.0.0.1";
-
     #[test]
     fn what_an_agent_started_is_lowered_and_put_back_and_the_agent_is_not() {
         let agent = Agent::run(&format!("start /b /low {WAIT} & {WAIT}"));
-        // `sort` gives the classes by their numbers: normal 32, idle 64, below normal 16384.
-        let (as_usual, low) = (NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS);
-        let normal = [as_usual, as_usual, IDLE_PRIORITY_CLASS];
-        let lowered = [IDLE_PRIORITY_CLASS, low, low];
-        wait_until("both commands run", || under(&agent) == normal);
+        let family = family(&agent);
+        let normal = [NORMAL, NORMAL, IDLE_PRIORITY_CLASS];
+        wait_until("both commands run", || under(&family) == normal);
         let mut priority = Lowered::default();
-        priority.lower(&[agent.id()]);
-        assert_eq!(under(&agent), lowered);
-        assert_eq!(own(&agent), NORMAL_PRIORITY_CLASS);
+        priority.lower(std::slice::from_ref(&family));
+        assert_eq!(under(&family), [IDLE_PRIORITY_CLASS, LOW, LOW]);
+        assert_eq!(Process::open(agent.id()).unwrap().priority(), NORMAL);
         priority.restore();
-        assert_eq!(under(&agent), normal);
+        assert_eq!(under(&family), normal);
         assert!(priority.is_empty());
     }
 
     #[test]
-    fn a_command_already_lower_stays_as_it_was() {
-        let agent = Agent::run(&format!("start /b /belownormal {WAIT} & {WAIT}"));
-        let (as_usual, low) = (NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS);
-        let mixed = [as_usual, as_usual, low];
-        wait_until("both commands run", || under(&agent) == mixed);
+    fn a_command_already_lower_stays_as_it_was_with_what_it_starts() {
+        // Under a shell that is lowered itself; the low one starts another after some seconds.
+        let low = format!("start /b /belownormal cmd /d /c ping -n 4 127.0.0.1 ^& {WAIT}");
+        let agent = Agent::run(&format!("cmd /d /s /c \"{low} & {WAIT}\""));
+        let family = family(&agent);
+        let mixed = [NORMAL, NORMAL, NORMAL, LOW, LOW];
+        wait_until("all commands run", || under(&family) == mixed);
+        let first = Tree::read().unwrap();
         let mut priority = Lowered::default();
-        priority.lower(&[agent.id()]);
-        assert_eq!(under(&agent), [low; 3]);
+        priority.lower(std::slice::from_ref(&family));
+        assert_eq!(under(&family), [LOW; 5]);
+        let ids = |tree: &Tree| -> HashSet<Key> {
+            family.members(tree).iter().map(|(p, _)| p.key()).collect()
+        };
+        let before = ids(&first);
+        wait_until("the low one starts another", || {
+            let now = ids(&Tree::read().unwrap());
+            now.len() == 5 && now != before
+        });
         priority.restore();
-        assert_eq!(under(&agent), mixed);
+        assert_eq!(under(&family), mixed);
     }
 
     #[test]
-    fn a_child_born_lowered_goes_back_too() {
-        let agent = Agent::run(&format!("cmd /d /c \"ping -n 3 127.0.0.1 & {WAIT}\""));
-        wait_until("the shell runs its first command", || {
-            under(&agent).len() == 3
-        });
+    fn an_orphan_born_lowered_goes_back_too() {
+        let agent = Agent::run(ORPHAN);
+        let family = family(&agent);
+        wait_until("the first command runs", || under(&family).len() == 2);
+        let shell = Process::open(agent.id()).unwrap();
+        // As a shell that was lowered: what it starts is born low.
+        assert!(shell.set_priority(LOW));
         let mut priority = Lowered::default();
-        priority.lower(&[agent.id()]);
-        let first = Tree::read().unwrap().under(agent.id());
-        let first = first.last().unwrap().id;
-        wait_until("its second command is born lowered", || {
-            let now = Tree::read().unwrap().under(agent.id());
-            now.len() == 3 && now.last().unwrap().id != first
-        });
-        assert_eq!(under(&agent), [BELOW_NORMAL_PRIORITY_CLASS; 3]);
+        priority.lower(std::slice::from_ref(&family));
+        wait_until("the orphan is born low", || under(&family) == [LOW; 3]);
         priority.restore();
-        assert_eq!(under(&agent), [NORMAL_PRIORITY_CLASS; 3]);
+        assert_eq!(under(&family), [NORMAL; 3]);
     }
 
     #[test]
     fn nothing_is_lowered_after_a_stop() {
         let agent = Agent::run(WAIT);
-        wait_until("the command runs", || under(&agent).len() == 2);
+        let family = family(&agent);
+        wait_until("the command runs", || under(&family).len() == 2);
         let mut priority = Lowered::default();
         priority.stop();
-        priority.lower(&[agent.id()]);
-        assert_eq!(under(&agent), [NORMAL_PRIORITY_CLASS; 2]);
+        priority.lower(std::slice::from_ref(&family));
+        assert_eq!(under(&family), [NORMAL; 2]);
     }
 }

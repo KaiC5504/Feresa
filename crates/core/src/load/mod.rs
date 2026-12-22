@@ -1,5 +1,6 @@
 //! How busy the PC is: read only while a chat works or a window shows it.
 
+mod family;
 mod limits;
 mod priority;
 mod read;
@@ -20,6 +21,7 @@ use tokio::time::Instant;
 
 use crate::events::{Conn, ConnId, EventBus};
 use crate::threads::Policy;
+pub use family::Family;
 pub use limits::{High, Limits};
 use priority::Lowered;
 pub use read::SystemLoad;
@@ -62,11 +64,14 @@ fn percent(part: u64, whole: u64) -> u8 {
     ((u128::from(part) * 100 + u128::from(whole) / 2) / u128::from(whole)).min(100) as u8
 }
 
+/// A chat at work, with what its agent started when that is known.
+pub type Working = (ThreadId, Option<Arc<Family>>);
+
 pub trait LoadSource: Send + Sync + 'static {
     /// May take a moment, so it is called off the async threads. `drives` asks for those too.
     fn read(&self, drives: bool) -> io::Result<Sample>;
     /// What the commands of each chat's agent use. May take a moment too.
-    fn uses(&self, agents: &[(ThreadId, Option<u32>)]) -> io::Result<HashMap<ThreadId, Use>>;
+    fn uses(&self, chats: &[Working]) -> io::Result<HashMap<ThreadId, Use>>;
 }
 
 /// The letter of the drive a folder is on.
@@ -95,8 +100,9 @@ pub(crate) struct LoadMonitor {
 #[derive(Default)]
 struct State {
     watchers: HashMap<ConnId, Conn>,
-    /// The chats at work, with their agent's process when it has one.
-    working: HashMap<ThreadId, Option<u32>>,
+    working: HashMap<ThreadId, Option<Arc<Family>>>,
+    /// Kept while the agent runs, also between its turns, so that nothing it starts is missed.
+    families: HashMap<ThreadId, (u32, Arc<Family>)>,
     load: Option<Load>,
     shares: Shares,
 }
@@ -141,7 +147,20 @@ impl LoadMonitor {
     }
 
     pub fn working(&self, chat: &ThreadId, agent: Option<u32>) {
-        self.state().working.insert(chat.clone(), agent);
+        if self.source.is_none() {
+            return;
+        }
+        let mut state = self.state();
+        state.families.retain(|_, (_, family)| !family.ended());
+        let family = agent.and_then(|agent| match state.families.get(chat) {
+            Some((id, family)) if *id == agent => Some(family.clone()),
+            _ => {
+                let family = Arc::new(Family::of(agent)?);
+                state.families.insert(chat.clone(), (agent, family.clone()));
+                Some(family)
+            }
+        });
+        state.working.insert(chat.clone(), family);
         self.wake.notify_one();
     }
 
@@ -223,9 +242,10 @@ impl LoadMonitor {
                     let spaces = drives.as_ref().map_or(&[][..], |(_, spaces)| spaces);
                     self.publish(self.load(&sample, spaces, &high));
                     if high.cpu {
-                        let agents: Vec<u32> =
-                            self.state().working.values().copied().flatten().collect();
-                        self.prioritise(move |lowered| lowered.lower(&agents)).await;
+                        let families: Vec<Arc<Family>> =
+                            self.state().working.values().flatten().cloned().collect();
+                        self.prioritise(move |lowered| lowered.lower(&families))
+                            .await;
                     } else {
                         self.restore().await;
                     }
@@ -251,9 +271,9 @@ impl LoadMonitor {
             return;
         }
         let working = self.state().working.clone();
-        let agents: Vec<(ThreadId, Option<u32>)> = working.into_iter().collect();
+        let chats: Vec<Working> = working.into_iter().collect();
         let source = source.clone();
-        let read = tokio::task::spawn_blocking(move || source.uses(&agents)).await;
+        let read = tokio::task::spawn_blocking(move || source.uses(&chats)).await;
         match read.unwrap_or_else(|err| Err(io::Error::other(err))) {
             Ok(uses) => self.state().shares.take(uses),
             Err(err) => {
@@ -309,7 +329,57 @@ impl LoadMonitor {
 
 #[cfg(test)]
 mod tests {
+    use windows_sys::Win32::System::Threading::{
+        BELOW_NORMAL_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS,
+    };
+
+    use super::tree::Tree;
+    use super::tree::tests::{Agent, WAIT, wait_until};
     use super::*;
+    use crate::{CoreConfig, Stop, base_router};
+
+    struct Overloaded;
+
+    impl LoadSource for Overloaded {
+        fn read(&self, _: bool) -> io::Result<Sample> {
+            Ok(Sample {
+                cpu: 100,
+                threads: 1,
+                ram_used: 0,
+                ram_total: 1,
+                drives: None,
+            })
+        }
+
+        fn uses(&self, _: &[Working]) -> io::Result<HashMap<ThreadId, Use>> {
+            Ok(HashMap::new())
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_core_lowers_the_commands_of_its_chats_and_puts_them_back_as_it_hands_over() {
+        let agent = Agent::run(WAIT);
+        let family = Family::of(agent.id()).unwrap();
+        let all = |class: u32| {
+            let members = family.members(&Tree::read().unwrap());
+            members.len() == 2 && members.iter().all(|(p, _)| p.priority() == class)
+        };
+        wait_until("the command runs", || all(NORMAL_PRIORITY_CLASS));
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = CoreConfig::new(dir.path().to_path_buf(), true);
+        config.load_source = Some(Arc::new(Overloaded));
+        config.policy.load_every = Duration::from_millis(20);
+        config.policy.load_hold = Duration::ZERO;
+        let running = crate::start(config, base_router()).await.unwrap();
+        let chat = ThreadId("a".into());
+        running.core.load.working(&chat, Some(agent.id()));
+        wait_until("the command is lowered", || {
+            all(BELOW_NORMAL_PRIORITY_CLASS)
+        });
+        running.stop(Stop::Handover).await;
+        assert!(all(NORMAL_PRIORITY_CLASS));
+    }
 
     #[test]
     fn a_folder_names_its_drive() {

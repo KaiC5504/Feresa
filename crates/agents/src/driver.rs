@@ -48,6 +48,8 @@ pub enum HookPoint {
     BeforeShell,
     /// After a shell command or an agent call; no answer in time changes nothing.
     AfterTool,
+    /// The same, for one that failed.
+    AfterFailure,
 }
 
 /// A tool call the agent asks its host about.

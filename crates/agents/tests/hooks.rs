@@ -174,6 +174,11 @@ fn a_hooks_answer_is_read_back_from_what_was_written() {
             HookAnswer::Tell("é ".repeat(4000)),
         ),
         (
+            "after-failure",
+            "PostToolUseFailure",
+            HookAnswer::Tell("busy".into()),
+        ),
+        (
             "before-shell",
             "PreToolUse",
             HookAnswer::Refuse("no ".repeat(4000)),

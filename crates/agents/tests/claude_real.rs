@@ -302,7 +302,9 @@ async fn real_claude_hears_its_hooks() {
                     HookPoint::BeforeShell if deletes => {
                         HookAnswer::Refuse("Feresa stopped this: keep.txt is not yours.".into())
                     }
-                    HookPoint::AfterTool if told.insert(ask.agent_id.clone()) => {
+                    HookPoint::AfterTool | HookPoint::AfterFailure
+                        if told.insert(ask.agent_id.clone()) =>
+                    {
                         HookAnswer::Tell("Say the word PELICAN in your final answer.".into())
                     }
                     _ => HookAnswer::Nothing,

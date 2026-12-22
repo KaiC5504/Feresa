@@ -2,6 +2,6 @@
 
 export type Drive = { letter: string, free: number, total: number, 
 /**
- * So little space is left that working Claudes are told.
+ * So little space is left that it needs attention.
  */
 low: boolean, };
