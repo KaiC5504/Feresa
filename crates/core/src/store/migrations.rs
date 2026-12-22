@@ -221,6 +221,14 @@ pub const MIGRATIONS: &[&str] = &[
     ALTER TABLE sessions ADD COLUMN place_json TEXT;
     ALTER TABLE sessions ADD COLUMN epoch INTEGER NOT NULL DEFAULT 0;
     ",
+    // 14: the folders a session's Claude was stopped from deleting, or asked the owner about
+    "
+    CREATE TABLE session_refused (
+        session_id TEXT NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
+        path TEXT NOT NULL,
+        PRIMARY KEY (session_id, path)
+    );
+    ",
 ];
 
 /// Brings the database up to the latest schema; returns how many migrations ran.
@@ -252,7 +260,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_older_database_moves_up_with_every_session_here() {
-        for schema in [9, 11, 12] {
+        for schema in [9, 11, 12, 13] {
             moves_up_from(schema).await;
         }
     }

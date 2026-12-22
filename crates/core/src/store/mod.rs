@@ -8,6 +8,7 @@ pub mod moves;
 pub mod phones;
 pub mod prefs;
 pub mod projects;
+pub mod refused;
 pub mod sessions;
 pub mod terminals;
 pub mod threads;

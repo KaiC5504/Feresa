@@ -43,4 +43,8 @@ summary: string,
 /**
  * What Feresa found.
  */
-facts: Array<string>, status: StepStatus, } | { "type": "other", label: string, raw: JsonValue, };
+facts: Array<string>, 
+/**
+ * Folders Claude was stopped from deleting that are still there.
+ */
+still_here?: Array<string>, status: StepStatus, } | { "type": "delete_ask", folders: Array<string>, status: StepStatus, } | { "type": "other", label: string, raw: JsonValue, };

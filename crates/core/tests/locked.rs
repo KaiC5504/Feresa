@@ -2333,7 +2333,10 @@ async fn a_session_that_sets_off_while_its_project_is_removed_costs_no_terminals
     let project_id = lab.project.clone();
     let removing = tokio::spawn(async move {
         client
-            .call::<ProjectRemove>(ProjectRemoveParams { project_id })
+            .call::<ProjectRemove>(ProjectRemoveParams {
+                project_id,
+                agreed: None,
+            })
             .await
     });
     let terminals = &running.core.terminals;

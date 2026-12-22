@@ -4,6 +4,7 @@ mod core;
 mod devices;
 mod drafts;
 mod files;
+mod folders;
 mod github;
 mod hello;
 pub(crate) mod images;
@@ -22,18 +23,19 @@ use feresa_protocol::{
     ChangesDiscard, ChangesList, CoreHandover, CoreShutdown, DeviceList, DevicePairAddress,
     DevicePairConfirm, DevicePairPick, DevicePairStart, DevicePairStop, DeviceRename, DeviceUnpair,
     DraftCreate, DraftDiscard, DraftGet, DraftList, DraftPost, DraftUpdate, FileSearch, FilesExist,
-    GithubCommentAdd, GithubCountsGet, GithubCreateIssue, GithubCreatePr, GithubImage,
-    GithubIssueGet, GithubList, GithubMetaGet, GithubPrPreview, GithubPullFiles, GithubPullGet,
-    GithubSetState, GithubStatusGet, GithubSummaryGet, GithubWriteIssue, GithubWriteIssueStop,
-    Hello, ImageGet, LoadWatch, MoveList, PhonePairStart, PhonePairStop, PhoneRemove,
-    PhoneSetPushKey, PhoneStatusGet, PhoneTestPush, PlanAnswer, ProjectAdd, ProjectCommands,
-    ProjectList, ProjectRemove, ProjectReorder, ProjectUpdate, QuestionAnswer, RpcError,
-    SessionCreate, SessionDelete, SessionDeleteCheck, SessionFinish, SessionList, SessionMadeSizes,
-    SessionMove, SessionMoveCancel, SessionMoveCheck, SessionReorder, SessionTake, SessionUpdate,
-    TerminalClose, TerminalCreate, TerminalDetach, TerminalInput, TerminalList, TerminalResize,
-    ThreadClose, ThreadContext, ThreadCreate, ThreadGet, ThreadItems, ThreadList, ThreadMarkRead,
-    ThreadOpen, ThreadPrewarm, ThreadRemoteControl, ThreadRename, ThreadRetry, ThreadSend,
-    ThreadSendNow, ThreadSetMode, ThreadSetModel, ThreadStop, ThreadStopTask,
+    FolderAsk, FolderChecksGet, FolderDelete, FolderSizes, GithubCommentAdd, GithubCountsGet,
+    GithubCreateIssue, GithubCreatePr, GithubImage, GithubIssueGet, GithubList, GithubMetaGet,
+    GithubPrPreview, GithubPullFiles, GithubPullGet, GithubSetState, GithubStatusGet,
+    GithubSummaryGet, GithubWriteIssue, GithubWriteIssueStop, Hello, ImageGet, LoadWatch, MoveList,
+    PhonePairStart, PhonePairStop, PhoneRemove, PhoneSetPushKey, PhoneStatusGet, PhoneTestPush,
+    PlanAnswer, ProjectAdd, ProjectCommands, ProjectList, ProjectRemove, ProjectRemoveCheck,
+    ProjectReorder, ProjectUpdate, QuestionAnswer, RpcError, SessionCreate, SessionDelete,
+    SessionDeleteCheck, SessionFinish, SessionList, SessionMadeSizes, SessionMove,
+    SessionMoveCancel, SessionMoveCheck, SessionReorder, SessionTake, SessionUpdate, TerminalClose,
+    TerminalCreate, TerminalDetach, TerminalInput, TerminalList, TerminalResize, ThreadClose,
+    ThreadContext, ThreadCreate, ThreadGet, ThreadItems, ThreadList, ThreadMarkRead, ThreadOpen,
+    ThreadPrewarm, ThreadRemoteControl, ThreadRename, ThreadRetry, ThreadSend, ThreadSendNow,
+    ThreadSetMode, ThreadSetModel, ThreadStop, ThreadStopTask,
 };
 
 use crate::router::{Router, bad_request};
@@ -46,6 +48,7 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<ProjectList, _, _>(projects::list);
     router.on::<ProjectAdd, _, _>(projects::add);
     router.on::<ProjectRemove, _, _>(projects::remove);
+    router.on::<ProjectRemoveCheck, _, _>(projects::remove_check);
     router.on::<ProjectCommands, _, _>(projects::commands);
     router.on::<ProjectUpdate, _, _>(projects::update);
     router.on::<ProjectReorder, _, _>(projects::reorder);
@@ -107,6 +110,10 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<GithubCreatePr, _, _>(github::create_pr);
     router.on::<GithubImage, _, _>(github::image);
     router.on::<SessionFinish, _, _>(sessions::finish);
+    router.on::<FolderAsk, _, _>(folders::ask);
+    router.on::<FolderChecksGet, _, _>(folders::check);
+    router.on::<FolderSizes, _, _>(folders::sizes);
+    router.on::<FolderDelete, _, _>(folders::delete);
     router.on::<DraftList, _, _>(drafts::list);
     router.on::<DraftGet, _, _>(drafts::get);
     router.on::<DraftCreate, _, _>(drafts::create);

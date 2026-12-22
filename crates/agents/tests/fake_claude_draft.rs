@@ -134,6 +134,7 @@ async fn the_fake_finishes_a_session_through_its_mcp_server() {
         [&ItemBody::SafeToRemove {
             summary: "The fake work is done.".into(),
             facts: vec!["Nothing is still running".into()],
+            still_here: Vec::new(),
             status: StepStatus::Done,
         }]
     );

@@ -96,6 +96,16 @@ pub enum ItemBody {
         summary: String,
         /// What Feresa found.
         facts: Vec<String>,
+        /// Folders Claude was stopped from deleting that are still there.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(as = "Option<Vec<String>>", optional)]
+        still_here: Vec<String>,
+        status: StepStatus,
+    },
+    /// Claude's `ask_to_delete` call: folders not known to be the session's, which only the
+    /// owner's click deletes. Feresa's answer tells which `folders` it asks about.
+    DeleteAsk {
+        folders: Vec<String>,
         status: StepStatus,
     },
     /// Something an agent sent that had no item of its own, kept as it arrived. Stored chats

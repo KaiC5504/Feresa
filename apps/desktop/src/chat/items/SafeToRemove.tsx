@@ -1,6 +1,7 @@
 import { createMemo, For, Match, Show, Switch } from "solid-js";
 import { useDraftsEnv } from "../../drafts/context";
 import "../../drafts/drafts.css";
+import { FolderRows } from "../../drafts/FolderRows";
 import { Button } from "../../ui/Button";
 import { ChatIcon } from "../icons";
 import { bodyOf, type ItemProps } from "./shared";
@@ -60,6 +61,10 @@ export function SafeToRemove(props: ItemProps) {
               )}
             </For>
           </ul>
+        </Show>
+        <Show when={holds() && (body().still_here?.length ?? 0) > 0}>
+          <p class="folder-lead">Still here, not known to be this session's:</p>
+          <FolderRows folders={body().still_here!} threadId={props.store.thread()!.id} />
         </Show>
       </div>
     </Show>

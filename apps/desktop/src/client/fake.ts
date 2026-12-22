@@ -18,6 +18,7 @@ import type { GithubSummary } from "../protocol/GithubSummary";
 import type { ImageInput } from "../protocol/ImageInput";
 import type { IssueDraft } from "../protocol/IssueDraft";
 import type { Load } from "../protocol/Load";
+import type { FolderCheck } from "../protocol/FolderCheck";
 import type { MadeCheck } from "../protocol/MadeCheck";
 import type { MadeSize } from "../protocol/MadeSize";
 import type { Events, Methods } from "../protocol/methods";
@@ -108,6 +109,11 @@ export function createFakeConnection(seed: {
   /** What each session made besides its own worktree, and what `session.made_sizes` answers. */
   made?: Record<string, MadeCheck[]>;
   madeSizes?: Record<string, MadeSize[]>;
+  /** The unsaved work in the temp files of each project's sessions. */
+  projectTemps?: Record<string, MadeCheck[]>;
+  /** The folders a card can ask to delete, and the sizes `folder.sizes` answers. */
+  folders?: FolderCheck[];
+  folderSizes?: MadeSize[];
   /** What `changes.list` reports per session, and `changes.diff` per path. */
   changes?: Record<string, Changes>;
   diffs?: Record<string, FileDiff>;
@@ -127,6 +133,7 @@ export function createFakeConnection(seed: {
 }): FakeConnection {
   const changes = { ...seed.changes };
   let projects = [...seed.projects];
+  const deletedFolders = new Set<string>();
   let sessions = [...seed.sessions];
   let threads = [...seed.threads];
   const snapshots = { ...seed.snapshots };
@@ -397,6 +404,10 @@ export function createFakeConnection(seed: {
       projects.push(created);
       return changed("project.changed", created);
     },
+    "project.remove_check": ({ project_id }) => ({
+      id: `check-${project_id}`,
+      made: seed.projectTemps?.[project_id],
+    }),
     "project.remove": ({ project_id }) => {
       if (!projects.some((p) => p.id === project_id))
         throw new RpcFailure("not_found", "That project is not in Feresa.");
@@ -505,6 +516,25 @@ export function createFakeConnection(seed: {
           branch_kept: false,
         },
       };
+    },
+    "folder.ask": ({ folders }) => ({ shown: folders, stay: [] }),
+    "folder.check": ({ folders }) => ({
+      id: "check-folders",
+      folders: folders.map(
+        (path) =>
+          seed.folders?.find((one) => one.path === path && !deletedFolders.has(path)) ?? {
+            path,
+            whose: "",
+            gone: true,
+            uncommitted: 0,
+            unbranched: 0,
+          },
+      ),
+    }),
+    "folder.sizes": ({ folders }) => (seed.folderSizes ?? []).filter((one) => folders.includes(one.path)),
+    "folder.delete": ({ folder }) => {
+      deletedFolders.add(folder);
+      return {};
     },
     "session.made_sizes": ({ session_id }) => seed.madeSizes?.[session_id] ?? [],
     "session.delete": ({ session_id }) => {

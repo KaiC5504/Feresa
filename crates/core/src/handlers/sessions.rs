@@ -281,31 +281,9 @@ pub(super) async fn delete_check(
     }
     let made: Vec<MadeCheck> = made
         .into_iter()
-        .map(|folder| {
-            let path = folder.path.to_string_lossy().into_owned();
-            let (check, stays) = match folder.holds {
-                Ok(survey) => {
-                    losses.add(survey.losses);
-                    (Some(survey.check), None)
-                }
-                Err(why) => (None, why.stays().map(String::from)),
-            };
-            MadeCheck {
-                path,
-                kind: folder.kind,
-                uncommitted: check.as_ref().map_or(0, |check| check.uncommitted),
-                unbranched: check.as_ref().map_or(0, |check| check.unbranched),
-                stays,
-            }
-        })
+        .map(|folder| made_check(folder, &mut losses))
         .collect();
-    let id = (worktree.is_some() || !made.is_empty()).then(|| {
-        let named = new_id();
-        let mut told = lock(&ctx.core.told_losses);
-        told.truncate(CHECKS_KEPT - 1);
-        told.push_front((named.clone(), losses));
-        named
-    });
+    let id = (worktree.is_some() || !made.is_empty()).then(|| remember(&ctx.core, losses));
     Ok(DeleteCheck {
         worktree,
         shared,
@@ -313,6 +291,24 @@ pub(super) async fn delete_check(
         unreadable,
         made,
     })
+}
+
+/// Tells of the folder, adding what would be lost with it.
+pub(super) fn made_check(folder: made::Found, losses: &mut Losses) -> MadeCheck {
+    let (check, stays) = match folder.holds {
+        Ok(survey) => {
+            losses.add(survey.losses);
+            (Some(survey.check), None)
+        }
+        Err(why) => (None, why.stays().map(String::from)),
+    };
+    MadeCheck {
+        path: folder.path.to_string_lossy().into_owned(),
+        kind: folder.kind,
+        uncommitted: check.as_ref().map_or(0, |check| check.uncommitted),
+        unbranched: check.as_ref().map_or(0, |check| check.unbranched),
+        stays,
+    }
 }
 
 pub(super) async fn made_sizes(
@@ -389,19 +385,7 @@ pub(super) async fn delete(
         .await
         .map_err(internal)?;
     let delete_branch = params.delete_branch && !reused;
-    let told = match params.agreed {
-        Some(id) => {
-            let told = lock(&ctx.core.told_losses)
-                .iter()
-                .find(|(told, _)| *told == id)
-                .map(|(_, losses)| losses.clone());
-            // Not known after a restart of the core, or once many others were checked.
-            Agreed::Losses(told.ok_or_else(|| {
-                conflict("Feresa has to check it again. Delete it again to see what it would lose.")
-            })?)
-        }
-        None => Agreed::Nothing,
-    };
+    let told = agreed_to(&ctx.core, params.agreed)?;
     let agreed = if params.force {
         &Agreed::Anything
     } else {
@@ -512,8 +496,32 @@ fn folders_stay(folders: &[made::Outcome]) -> Option<String> {
     })
 }
 
-/// Delete checks remembered at once; each open delete dialog needs its own.
-const CHECKS_KEPT: usize = 8;
+/// Delete checks remembered at once; each open delete dialog needs its own, as does each card in
+/// a chat that asks to delete folders.
+const CHECKS_KEPT: usize = 32;
+
+/// Keeps what a delete would lose, and names it for the owner to agree to.
+pub(super) fn remember(core: &Core, losses: Losses) -> String {
+    let named = new_id();
+    let mut told = lock(&core.told_losses);
+    told.truncate(CHECKS_KEPT - 1);
+    told.push_front((named.clone(), losses));
+    named
+}
+
+pub(super) fn agreed_to(core: &Core, id: Option<String>) -> Result<Agreed, RpcError> {
+    let Some(id) = id else {
+        return Ok(Agreed::Nothing);
+    };
+    let told = lock(&core.told_losses)
+        .iter()
+        .find(|(told, _)| *told == id)
+        .map(|(_, losses)| losses.clone());
+    // Not known after a restart of the core, or once many others were checked.
+    Ok(Agreed::Losses(told.ok_or_else(|| {
+        conflict("Feresa has to check it again. Delete it again to see what it would lose.")
+    })?))
+}
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)

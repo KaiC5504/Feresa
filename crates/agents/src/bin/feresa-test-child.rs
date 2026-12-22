@@ -207,6 +207,7 @@ fn mcp() {
                     safe: true,
                     left: Vec::new(),
                     facts: vec!["Nothing is still running".into()],
+                    still_here: Vec::new(),
                 };
                 json!({"content": [{"type": "text", "text": report.text()}], "isError": false})
             }

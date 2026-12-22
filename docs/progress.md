@@ -4,11 +4,11 @@ How to build, run, update and check Feresa, and what is next. What the owner dec
 
 ## Where it stands
 
-Everything is on `main`: stage 1 (Claude chat), stage 2 (sessions, worktrees, terminals, changes, right panel, in-app update), stage 3 (GitHub) and the agent helper, plus the work since: starting several issues at once, the fin icon, the stars, a session's pull request, Claude writing issues, the first stage of the iPhone app, browser tabs, and moving a session to another device. Window protocol 6 (`PROTOCOL_VERSION` in `crates/protocol/src/lib.rs`), database schema 13 (`crates/core/src/store/migrations.rs`; 11 brings the browser's history, bookmarks and downloads, 12 what a session made and whether it is safe to remove, 13 the devices and moves).
+Everything is on `main`: stage 1 (Claude chat), stage 2 (sessions, worktrees, terminals, changes, right panel, in-app update), stage 3 (GitHub) and the agent helper, plus the work since: starting several issues at once, the fin icon, the stars, a session's pull request, Claude writing issues, the first stage of the iPhone app, browser tabs, and moving a session to another device. Window protocol 6 (`PROTOCOL_VERSION` in `crates/protocol/src/lib.rs`), database schema 14 (`crates/core/src/store/migrations.rs`; 11 brings the browser's history, bookmarks and downloads, 12 what a session made and whether it is safe to remove, 13 the devices and moves, 14 the folders a Claude was stopped from deleting).
 
 - Every GitHub call goes through the installed `gh`; `FERESA_GH_EXE` names another program. Tests use a fake `gh` and never post to GitHub.
 - Each Claude chat starts `feresa-core mcp --data-dir <dir> --thread <id>` as its MCP server, which calls the core over its socket per call.
-- The fake claude answers `draft an issue` by drafting "Fake issue" through that server, and `propose a batch` by proposing issues 1 and 2 as a card.
+- The fake claude answers `draft an issue` by drafting "Fake issue" through that server, `propose a batch` by proposing issues 1 and 2 as a card, and `ask to delete <folder>` by asking about that folder.
 - Debug cores with `FERESA_LINK_LOOPBACK=1` pair and move sessions on 127.0.0.1 only. Without it the first Pair a device opens the network and Windows asks about the firewall, so every check sets it.
 - The New issue page's Write runs `claude -p` in the project's folder with tools that only read (decisions §12); the fake claude answers it with "Fake issue from a description", and a description with `bill an api key` shows the refusal of a run that is not on the subscription. A first message with `bill an api key` gets no title from the fake (the core's log says why) and keeps its cut first message.
 

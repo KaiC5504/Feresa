@@ -23,7 +23,12 @@ pub(crate) async fn finish(core: &Core, chat: ThreadId) -> Result<FinishReport, 
     // Held to the end: a move must not pack what this removes.
     let (session, _working) = core.work_in(&thread.session_id).await?;
     let session = with_its_branch(core, session).await;
-    let report = look(core, &session, &chat).await;
+    let mut report = look(core, &session, &chat).await;
+    if let Ok(report) = &mut report {
+        report.still_here = made::asked::still_here(core, &session)
+            .await
+            .map_err(internal)?;
+    }
     // One that was safe before is not any more once something is left, or nobody can tell.
     let safe = report.as_ref().is_ok_and(|report| report.safe);
     core.commit(move |db, out| {
@@ -87,6 +92,7 @@ async fn look(core: &Core, session: &Session, chat: &ThreadId) -> Result<FinishR
         safe: true,
         left: Vec::new(),
         facts,
+        still_here: Vec::new(),
     })
 }
 
@@ -129,6 +135,7 @@ fn not_safe(left: Vec<String>, facts: Vec<String>) -> FinishReport {
         safe: false,
         left,
         facts,
+        still_here: Vec::new(),
     }
 }
 

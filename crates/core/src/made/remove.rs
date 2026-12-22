@@ -78,7 +78,7 @@ struct Workdir {
 }
 
 /// Whether the inner folder is the outer one or in it, both as `path_key` spells them.
-fn holds(outer: &str, inner: &str) -> bool {
+pub(super) fn holds(outer: &str, inner: &str) -> bool {
     inner
         .strip_prefix(outer)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
@@ -266,7 +266,7 @@ async fn objection(
 
 /// Whether the folder is reached through a link, so that it is really another one. Links above
 /// the folder of a session's temp folder are the PC's own.
-fn is_link(path: &Path) -> bool {
+pub(super) fn is_link(path: &Path) -> bool {
     let linked = |path: &Path| std::fs::symlink_metadata(path).map(|m| m.is_symlink());
     linked(path).unwrap_or(true) || path.parent().is_none_or(|p| linked(p).unwrap_or(true))
 }
@@ -276,7 +276,7 @@ fn is_locked(worktree: &Path) -> bool {
 }
 
 /// What the folder holds, or why it stays whatever the owner agrees to.
-fn read(path: &Path, survey: anyhow::Result<Survey>) -> Result<Survey, Why> {
+pub(super) fn read(path: &Path, survey: anyhow::Result<Survey>) -> Result<Survey, Why> {
     if is_locked(path) {
         return Err(Why::InUse);
     }
@@ -312,15 +312,68 @@ async fn remove_temp(
     path: &Path,
     before: &[Outcome],
 ) -> anyhow::Result<Vec<Outcome>> {
-    let outcome = |path: &Path, freed, kept| Outcome {
+    if let Some(why) = objection(core, id, Kind::Temp, path).await? {
+        return Ok(vec![temp_outcome(path, Some(0), Some(why))]);
+    }
+    clear_temp(core, scope, path, before).await
+}
+
+fn temp_outcome(path: &Path, freed: Option<u64>, kept: Option<Why>) -> Outcome {
+    Outcome {
         path: path.to_path_buf(),
         kind: Kind::Temp,
         freed,
         kept,
-    };
-    if let Some(why) = objection(core, id, Kind::Temp, path).await? {
-        return Ok(vec![outcome(path, Some(0), Some(why))]);
     }
+}
+
+/// Deletes a temp folder whose session is gone. What nobody agreed to lose stays in it.
+pub(crate) async fn drop_temp(core: &Core, path: &Path, agreed: Agreed) -> anyhow::Result<()> {
+    let _removing = core.worktree_removals.lock().await;
+    let nobody = SessionId(String::new());
+    let belongings = core
+        .store
+        .call(move |db| Belongings::read(db, &nobody))
+        .await?;
+    let objection = belongings.objection(Kind::Temp, path, path);
+    if objection.is_some() || is_link(path) {
+        tracing::info!(path = %path.display(), ?objection, "a temp folder left behind stays");
+        return Ok(());
+    }
+    for one in clear_temp(core, &Scope::Delete(agreed), path, &[]).await? {
+        let path = one.path.display();
+        match one.kept {
+            None => tracing::info!(%path, freed = one.freed, "deleted a temp folder left behind"),
+            Some(why) => tracing::warn!(%path, ?why, "a repository in a temp folder stays"),
+        }
+    }
+    Ok(())
+}
+
+/// The repositories in the session's temp folder.
+pub(crate) async fn in_temp(core: &Core, id: &SessionId) -> anyhow::Result<Vec<Found>> {
+    let mut found = Vec::new();
+    for store::Row { path, kind } in present(core, id).await? {
+        if kind != Kind::Temp || objection(core, id, kind, &path).await?.is_some() {
+            continue;
+        }
+        for repo in contents(&path).await?.repos {
+            found.push(Found {
+                holds: read(&repo, worktrees::survey_repo(&repo).await),
+                path: repo,
+                kind: Kind::Worktree,
+            });
+        }
+    }
+    Ok(found)
+}
+
+async fn clear_temp(
+    core: &Core,
+    scope: &Scope,
+    path: &Path,
+    before: &[Outcome],
+) -> anyhow::Result<Vec<Outcome>> {
     let mut staying: Vec<String> = before
         .iter()
         .filter(|one| one.kept.is_some())
@@ -331,7 +384,7 @@ async fn remove_temp(
         let key = path_key(&repo);
         if !staying.contains(&key) {
             staying.push(key);
-            outcomes.push(outcome(&repo, Some(0), Some(why)));
+            outcomes.push(temp_outcome(&repo, Some(0), Some(why)));
         }
     }
     let within = path_key(path);
@@ -358,7 +411,7 @@ async fn remove_temp(
         }
         None => Some(0),
     };
-    outcomes.push(outcome(path, freed, None));
+    outcomes.push(temp_outcome(path, freed, None));
     Ok(outcomes)
 }
 
@@ -473,7 +526,7 @@ async fn remove_worktree(
 }
 
 /// The keys of the worktrees inside a folder that are still there.
-fn inside<'a>(path: &Path, listed: &'a [Listed]) -> impl Iterator<Item = &'a str> {
+pub(super) fn inside<'a>(path: &Path, listed: &'a [Listed]) -> impl Iterator<Item = &'a str> {
     let inside = format!("{}/", path_key(path));
     let there = listed
         .iter()

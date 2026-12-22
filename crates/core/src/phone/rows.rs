@@ -105,6 +105,13 @@ fn single(item: &Item, place: &Place) -> Row {
             };
             (title.into(), RowBody::Unknown)
         }
+        ItemBody::DeleteAsk { folders, .. } => (
+            match folders.len() {
+                1 => "Asks to delete a folder".into(),
+                n => format!("Asks to delete {n} folders"),
+            },
+            RowBody::Unknown,
+        ),
         _ => match ask(item, place) {
             Some(ask) => (ask_title(&ask.kind), RowBody::Ask { ask }),
             None => (String::new(), RowBody::Unknown),

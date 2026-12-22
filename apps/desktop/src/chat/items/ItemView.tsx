@@ -4,6 +4,7 @@ import type { ItemBody } from "../../protocol/ItemBody";
 import type { ThreadStore } from "../threadStore";
 import { Approval } from "./Approval";
 import { AssistantText } from "./AssistantText";
+import { DeleteAsk } from "./DeleteAsk";
 import "./items.css";
 import { IssueBatch } from "./IssueBatch";
 import { IssueDraft } from "./IssueDraft";
@@ -33,6 +34,7 @@ const views: Record<ItemBody["type"], Component<ItemProps>> = {
   issue_draft: IssueDraft,
   issue_batch: IssueBatch,
   safe_to_remove: SafeToRemove,
+  delete_ask: DeleteAsk,
   other: Other,
 };
 

@@ -769,10 +769,15 @@ fn a_finish_answer_gives_its_facts_back_only_when_safe() {
         safe,
         left: vec!["A file is not committed.".into()],
         facts: vec!["All work is committed".into(), "Two".into()],
+        still_here: vec![r"D:\r\a".into()],
     };
     assert_eq!(
         finish_facts_in(&report(true).text()),
         Some(report(true).facts)
+    );
+    assert_eq!(
+        finish_still_here_in(&report(true).text()),
+        report(true).still_here
     );
     assert_eq!(finish_facts_in(&report(false).text()), None);
     assert!(report(false).text().contains("- A file is not committed."));

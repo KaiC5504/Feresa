@@ -242,6 +242,7 @@ fn a_finish_check_is_named_by_what_it_found() {
         let body = ItemBody::SafeToRemove {
             summary: "The queue is fixed.".into(),
             facts: Vec::new(),
+            still_here: Vec::new(),
             status,
         };
         let row = rows(&[item("f", body)], &place()).remove(0);

@@ -694,6 +694,7 @@ async fn removing_a_project_closes_its_terminals() {
     client
         .call::<ProjectRemove>(ProjectRemoveParams {
             project_id: session.project_id.clone(),
+            agreed: None,
         })
         .await
         .unwrap();

@@ -11,12 +11,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Mutex;
 
 use feresa_protocol::{
-    AccountKind, Approval, BATCH_TOOL, Choice, Compacted, Compacting, ContextReport, ContextUse,
-    DRAFT_TOOL, Decision, DeltaField, DiffLine, FINISH_TOOL, FileChange, FileDiff, Hunk, Item,
-    ItemBody, ItemId, LineKind, MOVE_TOOL, McpServer, ModelEfforts, NoticeKind, POST_TOOL,
-    Question, QuestionOption, QuestionPrompt, RateLimit, RemoteControl, SlashCommand, StepStatus,
-    TaskKind, ThreadEvent, ThreadMeta, ThreadStatus, TodoEntry, TodoStatus, ToolKind, ToolResult,
-    ToolStep, TurnId, TurnOutcome, UPDATE_TOOL, Usage, draft_id_in, finish_facts_in,
+    ASK_DELETE_TOOL, AccountKind, Approval, BATCH_TOOL, Choice, Compacted, Compacting,
+    ContextReport, ContextUse, DRAFT_TOOL, Decision, DeltaField, DiffLine, FINISH_TOOL, FileChange,
+    FileDiff, Hunk, Item, ItemBody, ItemId, LineKind, MOVE_TOOL, McpServer, ModelEfforts,
+    NoticeKind, POST_TOOL, Question, QuestionOption, QuestionPrompt, RateLimit, RemoteControl,
+    SlashCommand, StepStatus, TaskKind, ThreadEvent, ThreadMeta, ThreadStatus, TodoEntry,
+    TodoStatus, ToolKind, ToolResult, ToolStep, TurnId, TurnOutcome, UPDATE_TOOL, Usage,
+    asked_folders_in, draft_id_in, finish_facts_in, finish_still_here_in,
 };
 use serde_json::{Map, Value};
 
@@ -147,6 +148,7 @@ enum Role {
     Draft,
     Batch,
     Finish,
+    DeleteAsk,
 }
 
 #[derive(Debug, Clone)]
@@ -743,6 +745,7 @@ impl Mapper {
             DRAFT_TOOL => Role::Draft,
             BATCH_TOOL => Role::Batch,
             FINISH_TOOL => Role::Finish,
+            ASK_DELETE_TOOL => Role::DeleteAsk,
             _ => Role::Step,
         };
         match role {
@@ -803,6 +806,15 @@ impl Mapper {
                 let body = ItemBody::SafeToRemove {
                     summary: text_field(&input, "summary").unwrap_or_default(),
                     facts: Vec::new(),
+                    still_here: Vec::new(),
+                    status: StepStatus::Running,
+                };
+                let item = self.item(id.clone(), parent.as_deref(), at_ms, body);
+                self.upsert(item, out);
+            }
+            Role::DeleteAsk => {
+                let body = ItemBody::DeleteAsk {
+                    folders: Vec::new(),
                     status: StepStatus::Running,
                 };
                 let item = self.item(id.clone(), parent.as_deref(), at_ms, body);
@@ -998,19 +1010,46 @@ impl Mapper {
                 });
             }
             Role::Finish => {
+                let text = content_text(content);
                 let found = if is_error {
                     None
                 } else {
-                    finish_facts_in(&content_text(content))
+                    finish_facts_in(&text)
                 };
                 self.update(&item_id, out, |body| {
-                    if let ItemBody::SafeToRemove { facts, status, .. } = body {
+                    if let ItemBody::SafeToRemove {
+                        facts,
+                        still_here,
+                        status,
+                        ..
+                    } = body
+                    {
+                        if found.is_some() {
+                            *still_here = finish_still_here_in(&text);
+                        }
                         *status = if found.is_some() {
                             StepStatus::Done
                         } else {
                             StepStatus::Failed
                         };
                         *facts = found.unwrap_or_default();
+                    }
+                });
+            }
+            Role::DeleteAsk => {
+                let asked = if is_error {
+                    Vec::new()
+                } else {
+                    asked_folders_in(&content_text(content))
+                };
+                self.update(&item_id, out, |body| {
+                    if let ItemBody::DeleteAsk { folders, status } = body {
+                        *status = if asked.is_empty() {
+                            StepStatus::Failed
+                        } else {
+                            StepStatus::Done
+                        };
+                        *folders = asked;
                     }
                 });
             }
@@ -1981,6 +2020,7 @@ fn close_open(body: &mut ItemBody) {
         | ItemBody::IssueDraft { status, .. }
         | ItemBody::IssueBatch { status, .. }
         | ItemBody::SafeToRemove { status, .. }
+        | ItemBody::DeleteAsk { status, .. }
             if is_open(*status) =>
         {
             *status = StepStatus::Stopped
@@ -2488,7 +2528,7 @@ fn window_label(name: &str) -> String {
 mod tests {
     use feresa_protocol::draft_result_text;
 
-    use feresa_protocol::FinishReport;
+    use feresa_protocol::{FinishReport, FoldersAsked};
 
     use super::*;
     use crate::driver::Input;
@@ -2963,18 +3003,56 @@ mod tests {
     }
 
     #[test]
+    fn ask_to_delete_becomes_a_card_with_what_feresa_shows() {
+        let mut mapper = Mapper::new(&ThreadStart::default(), "t");
+        let input = serde_json::json!({"folders": ["D:/r/a", "D:/r/b"]});
+        let body = |status, folders: &[String]| ItemBody::DeleteAsk {
+            folders: folders.to_vec(),
+            status,
+        };
+        let asked = FoldersAsked {
+            shown: vec![r"D:\r\a".into()],
+            stay: vec![r"D:\r\b: another session works in it".into()],
+        };
+        let effects = mapper.line(&tool_use_line("toolu_1", ASK_DELETE_TOOL, input.clone()), 1);
+        assert_eq!(
+            last_body(&effects, "toolu_1"),
+            body(StepStatus::Running, &[])
+        );
+        let effects = mapper.line(&tool_result_line("toolu_1", &asked.text(), false), 2);
+        assert_eq!(
+            last_body(&effects, "toolu_1"),
+            body(StepStatus::Done, &asked.shown)
+        );
+
+        mapper.line(&tool_use_line("toolu_2", ASK_DELETE_TOOL, input), 3);
+        let effects = mapper.line(&tool_result_line("toolu_2", &asked.text(), true), 4);
+        assert_eq!(
+            last_body(&effects, "toolu_2"),
+            body(StepStatus::Failed, &[])
+        );
+    }
+
+    #[test]
     fn finish_tool_becomes_a_card_with_feresas_facts() {
         let mut mapper = Mapper::new(&ThreadStart::default(), "t");
         let input = serde_json::json!({"summary": "Built."});
+        let here = vec![r"D:\r\a".to_owned()];
         let body = |status, facts: &[String]| ItemBody::SafeToRemove {
             summary: "Built.".into(),
             facts: facts.to_vec(),
+            still_here: if facts.is_empty() {
+                Vec::new()
+            } else {
+                here.clone()
+            },
             status,
         };
         let mut report = FinishReport {
             safe: true,
             left: Vec::new(),
             facts: vec!["All work is committed".into()],
+            still_here: here.clone(),
         };
         let effects = mapper.line(&tool_use_line("toolu_1", FINISH_TOOL, input.clone()), 1);
         assert_eq!(

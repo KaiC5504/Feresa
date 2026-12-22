@@ -33,7 +33,7 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use crate::tools::Server;
 
 const TIMEOUT: Duration = Duration::from_secs(20);
-const INSTRUCTIONS: &str = "When the owner asks for GitHub issues to be written, draft each one with draft_issue; it shows as a card they can edit. Post with post_issue only when they ask. Never use gh to create issues. When the owner asks which issues can be worked on together, call propose_issue_batch once per batch; each shows as a card they start one session and worktree from. When the work a session was started for is finished, or the owner asks whether it can be removed, call finish_session. When the owner asks to move this session to another device, call move_session.";
+const INSTRUCTIONS: &str = "When the owner asks for GitHub issues to be written, draft each one with draft_issue; it shows as a card they can edit. Post with post_issue only when they ask. Never use gh to create issues. When the owner asks which issues can be worked on together, call propose_issue_batch once per batch; each shows as a card they start one session and worktree from. When the work a session was started for is finished, or the owner asks whether it can be removed, call finish_session. When Feresa stopped you from deleting a folder the owner wants gone, call ask_to_delete. When the owner asks to move this session to another device, call move_session.";
 const MOVE_LINE: &str =
     "When the owner asks to move this session to another device, call move_session.";
 
@@ -74,7 +74,7 @@ async fn seed(core: &Core, folder: &Path) -> (ProjectId, ThreadId) {
 }
 
 #[tokio::test]
-async fn initialize_lists_six_tools_with_instructions() {
+async fn initialize_lists_the_tools_with_instructions() {
     let dir = tempfile::tempdir().unwrap();
     let mut server = Server::start(dir.path(), &ThreadId("t-1".into()));
     let reply = server.initialize().await;
@@ -96,6 +96,7 @@ async fn initialize_lists_six_tools_with_instructions() {
             "post_issue",
             "propose_issue_batch",
             "finish_session",
+            "ask_to_delete",
             "move_session"
         ]
     );
@@ -109,6 +110,7 @@ async fn initialize_lists_six_tools_with_instructions() {
     assert_eq!(required(&tools[4]), ["summary"]);
     let finish = tools[4]["inputSchema"]["properties"].as_object().unwrap();
     assert_eq!(finish.len(), 1, "Claude names no folder");
+    assert_eq!(required(&tools[5]), ["folders"]);
     for tool in tools {
         assert!(!tool["description"].as_str().unwrap().is_empty());
         assert_eq!(tool["inputSchema"]["type"], "object");
@@ -136,7 +138,7 @@ async fn initialize_lists_six_tools_with_instructions() {
     assert_eq!(garbled["id"], Value::Null);
     // Still answering after the bad line.
     let again = server.request("tools/list", json!({})).await;
-    assert_eq!(again["result"]["tools"].as_array().unwrap().len(), 6);
+    assert_eq!(again["result"]["tools"].as_array().unwrap().len(), 7);
 }
 
 #[tokio::test]
@@ -186,6 +188,64 @@ async fn move_session_with_no_paired_device_says_so() {
         .await;
     assert!(is_error, "{text}");
     assert!(text.starts_with("No other device is paired"), "{text}");
+    running.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn ask_to_delete_shows_the_owner_a_folder_and_deletes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let folders = tempfile::tempdir().unwrap();
+    let running = start_in(dir.path(), |_| {}).await;
+    let (_, thread) = seed(&running.core, folders.path()).await;
+    let plain = folders.path().join("plain");
+    let repo = folders.path().join("repo");
+    std::fs::create_dir(&plain).unwrap();
+    for args in [
+        &["init", "-q", repo.to_str().unwrap()][..],
+        &[
+            "-C",
+            repo.to_str().unwrap(),
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "one",
+        ],
+        &[
+            "-C",
+            repo.to_str().unwrap(),
+            "worktree",
+            "add",
+            "-q",
+            "../owners",
+        ],
+    ] {
+        let mut command = std::process::Command::new("git");
+        command
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args);
+        let run = feresa_agents::spawn_alone_std(&mut command).unwrap().wait();
+        assert!(run.unwrap().success());
+    }
+    let owners = dunce::canonicalize(folders.path().join("owners")).unwrap();
+    let mut server = Server::start(dir.path(), &thread);
+    server.initialize().await;
+
+    let (text, is_error) = server
+        .call_tool("ask_to_delete", json!({"folders": [plain]}))
+        .await;
+    assert!(
+        is_error && text.contains("neither a worktree nor a project"),
+        "{text}"
+    );
+    let (text, is_error) = server
+        .call_tool("ask_to_delete", json!({"folders": [owners, plain]}))
+        .await;
+    assert!(!is_error, "{text}");
+    let shown = asked_folders_in(&text);
+    assert_eq!(shown[0], owners.to_str().unwrap());
+    assert!(text.contains("Only the owner's click"), "{text}");
+    assert!(owners.exists() && plain.exists());
     running.stop(Stop::Quit).await;
 }
 

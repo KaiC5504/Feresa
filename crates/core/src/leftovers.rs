@@ -38,6 +38,9 @@ fn settle(db: &Connection, folder: &str) -> anyhow::Result<()> {
 }
 
 pub async fn keep_sweeping(core: Arc<Core>) {
+    if let Err(err) = drop_forgotten(&core).await {
+        tracing::error!("deleting the temp folders left behind failed: {err:#}");
+    }
     let mut every = tokio::time::interval(SWEEP_EVERY);
     every.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
@@ -49,6 +52,36 @@ pub async fn keep_sweeping(core: Arc<Core>) {
             tracing::error!("deleting the worktree folders left behind failed: {err:#}");
         }
     }
+}
+
+/// Deletes the temp folders whose session is gone without having taken them along, apart from the
+/// repositories in them that hold unsaved work.
+async fn drop_forgotten(core: &Core) -> anyhow::Result<()> {
+    if !core.config.owns_temps() {
+        return Ok(());
+    }
+    let sessions = core.store.call(|db| sessions::list(db, None)).await?;
+    // An empty database can also be one that lost its sessions.
+    if sessions.is_empty() {
+        return Ok(());
+    }
+    let kept: Vec<_> = sessions
+        .iter()
+        .map(|session| crate::made::temp_dir(core, &session.id))
+        .collect();
+    for entry in std::fs::read_dir(&core.config.session_temps)
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let (folder, name) = (entry.path(), entry.file_name());
+        let name = name.to_string_lossy();
+        let is_a_sessions = name.len() == 12 && name.chars().all(|c| c.is_ascii_hexdigit());
+        if is_a_sessions && !kept.contains(&folder) {
+            crate::made::drop_temp(core, &folder, worktrees::Agreed::Nothing).await?;
+        }
+    }
+    Ok(())
 }
 
 async fn sweep(core: &Core) -> anyhow::Result<()> {
