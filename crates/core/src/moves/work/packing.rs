@@ -11,7 +11,7 @@ use feresa_protocol::SessionId;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::mark;
+use super::lineage;
 use super::refusals::{is_partial, is_shallow, refuse_reason};
 use super::upstream::{Upstream, upstream_of};
 use super::{
@@ -40,8 +40,8 @@ pub(super) struct Notes {
     pub(super) assume_unchanged: Vec<String>,
     pub(super) skip_worktree: Vec<String>,
     pub(super) upstream: Option<Upstream>,
-    /// Whether the session is still on the branch it had landed on; `None` when it never landed.
-    pub(super) same_branch: Option<bool>,
+    /// What the owner calls the branch, where it may have had to land under another name.
+    pub(super) name: String,
 }
 
 /// The commits a repository has, so a bundle for it can leave them out. None for a shallow or
@@ -82,7 +82,8 @@ pub async fn pack(
     let bench = Bench::new(folder).await?;
     let (trees, mut notes) = bench.trees_and_notes().await?;
     notes.upstream = upstream_of(folder, &branch).await?;
-    notes.same_branch = mark::on_landed_branch(folder, &branch).await?;
+    let lineage = lineage::of(folder, &branch).await?;
+    notes.name = lineage.name;
     let staged = commit(folder, &trees.staged, &[&head], "What was staged").await?;
     let message = format!(
         "Every file as it was on the disk\n\n{}",
@@ -108,6 +109,7 @@ pub async fn pack(
     run(folder, &args, not.as_bytes(), &[]).await?;
     Ok(Work {
         branch,
+        line: lineage.line,
         head,
         staged,
         work,
@@ -205,13 +207,20 @@ impl Drop for Bench<'_> {
 /// With `_in` it works on another folder than the repository's.
 impl<'a> Bench<'a> {
     pub(super) async fn new(folder: &'a Path) -> anyhow::Result<Self> {
-        let no_attributes = line(folder, &["hash-object", "-t", "tree", "--stdin"]).await?;
         let git_dir = line(folder, &["rev-parse", "--absolute-git-dir"]).await?;
+        Self::with(folder, git_dir.into()).await
+    }
+
+    /// Over a folder that is not where git knows it to be.
+    pub(super) async fn with(folder: &'a Path, git_dir: PathBuf) -> anyhow::Result<Self> {
+        let at = format!("--git-dir={}", text(&git_dir)?);
+        let empty = [&at, "hash-object", "-t", "tree", "--stdin"];
+        let no_attributes = line(folder, &empty).await?;
         let dir = std::env::temp_dir().join(format!("feresa-move-{}", Uuid::now_v7()));
         std::fs::create_dir(&dir).with_context(|| format!("making {}", dir.display()))?;
         Ok(Self {
             folder,
-            git_dir: git_dir.into(),
+            git_dir,
             dir,
             no_attributes,
         })
@@ -377,14 +386,26 @@ impl<'a> Bench<'a> {
 
     /// The tree of what is staged.
     pub(super) async fn staged(&self) -> anyhow::Result<String> {
-        let index = self.git_dir.join("index");
-        match std::fs::copy(&index, self.dir.join("copy")) {
-            Err(err) if err.kind() != ErrorKind::NotFound => {
-                return Err(err).with_context(|| format!("copying {}", index.display()));
-            }
-            _ => {}
-        }
+        self.copy_index()?;
         self.write_tree("copy").await
+    }
+
+    /// All an index says, to tell whether it has changed since.
+    pub(super) async fn listing(&self) -> anyhow::Result<Vec<u8>> {
+        self.copy_index()?;
+        self.raw("copy", &["ls-files", "-v", "-s", "-z"], &[]).await
+    }
+
+    fn copy_index(&self) -> anyhow::Result<()> {
+        let index = self.git_dir.join("index");
+        let copy = self.dir.join("copy");
+        let _ = std::fs::remove_file(&copy);
+        match std::fs::copy(&index, &copy) {
+            Err(err) if err.kind() != ErrorKind::NotFound => {
+                Err(err).with_context(|| format!("copying {}", index.display()))
+            }
+            _ => Ok(()),
+        }
     }
 
     pub(super) async fn trees(&self) -> anyhow::Result<Trees> {

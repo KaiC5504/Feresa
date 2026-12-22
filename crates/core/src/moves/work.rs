@@ -4,11 +4,16 @@
 
 mod arriving;
 mod landing;
+mod lineage;
 mod mark;
 mod packing;
 mod project;
+mod refs;
 mod refusals;
+mod settings;
 mod swap;
+mod undo_place;
+mod undo_worktree;
 mod undoing;
 mod upstream;
 
@@ -31,6 +36,7 @@ use crate::worktrees;
 /// Hashing, bundling or writing out a large project takes minutes.
 const LONG: Duration = Duration::from_secs(20 * 60);
 const MOVE_REFS: &str = "refs/feresa/move/";
+const HEADS: &str = "refs/heads/";
 
 /// Over the owner's settings that would leave a file out or start a watcher that holds the
 /// folder.
@@ -51,6 +57,8 @@ const SETTLED: &[&str] = &[
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Work {
     pub branch: String,
+    /// The branch's id, the same on every device it has landed on.
+    pub line: String,
     /// The branch's own newest commit.
     pub head: String,
     /// On top of `head`: what is staged.
