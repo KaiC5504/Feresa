@@ -180,27 +180,33 @@ impl Pages {
             typed,
             scroll,
         };
-        self.when_on(move |pages, on| pages.open_on(on, asked, reply));
+        self.when_on(move |pages, on| pages.open_on(on, asked, true, reply));
     }
 
-    fn open_on(&mut self, on: Result<(), String>, asked: Asked, reply: Reply<Result<(), String>>) {
+    /// `again`: a browser that died under it is started once more.
+    fn open_on(
+        &mut self,
+        on: Result<(), String>,
+        asked: Asked,
+        again: bool,
+        reply: Reply<Result<(), String>>,
+    ) {
         if !self.pages.contains_key(&asked.id) {
             // Closed meanwhile.
             reply.send(Ok(()));
             return;
         }
         let was_on = on.is_ok();
-        match on.and_then(|()| self.make(&asked.id)) {
+        let made = on.and_then(|()| self.make(&asked.id));
+        // One can also be made and lose its browser at once.
+        if was_on && again && !self.is_running() {
+            self.when_on(move |pages, on| pages.open_on(on, asked, false, reply));
+            return;
+        }
+        match made {
             Ok(()) => {
                 self.load(asked);
                 reply.send(Ok(()));
-            }
-            // The browser died under it; a new one is one start away.
-            Err(_) if was_on && !self.is_running() => {
-                self.when_on(move |pages, on| match on {
-                    Ok(()) => pages.open_on(Ok(()), asked, reply),
-                    Err(err) => pages.not_opened(&asked.id, err, &reply),
-                });
             }
             Err(err) => self.not_opened(&asked.id, err, &reply),
         }
@@ -408,7 +414,7 @@ impl Pages {
         if matches!(action, Back | Forward) {
             page.scroll_to = None;
         }
-        let (Some(core), url) = (page.core(), page.url()) else {
+        let (Some(core), url) = (page.core(), page.address()) else {
             return;
         };
         let zoom = page.told.as_ref().map_or(1.0, |told| told.zoom);
@@ -444,7 +450,7 @@ impl Pages {
             page.lose_view();
         }
         let address = if page.view.is_none() {
-            Url::parse(&page.url()).ok()
+            Url::parse(&page.address()).ok()
         } else {
             page.unopened()
         };
@@ -462,7 +468,7 @@ impl Pages {
         let ids: Vec<String> = self
             .pages
             .iter()
-            .filter(|(_, page)| zoom::site(&page.url()) == site)
+            .filter(|(_, page)| zoom::site(&page.address()) == site)
             .map(|(id, _)| id.clone())
             .collect();
         for id in ids {
@@ -475,7 +481,10 @@ impl Pages {
             && let Some(view) = &page.view
         {
             // Set even when it is the same: what the owner set himself lasts only until the next load.
-            let _ = unsafe { view.controller().SetZoomFactor(self.zooms.of(&page.url())) };
+            let _ = unsafe {
+                view.controller()
+                    .SetZoomFactor(self.zooms.of(&page.address()))
+            };
         }
         self.refresh(id);
     }
@@ -484,7 +493,7 @@ impl Pages {
         let Some(page) = self.pages.get(id) else {
             return;
         };
-        let (url, mut zoom) = (page.url(), 1.0);
+        let (url, mut zoom) = (page.address(), 1.0);
         if let Some(view) = &page.view {
             let _ = unsafe { view.controller().ZoomFactor(&mut zoom) };
         }

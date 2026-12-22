@@ -180,7 +180,7 @@ impl Pages {
     }
 }
 
-pub(super) fn put_back(view: &ICoreWebView2, cookies: &[Cookie], done: &Rc<Last>) {
+fn put_back(view: &ICoreWebView2, cookies: &[Cookie], done: &Rc<Last>) {
     for cookie in cookies {
         let done = done.clone();
         let params = cookies::set_params(cookie);

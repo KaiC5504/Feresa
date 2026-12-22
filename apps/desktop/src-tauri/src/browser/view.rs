@@ -26,9 +26,9 @@ use wry::{
 };
 
 use super::files::{self, Servers};
-use super::pages::{here, without_turns};
+use super::pages::{here, window_changed, without_turns};
 use super::process::{Process, within_limit};
-use super::{PageAction, PageKey, cdp, keys, tell_notice, tell_pressed, watch};
+use super::{PageAction, PageKey, cdp, container, keys, tell_notice, tell_pressed, watch};
 
 /// Left to itself wry turns SmartScreen off. The two others hide Edge's own floating menus.
 const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI";
@@ -92,7 +92,10 @@ fn build(
         .with_devtools(true)
         .with_hotkeys_zoom(true)
         .with_general_autofill_enabled(false);
-    within_limit(browser, || builder.build_as_child(&window))
+    let parent = window.hwnd().map_err(|err| err.to_string())?;
+    container::cleared(parent, || {
+        within_limit(browser, || builder.build_as_child(&window))
+    })
 }
 
 fn readable(err: windows::core::Error) -> String {
@@ -392,7 +395,18 @@ fn new_windows(
         let id = uuid::Uuid::now_v7().to_string();
         let servers = Servers::default();
         let env = &features.opener.environment;
-        let made = without_turns(|| page(&app, env, &id, servers.clone(), None));
+        let asking = &features.opener.webview;
+        let browser = Process::of(asking);
+        let made = without_turns(|| page(&app, env, &id, servers.clone(), browser.as_ref()))
+            .and_then(|view| {
+                // Handed a page after it saw the browser die, WebView2 takes Feresa down as well.
+                let is_there = |page| Process::of(page).is_some();
+                if is_there(asking) && is_there(&view.webview()) {
+                    Ok(view)
+                } else {
+                    Err("the browser stopped".into())
+                }
+            });
         match made {
             Ok(view) => {
                 let webview = view.webview();
@@ -499,6 +513,14 @@ pub fn watch_window(app: &AppHandle) {
     }
     let _ = window.with_webview(|view| {
         let interface = view.controller();
+        if let Ok(interface) = interface.cast::<ICoreWebView2Controller3>() {
+            let scaled = RasterizationScaleChangedEventHandler::create(Box::new(|_, _| {
+                window_changed();
+                Ok(())
+            }));
+            // SAFETY: a live page, called on the main thread.
+            let _ = unsafe { interface.add_RasterizationScaleChanged(&scaled, &mut 0) };
+        }
         here(move |pages| pages.interface_is(interface));
     });
 }

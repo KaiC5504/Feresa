@@ -306,9 +306,10 @@ impl SignIns {
         match &result {
             Ok(()) => {
                 file.in_the_way = false;
+                let is_written = work.cookies.is_some();
                 file.held = Some(work.cookies.unwrap_or_default());
                 if matches!(which, Which::Copy) {
-                    self.copied = Some(Instant::now());
+                    self.copied = is_written.then(Instant::now);
                 }
             }
             Err(err) => eprintln!("the browser's sign-ins could not be saved: {err}"),

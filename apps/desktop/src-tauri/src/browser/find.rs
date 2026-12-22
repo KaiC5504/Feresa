@@ -115,8 +115,9 @@ impl Finder {
             options.SetSuppressDefaultFindDialog(true)?;
             let (find, is_own_next) = (self.find.clone(), self.is_own_next.clone());
             let completed = FindStartCompletedHandler::create(Box::new(move |_| {
-                is_own_next.set(true);
-                reply.send(matches(&find));
+                let found = matches(&find);
+                is_own_next.set(found.of > 0);
+                reply.send(found);
                 started();
                 Ok(())
             }));
@@ -141,7 +142,15 @@ impl Finder {
         if search != self.search {
             return;
         }
-        for (back, reply) in self.held.take().into_iter().flatten() {
+        let now = matches(&self.find);
+        let held = self.held.take().into_iter().flatten();
+        if now.of == 0 {
+            // No step is answered where there is nothing to step to.
+            held.for_each(|(_, reply)| reply.send(now));
+            self.text.clear();
+            return;
+        }
+        for (back, reply) in held {
             if let Err(err) = self.step(back, reply) {
                 eprintln!("a page could not be searched: {err}");
             }

@@ -67,7 +67,8 @@ pub struct Page {
     laid: Option<(windows::Win32::Foundation::RECT, Cut)>,
     /// As the interface last heard it.
     pub told: Option<PageState>,
-    told_at: Option<Instant>,
+    /// Reading its state is what costs, news or not.
+    read_at: Option<Instant>,
     /// Waits to be told.
     is_changed: bool,
 }
@@ -99,8 +100,14 @@ impl Page {
         is_blank(&self.source())
     }
 
-    pub fn url(&self) -> String {
+    /// With everything in it. Only `url` may leave the shell.
+    pub fn address(&self) -> String {
         self.address_of(self.source())
+    }
+
+    /// As the interface may show and keep it.
+    pub fn url(&self) -> String {
+        told(self.address())
     }
 
     fn address_of(&self, source: String) -> String {
@@ -200,7 +207,7 @@ impl Page {
 
     /// Its window is no use any more; what the interface sees stays.
     pub fn lose_view(&mut self) {
-        self.asked = Some(self.url());
+        self.asked = Some(self.address());
         // No other page reaches the window it gets next.
         self.is_open_to_others = false;
         self.fetching_icon = false;
@@ -268,7 +275,7 @@ impl Page {
         };
         PageState {
             id: id.into(),
-            url: short(self.address_of(source), MAX_ADDRESS),
+            url: told(self.address_of(source)),
             title: short(title, MAX_TITLE),
             icon: self.icon.clone(),
             loading: self.navigation.is_some(),
@@ -285,20 +292,20 @@ impl Page {
     /// Whether the interface has not heard this yet. It counts as told from here on.
     pub fn is_news(&mut self, state: &PageState) -> bool {
         self.is_changed = false;
+        self.read_at = Some(Instant::now());
         let is_news = self.told.as_ref() != Some(state);
         if is_news {
             self.told = Some(state.clone());
-            self.told_at = Some(Instant::now());
         }
         is_news
     }
 
-    /// How long until the next state may go out, or None when one waits already.
+    /// How long until its state may be read again, or None when one waits already.
     pub fn may_tell_in(&mut self, every: Duration) -> Option<Duration> {
         if self.is_changed {
             return None;
         }
-        let since = self.told_at.map_or(every, |at| at.elapsed());
+        let since = self.read_at.map_or(every, |at| at.elapsed());
         let wait = every.saturating_sub(since);
         self.is_changed = !wait.is_zero();
         Some(wait)
@@ -397,6 +404,25 @@ fn is_blank(address: &str) -> bool {
     matches!(address, "" | BLANK)
 }
 
+/// Without a name and password, which can pass for the site itself in front of it. One that is too
+/// long has no address: a part of it would open something else.
+fn told(address: String) -> String {
+    let Ok(mut url) = Url::parse(&address) else {
+        return address;
+    };
+    let address = if url.username().is_empty() && url.password().is_none() {
+        address
+    } else if url.set_username("").is_ok() && url.set_password(None).is_ok() {
+        url.into()
+    } else {
+        BLANK.into()
+    };
+    if address.len() > MAX_ADDRESS {
+        return BLANK.into();
+    }
+    address
+}
+
 /// The address of the whole document, without the part of it.
 fn whole(address: &Url) -> Url {
     let mut whole = address.clone();
@@ -467,12 +493,54 @@ mod tests {
         assert!(page.is_news(&state) && !page.is_news(&state));
         assert!(page.may_tell_in(every).is_some_and(|wait| !wait.is_zero()));
         assert_eq!(page.may_tell_in(every), None);
-        page.is_news(&state);
-        assert!(page.may_tell_in(every).is_some());
+
+        page.read_at = Instant::now().checked_sub(every);
+        assert!(!page.is_news(&state));
+        let wait = page.may_tell_in(every);
+        assert!(
+            wait.is_some_and(|wait| !wait.is_zero()),
+            "it was read just now"
+        );
     }
 
     #[test]
-    fn an_endless_address_or_title_is_cut_between_letters() {
+    fn the_interface_gets_an_address_without_a_name_and_whole_or_not_at_all() {
+        let long = |length: usize| "a".repeat(length);
+        for (address, seen) in [
+            (
+                "http://a.example:pw@b.example:81/c?d#e",
+                "http://b.example:81/c?d#e",
+            ),
+            ("http://a.example@b.example/", "http://b.example/"),
+            ("http://:pw@b.example/", "http://b.example/"),
+            ("https://b.example/@c:d", "https://b.example/@c:d"),
+            ("file:///D:/a%20b.html", "file:///D:/a%20b.html"),
+            (BLANK, BLANK),
+            ("", ""),
+        ] {
+            assert_eq!(told(address.into()), seen);
+        }
+        let most = format!("https://b.example/{}", long(MAX_ADDRESS - 18));
+        assert_eq!(told(most.clone()), most);
+        assert_eq!(told(most.clone() + "a"), BLANK);
+        let name = format!("https://{}@b.example/", long(MAX_ADDRESS));
+        assert_eq!(told(name), "https://b.example/");
+    }
+
+    #[test]
+    fn a_page_that_died_still_knows_the_name_in_its_address() {
+        let address = "http://a:pw@b.example/";
+        let mut page = Page::new(None, Servers::default(), None);
+        page.will_load(&Url::parse(address).unwrap());
+        page.lose_view();
+        assert_eq!(
+            (page.address().as_str(), page.url().as_str()),
+            (address, "http://b.example/")
+        );
+    }
+
+    #[test]
+    fn an_endless_title_is_cut_between_letters() {
         assert_eq!(short("aé".into(), 2), "a");
         assert_eq!(short("aé".into(), 3), "aé");
     }

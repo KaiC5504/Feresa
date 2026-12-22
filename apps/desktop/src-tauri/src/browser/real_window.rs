@@ -1245,7 +1245,7 @@ fn sign_ins_last(real: &Real) {
     let unreadable = browser_clear_cookies(real.app.clone(), Some("no address".into()));
     assert!(block_on(unreadable).is_err());
 
-    step("clearing a site takes one that has no name, and leaves the other sites' alone");
+    step("clearing a site says so when one that has no name stays, and leaves the other sites'");
     sign_in();
     real.open("sandboxed", &real.web("localhost", "/sandboxed"));
     real.wait("the nameless one", || {
@@ -1258,11 +1258,17 @@ fn sign_ins_last(real: &Real) {
     let others = of_the_other(real.cookies());
     let host = Some("http://localhost".into());
     block_on(browser_clear_cookies(real.app.clone(), host)).unwrap();
-    assert_eq!((others.len(), real.cookies()), (5, others));
+    real.notice("Cleared. One embedded page keeps a cookie of this site until the browser closes.");
+    let mut left = real.cookies();
+    let nameless = left
+        .iter()
+        .position(|cookie| cookie["partitionKeyOpaque"] == true);
+    left.remove(nameless.unwrap());
+    assert_eq!((others.len(), left), (5, others));
+    block_on(browser_clear_cookies(real.app.clone(), None)).unwrap();
 
     step("clearing while the browser starts from the second copy clears that too");
     sign_in();
-    fs::remove_file(&kept.copy).unwrap();
     real.end_browser(true);
     real.open("blank", "about:blank");
     real.wait("the second copy again", || {
@@ -1290,6 +1296,14 @@ fn sign_ins_last(real: &Real) {
     block_on(browser_clear_cookies(real.app.clone(), None)).unwrap();
     assert_eq!(names(&real.cookies()), [""; 0]);
     assert!(!kept.sessions.exists() && !kept.copy.exists());
+
+    step("what is signed in after that has a second copy again soon");
+    sign_in();
+    real.wait("the second copy after clearing", || {
+        cookies::load(&kept.copy)
+            .ok()
+            .filter(|saved| !saved.is_empty())
+    });
 }
 
 fn pages_that_die(real: &Real) {

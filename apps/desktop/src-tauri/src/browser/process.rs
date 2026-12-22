@@ -19,6 +19,7 @@ use windows_sys::Win32::System::Threading::{
 
 const COMES_WITHIN: Duration = Duration::from_secs(10);
 const LOOK_EVERY_MS: u32 = 50;
+const PROBE: &str = "feresa-writes.";
 
 pub const NO_ANSWER: &str = "The browser did not answer.";
 
@@ -26,9 +27,17 @@ pub const NO_ANSWER: &str = "The browser did not answer.";
 pub fn can_live_in(folder: &Path) -> io::Result<()> {
     let own = folder.join("EBWebView");
     fs::create_dir_all(&own)?;
-    let probe = own.join("feresa-writes.tmp");
-    fs::write(&probe, "x")?;
-    fs::remove_file(&probe)
+    // A name of its own, for another window or a virus scanner can hold an earlier one.
+    fs::write(
+        own.join(format!("{PROBE}{}.tmp", uuid::Uuid::now_v7())),
+        "x",
+    )?;
+    for file in fs::read_dir(&own)?.flatten() {
+        if file.file_name().to_string_lossy().starts_with(PROBE) {
+            let _ = fs::remove_file(file.path());
+        }
+    }
+    Ok(())
 }
 
 pub struct Process(OwnedHandle);
@@ -91,5 +100,31 @@ unsafe extern "system" fn look(_window: HWND, _message: u32, _timer: usize, _now
         LIMIT.set(None);
         // SAFETY: ends the wait of this thread that is running now.
         unsafe { PostQuitMessage(1) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::File;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    use super::*;
+
+    #[test]
+    fn a_folder_is_not_refused_because_another_program_holds_an_earlier_probe() {
+        let folder = tempfile::tempdir().unwrap();
+        can_live_in(folder.path()).unwrap();
+        let own = folder.path().join("EBWebView");
+        let left = own.join("feresa-writes.tmp");
+        fs::write(&left, "x").unwrap();
+        let held = File::options()
+            .read(true)
+            .share_mode(1)
+            .open(&left)
+            .unwrap();
+        can_live_in(folder.path()).unwrap();
+        drop(held);
+        can_live_in(folder.path()).unwrap();
+        assert_eq!(fs::read_dir(&own).unwrap().count(), 0);
     }
 }

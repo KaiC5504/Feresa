@@ -10,35 +10,57 @@ use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2;
 use super::main_thread::Last;
 use super::watch;
 
-/// Finds too much rather than too little: without spaces, accents and the borders of elements, and
-/// true for what no script sees into, like a PDF or an element of the page's own making that looks
-/// empty.
+/// Finds too much rather than too little. The text is looked for in everything there is and in what
+/// is shown alone, as what is hidden can stand in the middle of it, both without spaces, accents and
+/// the borders of elements. True for what no script sees into, like a PDF or an element of the
+/// page's own making that looks empty.
 const CAN_HOLD: &str = r#"((wanted) => {
-  const letters = { "ß": "ss", "æ": "ae", "œ": "oe", "ø": "o", "đ": "d", "ð": "d", "ł": "l", "ı": "i", "þ": "th" };
+  const letters = { "ß": "ss", "æ": "ae", "œ": "oe", "ø": "o", "đ": "d", "ð": "d", "ħ": "h", "ł": "l", "ŧ": "t", "ı": "i", "þ": "th" };
   const plain = (text) => text.normalize("NFKD").toLowerCase()
-    .replace(/[\s\p{M}\p{Cf}]/gu, "")
+    .replace(/[\s\p{M}\p{C}\p{DI}]/gu, "")
     .replace(/[‘’‚‛]/g, "'")
     .replace(/[“”„‟]/g, '"')
-    .replace(/[ßæœøđðłıþ]/g, (letter) => letters[letter])
+    .replace(/[ßæœøđðħłŧıþ]/g, (letter) => letters[letter])
     .replace(/[\u30a1-\u30f6]/g, (kana) => String.fromCharCode(kana.charCodeAt(0) - 0x60));
+  const sought = plain(wanted);
+  const isIn = (texts) => plain(texts.join("")).includes(sought);
   if (document.querySelector("embed, object")) return true;
-  const texts = [];
+
+  const all = [], fields = [];
   let closed = false;
   const read = (root) => {
     const nodes = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
     while (nodes.nextNode()) {
       const at = nodes.currentNode;
       if (at.nodeType === Node.TEXT_NODE) {
-        if (!/^(script|style|noscript)$/i.test(at.parentNode.nodeName)) texts.push(at.data);
+        if (!/^(script|style|noscript|title)$/i.test(at.parentNode.nodeName)) all.push(at.data);
         continue;
       }
       if (at.shadowRoot) read(at.shadowRoot);
       else if (at.localName.includes("-") && !at.firstChild) closed = true;
-      for (const said of [at.value, at.placeholder, at.alt]) if (typeof said === "string") texts.push(said);
+      const isInput = at instanceof HTMLInputElement && at.type !== "password";
+      if (isInput || at instanceof HTMLTextAreaElement) fields.push(at.value, at.placeholder);
+      if (isInput || at instanceof HTMLImageElement) fields.push(at.alt);
     }
   };
   read(document);
-  return closed || plain(texts.join("")).includes(plain(wanted));
+  if (closed || isIn(all) || isIn(fields)) return true;
+
+  // Not by checkVisibility(): the search opens what is only folded away.
+  const shown = [], apart = [];
+  const show = (at, to) => {
+    if (at.nodeType !== Node.ELEMENT_NODE) return;
+    const { display, visibility } = getComputedStyle(at);
+    if (display === "none") return;
+    if (at.matches("audio, canvas, meter, progress, rp, rt, select, svg, textarea, video")) to = apart;
+    const slotted = at instanceof HTMLSlotElement ? at.assignedNodes() : [];
+    for (const node of slotted.length ? slotted : (at.shadowRoot ?? at).childNodes) {
+      if (node.nodeType !== Node.TEXT_NODE) show(node, to);
+      else if (visibility === "visible") to.push(node.data);
+    }
+  };
+  show(document.documentElement, shown);
+  return isIn(shown) || isIn(apart);
 })"#;
 
 /// Gives `then` false only when no match is possible in the page or a frame of it.

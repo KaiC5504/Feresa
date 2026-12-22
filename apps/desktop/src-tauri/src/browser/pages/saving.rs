@@ -7,11 +7,13 @@ use std::time::Duration;
 use serde_json::json;
 use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2;
 
-use super::starting::put_back;
 use super::{Browser, Pages, here};
 use crate::browser::cookies::{self, Cookie};
 use crate::browser::main_thread::{Last, Reply, after, aside};
-use crate::browser::{cdp, watch, zoom};
+use crate::browser::{cdp, tell_notice, watch, zoom};
+
+const ONE_IS_LEFT: &str =
+    "Cleared. One embedded page keeps a cookie of this site until the browser closes.";
 
 const TICK: Duration = Duration::from_secs(2);
 /// Pages nobody sees are looked at on every so many ticks.
@@ -187,9 +189,16 @@ impl Pages {
                         });
                     },
                 ),
-                Some(host) => clear_site(&keeper, host, move |cleared| {
+                Some(host) => clear_site(&keeper, host, move |left| {
                     here(move |pages| {
-                        pages.save_sign_ins(true, move |saved| answer(saved && cleared));
+                        let app = pages.app.clone();
+                        pages.save_sign_ins(true, move |saved| {
+                            let cleared = saved && left != Left::Some;
+                            if cleared && left == Left::Nameless {
+                                tell_notice(&app, ONE_IS_LEFT.into());
+                            }
+                            answer(cleared);
+                        });
                     });
                 }),
             }
@@ -209,44 +218,46 @@ impl Pages {
     }
 }
 
-/// Deletes every cookie `host` is sent and gives `then` whether none is left.
-fn clear_site(view: &ICoreWebView2, host: String, then: impl FnOnce(bool) + 'static) {
+/// What a site still has after it was cleared.
+#[derive(Clone, Copy, PartialEq)]
+enum Left {
+    Nothing,
+    /// Those of pages without an address of their own, which nothing deletes alone. They end with
+    /// the browser.
+    Nameless,
+    Some,
+}
+
+/// Deletes every cookie `host` is sent that can be named, and gives `then` what is left.
+fn clear_site(view: &ICoreWebView2, host: String, then: impl FnOnce(Left) + 'static) {
     let core = view.clone();
-    all_cookies(view, move |cookies| {
-        let (sent, others): (Vec<_>, Vec<_>) = cookies
-            .unwrap_or_default()
-            .into_iter()
-            .partition(|cookie| cookies::is_sent_to(cookie, &host));
+    sent_to(view, host.clone(), move |cookies| {
         let again = core.clone();
         let done = Last::new(move || {
-            all_cookies(&again, move |left| {
-                let is_clean =
-                    |all: Vec<Cookie>| !all.iter().any(|it| cookies::is_sent_to(it, &host));
-                then(left.is_some_and(is_clean));
+            sent_to(&again, host, move |left| {
+                then(match left {
+                    Some(left) if left.is_empty() => Left::Nothing,
+                    Some(left) if left.iter().all(cookies::is_nameless) => Left::Nameless,
+                    _ => Left::Some,
+                });
             });
         });
-        if sent.iter().any(cookies::is_nameless) {
-            // Nothing deletes one of these alone, so all go and those of other sites come back.
-            let view = core.clone();
-            let method = "Network.clearBrowserCookies";
-            cdp::call(&core, method, json!({}), move |_| {
-                let mut others = others;
-                others.retain(|cookie| !cookies::is_nameless(cookie));
-                put_back(&view, &others, &done);
-            });
-            return;
-        }
-        for cookie in &sent {
+        let cookies = cookies.into_iter().flatten();
+        for cookie in cookies.filter(|cookie| !cookies::is_nameless(cookie)) {
             let done = done.clone();
-            let params = cookies::delete_params(cookie);
+            let params = cookies::delete_params(&cookie);
             cdp::call(&core, "Network.deleteCookies", params, move |_| drop(done));
         }
     });
 }
 
 /// None when the browser does not say.
-fn all_cookies(view: &ICoreWebView2, then: impl FnOnce(Option<Vec<Cookie>>) + 'static) {
+fn sent_to(view: &ICoreWebView2, host: String, then: impl FnOnce(Option<Vec<Cookie>>) + 'static) {
     cdp::call(view, "Network.getAllCookies", json!({}), move |answer| {
-        then(answer.ok().and_then(|all| cookies::every(&all).ok()));
+        let cookies = answer.ok().and_then(|all| cookies::every(&all).ok());
+        then(cookies.map(|mut cookies| {
+            cookies.retain(|cookie| cookies::is_sent_to(cookie, &host));
+            cookies
+        }));
     });
 }
