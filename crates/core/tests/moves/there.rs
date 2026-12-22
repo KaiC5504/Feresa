@@ -2,9 +2,11 @@
 
 use std::path::Path;
 
+use feresa_core::Stop;
 use feresa_protocol::*;
 
 use crate::lab::*;
+use crate::pair::Device;
 
 /// The files of a folder, but not what git keeps.
 fn is_empty(folder: &Path) -> bool {
@@ -374,25 +376,83 @@ async fn a_chat_left_open_shows_what_happened_on_the_other_device() {
     way.go(params).await;
 
     // The window opens a chat again when it sees a gap.
+    let told = until_told(&mut lab.pc, &chat).await;
+    assert!(told > seen.seq + 1, "{told} follows {}", seen.seq);
+    let now = open(&mut lab.pc, &chat).await;
+    assert_eq!(messages(&now.items), ["hello", "more"]);
+
+    ask(&mut lab.pc, &chat, "last").await;
+    let (_, items) = stored(&lab.pc, &chat).await;
+    assert_eq!(messages(&items), ["hello", "more", "last"]);
+}
+
+/// The number of the first event the device's window is sent of the chat.
+async fn until_told(device: &mut Device, chat: &ThreadId) -> u64 {
     let deadline = std::time::Instant::now() + TIMEOUT;
-    let told = loop {
-        lab.pc.client.devices().await;
-        let mut heard = lab.pc.client.heard.iter();
+    loop {
+        device.client.devices().await;
+        let mut heard = device.client.heard.iter();
         let event = heard.find(|(name, data)| {
             name == OnThreadEvent::NAME && data["thread_id"] == chat.0.as_str()
         });
         if let Some((_, data)) = event {
-            break data["seq"].as_u64().unwrap();
+            return data["seq"].as_u64().unwrap();
         }
         assert!(
             std::time::Instant::now() < deadline,
             "the window was not told"
         );
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    };
-    assert!(told > seen.seq + 1, "{told} follows {}", seen.seq);
+    }
+}
+
+#[tokio::test]
+async fn a_chat_opened_after_a_restart_shows_what_happened_on_the_other_device() {
+    let mut lab = Lab::new(WORKTREE).await;
+    let chat = lab.thread.clone();
+    ask(&mut lab.pc, &chat, "hello").await;
+    let mut way = lab.there();
+    let params = way.params();
+    way.go(params).await;
+    lab.pc.stop(Stop::Quit).await;
+    lab.pc.start_again().await;
+    lab.pc.client.until_online(true).await;
+
+    let picked = lab
+        .laptop
+        .client
+        .call::<ThreadSetModel>(ThreadSetModelParams {
+            thread_id: chat.clone(),
+            model: "sonnet".into(),
+            effort: Some("high".into()),
+        });
+    picked.await.unwrap();
+    let picked = lab
+        .laptop
+        .client
+        .call::<ThreadSetMode>(ThreadSetModeParams {
+            thread_id: chat.clone(),
+            mode: "plan".into(),
+        });
+    picked.await.unwrap();
+    ask(&mut lab.laptop, &chat, "more").await;
+    let settings = |chat: ThreadSnapshot| (chat.meta.model, chat.meta.effort, chat.meta.mode);
+    let left = settings(open(&mut lab.laptop, &chat).await);
+
+    let seen = open(&mut lab.pc, &chat).await;
+    assert_eq!(messages(&seen.items), ["hello"]);
+    let before = seen.seq;
+    assert_ne!(settings(seen), left);
+    lab.pc.client.heard.clear();
+    let mut way = lab.back();
+    let params = way.params();
+    way.go(params).await;
+
+    let told = until_told(&mut lab.pc, &chat).await;
+    assert!(told > before + 1, "{told} follows {before}");
     let now = open(&mut lab.pc, &chat).await;
     assert_eq!(messages(&now.items), ["hello", "more"]);
+    assert_eq!(settings(now), left);
 
     ask(&mut lab.pc, &chat, "last").await;
     let (_, items) = stored(&lab.pc, &chat).await;

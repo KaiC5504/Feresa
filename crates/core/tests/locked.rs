@@ -1461,6 +1461,53 @@ async fn retry_sends_a_held_message_whose_start_failed() {
     running.stop(Stop::Quit).await;
 }
 
+#[tokio::test]
+async fn what_a_freeze_could_not_save_is_kept_once_the_session_is_unlocked() {
+    let (lab, mut script, running, mut client) = Lab::scripted().await;
+    client.send(&lab.thread, "Take your time").await;
+    let mut agent = script.agent().await;
+    agent.turn_starts().await;
+    client
+        .chat_until(&lab.thread, "the turn starts", |chat| {
+            chat.thread.status == ThreadStatus::Running
+        })
+        .await;
+    lab.put(&running, moving()).await;
+    lab.sql(
+        &running,
+        "CREATE TRIGGER no_saves BEFORE UPDATE ON thread_state
+         BEGIN SELECT RAISE(ABORT, 'saves are off'); END;",
+    )
+    .await;
+    let freezing = lab.freezing(&running);
+    agent.until_input(|input| *input == Input::Kill).await;
+    let item = Item {
+        id: ItemId("a1".into()),
+        turn_id: None,
+        parent_id: None,
+        at_ms: 1,
+        body: ItemBody::AssistantText {
+            text: "Done".into(),
+            streaming: false,
+        },
+    };
+    let said = ThreadEvent::Upsert { item: item.clone() };
+    agent.say(Output::Event(said)).await;
+    agent.turn_ends().await;
+    agent.exits().await;
+    freezing.await.unwrap().unwrap_err();
+    lab.sql(&running, "DROP TRIGGER no_saves").await;
+    let (_, stored) = lab.stored(&running).await;
+    assert!(!stored.contains(&item), "{stored:#?}");
+
+    lab.put(&running, SessionPlace::Here).await;
+    let chat = client.open(&lab.thread).await;
+    assert!(chat.items.contains(&item), "{:#?}", chat.items);
+    let (_, stored) = lab.stored(&running).await;
+    assert!(stored.contains(&item), "{stored:#?}");
+    running.stop(Stop::Quit).await;
+}
+
 /// What an agent does up to its end belongs to the work that is packed.
 #[tokio::test]
 async fn freeze_takes_in_what_the_agent_says_until_it_has_ended() {
