@@ -10,10 +10,11 @@
 //   3. paired and idle for 20 s, each core stays under IDLE_CPU_LIMIT of the PC and reaches
 //      nothing outside 127.0.0.1;
 //   4. a worktree session with a chat, a commit, staged and unstaged files and an ignored .env
-//      moves, and arrives with an identical `git status`;
-//   5. the pc quits, and nothing of it is left;
-//   6. the laptop answers the next message in the same chat, and the fake has the whole
-//      conversation there.
+//      moves to the laptop, and arrives with the same commit, `git status` and files; the pc
+//      refuses a message for it and runs no agent;
+//   5. the laptop answers the next message in the same chat and conversation, and works on;
+//   6. the session moves back into its old folder with that work, checked as in 4;
+//   7. the laptop quits, nothing of it is left, and the pc carries on in the same conversation.
 // It only ever stops processes it started, by pid.
 
 import { execFileSync, spawn, spawnSync } from "node:child_process";
@@ -29,7 +30,7 @@ import {
   helperFile,
   ps,
   repo,
-  running,
+  runsFromInstall,
   scratchLayout,
   sleep,
   until,
@@ -41,6 +42,8 @@ const IDLE_MS = 20_000;
 const QUIT_LIMIT_MS = 6_000;
 const FAKE = "feresa-fake-claude.exe";
 const BUILT = join(repo, "target", "debug");
+/** What the session changes, compared on both devices after a move. */
+const FILES = ["login.txt", "staged.txt", "new.txt", ".env"];
 
 const log = (line) => console.log(`[move-e2e] ${line}`);
 const fail = (why) => {
@@ -136,14 +139,17 @@ async function checkIdle(all) {
   const before = cpuTimes(pids);
   await sleep(IDLE_MS);
   const after = cpuTimes(pids);
+  if (!before.every((it) => it > 0)) fail(`the CPU times read ${before.join(", ")} ms`);
   const cores = Number(process.env.NUMBER_OF_PROCESSORS);
   for (const [i, device] of all.entries()) {
     const used = after[i] - before[i];
     const share = (used / (Date.now() - from) / cores) * 100;
     if (share > IDLE_CPU_LIMIT) fail(`${device.name}, idle, used ${share.toFixed(3)} % CPU`);
-    const outside = sockets(device.pid).filter((it) => !it.endsWith(" 127.0.0.1"));
+    const open = sockets(device.pid);
+    if (!open.includes("udp 127.0.0.1")) fail(`${device.name} is paired but has no UDP socket on 127.0.0.1`);
+    const outside = open.filter((it) => !it.endsWith(" 127.0.0.1"));
     if (outside.length > 0) fail(`${device.name} reaches outside this PC: ${outside.join(", ")}`);
-    log(`idle: ${device.name} used ${used.toFixed(0)} ms of CPU in ${IDLE_MS / 1000} s, ${share.toFixed(3)} % of the PC`);
+    log(`idle: ${device.name} used ${used.toFixed(0)} ms of CPU (${before[i].toFixed(0)} ms before) in ${IDLE_MS / 1000} s, ${share.toFixed(3)} % of the PC`);
   }
 }
 
@@ -198,37 +204,51 @@ async function startWork(pc) {
   return { folder, session, thread };
 }
 
-async function move(pc, laptop, { folder, session, thread }) {
-  const [status, head] = [git(folder, "status", "--porcelain"), git(folder, "rev-parse", "HEAD")];
-  const params = { session_id: session.id, device_id: pc.other.id };
-  const { problem, running, missing_project } = await ask(pc, "session.move_check", params);
+/** That the session runs on `here` and can run nothing on `away`. */
+async function onlyOn(here, away, { session, thread }) {
+  const [left] = await ask(away, "session.list");
+  if (left.place?.type !== "moved" || left.place.device !== here.name) fail(`${away.name} says ${JSON.stringify(left.place)}`);
+  const message = { thread_id: thread.id, text: "here?", images: [], mentions: [], attachments: [] };
+  const taken = await ask(away, "thread.send", message).then(
+    () => true,
+    () => false,
+  );
+  if (taken) fail(`${away.name} still takes a message`);
+  const agents = runsFromInstall(away.layout, FAKE);
+  if (agents.length > 0) fail(`${away.name} still runs ${agents.length} agents`);
+  const [arrived] = await ask(here, "session.list");
+  if (arrived?.id !== session.id || arrived.place !== undefined) fail(`${here.name} has ${JSON.stringify(arrived)}`);
+  return arrived.workdir;
+}
+
+/** Moves the session and returns the folder it works in there. */
+async function move(from, to, work) {
+  const { folder, session } = work;
+  const params = { session_id: session.id, device_id: from.other.id };
+  const { problem, running, missing_project } = await ask(from, "session.move_check", params);
   if (problem || running.length > 0 || missing_project) fail(`the check says ${problem ?? JSON.stringify({ running, missing_project })}`);
-  const from = Date.now();
-  await ask(pc, "session.move", params);
-  await until("the move", 30_000, async () => {
-    const moves = await Promise.all([pc, laptop].map((it) => ask(it, "move.list")));
-    const phases = moves.map((all) => all.find((it) => it.session_id === session.id)?.phase);
+  const began = Date.now();
+  const { id } = await ask(from, "session.move", params);
+  const ended = await until(`the move to ${to.name}`, 30_000, async () => {
+    const moves = await Promise.all([from, to].map((it) => ask(it, "move.list")));
+    const phases = moves.map((all) => all.find((it) => it.id === id)?.phase);
     const failed = phases.find((it) => it?.type === "failed");
-    if (failed !== undefined) return failed;
-    return phases.every((it) => it?.type === "done") && phases[0];
-  }, 100).then((phase) => phase.type === "failed" && fail(`the move failed: ${phase.why}`));
-  const took = Date.now() - from;
+    return failed ?? (phases.every((it) => it?.type === "done") && phases[0]);
+  }, 100);
+  if (ended.type === "failed") fail(`the move to ${to.name} failed: ${ended.why}`);
+  const took = Date.now() - began;
 
-  const [left] = await ask(pc, "session.list");
-  if (left.place?.type !== "moved" || left.place.device !== "laptop") fail(`the pc says ${JSON.stringify(left.place)}`);
-  const refused = await ask(pc, "thread.send", { thread_id: thread.id, text: "here?", images: [], mentions: [], attachments: [] })
-    .then(() => undefined)
-    .catch((error) => error.message);
-  if (refused === undefined) fail("the pc still takes a message");
-
-  const [arrived] = await ask(laptop, "session.list");
-  if (arrived?.id !== session.id || arrived.place !== undefined) fail(`the laptop has ${JSON.stringify(arrived)}`);
-  if (arrived.workdir.toLowerCase().startsWith(pc.layout.scratch.toLowerCase())) fail(`it runs in ${arrived.workdir}`);
-  if (git(arrived.workdir, "status", "--porcelain") !== status) fail("git status is not the same there");
-  if (git(arrived.workdir, "rev-parse", "HEAD") !== head) fail("the last commit is not the same there");
-  if (readFileSync(join(arrived.workdir, ".env"), "utf8") !== "PORT=1\n") fail(".env did not arrive");
-  if (readFileSync(join(arrived.workdir, "login.txt"), "utf8") !== "changed\n") fail("login.txt did not arrive");
-  log(`move: done in ${took} ms`);
+  const there = await onlyOn(to, from, work);
+  if (!there.toLowerCase().startsWith(to.layout.scratch.toLowerCase())) fail(`on ${to.name} it works in ${there}`);
+  for (const asked of [["status", "--porcelain"], ["rev-parse", "HEAD"], ["branch", "--show-current"]]) {
+    const [sent, arrived] = [folder, there].map((it) => git(it, ...asked));
+    if (sent !== arrived) fail(`git ${asked[0]} says ${JSON.stringify(arrived)} on ${to.name}, not ${JSON.stringify(sent)}`);
+  }
+  for (const file of FILES) {
+    if (!readFileSync(join(folder, file)).equals(readFileSync(join(there, file)))) fail(`${file} is not the same on ${to.name}`);
+  }
+  log(`move to ${to.name}: done in ${took} ms`);
+  return there;
 }
 
 async function quit(device) {
@@ -244,20 +264,27 @@ async function quit(device) {
     }
   };
   await until(`${device.name} to be gone`, QUIT_LIMIT_MS, async () => !pids.some(alive), 20);
-  log(`quit: ${pids.length} programs gone after ${Date.now() - from} ms`);
-  if (pids.some(running)) fail("a program of the pc still runs");
+  log(`quit: ${pids.length} programs of ${device.name} gone after ${Date.now() - from} ms`);
 }
 
-async function answersThere(laptop, { thread }) {
-  await say(laptop, thread, "and now here");
-  const shown = await texts(laptop, thread);
-  if (shown[0] !== "hello" || !shown.includes("and now here")) fail(`the chat reads ${JSON.stringify(shown)}`);
-  const { agent_session_id } = (await ask(laptop, "thread.list", { session_id: thread.session_id })).find((it) => it.id === thread.id);
-  const kept = readdirSync(laptop.conversations, { recursive: true }).filter((it) => it.endsWith(`${agent_session_id}.jsonl`));
-  if (kept.length !== 1) fail(`the laptop keeps the conversation ${kept.length} times`);
-  const conversation = readFileSync(join(laptop.conversations, kept[0]), "utf8");
-  if (!conversation.includes("hello") || !conversation.includes("and now here")) fail("the conversation did not go on");
-  log("the laptop answers, in the same conversation");
+/** That `device` answers `text`, in the one conversation that holds all of `earlier` too. */
+async function carriesOn(device, { thread }, earlier, text) {
+  await say(device, thread, text);
+  const said = [...earlier, text];
+  const shown = await texts(device, thread);
+  if (JSON.stringify(shown.filter((it) => said.includes(it))) !== JSON.stringify(said)) fail(`the chat on ${device.name} reads ${JSON.stringify(shown)}`);
+  const { agent_session_id } = (await ask(device, "thread.list", { session_id: thread.session_id })).find((it) => it.id === thread.id);
+  const kept = readdirSync(device.conversations, { recursive: true }).filter((it) => it.endsWith(`${agent_session_id}.jsonl`));
+  if (kept.length !== 1) fail(`${device.name} keeps the conversation ${kept.length} times`);
+  const conversation = readFileSync(join(device.conversations, kept[0]), "utf8");
+  if (!said.every((it) => conversation.includes(it))) fail(`the conversation on ${device.name} did not go on`);
+  log(`${device.name} answers "${text}", in the same conversation`);
+}
+
+/** What the session does on the laptop: a commit, and more changes in a file that was not committed. */
+function workThere(folder) {
+  git(folder, "commit", "-q", "-m", "done there");
+  writeFileSync(join(folder, "login.txt"), "changed there\n");
 }
 
 const devices = [];
@@ -272,10 +299,15 @@ try {
   await pair(pc, laptop);
   await checkIdle([pc, laptop]);
   const work = await startWork(pc);
-  await move(pc, laptop, work);
-  await quit(pc);
-  await answersThere(laptop, work);
+  const there = await move(pc, laptop, work);
+  await carriesOn(laptop, work, ["hello"], "now on the laptop");
+  await onlyOn(laptop, pc, work);
+  workThere(there);
+  const back = await move(laptop, pc, { ...work, folder: there });
+  if (back !== work.folder) fail(`it came back to ${back}, not ${work.folder}`);
   await quit(laptop);
+  await carriesOn(pc, work, ["hello", "now on the laptop"], "back on the pc");
+  await quit(pc);
   log(`passed in ${((Date.now() - from) / 1000).toFixed(1)} s`);
 } catch (error) {
   failed = true;

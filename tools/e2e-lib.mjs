@@ -148,61 +148,6 @@ export function installDev(layout, from, { helper = true } = {}) {
 export const coreFile = (layout) => JSON.parse(readFileSync(join(layout.dataDir, "core.json"), "utf8"));
 export const helperFile = (layout) => JSON.parse(readFileSync(join(layout.dataDir, "helper.json"), "utf8"));
 
-/** A connection to the core as a native client: requests, and the events it is sent. */
-export class Core {
-  static async open(layout) {
-    const { port, token } = coreFile(layout);
-    const methods = readFileSync(join(repo, "apps/desktop/src/protocol/methods.ts"), "utf8");
-    const protocol_version = Number(methods.match(/PROTOCOL_VERSION = (\d+);/)[1]);
-    const core = new Core(new WebSocket(`ws://127.0.0.1:${port}`, ["feresa.v1", `feresa.token.${token}`]));
-    await new Promise((done, failed) => {
-      core.ws.addEventListener("open", done, { once: true });
-      core.ws.addEventListener("error", () => failed(new Error("the core refused the connection")), { once: true });
-    });
-    await core.request("hello", { protocol_version, client: "end-to-end check" });
-    return core;
-  }
-
-  constructor(ws) {
-    this.ws = ws;
-    this.next = 1;
-    this.pending = new Map();
-    this.handlers = new Map();
-    ws.addEventListener("message", (event) => {
-      const frame = JSON.parse(String(event.data));
-      if ("event" in frame) {
-        for (const handler of this.handlers.get(frame.event) ?? []) handler(frame.data);
-        return;
-      }
-      const waiting = this.pending.get(frame.id);
-      this.pending.delete(frame.id);
-      if ("error" in frame) waiting?.failed(new Error(`${frame.error.code}: ${frame.error.message}`));
-      else waiting?.done(frame.result);
-    });
-    ws.addEventListener("close", () => {
-      for (const waiting of this.pending.values()) waiting.failed(new Error("the connection to the core closed"));
-      this.pending.clear();
-    });
-  }
-
-  request(method, params) {
-    const id = this.next++;
-    return new Promise((done, failed) => {
-      this.pending.set(id, { done, failed });
-      this.ws.send(JSON.stringify({ id, method, params }));
-    });
-  }
-
-  on(event, handler) {
-    if (!this.handlers.has(event)) this.handlers.set(event, new Set());
-    this.handlers.get(event).add(handler);
-  }
-
-  close() {
-    this.ws.close();
-  }
-}
-
 export const helperInstalled = (layout) => existsSync(join(layout.install, HELPER));
 
 /**
