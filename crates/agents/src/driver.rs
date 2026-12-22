@@ -188,6 +188,7 @@ pub struct Running {
 #[derive(Clone)]
 pub struct ChildLink {
     pub key: ChildKey,
+    pub pid: u32,
     pub control: ChildControl,
 }
 

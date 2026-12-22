@@ -52,7 +52,8 @@ Three rings with label and value: CPU %, RAM %, space left on the drive the sess
 ### 3. The warning
 - **Limits**: CPU or RAM at 95% or more for 30 s, over again below 85%. Disk: under 5% left on the session's drive or the temp drive, over again above 7%.
 - **Delivery**: when a shell command or an agent call ends in a working chat and a limit is passed at that moment (reading and editing files load nothing, so they never bring a warning), the hook answers with the warning. Otherwise it answers with nothing. The owner: "Make sure that this wont keep sending those reports to claude making it overload with usage/context". So the main Claude hears it at most once every 30 minutes and at most 3 times in one turn, CPU, RAM and disk counted together; a subagent hears it once in its whole life. Load going up and down around the limit does not start the count again.
-- **Words**: as in sample 1, about 50 tokens. The disk one names this session's own folders and sizes.
+- **Who hears it**: only the chats causing it. The owner: "others that isnt using much maybe shouldnt be informed since its not their business". Feresa adds up what each chat's processes use, averaged over about 20 s so a build that just ended still counts. Told are the chat using most and any using at least half as much, and never one under 5% of the PC. When the load comes from something else, nobody is told. Main Claude and subagents run in one process, so within such a chat it is whoever's command just ended. For disk it is the size of what the session made, so the disk warning comes with part 2.
+- **Words**: about 50 tokens: the load, and how much of it this chat's commands use. The disk one names this session's own folders and sizes.
 - **Back to normal**: not told.
 - **Safety**: the hook has a 2 s limit, after which Claude Code carries on, so a chat never waits on a core that is updating.
 - **Not reached**: a Claude only writing text, and a command already running.

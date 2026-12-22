@@ -106,6 +106,16 @@ struct ThreadTask {
     /// position says, so it waits for the mark.
     unmarked: bool,
     save_waiting: bool,
+    /// What the load monitor knows of this chat: whether it works, and its agent's process.
+    at_work: Option<Option<u32>>,
+}
+
+impl Drop for ThreadTask {
+    fn drop(&mut self) {
+        if self.at_work.is_some() {
+            self.core.load.not_working(&self.id);
+        }
+    }
 }
 
 pub(super) async fn run(
@@ -140,6 +150,7 @@ pub(super) async fn run(
         }
     };
     task.recover(stored_agent).await;
+    task.tell_monitor();
     loop {
         let due = task.storage.due;
         let context_due = task.context_due();
@@ -155,6 +166,7 @@ pub(super) async fn run(
             () = until(due) => task.save().await,
             () = until(context_due) => task.context_overdue(),
         }
+        task.tell_monitor();
         // Whatever is still queued is answered, so a caller never has to guess whether its
         // command ran.
         if task.shut_down {
@@ -275,7 +287,31 @@ impl ThreadTask {
             position: Position::default(),
             unmarked: false,
             save_waiting: false,
+            at_work: None,
         }
+    }
+
+    /// A chat works while its turn runs, and while a command or an agent of it runs in the
+    /// background.
+    fn tell_monitor(&mut self) {
+        let works = self.agent.is_some()
+            && (self.busy
+                || self
+                    .state
+                    .meta
+                    .background_tasks
+                    .iter()
+                    .any(|task| task.ended.is_none()));
+        let pid = self.link.as_ref().map(|link| link.pid);
+        let now = works.then_some(pid);
+        if now == self.at_work {
+            return;
+        }
+        match now {
+            Some(pid) => self.core.load.working(&self.id, pid),
+            None => self.core.load.not_working(&self.id),
+        }
+        self.at_work = now;
     }
 
     /// An agent the host still runs for this chat is taken over. Otherwise no agent outlived

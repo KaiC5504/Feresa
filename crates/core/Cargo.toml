@@ -29,6 +29,14 @@ tracing-subscriber.workspace = true
 trash.workspace = true
 ureq.workspace = true
 uuid.workspace = true
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_WindowsProgramming",
+] }
 
 [dev-dependencies]
 feresa-helper.workspace = true

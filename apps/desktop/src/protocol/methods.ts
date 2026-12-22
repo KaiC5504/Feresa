@@ -40,6 +40,8 @@ import type { ImageGetParams } from "./ImageGetParams";
 import type { ImageInput } from "./ImageInput";
 import type { IssueDraft } from "./IssueDraft";
 import type { Item } from "./Item";
+import type { Load } from "./Load";
+import type { LoadWatchParams } from "./LoadWatchParams";
 import type { PlanAnswerParams } from "./PlanAnswerParams";
 import type { PrPreview } from "./PrPreview";
 import type { Project } from "./Project";
@@ -145,6 +147,7 @@ export interface Methods {
   "changes.list": { params: ChangesListParams; result: Changes };
   "changes.diff": { params: ChangesDiffParams; result: FileDiff };
   "changes.discard": { params: ChangesDiscardParams; result: Empty };
+  "load.watch": { params: LoadWatchParams; result: Load | null };
   "core.shutdown": { params: Empty; result: Empty };
   "core.handover": { params: Empty; result: Empty };
   "github.status": { params: Empty; result: GithubStatus };
@@ -183,4 +186,5 @@ export interface Events {
   "terminal.removed": TerminalRemoved;
   "thread.alert": ThreadAlert;
   "draft.changed": IssueDraft;
+  "load.changed": Load;
 }

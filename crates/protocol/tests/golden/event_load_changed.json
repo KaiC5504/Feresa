@@ -1,0 +1,13 @@
+{
+  "event": "load.changed",
+  "data": {
+    "cpu": 97,
+    "threads": 24,
+    "ram_used": 19327352832,
+    "ram_total": 34252783616,
+    "drives": [{ "letter": "D", "free": 19327352832, "total": 845046738944, "low": true }],
+    "temp_drive": "C",
+    "cpu_high": true,
+    "ram_high": false
+  }
+}

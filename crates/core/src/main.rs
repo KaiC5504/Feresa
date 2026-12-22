@@ -8,6 +8,7 @@ use feresa_agents::host::{HelperOptions, ProcessHost};
 use feresa_agents::{AgentDriver, ClaudeDriver, Install, find_claude};
 use feresa_core::claude_update::Releases;
 use feresa_core::issue_writer::ClaudeIssueWriter;
+use feresa_core::load::SystemLoad;
 use feresa_core::titles::ClaudeTitler;
 use feresa_core::{
     CoreConfig, DB_FILE, StartError, Stop, backup, base_router, lock_data_dir, mcp, open_host,
@@ -129,6 +130,7 @@ async fn run(args: Args) -> ExitCode {
     config.backup_dir = Some(backup_dir);
     config.policy.remote_by_default = true;
     config.lock = Some(lock);
+    config.load_source = Some(Arc::new(SystemLoad::default()));
     // Debug builds run the fake or a Claude Code picked for a check, and leave the install alone.
     if !cfg!(debug_assertions) {
         let log = data_dir.join("logs").join("claude-update.log");

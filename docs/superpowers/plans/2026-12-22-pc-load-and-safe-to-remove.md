@@ -21,6 +21,7 @@ Part 1 is tasks 1 to 5, part 2 is tasks 6 to 11. Each part is its own pull reque
 - CPU or RAM: warn at >= 95% held for 30 s, over below 85%. Disk: warn under 5% left, over above 7%.
 - Warnings, CPU, RAM and disk counted together: the main Claude at most one every 30 minutes and at most 3 in one turn; a subagent one in its whole life. Load falling and rising again does not reset the count, and neither does a core restart (the times are kept with the chat).
 - When two limits are passed at once, one warning names both.
+- Only the chats causing the load are told: the one using most and any using at least half as much, never one under 5% of the PC.
 - A warning is about 50 tokens, at most 400 characters. Nothing is sent below the limits, on recovery, or outside a running turn.
 - Hook time limits: `PostToolUse` 2 s, `PreToolUse` 30 s.
 - Idle CPU under 0.2%.
@@ -90,9 +91,11 @@ impl Limits { pub fn take(&mut self, at: Instant, sample: &Sample); pub fn high(
 **Consumes:** `Output::Hook`, `HookAnswer::Tell`, `Limits::high`.
 **Produces:** `warn::text(high: &High, load: &Load, working: usize, own: &[OwnFolder]) -> String` (`own` stays empty until task 6); `priority::Lowered::{lower(&mut self, roots: &[u32]), restore(&mut self)}`.
 
-Copy, CPU or RAM: `The PC is overloaded: CPU 98%, 6 chats working. Start nothing heavy at the same time as something else. Run builds and tests one at a time, with fewer jobs and at low priority.` Disk: `Drive D: has 18 GB left of 787 GB. This session's own folders: <path> 9 GB. Use less space. Never delete files of other sessions or ones you are not sure about; finish_session removes what this session made.` Leave out the folder sentence while the list is empty, and the `finish_session` clause until task 8.
+Only the chats causing the load are told (the design, "Who hears it"): `LoadSource::uses` gives each working chat's CPU and RAM, `Shares` averages them and picks. The disk warning moves to task 6, which knows what a session made.
 
-- [ ] Failing tests on the fake `claude`: high load reaches a working chat as `told:` and starts no turn; 100 tools in a row under high load bring one warning; load going over and under the limit 20 times in 30 minutes brings one; a turn under high load for 5 hours brings 3; CPU and disk together bring one text; a core restart does not bring another; a subagent hears it once itself and never again; an idle chat gets nothing; a chat that only reads and edits files gets nothing; back to normal sends nothing; every warning sent is logged with its thread id; each text is at most 400 characters.
+Copy, CPU or RAM: `Feresa: the PC is overloaded: CPU 98%, 62% of it from this chat's commands. Start nothing heavy at the same time as something else. Run builds and tests one at a time, with fewer jobs and at low priority.` Disk: `Drive D: has 18 GB left of 787 GB. This session's own folders: <path> 9 GB. Use less space. Never delete files of other sessions or ones you are not sure about; finish_session removes what this session made.` Leave out the folder sentence while the list is empty, and the `finish_session` clause until task 8.
+
+- [ ] Failing tests on the fake `claude`: high load reaches the chat causing it and starts no turn; a chat using little, and every chat when something else is the cause, hears nothing; a chat whose build just ended still counts; 100 tools in a row under high load bring one warning; load going over and under the limit 20 times in 30 minutes brings one; a turn under high load for 5 hours brings 3; CPU and RAM together bring one text; a core restart does not bring another; a subagent hears it once itself and never again; an idle chat gets nothing; a chat that only reads and edits files gets nothing; back to normal sends nothing; every warning sent is logged with its thread id; each text is at most 400 characters.
 - [ ] Failing tests for priority with a real child process: descendants of the chat's `claude` at normal priority go to below normal, `claude` itself does not, one already low is left alone, `restore` puts back only what `lower` changed, matched by pid and start time.
 - [ ] Implement; `lower` runs again every 2 s while CPU is high, since new shells start at normal. Run the tests. Commit.
 
@@ -119,7 +122,7 @@ Copy, CPU or RAM: `The PC is overloaded: CPU 98%, 6 chats working. Start nothing
 A worktree is recorded only when all hold: it is in git's `worktrees` folder after the shell command and was not before; the command's text contains `worktree`; the text contains the new folder's name or its branch as a whole word; no other session has it as its folder or in its records.
 
 - [ ] Failing tests: two chats of one session share a temp folder and two sessions never do, also when made in the same second; `git worktree add ../x-core` is recorded; one made by a script, one the owner makes at the same moment, and one two sessions could claim are not; a worktree Feresa makes for a session is not recorded as another's; a restart keeps the records.
-- [ ] Implement; list git's `worktrees` folder directly, no git process per command. Fill `own` in the disk warning. Run the tests. Commit.
+- [ ] Implement; list git's `worktrees` folder directly, no git process per command. Add the disk warning, to the sessions whose folders take most of the low drive, sizes measured only while a drive is low. Run the tests. Commit.
 
 ### Task 7: Removing only that
 

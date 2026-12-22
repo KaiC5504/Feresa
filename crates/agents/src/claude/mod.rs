@@ -188,6 +188,7 @@ impl Agent {
         let (outputs, output) = mpsc::channel(OUTPUT_QUEUE);
         let link = ChildLink {
             key: child.key,
+            pid: child.pid,
             control: child.control.clone(),
         };
         let agent = Agent {

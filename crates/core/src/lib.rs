@@ -12,6 +12,7 @@ pub mod instance;
 pub mod issue_writer;
 mod leftovers;
 pub mod live;
+pub mod load;
 pub mod mcp;
 pub mod paths;
 mod prefs;
@@ -49,6 +50,7 @@ use crate::instance::InstanceFile;
 pub use crate::instance::InstanceLock;
 use crate::issue_writer::{IssueWriter, NoIssueWriter};
 use crate::live::LiveChildren;
+use crate::load::{LoadMonitor, LoadSource};
 use crate::router::{Router, internal, not_found};
 use crate::store::{Store, sessions};
 use crate::terminals::Terminals;
@@ -85,6 +87,8 @@ pub struct CoreConfig {
     pub gh: Arc<dyn GhRunner>,
     /// Keeps Claude Code on its newest release; `None` leaves it as it is.
     pub claude_releases: Option<Arc<dyn ClaudeReleases>>,
+    /// Reads how busy the PC is; `None` reads nothing and warns nobody.
+    pub load_source: Option<Arc<dyn LoadSource>>,
 }
 
 impl CoreConfig {
@@ -111,6 +115,7 @@ impl CoreConfig {
             lock: None,
             gh: Arc::new(SystemGh::new()),
             claude_releases: None,
+            load_source: None,
         }
     }
 
@@ -141,6 +146,7 @@ pub struct Core {
     /// Woken when a deleted session leaves its worktree folder to be deleted.
     pub(crate) leftover_added: Notify,
     pub(crate) claude_updates: ClaudeUpdates,
+    pub(crate) load: Arc<LoadMonitor>,
     /// Woken by `core.shutdown`; whoever runs the core stops it with `Stop::Quit`.
     pub shutdown: Notify,
     /// Woken by `core.handover`; whoever runs the core stops it with `Stop::Handover`.
@@ -199,6 +205,7 @@ pub struct RunningCore {
     server: JoinHandle<()>,
     backups: Option<JoinHandle<()>>,
     leftovers: JoinHandle<()>,
+    load: JoinHandle<()>,
     lock: InstanceLock,
 }
 
@@ -223,6 +230,7 @@ impl RunningCore {
             server,
             backups,
             leftovers,
+            load,
             lock,
             ..
         } = self;
@@ -253,6 +261,8 @@ impl RunningCore {
                 }
             }
         }
+        load.abort();
+        let _ = load.await;
         leftovers.abort();
         let _ = leftovers.await;
         if let Some(backups) = backups {
@@ -362,6 +372,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
     let terminals = Terminals::new(config.data_dir.join(TERMINALS_DIR));
     let github_images = github::Images::new(config.data_dir.join("cache").join("github-images"));
     let claude_updates = ClaudeUpdates::new(config.claude_releases.clone());
+    let load = LoadMonitor::new(config.load_source.clone(), &config.policy);
     let core = Arc::new(Core {
         config,
         store,
@@ -378,6 +389,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         worktree_removals: tokio::sync::Mutex::new(()),
         leftover_added: Notify::new(),
         claude_updates,
+        load,
         shutdown: Notify::new(),
         handover: Notify::new(),
         handing_over: AtomicBool::new(false),
@@ -412,6 +424,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         .is_some()
         .then(|| tokio::spawn(keep_backing_up(core.clone())));
     let leftovers = tokio::spawn(leftovers::keep_sweeping(core.clone()));
+    let load = core.load.start(&core.events);
     // Last, so a start that fails leaves no agent running; and in the background, so the
     // socket answers while the cut-off turns are resumed.
     core.threads.recover(&core);
@@ -424,6 +437,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         server,
         backups,
         leftovers,
+        load,
         lock,
     })
 }
