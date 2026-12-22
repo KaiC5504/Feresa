@@ -89,6 +89,8 @@ export interface BrowserShell {
   /** The running and unfinished ones, also from before a restart. Does not start the browser. */
   downloads(): Promise<Download[]>;
   downloadAct(id: string, action: "pause" | "resume" | "cancel" | "open" | "show"): Promise<void>;
+  /** Those that ended can no longer be opened or shown by their ids. Their files stay. */
+  forgetDownloads(): Promise<void>;
   /**
    * Every cookie the site could be sent, at any path, parent domains included. `site` null clears
    * every site, and the second copy.

@@ -144,6 +144,9 @@ export function createFakeBrowser(files: Record<string, string> = {}): FakeBrows
     async downloadAct(...args) {
       calls.push(["downloadAct", ...args]);
     },
+    async forgetDownloads() {
+      calls.push(["forgetDownloads"]);
+    },
     async clearCookies(...args) {
       calls.push(["clearCookies", ...args]);
     },

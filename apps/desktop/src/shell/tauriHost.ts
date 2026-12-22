@@ -48,6 +48,7 @@ function createTauriBrowser(): BrowserShell {
     setPermission: (site, permission, allowed) => command("browser_set_permission", { site, permission, allowed }),
     downloads: () => command("browser_downloads"),
     downloadAct: (id, action) => command("browser_download_act", { id, action }),
+    forgetDownloads: () => command("browser_forget_downloads"),
     clearCookies: (site) => command("browser_clear_cookies", { site }),
     settle: () => command("browser_settle"),
     onState: (handler) => subscribe("feresa://browser/state", handler),

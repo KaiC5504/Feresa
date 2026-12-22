@@ -85,6 +85,7 @@ describe("tauri host", () => {
     await browser.downloadAct("d1", "show");
     await browser.downloadAct("d1", "pause");
     await browser.downloadAct("d1", "resume");
+    await browser.forgetDownloads();
     await browser.clearCookies(null);
     await browser.settle();
 
@@ -109,6 +110,7 @@ describe("tauri host", () => {
       ["browser_download_act", { id: "d1", action: "show" }],
       ["browser_download_act", { id: "d1", action: "pause" }],
       ["browser_download_act", { id: "d1", action: "resume" }],
+      ["browser_forget_downloads", undefined],
       ["browser_clear_cookies", { site: null }],
       ["browser_settle", undefined],
     ]);
