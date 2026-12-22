@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use feresa_agents::claude::map::model_family;
+use feresa_agents::claude::map::newest_of_family;
 use feresa_agents::claude::{Position, SpawnTag};
 use feresa_agents::driver::Output;
 use feresa_agents::host::{ChildInfo, ChildKey, tape_path};
@@ -570,7 +570,6 @@ impl ThreadTask {
         if let ThreadEvent::Meta { meta } = &mut event {
             self.known_models(meta);
             self.known_last_compaction(meta).await;
-            self.model_moved(meta).await;
         }
         if let ThreadEvent::Upsert { item } = &event
             && let ItemBody::Notice {
@@ -935,10 +934,11 @@ impl ThreadTask {
     }
 
     async fn start_agent(
-        &self,
+        &mut self,
         driver: &Arc<dyn AgentDriver>,
         continue_interrupted: bool,
     ) -> Result<Agent, String> {
+        self.move_to_newest_of_family().await;
         // A short `\\?\` path is made plain: a verbatim path is not always taken as a
         // process's current folder.
         let cwd = dunce::simplified(Path::new(&self.workdir)).to_path_buf();
@@ -957,7 +957,6 @@ impl ThreadTask {
             } else {
                 None
             },
-            newest_of_family: true,
         };
         let running = driver.start(spec, &self.id.0).await.map_err(|err| {
             if err.kind() == io::ErrorKind::NotFound {
@@ -976,6 +975,25 @@ impl ThreadTask {
             output: running.output,
             link: running.link,
         })
+    }
+
+    /// Decided before the agent starts, so its first turn already runs on the newest model and
+    /// nothing is sent to switch it. The owner's last pick goes along when it was the same.
+    async fn move_to_newest_of_family(&mut self) {
+        if self.kind != AgentKind::Claude {
+            return;
+        }
+        let Some(from) = self.state.meta.model.clone() else {
+            return;
+        };
+        let Some(to) = newest_of_family(&from, &self.state.meta.models) else {
+            return;
+        };
+        let mut meta = self.state.meta.clone();
+        meta.model = Some(to.into());
+        self.emit(ThreadEvent::Meta { meta }).await;
+        self.remember_pick(move |db| prefs::follow_model(db, &from, to.into()))
+            .await;
     }
 
     /// `feresa-core mcp` for this chat, from the core's own program: it reaches this core through
@@ -1639,19 +1657,6 @@ impl ThreadTask {
         if let Err(err) = self.core.store.call(move |db| pick(db)).await {
             tracing::error!(thread = %self.id.0, "saving the owner's pick failed: {err:#}");
         }
-    }
-
-    /// The agent moves a chat to the newest model of its family as it starts; new chats follow
-    /// when the move was off the owner's pick.
-    async fn model_moved(&self, meta: &ThreadMeta) {
-        let (Some(from), Some(to)) = (self.state.meta.model.clone(), meta.model.clone()) else {
-            return;
-        };
-        if from == to || model_family(&from).is_none() || model_family(&from) != model_family(&to) {
-            return;
-        }
-        self.remember_pick(move |db| prefs::follow_model(db, &from, to))
-            .await;
     }
 
     /// An agent that has not listed its models yet keeps the list the chat already shows; a

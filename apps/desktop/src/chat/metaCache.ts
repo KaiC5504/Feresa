@@ -59,6 +59,15 @@ export function rememberPick(pick: Picks): void {
   }
 }
 
+// The core's rule (newest_of_family in crates/agents/src/claude/map.rs): a family's model by its full
+// name, such as claude-opus-5-5, starts on the family's alias, which stands for the family's newest.
+const FULL_NAME = /^claude-(opus|sonnet|fable|haiku)-\d+(-\d+)*(-\d{8})?$/;
+
+function newestOfFamily(model: string | undefined, models: ThreadMeta["models"] | undefined): string | undefined {
+  const family = model === undefined ? undefined : FULL_NAME.exec(model)?.[1];
+  return family !== undefined && models?.some((m) => m.id === family) ? family : model;
+}
+
 /** The pickers a new chat starts on: the owner's last picks, never Plan, over the last chat's choices. */
 export function latestMeta(): ThreadMeta {
   const seen = latest();
@@ -67,35 +76,13 @@ export function latestMeta(): ThreadMeta {
   return {
     ...emptyMeta,
     ...seen,
-    model: own.model ?? seen?.model,
+    model: newestOfFamily(own.model ?? seen?.model, seen?.models),
     effort: own.effort ?? seen?.effort,
     mode: own.mode ?? seenMode ?? DEFAULT_MODE,
   };
 }
 
-// The families Claude Code names by alias, as the core's mapper knows them.
-const MODEL_FAMILIES = ["opus", "sonnet", "fable", "haiku"];
-
-function modelFamily(model: string): string | undefined {
-  return MODEL_FAMILIES.find((family) => model === family || model.startsWith(`claude-${family}-`));
-}
-
-/** The core moves a chat to the newest model of its family as its agent starts; the pick goes along. */
-function followModelMove(from: string | undefined, to: string | undefined): void {
-  if (from === undefined || to === undefined || from === to) return;
-  const family = modelFamily(from);
-  if (family === undefined || family !== modelFamily(to)) return;
-  const own = picks();
-  if (own.model !== from) return;
-  try {
-    localStorage.setItem(PICKS, JSON.stringify({ ...own, model: to }));
-  } catch {
-    // A full storage only costs the start page the owner's last picks.
-  }
-}
-
 export function rememberMeta(threadId: string, meta: ThreadMeta): void {
-  followModelMove(byThread.get(threadId)?.model, meta.model);
   byThread.set(threadId, meta);
   const { model, effort, mode, models, efforts, model_efforts, modes } = meta;
   try {

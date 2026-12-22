@@ -62,8 +62,6 @@ pub fn spec_from_args(args: &[String]) -> ThreadStart {
         mode: value("--permission-mode"),
         continue_interrupted: false,
         mcp: None,
-        // Recorded before chats moved to the newest model of their family.
-        newest_of_family: false,
     }
 }
 

@@ -15,7 +15,8 @@ const DEFAULT_MODE: &str = "auto";
 /// Plan is for the chat it was picked in; a new chat never starts in it.
 const PLAN_MODE: &str = "plan";
 
-/// Only what the owner picked; what the agent reports never changes these.
+/// What the owner picked; what the agent reports never changes these. A model moves on only to
+/// the newest of its family (`follow_model`).
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Picks {
     pub model: Option<String>,
@@ -60,7 +61,7 @@ pub fn pick_model(db: &Connection, model: String, effort: Option<String>) -> any
     prefs::set(db, PICKS, &picks)
 }
 
-/// The owner's pick goes along when a chat on it is moved to a newer model of its family.
+/// The owner's pick goes along when a chat on it starts on the newest model of its family.
 pub fn follow_model(db: &Connection, from: &str, to: String) -> anyhow::Result<()> {
     let mut picks: Picks = prefs::get(db, PICKS)?.unwrap_or_default();
     if picks.model.as_deref() != Some(from) {

@@ -420,26 +420,6 @@ fn every_recording_replays_through_feed_with_identical_effects_and_writes() {
     assert!(runs >= 40, "only {runs} processes were run");
 }
 
-/// A chat moved to the newest model of its family as its agent started: the set_model is on the
-/// record, so a later core takes the agent over. Children started without the move, as every
-/// recording here was, replay without it.
-#[test]
-fn a_move_to_the_newest_of_the_family_replays() {
-    let mut segment = text_turn();
-    segment.start.model = Some("claude-opus-4-8".into());
-    segment.start.newest_of_family = true;
-    let run = run(&segment, FINE);
-    let fed: Vec<Value> = run.writes.iter().flat_map(|w| lines_of(&w.bytes)).collect();
-    assert!(
-        fed.iter()
-            .any(|w| w["request"]["subtype"] == "set_model" && w["request"]["model"] == "opus"),
-        "{fed:?}"
-    );
-    let rebuilt = replayed(&run, Position::default(), "moved");
-    assert!(rebuilt.unsent.is_empty(), "{:?}", rebuilt.unsent);
-    assert_eq!(rebuilt.feed.position(), run.end);
-}
-
 #[test]
 fn every_split_point_gives_the_straight_run() {
     // Each save point replays its whole process, so the points are shared out over threads.

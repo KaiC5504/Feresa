@@ -24,7 +24,7 @@ use super::args::DEFAULT_MODE;
 use super::control;
 use super::tasks::Tasks;
 use super::wire::{self, Block, Content, Delta, Line, StreamEvent, System};
-use crate::driver::{Input, ThreadStart};
+use crate::driver::ThreadStart;
 
 const ASK_MODE: &str = "default";
 const PLAN_MODE: &str = "plan";
@@ -134,7 +134,6 @@ pub struct Mapper {
     efforts_by_model: HashMap<String, Vec<String>>,
     /// The full model name each choice stands for, by the choice's id.
     resolved_models: Vec<(String, String)>,
-    newest_of_family: bool,
     /// The mode to go back to when a plan is approved.
     mode_before_plan: String,
     /// Tokens in the context after the main agent's latest request.
@@ -206,7 +205,6 @@ impl Mapper {
             key_source: None,
             efforts_by_model: HashMap::new(),
             resolved_models: Vec::new(),
-            newest_of_family: spec.newest_of_family,
             mode_before_plan,
             in_context: None,
             items: Vec::new(),
@@ -1404,10 +1402,7 @@ impl Mapper {
         let payload = reply.response.unwrap_or(Value::Null);
         let said = |name: &str| payload.get(name).and_then(Value::as_str).map(String::from);
         match asked {
-            HostRequest::Initialize => {
-                self.initialized(&payload);
-                self.move_to_newest_of_family(out);
-            }
+            HostRequest::Initialize => self.initialized(&payload),
             // A stopped task leaves the live set before this reply, which says nothing more.
             HostRequest::Interrupt | HostRequest::StopTask { .. } => {}
             HostRequest::SetModel { model } => {
@@ -1504,58 +1499,6 @@ impl Mapper {
             self.set_mode(mode);
         }
         self.refresh_efforts();
-    }
-
-    /// A chat on an older model of a family moves to the family's newest, as Opus 5.5 to 5.6.
-    /// Checked each time the agent starts, against the models its Claude Code offers, which an
-    /// update of Claude Code is what adds to.
-    fn move_to_newest_of_family(&mut self, out: &mut Vec<Effect>) {
-        if !self.newest_of_family {
-            return;
-        }
-        let Some(newest) = self
-            .meta
-            .model
-            .as_deref()
-            .and_then(|model| self.newest_of_family(model))
-        else {
-            return;
-        };
-        let effort = self.meta.effort.clone().filter(|effort| {
-            self.efforts_by_model
-                .get(&newest)
-                .is_some_and(|efforts| efforts.contains(effort))
-        });
-        out.extend(self.input(Input::SetModel {
-            model: newest,
-            effort,
-        }));
-    }
-
-    /// The choice for the newest model of `model`'s family, when that is newer than `model`;
-    /// the family's alias when it stands for that model. Default is Claude Code's own to pick.
-    fn newest_of_family(&self, model: &str) -> Option<String> {
-        if model == "default" {
-            return None;
-        }
-        let resolved = self
-            .resolved_models
-            .iter()
-            .find(|(id, _)| id == model)
-            .map_or(model, |(_, resolved)| resolved.as_str());
-        let family = model_family(resolved)?;
-        let current = model_version(resolved, family)?;
-        let (choice, newest) = self
-            .resolved_models
-            .iter()
-            .filter(|(id, _)| id != "default")
-            .filter_map(|(id, resolved)| Some((id, model_version(resolved, family)?)))
-            .max_by(|(a, a_version), (b, b_version)| {
-                a_version
-                    .cmp(b_version)
-                    .then_with(|| (*a == family).cmp(&(*b == family)))
-            })?;
-        (newest > current).then(|| choice.clone())
     }
 
     fn set_mode(&mut self, mode: String) {
@@ -1843,6 +1786,14 @@ pub fn model_family(model: &str) -> Option<&'static str> {
         .find(|family| model == *family || model_version(model, family).is_some())
 }
 
+/// The model a chat on `model` starts on: a family's model by its full name becomes the family's
+/// alias when Claude Code offers it, which stands for the family's newest, as Opus 5.5 becomes
+/// Opus 5.6 once Claude Code has it.
+pub fn newest_of_family(model: &str, offered: &[Choice]) -> Option<&'static str> {
+    let family = model_family(model)?;
+    (model != family && offered.iter().any(|choice| choice.id == family)).then_some(family)
+}
+
 /// `claude-opus-5-5` is `[5, 5]` in the opus family; a date suffix, as in
 /// `claude-haiku-4-5-20251001`, is left out.
 fn model_version(name: &str, family: &str) -> Option<Vec<u32>> {
@@ -1850,10 +1801,15 @@ fn model_version(name: &str, family: &str) -> Option<Vec<u32>> {
         .strip_prefix("claude-")?
         .strip_prefix(family)?
         .strip_prefix('-')?;
-    rest.split('-')
-        .filter(|part| part.len() < 8)
-        .map(|part| part.parse().ok())
-        .collect()
+    let mut parts: Vec<&str> = rest.split('-').collect();
+    if parts.len() > 1
+        && parts
+            .last()
+            .is_some_and(|last| last.len() == 8 && last.bytes().all(|b| b.is_ascii_digit()))
+    {
+        parts.pop();
+    }
+    parts.into_iter().map(|part| part.parse().ok()).collect()
 }
 
 /// An id the CLI may send as a string or a number.
@@ -2328,81 +2284,6 @@ mod tests {
         assert_eq!(saved_by_full_name.meta.model.as_deref(), Some("fable"));
     }
 
-    /// Each start of the agent: a chat on an older model of a family moves to its newest.
-    #[test]
-    fn a_chat_on_an_older_model_moves_to_the_newest_of_its_family() {
-        let efforts = serde_json::json!(["low", "medium", "high", "xhigh", "max"]);
-        let models = serde_json::json!({"models": [
-            {"value": "default", "resolvedModel": "claude-opus-5-6", "supportedEffortLevels": efforts},
-            {"value": "opus", "resolvedModel": "claude-opus-5-6", "displayName": "Opus 5.6", "supportedEffortLevels": efforts},
-            {"value": "sonnet", "resolvedModel": "claude-sonnet-5-6", "displayName": "Sonnet 5.6", "supportedEffortLevels": efforts},
-            {"value": "claude-opus-5-5", "resolvedModel": "claude-opus-5-5", "displayName": "Opus 5.5", "supportedEffortLevels": efforts},
-            {"value": "claude-opus-4-8", "resolvedModel": "claude-opus-4-8", "displayName": "Opus 4.8", "supportedEffortLevels": efforts},
-        ]});
-        let started = |model: &str| {
-            let mut mapper = Mapper::new(
-                &ThreadStart {
-                    model: Some(model.into()),
-                    effort: Some("xhigh".into()),
-                    newest_of_family: true,
-                    ..ThreadStart::default()
-                },
-                "t",
-            );
-            let init: Value = serde_json::from_str(&mapper.initialize()).unwrap();
-            let id = init["request_id"].as_str().unwrap().to_owned();
-            let writes: Vec<Value> = mapper
-                .line(&control::reply(&id, models.clone()), 0)
-                .into_iter()
-                .filter_map(|effect| match effect {
-                    Effect::Write(line) => Some(serde_json::from_str(&line).unwrap()),
-                    _ => None,
-                })
-                .collect();
-            (mapper, writes)
-        };
-
-        for older in ["claude-opus-5-5", "claude-opus-4-8"] {
-            let (mut mapper, writes) = started(older);
-            assert_eq!(writes.len(), 2, "{older}: {writes:?}");
-            assert_eq!(writes[0]["request"]["subtype"], "set_model");
-            assert_eq!(writes[0]["request"]["model"], "opus");
-            assert_eq!(writes[1]["request"]["settings"]["effortLevel"], "xhigh");
-            let id = writes[0]["request_id"].as_str().unwrap();
-            mapper.line(&control::reply(id, serde_json::json!({})), 0);
-            assert_eq!(mapper.meta.model.as_deref(), Some("opus"));
-        }
-        for current in [
-            "opus",
-            "default",
-            "sonnet",
-            "claude-sonnet-5-6",
-            "claude-other-9",
-        ] {
-            let (_, writes) = started(current);
-            assert!(writes.is_empty(), "{current} moved: {writes:?}");
-        }
-        let mut old_child = Mapper::new(
-            &ThreadStart {
-                model: Some("claude-opus-5-5".into()),
-                ..ThreadStart::default()
-            },
-            "t",
-        );
-        let init: Value = serde_json::from_str(&old_child.initialize()).unwrap();
-        let reply = control::reply(init["request_id"].as_str().unwrap(), models.clone());
-        assert!(
-            !old_child
-                .line(&reply, 0)
-                .iter()
-                .any(|effect| matches!(effect, Effect::Write(_))),
-            "a child started without the move moved"
-        );
-        assert_eq!(model_family("claude-opus-5-5"), Some("opus"));
-        assert_eq!(model_family("fable"), Some("fable"));
-        assert_eq!(model_family("default"), None);
-    }
-
     #[test]
     fn the_newest_of_a_family_is_offered_under_its_alias() {
         let row = |value: &str, resolved: &str| serde_json::json!({"value": value, "resolvedModel": resolved, "displayName": value});
@@ -2441,6 +2322,37 @@ mod tests {
             Some(vec![4, 5])
         );
         assert_eq!(model_version("claude-opus-5-5[1m]", "opus"), None);
+        assert_eq!(model_version("claude-opus-5-5-thinking", "opus"), None);
+    }
+
+    #[test]
+    fn a_full_name_starts_on_the_newest_of_its_family() {
+        let offered = |ids: &[&str]| -> Vec<Choice> {
+            ids.iter()
+                .map(|id| Choice {
+                    id: (*id).into(),
+                    label: (*id).into(),
+                })
+                .collect()
+        };
+        let list = offered(&[
+            "default",
+            "opus",
+            "claude-opus-5-5",
+            "claude-opus-4-8",
+            "fable",
+        ]);
+        assert_eq!(newest_of_family("claude-opus-5-5", &list), Some("opus"));
+        assert_eq!(newest_of_family("claude-opus-4-8", &list), Some("opus"));
+        assert_eq!(newest_of_family("opus", &list), None);
+        assert_eq!(newest_of_family("default", &list), None);
+        assert_eq!(newest_of_family("claude-other-9", &list), None);
+        assert_eq!(newest_of_family("claude-opus-5-5[1m]", &list), None);
+        // No alias offered: the account may not have the family's newest.
+        assert_eq!(newest_of_family("claude-sonnet-5", &list), None);
+        assert_eq!(model_family("claude-opus-5-5"), Some("opus"));
+        assert_eq!(model_family("fable"), Some("fable"));
+        assert_eq!(model_family("default"), None);
     }
 
     #[test]
