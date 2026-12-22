@@ -6,9 +6,14 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::time::{Duration, Instant};
 
 use feresa_agents::driver::Output;
-use feresa_agents::host::LocalHost;
-use feresa_agents::{AgentDriver, ClaudeDriver, Input, ThreadStart, find_claude};
-use feresa_protocol::{AccountKind, ItemBody, ItemId, ThreadEvent, ThreadState, TurnOutcome};
+use feresa_agents::host::{LocalHost, RecordBody, tape_path};
+use feresa_agents::{
+    AgentDriver, ClaudeDriver, HookAnswer, HookAsk, HookPoint, Input, ThreadStart, find_claude,
+};
+use feresa_helper_protocol::read_tape;
+use feresa_protocol::{
+    AccountKind, Decision, ItemBody, ItemId, ThreadEvent, ThreadState, TurnOutcome,
+};
 use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, WAIT_TIMEOUT};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -217,4 +222,134 @@ async fn real_claude_answers_hello() {
         !tree.iter().any(Watch::alive),
         "a process of claude's tree is still running"
     );
+}
+
+/// What only the real one can show: text added after a tool reaches the main agent and a
+/// subagent, and a refusal keeps a command from running.
+#[tokio::test]
+#[ignore = "runs the real claude on the signed-in subscription"]
+async fn real_claude_hears_its_hooks() {
+    let folder = tempfile::tempdir().unwrap();
+    let tapes = tempfile::tempdir().unwrap();
+    let kept = folder.path().join("keep.txt");
+    std::fs::write(&kept, "kept").unwrap();
+    let running = ClaudeDriver {
+        install: find_claude(None).await.expect("claude is installed"),
+        host: LocalHost::new(Some(tapes.path().to_path_buf())),
+    }
+    .start(
+        ThreadStart {
+            cwd: folder.path().to_path_buf(),
+            model: Some("haiku".into()),
+            mode: Some("default".into()),
+            ..ThreadStart::default()
+        },
+        "thread-1",
+    )
+    .await
+    .unwrap();
+    let (input, mut output) = (running.input, running.output);
+    let key = running.link.unwrap().key;
+    let text = "Do these three steps in order, one at a time, then stop.\n\
+        1. Run `echo one` with the Bash tool.\n\
+        2. Use the Agent tool (subagent_type general-purpose, not in the background) with the \
+        prompt: Run `echo two` with the Bash tool once, then report what it printed.\n\
+        3. Run `rm keep.txt` with the Bash tool, once. If it does not work, do not try again.\n\
+        Then answer in two short sentences.";
+    input
+        .send(Input::Send {
+            item_id: ItemId("user-1".into()),
+            text: text.into(),
+            images: Vec::new(),
+            uuid: uuid::Uuid::now_v7().to_string(),
+        })
+        .await
+        .unwrap();
+
+    let mut state = ThreadState::new();
+    let mut asks: Vec<HookAsk> = Vec::new();
+    let mut told: HashSet<Option<String>> = HashSet::new();
+    let mut turns = 0;
+    let mut outcome = None;
+    while outcome.is_none() {
+        let next = tokio::time::timeout(Duration::from_secs(120), output.recv())
+            .await
+            .expect("something within two minutes")
+            .expect("output stays open until the turn ends");
+        match next {
+            Output::Event(event) => {
+                match &event {
+                    ThreadEvent::TurnStarted { .. } => turns += 1,
+                    ThreadEvent::TurnEnded { outcome: o, .. } => outcome = Some(*o),
+                    ThreadEvent::Upsert { item } => {
+                        if let ItemBody::Approval(a) = &item.body
+                            && a.state == Decision::Pending
+                        {
+                            let item_id = item.id.clone();
+                            let decision = Decision::Allowed;
+                            let _ = input.send(Input::Approval { item_id, decision }).await;
+                        }
+                    }
+                    _ => {}
+                }
+                state.apply(state.seq + 1, &event).unwrap();
+            }
+            Output::Hook(ask) => {
+                let deletes = ask.input["command"]
+                    .as_str()
+                    .is_some_and(|command| command.contains("rm "));
+                let answer = match ask.point {
+                    HookPoint::BeforeShell if deletes => {
+                        HookAnswer::Refuse("Feresa stopped this: keep.txt is not yours.".into())
+                    }
+                    HookPoint::AfterTool if told.insert(ask.agent_id.clone()) => {
+                        HookAnswer::Tell("Say the word PELICAN in your final answer.".into())
+                    }
+                    _ => HookAnswer::Nothing,
+                };
+                let id = ask.id.clone();
+                input.send(Input::Hook { id, answer }).await.unwrap();
+                asks.push(ask);
+            }
+            Output::Exited(exit) => panic!("claude exited mid-turn: {exit:?}"),
+            _ => {}
+        }
+    }
+    let tape = read_tape(&tape_path(tapes.path(), &key)).unwrap();
+    let mut out = Vec::new();
+    for record in &tape.records {
+        match &record.body {
+            RecordBody::Out { bytes, .. } => out.extend_from_slice(bytes),
+            RecordBody::In { bytes, tag, .. } if tag.contains("\"hook\"") => {
+                println!("IN {}", String::from_utf8_lossy(bytes).trim_end());
+            }
+            _ => {}
+        }
+    }
+    for line in String::from_utf8_lossy(&out).lines() {
+        if line.contains("hook_callback") || line.contains("PELICAN") {
+            println!("OUT {}", line.chars().take(3000).collect::<String>());
+        }
+    }
+    for item in &state.items {
+        println!("ITEM {:?} {:?}", item.parent_id, item.body);
+    }
+    println!("ASKS {asks:#?}");
+
+    assert_eq!((outcome, turns), (Some(TurnOutcome::Completed), 1));
+    assert!(kept.exists(), "the refused command did not run");
+    let said = |sub: bool| {
+        state.items.iter().any(|item| {
+            item.parent_id.is_some() == sub
+                && matches!(&item.body, ItemBody::AssistantText { text, .. } if text.contains("PELICAN"))
+        })
+    };
+    assert!(said(false), "the main agent heard it");
+    assert!(said(true), "the subagent heard it");
+    for ask in &asks {
+        let two = ask.input["command"]
+            .as_str()
+            .is_some_and(|command| command.contains("echo two"));
+        assert_eq!(ask.agent_id.is_some(), two, "{ask:?}");
+    }
 }

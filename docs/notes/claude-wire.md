@@ -377,10 +377,28 @@ update_settings elicitation request_user_dialog list_permission_rules mcp_read_r
 ## Control requests, CLI to host
 
 - `can_use_tool`: observed, see Permissions.
-- From source, not observed: `hook_callback {callback_id, input, tool_use_id?}` for hooks registered
-  in `initialize`; `mcp_message {server_name, message}` for host-run MCP servers, answered with
+- `hook_callback {callback_id, input, tool_use_id}`: observed, see Hooks.
+- From source, not observed: `mcp_message {server_name, message}` for host-run MCP servers, answered with
   `{"mcp_response": …}`; `elicitation`; `request_user_dialog` (only for kinds declared in
   `supportedDialogKinds`). Every request needs an answer or the turn waits [kit].
+
+## Hooks [obs, `hooks.jsonl`, 2.1.355]
+
+`initialize` takes `hooks: {<event>: [{matcher, hookCallbackIds, timeout}]}`, `timeout` in seconds.
+Claude Code then sends `hook_callback` for each matching call. `input` holds `hook_event_name`,
+`tool_name`, `tool_input`, `cwd`, `session_id`, `transcript_path`, `prompt_id`, `permission_mode`,
+`model`, `tool_use_id`, and after the tool also `tool_response` and `duration_ms`. `agent_id` and
+`agent_type` are there only for a call a subagent makes; the `Agent` call itself has none.
+
+- `{}` changes nothing; a permission request may still follow.
+- `PostToolUse`, `{hookSpecificOutput: {hookEventName, additionalContext}}`: the agent that made the
+  call reads the text with the result, main agent and subagent alike. No turn starts for it. The
+  model weighs whether to trust it, so it should state facts and say who speaks.
+- `PreToolUse`, `{hookSpecificOutput: {hookEventName, permissionDecision: "deny",
+  permissionDecisionReason}}`: the command does not run, and its result is the error
+  `PreToolUse:Bash hook error: <reason>`.
+- From the docs, not observed: with no answer in time `PostToolUse` carries on and `PreToolUse`
+  blocks the call.
 
 ## Interrupt [obs, `stop.jsonl`]
 
@@ -597,6 +615,7 @@ All under `crates/agents/tests/fixtures/`. Model turns on haiku unless noted.
 | `account.jsonl` | `account` | initialize `account` under the subscription, `get_usage` |
 | `controls.jsonl` | `controls` | idle control requests and their errors (signed out at the time) |
 | `probe.jsonl` | `probe` | spawn, hooks, initialize, clean exit; signed-out `account` |
+| `hooks.jsonl` | `real_claude_hears_its_hooks` in `claude_real.rs` | hook requests and their answers only: text added for the main agent and a subagent, a command refused |
 | `timing.jsonl` | `timing --runs 5` (default model) | five cold-plus-warm process runs |
 | `extra-calls.jsonl` | `extra-calls` | one turn with and without the two variables |
 | `hello-keep-env.jsonl` | `hello --keep-env …` (signed out) | what inherited host variables change in `system/init` |

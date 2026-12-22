@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use feresa_agents::claude::args::{args, env};
 use feresa_agents::claude::control::{parse_user_message, user_message};
 use feresa_agents::claude::map::{Effect, Mapper, account_kind};
-use feresa_agents::{Input, ThreadStart};
+use feresa_agents::{HookPoint, Input, ThreadStart};
 use feresa_protocol::{
     AccountKind, BackgroundTask, Compacted, Compacting, ContextCategory, ContextReport, Decision,
     DeltaField, FileChange, ImageInput, Item, ItemBody, ItemId, LineKind, NoticeKind, StepStatus,
@@ -2353,4 +2353,32 @@ fn command_line_is_the_recorded_one() {
             .iter()
             .any(|(k, _)| k == "CLAUDE_CODE_RESUME_INTERRUPTED_TURN")
     );
+}
+
+#[test]
+fn hook_requests_name_the_subagent_that_made_the_call() {
+    let replay = replay_fixture("hooks.jsonl");
+    let asks: Vec<(HookPoint, &str, Option<&str>)> = replay
+        .effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Hook(ask) => Some((ask.point, ask.tool.as_str(), ask.agent_id.as_deref())),
+            _ => None,
+        })
+        .collect();
+    use HookPoint::{AfterTool, BeforeShell};
+    assert_eq!(
+        asks,
+        [
+            (BeforeShell, "Bash", None),
+            (AfterTool, "Bash", None),
+            (BeforeShell, "Bash", Some("agent1")),
+            (AfterTool, "Bash", Some("agent1")),
+            (AfterTool, "Agent", None),
+            (BeforeShell, "Bash", None),
+        ]
+    );
+    for (recorded, written) in replay.writes.iter().skip(1) {
+        assert_eq!(written, recorded);
+    }
 }
