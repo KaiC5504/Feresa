@@ -81,6 +81,8 @@ jobs:
       - &setup-rust
         name: Setup
         shell: cmd
+        env:
+          UV_THREADPOOL_SIZE: 16
         run: node tools/ci/setup.mjs rust
       - &restored
         wait-all:
@@ -196,7 +198,7 @@ jobs:
           JOBS: 15
         run: |
           short=0
-          while sleep $((SECONDS < 90 ? 1 : 4)); do
+          while sleep $((SECONDS < 90 ? 1 : 2)); do
             jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \
               -q '.jobs[] | select(.name != "CI passed") | "\(.status) \(.conclusion) \(.name)"') || continue
             bad=$(grep '^completed' <<<"$jobs" | grep -v '^completed success ' || true)

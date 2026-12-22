@@ -4,6 +4,8 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { open } from "node:fs/promises";
+import { homedir } from "node:os";
 import path from "node:path";
 
 const job = process.argv[2];
@@ -51,6 +53,7 @@ if (job === "web") {
   if (!version.startsWith(`rustc ${channel} `)) {
     // The runner's own copy, when it is the right one.
     let name = "stable";
+    await readAhead(path.join(homedir(), ".rustup", "toolchains", "stable-x86_64-pc-windows-msvc"));
     if (!rustc(name, "-vV").startsWith(`rustc ${channel} `)) {
       name = channel;
       execFileSync("rustup", ["toolchain", "install", name, "--profile", "minimal", "--component", "clippy,rustfmt"], { stdio: "inherit" });
@@ -74,6 +77,31 @@ appendFileSync(process.env.GITHUB_ENV, Object.entries(env).map(([k, v]) => `${k}
 appendFileSync(process.env.GITHUB_PATH, paths.map((p) => `${p}\n`).join(""));
 appendFileSync(process.env.GITHUB_OUTPUT, Object.entries(outputs).map(([k, v]) => `${k}=${v}\n`).join(""));
 console.log({ paths, env, outputs });
+
+/** Loading the compiler from the runner's C: drive page by page takes 20 s; read in big blocks
+ *  at once, all of it is in memory after 4. */
+async function readAhead(toolchain) {
+  const block = 1 << 20;
+  const blocks = [];
+  for (const dir of ["bin", "lib\\rustlib\\x86_64-pc-windows-msvc"].map((d) => path.join(toolchain, d)).filter(existsSync)) {
+    for (const entry of readdirSync(dir, { recursive: true, withFileTypes: true })) {
+      if (!entry.isFile() || entry.name.endsWith(".pdb")) continue;
+      const file = await open(path.join(entry.parentPath, entry.name));
+      const { size } = await file.stat();
+      const left = { file, reads: Math.ceil(size / block) };
+      if (!left.reads) await file.close();
+      for (let at = 0; at < size; at += block) blocks.push({ left, at });
+    }
+  }
+  const reader = async () => {
+    const buffer = Buffer.alloc(block);
+    for (let next = blocks.shift(); next; next = blocks.shift()) {
+      await next.left.file.read(buffer, 0, block, next.at);
+      if (--next.left.reads === 0) await next.left.file.close();
+    }
+  };
+  await Promise.all(Array.from({ length: 16 }, reader));
+}
 
 function rustc(toolchain, ...args) {
   try {
