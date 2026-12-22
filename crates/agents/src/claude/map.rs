@@ -56,6 +56,8 @@ pub enum Effect {
     Taken(ItemId),
     /// The CLI's context report, or `None` when it refused to give one.
     Context(Option<ContextReport>),
+    /// The version of Claude Code running, from its reply to initialize.
+    Program(String),
 }
 
 /// What a request this side sent asked for, so its reply can be put to use.
@@ -1402,7 +1404,12 @@ impl Mapper {
         let payload = reply.response.unwrap_or(Value::Null);
         let said = |name: &str| payload.get(name).and_then(Value::as_str).map(String::from);
         match asked {
-            HostRequest::Initialize => self.initialized(&payload),
+            HostRequest::Initialize => {
+                self.initialized(&payload);
+                if let Some(version) = said("claude_code_version") {
+                    out.push(Effect::Program(version));
+                }
+            }
             // A stopped task leaves the live set before this reply, which says nothing more.
             HostRequest::Interrupt | HostRequest::StopTask { .. } => {}
             HostRequest::SetModel { model } => {

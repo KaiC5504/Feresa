@@ -2,7 +2,7 @@
 //! token of its own.
 
 mod gh;
-mod images;
+pub(crate) mod images;
 mod links;
 mod parse;
 mod queries;

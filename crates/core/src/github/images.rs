@@ -91,17 +91,20 @@ fn cache_key(uri: &Uri) -> String {
     }
 }
 
-// ring is deprecated only for lacking post-quantum key exchange, which fetching public images
+// ring is deprecated only for lacking post-quantum key exchange, which fetching public files
 // does not need; the other provider needs build tools the project does not ask for.
 #[allow(deprecated)]
-fn agent() -> Agent {
-    let tls = TlsConfig::builder()
+pub(crate) fn tls() -> TlsConfig {
+    TlsConfig::builder()
         .provider(TlsProvider::Rustls)
         .root_certs(RootCerts::WebPki)
         .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
-        .build();
+        .build()
+}
+
+fn agent() -> Agent {
     Agent::config_builder()
-        .tls_config(tls)
+        .tls_config(tls())
         .max_redirects(0)
         .http_status_as_error(false)
         .timeout_global(Some(TIMEOUT))

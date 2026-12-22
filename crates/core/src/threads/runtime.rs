@@ -28,6 +28,7 @@ use super::notices;
 use super::policy::{DEFAULT_TAIL, Idle, MAX_PAGE, MAX_RESUMES};
 use super::store::{self as thread_store, AgentPoint, Loaded, Storage};
 use super::{Answer, Command, Reply, Scope, lock};
+use crate::claude_update::{HOLD_MAX, Hold, newer};
 use crate::events::{Conn, ConnId, event_frame};
 use crate::handlers::{images, sessions as session_handlers};
 use crate::live;
@@ -49,6 +50,8 @@ struct Agent {
     output: mpsc::Receiver<Output>,
     /// The host child it runs as, when its driver runs one; such a driver marks its outputs.
     link: Option<ChildLink>,
+    /// The version of Claude Code it runs, as it said when it started.
+    version: Option<String>,
 }
 
 /// How a turn was cut off.
@@ -170,6 +173,9 @@ pub(super) async fn run(
             let err = unavailable("Feresa is updating.");
             return refuse(&core, &id, generation, commands, err);
         }
+        if task.on_old_program() {
+            task.restart_on_new_program().await;
+        }
         if task.unloadable() {
             task.save().await;
             if core.threads.unload(&id, generation, &commands) {
@@ -207,7 +213,7 @@ fn refuse(
             Command::Shutdown { done }
             | Command::Forget { done, .. }
             | Command::Handover { done } => drop(done.send(())),
-            Command::Unsubscribe { .. } | Command::DropAgent { .. } => {}
+            Command::Unsubscribe { .. } | Command::DropAgent { .. } | Command::ProgramChanged => {}
         }
     }
 }
@@ -359,6 +365,10 @@ impl ThreadTask {
                 return false;
             }
         };
+        let version = silent.iter().rev().find_map(|output| match output {
+            Output::Program(version) => Some(version.clone()),
+            _ => None,
+        });
         for output in silent {
             self.silent(output).await;
         }
@@ -368,6 +378,7 @@ impl ThreadTask {
             input: running.input,
             output: running.output,
             link: running.link,
+            version,
         });
         // Timers from the old core start again from zero.
         if !self.busy && !self.cut_off {
@@ -403,7 +414,11 @@ impl ThreadTask {
                     self.context = report;
                 }
             }
-            Output::Event(_) | Output::Taken(_) | Output::Mark(_) | Output::Exited(_) => {}
+            Output::Event(_)
+            | Output::Taken(_)
+            | Output::Mark(_)
+            | Output::Exited(_)
+            | Output::Program(_) => {}
         }
     }
 
@@ -518,6 +533,8 @@ impl ThreadTask {
                     self.drop_agent().await;
                 }
             }
+            // The loop that ran this command looks for an agent on the old program.
+            Command::ProgramChanged => {}
             Command::Forget { scope, done } => {
                 let mine = match scope {
                     Scope::Session(id) => id == self.session_id,
@@ -562,6 +579,11 @@ impl ThreadTask {
             }
             Some(Output::Exited(exit)) => self.agent_gone(Some(exit)).await,
             Some(Output::Mark(position)) => self.marked(position).await,
+            Some(Output::Program(version)) => {
+                if let Some(agent) = &mut self.agent {
+                    agent.version = Some(version);
+                }
+            }
             None => self.agent_gone(None).await,
         }
     }
@@ -709,6 +731,7 @@ impl ThreadTask {
             input,
             mut output,
             link,
+            ..
         }) = self.agent.take()
         else {
             return;
@@ -791,6 +814,7 @@ impl ThreadTask {
             input,
             mut output,
             link,
+            ..
         }) = self.agent.take()
         else {
             return;
@@ -938,6 +962,14 @@ impl ThreadTask {
         driver: &Arc<dyn AgentDriver>,
         continue_interrupted: bool,
     ) -> Result<Agent, String> {
+        let mut driver = driver.clone();
+        if self.kind == AgentKind::Claude && self.wait_for_claude_update().await {
+            // The update found the program again.
+            if let Some(found) = self.core.config.drivers.get(self.kind) {
+                driver = found;
+            }
+        }
+        let driver = &driver;
         self.move_to_newest_of_family().await;
         // A short `\\?\` path is made plain: a verbatim path is not always taken as a
         // process's current folder.
@@ -974,7 +1006,81 @@ impl ThreadTask {
             input: running.input,
             output: running.output,
             link: running.link,
+            version: None,
         })
+    }
+
+    /// Holds the start while Claude Code is checked or updated, so the chat starts on the newest
+    /// release, and says so while it updates; past `HOLD_MAX` the chat starts on the version
+    /// there is. True when it waited.
+    async fn wait_for_claude_update(&mut self) -> bool {
+        let mut hold = self.core.claude_updates.watch();
+        let mut waited = false;
+        let mut updating = false;
+        loop {
+            let now = hold.borrow_and_update().clone();
+            let since = match now {
+                Hold::Open => break,
+                Hold::Checking { since } => since,
+                Hold::Updating { to, since } => {
+                    if !updating {
+                        updating = true;
+                        self.notice(NoticeKind::Info, notices::updating_claude(&to))
+                            .await;
+                    }
+                    since
+                }
+            };
+            waited = true;
+            match tokio::time::timeout_at(since + HOLD_MAX, hold.changed()).await {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) => break,
+                Err(_) => {
+                    if updating {
+                        self.notice(NoticeKind::Info, notices::still_updating_claude())
+                            .await;
+                    }
+                    return waited;
+                }
+            }
+        }
+        if updating && let Some(reason) = self.core.claude_updates.failure() {
+            self.notice(NoticeKind::Info, notices::claude_update_failed(&reason))
+                .await;
+        }
+        waited
+    }
+
+    /// The agent runs a Claude Code older than the one installed now, and has nothing to do.
+    fn on_old_program(&self) -> bool {
+        let Some(running) = self
+            .agent
+            .as_ref()
+            .and_then(|agent| agent.version.as_deref())
+        else {
+            return false;
+        };
+        let installed = self.core.config.drivers.get(self.kind);
+        installed
+            .as_ref()
+            .and_then(|driver| driver.install())
+            .is_some_and(|install| newer(&install.version, running))
+            && self.quiet()
+    }
+
+    /// Starts the agent again on the updated program, as its next message would have.
+    async fn restart_on_new_program(&mut self) {
+        self.settle().await;
+        if !self.on_old_program() {
+            return;
+        }
+        tracing::info!(thread = %self.id.0, "starting the agent again on the updated Claude Code");
+        self.kill_agent().await;
+        self.set_idle(false);
+        self.remote_control_ended().await;
+        if let Err(err) = self.prewarm().await {
+            tracing::warn!(thread = %self.id.0, "the agent did not start again: {}", err.message);
+        }
     }
 
     /// Decided before the agent starts, so its first turn already runs on the newest model and

@@ -51,7 +51,7 @@ impl Replay {
                     self.events.push(event);
                 }
                 Effect::Session(id) => self.sessions.push(id),
-                Effect::Taken(_) => {}
+                Effect::Taken(_) | Effect::Program(_) => {}
                 Effect::Context(report) => self.contexts.push(report),
                 Effect::Write(line) => written.push(serde_json::from_str(&line).unwrap()),
             }

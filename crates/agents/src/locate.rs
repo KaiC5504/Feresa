@@ -40,8 +40,11 @@ impl std::error::Error for LocateError {}
 
 /// `override_exe` is the user's own setting and wins when given.
 pub async fn find_claude(override_exe: Option<&Path>) -> Result<Install, LocateError> {
-    let exe = match override_exe {
-        Some(exe) => exe.to_path_buf(),
+    let native = claude_native_dir(&|name| std::env::var_os(name))
+        .map(|dir| dir.join("claude.exe"))
+        .filter(|exe| exe.is_file());
+    let exe = match override_exe.map(Path::to_path_buf).or(native) {
+        Some(exe) => exe,
         None => search(
             "claude",
             std::env::var_os("PATH").as_deref(),
@@ -113,6 +116,14 @@ pub fn search(
         tried.push(dir);
     }
     Err(tried)
+}
+
+/// Where Claude Code's own installer puts it. Looked in first, ahead of PATH: Feresa keeps that
+/// install on the newest release, and a package manager's copy may lag or sit earlier on PATH.
+pub fn claude_native_dir(var: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    var("USERPROFILE")
+        .filter(|value| !value.is_empty())
+        .map(|home| PathBuf::from(home).join(r".local\bin"))
 }
 
 /// The folders Claude Code's installers use, in the order they are searched after PATH.
