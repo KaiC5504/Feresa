@@ -22,7 +22,7 @@ use feresa_helper_protocol::{
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncWriteExt, BufReader, BufWriter, ReadHalf, WriteHalf};
 use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_PIPE_BUSY, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
@@ -159,6 +159,17 @@ impl ProcessHost for HelperHost {
         self.first_children.clone()
     }
 
+    fn lost_children_ended(&self) -> BoxFuture<'_, io::Result<()>> {
+        Box::pin(async move {
+            loop {
+                let conn = self.connection().await?;
+                if conn.orphans_ended().await {
+                    return Ok(());
+                }
+            }
+        })
+    }
+
     fn detach(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             self.left.store(true, Ordering::SeqCst);
@@ -194,6 +205,8 @@ struct Conn {
 struct ConnShared {
     outbox: Arc<PipeOutbox>,
     state: Mutex<ConnState>,
+    /// Told when a child leaves `ending` and when the pipe is lost.
+    ending_changed: watch::Sender<()>,
 }
 
 struct ConnState {
@@ -209,6 +222,15 @@ struct ConnState {
     /// Keys of the children open or starting when the pipe was lost. The core has ended them,
     /// so should the helper still run them when it is reached again, they are killed.
     orphans: Vec<String>,
+    /// The last connection's orphans this helper still ran, until each one's exit is seen.
+    ending: HashMap<u64, Ending>,
+}
+
+struct Ending {
+    key: String,
+    last_seq: u64,
+    /// Whether its records, the exit among them, have been asked for.
+    asked: bool,
 }
 
 struct Pending {
@@ -257,6 +279,20 @@ impl ConnShared {
             FromHelper::Record { child, record } => {
                 let last = matches!(record.body, RecordBody::Exit { .. });
                 let mut state = self.state();
+                if state.ending.contains_key(&child) {
+                    if last {
+                        state.ending.remove(&child);
+                        drop(state);
+                        self.ending_changed.send_replace(());
+                    } else {
+                        // Or the helper holds back the ones after it, and the exit with them.
+                        self.outbox.send(ToHelper::Consumed {
+                            child,
+                            seq: record.seq,
+                        });
+                    }
+                    return;
+                }
                 match state.routes.get(&child) {
                     Some(route) => route.delivery.push(Event::Record(record)),
                     None => tracing::debug!(child, "a record for a child nobody holds"),
@@ -290,6 +326,13 @@ impl ConnShared {
                 message,
             } => {
                 tracing::warn!(?child, %code, %message, "the helper reported an error");
+                if let Some(child) = child
+                    && code == codes::NO_SUCH_CHILD
+                    && self.state().ending.remove(&child).is_some()
+                {
+                    self.ending_changed.send_replace(());
+                    return;
+                }
                 let shared = child.and_then(|child| {
                     let state = self.state();
                     state.routes.get(&child).map(|route| route.shared.clone())
@@ -360,11 +403,13 @@ impl ConnShared {
                     .values()
                     .map(|route| route.key.clone())
                     .chain(pending.keys().cloned())
+                    .chain(state.ending.values().map(|ending| ending.key.clone()))
                     .collect();
             }
             (routes, pending, state.leaving)
         };
         self.outbox.close();
+        self.ending_changed.send_replace(());
         if !leaving {
             tracing::warn!("the pipe to Feresa's helper closed");
         }
@@ -440,6 +485,12 @@ impl Conn {
             if !state.alive {
                 return Err(stopped());
             }
+            if state.routes.values().any(|route| route.key == key.0) {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!("the child {key} is already attached"),
+                ));
+            }
             state.unattached.remove(&key.0)
         }
         .ok_or_else(|| {
@@ -476,7 +527,41 @@ impl Conn {
                 self.shared
                     .outbox
                     .send(ToHelper::Kill { child: info.child });
+                if info.alive {
+                    let ending = Ending {
+                        key: info.key.clone(),
+                        last_seq: info.last_seq,
+                        asked: false,
+                    };
+                    state.ending.insert(info.child, ending);
+                }
             }
+        }
+    }
+
+    /// Returns once the children `end` killed have exited; false when the pipe was lost first.
+    async fn orphans_ended(&self) -> bool {
+        let mut changed = self.shared.ending_changed.subscribe();
+        loop {
+            {
+                let mut state = self.shared.state();
+                if !state.alive {
+                    return false;
+                }
+                if state.ending.is_empty() {
+                    return true;
+                }
+                for (&child, ending) in &mut state.ending {
+                    if !std::mem::replace(&mut ending.asked, true) {
+                        self.shared.outbox.send(ToHelper::Replay {
+                            child,
+                            from_seq: ending.last_seq + 1,
+                        });
+                    }
+                }
+            }
+            // Fails only when the sender is gone, and `self` holds it.
+            let _ = changed.changed().await;
         }
     }
 
@@ -775,6 +860,7 @@ async fn greet(opts: &HelperOptions, link: Link) -> io::Result<Arc<Conn>> {
     }
     let (frames, queued) = mpsc::unbounded_channel();
     let shared = Arc::new(ConnShared {
+        ending_changed: watch::Sender::new(()),
         outbox: Arc::new(PipeOutbox {
             frames: Mutex::new(Some(frames)),
         }),
@@ -790,6 +876,7 @@ async fn greet(opts: &HelperOptions, link: Link) -> io::Result<Arc<Conn>> {
             pending: HashMap::new(),
             routes: HashMap::new(),
             orphans: Vec::new(),
+            ending: HashMap::new(),
         }),
     });
     let writer = tokio::spawn(send_all(shared.clone(), queued, write));

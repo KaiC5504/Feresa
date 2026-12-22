@@ -18,7 +18,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use feresa_helper_protocol::{MAX_WRITE_TAG, Spawn, TapeError, TapeWriter, ToHelper, write_chunks};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use self::delivery::Delivery;
 
@@ -99,6 +99,11 @@ pub trait ProcessHost: Send + Sync + 'static {
     fn attach(&self, key: &ChildKey, from_seq: u64) -> BoxFuture<'_, io::Result<Child>>;
     /// The children running when the host was reached, as it reported them then.
     fn children(&self) -> Vec<ChildInfo>;
+    /// When the way to the host was lost, its children were said to have exited while they may
+    /// run on; this reaches the host again and returns once they really have.
+    fn lost_children_ended(&self) -> BoxFuture<'_, io::Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
     /// Leaves the children running: Detach goes after every Write already made.
     fn detach(&self) -> BoxFuture<'_, ()>;
     /// Closes the link without a word, as a core stopped by Ctrl+C does.
@@ -127,6 +132,7 @@ pub(crate) struct ChildShared {
     child: u64,
     outbox: Arc<dyn Outbox>,
     state: Mutex<ChildState>,
+    exited: watch::Sender<bool>,
 }
 
 pub(crate) struct ChildState {
@@ -158,8 +164,19 @@ impl ChildShared {
         Arc::new(ChildShared {
             child,
             outbox,
+            exited: watch::Sender::new(state.exit_seq.is_some()),
             state: Mutex::new(state),
         })
+    }
+
+    /// The child's last record has come, at `seq`.
+    pub(crate) fn ended(&self, seq: u64) {
+        {
+            let mut state = self.state();
+            state.exit_seq = Some(seq);
+            state.gone = true;
+        }
+        self.exited.send_replace(true);
     }
 
     pub(crate) fn state(&self) -> MutexGuard<'_, ChildState> {
@@ -221,6 +238,18 @@ impl ChildControl {
         self.shared.send(ToHelper::Kill {
             child: self.shared.child,
         });
+    }
+
+    /// Returns once the child has exited, whether or not anyone takes its records; never when the
+    /// core leaves the host first.
+    pub async fn exited(&self) {
+        // Fails only when the sender is gone, and `self` holds it.
+        let _ = self
+            .shared
+            .exited
+            .subscribe()
+            .wait_for(|exited| *exited)
+            .await;
     }
 
     /// Records up to `seq` are in the core's files and their effects in its database. The host
