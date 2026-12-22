@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2;
 
 use super::cdp::call_in;
@@ -77,9 +77,40 @@ pub fn look(view: &ICoreWebView2, frames: &[String], then: impl FnOnce(Option<Wa
 type Sum = Rc<Cell<(bool, Watched)>>;
 
 fn look_in(view: &ICoreWebView2, session: &str, sum: &Sum, done: &Rc<Last>) {
-    let (page, own, sum, done) = (view.clone(), session.to_string(), sum.clone(), done.clone());
+    let sum = sum.clone();
+    let hear = move |is_page, answer: Option<Value>| {
+        if let Some(Ok(found)) = answer.map(Watched::deserialize) {
+            let (page_answered, all) = sum.get();
+            let scroll = if is_page { found.scroll } else { all.scroll };
+            sum.set((
+                page_answered || is_page,
+                Watched {
+                    typed: all.typed || found.typed,
+                    playing: all.playing || found.playing,
+                    scroll,
+                },
+            ));
+        }
+    };
+    in_frames(view, session, LOOK, hear, done);
+}
+
+/// Runs a script in every frame of one process and lets `hear` have each value, and whether it is
+/// the page's own. `done` is let go after the last.
+pub fn in_frames(
+    view: &ICoreWebView2,
+    session: &str,
+    script: &str,
+    hear: impl Fn(bool, Option<Value>) + 'static,
+    done: &Rc<Last>,
+) {
+    let (page, own, done) = (view.clone(), session.to_string(), done.clone());
+    let (script, hear) = (script.to_string(), Rc::new(hear));
     call_in(view, session, "Page.getFrameTree", json!({}), move |tree| {
-        let Ok(tree) = tree else { return };
+        let Ok(tree) = tree else {
+            hear(own.is_empty(), None);
+            return;
+        };
         let mut waiting = vec![(&tree["frameTree"], own.is_empty())];
         while let Some((branch, is_page)) = waiting.pop() {
             let inside = branch["childFrames"].as_array().into_iter().flatten();
@@ -87,43 +118,51 @@ fn look_in(view: &ICoreWebView2, session: &str, sum: &Sum, done: &Rc<Last>) {
             let Some(frame) = branch["frame"]["id"].as_str() else {
                 continue;
             };
-            let (view, session, sum, done) = (page.clone(), own.clone(), sum.clone(), done.clone());
-            // Answers with the same world each time.
-            let world = json!({ "frameId": frame, "worldName": WORLD });
-            call_in(
-                &page,
-                &own,
-                "Page.createIsolatedWorld",
-                world,
-                move |world| {
-                    let Ok(world) = world else { return };
-                    let ask = json!({
-                        "expression": LOOK,
-                        "contextId": world["executionContextId"],
-                        "returnByValue": true,
-                    });
-                    call_in(&view, &session, "Runtime.evaluate", ask, move |answer| {
-                        let found =
-                            answer.map(|answer| Watched::deserialize(&answer["result"]["value"]));
-                        if let Ok(Ok(found)) = found {
-                            let (page_answered, all) = sum.get();
-                            let scroll = if is_page { found.scroll } else { all.scroll };
-                            sum.set((
-                                page_answered || is_page,
-                                Watched {
-                                    typed: all.typed || found.typed,
-                                    playing: all.playing || found.playing,
-                                    scroll,
-                                },
-                            ));
-                        }
-                        drop(done);
-                    });
-                },
-            );
+            let (hear, done) = (hear.clone(), done.clone());
+            run_in(&page, &own, frame, script.clone(), move |answer| {
+                hear(is_page, answer);
+                drop(done);
+            });
         }
         drop(done);
     });
+}
+
+/// Runs a script in Feresa's own world of one frame and gives `then` its value.
+fn run_in(
+    view: &ICoreWebView2,
+    session: &str,
+    frame: &str,
+    script: String,
+    then: impl FnOnce(Option<Value>) + 'static,
+) {
+    let (page, own) = (view.clone(), session.to_string());
+    // Answers with the same world each time.
+    let world = json!({ "frameId": frame, "worldName": WORLD });
+    call_in(
+        view,
+        session,
+        "Page.createIsolatedWorld",
+        world,
+        move |world| {
+            let Ok(world) = world else {
+                then(None);
+                return;
+            };
+            let ask = json!({
+                "expression": script,
+                "contextId": world["executionContextId"],
+                "returnByValue": true,
+            });
+            call_in(&page, &own, "Runtime.evaluate", ask, move |answer| {
+                then(
+                    answer
+                        .ok()
+                        .map(|mut answer| answer["result"]["value"].take()),
+                );
+            });
+        },
+    );
 }
 
 /// Scrolls a page to where it was. One that is still growing gets a little time, unless the owner
@@ -141,6 +180,14 @@ pub fn scroll_to(view: &ICoreWebView2, down: f64) {
   go();
 }})({down}, 30)"#
     );
-    let ask = json!({ "expression": script });
-    super::cdp::call(view, "Runtime.evaluate", ask, |_| ());
+    let page = view.clone();
+    call_in(view, "", "Page.getFrameTree", json!({}), move |tree| {
+        if let Some(frame) = tree
+            .ok()
+            .as_ref()
+            .and_then(|tree| tree["frameTree"]["frame"]["id"].as_str())
+        {
+            run_in(&page, "", frame, script, |_| ());
+        }
+    });
 }

@@ -1023,6 +1023,17 @@ fn the_address_that_sent_the_file_marks_it() {
 }
 
 #[test]
+fn a_file_from_an_address_nobody_can_read_is_marked_as_from_the_internet() {
+    let folder = TempDir::new().unwrap();
+    let file = folder.path().join("setup.zip");
+    fs::write(&file, "x").unwrap();
+    // The browser opens it, and Windows alone would take it for the owner's own network.
+    files::mark(&file, "setup.zip", &["http://xn--a/setup.zip".into()]);
+    let mark = fs::read_to_string(folder.path().join("setup.zip:Zone.Identifier")).unwrap();
+    assert!(mark.contains("ZoneId=3"), "{mark}");
+}
+
+#[test]
 fn a_download_that_is_resumed_remembers_who_sent_its_first_part() {
     let bytes = noise(6 * MB);
     let habits = || Habits {

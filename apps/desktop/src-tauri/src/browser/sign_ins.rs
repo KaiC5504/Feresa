@@ -14,13 +14,18 @@ use super::main_thread::aside;
 use super::pages;
 
 const COPY_EVERY: Duration = Duration::from_secs(30 * 60);
+/// The browser writes its cookies to the disk every half minute.
+const WRITTEN_AFTER: Duration = Duration::from_secs(60);
 
 type Done = Box<dyn FnOnce(bool)>;
 
 /// What the files held when the browser started.
+#[derive(Default)]
 pub struct Found {
     pub cookies: Vec<Cookie>,
     pub from_copy: bool,
+    /// An earlier start from the copy was cut short, and what the browser has since is newer.
+    pub browser_has_some: bool,
     pub unreadable: bool,
     /// The unreadable file is still in place, and the next save would destroy it.
     sessions_in_the_way: bool,
@@ -28,27 +33,48 @@ pub struct Found {
     copy_age: Option<Duration>,
 }
 
-/// Reads the sign-ins to put back. Comes before anything makes the browser folder: the copy is only
-/// for when that is gone.
+/// Reads the sign-ins to put back. Comes before anything makes the browser folder: the copy is for
+/// when that is gone, and until a new one has everything from it.
 pub fn find(kept: &Kept) -> Found {
+    let marker = cookies::restoring(&kept.copy);
     let folder_is_there = kept.sessions.parent().is_some_and(Path::exists);
-    let path = if folder_is_there {
-        &kept.sessions
-    } else {
-        &kept.copy
-    };
-    let read = cookies::load(path);
-    let unreadable = read.is_err();
-    let in_the_way = unreadable && cookies::set_aside(path).is_err();
-    let cookies = read.unwrap_or_default();
     let saved = fs::metadata(&kept.copy).and_then(|meta| meta.modified());
-    Found {
-        from_copy: !folder_is_there && !cookies.is_empty(),
-        cookies,
-        unreadable,
-        sessions_in_the_way: in_the_way && folder_is_there,
-        copy_in_the_way: in_the_way && !folder_is_there,
+    let mut found = Found {
         copy_age: saved.ok().and_then(|at| at.elapsed().ok()),
+        ..Found::default()
+    };
+    if !folder_is_there || marker.exists() {
+        (found.cookies, found.copy_in_the_way) = found.read(&kept.copy);
+        found.from_copy = !found.cookies.is_empty();
+        let marked = if found.from_copy {
+            fs::write(&marker, "")
+        } else {
+            remove(&marker)
+        };
+        if let Err(err) = marked {
+            eprintln!("cannot note that the sign-ins come from their copy: {err}");
+        }
+    }
+    if folder_is_there {
+        let own;
+        (own, found.sessions_in_the_way) = found.read(&kept.sessions);
+        found.cookies = cookies::missing_in(std::mem::take(&mut found.cookies), &own);
+        found.cookies.extend(own);
+        found.browser_has_some = found.from_copy;
+    }
+    found
+}
+
+impl Found {
+    /// The cookies of a file, and whether an unreadable one stays in the way.
+    fn read(&mut self, path: &Path) -> (Vec<Cookie>, bool) {
+        match cookies::load(path) {
+            Ok(cookies) => (cookies, false),
+            Err(cookies::Unreadable) => {
+                self.unreadable = true;
+                (Vec::new(), cookies::set_aside(path).is_err())
+            }
+        }
     }
 }
 
@@ -61,7 +87,8 @@ enum Which {
 /// What to do with a file next. No cookies means no file.
 struct Work {
     cookies: Option<Vec<Cookie>>,
-    /// Also delete the unreadable one set aside: it may hold what is being cleared.
+    /// Also delete what else may hold what is being cleared: the unreadable one set aside, and the
+    /// files of saves that died.
     clear_aside: bool,
 }
 
@@ -69,8 +96,10 @@ impl Work {
     fn run(&self, path: &Path, in_the_way: bool) -> io::Result<()> {
         if self.clear_aside {
             remove(&cookies::aside(path))?;
+            cookies::clear_left_behind(path, Duration::ZERO);
         }
         let Some(cookies) = &self.cookies else {
+            remove(&cookies::restoring(path))?;
             return remove(path);
         };
         if in_the_way {
@@ -120,6 +149,11 @@ pub struct SignIns {
     sessions: File,
     copy: File,
     copied: Option<Instant>,
+    /// The browser started from the copy and may not have it on the disk yet. Until then the copy
+    /// stays as it is.
+    restoring: bool,
+    back_since: Option<Instant>,
+    pub written_after: Duration,
     waiting: Vec<Done>,
     failed: bool,
 }
@@ -130,6 +164,9 @@ impl SignIns {
             sessions: File::new(kept.sessions),
             copy: File::new(kept.copy),
             copied: None,
+            restoring: false,
+            back_since: None,
+            written_after: WRITTEN_AFTER,
             waiting: Vec::new(),
             failed: false,
         }
@@ -148,6 +185,43 @@ impl SignIns {
         self.copied = found
             .copy_age
             .and_then(|age| Instant::now().checked_sub(age));
+        self.restoring = found.from_copy;
+        self.back_since = None;
+    }
+
+    /// Everything found is in the browser. True when it came from the copy.
+    pub fn are_back(&mut self) -> bool {
+        self.back_since = self.restoring.then(Instant::now);
+        self.restoring
+    }
+
+    pub fn is_restoring(&self) -> bool {
+        self.restoring
+    }
+
+    /// Lets the copy be renewed again once the browser has had the time to write what came from it.
+    pub fn end_restoring(&mut self, app: &AppHandle) {
+        if self
+            .back_since
+            .is_none_or(|since| since.elapsed() < self.written_after)
+        {
+            return;
+        }
+        self.back_since = None;
+        let marker = cookies::restoring(&self.copy.path);
+        aside(
+            app,
+            move || remove(&marker),
+            |removed| {
+                pages::here(move |pages| match removed {
+                    Ok(()) => pages.sign_ins.restoring = false,
+                    Err(err) => {
+                        eprintln!("cannot note that the sign-ins are back: {err}");
+                        pages.sign_ins.are_back();
+                    }
+                });
+            },
+        );
     }
 
     /// Saves what an answer of `Network.getAllCookies` lists and the files do not hold. `clearing`
@@ -165,7 +239,7 @@ impl SignIns {
             Some((sessions, cookies::listed(&answer).ok()?))
         });
         let Some((sessions, all)) = lists else {
-            then(false);
+            pages::here(move |_| then(false));
             return;
         };
         self.waiting.push(Box::new(then));
@@ -176,9 +250,10 @@ impl SignIns {
         if clearing || self.sessions.held.as_ref() != Some(&sessions) {
             self.queue(app, Which::Sessions, work(sessions));
         }
-        let due = self.copied.is_none_or(|at| at.elapsed() >= COPY_EVERY);
+        let due = !self.restoring
+            && !self.copy.is_busy()
+            && self.copied.is_none_or(|at| at.elapsed() >= COPY_EVERY);
         if clearing || (due && self.copy.held.as_ref() != Some(&all)) {
-            self.copied = Some(Instant::now());
             self.queue(app, Which::Copy, work(all));
         }
         self.tell_if_done();
@@ -187,6 +262,8 @@ impl SignIns {
     /// Deletes both files, and the unreadable ones set aside.
     pub fn delete(&mut self, app: &AppHandle, then: impl FnOnce(bool) + 'static) {
         self.waiting.push(Box::new(then));
+        self.restoring = false;
+        self.back_since = None;
         for which in [Which::Sessions, Which::Copy] {
             let work = Work {
                 cookies: None,
@@ -229,7 +306,11 @@ impl SignIns {
         match &result {
             Ok(()) => {
                 file.in_the_way = false;
+                let is_written = work.cookies.is_some();
                 file.held = Some(work.cookies.unwrap_or_default());
+                if matches!(which, Which::Copy) {
+                    self.copied = is_written.then(Instant::now);
+                }
             }
             Err(err) => eprintln!("the browser's sign-ins could not be saved: {err}"),
         }
@@ -246,7 +327,7 @@ impl SignIns {
         }
         let saved = !std::mem::take(&mut self.failed);
         for then in self.waiting.drain(..) {
-            then(saved);
+            pages::here(move |_| then(saved));
         }
     }
 }
@@ -281,7 +362,7 @@ mod tests {
     }
 
     #[test]
-    fn the_copy_is_read_only_when_the_browser_folder_is_gone() {
+    fn the_copy_is_read_when_the_browser_folder_is_gone_and_until_it_is_back_for_good() {
         let (_dir, kept) = kept();
         let found = find(&kept);
         assert!(found.cookies.is_empty() && !found.from_copy && !found.unreadable);
@@ -292,12 +373,31 @@ mod tests {
         assert_eq!(found.cookies, cookies(&["copied"]));
         assert!(found.from_copy && found.copy_age.is_some());
 
+        // The browser made its folder and died before it had them all.
         fs::create_dir_all(kept.sessions.parent().unwrap()).unwrap();
+        cookies::save(&kept.sessions, &cookies(&["newer"])).unwrap();
+        let found = find(&kept);
+        assert_eq!(found.cookies, cookies(&["copied", "newer"]));
+        assert!(found.from_copy && found.browser_has_some);
+
+        fs::remove_file(cookies::restoring(&kept.copy)).unwrap();
+        fs::remove_file(&kept.sessions).unwrap();
         let found = find(&kept);
         assert!(found.cookies.is_empty() && !found.from_copy);
 
         cookies::save(&kept.sessions, &cookies(&["own"])).unwrap();
         assert_eq!(find(&kept).cookies, cookies(&["own"]));
+    }
+
+    #[test]
+    fn a_start_with_no_copy_left_to_finish_is_an_ordinary_one() {
+        let (_dir, kept) = kept();
+        cookies::save(&kept.sessions, &cookies(&["own"])).unwrap();
+        fs::create_dir_all(kept.copy.parent().unwrap()).unwrap();
+        fs::write(cookies::restoring(&kept.copy), "").unwrap();
+        let found = find(&kept);
+        assert_eq!(found.cookies, cookies(&["own"]));
+        assert!(!found.from_copy && !cookies::restoring(&kept.copy).exists());
     }
 
     #[test]
@@ -351,12 +451,14 @@ mod tests {
             for cookies in [None, Some(cookies(&["left"]))] {
                 damage(&kept.copy);
                 damage(&cookies::aside(&kept.copy));
+                let died = kept.copy.with_extension("1.0.tmp");
+                damage(&died);
                 let work = Work {
                     cookies,
                     clear_aside: true,
                 };
                 work.run(&kept.copy, in_the_way).unwrap();
-                assert!(!cookies::aside(&kept.copy).exists());
+                assert!(!cookies::aside(&kept.copy).exists() && !died.exists());
                 match &work.cookies {
                     None => assert!(!kept.copy.exists()),
                     Some(left) => assert_eq!(&cookies::load(&kept.copy).unwrap(), left),

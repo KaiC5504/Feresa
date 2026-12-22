@@ -1,7 +1,7 @@
 //! Away from the main thread and back. It alone may touch a page, and may wait for nothing.
 
 use std::any::Any;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -16,10 +16,7 @@ type Parked = Box<dyn FnOnce(Box<dyn Any>)>;
 
 thread_local! {
     static PARKED: RefCell<HashMap<u64, Parked>> = RefCell::default();
-    static BUSY: Cell<bool> = const { Cell::new(false) };
 }
-
-const MOMENT: Duration = Duration::from_millis(20);
 
 /// Runs `work` on another thread and `then` back on this one. `then` waits here, so it can hold a
 /// page.
@@ -50,35 +47,6 @@ pub fn aside<T: Send + 'static>(
 
 pub fn after(app: &AppHandle, wait: Duration, then: impl FnOnce() + 'static) {
     aside(app, move || thread::sleep(wait), |()| then());
-}
-
-/// Once the handler that is running now has returned: a page must not be closed inside its own event.
-pub fn soon(app: &AppHandle, then: impl FnOnce() + 'static) {
-    let again = app.clone();
-    aside(
-        app,
-        || (),
-        move |()| {
-            if BUSY.get() {
-                after(&again.clone(), MOMENT, move || soon(&again, then));
-            } else {
-                then();
-            }
-        },
-    );
-}
-
-/// For work in a handler that runs the window's messages while it waits, as making a page does:
-/// what `soon` was given must not run in there.
-pub fn before_soon<T>(work: impl FnOnce() -> T) -> T {
-    struct Over(bool);
-    impl Drop for Over {
-        fn drop(&mut self) {
-            BUSY.set(self.0);
-        }
-    }
-    let _over = Over(BUSY.replace(true));
-    work()
 }
 
 /// Runs `then` once every copy of it is gone, whether the calls that held one were answered or

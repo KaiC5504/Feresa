@@ -25,7 +25,8 @@ use crate::browser::downloads::{
     NotMoved, Shown, Start, TOLD_EVERY, names,
 };
 use crate::browser::fetch::{self, Cookies, Progress, Unanswered, Unfinished};
-use crate::browser::main_thread::{Last, Reply, after, aside, soon};
+use crate::browser::main_thread::{Last, Reply, after, aside};
+use crate::browser::page::Page;
 use crate::browser::view::{Name, text};
 use crate::browser::{DOWNLOAD_EVENT, cdp, cookies, shell, tell, tell_notice};
 
@@ -227,12 +228,10 @@ impl Pages {
         }
         let host = host.to_string();
         if opener.is_some() {
-            soon(&self.app, move || {
-                here(move |pages| pages.closed_itself(&host))
-            });
+            self.closed_itself(&host);
         } else if let Some(page) = self.pages.get_mut(&host) {
             // Its address would download the file again whenever the page is opened again.
-            page.will_load("about:blank".into());
+            page.forget_address();
             page.stay_blank(false);
             self.refresh(&host);
         }
@@ -665,10 +664,10 @@ impl Pages {
             view,
             servers,
         } = self.windows.remove(at);
-        self.opened_by(opener, name, "about:blank".into(), true, view, servers);
-        if let Some(page) = self.pages.get_mut(host) {
-            page.is_for_held = true;
-        }
+        let mut page = Page::new(Some(view), servers, Some(opener));
+        page.name = name;
+        page.is_for_held = true;
+        self.opened(page, true);
     }
 
     #[cfg(test)]
@@ -696,24 +695,23 @@ impl Pages {
         if !any && !self.windows.iter().any(|it| is_over(&it.name.now())) {
             return;
         }
-        soon(&self.app, || {
-            here(|pages| {
-                let downloads = &pages.downloads;
-                pages
-                    .windows
-                    .retain(|it| downloads.needs_window(&it.name.now()));
-                let mut done = Vec::new();
-                for (id, page) in &mut pages.pages {
-                    if page.is_for_held && !downloads.needs_window(id) {
-                        page.is_for_held = false;
-                        // The owner may have gone somewhere in it.
-                        done.extend(page.is_blank().then(|| id.clone()));
-                    }
+        // What asked for this may still have use for the window.
+        here(|pages| {
+            let downloads = &pages.downloads;
+            pages
+                .windows
+                .retain(|it| downloads.needs_window(&it.name.now()));
+            let mut done = Vec::new();
+            for (id, page) in &mut pages.pages {
+                if page.is_for_held && !downloads.needs_window(id) {
+                    page.is_for_held = false;
+                    // The owner may have gone somewhere in it.
+                    done.extend(page.is_blank().then(|| id.clone()));
                 }
-                for id in done {
-                    pages.closed_itself(&id);
-                }
-            });
+            }
+            for id in done {
+                pages.closed_itself(&id);
+            }
         });
     }
 

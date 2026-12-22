@@ -16,8 +16,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_NCDESTROY, WM_PARENTNOTIFY, WM_POINTERDOWN, WM_RBUTTONDOWN,
-    WM_XBUTTONDOWN,
+    WA_CLICKACTIVE, WA_INACTIVE, WM_ACTIVATE, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_NCDESTROY,
+    WM_PARENTNOTIFY, WM_POINTERDOWN, WM_RBUTTONDOWN, WM_XBUTTONDOWN,
 };
 use windows::core::{BOOL, HSTRING, Interface, PWSTR, Result};
 use wry::{
@@ -26,15 +26,17 @@ use wry::{
 };
 
 use super::files::{self, Servers};
-use super::main_thread::{before_soon, soon};
-use super::pages::{Pages, asking, downloading, here};
-use super::{PageAction, PageKey, cdp, keys, tell_notice, tell_pressed, watch};
+use super::pages::{asking, downloading, here, window_changed, without_turns};
+use super::process::{Process, within_limit};
+use super::{PageAction, PageKey, cdp, container, keys, tell_notice, tell_pressed, watch};
 
 /// Left to itself wry turns SmartScreen off. The first two hide Edge's own floating menus. Without
 /// the last a file can have its full length before it is whole.
 const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,ParallelDownloading";
 /// A click opens its page within this time.
 const CLICK_OPENS_WITHIN: Duration = Duration::from_secs(1);
+/// Apart from the subclasses wry and Tauri put on the same window.
+const FRONT_ID: usize = 0x4645;
 const NOTICE_AGAIN_AFTER: Duration = Duration::from_secs(5);
 
 /// Which page a window's events are about. They are set up once, and a window that goes on without
@@ -58,15 +60,18 @@ impl Name {
 
 /// The page that starts the browser and answers for its cookies. Nobody sees it, and it stays while
 /// the others come and go.
-pub fn keeper(app: &AppHandle, folder: PathBuf) -> std::result::Result<WebView, String> {
+pub fn keeper(
+    app: &AppHandle,
+    folder: PathBuf,
+    browser_ended: impl Fn() + 'static,
+) -> std::result::Result<WebView, String> {
     let mut context = WebContext::new(Some(folder));
     let builder = WebViewBuilder::new_with_web_context(&mut context)
         .with_additional_browser_args(BROWSER_ARGS);
-    let view = build(app, builder)?;
-    let app = app.clone();
+    let view = build(app, builder, None)?;
     let failed = ProcessFailedEventHandler::create(Box::new(move |_, args| {
         if failure(args) == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED {
-            soon(&app, || here(|pages| pages.browser_died()));
+            browser_ended();
         }
         Ok(())
     }));
@@ -80,30 +85,37 @@ pub fn page(
     env: &ICoreWebView2Environment,
     name: &Name,
     servers: Servers,
+    browser: Option<&Process>,
 ) -> std::result::Result<WebView, String> {
     let asked = Rc::new(RefCell::new(VecDeque::new()));
     let builder = WebViewBuilder::new()
         .with_environment(env.clone())
         .with_new_window_req_handler(new_windows(app, name, asked.clone()));
-    let view = build(app, builder)?;
+    let view = build(app, builder, browser)?;
     let press = Rc::new(Cell::new(None));
-    watch_presses(app, view.hwnd(), press.clone());
+    watch_presses(app, view.hwnd(), name, press.clone());
     attach(app, &view, name, servers, asked, press).map_err(readable)?;
     Ok(view)
 }
 
-fn build(app: &AppHandle, builder: WebViewBuilder) -> std::result::Result<WebView, String> {
+fn build(
+    app: &AppHandle,
+    builder: WebViewBuilder,
+    browser: Option<&Process>,
+) -> std::result::Result<WebView, String> {
     let window = app
         .get_webview_window("main")
         .ok_or("Feresa's window is gone.")?;
-    builder
+    let builder = builder
         .with_visible(false)
         .with_focused(false)
         .with_devtools(true)
         .with_hotkeys_zoom(true)
-        .with_general_autofill_enabled(false)
-        .build_as_child(&window)
-        .map_err(|err| err.to_string())
+        .with_general_autofill_enabled(false);
+    let parent = window.hwnd().map_err(|err| err.to_string())?;
+    container::cleared(parent, || {
+        within_limit(browser, || builder.build_as_child(&window))
+    })
 }
 
 fn readable(err: windows::core::Error) -> String {
@@ -131,13 +143,14 @@ fn failure(args: Option<ICoreWebView2ProcessFailedEventArgs>) -> COREWEBVIEW2_PR
     kind
 }
 
-/// `refreshes!(view, name; add_X with XEventHandler, …)`: events after which the page is read again.
-macro_rules! refreshes {
-    ($view:expr, $name:expr; $($add:ident with $handler:ident),+ $(,)?) => {$({
+/// `tells!(view, name, refresh; add_X with XEventHandler, …)`: events that change what the interface
+/// was told, and how it hears of it.
+macro_rules! tells {
+    ($view:expr, $name:expr, $how:ident; $($add:ident with $handler:ident),+ $(,)?) => {$({
         let name = $name.clone();
         $view.$add(&$handler::create(Box::new(move |_, _| {
             let id = name.now();
-            here(move |pages| pages.refresh(&id));
+            here(move |pages| pages.$how(&id));
             Ok(())
         })), &mut 0)?;
     })+};
@@ -168,17 +181,20 @@ fn attach(
             .cast::<ICoreWebView2Settings9>()?
             .SetIsNonClientRegionSupportEnabled(false)?;
         files::guard(app, &page, &view.environment(), name, servers)?;
+        files::forbid_saving(&page)?;
         asking::listen(&page, name)?;
         downloading::listen(&page, name)?;
 
-        refreshes!(page, name;
+        tells!(page, name, changed;
             add_SourceChanged with SourceChangedEventHandler,
             add_HistoryChanged with HistoryChangedEventHandler,
             add_DocumentTitleChanged with DocumentTitleChangedEventHandler,
+        );
+        tells!(page, name, refresh;
             add_ContainsFullScreenElementChanged with ContainsFullScreenElementChangedEventHandler,
         );
         let page_8 = page.cast::<ICoreWebView2_8>()?;
-        refreshes!(page_8, name;
+        tells!(page_8, name, refresh;
             add_IsDocumentPlayingAudioChanged with IsDocumentPlayingAudioChangedEventHandler,
         );
 
@@ -243,29 +259,27 @@ fn attach(
         }));
         icons.add_FaviconChanged(&icon, &mut 0)?;
 
-        let (own, handle) = (name.clone(), app.clone());
+        let own = name.clone();
         let failed = ProcessFailedEventHandler::create(Box::new(move |_, args| {
-            let (id, kind) = (own.now(), failure(args));
-            soon(&handle, move || {
-                here(move |pages| match kind {
-                    COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED => pages.browser_died(),
-                    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED => {
-                        pages.page_failed(&id, false);
-                    }
-                    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE => {
-                        pages.page_failed(&id, true);
-                    }
-                    _ => {}
-                });
-            });
+            let id = own.now();
+            // The keeper tells when the whole browser is gone.
+            match failure(args) {
+                COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED => {
+                    here(move |pages| pages.page_failed(&id, false));
+                }
+                COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE => {
+                    here(move |pages| pages.page_failed(&id, true));
+                }
+                _ => {}
+            }
             Ok(())
         }));
         page.add_ProcessFailed(&failed, &mut 0)?;
 
-        let (own, handle) = (name.clone(), app.clone());
+        let own = name.clone();
         let closed = WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
             let id = own.now();
-            soon(&handle, move || here(move |pages| pages.closed_itself(&id)));
+            here(move |pages| pages.closed_itself(&id));
             Ok(())
         }));
         page.add_WindowCloseRequested(&closed, &mut 0)?;
@@ -397,7 +411,19 @@ fn new_windows(
         let name = Name::new(&uuid::Uuid::now_v7().to_string());
         let servers = Servers::default();
         let env = &features.opener.environment;
-        match before_soon(|| page(&app, env, &name, servers.clone())) {
+        let asking = &features.opener.webview;
+        let browser = Process::of(asking);
+        let made = without_turns(|| page(&app, env, &name, servers.clone(), browser.as_ref()))
+            .and_then(|view| {
+                // Handed a page after it saw the browser die, WebView2 takes Feresa down as well.
+                let is_there = |page| Process::of(page).is_some();
+                if is_there(asking) && is_there(&view.webview()) {
+                    Ok(view)
+                } else {
+                    Err("the browser stopped".into())
+                }
+            });
+        match made {
             Ok(view) => {
                 let webview = view.webview();
                 let opener = opener.now();
@@ -438,14 +464,16 @@ struct Press {
 
 struct Presses {
     app: AppHandle,
+    page: Name,
     last: Rc<Cell<Option<Press>>>,
 }
 
 /// Windows tells every window above the one that was clicked, also across processes. The page's own
 /// windows are the browser's.
-fn watch_presses(app: &AppHandle, window: HWND, last: Rc<Cell<Option<Press>>>) {
+fn watch_presses(app: &AppHandle, window: HWND, page: &Name, last: Rc<Cell<Option<Press>>>) {
     let presses = Box::new(Presses {
         app: app.clone(),
+        page: page.clone(),
         last,
     });
     // SAFETY: the window is this thread's; it frees the box when it is destroyed.
@@ -481,12 +509,52 @@ unsafe extern "system" fn presses_proc(
                     button,
                     at: Instant::now(),
                 }));
-                here(Pages::pressed);
+                let page = (*presses).page.now();
+                here(move |pages| pages.pressed(&page));
                 tell_pressed(&(*presses).app);
             }
         }
         DefSubclassProc(window, message, wparam, lparam)
     }
+}
+
+/// Learns when Feresa's window comes to the front and what its interface is measured in.
+pub fn watch_window(app: &AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    if let Ok(window) = window.hwnd() {
+        // SAFETY: the window is this thread's, and the procedure needs nothing of its own.
+        let _ = unsafe { SetWindowSubclass(window, Some(front_proc), FRONT_ID, 0) };
+    }
+    let _ = window.with_webview(|view| {
+        let interface = view.controller();
+        if let Ok(interface) = interface.cast::<ICoreWebView2Controller3>() {
+            let scaled = RasterizationScaleChangedEventHandler::create(Box::new(|_, _| {
+                window_changed();
+                Ok(())
+            }));
+            // SAFETY: a live page, called on the main thread.
+            let _ = unsafe { interface.add_RasterizationScaleChanged(&scaled, &mut 0) };
+        }
+        here(move |pages| pages.interface_is(interface));
+    });
+}
+
+unsafe extern "system" fn front_proc(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    if message == WM_ACTIVATE {
+        let how = (wparam.0 & 0xffff) as u32;
+        here(move |pages| pages.window_is(how != WA_INACTIVE, how == WA_CLICKACTIVE));
+    }
+    // SAFETY: passes on what Windows gave.
+    unsafe { DefSubclassProc(window, message, wparam, lparam) }
 }
 
 /// Keeps the sessions of the frames that run in processes of their own, for `watch::look`.

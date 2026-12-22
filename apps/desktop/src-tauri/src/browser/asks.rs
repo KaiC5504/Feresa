@@ -372,6 +372,8 @@ mod tests {
             ("null", None),
             ("data:text/html,x", None),
             ("about:srcdoc", None),
+            // The browser opens this one.
+            ("http://xn--a.example/", None),
         ] {
             assert_eq!(site(address).as_deref(), named, "{address}");
         }
@@ -396,6 +398,7 @@ mod tests {
             "c:x",
             "x.exe",
             "",
+            "zoom://xn--a.example:x/",
         ] {
             assert!(program(address).is_err(), "{address}");
         }

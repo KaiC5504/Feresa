@@ -102,6 +102,16 @@ pub fn begun() -> (Downloads, Heard) {
     (downloads, heard)
 }
 
+#[test]
+fn the_interface_gets_an_address_without_the_name_and_password_in_it() {
+    let mut downloads = Downloads::default();
+    let mut start = from_page("p");
+    start.url = "https://name:pw@a.com/a.zip".into();
+    downloads.start("d", start);
+    downloads.begin("d", target(), work(), Box::new(Own(Heard::default())));
+    assert_eq!(downloads.unfinished()[0].url, "https://a.com/a.zip");
+}
+
 /// The same with the fast one started beside it.
 fn on_trial() -> (Downloads, Heard) {
     let (mut downloads, heard) = begun();

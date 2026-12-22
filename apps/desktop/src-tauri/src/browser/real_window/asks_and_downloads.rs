@@ -25,6 +25,7 @@ const AREA: Rounded = Rounded {
 static PACE: AtomicU64 = AtomicU64::new(30);
 
 type Asked = (String, Vec<String>);
+type Step = fn(&Real, &Server, &Path);
 
 struct Server {
     port: u16,
@@ -185,14 +186,6 @@ fn serve_one(mut stream: std::net::TcpStream, log: &Mutex<Vec<Asked>>) -> Option
 }
 
 impl Real {
-    fn browser_process(&self) -> Option<u32> {
-        self.on_main(|pages| {
-            let mut process = 0;
-            unsafe { pages.keeper()?.BrowserProcessId(&mut process) }.ok()?;
-            Some(process)
-        })
-    }
-
     /// The last word on a download, by the name of its file.
     fn download(&self, name: &str) -> Option<Value> {
         let name = format!("\\{name}");
@@ -240,7 +233,7 @@ impl Real {
     #[track_caller]
     fn answer(&self, ask: &Value, allow: bool) {
         let id = ask["id"].as_u64().unwrap();
-        block_on(browser_answer(self.app.clone(), id, allow));
+        browser_answer(self.app.clone(), id, allow);
     }
 
     #[track_caller]
@@ -285,10 +278,6 @@ impl Real {
         all
     }
 
-    fn close(&self, page: &str) {
-        block_on(browser_close(self.app.clone(), page.into()));
-    }
-
     #[track_caller]
     fn until_files(&self, down: &Path, wanted: &[&str]) {
         self.wait(&format!("only {wanted:?} in the folder"), || {
@@ -301,43 +290,10 @@ impl Real {
     }
 }
 
-/// Ends the test's browser before its folder goes, also when a step fails: one that finds its folder
-/// gone puts a message box on the screen.
-struct EndsBrowser<'a>(&'a Real);
-
-impl Drop for EndsBrowser<'_> {
-    fn drop(&mut self) {
-        let Some(process) = self.0.browser_process() else {
-            return;
-        };
-        let _ = self.0.app.run_on_main_thread(pages::shut);
-        if !crate::update::wait_for_exit(process, Duration::from_secs(10)) {
-            end_process(process);
-        }
-    }
-}
-
-/// Without the crash report that `Browser.crash` causes.
-fn end_process(process: u32) {
-    use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
-
-    // SAFETY: a null handle is checked before use, and closed once.
-    unsafe {
-        let handle = OpenProcess(PROCESS_TERMINATE, 0, process);
-        if !handle.is_null() {
-            TerminateProcess(handle, 1);
-            CloseHandle(handle);
-        }
-    }
-    crate::update::wait_for_exit(process, Duration::from_secs(10));
-}
-
 #[test]
 #[ignore = "opens a real window; run by hand with FERESA_NO_FOCUS=1"]
 fn asks_and_downloads_in_a_real_window() {
-    let _ = in_a_real_window(|real, folder, _| {
-        let _ends = EndsBrowser(real);
+    let _ = in_a_real_window(|real, folder| {
         let server = Server::start();
         let down = crate::downloads_dir();
         assert!(down.starts_with(folder.parent().unwrap()));
@@ -346,17 +302,28 @@ fn asks_and_downloads_in_a_real_window() {
         assert_eq!(real.permissions(&server.at("")), [] as [Value; 0]);
         assert!(!folder.exists());
 
-        permissions(real, &server);
-        programs(real, &server);
-        kept_by_webview2(real, &server, &down);
-        taken_over(real, &server, &down);
-        left_with_webview2(real, &server, &down);
-        held(real, &server, &down);
-        ends(real, &server, &down);
+        let steps: [(&str, Step); 7] = [
+            ("permissions", permissions),
+            ("programs", programs),
+            ("kept by WebView2", kept_by_webview2),
+            ("taken over", taken_over),
+            ("left with WebView2", left_with_webview2),
+            ("held", held),
+            ("ends", ends),
+        ];
+        let listener = listener::Listener::new();
+        for (name, run) in steps {
+            listener.step(name);
+            run(real, &server, &down);
+        }
+        let loud = listener.stop();
+        if !loud.is_empty() {
+            println!("Windows made a sound in {loud:?}");
+        }
     });
 }
 
-fn permissions(real: &Real, server: &Server) {
+fn permissions(real: &Real, server: &Server, _: &Path) {
     let (page, site) = (server.at("/page"), server.at(""));
     let ask_for = |what: &str| {
         let ask = match what {
@@ -454,7 +421,7 @@ fn permissions(real: &Real, server: &Server) {
     }
 }
 
-fn programs(real: &Real, server: &Server) {
+fn programs(real: &Real, server: &Server, _: &Path) {
     step("another program starts only after a yes, and once");
     let mail = "mailto:someone@example.com?subject=a%20b";
     real.open("p", &server.at("/page"));
@@ -681,11 +648,7 @@ fn left_with_webview2(real: &Real, server: &Server, down: &Path) {
         it["received"].as_u64() > Some(100_000)
     });
     real.on_main(|pages| pages.page_failed("hung", true));
-    block_on(browser_act(
-        real.app.clone(),
-        "hung".into(),
-        PageAction::Reload,
-    ));
+    real.act("hung", PageAction::Reload);
     real.until("hung", "back", |it| {
         it["gone"] == false && it["loading"] == false && it["title"] == "page"
     });
@@ -773,17 +736,13 @@ fn ends(real: &Real, server: &Server, down: &Path) {
     real.until_download("i.zip", "running", |it| {
         it["received"].as_u64() > Some(100_000)
     });
-    end_process(real.browser_process().unwrap());
+    strain::kill(real.browser_process());
     real.until_state("i.zip", "failed");
     assert_eq!(real.until_state("h.zip", "done")["id"], fast["id"]);
     assert_eq!(fs::read(down.join("h.zip")).unwrap(), whole("h.zip"));
 
     step("what is left at an exit is listed again under its id, and goes on");
-    block_on(browser_act(
-        real.app.clone(),
-        "p".into(),
-        PageAction::Reload,
-    ));
+    real.act("p", PageAction::Reload);
     real.until("p", "back", |it| {
         it["gone"] == false && it["loading"] == false
     });

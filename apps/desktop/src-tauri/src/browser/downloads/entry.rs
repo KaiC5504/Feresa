@@ -10,6 +10,7 @@ use super::held::Held;
 use super::kept::Known;
 use super::trial::Trial;
 use super::{Browsers, Download, Fast, Next, Shown};
+use crate::browser::page::told;
 
 const SPEED_OVER: Duration = Duration::from_secs(3);
 
@@ -126,7 +127,7 @@ impl Entry {
         Download {
             id: id.into(),
             page: self.page.clone(),
-            url: self.url.clone(),
+            url: told(self.url.clone()),
             path: self.path.to_string_lossy().into(),
             received: self.received,
             total: self.total,

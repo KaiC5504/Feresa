@@ -5,144 +5,109 @@ pub mod asking;
 pub mod downloading;
 mod layout;
 mod saving;
+mod starting;
+mod telling;
+mod turns;
 
-use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+#[cfg(test)]
+pub use turns::is_held;
+pub use turns::{here, shut, waits_before_exit, with, without_turns};
+
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use serde_json::json;
-use tauri::{AppHandle, Url};
-use webview2_com::GetFaviconCompletedHandler;
+use tauri::{AppHandle, Url, async_runtime};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, ICoreWebView2, ICoreWebView2_15,
-    ICoreWebView2Environment,
+    ICoreWebView2, ICoreWebView2Controller, ICoreWebView2Environment,
 };
-use windows::Win32::System::Com::IStream;
-use windows::core::Interface;
 use wry::{WebView, WebViewExtWindows};
 
 use super::area::Rounded;
 use super::asks::Asks;
-use super::cookies::{self, Kept};
+use super::cookies::Kept;
 use super::downloads::Downloads;
 use super::downloads::kept::Record;
 use super::files::Servers;
 use super::find::Finder;
-use super::main_thread::{Last, Reply, after, aside, soon};
+use super::keyboard::Keyboard;
+use super::main_thread::{Reply, after, aside};
 use super::page::Page;
-use super::sign_ins::{self, SignIns};
+use super::process::Process;
+use super::sign_ins::SignIns;
 use super::view::Name;
 use super::zoom::{self, Zooms};
 use super::{
-    CLOSED_EVENT, KEY_EVENT, Matches, OPENED_EVENT, OpenedPage, PageAction, PageKey, STATE_EVENT,
-    address, cdp, tell, tell_notice, view, watch,
+    CLOSED_EVENT, KEY_EVENT, Matches, OPENED_EVENT, OpenedPage, PageAction, PageKey, address, cdp,
+    page_text, tell, tell_notice, view, watch,
 };
 
 const FIND_WITHIN: Duration = Duration::from_secs(1);
+/// A page whose text takes longer is searched without knowing whether there is anything to find.
+const READ_WITHIN: Duration = Duration::from_millis(600);
 
-const PUT_BACK: &str = "Your sign-ins were put back from their backup.";
-const SIGN_IN_AGAIN: &str = "Some sites may ask you to sign in again.";
-
-type Job = Box<dyn FnOnce(&mut Pages)>;
 type Started = Box<dyn FnOnce(&mut Pages, Result<(), String>)>;
-
-thread_local! {
-    static PAGES: RefCell<Option<Pages>> = const { RefCell::new(None) };
-    static WAITING: RefCell<VecDeque<Job>> = const { RefCell::new(VecDeque::new()) };
-}
-
-/// Runs `f` with the pages on the main thread.
-pub fn with(app: &AppHandle, f: impl FnOnce(&mut Pages) + Send + 'static) {
-    let handle = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        PAGES.with(|pages| {
-            if let Ok(mut pages) = pages.try_borrow_mut() {
-                pages.get_or_insert_with(|| Pages::new(handle));
-            }
-        });
-        here(f);
-    });
-}
-
-/// `with` for the main thread itself, once there are pages. Making a page runs the window's messages
-/// while it waits, so a call can come in the middle of another; it then runs right after that one.
-pub fn here(f: impl FnOnce(&mut Pages) + 'static) {
-    WAITING.with_borrow_mut(|waiting| waiting.push_back(Box::new(f)));
-    PAGES.with(|pages| {
-        let Ok(mut pages) = pages.try_borrow_mut() else {
-            return;
-        };
-        while let Some(job) = WAITING.with_borrow_mut(VecDeque::pop_front) {
-            if let Some(pages) = pages.as_mut() {
-                job(pages);
-            }
-        }
-    });
-}
 
 /// The window was resized, moved to a screen of another scale, hidden, minimised or shown.
 pub fn window_changed() {
     here(Pages::window_changed);
 }
 
+pub fn window_moved() {
+    here(Pages::window_moved);
+}
+
+/// The interface got the keyboard.
 pub fn window_in_front() {
-    here(|pages| pages.give_keyboard(true));
+    here(Pages::give_back_keyboard);
 }
 
-/// Asked before Feresa exits: true while sign-ins are being saved and downloads come to rest, and
-/// then it exits by itself.
-pub fn waits_before_exit(code: i32) -> bool {
-    PAGES.with(|pages| {
-        let Ok(mut pages) = pages.try_borrow_mut() else {
-            return false;
-        };
-        pages.as_mut().is_some_and(|pages| pages.finish(code))
-    })
-}
-
-/// Closes every page while the main thread still runs.
-pub fn shut() {
-    let pages = PAGES.with(|pages| {
-        pages
-            .try_borrow_mut()
-            .ok()
-            .and_then(|mut pages| pages.take())
-    });
-    drop(pages);
-}
-
-/// The browser's process, shared by every page.
+/// The browser, shared by every page.
 enum Browser {
     Off,
-    Starting(Vec<Started>),
+    Starting {
+        waiting: Vec<Started>,
+        keeper: Option<WebView>,
+    },
     On {
         keeper: WebView,
         env: ICoreWebView2Environment,
+        process: Process,
     },
+}
+
+/// What a page was asked to open.
+struct Asked {
+    id: String,
+    url: Url,
+    /// The owner typed or picked this address, which may then be a file on a server.
+    typed: bool,
+    scroll: Option<f64>,
 }
 
 pub struct Pages {
     app: AppHandle,
     folder: PathBuf,
     browser: Browser,
+    /// The number of its last start, by which a late word of an earlier one is known.
+    start: u64,
     pages: HashMap<String, Page>,
     front: Option<String>,
     area: Option<Rounded>,
     /// The window's size when `area` was given, in CSS pixels.
     window: (f64, f64),
     holes: Vec<Rounded>,
-    /// The page the keyboard belongs to, also while another program is in front.
-    keyboard: Option<String>,
-    pressed: Option<Instant>,
+    keyboard: Keyboard,
+    /// The interface's own WebView, whose scale its measures are in.
+    interface: Option<ICoreWebView2Controller>,
     zooms: Zooms,
     pub sign_ins: SignIns,
     ticks: u32,
     ticking: bool,
     idle_since: Instant,
+    pub keep_idle: Duration,
     said_sign_in_again: bool,
     exiting: bool,
     asks: Asks,
@@ -164,27 +129,34 @@ struct KeptWindow {
 }
 
 impl Pages {
+    pub fn interface_is(&mut self, interface: ICoreWebView2Controller) {
+        self.interface = Some(interface);
+    }
+
     fn new(app: AppHandle) -> Self {
         let data_dir = crate::data_dir();
         let kept = Kept::new(&data_dir, &crate::backup_dir(&data_dir));
         let folder = data_dir.join("browser");
+        view::watch_window(&app);
         Self {
             app,
             record: Arc::new(Record::new(folder.join("downloads.json"))),
             folder,
             browser: Browser::Off,
+            start: 0,
             pages: HashMap::new(),
             front: None,
             area: None,
             window: (0.0, 0.0),
             holes: Vec::new(),
-            keyboard: None,
-            pressed: None,
+            keyboard: Keyboard::default(),
+            interface: None,
             zooms: Zooms::default(),
             sign_ins: SignIns::new(kept),
             ticks: 0,
             ticking: false,
             idle_since: Instant::now(),
+            keep_idle: saving::KEEP_IDLE,
             said_sign_in_again: false,
             exiting: false,
             asks: Asks::default(),
@@ -193,83 +165,6 @@ impl Pages {
             going: Vec::new(),
             windows: Vec::new(),
             taking_left: false,
-        }
-    }
-
-    /// Runs `then` once the browser is up and every sign-in is back, or tells it why that failed.
-    fn when_on(&mut self, then: impl FnOnce(&mut Self, Result<(), String>) + 'static) {
-        match &mut self.browser {
-            Browser::On { .. } => then(self, Ok(())),
-            Browser::Starting(waiting) => waiting.push(Box::new(then)),
-            Browser::Off => {
-                self.browser = Browser::Starting(vec![Box::new(then)]);
-                let (kept, zooms) = (self.sign_ins.kept(), self.zoom_file());
-                aside(
-                    &self.app,
-                    move || (sign_ins::find(&kept), Zooms::read(&zooms)),
-                    |(found, zooms)| {
-                        here(move |pages| {
-                            pages.zooms.fill(zooms);
-                            pages.start(found);
-                        });
-                    },
-                );
-            }
-        }
-    }
-
-    fn start(&mut self, found: sign_ins::Found) {
-        self.sign_ins.found(&found);
-        if found.from_copy {
-            tell_notice(&self.app, PUT_BACK.into());
-        }
-        if found.unreadable && !self.said_sign_in_again {
-            self.said_sign_in_again = true;
-            tell_notice(&self.app, SIGN_IN_AGAIN.into());
-        }
-        let keeper = match view::keeper(&self.app, self.folder.clone()) {
-            Ok(keeper) => keeper,
-            Err(err) => return self.started(Err(err)),
-        };
-        let core = keeper.webview();
-        // A page made inside WebView2's answer to the last cookie would never come: it tells nothing
-        // more until that has returned.
-        let app = self.app.clone();
-        let done = Last::new(move || soon(&app, move || here(move |pages| pages.on(keeper))));
-        for cookie in &found.cookies {
-            let done = done.clone();
-            let params = cookies::set_params(cookie);
-            cdp::call(&core, "Network.setCookie", params, move |answer| {
-                if !answer.is_ok_and(|answer| answer["success"] == true) {
-                    eprintln!("a sign-in could not be put back");
-                }
-                drop(done);
-            });
-        }
-    }
-
-    fn on(&mut self, keeper: WebView) {
-        let env = keeper.environment();
-        let Browser::Starting(waiting) =
-            std::mem::replace(&mut self.browser, Browser::On { keeper, env })
-        else {
-            return;
-        };
-        self.idle_since = Instant::now();
-        for then in waiting {
-            then(self, Ok(()));
-        }
-        if !self.ticking {
-            self.ticking = true;
-            self.tick_later();
-        }
-    }
-
-    fn started(&mut self, failed: Result<(), String>) {
-        if let Browser::Starting(waiting) = std::mem::replace(&mut self.browser, Browser::Off) {
-            for then in waiting {
-                then(self, failed.clone());
-            }
         }
     }
 
@@ -282,6 +177,11 @@ impl Pages {
 
     pub fn core(&self, id: &str) -> Option<ICoreWebView2> {
         self.pages.get(id)?.core()
+    }
+
+    #[cfg(test)]
+    pub fn holes(&self) -> &[Rounded] {
+        &self.holes
     }
 
     #[cfg(test)]
@@ -301,29 +201,59 @@ impl Pages {
         if !self.pages.contains_key(&id) {
             // Known from here on: an update may ask for its place while the browser still starts.
             let mut page = Page::new(None, Servers::default(), None);
-            page.will_load(url.to_string());
+            page.will_load(&url);
             page.scroll_to = scroll;
             self.pages.insert(id.clone(), page);
         }
-        self.when_on(move |pages, on| {
-            if !pages.pages.contains_key(&id) {
-                // Closed meanwhile.
+        let asked = Asked {
+            id,
+            url,
+            typed,
+            scroll,
+        };
+        self.when_on(move |pages, on| pages.open_on(on, asked, true, reply));
+    }
+
+    /// `again`: a browser that died under it is started once more.
+    fn open_on(
+        &mut self,
+        on: Result<(), String>,
+        asked: Asked,
+        again: bool,
+        reply: Reply<Result<(), String>>,
+    ) {
+        if !self.pages.contains_key(&asked.id) {
+            // Closed meanwhile.
+            reply.send(Ok(()));
+            return;
+        }
+        let was_on = on.is_ok();
+        let made = on.and_then(|()| self.make(&asked.id));
+        // One can also be made and lose its browser at once.
+        if was_on && again && !self.is_running() {
+            self.when_on(move |pages, on| pages.open_on(on, asked, false, reply));
+            return;
+        }
+        match made {
+            Ok(()) => {
+                self.load(asked);
                 reply.send(Ok(()));
-                return;
             }
-            let made = on.and_then(|()| pages.make(&id));
-            if made.is_ok() {
-                pages.load(&id, url, typed, scroll);
-            } else if let Some(page) = pages.pages.get_mut(&id) {
-                page.not_made();
-            }
-            reply.send(made);
-        });
+            Err(err) => self.not_opened(&asked.id, err, &reply),
+        }
+    }
+
+    fn not_opened(&mut self, id: &str, why: String, reply: &Reply<Result<(), String>>) {
+        if let Some(page) = self.pages.get_mut(id) {
+            page.not_made();
+        }
+        self.refresh(id);
+        reply.send(Err(why));
     }
 
     /// Gives a page its window, if it has none.
     fn make(&mut self, id: &str) -> Result<(), String> {
-        let Browser::On { env, .. } = &self.browser else {
+        let Browser::On { env, process, .. } = &self.browser else {
             return Err("The browser stopped.".into());
         };
         let page = self.pages.get(id);
@@ -332,7 +262,7 @@ impl Pages {
         }
         let servers = page.map(|page| page.servers.clone()).unwrap_or_default();
         let name = Name::new(id);
-        let view = view::page(&self.app, env, &name, servers.clone())?;
+        let view = view::page(&self.app, env, &name, servers.clone(), Some(process))?;
         let new = || Page::new(None, servers, None);
         let page = self.pages.entry(id.into()).or_insert_with(new);
         page.view = Some(view);
@@ -340,11 +270,17 @@ impl Pages {
         Ok(())
     }
 
-    fn load(&mut self, id: &str, url: Url, typed: bool, scroll: Option<f64>) {
-        let Some(page) = self.pages.get_mut(id) else {
+    fn load(&mut self, asked: Asked) {
+        let Asked {
+            id,
+            url,
+            typed,
+            scroll,
+        } = asked;
+        let Some(page) = self.pages.get_mut(&id) else {
             return;
         };
-        page.will_load(url.to_string());
+        page.will_load(&url);
         page.scroll_to = scroll.filter(|down| *down > 0.0);
         page.gone = false;
         let is_file = url.scheme() == "file";
@@ -358,7 +294,7 @@ impl Pages {
                 eprintln!("a page did not take its address: {err}");
             }
         } else {
-            let (id, asked) = (id.to_string(), url.clone());
+            let (id, asked) = (id.clone(), url.clone());
             aside(
                 &self.app,
                 move || address::stays_on_this_pc(&asked),
@@ -366,7 +302,7 @@ impl Pages {
             );
         }
         self.lay_out();
-        self.refresh(id);
+        self.refresh(&id);
     }
 
     fn load_checked(&mut self, id: &str, url: &Url, stays: bool) {
@@ -403,43 +339,27 @@ impl Pages {
         view: WebView,
         servers: Servers,
     ) {
-        let mut page = Page::new(Some(view), servers, Some(opener.clone()));
-        let id = name.now();
+        let mut page = Page::new(Some(view), servers, Some(opener));
         page.name = name;
-        if matches!(url.as_str(), "" | "about:blank") {
-            page.stay_blank(false);
-        } else {
-            page.will_load(url);
+        match Url::parse(&url) {
+            Ok(url) if url.as_str() != "about:blank" => page.will_load(&url),
+            _ => page.stay_blank(false),
         }
-        let url = page.url();
-        self.pages.insert(id.clone(), page);
-        let opened = OpenedPage {
-            id: id.clone(),
-            opener,
-            url,
-            behind,
-        };
-        tell(&self.app, OPENED_EVENT, opened);
-        self.refresh(&id);
+        self.opened(page, behind);
     }
 
-    /// Reads the page and tells the interface if anything is new.
-    pub fn refresh(&mut self, id: &str) {
-        let Some(page) = self.pages.get(id) else {
-            return;
+    /// `page` has its window, opener and name already.
+    fn opened(&mut self, page: Page, behind: bool) {
+        let id = page.name.now();
+        let opened = OpenedPage {
+            id: id.clone(),
+            opener: page.opener.clone().unwrap_or_default(),
+            url: page.url(),
+            behind,
         };
-        let opener = page.opener.as_ref();
-        let opener_is_open = opener.is_some_and(|opener| self.pages.contains_key(opener));
-        let Some(page) = self.pages.get_mut(id) else {
-            return;
-        };
-        page.source_changed();
-        page.downloading = self.downloads.holds(id);
-        let state = page.state(id, opener_is_open);
-        if page.told.as_ref() != Some(&state) {
-            page.told = Some(state.clone());
-            tell(&self.app, STATE_EVENT, state);
-        }
+        self.pages.insert(id.clone(), page);
+        tell(&self.app, OPENED_EVENT, opened);
+        self.refresh(&id);
     }
 
     pub fn navigation_started(&mut self, id: &str, navigation: u64) {
@@ -470,7 +390,7 @@ impl Pages {
         self.zoom_for_site(id);
     }
 
-    pub fn file_refused(&mut self, id: &str, url: Url) {
+    pub fn file_refused(&mut self, id: &str, url: &Url) {
         if let Some(page) = self.pages.get_mut(id) {
             page.file_refused(url);
         }
@@ -487,31 +407,6 @@ impl Pages {
         self.refresh(id);
     }
 
-    pub fn fetch_icon(&mut self, id: &str) {
-        let Some(icons) = self
-            .core(id)
-            .and_then(|core| core.cast::<ICoreWebView2_15>().ok())
-        else {
-            return;
-        };
-        let own = id.to_string();
-        let fetched = GetFaviconCompletedHandler::create(Box::new(move |_, image| {
-            let icon = image
-                .map(|image| read_all(&image))
-                .filter(|png| !png.is_empty());
-            let icon = icon.map(|png| format!("data:image/png;base64,{}", STANDARD.encode(png)));
-            here(move |pages| {
-                if let Some(page) = pages.pages.get_mut(&own) {
-                    page.icon = icon;
-                }
-                pages.refresh(&own);
-            });
-            Ok(())
-        }));
-        // SAFETY: a live page, called on the main thread.
-        let _ = unsafe { icons.GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, &fetched) };
-    }
-
     pub fn page_failed(&mut self, id: &str, hung: bool) {
         if !hung {
             self.end_asks(id);
@@ -523,32 +418,14 @@ impl Pages {
         self.refresh(id);
     }
 
-    /// Every page went with it. Each is made again when it is reloaded.
-    pub fn browser_died(&mut self) {
-        match &self.browser {
-            Browser::Off => return,
-            Browser::Starting(_) => self.started(Err("The browser stopped.".into())),
-            Browser::On { .. } => self.browser = Browser::Off,
-        }
-        let ids: Vec<String> = self.pages.keys().cloned().collect();
-        for id in ids {
-            self.end_asks(&id);
-            if let Some(page) = self.pages.get_mut(&id) {
-                page.lose_view();
-            }
-            self.refresh(&id);
-        }
-        self.with_downloads(Downloads::browser_died);
-    }
-
     pub fn close(&mut self, id: &str) {
         self.end_asks(id);
         self.keep_window(id);
         if self.pages.remove(id).is_none() {
             return;
         }
-        if self.keyboard.as_deref() == Some(id) {
-            self.keyboard = None;
+        if self.keyboard.page() == Some(id) {
+            self.keyboard.is_for(None);
         }
         self.idle_since = Instant::now();
         if self.pages.is_empty() {
@@ -591,7 +468,7 @@ impl Pages {
         if matches!(action, Back | Forward) {
             page.scroll_to = None;
         }
-        let (Some(core), url) = (page.core(), page.url()) else {
+        let (Some(core), url) = (page.core(), page.address()) else {
             return;
         };
         let zoom = page.told.as_ref().map_or(1.0, |told| told.zoom);
@@ -622,7 +499,7 @@ impl Pages {
     fn reopen(&mut self, id: &str) -> bool {
         if self.pages.get(id).is_some_and(|page| page.hung) {
             self.end_asks(id);
-            let asked = self.pages.get(id).map(Page::url);
+            let asked = self.pages.get(id).map(Page::address);
             self.keep_window(id);
             if let Some(page) = self.pages.get_mut(id) {
                 page.lose_view_of(asked.unwrap_or_default());
@@ -632,21 +509,14 @@ impl Pages {
             return false;
         };
         let address = if page.view.is_none() {
-            Url::parse(&page.url()).ok()
+            Url::parse(&page.address()).ok()
         } else {
             page.unopened()
         };
         let Some(url) = address else { return false };
         let (id, down) = (id.to_string(), page.scroll());
-        self.when_on(move |pages, on| {
-            if !pages.pages.contains_key(&id) {
-                return;
-            }
-            match on.and_then(|()| pages.make(&id)) {
-                Ok(()) => pages.load(&id, url, false, Some(down)),
-                Err(err) => eprintln!("a page could not be made again: {err}"),
-            }
-        });
+        let nobody = Reply::new(async_runtime::channel(1).0);
+        self.open(id, url, false, Some(down), nobody);
         true
     }
 
@@ -657,7 +527,7 @@ impl Pages {
         let ids: Vec<String> = self
             .pages
             .iter()
-            .filter(|(_, page)| zoom::site(&page.url()) == site)
+            .filter(|(_, page)| zoom::site(&page.address()) == site)
             .map(|(id, _)| id.clone())
             .collect();
         for id in ids {
@@ -670,7 +540,10 @@ impl Pages {
             && let Some(view) = &page.view
         {
             // Set even when it is the same: what the owner set himself lasts only until the next load.
-            let _ = unsafe { view.controller().SetZoomFactor(self.zooms.of(&page.url())) };
+            let _ = unsafe {
+                view.controller()
+                    .SetZoomFactor(self.zooms.of(&page.address()))
+            };
         }
         self.refresh(id);
     }
@@ -679,7 +552,7 @@ impl Pages {
         let Some(page) = self.pages.get(id) else {
             return;
         };
-        let (url, mut zoom) = (page.url(), 1.0);
+        let (url, mut zoom) = (page.address(), 1.0);
         if let Some(view) = &page.view {
             let _ = unsafe { view.controller().ZoomFactor(&mut zoom) };
         }
@@ -689,9 +562,6 @@ impl Pages {
     }
 
     pub fn find(&mut self, id: &str, text: &str, back: bool, reply: Reply<Matches>) {
-        let Browser::On { env, .. } = &self.browser else {
-            return;
-        };
         let Some(page) = self.pages.get_mut(id) else {
             return;
         };
@@ -702,14 +572,23 @@ impl Pages {
         let Some(finder) = &mut page.finder else {
             return;
         };
-        if let Err(err) = finder.look_for(env, text, back, reply.clone()) {
-            eprintln!("a page could not be searched: {err}");
+        match finder.look_for(text, back, reply.clone()) {
+            Ok(None) => {}
+            Ok(Some(search)) => {
+                let (own, late) = (id.to_string(), id.to_string());
+                page_text::may_hold(&core, &page.frames, text, move |may| {
+                    here(move |pages| pages.begin_search(&own, search, may));
+                });
+                after(&self.app, READ_WITHIN, move || {
+                    here(move |pages| pages.begin_search(&late, search, true));
+                });
+            }
+            Err(err) => eprintln!("a page could not be searched: {err}"),
         }
         let id = id.to_string();
         after(&self.app, FIND_WITHIN, move || {
             here(move |pages| {
-                let page = pages.pages.get(&id);
-                if let Some(finder) = page.and_then(|page| page.finder.as_ref())
+                if let Some(finder) = pages.finder(&id)
                     && !reply.is_answered()
                 {
                     finder.answer_waiting();
@@ -719,10 +598,32 @@ impl Pages {
         });
     }
 
+    fn begin_search(&mut self, id: &str, search: u64, may_be_there: bool) {
+        let own = id.to_string();
+        let started = move || {
+            here(move |pages| {
+                if let Some(finder) = pages.finder(&own) {
+                    finder.started(search);
+                }
+            });
+        };
+        if let Browser::On { env, .. } = &self.browser
+            && let Some(page) = self.pages.get_mut(id)
+            && let Some(finder) = &mut page.finder
+            && let Err(err) = finder.begin(env, search, may_be_there, started)
+        {
+            eprintln!("a page could not be searched: {err}");
+        }
+    }
+
     pub fn end_find(&mut self, id: &str) {
-        if let Some(finder) = self.pages.get_mut(id).and_then(|page| page.finder.as_mut()) {
+        if let Some(finder) = self.finder(id) {
             finder.stop();
         }
+    }
+
+    fn finder(&mut self, id: &str) -> Option<&mut Finder> {
+        self.pages.get_mut(id)?.finder.as_mut()
     }
 
     pub fn frame_moved(&mut self, id: &str, session: String, there: bool) {
@@ -734,24 +635,5 @@ impl Pages {
                 page.frames.push(session);
             }
         }
-    }
-
-    fn is_on(&self) -> bool {
-        matches!(self.browser, Browser::On { .. })
-    }
-}
-
-fn read_all(stream: &IStream) -> Vec<u8> {
-    let mut all = Vec::new();
-    let mut part = [0u8; 4096];
-    loop {
-        let mut read = 0;
-        // SAFETY: the buffer and its length belong together.
-        let result =
-            unsafe { stream.Read(part.as_mut_ptr().cast(), part.len() as u32, Some(&mut read)) };
-        if result.is_err() || read == 0 {
-            return all;
-        }
-        all.extend_from_slice(&part[..read as usize]);
     }
 }

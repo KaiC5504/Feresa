@@ -1,5 +1,12 @@
 //! The browser in a real window, driven through its own commands. Run it by hand:
 //! `$env:FERESA_NO_FOCUS=1; cargo test -p feresa-desktop pages_in_a_real_window -- --ignored --nocapture`
+//! `$env:FERESA_STEP="files,window"` runs only those steps; `window` needs the page of `files`.
+
+mod asks_and_downloads;
+mod listener;
+mod saves;
+mod started;
+mod strain;
 
 use std::fs;
 use std::io::{Read, Write};
@@ -26,8 +33,6 @@ use super::cookies::{self, Kept};
 use super::pages::{self, Pages};
 use super::view::text;
 use super::*;
-
-mod asks_and_downloads;
 
 const GREEN: [u8; 3] = [10, 200, 30];
 const RED: [u8; 3] = [200, 20, 20];
@@ -58,17 +63,11 @@ impl Real {
             if let Some(found) = there() {
                 return found;
             }
-            assert!(
-                Instant::now() < until,
-                "waited in vain for {what}; told last {:?}",
-                self.told
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .rev()
-                    .take(6)
-                    .collect::<Vec<_>>()
-            );
+            if Instant::now() > until {
+                let told = self.told.lock().unwrap().clone();
+                let last: Vec<_> = told.iter().rev().take(6).collect();
+                panic!("waited in vain for {what}; told last {last:?}");
+            }
             thread::sleep(Duration::from_millis(30));
         }
     }
@@ -79,7 +78,7 @@ impl Real {
         f: impl FnOnce(&mut Pages) -> T + Send + 'static,
     ) -> T {
         let app = self.app.clone();
-        block_on(async move { ask(&app, move |pages, reply| reply.send(f(pages))).await }).unwrap()
+        block_on(ask(&app, move |pages, reply| reply.send(f(pages)))).unwrap()
     }
 
     #[track_caller]
@@ -162,11 +161,7 @@ impl Real {
     }
 
     pub fn place(&self, page: Option<&str>, area: Rounded) {
-        block_on(browser_place(
-            self.app.clone(),
-            page.map(Into::into),
-            Some(area),
-        ));
+        browser_place(self.app.clone(), page.map(Into::into), Some(area));
         self.on_main(|_| ());
     }
 
@@ -186,28 +181,48 @@ impl Real {
         list
     }
 
-    /// Ends the browser as an exit does, and waits until its process is gone.
+    fn browser_process(&self) -> u32 {
+        self.on_main(|pages| {
+            let mut process = 0;
+            unsafe { pages.keeper().unwrap().BrowserProcessId(&mut process) }.unwrap();
+            process
+        })
+    }
+
+    /// Ends the browser as an exit does, and waits until all its processes are gone.
     fn end_browser(&self, saving: bool) {
         if saving {
             block_on(browser_settle(self.app.clone())).unwrap();
         }
-        let process = self.on_main(|pages| {
-            let mut process = 0;
-            unsafe {
-                pages
-                    .keeper()
-                    .unwrap()
-                    .BrowserProcessId(&mut process)
-                    .unwrap()
-            };
-            process
-        });
+        let process = self.browser_process();
+        let others = started::below(process);
         self.app.run_on_main_thread(pages::shut).unwrap();
         assert!(crate::update::wait_for_exit(
             process,
             Duration::from_secs(15)
         ));
+        started::end(&others, Duration::from_secs(5));
         self.told.lock().unwrap().clear();
+    }
+
+    /// As a crash does it, with nothing saved.
+    fn kill_browser(&self) {
+        let process = self.browser_process();
+        let others = started::below(process);
+        strain::kill(process);
+        assert!(crate::update::wait_for_exit(
+            process,
+            Duration::from_secs(15)
+        ));
+        started::end(&others, Duration::from_secs(5));
+    }
+
+    fn act(&self, page: &str, action: PageAction) {
+        browser_act(self.app.clone(), page.into(), action);
+    }
+
+    fn close(&self, page: &str) {
+        browser_close(self.app.clone(), page.into());
     }
 
     fn window(&self) -> HWND {
@@ -302,6 +317,12 @@ fn answer(mut stream: std::net::TcpStream, port: u16) {
         "/form" => (vec![], "<form action='/sent'><input id=field name=a value=old></form><textarea id=area></textarea>".into()),
         "/form-elsewhere" => (vec![], format!("<iframe id=frame style='width:300px;height:200px' src='http://localhost:{port}/form-focused'></iframe>")),
         "/form-focused" => (vec![], "<input id=field autofocus>".into()),
+        "/texts" => (vec![], format!("<title>/texts</title><meta charset=utf-8><p>Stra<b>ße</b> Café</p><input value=filled><div id=host></div>\
+            <iframe src='http://localhost:{port}/framed'></iframe><script>const hidden = 'only in a script';\
+            host.attachShadow({{ mode: 'open' }}).textContent = 'shadowed'</script>")),
+        "/sandboxed" => (vec![], format!("<iframe src='http://localhost:{port}/framed'></iframe>")),
+        "/nosy" => (vec![], "<title>/nosy</title><script>scrollTo = () => { document.title = 'saw it' }</script><div style='height:5000px'>".into()),
+        path if path.starts_with("/borrows?") => (vec![], format!("<title>borrows</title><body style='margin:0'><img src='{}' style='display:block;width:100px;height:100px'>", &path[9..])),
         "/long" => (vec![], "<p>word</p><div style='height:5000px'>a word, words</div>".into()),
         _ => (vec![], format!("<title>{path}</title>word")),
     };
@@ -309,10 +330,10 @@ fn answer(mut stream: std::net::TcpStream, port: u16) {
         .iter()
         .map(|cookie| format!("Set-Cookie: {cookie}\r\n"))
         .collect();
-    let kind = if path == "/download" {
-        "application/octet-stream"
-    } else {
-        "text/html"
+    let kind = match path.as_str() {
+        "/download" => "application/octet-stream",
+        "/sandboxed" => "text/html\r\nContent-Security-Policy: sandbox allow-scripts",
+        _ => "text/html",
     };
     let _ = write!(
         stream,
@@ -359,10 +380,11 @@ fn pages_in_a_real_window() {
 
 /// Runs `steps` beside the window's own thread, on scratch folders.
 pub fn in_a_real_window(
-    steps: impl FnOnce(&Real, &Path, &Kept) + Send + 'static,
+    steps: impl FnOnce(&Real, &Path) + Send + 'static,
 ) -> (tempfile::TempDir, Kept) {
     assert!(crate::no_focus(), "set FERESA_NO_FOCUS=1");
     let scratch = tempfile::tempdir().unwrap();
+    let _started = started::Started::from_here_on();
     let (data, backups) = (scratch.path().join("data"), scratch.path().join("backups"));
     // SAFETY: this test runs alone, before it starts any thread.
     unsafe {
@@ -372,14 +394,13 @@ pub fn in_a_real_window(
     let site = scratch.path().join("site");
     write_site(&site);
     let port = serve();
-    let kept = Kept::new(&data, &backups);
 
     let app = tauri::Builder::default()
         .any_thread()
-        .on_window_event(|_, event| {
-            if matches!(event, tauri::WindowEvent::Resized(_)) {
-                window_changed();
-            }
+        .on_window_event(|_, event| match event {
+            tauri::WindowEvent::Resized(_) => window_changed(),
+            tauri::WindowEvent::Moved(_) => window_moved(),
+            _ => {}
         })
         .build(tauri::generate_context!())
         .unwrap();
@@ -390,6 +411,8 @@ pub fn in_a_real_window(
     )
     .title("Feresa browser test")
     .inner_size(900.0, 700.0)
+    // Off the owner's screen.
+    .position(-20_000.0, 100.0)
     .focused(false)
     .data_directory(data.join("webview"))
     .build()
@@ -422,9 +445,7 @@ pub fn in_a_real_window(
     let folder = data.join("browser");
     let steps = thread::spawn(move || {
         let app = real.app.clone();
-        let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            steps(&real, &folder, &kept)
-        }));
+        let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| steps(&real, &folder)));
         app.exit(0);
         done
     });
@@ -441,7 +462,10 @@ pub fn in_a_real_window(
     (scratch, Kept::new(&data, &backups))
 }
 
-fn every_step(real: &Real, folder: &Path, kept: &Kept) {
+/// A name for `FERESA_STEP` and what it runs.
+type Step = (&'static str, fn(&Real));
+
+fn every_step(real: &Real, folder: &Path) {
     let front = unsafe { GetForegroundWindow() }.0 as usize;
     let [r, g, b] = GREEN;
     let interface = real.app.get_webview_window("main").unwrap();
@@ -453,14 +477,32 @@ fn every_step(real: &Real, folder: &Path, kept: &Kept) {
         .unwrap();
     assert!(!folder.exists(), "no browser folder before the first page");
 
-    local_files(real);
-    in_the_window(real);
-    new_windows(real);
-    keys_and_presses(real);
-    what_an_update_waits_for(real);
-    zoom_find_and_scroll(real);
-    sign_ins_last(real, folder, kept);
-    pages_that_die(real);
+    let only = std::env::var("FERESA_STEP").unwrap_or_default();
+    let steps: &[&[Step]] = &[
+        &[
+            ("files", local_files),
+            ("window", in_the_window),
+            ("saves", saves::nothing_is_saved_from_a_server),
+            ("opened", new_windows),
+            ("keys", keys_and_presses),
+            ("holds", what_an_update_waits_for),
+            ("zoom", zoom_find_and_scroll),
+        ],
+        &strain::STEPS,
+        &[("sign-ins", sign_ins_last), ("dies", pages_that_die)],
+    ];
+    let listener = listener::Listener::new();
+    for (name, run) in steps.iter().copied().flatten() {
+        if only.is_empty() || only.split(',').any(|one| one == *name) {
+            listener.step(name);
+            run(real);
+        }
+    }
+    let loud = listener.stop();
+    if !loud.is_empty() {
+        // Any program makes the same ones, so only a step that has one each time is to blame.
+        println!("Windows made a sound in {loud:?}: run that step alone");
+    }
 
     step("nothing took the front from the program the owner was in");
     let now = unsafe { GetForegroundWindow() };
@@ -560,7 +602,7 @@ fn local_files(real: &Real) {
     let state = real.state("fails");
     assert!(state.get("failed").is_none() && state["loading"] == false);
     assert_eq!(state["url"], *real.web("localhost", "/works"));
-    block_on(browser_close(real.app.clone(), "fails".into()));
+    browser_close(real.app.clone(), "fails".into());
 
     step("a remembered address on a server stays blank and says so");
     let remembered = "file://feresa-made-up.invalid/share/a.html";
@@ -576,11 +618,7 @@ fn local_files(real: &Real) {
         real.run("remembered", "location.href", false),
         "about:blank"
     );
-    block_on(browser_act(
-        real.app.clone(),
-        "remembered".into(),
-        PageAction::Reload,
-    ));
+    browser_act(real.app.clone(), "remembered".into(), PageAction::Reload);
     thread::sleep(Duration::from_millis(300));
     assert_eq!(
         real.run("remembered", "location.href", false),
@@ -601,7 +639,7 @@ fn local_files(real: &Real) {
         assert!(opened.is_err(), "{refused}");
     }
     for page in ["hostile", "remembered"] {
-        block_on(browser_close(real.app.clone(), page.into()));
+        browser_close(real.app.clone(), page.into());
     }
 }
 
@@ -639,7 +677,7 @@ fn in_the_window(real: &Real) {
         height: 200.0,
         radius: 10.0,
     };
-    block_on(browser_holes(real.app.clone(), vec![menu]));
+    browser_holes(real.app.clone(), vec![menu]);
     expect(
         "the hole",
         &[
@@ -651,12 +689,12 @@ fn in_the_window(real: &Real) {
             ((0.5, 699.0), GREEN),
         ],
     );
-    block_on(browser_holes(real.app.clone(), vec![]));
+    browser_holes(real.app.clone(), vec![]);
     expect("the whole page again", &whole);
 
     step("a picture of the page in front, and none of another");
     real.open("behind", &real.web("localhost", "/behind"));
-    let still = |page: &str| block_on(browser_still(real.app.clone(), page.into()));
+    let still = |page: &str| block_on(browser_still(real.app.clone(), page.into())).unwrap();
     let started = Instant::now();
     let picture = still("local").unwrap();
     println!("  {} KB in {:?}", picture.len() / 1024, started.elapsed());
@@ -683,15 +721,15 @@ fn in_the_window(real: &Real) {
     expect("the page in the smaller window", &whole);
 
     step("hiding every page shows the interface, and placing without an area uses the last one");
-    block_on(browser_place(real.app.clone(), None, None));
+    browser_place(real.app.clone(), None, None);
     expect("no page", &[((450.0, 400.0), GREEN)]);
-    block_on(browser_place(real.app.clone(), Some("local".into()), None));
+    browser_place(real.app.clone(), Some("local".into()), None);
     expect("the page back", &whole);
 
     step("focus does not bring Feresa to the front");
     assert_ne!(unsafe { GetForegroundWindow() }, real.window());
     for page in [Some("local".to_string()), None] {
-        block_on(browser_focus(real.app.clone(), page));
+        browser_focus(real.app.clone(), page);
         thread::sleep(Duration::from_millis(400));
         assert_ne!(unsafe { GetForegroundWindow() }, real.window());
     }
@@ -711,11 +749,15 @@ fn new_windows(real: &Real) {
         (&opened["opener"], &opened["behind"]),
         (&"opener".into(), &false.into())
     );
-    assert_eq!(opened["url"], *real.web("localhost", "/popup"));
+    assert_eq!(
+        opened["url"], "about:blank",
+        "its opener can still write there"
+    );
     let popup = opened["id"].as_str().unwrap().to_string();
     let state = real.until(&popup, "loaded", |state| {
         state["title"] == "/popup" && state["loading"] == false
     });
+    assert_eq!(state["url"], *real.web("localhost", "/popup"));
     assert_eq!(state["holds"], "popup");
     assert_eq!(real.run(&popup, "opener.document.title", false), "/opener");
     assert_eq!(real.run("opener", "popup.document.title", false), "/popup");
@@ -729,9 +771,9 @@ fn new_windows(real: &Real) {
     });
     let empty = opened["id"].as_str().unwrap().to_string();
     real.until(&empty, "held", |state| state["holds"] == "popup");
-    block_on(browser_close(real.app.clone(), "brief".into()));
+    browser_close(real.app.clone(), "brief".into());
     real.until(&empty, "let go", |state| state.get("holds").is_none());
-    block_on(browser_close(real.app.clone(), empty));
+    browser_close(real.app.clone(), empty);
 
     step("a page that closes itself says so, and one closed by the interface does not");
     real.run(&popup, "setTimeout(() => close(), 50); 1", true);
@@ -739,7 +781,7 @@ fn new_windows(real: &Real) {
         real.told(CLOSED_EVENT).pop().filter(|id| *id == *popup)
     });
     real.open("closed", &real.web("localhost", "/closed"));
-    block_on(browser_close(real.app.clone(), "closed".into()));
+    browser_close(real.app.clone(), "closed".into());
 
     step("a window without a click is refused");
     let count = real.told(OPENED_EVENT).len();
@@ -966,12 +1008,12 @@ fn what_an_update_waits_for(real: &Real) {
     real.until("form", "out of full screen", |state| {
         state["full_screen"] == false
     });
-    block_on(browser_close(real.app.clone(), "form".into()));
+    browser_close(real.app.clone(), "form".into());
 }
 
 fn zoom_find_and_scroll(real: &Real) {
     step("zoom is the site's: in its other pages, after a load, and not elsewhere");
-    let act = |page: &str, action| block_on(browser_act(real.app.clone(), page.into(), action));
+    let act = |page: &str, action| browser_act(real.app.clone(), page.into(), action);
     let zoom = |page: &str, zoom: f64| {
         real.until(page, &format!("at {zoom}"), |state| {
             state["zoom"] == zoom && state["loading"] == false
@@ -1032,14 +1074,14 @@ fn zoom_find_and_scroll(real: &Real) {
     println!("  a step onto the only match took {:?}", started.elapsed());
     assert_eq!(find("nowhere", false), (0, 0));
     assert_eq!(find("", false), (0, 0));
-    block_on(browser_end_find(real.app.clone(), "long".into()));
+    browser_end_find(real.app.clone(), "long".into());
 
     step("a page comes back where it was scrolled to");
-    let long = real.web("127.0.0.1", "/long");
+    let nosy = real.web("127.0.0.1", "/nosy");
     block_on(browser_open(
         real.app.clone(),
         "scrolled".into(),
-        long,
+        nosy,
         Some(1200.0),
     ))
     .unwrap();
@@ -1047,6 +1089,11 @@ fn zoom_find_and_scroll(real: &Real) {
         let down = block_on(browser_settle(real.app.clone())).unwrap();
         (down["scrolled"] == 1200.0 && down["long"] == 0.0).then_some(())
     });
+    assert_eq!(
+        real.state("scrolled")["title"],
+        "/nosy",
+        "unseen by the page"
+    );
 
     step("a page that is still loading keeps the place it was given");
     let silent = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1060,10 +1107,15 @@ fn zoom_find_and_scroll(real: &Real) {
     .unwrap();
     let down = block_on(browser_settle(real.app.clone())).unwrap();
     assert_eq!(down["slow"], 700.0);
-    block_on(browser_close(real.app.clone(), "slow".into()));
+    browser_close(real.app.clone(), "slow".into());
 }
 
-fn sign_ins_last(real: &Real, folder: &Path, kept: &Kept) {
+fn sign_ins_last(real: &Real) {
+    let data = crate::data_dir();
+    let (folder, kept) = (
+        data.join("browser"),
+        Kept::new(&data, &crate::backup_dir(&data)),
+    );
     let site = "www.feresa-test.localhost";
     let sign_in = || {
         real.open("site", &real.web(site, "/sign-in"));
@@ -1112,7 +1164,7 @@ fn sign_ins_last(real: &Real, folder: &Path, kept: &Kept) {
     real.until("early", "loaded", |state| state["loading"] == false);
     let down = block_on(browser_settle(real.app.clone())).unwrap();
     assert_eq!((down["early"], down.len()), (500.0, 1));
-    block_on(browser_close(real.app.clone(), "early".into()));
+    browser_close(real.app.clone(), "early".into());
 
     step("with it every kind comes back the same");
     real.open("blank", "about:blank");
@@ -1141,10 +1193,24 @@ fn sign_ins_last(real: &Real, folder: &Path, kept: &Kept) {
             .filter(|saved| saved.len() == 8)
     });
     real.end_browser(true);
-    fs::remove_dir_all(folder).unwrap();
+    fs::remove_dir_all(&folder).unwrap();
     real.open("blank", "about:blank");
     real.notice("Your sign-ins were put back from their backup.");
     assert_eq!(real.cookies(), before);
+
+    step("a browser that dies before it has written them gets them from there again");
+    let restoring = cookies::restoring(&kept.copy);
+    assert!(restoring.exists());
+    real.kill_browser();
+    for file in [&kept.sessions, &folder.join("EBWebView")] {
+        let _ = fs::remove_file(file);
+        let _ = fs::remove_dir_all(file);
+    }
+    real.open("blank", "about:blank");
+    assert_eq!(real.cookies(), before);
+    assert_eq!(cookies::load(&kept.copy).unwrap().len(), 8);
+    real.on_main(|pages| pages.sign_ins.written_after = Duration::ZERO);
+    real.wait("the end of it", || (!restoring.exists()).then_some(()));
 
     step("a damaged file is set aside and told once");
     real.end_browser(true);
@@ -1177,6 +1243,51 @@ fn sign_ins_last(real: &Real, folder: &Path, kept: &Kept) {
     ))
     .unwrap();
     assert_eq!(names(&real.cookies()), [""; 0]);
+    let unreadable = browser_clear_cookies(real.app.clone(), Some("no address".into()));
+    assert!(block_on(unreadable).is_err());
+
+    step("clearing a site says so when one that has no name stays, and leaves the other sites'");
+    sign_in();
+    real.open("sandboxed", &real.web("localhost", "/sandboxed"));
+    real.wait("the nameless one", || {
+        (real.cookies().len() == 9).then_some(())
+    });
+    let of_the_other = |all: Vec<Value>| -> Vec<Value> {
+        let is_its = |cookie: &Value| cookie["domain"].as_str().unwrap().contains("feresa-test");
+        all.into_iter().filter(is_its).collect()
+    };
+    let others = of_the_other(real.cookies());
+    let host = Some("http://localhost".into());
+    block_on(browser_clear_cookies(real.app.clone(), host)).unwrap();
+    real.notice("Cleared. One embedded page keeps a cookie of this site until the browser closes.");
+    let mut left = real.cookies();
+    let nameless = left
+        .iter()
+        .position(|cookie| cookie["partitionKeyOpaque"] == true);
+    left.remove(nameless.unwrap());
+    assert_eq!((others.len(), left), (5, others));
+    block_on(browser_clear_cookies(real.app.clone(), None)).unwrap();
+
+    step("clearing while the browser starts from the second copy clears that too");
+    sign_in();
+    real.end_browser(true);
+    real.open("blank", "about:blank");
+    real.wait("the second copy again", || {
+        cookies::load(&kept.copy)
+            .ok()
+            .filter(|saved| saved.len() == 8)
+    });
+    real.end_browser(true);
+    fs::remove_dir_all(&folder).unwrap();
+    let cleared = ask(&real.app, |pages, reply| {
+        let nobody = Reply::new(async_runtime::channel(1).0);
+        let blank = "about:blank".parse().unwrap();
+        pages.open("blank".into(), blank, false, None, nobody);
+        pages.clear_cookies(None, reply);
+    });
+    block_on(cleared).unwrap().unwrap();
+    assert_eq!(names(&real.cookies()), [""; 0]);
+    assert!(!kept.sessions.exists() && !kept.copy.exists());
 
     step("clearing every site empties the browser and deletes both files");
     sign_in();
@@ -1186,10 +1297,18 @@ fn sign_ins_last(real: &Real, folder: &Path, kept: &Kept) {
     block_on(browser_clear_cookies(real.app.clone(), None)).unwrap();
     assert_eq!(names(&real.cookies()), [""; 0]);
     assert!(!kept.sessions.exists() && !kept.copy.exists());
+
+    step("what is signed in after that has a second copy again soon");
+    sign_in();
+    real.wait("the second copy after clearing", || {
+        cookies::load(&kept.copy)
+            .ok()
+            .filter(|saved| !saved.is_empty())
+    });
 }
 
 fn pages_that_die(real: &Real) {
-    let act = |page: &str, action| block_on(browser_act(real.app.clone(), page.into(), action));
+    let act = |page: &str, action| browser_act(real.app.clone(), page.into(), action);
     let address = real.web("localhost", "/dies");
     step("a page whose process dies is gone, and reload brings it back");
     real.open("dies", &address);
@@ -1233,7 +1352,7 @@ fn pages_that_die(real: &Real) {
     let started = Instant::now();
     assert_eq!(
         block_on(browser_still(real.app.clone(), "dies".into())),
-        None
+        Ok(None)
     );
     println!(
         "  a picture of it is given up after {:?}",

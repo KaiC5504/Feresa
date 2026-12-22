@@ -426,7 +426,8 @@ unsafe fn least_trusted(sources: &[String]) -> &str {
         zone
     };
     let sources = sources.iter().map(|source| {
-        if source.len() > LONGEST_SOURCE {
+        // Windows takes a name it cannot read for one of the owner's own network.
+        if source.len() > LONGEST_SOURCE || Url::parse(source).is_err() {
             ANYWHERE
         } else {
             source
