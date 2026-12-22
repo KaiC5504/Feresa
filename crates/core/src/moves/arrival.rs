@@ -106,39 +106,43 @@ fn moved_branch(prepare: &Prepare, landed: &Landed) -> Option<String> {
         .then(|| format!("Its branch is now {} (it was {before}).", landed.branch))
 }
 
+/// Plain labelled lines, since a chat shows a message's text as it is.
 fn note(prepare: &Prepare, plan: &Incoming, landed: &Landed) -> String {
     let sent = &prepare.note;
-    let mut note = format!(
-        "This session moved from {} to {}. Its folder is now {} (it was {}).",
-        plan.device,
-        prepare.called,
-        dunce::simplified(&landed.folder).display(),
-        sent.old_folder
-    );
-    let mut say = |sentence: String| {
-        note.push(' ');
-        note.push_str(&sentence);
+    let folder = dunce::simplified(&landed.folder).display().to_string();
+    let mut note = format!("Moved from {} to {}", plan.device, prepare.called);
+    let mut list = |label: &str, value: String| {
+        let value = value.replace(['\r', '\n'], " ");
+        note.push_str(&format!("\n- {label}: {value}"));
     };
-    if let Some(moved) = moved_branch(prepare, landed) {
-        say(moved);
+    list("Folder", now_and_before(&folder, &sent.old_folder));
+    if landed.branch != prepare.work.branch {
+        list(
+            "Branch",
+            now_and_before(&landed.branch, &prepare.work.branch),
+        );
     }
     if !sent.stopped.is_empty() {
-        say(format!(
-            "Stopped by the move: {}.",
-            names(&sent.stopped, MOST_NAMES)
-        ));
+        list("Stopped by the move", names(&sent.stopped, MOST_NAMES));
     }
     let left_out: Vec<_> = sent.left_out.iter().chain(&plan.stayed).cloned().collect();
     if !left_out.is_empty() {
-        say(format!("Left out: {}.", names(&left_out, MOST_NAMES)));
+        list("Left out", names(&left_out, MOST_NAMES));
     }
     if !sent.folders.is_empty() {
-        say(format!(
-            "These folders were not sent and can be made again when needed: {}.",
-            names(&sent.folders, MOST_FOLDERS)
-        ));
+        list(
+            "Not sent, make again when needed",
+            names(&sent.folders, MOST_FOLDERS),
+        );
     }
     note
+}
+
+fn now_and_before(now: &str, before: &str) -> String {
+    match now == before {
+        true => now.to_owned(),
+        false => format!("{now} (was {before})"),
+    }
 }
 
 fn names(all: &[String], most: usize) -> String {
