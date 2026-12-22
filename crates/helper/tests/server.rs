@@ -252,21 +252,26 @@ fn printed_pids(text: &str) -> Vec<u32> {
         .collect()
 }
 
-fn alive(pid: u32) -> bool {
-    // SAFETY: a plain open by pid; the handle is checked and closed here.
-    unsafe {
-        let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
-        if process.is_null() {
-            return false;
-        }
-        let running = WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
-        CloseHandle(process);
-        running
+/// Holds a handle on a process, so a recycled process id cannot pass for it.
+struct Watch(OwnedHandle);
+
+impl Watch {
+    fn open(pid: u32) -> Watch {
+        // SAFETY: plain call with no pointers; a null result is checked below.
+        let raw = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+        assert!(!raw.is_null(), "process {pid} is not running");
+        // SAFETY: `raw` is a handle just opened here and owned by nothing else.
+        Watch(unsafe { OwnedHandle::from_raw_handle(raw) })
+    }
+
+    fn alive(&self) -> bool {
+        // SAFETY: the handle stays open for as long as `self` lives.
+        unsafe { WaitForSingleObject(self.0.as_raw_handle(), 0) == WAIT_TIMEOUT }
     }
 }
 
-async fn all_end(pids: &[u32]) {
-    wait_for(|| pids.iter().all(|&pid| !alive(pid))).await;
+async fn all_end(processes: &[Watch]) {
+    wait_for(|| processes.iter().all(|process| !process.alive())).await;
 }
 
 /// The real helper, copied into `bin` so the core it would start is whatever lies beside it
@@ -457,6 +462,7 @@ async fn two_data_folders_get_two_helpers() {
 
     let (mut core, _) = connect(&plain).await;
     let (child, pid) = core.spawn(&["sleep"]).await;
+    let sleeper = Watch::open(pid);
     let (mut other, welcome) = connect(&spaced).await;
     assert!(welcome.children.is_empty());
     drop(core);
@@ -468,7 +474,7 @@ async fn two_data_folders_get_two_helpers() {
     other.send(ToHelper::Shutdown).await;
     first.ended().await.unwrap();
     second.ended().await.unwrap();
-    assert!(!alive(pid));
+    assert!(!sleeper.alive());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -477,6 +483,7 @@ async fn a_new_core_replaces_the_old_connection() {
     let _helper = Running::start(config(dir.path())).await;
     let (mut old, _) = connect(dir.path()).await;
     let (child, pid) = old.spawn(&["sleep"]).await;
+    let sleeper = Watch::open(pid);
 
     let (mut new, welcome) = connect(dir.path()).await;
     let info = &welcome.children[0];
@@ -495,7 +502,7 @@ async fn a_new_core_replaces_the_old_connection() {
     new.spawn(&["echo"]).await;
     let (_third, welcome) = connect(dir.path()).await;
     assert_eq!(welcome.children.len(), 2);
-    assert!(alive(pid));
+    assert!(sleeper.alive());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -504,9 +511,10 @@ async fn dropping_the_core_ends_no_child() {
     let _helper = Running::start(config(dir.path())).await;
     let (mut core, _) = connect(dir.path()).await;
     let (child, pid) = core.spawn(&["sleep"]).await;
+    let sleeper = Watch::open(pid);
     drop(core);
     sleep(Duration::from_millis(500)).await;
-    assert!(alive(pid));
+    assert!(sleeper.alive());
     let (_core, welcome) = connect(dir.path()).await;
     assert_eq!(welcome.children.len(), 1);
     assert_eq!(welcome.children[0].child, child);
@@ -576,12 +584,13 @@ async fn shutdown_ends_every_child_and_removes_helper_json() {
         .await;
     let mut pids = printed_pids(&stdout(&records));
     pids.extend([root, sleeper]);
-    assert!(pids.iter().all(|&pid| alive(pid)));
+    let processes: Vec<Watch> = pids.into_iter().map(Watch::open).collect();
+    assert!(processes.iter().all(Watch::alive));
 
     core.send(ToHelper::Shutdown).await;
     while core.try_recv().await.is_some() {}
     assert!(
-        pids.iter().all(|&pid| !alive(pid)),
+        processes.iter().all(|process| !process.alive()),
         "ended before the pipe closed"
     );
     helper.ended().await.unwrap();
@@ -607,10 +616,11 @@ async fn killing_the_helper_ends_every_child() {
         .await;
     let mut pids = printed_pids(&stdout(&records));
     pids.push(root);
-    assert!(pids.iter().all(|&pid| alive(pid)));
+    let processes: Vec<Watch> = pids.into_iter().map(Watch::open).collect();
+    assert!(processes.iter().all(Watch::alive));
 
     helper.kill();
-    all_end(&pids).await;
+    all_end(&processes).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -650,14 +660,15 @@ async fn no_core_for_the_limit_ends_everything() {
     let mut helper = Running::start(cfg).await;
     let (mut core, _) = connect(dir.path()).await;
     let (_, pid) = core.spawn(&["sleep"]).await;
+    let sleeper = Watch::open(pid);
     // Connected for longer than the limit: only time with no core counts.
     sleep(Duration::from_secs(3)).await;
-    assert!(alive(pid));
+    assert!(sleeper.alive());
     core.send(ToHelper::Detach).await;
     let left = Instant::now();
     drop(core);
     helper.ended().await.unwrap();
     assert!(left.elapsed() >= Duration::from_millis(1500));
-    assert!(!alive(pid));
+    assert!(!sleeper.alive());
     assert!(!dir.path().join("helper.json").exists());
 }

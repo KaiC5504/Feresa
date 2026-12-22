@@ -1,6 +1,7 @@
 //! The engine against real children: `helper-test-child` in its various modes.
 
 use std::collections::BTreeMap;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -10,7 +11,7 @@ use std::time::{Duration, Instant};
 use feresa_helper::engine::{Engine, EngineError, Limits, Outlet, start_alone};
 use feresa_helper_protocol::{Mode, Record, RecordBody, Spawn};
 use tokio::time::timeout;
-use windows_sys::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
+use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
 };
@@ -163,24 +164,34 @@ fn pids(text: &str) -> Vec<u32> {
         .collect()
 }
 
-fn running(pid: u32) -> bool {
-    // SAFETY: plain call; the result is a fresh handle or null.
-    let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
-    if process.is_null() {
-        return false;
-    }
-    // SAFETY: `process` is open; it is closed right after.
-    let alive = unsafe { WaitForSingleObject(process, 0) } == WAIT_TIMEOUT;
-    unsafe { CloseHandle(process) };
-    alive
+/// Holds a handle on a process, so a recycled process id cannot pass for it.
+struct Watch {
+    process: OwnedHandle,
+    pid: u32,
 }
 
-async fn ended(pid: u32) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while running(pid) && Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(20)).await;
+impl Watch {
+    fn open(pid: u32) -> Watch {
+        // SAFETY: plain call with no pointers; a null result is checked below.
+        let raw = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+        assert!(!raw.is_null(), "process {pid} is not running");
+        // SAFETY: `raw` is a handle just opened here and owned by nothing else.
+        let process = unsafe { OwnedHandle::from_raw_handle(raw) };
+        Watch { process, pid }
     }
-    !running(pid)
+
+    fn alive(&self) -> bool {
+        // SAFETY: the handle stays open for as long as `self` lives.
+        unsafe { WaitForSingleObject(self.process.as_raw_handle(), 0) == WAIT_TIMEOUT }
+    }
+
+    async fn ended(&self) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while self.alive() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        !self.alive()
+    }
 }
 
 fn info(engine: &Engine, child: u64) -> Option<feresa_helper_protocol::ChildInfo> {
@@ -491,12 +502,13 @@ async fn kill_ends_a_tree_with_grandchildren() {
     .await;
     let mut tree = pids(&stdout(of(&seen, child)));
     tree.push(info(&engine, child).unwrap().pid);
-    assert!(tree.iter().all(|&pid| running(pid)));
+    let tree: Vec<Watch> = tree.into_iter().map(Watch::open).collect();
+    assert!(tree.iter().all(Watch::alive));
 
     engine.kill(child).unwrap();
     until_exit(&mut outlet, &engine, &mut seen, child).await;
-    for pid in tree {
-        assert!(ended(pid).await, "process {pid} still runs");
+    for process in tree {
+        assert!(process.ended().await, "process {} still runs", process.pid);
     }
     assert!(matches!(
         write(
@@ -522,13 +534,17 @@ async fn the_exit_comes_after_the_last_output_with_the_stderr_tail() {
         &["tree", "1", "flood", "3000", "stderr", "5000", "exit", "7"],
     );
     let mut seen = Seen::new();
+    pump(&mut outlet, &engine, &mut seen, false, |seen| {
+        pids(&stdout(of(seen, child))).len() == 1
+    })
+    .await;
+    let grandchild = Watch::open(pids(&stdout(of(&seen, child)))[0]);
     until_exit(&mut outlet, &engine, &mut seen, child).await;
     assert!(started.elapsed() < Duration::from_secs(10));
 
     let records = of(&seen, child);
     assert_seqs_run_on(records, 1);
     let text = stdout(records);
-    let grandchild = pids(&text)[0];
     assert_eq!(lines(&text)[1..], numbered("line", 3000));
     let stderr: String = numbered("err", 5000)
         .iter()
@@ -539,7 +555,7 @@ async fn the_exit_comes_after_the_last_output_with_the_stderr_tail() {
     };
     assert_eq!(*code, Some(7));
     assert_eq!(stderr_tail, &stderr[stderr.len() - limits.stderr_tail..]);
-    assert!(ended(grandchild).await, "the rest of the tree ends");
+    assert!(grandchild.ended().await, "the rest of the tree ends");
 }
 
 #[tokio::test]
@@ -567,13 +583,14 @@ async fn ten_children_at_once_leak_no_handles() {
     });
 
     let (first, first_pid) = children[0];
+    let first_process = Watch::open(first_pid);
     engine.close_stdin(first).unwrap();
     let mut seen = Seen::new();
     until_exit(&mut outlet, &engine, &mut seen, first).await;
-    assert!(ended(first_pid).await);
+    assert!(first_process.ended().await);
 
     for &(child, pid) in &children[1..] {
-        assert!(running(pid));
+        assert!(Watch::open(pid).alive());
         assert!(info(&engine, child).unwrap().alive);
         write(
             &engine, child, b"ping
@@ -765,6 +782,7 @@ async fn shutdown_ends_every_tree() {
     for child in [sleeper, tree, console] {
         pids_.push(info(&engine, child).unwrap().pid);
     }
+    let processes: Vec<Watch> = pids_.into_iter().map(Watch::open).collect();
 
     let asked = Instant::now();
     engine.shutdown(Duration::from_secs(5)).await;
@@ -772,8 +790,8 @@ async fn shutdown_ends_every_tree() {
     for child in [sleeper, tree, console] {
         assert!(info(&engine, child).is_none_or(|info| !info.alive));
     }
-    for pid in pids_ {
-        assert!(ended(pid).await, "process {pid} still runs");
+    for process in processes {
+        assert!(process.ended().await, "process {} still runs", process.pid);
     }
     assert!(engine.spawn(spec(Mode::Piped, &["sleep"], b"")).is_err());
 }
