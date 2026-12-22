@@ -536,36 +536,43 @@ fn aside_name(path: &Path) -> PathBuf {
     path.with_file_name(format!("{name}.{}-{n}.failed", std::process::id()))
 }
 
-/// Renames, waiting out a sharing violation: a virus scanner opens a freshly written program for a
-/// moment, and a rename meanwhile fails with "used by another process".
-fn rename_patiently(from: &Path, to: &Path) -> io::Result<()> {
-    const ERROR_ACCESS_DENIED: i32 = 5;
-    const ERROR_SHARING_VIOLATION: i32 = 32;
+const ERROR_ACCESS_DENIED: i32 = 5;
+const ERROR_SHARING_VIOLATION: i32 = 32;
+
+/// Runs `action` again for up to 3 s while it fails with one of `passing`: a virus scanner opens a
+/// freshly written or renamed program for a moment, and touching it meanwhile fails with "used by
+/// another process".
+fn patiently(passing: &[i32], action: impl Fn() -> io::Result<()>) -> io::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
-        match fs::rename(from, to) {
+        match action() {
             Err(err)
-                if matches!(
-                    err.raw_os_error(),
-                    Some(ERROR_SHARING_VIOLATION | ERROR_ACCESS_DENIED)
-                ) && Instant::now() < deadline =>
+                if err
+                    .raw_os_error()
+                    .is_some_and(|code| passing.contains(&code))
+                    && Instant::now() < deadline =>
             {
                 std::thread::sleep(Duration::from_millis(50));
             }
-            other => {
-                return other.map_err(|err| {
-                    io::Error::new(
-                        err.kind(),
-                        format!(
-                            "renaming {} to {}: {err}",
-                            from.file_name().unwrap_or_default().to_string_lossy(),
-                            to.file_name().unwrap_or_default().to_string_lossy()
-                        ),
-                    )
-                });
-            }
+            other => return other,
         }
     }
+}
+
+fn rename_patiently(from: &Path, to: &Path) -> io::Result<()> {
+    patiently(&[ERROR_SHARING_VIOLATION, ERROR_ACCESS_DENIED], || {
+        fs::rename(from, to)
+    })
+    .map_err(|err| {
+        io::Error::new(
+            err.kind(),
+            format!(
+                "renaming {} to {}: {err}",
+                from.file_name().unwrap_or_default().to_string_lossy(),
+                to.file_name().unwrap_or_default().to_string_lossy()
+            ),
+        )
+    })
 }
 
 /// Deletes what an update left behind, once the new build has shown it works. A leftover is
@@ -585,7 +592,8 @@ pub fn remove_leftovers(install_dir: &Path) {
         if let Some(program) = program
             && install_dir.join(program).is_file()
         {
-            let _ = fs::remove_file(entry.path());
+            // Deleting a running program fails with access denied, which no short wait changes.
+            let _ = patiently(&[ERROR_SHARING_VIOLATION], || fs::remove_file(entry.path()));
         }
     }
 }
@@ -610,7 +618,6 @@ pub fn relaunch(install_dir: &Path, pid: u32) -> io::Result<()> {
     use std::process::Command;
 
     const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-    const ERROR_ACCESS_DENIED: i32 = 5;
     let mut command = Command::new(install_dir.join(DESKTOP_EXE));
     command.arg(AFTER_UPDATE).arg(pid.to_string());
     match command.creation_flags(CREATE_BREAKAWAY_FROM_JOB).spawn() {
@@ -1198,7 +1205,9 @@ mod tests {
         let mut leftover =
             Running::start(&install.path().join("feresa-helper.old.exe"), data.path());
 
+        let started = Instant::now();
         remove_leftovers(install.path());
+        assert!(started.elapsed() < Duration::from_secs(2), "cleanup waited");
         assert!(leftover.alive());
         assert!(install.path().join("feresa-helper.old.exe").is_file());
 
@@ -1210,6 +1219,28 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         assert_eq!(files(install.path()), [CORE_EXE, HELPER_EXE, DESKTOP_EXE]);
+    }
+
+    #[test]
+    fn a_leftover_held_for_a_moment_goes_in_the_same_cleanup() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let install = tempfile::tempdir().unwrap();
+        write(install.path(), CORE_EXE, "core 2");
+        write(install.path(), "feresa-core.old.exe", "core 1");
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(install.path().join("feresa-core.old.exe"))
+            .unwrap();
+        let holder = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            drop(held);
+        });
+
+        remove_leftovers(install.path());
+        holder.join().unwrap();
+        assert_eq!(files(install.path()), [CORE_EXE]);
     }
 
     #[test]
@@ -1404,15 +1435,7 @@ mod tests {
         assert_eq!(read(install.path(), "feresa-core.old.exe"), "core 2");
         assert!(leftover.alive());
 
-        // Another process can hold a freshly renamed program for a moment (seen on GitHub's
-        // runners as a sharing violation for about 20 ms), and cleanup leaves it for a later pass.
-        let old = install.path().join("feresa-core.old.exe");
-        let deadline = Instant::now() + Duration::from_secs(5);
         remove_leftovers(install.path());
-        while old.exists() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(50));
-            remove_leftovers(install.path());
-        }
         assert!(leftover.alive());
         let left = files(install.path());
         assert!(

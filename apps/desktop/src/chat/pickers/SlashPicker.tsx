@@ -11,6 +11,8 @@ export function slashItems(commands: SlashCommand[], query: string): Suggestion[
 export function SlashPicker(props: {
   items: Suggestion[];
   active: number;
+  /** Whether Claude has reported its commands, so an empty list means nothing matched. */
+  known: boolean;
   onPick(item: Suggestion): void;
   onHover(index: number): void;
 }) {
@@ -19,7 +21,7 @@ export function SlashPicker(props: {
       label="Commands"
       items={props.items}
       active={props.active}
-      empty="No commands match."
+      empty={props.known ? "No commands match." : "Commands appear once Claude starts."}
       onPick={props.onPick}
       onHover={props.onHover}
     />
