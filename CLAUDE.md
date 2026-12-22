@@ -24,6 +24,8 @@ Judge each change yourself. A big or risky one (a feature, core or protocol chan
 
 ## Passing CI
 
+**CI stays fast (the owner's rule).** When it fails, make the change pass; never slow CI down to get there: no going back to one plain `cargo test` job, no dropped shards or caches. Never skip a test to pass either.
+
 CI runs the Rust tests through `tools/ci/rust-tests.mjs`, which splits them into shards and fails when a program it expects was not built or run. A plain `cargo test` passing here does not prove that, so when you add or rename a crate, a program or a test file, also run its shard: `node tools/ci/rust-tests.mjs crates` (`core` for `crates/core`; the names are in `SHARDS`).
 
 - A new test file or crate is picked up by itself. One that starts the fake claude belongs in a shard with `fakeClaude: true`: add it to that shard's `claims`, or CI builds the fake a second time.
