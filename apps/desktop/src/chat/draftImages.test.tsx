@@ -20,8 +20,13 @@ vi.mock("../shell/host", () => ({
 }));
 
 const KEY = chatDraftKey(CHAT_THREAD_ID);
-/** Long enough for the file reader and the database to answer. */
-const idle = () => new Promise((resolve) => setTimeout(resolve, 50));
+let idles = 0;
+/** Long enough for the file reader, then until the database has made every save and load before it: it takes them in order. */
+const idle = async () => {
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  const unread = `idle.${++idles}`;
+  await Promise.all([loadImages(unread), loadFiles(unread)]);
+};
 
 beforeAll(stubLayout);
 afterEach(async () => {
