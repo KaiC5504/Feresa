@@ -9,7 +9,7 @@ use anyhow::Context;
 use super::carried::{
     self, FilesUndo, Hashes, Install, Limits, MB, Packed, Replaces, is_waiting, link_on_the_way,
 };
-use super::is_signing_key;
+use super::never_sent;
 use crate::git;
 
 const LIMITS: Limits = Limits {
@@ -86,8 +86,8 @@ pub async fn pick(folder: &Path) -> anyhow::Result<Picked> {
             "a link".to_owned()
         } else if !about.is_file() {
             continue;
-        } else if is_signing_key(Path::new(path)) {
-            "a key or certificate".to_owned()
+        } else if let Some(what) = never_sent(&folder.join(path)) {
+            what.to_owned()
         } else if let Err(over) = room.take(about.len()) {
             over
         } else {
@@ -144,10 +144,9 @@ pub fn install(
     // The other device keeps these rules too, but what it sent is not to be relied on.
     let mut room = LIMITS.room();
     let allowed = |path: &str, bytes| {
-        anyhow::ensure!(
-            !is_signing_key(Path::new(path)),
-            "{path} is a key or certificate, which is never sent"
-        );
+        if let Some(what) = never_sent(&folder.join(path)) {
+            anyhow::bail!("{path} is {what}, which is never sent");
+        }
         room.take(bytes)
             .map_err(|over| anyhow::anyhow!("{path} is {over}"))
     };
