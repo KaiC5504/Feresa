@@ -6,7 +6,7 @@ What stands today. `docs/decisions.md` holds the owner's decisions by topic, wit
 
 The owner's own ADE: a Windows app for working with Claude Code (and later Codex) through the owner's installed CLIs, built from scratch because Orca and T3 Code do not look the way the owner wants. The look comes first, then features. Later it grows into one system across the owner's PC, laptop, Mac and iPhone (§16).
 
-Built so far, all merged into `main`: Claude chat, sessions, worktrees, terminals, changes, the right panel, in-app updates, GitHub issues and pull requests with draft issues and cards of issues to work on together in the chat, the agent helper (a core update stops nothing), and Claude Code kept on its newest release.
+Built so far, all merged into `main`: Claude chat, sessions, worktrees, terminals, changes, the right panel, in-app updates, GitHub issues and pull requests with draft issues and cards of issues to work on together in the chat, the agent helper (a core update stops nothing), Claude Code kept on its newest release, and the first stage of the iPhone app: what waits, works and finished, answers to it, chats to read, and notifications (§16).
 
 ## Standing rules from the owner
 
@@ -19,14 +19,15 @@ The owner's own words for each are in §2.
 - **The real Claude Code only when a check truly needs it.** Everything else, tests and the dev app included, runs the fake `claude`; see `CLAUDE.md`, "Testing without spending tokens".
 - **Pull request or straight to `main`: Claude judges.** Big or risky changes get a PR reviewed by fresh agents before merging; small, simple ones go straight to `main`.
 - **Build every finished change for the owner** (§14): once it is merged into `main`, fast-forward the main checkout and run `tools\update.ps1`. It only stages the build for the running Feresa in `D:\Apps\Dev\Feresa`; it must not affect the owner's current work, and the owner is the one who clicks Update.
-- **No extra apps to install** for a feature (Tailscale was rejected). Everything lives in the Windows app and, later, the iOS app.
+- **No extra apps to install** for a feature (Tailscale was rejected). Everything lives in the Windows app and the iPhone app.
 - **Names and anything that could clash** with another product: offer only ones already checked.
 - The crafting-ui house style (`kaic-taste.md`) is optional here: drop any part that fights what a developer tool needs.
 
 ## How it is built
 
-- Three programs side by side: `feresa.exe` (Tauri 2 window, SolidJS; the crate is still `feresa-desktop`), `feresa-core.exe` (Rust; sessions, database, GitHub through `gh`), `feresa-helper.exe` (holds every `claude` process and terminal shell). Window protocol 4, database schema 9, forward only (§5).
+- Three programs side by side: `feresa.exe` (Tauri 2 window, SolidJS; the crate is still `feresa-desktop`), `feresa-core.exe` (Rust; sessions, database, GitHub through `gh`), `feresa-helper.exe` (holds every `claude` process and terminal shell). Window protocol 5, database schema 10, forward only (§5).
 - The core speaks `stream-json` straight to the installed `claude` (§4). Codex will speak `codex app-server`; not built yet.
+- The iPhone app (`ios/`, SwiftUI) reaches the core over a peer-to-peer link (iroh) that its Rust library `crates/phone` holds; the two speak `crates/phone-protocol`, which only grows. No link is open until a phone is paired (§16).
 - Performance targets, "beat the best": new session < 150 ms, typing while streaming < 45 ms, 2,000-item chat < 60 ms, and the measured checks enforce them (§5).
 
 ## The look
@@ -46,4 +47,4 @@ Island (§6), dark only, plain greys, colour only for meaning, blue always means
 
 ## Still open
 
-Open work is in GitHub issues (`gh issue list`): Codex (#5), appearance settings (#6), app tabs (#7), the iPhone app and link (#8), Mac and SSH tabs (#9, #10), benchmarks against other apps (#11), and the known bugs. The owner's hand checks are in `docs/progress.md`, "What is next".
+Open work is in GitHub issues (`gh issue list`): Codex (#5), appearance settings (#6), app tabs (#7), the rest of the iPhone app (#8), Mac and SSH tabs (#9, #10), benchmarks against other apps (#11), and the known bugs. The owner's hand checks are in `docs/progress.md`, "What is next".

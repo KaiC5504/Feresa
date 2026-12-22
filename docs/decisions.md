@@ -237,7 +237,7 @@ The owner: no alt-tabbing between a game and the agents, and "Not only games": a
 
 ## 17. Still open
 
-Open work is tracked as GitHub issues, not here. Planned features: Codex in the chat (#5), appearance settings (#6), app tabs (#7), the iPhone app and link (#8), Mac tabs (#9), SSH host tabs (#10), benchmarks against the other apps on this PC (#11). Still to be sampled: the look of the settings screen and the game tab's chrome.
+Open work is tracked as GitHub issues, not here. Planned features: Codex in the chat (#5), appearance settings (#6), app tabs (#7), the rest of the iPhone app (#8), Mac tabs (#9), SSH host tabs (#10), benchmarks against the other apps on this PC (#11). Still to be sampled: the look of the settings screen and the game tab's chrome.
 
 ## 18. The file and folder picker
 

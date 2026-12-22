@@ -1446,6 +1446,7 @@ dependencies = [
  "feresa-agents",
  "feresa-helper",
  "feresa-helper-protocol",
+ "feresa-phone",
  "feresa-phone-protocol",
  "feresa-protocol",
  "futures-util",

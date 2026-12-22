@@ -5,6 +5,7 @@ mod chats;
 mod common;
 mod keys;
 mod lab;
+mod library;
 mod pushes;
 
 use std::net::UdpSocket;

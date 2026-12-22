@@ -44,6 +44,7 @@ windows-sys = { version = "0.61", features = [
 
 [dev-dependencies]
 feresa-helper.workspace = true
+feresa-phone = { path = "../phone" }
 h2 = "0.4"
 # Reads the pairing code off its picture, as a phone does.
 rqrr = { version = "0.11", default-features = false }
