@@ -41,8 +41,11 @@ const SITE = [10, 200, 30];
 const FILE = [200, 20, 120];
 const DOWNLOAD = "numbers.csv";
 const DOWNLOADED = Buffer.from(Array.from({ length: 300_000 }, (_, i) => `${i},${i * i}\n`).join(""));
-/** The debugging ports, each written into the browser's own folder, reach the interface and the pages apart. */
-const BROWSER_ARGS = "--remote-debugging-port=0 --mute-audio";
+/**
+ * The debugging ports, each written into the browser's own folder, reach the interface and the pages apart.
+ * The colours are compared exactly, and a screen's own colour profile would shift them.
+ */
+const BROWSER_ARGS = "--remote-debugging-port=0 --mute-audio --force-color-profile=srgb";
 /** Longer than an update waits once the window is left alone. */
 const HELD_MS = 8_000;
 
@@ -78,6 +81,13 @@ function serve() {
       "/form": [flat("Form", "<input id=field>")],
       "/opener": [flat("Opener")],
       "/popup": [flat("Popup")],
+      "/claude": [
+        flat(
+          "Claude",
+          `<button id=add onclick="add.textContent = 'Pressed ' + ++n">Press</button><p id=out></p>
+          <script>let n = 0; setInterval(() => (out.textContent = performance.now()), 30)</script>`,
+        ),
+      ],
       "/files": [flat("Files", `<a id=link href="/${DOWNLOAD}">numbers</a>`)],
       "/sign-in": [
         flat("Signed in", `<iframe src="http://localhost:${port}/framed"></iframe>`),
@@ -344,6 +354,80 @@ async function linksInAChat() {
   return `two sites and two local HTML files with their CSS open from a chat; the first page after ${took} ms`;
 }
 
+/** The slowest of these keys in the message box, from the key to the next frame on the screen, in ms. */
+async function typing(text) {
+  const box = app.page.getByRole("textbox", { name: "Message" });
+  await box.click();
+  await app.page.evaluate(() => {
+    window.typed = [];
+    addEventListener("keydown", (event) => {
+      const from = event.timeStamp;
+      requestAnimationFrame(() => setTimeout(() => window.typed.push(performance.now() - from)));
+    });
+  });
+  await app.page.keyboard.type(text, { delay: 40 });
+  same("what was typed", await box.inputValue(), text);
+  await box.fill("");
+  const took = (await app.page.evaluate(() => window.typed)).sort((a, b) => a - b);
+  return took[Math.floor(took.length * 0.95)];
+}
+
+async function claudeWorks() {
+  await app.turnTo(app.chat);
+  // A tab at work says so in its name, which an exact name would miss.
+  const stands = (name) => until(`${name} in front`, 15_000, async () => (await app.tabs()).includes(`> ${name}`));
+  const address = `${web}/claude`;
+  const asks = [
+    `use browser_open ${JSON.stringify({ url: address })}`,
+    'use browser_act {"action":"click","at":"e1"}',
+    "use browser_screenshot {}",
+    "count to 900 slowly",
+  ];
+  const box = app.page.getByRole("textbox", { name: "Message" });
+  await box.fill(asks.join("\n"));
+  await app.page.getByRole("button", { name: "Send" }).click();
+  const preview = app.page.getByRole("region", { name: "Claude's page" });
+  await preview.waitFor({ timeout: 30_000 });
+  await until("Claude's click", 20_000, () => run(address, "add.textContent === 'Pressed 1'"));
+  await stands(app.chat);
+  same("the page's own window while it is only in the preview", (await app.eye.ask({ do: "views", window: app.window })).length > 0, true);
+
+  const pictures = preview.locator("img");
+  await pictures.waitFor({ timeout: 10_000 });
+  const seen = await pictures.evaluate(async (image) => {
+    const paint = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+    let count = 0;
+    const observer = new MutationObserver(() => count++);
+    observer.observe(image, { attributes: true, attributeFilter: ["src"] });
+    await new Promise((done) => setTimeout(done, 3_000));
+    observer.disconnect();
+    await image.decode();
+    paint.drawImage(image, 0, 0, paint.canvas.width, paint.canvas.height);
+    return { count, colour: [...paint.getImageData(paint.canvas.width - 20, 100, 1, 1).data].slice(0, 3) };
+  });
+  if (!isGreen(seen.colour)) fail(`the preview shows ${seen.colour}`);
+  if (seen.count < 5 || seen.count > 18) fail(`${seen.count} pictures came in 3 seconds`);
+  const slowest = await typing("typing goes on as fast as ever while the page is live");
+  if (slowest >= 45) fail(`a key took ${slowest} ms with the preview moving`);
+
+  await preview.getByRole("button", { name: "Open the page" }).click();
+  await stands("Claude");
+  await app.isInPlace();
+  const card = app.page.getByRole("group", { name: "Claude on this page" });
+  await sleep(700);
+  await card.getByRole("button", { name: "Take over" }).click();
+  await card.getByRole("button", { name: "Give back" }).waitFor({ timeout: 5_000 });
+  await sleep(700);
+  await card.getByRole("button", { name: "Give back" }).click();
+  await card.getByRole("button", { name: "Take over" }).waitFor({ timeout: 5_000 });
+  await card.getByRole("button", { name: "Stop" }).click();
+  await card.waitFor({ state: "detached", timeout: 15_000 });
+  await app.turnTo(app.chat);
+  same("the preview once Claude has stopped", await preview.count(), 0);
+  same("what Claude did in the chat", await app.page.getByText(/used the browser 3 times/i).count(), 1);
+  return `Claude opens, presses and looks at a page behind the chat; its preview gets ${seen.count} pictures in 3 s, 95 % of keys take under ${Math.ceil(slowest)} ms meanwhile; Take over, Give back and Stop work`;
+}
+
 async function popUp() {
   await app.visit(`${web}/opener`, "Opener");
   await app.turnTo("Report");
@@ -590,6 +674,7 @@ async function quit() {
 const steps = [
   nothingBeforeAPage,
   linksInAChat,
+  claudeWorks,
   popUp,
   download,
   restart,

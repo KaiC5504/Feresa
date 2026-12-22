@@ -19,7 +19,7 @@ Feresa is named after the pygmy killer whale, a small cousin of the orca.
   - start sessions from them, several at once if you like
   - see a session's pull request
   - let Claude draft issues from the chat or the New issue page
-- **Browser tabs** open web pages beside the chat.
+- **Browser tabs** open web pages beside the chat, and Claude can work in them while you watch.
 - **Moving a session** to another of your paired computers on the same network, where it carries on.
 - **An iPhone app**, at an early stage: see what your agents are doing, answer their questions and permission prompts, and read chats.
 - **Updates that keep your work running.** Agents and terminals live in a small helper process, so most updates swap in without stopping a running turn.

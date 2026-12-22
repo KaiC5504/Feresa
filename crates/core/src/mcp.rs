@@ -659,7 +659,7 @@ fn tools() -> Value {
                 "additionalProperties": false,
             },
         },
-        paged("browser_log", "A page's console messages and network requests since you first used it."),
+        paged("browser_log", "A page's console messages and network requests."),
     ])
 }
 
