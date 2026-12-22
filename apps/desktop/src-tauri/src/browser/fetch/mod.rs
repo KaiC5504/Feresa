@@ -46,6 +46,7 @@ pub trait Cookies: Send + Sync {
 pub struct Ready {
     request: Request,
     check: Check,
+    kind: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -78,6 +79,7 @@ pub fn probe(request: &Request, cookies: &dyn Cookies) -> Option<Ready> {
     (found.size == request.size).then(|| Ready {
         request: request.clone(),
         check: found.check,
+        kind: found.kind,
     })
 }
 
@@ -140,7 +142,7 @@ pub fn resume(
 impl Job {
     fn new(ready: Ready, target: PathBuf) -> Self {
         Job::New {
-            side: Side::new(&ready.request, Some(ready.check)),
+            side: Side::new(&ready.request, Some(ready.check), ready.kind),
             target,
         }
     }

@@ -10,7 +10,7 @@ use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use windows::Win32::System::Com::{
@@ -47,8 +47,9 @@ const LONGEST_PATH: usize = 259;
 const NUMBER: usize = 5;
 
 /// A virus scanner that looks at the file can keep it this long.
-const TRIES: u32 = 40;
-const TRY_EVERY: Duration = Duration::from_millis(250);
+pub const PATIENCE: Duration = Duration::from_secs(10);
+const SHORT_PATIENCE: Duration = Duration::from_secs(1);
+pub const TRY_EVERY: Duration = Duration::from_millis(250);
 
 /// The longest address Windows takes as a file's source.
 const LONGEST_SOURCE: usize = 2083;
@@ -61,18 +62,21 @@ pub struct Side {
     pub user_agent: String,
     pub size: u64,
     pub check: Option<Check>,
+    /// The file's type, as in `application/zip`.
+    pub kind: Option<String>,
     /// The bytes still to fetch, from and to. Never one that is not on the disk yet.
     pub left: Vec<(u64, u64)>,
 }
 
 impl Side {
-    pub fn new(request: &Request, check: Option<Check>) -> Self {
+    pub fn new(request: &Request, check: Option<Check>, kind: Option<String>) -> Self {
         Side {
             url: request.url.to_string(),
             referer: request.referer.clone(),
             user_agent: request.user_agent.clone(),
             size: request.size,
             check,
+            kind,
             left: vec![(0, request.size)],
         }
     }
@@ -148,7 +152,7 @@ impl Files {
     /// Opens the data and keeps every other Feresa, and `left_in`, away from it until this closes;
     /// `WouldBlock` when another has it.
     pub fn claim(&self) -> io::Result<File> {
-        patiently(4, || {
+        patiently(SHORT_PATIENCE, || {
             let file = self.open()?;
             claim(&file)?;
             Ok(file)
@@ -157,7 +161,7 @@ impl Files {
 
     /// The same without a way to write, so that the file can be scanned and moved meanwhile.
     pub fn claim_unwritten(&self) -> io::Result<File> {
-        patiently(4, || {
+        patiently(SHORT_PATIENCE, || {
             let file = self.open_unwritten()?;
             claim(&file)?;
             Ok(file)
@@ -176,30 +180,29 @@ impl Files {
             .is_ok_and(|file| claim(&file).is_err())
     }
 
-    /// Moves in whole, so a power cut leaves the last one or this one.
+    /// Moves in whole, so a power cut leaves the last one or this one. Fails at once when someone
+    /// holds the side file; `held` tells.
     pub fn save(&self, side: &Side) -> io::Result<()> {
         let path = self.side();
         let temp = with_ending(&path, TEMP);
-        let text = serde_json::to_vec(side)?;
-        patiently(TRIES, || {
-            let mut file = File::create(&temp)?;
-            file.write_all(&text)?;
-            file.sync_all()?;
-            drop(file);
-            fs::rename(&temp, &path)
-        })
+        let mut file = File::create(&temp)?;
+        file.write_all(&serde_json::to_vec(side)?)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temp, &path)
     }
 
     /// What the side file says is left, checked against the data as it is now.
-    pub fn load(&self) -> Option<Side> {
-        let mut side: Side = serde_json::from_slice(&fs::read(self.side()).ok()?).ok()?;
+    pub fn load(&self) -> io::Result<Side> {
+        let text = patiently(SHORT_PATIENCE, || fs::read(self.side()))?;
+        let mut side: Side = serde_json::from_slice(&text)?;
         let data = fs::metadata(self.part()).map(|part| part.len()).ok();
         let named = side.left.is_empty() && data.is_none();
         let possible = Plan::from_left(&side.left, side.size).is_some();
         if !named && (data != Some(side.size) || !possible) {
             side.void();
         }
-        Some(side)
+        Ok(side)
     }
 
     /// Waits a moment for whoever has the files; false when a Feresa still works on them.
@@ -214,19 +217,19 @@ impl Files {
             .iter()
             .all(|path| {
                 // Without the data gone, what describes it stays too.
-                let removed = patiently(TRIES, || fs::remove_file(path));
+                let removed = patiently(PATIENCE, || fs::remove_file(path));
                 removed.is_ok() || !path.exists()
             })
     }
 
     pub fn remove_side(&self) {
-        let _ = patiently(4, || fs::remove_file(self.side()));
+        let _ = patiently(SHORT_PATIENCE, || fs::remove_file(self.side()));
     }
 
     /// Gives the data its real name, or the next free number of it.
     pub fn take_name(&self) -> io::Result<PathBuf> {
         let part = wide(self.part());
-        patiently(TRIES, || {
+        patiently(PATIENCE, || {
             for number in 0.. {
                 let path = numbered(&self.target, number);
                 // SAFETY: both paths end with a zero and outlive the call.
@@ -333,7 +336,7 @@ pub fn left_in(folder: &Path) -> Vec<(Files, Side)> {
             if files.in_use() {
                 return None;
             }
-            let side = files.load()?;
+            let side = files.load().ok()?;
             if side.left.is_empty() && !files.part().exists() {
                 // The file got its name just before Feresa closed.
                 files.remove_side();
@@ -404,9 +407,11 @@ unsafe fn mark_once(part: &Path, name: &str, source: &str) -> Marked {
     }
 }
 
-/// Tries again while someone else has the file.
-fn patiently<T>(tries: u32, mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
-    for _ in 1..tries {
+/// Tries again while someone else has the file. Counts time and not attempts, since on a busy
+/// disk one attempt can take a second.
+pub fn patiently<T>(time: Duration, mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let begun = Instant::now();
+    while begun.elapsed() < time {
         match attempt() {
             Err(err) if held(&err) => thread::sleep(TRY_EVERY),
             done => return done,
@@ -415,7 +420,7 @@ fn patiently<T>(tries: u32, mut attempt: impl FnMut() -> io::Result<T>) -> io::R
     attempt()
 }
 
-fn held(err: &io::Error) -> bool {
+pub fn held(err: &io::Error) -> bool {
     // A file that is being deleted or replaced also says "access denied".
     let codes = [
         ERROR_ACCESS_DENIED,
