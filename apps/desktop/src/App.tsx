@@ -1,6 +1,6 @@
 import { batch, createEffect, createMemo, createSignal, lazy, Match, on, onCleanup, Show, Switch } from "solid-js";
 import "./App.css";
-import { editAddress, PageTab } from "./browser/PageTab";
+import { editAddress, PagePicture, PageTab } from "./browser/PageTab";
 import { createPages, pageKey } from "./browser/pages";
 import type { BrowserShell, PageKey } from "./browser/shell";
 import { movedPath, typedText } from "./chat/attachments";
@@ -878,6 +878,7 @@ export function App(props: {
         </DraftsContext.Provider>
         </LinksContext.Provider>
       </Frame>
+      <PagePicture pages={pages} />
       <Show when={menu()} keyed>
         {(open) => <Menu at={open.at} label={open.label} entries={open.entries} onClose={() => setMenu()} />}
       </Show>

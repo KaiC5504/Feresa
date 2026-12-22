@@ -64,3 +64,12 @@
   min-height: 0;
   border-radius: 0 0 calc(var(--r-island) - 1px) calc(var(--r-island) - 1px);
 }
+
+/* Under the menus and dialogs, and over the rest, as the page it stands in for is. */
+.page-still {
+  position: fixed;
+  z-index: 10;
+  object-fit: cover;
+  object-position: 0 0;
+  pointer-events: none;
+}
