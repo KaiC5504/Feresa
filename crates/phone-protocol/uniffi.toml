@@ -1,0 +1,4 @@
+# Both crates' C declarations go in one Clang module, so that the types they share are one type to Swift.
+[bindings.swift]
+ffi_module_name = "FeresaPhoneFFI"
+ffi_module_filename = "feresa_phone_protocolFFI"

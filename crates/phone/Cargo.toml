@@ -1,0 +1,31 @@
+[package]
+name = "feresa-phone"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+crate-type = ["lib", "staticlib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bindgen.rs"
+required-features = ["bindgen"]
+
+[features]
+bindgen = ["uniffi/cli"]
+
+[dependencies]
+base64.workspace = true
+feresa-phone-protocol = { workspace = true, features = ["uniffi"] }
+futures-util.workspace = true
+iroh.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["io-util"] }
+uniffi.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
