@@ -430,6 +430,12 @@ the interrupt. `command_lifecycle` `cancelled`. The process stayed up and the ne
   second message written while the turn ran `ping`, then a kill 3 s later, before its `started`. The
   transcript had only an `enqueue` with no text for it, and the resumed process neither named nor
   answered it in the 25 s after its turn. So the host has to write such a message again.
+- Every message of the owner's gets a `command_lifecycle started`, in the order written, whether it
+  starts a turn (`hello.jsonl`, `slash.jsonl`, `error-auth-expired.jsonl`), waits behind one
+  (`followup-queued.jsonl`) or is folded into it (`followup-midturn.jsonl`) [obs]. The core counts a
+  message as read only then. The exceptions: `context-usage.jsonl` and `background-tasks.jsonl` hold
+  no lifecycle lines at all, where the turn's `result` has to do, and a resume of a conversation that
+  is gone gives a `result` with no `started` (`resume-gone.jsonl`).
 - A message written during the automatic re-run is an ordinary follow-up [obs, same run]: written at
   the re-run's `command_lifecycle started`, it was `queued` at once, `started` when the re-run's
   tool result went back, and answered in the same turn.

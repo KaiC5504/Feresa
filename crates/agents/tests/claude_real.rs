@@ -147,7 +147,7 @@ async fn real_claude_answers_hello() {
                 state.apply(state.seq + 1, &event).unwrap();
             }
             Output::AgentSession(id) => session = Some(id),
-            Output::Taken(_) => {}
+            Output::Taken(_) | Output::Dropped(_) => {}
             Output::Context(_) | Output::Mark(_) | Output::Program(_) | Output::Commands(_) => {}
             Output::Exited(exit) => panic!("claude exited mid-turn: {exit:?}"),
         }

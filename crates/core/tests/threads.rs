@@ -3419,7 +3419,8 @@ impl AgentDriver for GoneDriver {
                 Effect::Event(event) => Output::Event(event),
                 Effect::Session(id) => Output::AgentSession(id),
                 Effect::Taken(item_id) => Output::Taken(item_id),
-                Effect::Write(_)
+                Effect::Dropped(_)
+                | Effect::Write(_)
                 | Effect::Context(_)
                 | Effect::Program(_)
                 | Effect::Commands(_) => continue,

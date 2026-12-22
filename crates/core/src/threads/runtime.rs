@@ -389,7 +389,7 @@ impl ThreadTask {
         let Reattached {
             running,
             silent,
-            given_message,
+            given,
         } = match reattached {
             Ok(reattached) => reattached,
             Err(failure) => {
@@ -423,7 +423,7 @@ impl ThreadTask {
         self.resend = self.state.status == ThreadStatus::Resuming
             && self.turn.is_none()
             && !listed_commands
-            && !given_message;
+            && given.is_empty();
         self.link = running.link.clone();
         self.position = saved;
         let listed = self.core.threads.started(&self.id, running.link.as_ref());
@@ -472,6 +472,7 @@ impl ThreadTask {
             }
             Output::Event(_)
             | Output::Taken(_)
+            | Output::Dropped(_)
             | Output::Mark(_)
             | Output::Exited(_)
             | Output::Program(_)
@@ -668,6 +669,7 @@ impl ThreadTask {
             Some(Output::Event(event)) => self.driver_event(event).await,
             Some(Output::AgentSession(id)) => self.remember_session(Some(id)).await,
             Some(Output::Taken(item_id)) => self.unqueue(Some(&item_id)).await,
+            Some(Output::Dropped(_)) => {}
             Some(Output::Context(report)) => {
                 if report.is_some() {
                     self.context = report;

@@ -54,6 +54,8 @@ pub enum Effect {
     Write(String),
     /// The CLI has started on a message the user sent: it is no longer waiting in its queue.
     Taken(ItemId),
+    /// The CLI dropped a message before it started on it.
+    Dropped(ItemId),
     /// The CLI's context report, or `None` when it refused to give one.
     Context(Option<ContextReport>),
     /// The version of Claude Code running, from its reply to initialize.
@@ -66,13 +68,26 @@ pub enum Effect {
 #[derive(Debug, Clone)]
 pub(super) enum HostRequest {
     Initialize,
-    Interrupt,
-    SetModel { model: String },
-    SetEffort { effort: String },
-    SetMode { mode: String },
-    RemoteControl { enabled: bool },
+    /// With the uuids of the messages that waited as it was sent.
+    Interrupt {
+        waiting: Vec<String>,
+    },
+    SetModel {
+        model: String,
+    },
+    SetEffort {
+        effort: String,
+    },
+    SetMode {
+        mode: String,
+    },
+    RemoteControl {
+        enabled: bool,
+    },
     ContextUsage,
-    StopTask { task_id: String },
+    StopTask {
+        task_id: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,6 +141,11 @@ pub struct Mapper {
     /// Messages written to the CLI that it has not started on, by the uuid sent with each. One
     /// written during a turn waits for the turn's next tool call to end, or for the turn to end.
     pub(super) waiting: Vec<(String, ItemId)>,
+    /// Those of them an interrupt's reply no longer counted as queued. The CLI may just have
+    /// started on one, so they count as dropped only once the turn is over.
+    doubted: Vec<String>,
+    /// The CLI says what it does with each message.
+    tells: bool,
     pub(super) turn: Option<Turn>,
     turns: u64,
     status: ThreadStatus,
@@ -199,6 +219,8 @@ impl Mapper {
             serials: BTreeMap::new(),
             asked: VecDeque::new(),
             waiting: Vec::new(),
+            doubted: Vec::new(),
+            tells: false,
             turn: None,
             turns: 0,
             status: ThreadStatus::Idle,
@@ -249,6 +271,7 @@ impl Mapper {
             _ => TurnOutcome::Failed,
         };
         self.close_turn(outcome, None, &mut out);
+        self.waiting.clear();
         // Background agents end with the process.
         let carried: Vec<ItemId> = self
             .background
@@ -358,6 +381,37 @@ impl Mapper {
         self.sync_status(out);
     }
 
+    /// The CLI starts on messages in the order they were written, so with this one it is done with
+    /// those before it too.
+    fn taken_through(&mut self, at: usize, out: &mut Vec<Effect>) {
+        let (uuid, _) = &self.waiting[at];
+        self.doubted.retain(|doubted| doubted != uuid);
+        for (uuid, item_id) in self.waiting.drain(..=at) {
+            out.push(if self.doubted.contains(&uuid) {
+                Effect::Dropped(item_id)
+            } else {
+                Effect::Taken(item_id)
+            });
+        }
+    }
+
+    /// The turn an interrupt ended is over, and what the CLI had not started on by then it dropped.
+    fn drop_doubted(&mut self, out: &mut Vec<Effect>) {
+        let doubted = std::mem::take(&mut self.doubted);
+        self.waiting.retain(|(uuid, item_id)| {
+            let dropped = doubted.contains(uuid);
+            if dropped {
+                out.push(Effect::Dropped(item_id.clone()));
+            }
+            !dropped
+        });
+    }
+
+    /// Messages written to the CLI that it has not started on, oldest first.
+    pub fn unread(&self) -> Vec<ItemId> {
+        self.waiting.iter().map(|(_, id)| id.clone()).collect()
+    }
+
     fn next_id(&mut self, kind: &'static str) -> String {
         let serial = self.serials.entry(kind).or_insert(0);
         *serial += 1;
@@ -375,21 +429,22 @@ impl Mapper {
             Line::ControlResponse(reply) => self.reply(reply.response, at_ms, out),
             Line::ControlCancel(cancel) => self.cancel(&cancel.request_id, out),
             Line::CommandLifecycle(lifecycle) => {
+                self.tells = true;
+                // A message folded into the running turn starts too; that is no new turn.
+                if lifecycle.state == "started" && self.turn.is_none() {
+                    self.start_turn(out);
+                }
                 let at = self
                     .waiting
                     .iter()
                     .position(|(uuid, _)| *uuid == lifecycle.command_uuid);
-                if let Some(at) = at
-                    && lifecycle.state != "queued"
-                {
-                    let (_, item_id) = self.waiting.remove(at);
-                    if lifecycle.state == "started" {
-                        out.push(Effect::Taken(item_id));
+                match (at, lifecycle.state.as_str()) {
+                    (Some(at), "started" | "completed") => self.taken_through(at, out),
+                    (Some(at), "cancelled") => {
+                        let (_, item_id) = self.waiting.remove(at);
+                        out.push(Effect::Dropped(item_id));
                     }
-                }
-                // A message folded into the running turn starts too; that is no new turn.
-                if lifecycle.state == "started" && self.turn.is_none() {
-                    self.start_turn(out);
+                    _ => {}
                 }
             }
             Line::RateLimit(line) => {
@@ -1021,6 +1076,11 @@ impl Mapper {
             cost_usd: line.total_cost_usd,
             duration_ms: line.duration_ms,
         };
+        if !self.tells && !gone && !self.waiting.is_empty() {
+            // Nothing will say when it starts on one, so the turn's end has to do.
+            self.taken_through(self.waiting.len() - 1, out);
+        }
+        self.drop_doubted(out);
         // The turn's last word on context and limits goes out before the turn ends.
         self.flush_meta(out);
         self.close_turn(outcome, Some(usage), out);
@@ -1071,8 +1131,6 @@ impl Mapper {
             }
         }
         self.pending.clear();
-        // The host unqueues every message once the turn ends, so none waits on past it.
-        self.waiting.clear();
         if let Some(turn) = self.turn.take() {
             out.push(Effect::Event(ThreadEvent::TurnEnded {
                 turn_id: turn.id,
@@ -1394,7 +1452,7 @@ impl Mapper {
                     out.push(Effect::Context(None));
                     return;
                 }
-                HostRequest::Interrupt => return,
+                HostRequest::Interrupt { .. } => return,
                 HostRequest::StopTask { task_id } => {
                     let task = self.meta.background_tasks.iter().find(|t| t.id == task_id);
                     let name = task.map_or("the task", |t| t.name.as_str());
@@ -1415,7 +1473,15 @@ impl Mapper {
                 }
             }
             // A stopped task leaves the live set before this reply, which says nothing more.
-            HostRequest::Interrupt | HostRequest::StopTask { .. } => {}
+            HostRequest::StopTask { .. } => {}
+            HostRequest::Interrupt { waiting } => {
+                if let Some(queued) = payload.get("still_queued").and_then(Value::as_array) {
+                    let missing = waiting
+                        .into_iter()
+                        .filter(|uuid| !queued.iter().any(|q| q.as_str() == Some(uuid)));
+                    self.doubted.extend(missing);
+                }
+            }
             HostRequest::SetModel { model } => {
                 let chosen = if self.meta.models.iter().any(|m| m.id == model) {
                     model
@@ -2394,20 +2460,120 @@ mod tests {
         assert_eq!(started_in_plan.mode_before_plan(), "default");
     }
 
-    #[test]
-    fn messages_written_during_a_turn_stop_waiting_when_it_ends() {
-        let mut mapper = Mapper::new(&ThreadStart::default(), "t");
-        let send = |id: &str| Input::Send {
+    fn message(id: &str) -> Input {
+        Input::Send {
             item_id: ItemId(id.into()),
             text: id.into(),
             images: vec![],
             uuid: format!("uuid-{id}"),
-        };
-        mapper.input(send("first"));
-        mapper.input(send("queued"));
-        assert_eq!(mapper.waiting.len(), 2);
-        mapper.close_turn(TurnOutcome::Completed, None, &mut Vec::new());
-        assert!(mapper.waiting.is_empty());
+        }
+    }
+
+    fn lifecycle(id: &str, state: &str) -> String {
+        serde_json::json!({"type": "command_lifecycle", "command_uuid": format!("uuid-{id}"), "state": state})
+            .to_string()
+    }
+
+    fn result_line() -> String {
+        serde_json::json!({"type": "result", "subtype": "success", "is_error": false}).to_string()
+    }
+
+    /// What became of messages, in order: true for one it started on, false for one it dropped.
+    fn left(effects: &[Effect]) -> Vec<(&str, bool)> {
+        effects
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::Taken(id) => Some((id.0.as_str(), true)),
+                Effect::Dropped(id) => Some((id.0.as_str(), false)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A mapper in the middle of a turn that answers `first`, with these behind it.
+    fn in_a_turn(behind: &[&str]) -> Mapper {
+        let mut mapper = Mapper::new(&ThreadStart::default(), "t");
+        mapper.input(message("first"));
+        assert_eq!(left(&mapper.line(&lifecycle("first", "queued"), 1)), []);
+        assert_eq!(
+            left(&mapper.line(&lifecycle("first", "started"), 1)),
+            [("first", true)]
+        );
+        for id in behind {
+            mapper.input(message(id));
+            mapper.line(&lifecycle(id, "queued"), 1);
+        }
+        mapper
+    }
+
+    #[test]
+    fn a_message_waits_past_the_end_of_a_turn_until_claude_starts_on_it() {
+        let mut mapper = in_a_turn(&["second", "third"]);
+        assert_eq!(left(&mapper.line(&result_line(), 2)), []);
+        assert_eq!(mapper.unread().len(), 2);
+        let effects = mapper.line(&lifecycle("second", "started"), 3);
+        assert_eq!(left(&effects), [("second", true)]);
+        assert!(
+            matches!(effects[0], Effect::Event(ThreadEvent::TurnStarted { .. })),
+            "the turn comes before the message it is for: {effects:?}"
+        );
+        assert_eq!(mapper.unread(), [ItemId("third".into())]);
+        mapper.exited(4);
+        assert_eq!(mapper.unread(), []);
+    }
+
+    #[test]
+    fn a_message_no_start_was_said_of_stops_waiting_with_the_next_one() {
+        let mut mapper = in_a_turn(&["second", "third"]);
+        let effects = mapper.line(&lifecycle("third", "started"), 2);
+        assert_eq!(left(&effects), [("second", true), ("third", true)]);
+        assert_eq!(mapper.unread(), []);
+    }
+
+    #[test]
+    fn a_cancelled_message_is_dropped_unless_claude_had_started_on_it() {
+        let mut mapper = in_a_turn(&["second"]);
+        assert_eq!(left(&mapper.line(&lifecycle("first", "cancelled"), 2)), []);
+        let effects = mapper.line(&lifecycle("second", "cancelled"), 2);
+        assert_eq!(left(&effects), [("second", false)]);
+        assert_eq!(mapper.unread(), []);
+    }
+
+    #[test]
+    fn a_message_an_interrupt_dropped_stops_waiting_when_the_turn_ends() {
+        let mut mapper = in_a_turn(&["second", "third", "fourth"]);
+        let request = mapper.input(Input::Stop).into_iter().find_map(|effect| {
+            let Effect::Write(line) = effect else {
+                return None;
+            };
+            let line: Value = serde_json::from_str(&line).unwrap();
+            Some(line["request_id"].clone())
+        });
+        mapper.input(message("later"));
+        let reply = serde_json::json!({"type": "control_response", "response": {
+            "subtype": "success",
+            "request_id": request.unwrap(),
+            "response": {"still_queued": ["uuid-second"]},
+        }});
+        assert_eq!(left(&mapper.line(&reply.to_string(), 2)), []);
+        // It had just started on this one, and says so only now.
+        let effects = mapper.line(&lifecycle("third", "started"), 2);
+        assert_eq!(left(&effects), [("second", true), ("third", true)]);
+        assert_eq!(left(&mapper.line(&result_line(), 3)), [("fourth", false)]);
+        assert_eq!(mapper.unread(), [ItemId("later".into())]);
+    }
+
+    /// Nothing else would ever say that it has them.
+    #[test]
+    fn a_claude_that_says_nothing_of_its_messages_has_them_when_the_turn_ends() {
+        let mut mapper = Mapper::new(&ThreadStart::default(), "t");
+        mapper.input(message("first"));
+        mapper.input(message("second"));
+        assert_eq!(
+            left(&mapper.line(&result_line(), 1)),
+            [("first", true), ("second", true)]
+        );
+        assert_eq!(mapper.unread(), []);
     }
 
     fn tool_use_line(id: &str, name: &str, input: Value) -> String {

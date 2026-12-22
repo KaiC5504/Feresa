@@ -5,7 +5,6 @@
 use std::collections::VecDeque;
 use std::io;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -37,7 +36,7 @@ struct MarkedDriver {
     agents: mpsc::UnboundedSender<Agent>,
     /// What the next reattach hands back as already shown.
     silent: Mutex<Vec<Output>>,
-    given_message: AtomicBool,
+    given: Mutex<Vec<ItemId>>,
 }
 
 struct Agent {
@@ -86,13 +85,13 @@ impl AgentDriver for MarkedDriver {
 
     fn reattach(&self, r: Reattach) -> BoxFuture<'static, Result<Reattached, ReplayFailure>> {
         let silent = std::mem::take(&mut *self.silent.lock().unwrap());
-        let given_message = self.given_message.load(Ordering::SeqCst);
+        let given = std::mem::take(&mut *self.given.lock().unwrap());
         let running = play(&self.agents, r.child, Some(r.saved));
         Box::pin(async move {
             Ok(Reattached {
                 running,
                 silent,
-                given_message,
+                given,
             })
         })
     }
@@ -223,7 +222,7 @@ impl Lab {
                 host: host.clone(),
                 agents: agents_tx,
                 silent: Mutex::new(Vec::new()),
-                given_message: AtomicBool::new(false),
+                given: Mutex::new(Vec::new()),
             }),
             host,
             agents,
@@ -649,7 +648,12 @@ async fn a_resumed_agent_taken_over_before_its_turn_gets_the_queued_message_once
         agent.mark(at(1)).await;
         lab.saved_at(at(1)).await;
         a.send(&lab.thread, "Then test it").await;
-        assert!(matches!(agent.input().await, Input::Send { .. }));
+        let Input::Send {
+            item_id: behind, ..
+        } = agent.input().await
+        else {
+            panic!("the message comes first");
+        };
         agent
             .send(Output::Exited(Exit {
                 code: Some(1),
@@ -659,7 +663,9 @@ async fn a_resumed_agent_taken_over_before_its_turn_gets_the_queued_message_once
         let resumed = lab.agent().await;
         lab.hand_over(first, resumed).await;
 
-        lab.driver.given_message.store(given, Ordering::SeqCst);
+        if given {
+            lab.driver.given.lock().unwrap().push(behind);
+        }
         let second = lab.start().await;
         let mut taken_over = lab.agent().await;
         assert!(taken_over.saved.is_some(), "a new agent was started");

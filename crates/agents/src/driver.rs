@@ -118,8 +118,12 @@ pub enum Output {
     Event(ThreadEvent),
     /// The agent's own session id: keep it, pass it back as `resume`.
     AgentSession(String),
-    /// The agent has taken in a message sent during a turn: it is queued no longer.
+    /// The agent has started on a message it was given, which its conversation has from then on.
+    /// Said of every message, also of one that starts a turn; until then it is lost should the
+    /// agent end. One that starts a turn is named after that turn's start.
     Taken(ItemId),
+    /// The agent dropped a message it was given before it started on it.
+    Dropped(ItemId),
     /// The agent's answer to a context report request, after each turn or when asked; `None`
     /// when it refused.
     Context(Option<ContextReport>),
@@ -170,8 +174,9 @@ pub struct Reattached {
     pub running: Running,
     /// What the saved chat already reflects: for the receiver's own state, not for its items.
     pub silent: Vec<Output>,
-    /// The agent was given a message at some time, which a crash can keep out of the save.
-    pub given_message: bool,
+    /// The messages the agent was given and had not started on as the chat was saved, oldest first;
+    /// what it did with them since comes as output.
+    pub given: Vec<ItemId>,
 }
 
 pub trait AgentDriver: Send + Sync + 'static {

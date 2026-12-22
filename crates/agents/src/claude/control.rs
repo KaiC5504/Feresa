@@ -207,7 +207,8 @@ impl Mapper {
         if let Some(turn) = self.turn.as_mut() {
             turn.stop_requested = true;
         }
-        let id = self.host_request(HostRequest::Interrupt);
+        let waiting = self.waiting.iter().map(|(uuid, _)| uuid.clone()).collect();
+        let id = self.host_request(HostRequest::Interrupt { waiting });
         out.push(Effect::Write(request(&id, json!({"subtype": "interrupt"}))));
     }
 

@@ -426,7 +426,10 @@ impl Fake {
                 "pid": std::process::id(),
                 "claude_code_version": VERSION,
             }),
-            "interrupt" => json!({"still_queued": []}),
+            "interrupt" => {
+                let queued: Vec<&str> = self.queued.iter().map(|m| m.uuid.as_str()).collect();
+                json!({"still_queued": queued})
+            }
             "set_model" => {
                 self.model = field("model");
                 json!({"model": self.model})

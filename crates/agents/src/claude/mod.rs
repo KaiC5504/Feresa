@@ -121,7 +121,7 @@ pub(crate) async fn reattach(
     let Replayed {
         feed,
         silent,
-        given_message,
+        given,
         live,
         unsent,
         stdin_closed,
@@ -143,7 +143,7 @@ pub(crate) async fn reattach(
     Ok(Reattached {
         running,
         silent,
-        given_message,
+        given,
     })
 }
 
@@ -349,6 +349,7 @@ fn output(effect: Effect) -> Option<Output> {
         Effect::Event(event) => Output::Event(event),
         Effect::Session(id) => Output::AgentSession(id),
         Effect::Taken(item_id) => Output::Taken(item_id),
+        Effect::Dropped(item_id) => Output::Dropped(item_id),
         Effect::Context(report) => Output::Context(report),
         Effect::Program(version) => Output::Program(version),
         Effect::Commands(commands) => Output::Commands(commands),
