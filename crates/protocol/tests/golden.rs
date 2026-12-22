@@ -349,8 +349,11 @@ fn a_record_without_a_position_sits_at_0() {
 
 #[test]
 fn session_delete_with_its_branch() {
-    let (params, Empty {}) = method::<SessionDelete>("method_session_delete.json");
+    let (params, deleted) = method::<SessionDelete>("method_session_delete.json");
     assert!(params.delete_branch && params.force);
+    assert_eq!(deleted.branch_stays, None);
+    let stays: SessionDeleted = round_trip(&json!({ "branch_stays": "It is in use." }));
+    assert_eq!(stays.branch_stays.as_deref(), Some("It is in use."));
 }
 
 /// A session from a core that does not report branches has none.

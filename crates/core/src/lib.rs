@@ -10,6 +10,7 @@ pub mod github;
 mod handlers;
 pub mod instance;
 pub mod issue_writer;
+mod leftovers;
 pub mod live;
 pub mod mcp;
 pub mod paths;
@@ -190,6 +191,7 @@ pub struct RunningCore {
     stop: watch::Sender<bool>,
     server: JoinHandle<()>,
     backups: Option<JoinHandle<()>>,
+    leftovers: JoinHandle<()>,
     lock: InstanceLock,
 }
 
@@ -213,6 +215,7 @@ impl RunningCore {
             stop,
             server,
             backups,
+            leftovers,
             lock,
             ..
         } = self;
@@ -243,6 +246,8 @@ impl RunningCore {
                 }
             }
         }
+        leftovers.abort();
+        let _ = leftovers.await;
         if let Some(backups) = backups {
             backups.abort();
             let _ = backups.await;
@@ -396,6 +401,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         .backup_dir
         .is_some()
         .then(|| tokio::spawn(keep_backing_up(core.clone())));
+    let leftovers = tokio::spawn(leftovers::keep_sweeping(core.clone()));
     // Last, so a start that fails leaves no agent running; and in the background, so the
     // socket answers while the cut-off turns are resumed.
     core.threads.recover(&core);
@@ -407,6 +413,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         stop,
         server,
         backups,
+        leftovers,
         lock,
     })
 }

@@ -152,6 +152,17 @@ pub fn create(
     Ok(Some(session))
 }
 
+/// Whether a session other than `except` works in `workdir`.
+pub fn has_workdir(
+    db: &Connection,
+    workdir: &str,
+    except: Option<&SessionId>,
+) -> anyhow::Result<bool> {
+    Ok(list(db, None)?.iter().any(|session| {
+        Some(&session.id) != except && session.workdir.to_lowercase() == workdir.to_lowercase()
+    }))
+}
+
 /// Whether the session's worktree is on a branch the owner had before the session, which is
 /// theirs to keep: deleting the session removes the worktree but never that branch.
 pub fn reuses_branch(db: &Connection, id: &SessionId) -> anyhow::Result<bool> {

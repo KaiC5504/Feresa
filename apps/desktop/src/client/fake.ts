@@ -350,6 +350,7 @@ export function createFakeConnection(seed: {
           path: session.workdir,
           branch: worktree.branch,
           uncommitted: 0,
+          unbranched: 0,
           unpushed: 0,
           merged: true,
           branch_kept: false,
