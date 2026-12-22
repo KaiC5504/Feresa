@@ -479,6 +479,11 @@ export function createFakeConnection(seed: {
       return {};
     },
     "thread.list": ({ session_id }) => threads.filter((t) => t.session_id === session_id),
+    "thread.get": ({ thread_id }) => {
+      const found = threads.find((t) => t.id === thread_id);
+      if (found === undefined) throw new RpcFailure("not_found", "That chat does not exist.");
+      return found;
+    },
     "thread.create": ({ session_id, agent }) => {
       sessionNamed(session_id);
       const now = Date.now();

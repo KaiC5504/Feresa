@@ -13,7 +13,7 @@ use std::sync::Mutex;
 use feresa_protocol::{
     AccountKind, Approval, BATCH_TOOL, Choice, Compacted, Compacting, ContextReport, ContextUse,
     DRAFT_TOOL, Decision, DeltaField, DiffLine, FileChange, FileDiff, Hunk, Item, ItemBody, ItemId,
-    LineKind, McpServer, ModelEfforts, NoticeKind, POST_TOOL, Question, QuestionOption,
+    LineKind, MOVE_TOOL, McpServer, ModelEfforts, NoticeKind, POST_TOOL, Question, QuestionOption,
     QuestionPrompt, RateLimit, RemoteControl, SlashCommand, StepStatus, TaskKind, ThreadEvent,
     ThreadMeta, ThreadStatus, TodoEntry, TodoStatus, ToolKind, ToolResult, ToolStep, TurnId,
     TurnOutcome, UPDATE_TOOL, Usage, draft_id_in,
@@ -2029,6 +2029,7 @@ fn describe(name: &str, input: &Value) -> (ToolKind, String, Option<String>) {
         "ToolSearch" => (ToolKind::Other, "Load tools".into(), field("query")),
         UPDATE_TOOL => (ToolKind::Mcp, "Changed a draft".into(), None),
         POST_TOOL => (ToolKind::Mcp, "Posted issue".into(), None),
+        MOVE_TOOL => (ToolKind::Mcp, "Move this session".into(), field("device")),
         _ => match name
             .strip_prefix("mcp__")
             .and_then(|rest| rest.split_once("__"))

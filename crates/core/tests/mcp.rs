@@ -6,9 +6,11 @@
     reason = "in a test, a pipe end one of these takes only delays a child's exit"
 )]
 
-use std::io::{self, BufRead, BufReader, Write};
+#[path = "common/tools.rs"]
+mod tools;
+
+use std::io;
 use std::path::Path;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -28,8 +30,12 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 
+use crate::tools::Server;
+
 const TIMEOUT: Duration = Duration::from_secs(20);
-const INSTRUCTIONS: &str = "When the owner asks for GitHub issues to be written, draft each one with draft_issue; it shows as a card they can edit. Post with post_issue only when they ask. Never use gh to create issues. When the owner asks which issues can be worked on together, call propose_issue_batch once per batch; each shows as a card they start one session and worktree from.";
+const INSTRUCTIONS: &str = "When the owner asks for GitHub issues to be written, draft each one with draft_issue; it shows as a card they can edit. Post with post_issue only when they ask. Never use gh to create issues. When the owner asks which issues can be worked on together, call propose_issue_batch once per batch; each shows as a card they start one session and worktree from. When the owner asks to move this session to another device, call move_session.";
+const MOVE_LINE: &str =
+    "When the owner asks to move this session to another device, call move_session.";
 
 async fn start_in(dir: &Path, config: impl FnOnce(&mut CoreConfig)) -> RunningCore {
     let mut core_config = CoreConfig::new(dir.to_path_buf(), true);
@@ -67,108 +73,8 @@ async fn seed(core: &Core, folder: &Path) -> (ProjectId, ThreadId) {
         .unwrap()
 }
 
-/// `feresa-core mcp`, killed when dropped.
-struct Server {
-    child: Child,
-    io: Arc<Mutex<(ChildStdin, BufReader<ChildStdout>)>>,
-    next_id: u64,
-}
-
-impl Server {
-    fn start(data_dir: &Path, thread: &ThreadId) -> Server {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_feresa-core"))
-            .arg("mcp")
-            .arg("--data-dir")
-            .arg(data_dir)
-            .args(["--thread", &thread.0])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let stdin = child.stdin.take().unwrap();
-        let stdout = BufReader::new(child.stdout.take().unwrap());
-        Server {
-            child,
-            io: Arc::new(Mutex::new((stdin, stdout))),
-            next_id: 0,
-        }
-    }
-
-    /// Writes `line`, then reads one line back when `answered`. Blocking, so off the runtime the
-    /// core under test runs on.
-    async fn exchange(&self, line: String, answered: bool) -> Option<Value> {
-        let io = self.io.clone();
-        let read = tokio::task::spawn_blocking(move || -> io::Result<Option<String>> {
-            let mut io = io.lock().unwrap();
-            writeln!(io.0, "{line}")?;
-            io.0.flush()?;
-            if !answered {
-                return Ok(None);
-            }
-            let mut reply = String::new();
-            io.1.read_line(&mut reply)?;
-            Ok(Some(reply))
-        });
-        let reply = tokio::time::timeout(TIMEOUT, read)
-            .await
-            .expect("the server did not answer in time")
-            .unwrap()
-            .unwrap()?;
-        let value: Value = serde_json::from_str(&reply)
-            .unwrap_or_else(|err| panic!("not JSON-RPC on stdout ({err}): {reply:?}"));
-        assert_eq!(value["jsonrpc"], "2.0", "{value}");
-        Some(value)
-    }
-
-    async fn request(&mut self, method: &str, params: Value) -> Value {
-        self.next_id += 1;
-        let id = self.next_id;
-        let line = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-        let reply = self.exchange(line.to_string(), true).await.unwrap();
-        assert_eq!(reply["id"], id, "{reply}");
-        reply
-    }
-
-    async fn initialize(&mut self) -> Value {
-        let reply = self
-            .request(
-                "initialize",
-                json!({
-                    "protocolVersion": "2025-06-18",
-                    "capabilities": {},
-                    "clientInfo": {"name": "claude-code", "version": "2.1.999"},
-                }),
-            )
-            .await;
-        let notice = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
-        self.exchange(notice.to_string(), false).await;
-        reply
-    }
-
-    /// The tool's text and whether it is an error.
-    async fn call_tool(&mut self, name: &str, arguments: Value) -> (String, bool) {
-        let reply = self
-            .request("tools/call", json!({"name": name, "arguments": arguments}))
-            .await;
-        let result = &reply["result"];
-        assert_eq!(result["content"][0]["type"], "text", "{reply}");
-        (
-            result["content"][0]["text"].as_str().unwrap().to_owned(),
-            result["isError"].as_bool().unwrap_or(false),
-        )
-    }
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
 #[tokio::test]
-async fn initialize_lists_four_tools_with_instructions() {
+async fn initialize_lists_five_tools_with_instructions() {
     let dir = tempfile::tempdir().unwrap();
     let mut server = Server::start(dir.path(), &ThreadId("t-1".into()));
     let reply = server.initialize().await;
@@ -176,6 +82,7 @@ async fn initialize_lists_four_tools_with_instructions() {
     assert_eq!(result["protocolVersion"], "2025-06-18");
     assert_eq!(result["serverInfo"]["name"], "feresa");
     assert_eq!(result["instructions"], INSTRUCTIONS);
+    assert!(INSTRUCTIONS.ends_with(MOVE_LINE));
     assert!(result["capabilities"]["tools"].is_object(), "{reply}");
 
     let reply = server.request("tools/list", json!({})).await;
@@ -187,7 +94,8 @@ async fn initialize_lists_four_tools_with_instructions() {
             "draft_issue",
             "update_draft_issue",
             "post_issue",
-            "propose_issue_batch"
+            "propose_issue_batch",
+            "move_session"
         ]
     );
     let required = |tool: &Value| -> Vec<String> {
@@ -224,7 +132,57 @@ async fn initialize_lists_four_tools_with_instructions() {
     assert_eq!(garbled["id"], Value::Null);
     // Still answering after the bad line.
     let again = server.request("tools/list", json!({})).await;
-    assert_eq!(again["result"]["tools"].as_array().unwrap().len(), 4);
+    assert_eq!(again["result"]["tools"].as_array().unwrap().len(), 5);
+}
+
+#[tokio::test]
+async fn move_session_is_described_as_the_owners_choice() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = Server::start(dir.path(), &ThreadId("t-1".into()));
+    server.initialize().await;
+    let reply = server.request("tools/list", json!({})).await;
+    let tools = reply["result"]["tools"].as_array().unwrap();
+    let tool = tools
+        .iter()
+        .find(|it| it["name"] == "move_session")
+        .unwrap();
+    assert_eq!(
+        tool["description"],
+        "Move this session, with its chats and files, to another of the owner's paired devices, where it carries on. Only when the owner asks. Never choose the device: without one, this lists them for you to ask the owner. Pass continue_with with what is left to do."
+    );
+    let schema = &tool["inputSchema"];
+    assert!(schema.get("required").is_none(), "{schema}");
+    let fields = schema["properties"].as_object().unwrap();
+    let mut names: Vec<_> = fields.keys().map(String::as_str).collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        ["continue_with", "device", "project_folder", "running"]
+    );
+    assert_eq!(fields["running"]["enum"], json!(["wait", "stop"]));
+
+    let (whole, deferred) = (tool.to_string().len(), "mcp__feresa__move_session".len());
+    println!(
+        "tokens: {} with the whole tool, {} while Claude Code defers it",
+        (whole + MOVE_LINE.len()).div_ceil(4),
+        (deferred + MOVE_LINE.len()).div_ceil(4)
+    );
+}
+
+#[tokio::test]
+async fn move_session_with_no_paired_device_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let running = start_in(dir.path(), |_| {}).await;
+    let (_, thread) = seed(&running.core, folder.path()).await;
+    let mut server = Server::start(dir.path(), &thread);
+    server.initialize().await;
+    let (text, is_error) = server
+        .call_tool("move_session", json!({"device": "Laptop"}))
+        .await;
+    assert!(is_error, "{text}");
+    assert!(text.starts_with("No other device is paired"), "{text}");
+    running.stop(Stop::Quit).await;
 }
 
 #[tokio::test]

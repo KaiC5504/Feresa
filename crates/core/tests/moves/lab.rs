@@ -69,7 +69,11 @@ impl AgentDriver for Slow {
         self.claude.kind()
     }
 
-    fn start(&self, spec: ThreadStart, id: &str) -> BoxFuture<'static, io::Result<Running>> {
+    fn start(&self, mut spec: ThreadStart, id: &str) -> BoxFuture<'static, io::Result<Running>> {
+        // The program the core runs in here is this test, which is no MCP server.
+        if let Some(mcp) = &mut spec.mcp {
+            mcp.command = env!("CARGO_BIN_EXE_feresa-core").into();
+        }
         let wait = Duration::from_millis(self.by_ms.load(Ordering::SeqCst));
         let starting = self.claude.start(spec, id);
         Box::pin(async move {

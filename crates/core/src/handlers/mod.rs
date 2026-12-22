@@ -25,9 +25,9 @@ use feresa_protocol::{
     ProjectUpdate, QuestionAnswer, RpcError, SessionCreate, SessionDelete, SessionDeleteCheck,
     SessionList, SessionMove, SessionMoveCancel, SessionMoveCheck, SessionReorder, SessionUpdate,
     TerminalClose, TerminalCreate, TerminalDetach, TerminalInput, TerminalList, TerminalResize,
-    ThreadClose, ThreadContext, ThreadCreate, ThreadItems, ThreadList, ThreadMarkRead, ThreadOpen,
-    ThreadPrewarm, ThreadRemoteControl, ThreadRename, ThreadRetry, ThreadSend, ThreadSendNow,
-    ThreadSetMode, ThreadSetModel, ThreadStop, ThreadStopTask,
+    ThreadClose, ThreadContext, ThreadCreate, ThreadGet, ThreadItems, ThreadList, ThreadMarkRead,
+    ThreadOpen, ThreadPrewarm, ThreadRemoteControl, ThreadRename, ThreadRetry, ThreadSend,
+    ThreadSendNow, ThreadSetMode, ThreadSetModel, ThreadStop, ThreadStopTask,
 };
 
 use crate::router::{Router, bad_request};
@@ -49,6 +49,7 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<SessionDelete, _, _>(sessions::delete);
     router.on::<SessionDeleteCheck, _, _>(sessions::delete_check);
     router.on::<ThreadList, _, _>(threads::list);
+    router.on::<ThreadGet, _, _>(threads::get);
     router.on::<ThreadCreate, _, _>(threads::create);
     router.on::<ThreadRename, _, _>(threads::rename);
     router.on::<ThreadMarkRead, _, _>(threads::mark_read);

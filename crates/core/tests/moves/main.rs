@@ -9,7 +9,10 @@
 mod common;
 #[path = "../common/pair.rs"]
 mod pair;
+#[path = "../common/tools.rs"]
+mod tools;
 
+mod asked;
 mod lab;
 mod there;
 mod waiting;
