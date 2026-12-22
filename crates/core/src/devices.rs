@@ -9,19 +9,18 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
 use std::path::Path;
-use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use feresa_link::pairing::Side;
 use feresa_link::{Incoming, LINK_VERSION, Link, LinkEvent, PeerId, Stream};
 use feresa_protocol::{
     Device, DeviceId, DeviceKind, Devices as DeviceList, FoundDevice, MoveId, OnDevicesChanged,
     Pairing as PairingShown, RpcError,
 };
 use rusqlite::Connection;
-use tokio::sync::{Semaphore, mpsc};
-use tokio::time::{MissedTickBehavior, interval, timeout};
+use tokio::sync::{Semaphore, mpsc, oneshot, watch};
+use tokio::task::JoinSet;
+use tokio::time::timeout;
 use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 
 use crate::moves::wire::{self, Answer, Ask, Hello, NotSent, Opening, Part, Reply};
@@ -33,7 +32,7 @@ use crate::{Core, moves as moving};
 
 mod pairing;
 
-use pairing::{Pairing, Try, try_to_pair};
+use pairing::{Pairing, asked_to_pair};
 pub(crate) use pairing::{confirm_digits, pick, pick_address, start_pairing, stop_pairing};
 
 const KEY_FILE: &str = "device.key";
@@ -50,6 +49,8 @@ const LONGEST_ANSWER: Duration = Duration::from_secs(15 * 60);
 const OPENING_THE_LINK: Duration = Duration::from_secs(10);
 /// A little over what the link itself allows.
 const CLOSING_THE_LINK: Duration = Duration::from_millis(3500);
+/// How long a stop waits for what is being done for other devices.
+const FINISHING: Duration = Duration::from_secs(10);
 /// The most streams of other devices served at the same time.
 const SERVED: usize = 32;
 
@@ -65,14 +66,19 @@ pub struct Devices {
 struct State {
     name: String,
     link: Option<Arc<dyn Link>>,
-    /// The core is stopping, so no link opens any more.
-    closed: bool,
+    /// True once the core is stopping: no link opens any more, and no task starts.
+    closing: watch::Sender<bool>,
+    /// What is being done for other devices, which a stop lets finish.
+    serving: JoinSet<()>,
+    /// Everything else, which ends with the link.
+    minding: JoinSet<()>,
     /// As the database has them.
     paired: Vec<PairedDevice>,
     online: HashSet<DeviceId>,
     found: Vec<FoundDevice>,
     pairing: Option<Pairing>,
-    presses: u64,
+    /// Numbers the presses of Pair a device, and the tries.
+    count: u64,
 }
 
 /// The device did not answer: it is off, asleep, not paired any more, or makes no sense.
@@ -88,6 +94,24 @@ impl fmt::Display for Unreachable {
 impl std::error::Error for Unreachable {}
 
 impl State {
+    fn is_closing(&self) -> bool {
+        *self.closing.borrow()
+    }
+
+    fn serve(&mut self, work: impl Future<Output = ()> + Send + 'static) {
+        if !self.is_closing() {
+            while self.serving.try_join_next().is_some() {}
+            self.serving.spawn(work);
+        }
+    }
+
+    fn mind(&mut self, work: impl Future<Output = ()> + Send + 'static) {
+        if !self.is_closing() {
+            while self.minding.try_join_next().is_some() {}
+            self.minding.spawn(work);
+        }
+    }
+
     fn link(&self) -> io::Result<Arc<dyn Link>> {
         let none = || io::Error::new(ErrorKind::NotConnected, "the link is not open");
         self.link.clone().ok_or_else(none)
@@ -145,12 +169,18 @@ impl Devices {
 
     /// Opens the link, in the background, if this device has ever paired.
     pub(crate) fn start(core: &Arc<Core>) {
-        let core = core.clone();
-        tokio::spawn(async move {
-            if let Err(err) = open_link(&core, false).await {
+        let opening = core.clone();
+        core.devices.state().serve(async move {
+            if let Err(err) = open_link(&opening, false).await {
                 tracing::error!("the link to other devices did not open: {err:#}");
             }
         });
+    }
+
+    /// Returns once the core is stopping.
+    async fn closing(&self) {
+        let mut closing = self.state().closing.subscribe();
+        let _ = closing.wait_for(|closing| *closing).await;
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -275,6 +305,10 @@ impl Devices {
         .await?
     }
 
+    fn is_paired(&self, id: &DeviceId) -> bool {
+        self.state().paired.iter().any(|it| it.id == *id)
+    }
+
     async fn reply(
         &self,
         stream: &mut Stream,
@@ -299,16 +333,34 @@ impl Devices {
         }
     }
 
-    /// Ends the pairing and the link. A device that does not answer holds this up for a few
-    /// seconds at most.
+    /// Ends the pairing and the link, and lets what is being done for other devices finish for up
+    /// to ten seconds. Nothing of it runs once this returns.
     pub(crate) async fn close(core: &Arc<Core>) {
-        let link = {
+        let (link, serving, minding) = {
             let mut state = core.devices.state();
-            state.closed = true;
+            state.closing.send_replace(true);
             state.pairing = None;
-            state.link.take()
+            (
+                state.link.take(),
+                std::mem::take(&mut state.serving),
+                std::mem::take(&mut state.minding),
+            )
         };
-        let Some(link) = link else { return };
+        let ending = async {
+            end(minding, Duration::ZERO).await;
+            if let Some(link) = link {
+                Devices::unlink(core, link).await;
+            }
+        };
+        let finishing = async {
+            if !end(serving, FINISHING).await {
+                tracing::warn!("ended what was being done for another device");
+            }
+        };
+        tokio::join!(ending, finishing);
+    }
+
+    async fn unlink(core: &Arc<Core>, link: Arc<dyn Link>) {
         // Closing tells this side nothing of the others, and "last seen" is now.
         let seen = change(core, |db, state| {
             for id in std::mem::take(&mut state.online) {
@@ -323,6 +375,14 @@ impl Devices {
             tracing::warn!("the link to other devices did not close in time");
         }
     }
+}
+
+/// Waits that long for the tasks and then ends them; `false` when it had to.
+async fn end(mut tasks: JoinSet<()>, within: Duration) -> bool {
+    let all = async { while tasks.join_next().await.is_some() {} };
+    let finished = timeout(within, all).await.is_ok();
+    tasks.shutdown().await;
+    finished
 }
 
 fn shown(state: &State, device: &PairedDevice) -> Device {
@@ -378,7 +438,8 @@ fn kind_of_this_device() -> DeviceKind {
 }
 
 /// Runs `f` under the database lock, then tells the windows if what they show is different and
-/// the link if other devices are to be reached.
+/// the link if other devices are to be reached. A failure undoes nothing of what `f` did to the
+/// state, so they are told then too.
 async fn change<T: Send + 'static>(
     core: &Arc<Core>,
     f: impl FnOnce(&mut Connection, &mut State) -> anyhow::Result<T> + Send + 'static,
@@ -388,15 +449,16 @@ async fn change<T: Send + 'static>(
         let devices = &shared.devices;
         let mut state = devices.state();
         let before = devices.listed(&state);
-        let value = f(db, &mut state)?;
-        state.reload(db)?;
+        let done = f(db, &mut state);
+        let reloaded = state.reload(db);
         let now = devices.listed(&state);
         if now != before {
             out.broadcast::<OnDevicesChanged>(&now);
         }
-        Ok(value)
+        Ok(done.and_then(|value| reloaded.map(|()| value)))
     })
     .await
+    .flatten()
 }
 
 /// As `change`, where nothing waits for the outcome.
@@ -436,15 +498,20 @@ fn device_key(data_dir: &Path, make: bool) -> anyhow::Result<Option<[u8; 32]>> {
 }
 
 /// The link, opened if it is not yet. Without a key it opens only for `pairing`, which makes one.
+/// Fails at once when the core stops meanwhile.
 async fn open_link(core: &Arc<Core>, pairing: bool) -> anyhow::Result<()> {
     let Some(links) = core.config.links.clone() else {
         anyhow::ensure!(!pairing, "this core has no link");
         return Ok(());
     };
-    let _opening = core.devices.opening.lock().await;
+    const STOPPING: &str = "the core is stopping";
+    let _opening = tokio::select! {
+        opening = core.devices.opening.lock() => opening,
+        () = core.devices.closing() => anyhow::bail!(STOPPING),
+    };
     let name = {
         let state = core.devices.state();
-        anyhow::ensure!(!state.closed, "the core is stopping");
+        anyhow::ensure!(!state.is_closing(), STOPPING);
         if state.link.is_some() {
             return Ok(());
         }
@@ -453,21 +520,25 @@ async fn open_link(core: &Arc<Core>, pairing: bool) -> anyhow::Result<()> {
     let data_dir = core.config.data_dir.clone();
     let key = tokio::task::spawn_blocking(move || device_key(&data_dir, pairing)).await??;
     let Some(key) = key else { return Ok(()) };
-    let (link, events) = timeout(OPENING_THE_LINK, links.start(key, name)).await??;
+    let (link, events) = tokio::select! {
+        started = timeout(OPENING_THE_LINK, links.start(key, name)) => started??,
+        () = core.devices.closing() => anyhow::bail!(STOPPING),
+    };
 
-    let opened = link.clone();
+    let (opened, listening) = (link.clone(), core.clone());
     let open = change(core, move |_, state| {
-        if !state.closed {
+        let open = !state.is_closing();
+        if open {
             state.link = Some(opened);
             state.set_paired();
+            state.mind(listen(listening, events));
         }
-        Ok(!state.closed)
+        Ok(open)
     });
     if !open.await? {
-        link.close().await;
-        anyhow::bail!("the core is stopping");
+        let _ = timeout(CLOSING_THE_LINK, link.close()).await;
+        anyhow::bail!(STOPPING);
     }
-    tokio::spawn(listen(core.clone(), events));
     Ok(())
 }
 
@@ -477,25 +548,15 @@ async fn listen(core: Arc<Core>, mut events: mpsc::Receiver<LinkEvent>) {
             LinkEvent::Incoming(Incoming::Stream { from, stream }) => {
                 // Beyond that many a stream is dropped, and its sender hears that it closed.
                 if let Ok(place) = core.devices.serving.clone().try_acquire_owned() {
-                    let core = core.clone();
-                    tokio::spawn(async move {
-                        serve(&core, device_id(from), stream).await;
+                    let serving = core.clone();
+                    core.devices.state().serve(async move {
+                        serve(&serving, device_id(from), stream).await;
                         drop(place);
                     });
                 }
             }
             LinkEvent::Incoming(Incoming::Pairing { from, stream }) => {
-                let taken = core.devices.state().take_try();
-                if let Some((press, open)) = taken {
-                    let this = Try {
-                        press,
-                        open,
-                        side: Side::Answers,
-                        with: from,
-                        at: None,
-                    };
-                    tokio::spawn(try_to_pair(core.clone(), this, stream));
-                }
+                asked_to_pair(&core, from, stream);
             }
             LinkEvent::Found { id, name } => {
                 let found = FoundDevice {
@@ -527,7 +588,7 @@ async fn listen(core: Arc<Core>, mut events: mpsc::Receiver<LinkEvent>) {
                     Ok(())
                 })
                 .await;
-                tokio::spawn(say_hello(core.clone(), id));
+                core.devices.state().serve(say_hello(core.clone(), id));
             }
             LinkEvent::Offline(id) => {
                 let id = device_id(id);
@@ -544,7 +605,11 @@ async fn listen(core: Arc<Core>, mut events: mpsc::Receiver<LinkEvent>) {
 
 async fn say_hello(core: Arc<Core>, to: DeviceId) {
     let hello = Ask::Hello(core.devices.hello());
-    match core.devices.ask(&to, hello).await {
+    let answer = tokio::select! {
+        answer = core.devices.ask(&to, hello) => answer,
+        () = core.devices.closing() => return,
+    };
+    match answer {
         Ok(Answer::Hello(theirs)) => hear(&core, to, theirs).await,
         Ok(_) => tracing::warn!("a device answered a Hello with something else"),
         Err(err) => tracing::warn!("a Hello was not answered: {err}"),
@@ -573,7 +638,10 @@ async fn hear(core: &Arc<Core>, from: DeviceId, hello: Hello) {
 
 /// Answers the one thing a paired device says on a stream.
 async fn serve(core: &Arc<Core>, from: DeviceId, mut stream: Stream) {
-    let opening = timeout(SILENCE, wire::read_opening(&mut stream)).await;
+    let opening = tokio::select! {
+        opening = timeout(SILENCE, wire::read_opening(&mut stream)) => opening,
+        () = core.devices.closing() => return,
+    };
     let opening = match opening.map_err(io::Error::from).flatten() {
         Ok(opening) => opening,
         Err(err) => {
@@ -581,6 +649,10 @@ async fn serve(core: &Arc<Core>, from: DeviceId, mut stream: Stream) {
             return;
         }
     };
+    // What a device sent can still arrive after it was unpaired.
+    if !core.devices.is_paired(&from) {
+        return;
+    }
     let reply = match opening {
         None => Reply::Answer(Answer::Refused(
             "The two devices need the same version of Feresa.".into(),
@@ -605,21 +677,17 @@ async fn work_out(core: &Arc<Core>, from: DeviceId, ask: Ask, stream: &mut Strea
         }
         ask => ask,
     };
-    let mut answer = pin!(tokio::spawn(moving::answer(core.clone(), from, ask)));
-    let mut working = interval(wire::STILL_WORKING);
-    working.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    working.reset();
-    loop {
-        tokio::select! {
-            answer = &mut answer => return answer.unwrap_or_else(|err| {
-                tracing::error!("answering another device failed: {err}");
-                Answer::Refused("Something went wrong inside Feresa on the other device.".into())
-            }),
-            _ = working.tick() => {
-                let _ = timeout(SILENCE, wire::write(stream, &Reply::Working)).await;
-            }
-        }
-    }
+    // A task of its own, so one that panics still gets an answer out.
+    let (tell, answer) = oneshot::channel();
+    let answering = moving::answer(core.clone(), from, ask);
+    core.devices.state().serve(async move {
+        let _ = tell.send(answering.await);
+    });
+    let answer = wire::while_working(stream, answer).await;
+    answer.unwrap_or_else(|_| {
+        tracing::error!("another device got no answer");
+        Answer::Refused("Something went wrong inside Feresa on the other device.".into())
+    })
 }
 
 /// Takes in a part of a move that is on its way here from that device. The error is a sentence
@@ -675,7 +743,7 @@ pub(crate) async fn rename(
             Ok(state.online.clone())
         });
         for id in online.await.map_err(internal)? {
-            tokio::spawn(say_hello(core.clone(), id));
+            core.devices.state().serve(say_hello(core.clone(), id));
         }
         return Ok(());
     };

@@ -82,12 +82,8 @@ fn config(dir: &tempfile::TempDir, links: Arc<dyn Links>) -> CoreConfig {
 pub async fn show_digits(a: &mut Device, b: &mut Device) -> [PairConfirm; 2] {
     b.client.call::<DevicePairStart>(Empty {}).await.unwrap();
     a.client.call::<DevicePairStart>(Empty {}).await.unwrap();
-    let found = a.client.until(|it| !found(it).is_empty()).await;
-    let device_id = found_one(&found).id.clone();
-    a.client
-        .call::<DevicePairPick>(DevicePairPickParams { device_id })
-        .await
-        .unwrap();
+    let device_id = a.client.until_found().await.id;
+    a.client.pick(device_id).await.unwrap();
     [
         a.client.until_confirm().await,
         b.client.until_confirm().await,
@@ -103,17 +99,6 @@ pub async fn pair(a: &mut Device, b: &mut Device) {
     for device in [a, b] {
         device.client.until_online(true).await;
     }
-}
-
-fn found(devices: &Devices) -> &[FoundDevice] {
-    devices.pairing.as_ref().map_or(&[], |it| &it.found)
-}
-
-fn found_one(devices: &Devices) -> &FoundDevice {
-    let [found] = found(devices) else {
-        panic!("{devices:?}");
-    };
-    found
 }
 
 pub struct Client {
@@ -144,6 +129,21 @@ impl Client {
     }
 
     pub async fn call<M: Method>(&mut self, params: M::Params) -> Result<M::Result, RpcError> {
+        let id = self.ask::<M>(params).await;
+        loop {
+            match self.read_frame().await {
+                ServerFrame::Result { id: got, result } if got == id => {
+                    return Ok(serde_json::from_value(result).unwrap());
+                }
+                ServerFrame::Error { id: got, error } if got == id => return Err(error),
+                // Events, and answers to what was asked without waiting.
+                _ => {}
+            }
+        }
+    }
+
+    /// Asks without waiting for the answer.
+    pub async fn ask<M: Method>(&mut self, params: M::Params) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
         let frame = ClientFrame::Request {
@@ -153,16 +153,7 @@ impl Client {
         };
         let text = serde_json::to_string(&frame).unwrap();
         self.ws.send(Message::text(text)).await.unwrap();
-        loop {
-            match self.read_frame().await {
-                ServerFrame::Result { id: got, result } if got == id => {
-                    return Ok(serde_json::from_value(result).unwrap());
-                }
-                ServerFrame::Error { id: got, error } if got == id => return Err(error),
-                ServerFrame::Event { .. } => {}
-                other => panic!("unexpected frame {other:?}"),
-            }
-        }
+        id
     }
 
     async fn read_frame(&mut self) -> ServerFrame {
@@ -184,22 +175,41 @@ impl Client {
 
     /// The devices once `wanted` is true of them, hearing of each change by its event.
     pub async fn until(&mut self, wanted: impl Fn(&Devices) -> bool) -> Devices {
-        let mut devices = self.devices().await;
-        while !wanted(&devices) {
-            devices = loop {
-                if let ServerFrame::Event { event, data } = self.read_frame().await
-                    && event == OnDevicesChanged::NAME
-                {
-                    break serde_json::from_value(data).unwrap();
-                }
-            };
+        let devices = self.devices().await;
+        if wanted(&devices) {
+            return devices;
         }
-        devices
+        self.until_told(wanted).await
+    }
+
+    /// As `until`, for a change that is still to come.
+    pub async fn until_told(&mut self, wanted: impl Fn(&Devices) -> bool) -> Devices {
+        loop {
+            if let ServerFrame::Event { event, data } = self.read_frame().await
+                && event == OnDevicesChanged::NAME
+            {
+                let devices = serde_json::from_value(data).unwrap();
+                if wanted(&devices) {
+                    return devices;
+                }
+            }
+        }
     }
 
     pub async fn until_online(&mut self, online: bool) -> feresa_protocol::Device {
         let is = |it: &Devices| it.devices.iter().any(|device| device.online == online);
         self.until(is).await.devices.remove(0)
+    }
+
+    /// The first device found while pairing is open.
+    pub async fn until_found(&mut self) -> FoundDevice {
+        let found = |it: &Devices| it.pairing.as_ref().and_then(|it| it.found.first().cloned());
+        found(&self.until(|it| found(it).is_some()).await).unwrap()
+    }
+
+    pub async fn pick(&mut self, device_id: DeviceId) -> Result<Empty, RpcError> {
+        self.call::<DevicePairPick>(DevicePairPickParams { device_id })
+            .await
     }
 
     pub async fn until_confirm(&mut self) -> PairConfirm {

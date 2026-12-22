@@ -5,10 +5,12 @@
 //! Every message goes with the version of the link it is written in. Of another version only a
 //! `Hello` is understood, so its JSON must stay readable to every version.
 
+use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::pin::pin;
 use std::time::Duration;
 
 use feresa_link::{LINK_VERSION, Stream, frame};
@@ -18,14 +20,16 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::time::{Instant, timeout};
+use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
 
 use crate::store::moves::MoveState;
 
 /// The most JSON bytes of one message.
 const MAX_MESSAGE: u64 = 4 << 20;
-/// The most characters of a refusal, which the owner may read.
-const MAX_REFUSAL: usize = 300;
+/// The most characters of a text of another device that the owner may read.
+const MAX_LINE: usize = 300;
+/// The most names of files that were left out.
+const MAX_LEFT_OUT: usize = 200;
 /// The most characters of the name of a part or of its move.
 const MAX_PART_NAME: usize = 100;
 /// How long a part may stand still before it is given up.
@@ -185,18 +189,29 @@ pub(crate) async fn write<T: Serialize>(stream: &mut Stream, said: &T) -> io::Re
 }
 
 async fn read(stream: &mut Stream) -> io::Result<Message<Value>> {
-    frame::read(&mut (&mut stream.recv).take(MAX_MESSAGE)).await
+    let read = frame::read(&mut (&mut stream.recv).take(MAX_MESSAGE)).await;
+    read.map_err(|err: io::Error| cut_short(err.kind(), err))
 }
 
 fn understand<T: DeserializeOwned>(said: Value) -> io::Result<T> {
-    serde_json::from_value(said).map_err(|err| io::Error::new(ErrorKind::InvalidData, err))
+    serde_json::from_value(said).map_err(|err| cut_short(ErrorKind::InvalidData, err))
+}
+
+/// An error about a message can quote all of it.
+fn cut_short(kind: ErrorKind, err: impl fmt::Display) -> io::Error {
+    io::Error::new(kind, one_line(&err.to_string()))
 }
 
 /// `None` for something other than a `Hello` in another version.
 pub(crate) async fn read_opening(stream: &mut Stream) -> io::Result<Option<Opening>> {
     let Message { version, said } = read(stream).await?;
     if version == LINK_VERSION {
-        return understand(said).map(Some);
+        let mut opening = understand(said)?;
+        if let Opening::Ask(Ask::Prepare(prepare)) = &mut opening {
+            prepare.title = one_line(&prepare.title);
+            prepare.project = one_line(&prepare.project);
+        }
+        return Ok(Some(opening));
     }
     let opening = understand(said).ok();
     Ok(opening.filter(|it| matches!(it, Opening::Ask(Ask::Hello(_)))))
@@ -217,13 +232,35 @@ pub(crate) async fn read_reply(stream: &mut Stream, device: &str) -> io::Result<
     }
     Ok(match reply? {
         Reply::Answer(Answer::Refused(why)) => Reply::Answer(Answer::Refused(one_line(&why))),
+        Reply::Answer(Answer::Installed { left_out }) => {
+            let names = left_out.iter().take(MAX_LEFT_OUT);
+            let left_out = names.map(|name| one_line(name)).collect();
+            Reply::Answer(Answer::Installed { left_out })
+        }
         reply => reply,
     })
 }
 
-fn one_line(text: &str) -> String {
-    let line: String = text.chars().filter(|c| !c.is_control()).collect();
-    line.chars().take(MAX_REFUSAL).collect()
+pub(crate) fn one_line(text: &str) -> String {
+    let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    let line = text.trim().chars().take(MAX_LINE);
+    line.map(|c| if breaks(c) { ' ' } else { c }).collect()
+}
+
+/// Runs `work` to its end, saying on `stream` now and then that it is still going on.
+pub(crate) async fn while_working<T>(stream: &mut Stream, work: impl Future<Output = T>) -> T {
+    let mut work = pin!(work);
+    let mut working = interval(STILL_WORKING);
+    working.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    working.reset();
+    loop {
+        tokio::select! {
+            done = &mut work => return done,
+            _ = working.tick() => {
+                let _ = timeout(STANDSTILL, write(stream, &Reply::Working)).await;
+            }
+        }
+    }
 }
 
 /// Why a part did not leave this device whole.
@@ -342,7 +379,10 @@ async fn write_down(from: &mut Stream, part: &Part, path: &Path) -> io::Result<S
             last_word = Instant::now();
         }
     }
-    Ok(hex(&writing.1.finalize()))
+    let (file, hash) = writing;
+    // The sender may delete its copy once it hears that this one is here.
+    while_working(from, blocking(move || file.sync_all())).await?;
+    Ok(hex(&hash.finalize()))
 }
 
 /// A part that is here and is what was sent, but not under its name yet.
@@ -378,4 +418,82 @@ async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> io::Result<T> + Send + 'static,
 ) -> io::Result<T> {
     tokio::task::spawn_blocking(f).await?
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use tokio::io::{duplex, split};
+
+    use super::*;
+
+    /// A stream on which the other device has said `message`.
+    async fn said(message: Value) -> Stream {
+        let (ours, theirs) = duplex(16 << 20);
+        let (_, mut send) = split(theirs);
+        frame::write(&mut send, &message).await.unwrap();
+        let (recv, send) = split(ours);
+        Stream {
+            send: Box::new(send),
+            recv: Box::new(recv),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_error_quotes_little_of_a_message() {
+        let long = "x".repeat(1 << 20);
+        for message in [
+            json!({"version": long, "said": null}),
+            json!({"version": LINK_VERSION, "said": {"ask": {"epochs": long}}}),
+            json!({"version": LINK_VERSION, "said": {(long.as_str()): 1}}),
+        ] {
+            let err = read_opening(&mut said(message.clone()).await).await;
+            assert!(err.unwrap_err().to_string().len() < 1000);
+            let err = read_reply(&mut said(message).await, "Laptop").await;
+            assert!(err.unwrap_err().to_string().len() < 1000);
+        }
+    }
+
+    #[tokio::test]
+    async fn what_reaches_the_owner_is_cleaned() {
+        let long = format!("Fix\r\nit\u{0}\u{2028} {}", "x".repeat(5000));
+        let is_clean = |text: &str| {
+            assert!(text.starts_with("Fix  it"), "{text}");
+            assert!(!text.contains(['\u{0}', '\n', '\r', '\u{2028}']), "{text}");
+            assert!(text.chars().count() <= 300, "{text}");
+        };
+        let prepare = json!({"ask": {"prepare": {
+            "move_id": "m", "session_id": "s", "title": long, "project": long
+        }}});
+        let message = json!({"version": LINK_VERSION, "said": prepare});
+        match read_opening(&mut said(message).await).await.unwrap() {
+            Some(Opening::Ask(Ask::Prepare(prepare))) => {
+                is_clean(&prepare.title);
+                is_clean(&prepare.project);
+            }
+            other => panic!("{other:?}"),
+        }
+
+        let answer = json!({"answer": {"installed": {"left_out": vec![long.clone(); 700]}}});
+        let message = json!({"version": LINK_VERSION, "said": answer});
+        match read_reply(&mut said(message).await, "Laptop")
+            .await
+            .unwrap()
+        {
+            Reply::Answer(Answer::Installed { left_out }) => {
+                assert_eq!(left_out.len(), 200);
+                left_out.iter().for_each(|name| is_clean(name));
+            }
+            other => panic!("{other:?}"),
+        }
+
+        let message = json!({"version": LINK_VERSION, "said": {"answer": {"refused": long}}});
+        match read_reply(&mut said(message).await, "Laptop")
+            .await
+            .unwrap()
+        {
+            Reply::Answer(Answer::Refused(why)) => is_clean(&why),
+            other => panic!("{other:?}"),
+        }
+    }
 }

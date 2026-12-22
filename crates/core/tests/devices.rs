@@ -24,7 +24,7 @@ use serde_json::json;
 use tokio::time::{Instant, advance, pause, resume, timeout};
 
 use pair::{Device, pair, show_digits};
-use played::{Played, TIMEOUT, hello, receiving, two, two_paired, write_file};
+use played::{Played, TIMEOUT, hello, peer, receiving, two, two_paired, write_file};
 
 const DIFFERENT: &str = "The digits did not match, so nothing was paired.";
 
@@ -131,6 +131,8 @@ async fn two_cores_pair_over_the_real_link() {
     laptop.client.confirm(true).await.unwrap();
     pc.client.until_online(true).await;
     laptop.client.until_online(true).await;
+    // The laptop starts again on another port, so it has to find the PC.
+    until_known_at(&laptop, &mut pc).await;
 
     laptop.stop(Stop::Quit).await;
     let off = pc.client.until_online(false).await;
@@ -263,17 +265,21 @@ async fn unpair_cuts_it_off_and_is_refused_during_a_move() {
 
 #[tokio::test]
 async fn a_device_remembers_where_the_other_was() {
-    let (_network, mut pc, mut laptop) = two_paired().await;
-    let address = laptop.client.devices().await.addresses.remove(0);
-    let id = pc.paired_with().await.id;
-    let known = async |pc: &Device| {
-        let id = id.clone();
-        let store = &pc.core().store;
-        store.call(move |db| devices::get(db, &id)).await.unwrap()
-    };
-    // The Hello comes a moment after the laptop shows as online.
+    let (_network, pc, mut laptop) = two_paired().await;
+    until_known_at(&pc, &mut laptop).await;
+}
+
+/// Returns once `core` has kept where `other` is: its Hello comes a moment after it shows as
+/// online.
+async fn until_known_at(core: &Device, other: &mut Device) {
+    let address = other.client.devices().await.addresses.remove(0);
+    let store = &core.core().store;
     timeout(TIMEOUT, async {
-        while known(&pc).await.unwrap().addresses != [address.parse().unwrap()] {
+        loop {
+            let known = store.call(|db| devices::list(db)).await.unwrap();
+            if known[0].addresses == [address.parse().unwrap()] {
+                break;
+            }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -369,6 +375,204 @@ async fn a_second_pairing_stream_is_dropped() {
     pc.client.confirm(true).await.unwrap();
     assert!(confirm(&mut stream, true).await.unwrap());
     pc.client.until(|it| it.devices.len() == 1).await;
+}
+
+#[tokio::test]
+async fn pairing_again_keeps_what_the_device_is() {
+    let network = Network::new();
+    let mut pc = Device::start(network.clone(), "PC").await;
+    let laptop = Played::paired(&network, &mut pc, hello("Laptop")).await;
+    let is_laptop = |it: &Devices| it.devices.iter().any(|it| it.kind == DeviceKind::Laptop);
+    pc.client.until(is_laptop).await;
+
+    pc.client.call::<DevicePairStart>(Empty {}).await.unwrap();
+    let (id, mut stream) = laptop.open_pairing(&mut pc).await.unwrap();
+    exchange(&mut stream, Side::Asks, laptop.link.id(), id, "Laptop")
+        .await
+        .unwrap();
+    pc.client.until_confirm().await;
+    pc.client.confirm(true).await.unwrap();
+    assert!(confirm(&mut stream, true).await.unwrap());
+    let again = pc.client.until(|it| it.pairing.is_none()).await;
+    assert!(is_laptop(&again), "{again:?}");
+    assert!(again.devices[0].online);
+}
+
+#[tokio::test]
+async fn a_wrong_address_turns_away_no_device_that_picks_this_one() {
+    let (network, mut pc, mut laptop) = two().await;
+    let mut asleep = Device::start(network.clone(), "Asleep").await;
+    let devices = asleep.client.call::<DevicePairStart>(Empty {}).await;
+    let address = devices.unwrap().addresses.remove(0);
+    laptop
+        .client
+        .call::<DevicePairStart>(Empty {})
+        .await
+        .unwrap();
+    pc.client.call::<DevicePairStart>(Empty {}).await.unwrap();
+    let all = |it: &Devices| it.pairing.as_ref().is_some_and(|it| it.found.len() == 2);
+    let found = pc.client.until(all).await.pairing.unwrap().found;
+    let sleeper = found.iter().find(|it| it.name == "Asleep").unwrap();
+    let found = laptop.client.until(all).await.pairing.unwrap().found;
+    let this = found.iter().find(|it| it.name == "PC").unwrap();
+
+    network.stall(peer(&sleeper.id), peer(&this.id));
+    let params = DevicePairAddressParams { address };
+    pc.client.ask::<DevicePairAddress>(params).await;
+    pc.client.devices().await;
+    laptop.client.pick(this.id.clone()).await.unwrap();
+    let digits = laptop.client.until_confirm().await.digits;
+    assert_eq!(pc.client.until_confirm().await.digits, digits);
+    for device in [&mut pc, &mut laptop] {
+        device.client.confirm(true).await.unwrap();
+    }
+    laptop.client.until_online(true).await;
+    pc.client.until_online(true).await;
+}
+
+#[tokio::test]
+async fn two_that_pick_each_other_at_once_pair() {
+    for _ in 0..10 {
+        let (_network, mut pc, mut laptop) = two().await;
+        for device in [&mut pc, &mut laptop] {
+            let started = device.client.call::<DevicePairStart>(Empty {}).await;
+            started.unwrap();
+        }
+        let to_laptop = pc.client.until_found().await.id;
+        let to_pc = laptop.client.until_found().await.id;
+        let picked = tokio::join!(pc.client.pick(to_laptop), laptop.client.pick(to_pc));
+        picked.0.unwrap();
+        picked.1.unwrap();
+        let digits = pc.client.until_confirm().await.digits;
+        assert_eq!(laptop.client.until_confirm().await.digits, digits);
+        for device in [&mut pc, &mut laptop] {
+            device.client.confirm(true).await.unwrap();
+        }
+        pc.client.until_online(true).await;
+        laptop.client.until_online(true).await;
+    }
+}
+
+/// A device with an id lower, or higher, than the core's, which has picked it: the core's
+/// stream, and one the device opened itself.
+async fn both_ask(pc: &mut Device, network: &Network, lower: bool) -> (Played, Stream, Stream) {
+    pc.client.call::<DevicePairStart>(Empty {}).await.unwrap();
+    for key in 1.. {
+        let mut other = Played::start(network, key).await;
+        if (other.link.id() < other.id_at(pc)) != lower {
+            continue;
+        }
+        other.link.set_pairing(true);
+        let address = other.link.addresses()[0].to_string();
+        let params = DevicePairAddressParams { address };
+        let picked = pc.client.call::<DevicePairAddress>(params).await;
+        picked.unwrap();
+        let from_pc = other.picked().await;
+        let (_, own) = other.open_pairing(pc).await.unwrap();
+        return (other, from_pc, own);
+    }
+    unreachable!()
+}
+
+#[tokio::test]
+async fn of_two_streams_the_lower_id_says_which_goes_on() {
+    let network = Network::new();
+    let mut pc = Device::start(network.clone(), "PC").await;
+
+    let (other, mut from_pc, mut own) = both_ask(&mut pc, &network, true).await;
+    let (id, mine) = (other.id_at(&pc), other.link.id());
+    let agreed = exchange(&mut own, Side::Asks, mine, id, "Laptop").await;
+    let digits = agreed.unwrap().digits;
+    assert_eq!(pc.client.until_confirm().await.digits, digits);
+    let late = exchange(&mut from_pc, Side::Answers, mine, id, "Laptop");
+    assert!(timeout(TIMEOUT, late).await.unwrap().is_err());
+    assert_eq!(pc.client.until_confirm().await.digits, digits);
+    drop(other);
+
+    let (other, mut from_pc, mut own) = both_ask(&mut pc, &network, false).await;
+    let (id, mine) = (other.id_at(&pc), other.link.id());
+    let commitment = ([0u8; 32], "Laptop");
+    frame::write(&mut own.send, &commitment).await.unwrap();
+    pc.client.devices().await;
+    let agreed = exchange(&mut from_pc, Side::Answers, mine, id, "Laptop").await;
+    let digits = agreed.unwrap().digits;
+    assert_eq!(pc.client.until_confirm().await.digits, digits);
+}
+
+#[tokio::test]
+async fn digits_that_show_are_the_only_ones_of_a_press() {
+    let network = Network::new();
+    let mut pc = Device::start(network.clone(), "PC").await;
+    let (other, mut from_pc, mut own) = both_ask(&mut pc, &network, true).await;
+    let (id, mine) = (other.id_at(&pc), other.link.id());
+    let agreed = exchange(&mut from_pc, Side::Answers, mine, id, "Laptop").await;
+    let digits = agreed.unwrap().digits;
+    assert_eq!(pc.client.until_confirm().await.digits, digits);
+    let second = exchange(&mut own, Side::Asks, mine, id, "Laptop");
+    assert!(timeout(TIMEOUT, second).await.unwrap().is_err());
+    assert_eq!(pc.client.until_confirm().await.digits, digits);
+}
+
+/// Makes every `change` of the devices fail in the database.
+async fn break_saving(core: &Device, change: &'static str) {
+    let store = &core.core().store;
+    let breaking = store.call(move |db| {
+        db.execute_batch(&format!(
+            "CREATE TRIGGER broken BEFORE {change} ON devices
+             BEGIN SELECT raise(ABORT, 'the disk is full'); END"
+        ))?;
+        Ok(())
+    });
+    breaking.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_pairing_that_cannot_be_saved_says_so() {
+    let (_network, mut pc, mut laptop) = two().await;
+    break_saving(&pc, "INSERT").await;
+    show_digits(&mut pc, &mut laptop).await;
+    for device in [&mut pc, &mut laptop] {
+        device.client.confirm(true).await.unwrap();
+    }
+    assert_eq!(
+        pc.client.until_failed().await,
+        "This device could not save the pairing. Try again."
+    );
+    assert!(pc.client.devices().await.devices.is_empty());
+}
+
+#[tokio::test]
+async fn a_device_that_left_shows_as_off_though_that_is_not_saved() {
+    let (_network, mut pc, mut laptop) = two_paired().await;
+    // The Hellos are saved by then, so nothing else changes at the same time.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    break_saving(&pc, "UPDATE").await;
+    laptop.stop(Stop::Quit).await;
+    pc.client.until_told(|it| !it.devices[0].online).await;
+}
+
+#[tokio::test]
+async fn a_link_that_opened_is_listened_to_whatever_the_database_says() {
+    let (_network, mut pc, mut laptop) = two().await;
+    let rename = async |core: &Device, sql: &'static str| {
+        let store = &core.core().store;
+        let renamed = store.call(move |db| Ok(db.execute_batch(sql)?));
+        renamed.await.unwrap();
+    };
+    rename(&pc, "ALTER TABLE devices RENAME TO away").await;
+    assert!(pc.client.call::<DevicePairStart>(Empty {}).await.is_err());
+    rename(&pc, "ALTER TABLE away RENAME TO devices").await;
+    pair(&mut pc, &mut laptop).await;
+}
+
+#[tokio::test]
+async fn a_stop_does_not_wait_for_a_link_that_is_opening() {
+    let mut pc = Device::start(Arc::new(NoLinks { hangs: true }), "PC").await;
+    pc.client.ask::<DevicePairStart>(Empty {}).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let since = Instant::now();
+    pc.stop(Stop::Handover).await;
+    assert!(since.elapsed() < Duration::from_secs(3), "{since:?}");
 }
 
 #[tokio::test]

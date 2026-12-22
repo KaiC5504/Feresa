@@ -4,16 +4,18 @@
 
 use std::io;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use feresa_core::moves::wire;
 use feresa_core::store::moves::{self, MoveRow, MoveState};
 use feresa_link::memory::Network;
 use feresa_link::pairing::{Side, confirm, exchange};
-use feresa_link::{Incoming, Link, LinkEvent, Links, PeerId, PeerTarget, Stream, frame};
+use feresa_link::{Incoming, Link, LinkEvent, Links, PeerId, PeerTarget, Started, Stream, frame};
 use feresa_protocol::*;
+use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
+use tokio::io::{DuplexStream, split};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
@@ -36,6 +38,60 @@ pub async fn two_paired() -> (Arc<Network>, Device, Device) {
 
 pub fn peer(id: &DeviceId) -> PeerId {
     id.0.parse().unwrap()
+}
+
+/// A network whose link also hands over what the test slips in, as a real one hands over what
+/// had arrived before a connection closed.
+pub struct Tapped {
+    pub network: Arc<Network>,
+    tap: Mutex<Option<mpsc::Sender<LinkEvent>>>,
+}
+
+impl Tapped {
+    pub fn new() -> Arc<Tapped> {
+        Arc::new(Tapped {
+            network: Network::new(),
+            tap: Mutex::default(),
+        })
+    }
+
+    /// A stream from that device that no unpairing or closing breaks; the end the device holds.
+    pub async fn slip_in(&self, from: &DeviceId) -> Stream {
+        let (ours, theirs) = tokio::io::duplex(64 << 10);
+        let tap = self.tap.lock().unwrap().clone().expect("the link is open");
+        let incoming = Incoming::Stream {
+            from: peer(from),
+            stream: stream(theirs),
+        };
+        let slipped = tap.send(LinkEvent::Incoming(incoming)).await;
+        slipped.expect("the core listens");
+        stream(ours)
+    }
+}
+
+fn stream(pipe: DuplexStream) -> Stream {
+    let (recv, send) = split(pipe);
+    Stream {
+        send: Box::new(send),
+        recv: Box::new(recv),
+    }
+}
+
+impl Links for Tapped {
+    fn start(&self, key: [u8; 32], name: String) -> BoxFuture<'static, io::Result<Started>> {
+        let (events, listened) = mpsc::channel(64);
+        *self.tap.lock().unwrap() = Some(events.clone());
+        let starting = self.network.start(key, name);
+        Box::pin(async move {
+            let (link, mut real) = starting.await?;
+            tokio::spawn(async move {
+                while let Some(event) = real.recv().await {
+                    let _ = events.send(event).await;
+                }
+            });
+            Ok((link, listened))
+        })
+    }
 }
 
 /// A device the test plays by hand.
@@ -82,6 +138,18 @@ impl Played {
         loop {
             let event = timeout(TIMEOUT, self.events.recv()).await;
             if let LinkEvent::Incoming(Incoming::Stream { stream, .. }) =
+                event.expect("nothing came").expect("the link closed")
+            {
+                return stream;
+            }
+        }
+    }
+
+    /// The stream of a core that picked this device.
+    pub async fn picked(&mut self) -> Stream {
+        loop {
+            let event = timeout(TIMEOUT, self.events.recv()).await;
+            if let LinkEvent::Incoming(Incoming::Pairing { stream, .. }) =
                 event.expect("nothing came").expect("the link closed")
             {
                 return stream;

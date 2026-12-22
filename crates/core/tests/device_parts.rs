@@ -5,21 +5,23 @@ mod pair;
 #[path = "common/played.rs"]
 mod played;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use feresa_core::Stop;
 use feresa_core::moves::wire::{self, Answer, Ask, Part, Prepare};
 use feresa_core::store::moves::{self, MoveRow, MoveState};
-use feresa_link::frame;
 use feresa_link::memory::Network;
+use feresa_link::{Stream, frame};
 use feresa_protocol::*;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::{Instant, pause, resume, timeout};
 
 use pair::Device;
-use played::{Played, TIMEOUT, hello, peer, receiving, reply, two_paired, write_file};
+use played::{Played, TIMEOUT, Tapped, hello, peer, receiving, reply, two_paired, write_file};
 
 fn files_in(folder: &Path) -> Vec<String> {
     let entries = std::fs::read_dir(folder).unwrap();
@@ -263,6 +265,78 @@ async fn a_move_is_refused_in_plain_words() {
             "{answer:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn what_a_device_sent_before_it_was_unpaired_is_dropped() {
+    let links = Tapped::new();
+    let mut pc = Device::start(links.clone(), "PC").await;
+    let _laptop = Played::paired(&links.network, &mut pc, hello("Laptop")).await;
+    let id = pc.paired_with().await.id;
+    let read_later = links.slip_in(&id).await;
+    let device_id = id.clone();
+    pc.client
+        .call::<DeviceUnpair>(DeviceUnpairParams { device_id })
+        .await
+        .unwrap();
+    let taken_later = links.slip_in(&id).await;
+    for mut stream in [read_later, taken_later] {
+        let said = json!({"version": 1, "said": {"ask": {"hello": hello("Laptop")}}});
+        // Fails when the stream is dropped already.
+        let _ = frame::write(&mut stream.send, &said).await;
+        let mut answer = Vec::new();
+        timeout(TIMEOUT, stream.recv.read_to_end(&mut answer))
+            .await
+            .expect("the stream stayed open")
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&answer), "");
+    }
+}
+
+/// A core that is taking in a part of a move, of which half has come.
+async fn half_a_part() -> (Arc<Tapped>, Device, Stream, PathBuf) {
+    let links = Tapped::new();
+    let mut pc = Device::start(links.clone(), "PC").await;
+    let _laptop = Played::paired(&links.network, &mut pc, hello("Laptop")).await;
+    let id = pc.paired_with().await.id;
+    let (move_id, staging) = receiving(&pc, &id, "m1").await;
+    let (_dir, path, content) = write_file(100);
+    let part = Part::of(move_id, "work", &path).unwrap();
+    let mut stream = links.slip_in(&id).await;
+    let said = json!({"version": 1, "said": {"part": part}});
+    frame::write(&mut stream.send, &said).await.unwrap();
+    stream.send.write_all(&content[..50]).await.unwrap();
+    until(|| !files_in(&staging).is_empty()).await;
+    (links, pc, stream, staging)
+}
+
+#[tokio::test]
+async fn a_stop_waits_for_work_for_another_device() {
+    let (_links, mut pc, mut stream, staging) = half_a_part().await;
+    let (_dir, _, content) = write_file(100);
+    let stopped = AtomicBool::new(false);
+    let stopping = async {
+        pc.stop(Stop::Handover).await;
+        stopped.store(true, Ordering::SeqCst);
+        assert_eq!(files_in(&staging), ["work"]);
+    };
+    let finishing = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(!stopped.load(Ordering::SeqCst), "it did not wait");
+        stream.send.write_all(&content[50..]).await.unwrap();
+    };
+    tokio::join!(stopping, finishing);
+}
+
+#[tokio::test]
+async fn a_stop_ends_work_for_another_device_that_takes_too_long() {
+    let (_links, mut pc, _stream, staging) = half_a_part().await;
+    pause();
+    let since = Instant::now();
+    pc.stop(Stop::Handover).await;
+    assert!(since.elapsed() < Duration::from_secs(15));
+    resume();
+    assert!(files_in(&staging).is_empty(), "the work went on");
 }
 
 #[tokio::test]
