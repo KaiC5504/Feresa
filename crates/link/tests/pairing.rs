@@ -1,9 +1,11 @@
 use std::io::ErrorKind;
+use std::time::Duration;
 
 use feresa_link::pairing::{Agreed, Side, confirm, exchange};
 use feresa_link::{PeerId, Stream, frame};
 use sha2::{Digest, Sha256};
-use tokio::io::{DuplexStream, copy, split};
+use tokio::io::{AsyncWriteExt, DuplexStream, copy, split};
+use tokio::time::timeout;
 
 const PC: PeerId = PeerId([1; 32]);
 const LAPTOP: PeerId = PeerId([2; 32]);
@@ -137,4 +139,38 @@ async fn digits_keep_leading_zeros() {
             break;
         }
     }
+}
+
+#[tokio::test]
+async fn a_message_over_a_few_kilobytes_is_refused_before_it_is_read() {
+    let (mut near, mut far) = streams();
+    near.send.write_u32_le(5000).await.unwrap();
+    let answering = exchange(&mut far, Side::Answers, LAPTOP, PC, "Laptop");
+    let answered = timeout(Duration::from_secs(5), answering).await;
+    let refused = answered.expect("it waited for the message").unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::InvalidData);
+}
+
+#[tokio::test]
+async fn a_long_name_is_cut_on_both_sides() {
+    let long = "\u{1F5A5}".repeat(2000);
+    let cut = "\u{1F5A5}".repeat(100);
+    let (mut near, mut far) = streams();
+    let (asked, answered) = tokio::try_join!(
+        exchange(&mut near, Side::Asks, PC, LAPTOP, &long),
+        exchange(&mut far, Side::Answers, LAPTOP, PC, &long),
+    )
+    .unwrap();
+    assert_eq!((asked.name, answered.name), (cut.clone(), cut.clone()));
+
+    // A device that does not cut its own.
+    let (mut near, mut far) = streams();
+    let asking = exchange(&mut near, Side::Asks, PC, LAPTOP, "PC");
+    let answering = async {
+        let _: ([u8; 32], String) = frame::read(&mut far.recv).await.unwrap();
+        let answer = ([0u8; 32], "a".repeat(1000));
+        frame::write(&mut far.send, &answer).await.unwrap();
+    };
+    let (asked, ()) = tokio::join!(asking, answering);
+    assert_eq!(asked.unwrap().name, "a".repeat(100));
 }

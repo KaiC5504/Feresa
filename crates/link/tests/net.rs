@@ -3,6 +3,7 @@
 mod common;
 
 use std::future::pending;
+use std::io;
 use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::sync::mpsc::channel;
@@ -10,7 +11,7 @@ use std::time::Duration;
 
 use feresa_link::net::{Bind, IrohLinks};
 use feresa_link::{Incoming, Link, LinkEvent, PeerId, PeerTarget, Stream, frame};
-use iroh::endpoint::{ConnectionError, presets};
+use iroh::endpoint::{Connection, ConnectionError, RecvStream, SendStream, presets};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey, TransportAddr};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -24,6 +25,8 @@ const LINKS: IrohLinks = IrohLinks {
     bind: Bind::Loopback,
 };
 const SOON: Duration = Duration::from_secs(10);
+
+type ByHand = (Connection, SendStream, RecvStream);
 
 async fn assert_read_fails(stream: &mut Stream) {
     let read = timeout(SOON, stream.recv.read_u8())
@@ -55,6 +58,26 @@ async fn mute_device(key: u8, alpn: &str) -> Endpoint {
         .bind()
         .await
         .unwrap()
+}
+
+/// Connects as `from` and greets by hand, as a device that keeps none of Feresa's limits.
+async fn greet_by_hand(from: &Endpoint, to: &Arc<dyn Link>, alpn: &str) -> io::Result<ByHand> {
+    let greeting = async {
+        let connecting = from.connect(endpoint_addr(to), alpn.as_bytes());
+        let connection = connecting.await.map_err(io::Error::other)?;
+        let (mut send, mut recv) = connection.open_bi().await?;
+        AsyncWriteExt::write_all(&mut send, &[0; 16]).await?;
+        AsyncReadExt::read_exact(&mut recv, &mut [0; 16]).await?;
+        Ok((connection, send, recv))
+    };
+    timeout(SOON, greeting).await?
+}
+
+async fn close_code(connection: &Connection) -> u64 {
+    match timeout(SOON, connection.closed()).await.unwrap() {
+        ConnectionError::ApplicationClosed(closed) => closed.error_code.into_inner(),
+        other => panic!("{other:?}"),
+    }
 }
 
 fn endpoint_addr(link: &Arc<dyn Link>) -> EndpointAddr {
@@ -247,12 +270,12 @@ async fn what_was_written_before_a_pairing_stream_was_dropped_arrives() {
     let (_, mut ours) = pc.open_pairing(by_address(&laptop)).await.unwrap();
     let (_, mut theirs) = incoming_pairing(&mut laptop_events).await;
 
-    ours.send.write_all(&[7; 200_000]).await.unwrap();
+    ours.send.write_all(&[7; 8_000]).await.unwrap();
     drop(ours);
     sleep(Duration::from_millis(300)).await;
     let mut read = Vec::new();
     theirs.recv.read_to_end(&mut read).await.unwrap();
-    assert_eq!(read, [7; 200_000]);
+    assert_eq!(read, [7; 8_000]);
 }
 
 #[tokio::test]
@@ -290,6 +313,164 @@ async fn a_device_that_never_greets_holds_up_nobody() {
 }
 
 #[tokio::test]
+async fn a_device_that_never_greets_is_hung_up_on() {
+    let (laptop, mut laptop_events) = device(&LINKS, 2, "Laptop").await;
+    laptop.set_pairing(true);
+    let mute = mute_device(3, "feresa/pair/1").await;
+    let silent = mute
+        .connect(endpoint_addr(&laptop), b"feresa/pair/1")
+        .await
+        .unwrap();
+    // It keeps the connection busy, which would put off a limit on silence.
+    let _hello = silent.open_bi().await.unwrap();
+    let closed = timeout(Duration::from_secs(14), silent.closed()).await;
+    closed.expect("it is still held");
+    assert_quiet(&mut laptop_events);
+}
+
+#[tokio::test]
+async fn a_crowd_of_strangers_does_not_shut_out_a_paired_device() {
+    let (pc, mut pc_events) = device(&LINKS, 1, "PC").await;
+    let (laptop, mut laptop_events) = device(&LINKS, 2, "Laptop").await;
+    laptop.set_pairing(true);
+    let mut crowd = Vec::new();
+    for key in 10..15 {
+        let mute = mute_device(key, "feresa/pair/1").await;
+        for _ in 0..20 {
+            let to = endpoint_addr(&laptop);
+            let silent = mute.connect(to, b"feresa/pair/1").await.unwrap();
+            crowd.push((mute.clone(), silent));
+        }
+    }
+
+    // Only the PC dials, so it has to get through the crowd.
+    laptop.set_paired(vec![(pc.id(), Vec::new())]);
+    pc.set_paired(vec![(laptop.id(), laptop.addresses())]);
+    assert_online(&mut pc_events, laptop.id()).await;
+    assert_online(&mut laptop_events, pc.id()).await;
+    let held = |it: &&(Endpoint, Connection)| it.1.close_reason().is_none();
+    assert!(crowd.iter().filter(held).count() <= 64);
+}
+
+#[tokio::test]
+async fn a_stranger_gets_one_stream_and_little_room() {
+    let (laptop, mut laptop_events) = device(&LINKS, 2, "Laptop").await;
+    laptop.set_pairing(true);
+    let stranger = mute_device(3, "feresa/pair/1").await;
+    let (connection, mut send, _recv) = greet_by_hand(&stranger, &laptop, "feresa/pair/1")
+        .await
+        .unwrap();
+    let _unread = incoming_pairing(&mut laptop_events).await;
+
+    let moment = Duration::from_millis(500);
+    assert!(timeout(moment, connection.open_bi()).await.is_err());
+    assert!(timeout(moment, connection.open_uni()).await.is_err());
+    let _ = timeout(moment, AsyncWriteExt::write_all(&mut send, &[7; 1 << 20])).await;
+    let sent = connection.stats().udp_tx.bytes;
+    assert!(sent < 100_000, "{sent} bytes were let in");
+}
+
+#[tokio::test]
+async fn only_a_few_devices_can_pair_at_once() {
+    let (laptop, mut laptop_events) = device(&LINKS, 2, "Laptop").await;
+    laptop.set_pairing(true);
+    let stranger = mute_device(3, "feresa/pair/1").await;
+    let mut pairing = Vec::new();
+    while let Ok(by_hand) = greet_by_hand(&stranger, &laptop, "feresa/pair/1").await {
+        pairing.push((by_hand, incoming_pairing(&mut laptop_events).await));
+        assert!(pairing.len() <= 4);
+    }
+    assert_eq!(pairing.len(), 4);
+
+    // An event nobody took in keeps its place although the stranger is gone.
+    let (by_hand, (_, stream)) = pairing.pop().unwrap();
+    by_hand.0.close(0u32.into(), b"");
+    sleep(Duration::from_millis(200)).await;
+    assert!(
+        greet_by_hand(&stranger, &laptop, "feresa/pair/1")
+            .await
+            .is_err()
+    );
+    drop(stream);
+    greet_by_hand(&stranger, &laptop, "feresa/pair/1")
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_paired_device_has_room_for_many_streams() {
+    let [(pc, _pc_events), (laptop, mut laptop_events)] = paired(&LINKS).await;
+    let mut streams = Vec::new();
+    for _ in 0..40 {
+        let mut ours = pc.open(laptop.id()).await.unwrap();
+        let (_, theirs) = incoming(&mut laptop_events).await;
+        let sending = ours.send.write_all(&[7; 200_000]);
+        timeout(SOON, sending).await.unwrap().unwrap();
+        streams.push((ours, theirs));
+    }
+    let (ours, mut theirs) = streams.pop().unwrap();
+    drop(ours);
+    let mut read = Vec::new();
+    let reading = theirs.recv.read_to_end(&mut read);
+    timeout(SOON, reading).await.unwrap().unwrap();
+    assert_eq!(read.len(), 200_000);
+}
+
+#[tokio::test]
+async fn a_closed_link_says_so_and_an_unpaired_device_is_refused() {
+    let desk = mute_device(3, "feresa/link/1").await;
+    let desk_id = PeerId(*desk.id().as_bytes());
+    let (laptop, mut laptop_events) = device(&LINKS, 2, "Laptop").await;
+    for (unpairs, code) in [(true, 1), (false, 0)] {
+        laptop.set_paired(vec![(desk_id, Vec::new())]);
+        let (connection, ..) = greet_by_hand(&desk, &laptop, "feresa/link/1")
+            .await
+            .unwrap();
+        assert_online(&mut laptop_events, desk_id).await;
+        if unpairs {
+            laptop.set_paired(Vec::new());
+            assert_offline(&mut laptop_events, desk_id).await;
+        } else {
+            laptop.close().await;
+        }
+        assert_eq!(close_code(&connection).await, code);
+    }
+}
+
+#[tokio::test]
+async fn two_links_with_one_key_settle_on_the_newer() {
+    let [(pc, mut pc_events), (_older, _older_events)] = paired(&LINKS).await;
+    let (newer, mut newer_events) = device(&LINKS, 2, "Laptop").await;
+    newer.set_paired(vec![(pc.id(), pc.addresses())]);
+    assert_offline(&mut pc_events, newer.id()).await;
+    assert_online(&mut pc_events, newer.id()).await;
+    assert_online(&mut newer_events, pc.id()).await;
+
+    sleep(Duration::from_secs(4)).await;
+    assert_quiet(&mut pc_events);
+    assert_quiet(&mut newer_events);
+    timeout(SOON, pc.open(newer.id())).await.unwrap().unwrap();
+    incoming(&mut newer_events).await;
+}
+
+#[tokio::test]
+async fn news_of_a_device_does_not_put_off_reaching_it() {
+    let (pc, mut pc_events) = device(&LINKS, 1, "PC").await;
+    let (laptop, _laptop_events) = device(&LINKS, 2, "Laptop").await;
+    laptop.set_paired(vec![(pc.id(), Vec::new())]);
+    let news = async {
+        loop {
+            pc.set_paired(vec![(laptop.id(), laptop.addresses())]);
+            sleep(Duration::from_millis(1)).await;
+        }
+    };
+    tokio::select! {
+        () = assert_online(&mut pc_events, laptop.id()) => {}
+        () = news => {}
+    }
+}
+
+#[tokio::test]
 async fn ten_megabytes_arrive_whole() {
     let [(pc, _pc_events), (laptop, mut laptop_events)] = paired(&LINKS).await;
     let mut ours = pc.open(laptop.id()).await.unwrap();
@@ -324,13 +505,15 @@ async fn a_device_that_falls_asleep_goes_offline_and_comes_back() {
             .enable_all()
             .build()
             .unwrap();
-        let (link, mut events) = runtime.block_on(async {
+        let (link, mut events, _stream) = runtime.block_on(async {
             let (link, mut events) = device(&LINKS, 2, "Laptop").await;
             link.set_paired(vec![(id, addresses)]);
             tell.send((link.id(), link.addresses())).unwrap();
             assert_online(&mut events, id).await;
-            incoming(&mut events).await;
-            (link, events)
+            // The byte shows that the answer to the opened stream got out before the sleep.
+            let (_, mut stream) = incoming(&mut events).await;
+            stream.recv.read_u8().await.unwrap();
+            (link, events, stream)
         });
         woken.recv().unwrap();
         runtime.block_on(async {
@@ -353,6 +536,7 @@ async fn a_device_that_falls_asleep_goes_offline_and_comes_back() {
     }
     assert_online(&mut awake_events, pc.id()).await;
     let mut ours = pc.open(laptop_id).await.unwrap();
+    ours.send.write_all(&[7]).await.unwrap();
 
     let read = timeout(Duration::from_secs(25), ours.recv.read_u8()).await;
     assert!(read.expect("the read still waits").is_err());

@@ -11,6 +11,11 @@ use crate::{PeerId, Stream, frame};
 
 type Nonce = [u8; 32];
 
+/// The most JSON bytes of one message, since a stranger sends them.
+const MAX_MESSAGE: usize = 4 << 10;
+/// The most characters of a name.
+const MAX_NAME: usize = 100;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
     Asks,
@@ -34,21 +39,24 @@ pub async fn exchange(
 ) -> io::Result<Agreed> {
     let mut nonce = Nonce::default();
     getrandom::fill(&mut nonce).map_err(io::Error::other)?;
+    let name = cut(name);
     let Stream { send, recv } = stream;
     match side {
         Side::Asks => {
             frame::write(send, &(commitment(&nonce), name)).await?;
-            let (answered, their_name): (Nonce, String) = frame::read(recv).await?;
+            let (answered, their_name): (Nonce, String) =
+                frame::read_up_to(recv, MAX_MESSAGE).await?;
             frame::write(send, &nonce).await?;
             Ok(Agreed {
                 digits: digits(mine, theirs, &nonce, &answered),
-                name: their_name,
+                name: cut(&their_name),
             })
         }
         Side::Answers => {
-            let (committed, their_name): ([u8; 32], String) = frame::read(recv).await?;
+            let (committed, their_name): ([u8; 32], String) =
+                frame::read_up_to(recv, MAX_MESSAGE).await?;
             frame::write(send, &(nonce, name)).await?;
-            let asked: Nonce = frame::read(recv).await?;
+            let asked: Nonce = frame::read_up_to(recv, MAX_MESSAGE).await?;
             if commitment(&asked) != committed {
                 return Err(io::Error::new(
                     ErrorKind::InvalidData,
@@ -57,7 +65,7 @@ pub async fn exchange(
             }
             Ok(Agreed {
                 digits: digits(theirs, mine, &asked, &nonce),
-                name: their_name,
+                name: cut(&their_name),
             })
         }
     }
@@ -70,11 +78,15 @@ pub async fn confirm(stream: &mut Stream, same: bool) -> io::Result<bool> {
         return Ok(false);
     }
     // A device that said no may be gone already, which fails the write but not the read.
-    let theirs: bool = frame::read(&mut stream.recv).await?;
+    let theirs: bool = frame::read_up_to(&mut stream.recv, MAX_MESSAGE).await?;
     if theirs {
         told?;
     }
     Ok(theirs)
+}
+
+fn cut(name: &str) -> String {
+    name.chars().take(MAX_NAME).collect()
 }
 
 fn commitment(nonce: &Nonce) -> [u8; 32] {

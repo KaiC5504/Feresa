@@ -32,11 +32,19 @@ pub async fn write<T: Serialize + ?Sized>(
 pub async fn read<T: DeserializeOwned>(
     from: &mut (impl AsyncRead + Unpin + ?Sized),
 ) -> io::Result<T> {
+    read_up_to(from, MAX_FRAME).await
+}
+
+/// As `read`, for a frame of at most `max` JSON bytes.
+pub(crate) async fn read_up_to<T: DeserializeOwned>(
+    from: &mut (impl AsyncRead + Unpin + ?Sized),
+    max: usize,
+) -> io::Result<T> {
     let len = from.read_u32_le().await? as usize;
-    if len > MAX_FRAME {
+    if len > max {
         return Err(over_the_limit(ErrorKind::InvalidData, len));
     }
-    // Grows with what arrives: a stranger who is pairing could claim 32 MB and send nothing.
+    // Grows with what arrives, not with what was claimed.
     let mut json = Vec::new();
     from.take(len as u64).read_to_end(&mut json).await?;
     if json.len() < len {
