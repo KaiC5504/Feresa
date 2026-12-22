@@ -55,6 +55,9 @@ const TAKE_OVER_ANYWAY_AFTER: Duration = Duration::from_secs(8);
 /// logical pixels at any scale; room is left for it so the window buttons stay on screen.
 const RESIZE_BORDER: f64 = 8.0;
 
+/// Left of any row of screens.
+const OFF_SCREEN: (f64, f64) = (-20_000.0, 100.0);
+
 struct CoreLink {
     data_dir: PathBuf,
     core_exe: PathBuf,
@@ -193,6 +196,9 @@ fn single_instance() -> TauriPlugin<Wry> {
 
 #[tauri::command]
 async fn notify(app: AppHandle, n: Notification) -> Result<(), String> {
+    if off_screen() {
+        return Ok(());
+    }
     toast::show(&app, toast::app_id(DEV), n)
 }
 
@@ -239,6 +245,12 @@ fn no_focus() -> bool {
     env_var("FERESA_NO_FOCUS").as_deref() == Some("1")
 }
 
+/// For checks that run while the owner works: the window lies beyond every screen, and no
+/// notification shows or sounds.
+fn off_screen() -> bool {
+    no_focus() && env_var("FERESA_OFF_SCREEN").as_deref() == Some("1")
+}
+
 /// Feresa opens maximized, except for a window taking over from an update, which gets the old
 /// window's place instead: made maximized, it would stay so under a restored placement.
 ///
@@ -248,6 +260,7 @@ fn no_focus() -> bool {
 fn window_config(
     mut config: WindowConfig,
     no_focus: bool,
+    off_screen: bool,
     taking_over: bool,
     work_area: Option<(PhysicalRect<i32, u32>, f64)>,
 ) -> WindowConfig {
@@ -257,7 +270,12 @@ fn window_config(
     }
     config.visible = true;
     config.focus = false;
-    if let Some((area, scale)) = work_area {
+    if off_screen {
+        // Else Windows brings it to the front when the owner closes the window in front.
+        config.focusable = false;
+        config.center = false;
+        (config.x, config.y) = (Some(OFF_SCREEN.0), Some(OFF_SCREEN.1));
+    } else if let Some((area, scale)) = work_area {
         let left = f64::from(area.position.x) / scale;
         let top = f64::from(area.position.y) / scale;
         let right = left + f64::from(area.size.width) / scale;
@@ -446,7 +464,13 @@ fn main() {
                 .ok()
                 .flatten()
                 .map(|monitor| (*monitor.work_area(), monitor.scale_factor()));
-            let config = window_config(configured, no_focus(), taking_over.is_some(), work_area);
+            let config = window_config(
+                configured,
+                no_focus(),
+                off_screen(),
+                taking_over.is_some(),
+                work_area,
+            );
             let own = own_page(
                 tauri::is_dev(),
                 app.config().build.dev_url.as_ref(),
@@ -522,6 +546,7 @@ mod tests {
             base.clone(),
             false,
             false,
+            false,
             Some((area(0, 0, 2560, 1392), 1.5)),
         );
         assert_eq!(
@@ -536,12 +561,12 @@ mod tests {
     #[test]
     fn a_window_taking_over_is_not_made_maximized() {
         let base = configured();
-        assert_eq!(window_config(base.clone(), false, true, None), base);
+        assert_eq!(window_config(base.clone(), false, false, true, None), base);
     }
 
     #[test]
     fn a_no_focus_run_is_never_maximized() {
-        assert!(!window_config(configured(), true, false, None).maximized);
+        assert!(!window_config(configured(), true, false, false, None).maximized);
     }
 
     #[test]
@@ -549,6 +574,7 @@ mod tests {
         let config = window_config(
             configured(),
             true,
+            false,
             false,
             Some((area(0, 0, 2560, 1392), 1.5)),
         );
@@ -558,10 +584,22 @@ mod tests {
     }
 
     #[test]
+    fn an_off_screen_run_lies_beyond_every_screen_also_after_an_update() {
+        let work_area = Some((area(-2560, 0, 2560, 1392), 1.5));
+        for taking_over in [false, true] {
+            let config = window_config(configured(), true, true, taking_over, work_area);
+            assert!(config.visible && !config.focus && !config.center && !config.maximized);
+            assert!(!config.focusable);
+            assert_eq!((config.x, config.y), (Some(-20_000.0), Some(100.0)));
+        }
+    }
+
+    #[test]
     fn a_window_bigger_than_the_work_area_starts_at_its_top_left() {
         let config = window_config(
             configured(),
             true,
+            false,
             false,
             Some((area(0, 48, 1920, 1032), 1.75)),
         );
@@ -634,7 +672,7 @@ mod tests {
 
     #[test]
     fn without_a_main_screen_a_no_focus_window_is_still_unfocused_and_centred() {
-        let config = window_config(configured(), true, false, None);
+        let config = window_config(configured(), true, false, false, None);
         assert!(config.visible && !config.focus && config.center);
         assert_eq!((config.x, config.y), (None, None));
     }

@@ -173,6 +173,7 @@ export function launch(layout, port, env = {}) {
       FERESA_DATA_DIR: layout.dataDir,
       FERESA_BACKUP_DIR: layout.backupDir,
       FERESA_NO_FOCUS: "1",
+      FERESA_OFF_SCREEN: "1",
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
       ...env,
     },
