@@ -51,6 +51,10 @@ function createTauriBrowser(): BrowserShell {
     forgetDownloads: () => command("browser_forget_downloads"),
     clearCookies: (site) => command("browser_clear_cookies", { site }),
     settle: () => command("browser_settle"),
+    address: (workdir, written) => command("browser_address", { workdir, written }),
+    use: (id, task) => command("browser_use", { id, task }),
+    rest: (id) => command("browser_rest", { id }),
+    picture: (id) => command("browser_picture", { id }),
     onState: (handler) => subscribe("feresa://browser/state", handler),
     onOpened: (handler) => subscribe("feresa://browser/opened", handler),
     onClosed: (handler) => subscribe("feresa://browser/closed", handler),
@@ -60,6 +64,7 @@ function createTauriBrowser(): BrowserShell {
     onAskGone: (handler) => subscribe("feresa://browser/ask_gone", handler),
     onDownload: (handler) => subscribe("feresa://browser/download", handler),
     onNotice: (handler) => subscribe("feresa://browser/notice", handler),
+    onPicture: (handler) => subscribe("feresa://browser/picture", handler),
   };
 }
 

@@ -171,10 +171,12 @@ impl Pages {
         by_owner: bool,
         answer: Box<dyn FnOnce(bool)>,
     ) {
-        if !self.pages.contains_key(id) {
+        let Some(page) = self.pages.get_mut(id) else {
             return;
-        }
+        };
         if let Some(ask) = self.asks.add(id, site, wish, by_owner, answer) {
+            page.work
+                .note("The page asks for something only the owner can allow, on its tab.".into());
             tell(&self.app, ASK_EVENT, ask);
         }
     }

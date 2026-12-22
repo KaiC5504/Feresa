@@ -269,6 +269,12 @@ impl Pages {
         };
         if self.downloads.start(&id, start) {
             let name = proposed.file_name().unwrap_or_default();
+            let shown = opener.as_deref().unwrap_or(host);
+            if let Some(page) = self.pages.get_mut(shown) {
+                let (name, folder) = (name.display(), folder.display());
+                page.work
+                    .note(format!("It started a download: {name}, into {folder}."));
+            }
             self.name_download(id, folder, name.to_string_lossy().into(), starting);
         } else {
             self.notice_now_and_then(TOO_MANY.into());

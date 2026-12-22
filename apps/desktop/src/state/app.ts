@@ -181,6 +181,8 @@ export interface AppState {
   openPage(sessionId: string, address?: string, opts?: { id?: string; behind?: boolean; after?: string }): string;
   /** A page open as a tab in any session, as remembered. */
   page(id: string): { sessionId: string; url: string; title: string } | undefined;
+  /** The pages open as tabs in one session. */
+  pagesOf(sessionId: string): { id: string; url: string; title: string }[];
   /** Whether the page is still a tab of a session that is not archived. */
   hasPage(id: string): boolean;
   setPage(id: string, change: { url?: string; title?: string }): void;
@@ -1356,6 +1358,7 @@ export function createAppState(
     },
 
     page: tabMemory.page,
+    pagesOf: (sessionId) => tabMemory.entry(sessionId)?.pages ?? [],
     hasPage,
 
     setPage(id, { url, title }) {

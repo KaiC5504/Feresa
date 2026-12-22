@@ -8,6 +8,7 @@ mod saving;
 mod starting;
 mod telling;
 mod turns;
+mod working;
 
 #[cfg(test)]
 pub use turns::is_held;
@@ -41,7 +42,7 @@ use super::view::Name;
 use super::zoom::{self, Zooms};
 use super::{
     CLOSED_EVENT, KEY_EVENT, Matches, OPENED_EVENT, OpenedPage, PageAction, PageKey, address, cdp,
-    page_text, tell, tell_notice, view, watch,
+    claude, page_text, tell, tell_notice, view, watch,
 };
 
 const FIND_WITHIN: Duration = Duration::from_secs(1);
@@ -88,6 +89,8 @@ pub struct Pages {
     ending: Option<Process>,
     pages: HashMap<String, Page>,
     front: Option<String>,
+    /// The one the interface wants pictures of.
+    pictured: Option<String>,
     area: Option<Rounded>,
     /// The window's size when `area` was given, in CSS pixels.
     window: (f64, f64),
@@ -140,6 +143,7 @@ impl Pages {
             ending: None,
             pages: HashMap::new(),
             front: None,
+            pictured: None,
             area: None,
             window: (0.0, 0.0),
             holes: Vec::new(),
@@ -167,6 +171,10 @@ impl Pages {
             Browser::On { keeper, .. } => Some(keeper.webview()),
             _ => None,
         }
+    }
+
+    pub fn page(&mut self, id: &str) -> Option<&mut Page> {
+        self.pages.get_mut(id)
     }
 
     pub fn core(&self, id: &str) -> Option<ICoreWebView2> {
@@ -352,6 +360,12 @@ impl Pages {
             url: page.url(),
             behind,
         };
+        if let Some(opener) = page.opener.as_ref().and_then(|id| self.pages.get_mut(id)) {
+            let name = claude::name_of(&id);
+            opener
+                .work
+                .note(format!("It opened a new page, {name}: {}", opened.url));
+        }
         self.pages.insert(id.clone(), page);
         tell(&self.app, OPENED_EVENT, opened);
         self.refresh(&id);

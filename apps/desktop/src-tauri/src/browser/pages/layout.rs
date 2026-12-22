@@ -21,6 +21,14 @@ use crate::browser::cdp;
 use crate::browser::main_thread::{Reply, after};
 
 const STILL_WITHIN: Duration = Duration::from_millis(300);
+/// For a page Claude opened before the owner had any page in view.
+const NO_AREA_YET: Rounded = Rounded {
+    x: 0.0,
+    y: 0.0,
+    width: 1280.0,
+    height: 800.0,
+    radius: 0.0,
+};
 
 impl Pages {
     pub fn place(&mut self, id: Option<String>, area: Option<Rounded>) {
@@ -88,7 +96,8 @@ impl Pages {
         }
     }
 
-    /// Puts the page in front in its area and hides every other.
+    /// Puts the page in front in its area and hides every other, those Claude works in only from
+    /// sight.
     pub(super) fn lay_out(&mut self) {
         let window = self.main_window();
         let is_shown = window.as_ref().is_some_and(|window| {
@@ -106,23 +115,33 @@ impl Pages {
             }
         }
         // After the new one is up, or the interface would show for a moment between them.
-        let hidden: Vec<String> = self
-            .pages
-            .iter()
-            .filter(|(id, page)| page.visible && Some(*id) != front.as_ref())
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in hidden {
-            if let Some(page) = self.pages.get_mut(&id) {
+        let area = self
+            .area
+            .filter(|area| area.width > 0.0 && area.height > 0.0);
+        let others = self.pages.iter_mut();
+        let others = others.filter(|(id, _)| Some(*id) != front.as_ref());
+        let mut hidden = Vec::new();
+        for (id, page) in others {
+            let to_look = page.is_seen || !page.work.is_on;
+            if page.work.is_on {
+                page.work_unseen(&area.unwrap_or(NO_AREA_YET), scale.unwrap_or(1.0));
+            } else if page.visible {
                 page.hide();
+            } else {
+                continue;
             }
+            if to_look {
+                hidden.push(id.clone());
+            }
+        }
+        for id in hidden {
             // What was typed last must be known before an update looks.
             self.look(&id);
         }
     }
 
     fn is_in_front(&self, id: &str) -> bool {
-        self.front.as_deref() == Some(id) && self.pages.get(id).is_some_and(|page| page.visible)
+        self.front.as_deref() == Some(id) && self.pages.get(id).is_some_and(|page| page.is_seen)
     }
 
     fn feresa_is_in_front(&self) -> bool {

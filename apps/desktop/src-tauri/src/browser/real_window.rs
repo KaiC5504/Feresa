@@ -3,6 +3,7 @@
 //! `$env:FERESA_STEP="files,window"` runs only those steps; `window` needs the page of `files`.
 
 mod asks_and_downloads;
+mod claude;
 mod listener;
 mod saves;
 mod started;
@@ -323,6 +324,7 @@ fn answer(mut stream: std::net::TcpStream, port: u16) {
         "/sandboxed" => (vec![], format!("<iframe src='http://localhost:{port}/framed'></iframe>")),
         "/nosy" => (vec![], "<title>/nosy</title><script>scrollTo = () => { document.title = 'saw it' }</script><div style='height:5000px'>".into()),
         path if path.starts_with("/borrows?") => (vec![], format!("<title>borrows</title><body style='margin:0'><img src='{}' style='display:block;width:100px;height:100px'>", &path[9..])),
+        "/shop" => (vec![], claude::SHOP.into()),
         "/long" => (vec![], "<p>word</p><div style='height:5000px'>a word, words</div>".into()),
         _ => (vec![], format!("<title>{path}</title>word")),
     };
@@ -431,6 +433,7 @@ pub fn in_a_real_window(
         ASK_EVENT,
         ASK_GONE_EVENT,
         DOWNLOAD_EVENT,
+        PICTURE_EVENT,
     ] {
         let told = told.clone();
         app.listen_any(event, move |payload| {
@@ -489,6 +492,7 @@ fn every_step(real: &Real, folder: &Path) {
             ("keys", keys_and_presses),
             ("holds", what_an_update_waits_for),
             ("zoom", zoom_find_and_scroll),
+            ("claude", claude::works_in_pages),
         ],
         &strain::STEPS,
         &[("sign-ins", sign_ins_last), ("dies", pages_that_die)],

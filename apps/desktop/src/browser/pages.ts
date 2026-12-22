@@ -319,7 +319,9 @@ export function createPages(shell: BrowserShell | undefined, state: AppState, ha
       shell.onOpened(({ id, opener, url, behind }) => {
         const from = state.page(opener);
         if (from === undefined) return quietly(shell.close(id));
-        const inView = front() === opener;
+        // The owner may be looking on, and stays with the page Claude opened it from.
+        const isClaudes = states()[opener]?.holds === "claude";
+        const inView = front() === opener && !isClaudes;
         batch(() => {
           setLife(id, "open");
           // Until the shell says otherwise: it may be a sign-in, and an update would end it.
@@ -387,6 +389,18 @@ export function createPages(shell: BrowserShell | undefined, state: AppState, ha
     /** Loads what was typed, an address or words to search for, and hands the page the keyboard. */
     go,
     act,
+    /** Loads an address for Claude, in front or not, and leaves the keyboard where it is. */
+    async load(id: string, address: string) {
+      if (shell === undefined) return;
+      if (!made().has(id) || problem(id) !== undefined) await open(shell, id, address, false);
+      else if (await ready(id)) await shell.open(id, address);
+    },
+    /** Loads a remembered page that has not been shown yet. */
+    async wake(id: string) {
+      const address = state.page(id)?.url;
+      if (shell !== undefined && address && !made().has(id)) await open(shell, id, address, false);
+      else await ready(id);
+    },
     focusFront,
     takeKeyboard,
     focused,

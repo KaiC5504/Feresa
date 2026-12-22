@@ -1,0 +1,11 @@
+{
+  "method": "browser.answer",
+  "params": {
+    "id": 4,
+    "answer": {
+      "text": "The owner has this page.",
+      "failed": true
+    }
+  },
+  "result": {}
+}

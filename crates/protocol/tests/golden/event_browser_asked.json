@@ -1,0 +1,12 @@
+{
+  "event": "browser.asked",
+  "data": {
+    "id": 4,
+    "thread_id": "t1",
+    "session_id": "s1",
+    "task": {
+      "tool": "open",
+      "url": "localhost:5173"
+    }
+  }
+}

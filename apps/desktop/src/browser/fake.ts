@@ -13,6 +13,7 @@ export type FakeBrowser = BrowserShell & {
     askGone(ask: number): void;
     download(download: Download): void;
     notice(text: string): void;
+    picture(picture: { id: string; data: string }): void;
   };
 };
 
@@ -56,6 +57,7 @@ export function createFakeBrowser(files: Record<string, string> = {}): FakeBrows
   const askGone = channel<number>();
   const download = channel<Download>();
   const notice = channel<string>();
+  const picture = channel<{ id: string; data: string }>();
 
   const open = new Set<string>();
   const unfinished = new Map<string, Download>();
@@ -87,6 +89,7 @@ export function createFakeBrowser(files: Record<string, string> = {}): FakeBrows
         download.emit(told);
       },
       notice: notice.emit,
+      picture: picture.emit,
     },
     async open(...args) {
       calls.push(["open", ...args]);
@@ -154,6 +157,20 @@ export function createFakeBrowser(files: Record<string, string> = {}): FakeBrows
       calls.push(["settle"]);
       return {};
     },
+    async address(...args) {
+      calls.push(["address", ...args]);
+      return args[1];
+    },
+    async use(...args) {
+      calls.push(["use", ...args]);
+      return { text: `Did ${args[1].tool}.\nPage ${args[0].slice(-4)}` };
+    },
+    async rest(...args) {
+      calls.push(["rest", ...args]);
+    },
+    async picture(...args) {
+      calls.push(["picture", ...args]);
+    },
     onState: state.on,
     onOpened: opened.on,
     onClosed: closed.on,
@@ -163,5 +180,6 @@ export function createFakeBrowser(files: Record<string, string> = {}): FakeBrows
     onAskGone: askGone.on,
     onDownload: download.on,
     onNotice: notice.on,
+    onPicture: picture.on,
   };
 }

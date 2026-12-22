@@ -37,6 +37,7 @@ pub struct Cut {
     height: i32,
     corner: i32,
     holes: Vec<(RECT, i32)>,
+    is_unseen: bool,
 }
 
 impl Cut {
@@ -60,14 +61,26 @@ impl Cut {
             height: page.bottom - page.top,
             corner: radius(area),
             holes: holes.iter().filter_map(over).collect(),
+            is_unseen: false,
+        }
+    }
+
+    /// Nothing of the page is left on the screen, while the browser goes on painting it.
+    pub fn unseen(area: &Rounded, scale: f64) -> Self {
+        Self {
+            is_unseen: true,
+            ..Self::new(area, &[], scale)
         }
     }
 
     fn is_whole(&self) -> bool {
-        self.corner == 0 && self.holes.is_empty()
+        self.corner == 0 && self.holes.is_empty() && !self.is_unseen
     }
 
     fn region(&self) -> HRGN {
+        if self.is_unseen {
+            return round_region(&RECT::default(), 0);
+        }
         // Starting above the page keeps its top corners square.
         let page = RECT {
             left: 0,

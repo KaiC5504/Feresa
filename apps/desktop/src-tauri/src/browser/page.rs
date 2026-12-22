@@ -16,6 +16,7 @@ use wry::dpi::{PhysicalPosition, PhysicalSize};
 use wry::{Rect, WebView, WebViewExtWindows};
 
 use super::area::{Cut, Rounded};
+use super::claude::Work;
 use super::cookies::is_same_site;
 use super::files::Servers;
 use super::find::Finder;
@@ -111,7 +112,11 @@ pub struct Page {
     /// The sessions of its frames that run in processes of their own.
     pub frames: Vec<String>,
     pub finder: Option<Finder>,
+    /// The browser paints it, also while Claude works in it and nobody sees it.
     pub visible: bool,
+    /// It is where the owner can see it.
+    pub is_seen: bool,
+    pub work: Work,
     hidden_since: Option<Instant>,
     laid: Option<(windows::Win32::Foundation::RECT, Cut)>,
     /// As the interface last heard it.
@@ -245,6 +250,7 @@ impl Page {
             is_error_page || is_refused
         };
         self.watched = Watched::default();
+        self.work.new_document();
         if is_error_page {
             // Nothing more comes, and the word that it ended can stay away on a busy computer.
             self.navigation = None;
@@ -358,6 +364,8 @@ impl Page {
         self.frames.clear();
         self.navigation = None;
         self.visible = false;
+        self.is_seen = false;
+        self.work.lose_view();
         self.laid = None;
         self.looking = None;
         self.scroll_to = Some(self.scroll());
@@ -383,11 +391,16 @@ impl Page {
             return None;
         }
         first_reason(
+            self.work.is_on,
             self.downloading,
             self.watched.playing || self.is_playing_sound(),
             self.watched.typed,
             opener_is_open,
         )
+    }
+
+    pub fn is_loading(&self) -> bool {
+        self.navigation.is_some()
     }
 
     pub fn is_playing_sound(&self) -> bool {
@@ -420,7 +433,7 @@ impl Page {
             url: told(self.address_of(source)),
             title: short(title, MAX_TITLE),
             icon: self.icon.clone(),
-            loading: self.navigation.is_some(),
+            loading: self.is_loading(),
             can_go_back: is(|core, to| unsafe { core.CanGoBack(to) }),
             can_go_forward: is(|core, to| unsafe { core.CanGoForward(to) }),
             zoom,
@@ -460,13 +473,29 @@ impl Page {
         }
     }
 
-    /// True when it was hidden until now.
+    /// True when the owner could not see it until now.
     pub fn show(&mut self, area: &Rounded, holes: &[Rounded], scale: f64) -> bool {
+        self.lay(area, Cut::new(area, holes, scale), scale);
+        let is_new = self.visible && !self.is_seen;
+        if is_new && let Some(view) = &self.view {
+            let raise = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+            let _ = unsafe { SetWindowPos(view.hwnd(), Some(HWND_TOP), 0, 0, 0, 0, raise) };
+            self.is_seen = true;
+        }
+        is_new
+    }
+
+    /// Out of the owner's sight, yet as live as in front: a hidden page paints nothing.
+    pub fn work_unseen(&mut self, area: &Rounded, scale: f64) {
+        self.lay(area, Cut::unseen(area, scale), scale);
+        self.is_seen = false;
+    }
+
+    fn lay(&mut self, area: &Rounded, cut: Cut, scale: f64) {
         let Some(view) = &self.view else {
-            return false;
+            return;
         };
         let at = area.in_pixels(scale);
-        let cut = Cut::new(area, holes, scale);
         let laid = self.laid.as_ref();
         if laid.is_none_or(|(was, _)| *was != at) {
             let _ = view.set_bounds(Rect {
@@ -480,14 +509,10 @@ impl Page {
         self.laid = Some((at, cut));
         if !self.visible {
             let _ = view.set_visible(true);
-            let raise = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
-            let _ = unsafe { SetWindowPos(view.hwnd(), Some(HWND_TOP), 0, 0, 0, 0, raise) };
             self.moved();
             self.visible = true;
             self.hidden_since = None;
-            return true;
         }
-        false
     }
 
     pub fn hide(&mut self) {
@@ -495,6 +520,7 @@ impl Page {
             let _ = view.set_visible(false);
         }
         self.visible = false;
+        self.is_seen = false;
         self.hidden_since = Some(Instant::now());
     }
 
@@ -586,12 +612,14 @@ fn short(mut text: String, most: usize) -> String {
 }
 
 fn first_reason(
+    claude: bool,
     downloading: bool,
     playing: bool,
     typed: bool,
     opener_is_open: bool,
 ) -> Option<Holds> {
     let reasons = [
+        (claude, Holds::Claude),
         (downloading, Holds::Downloading),
         (playing, Holds::Playing),
         (typed, Holds::Typed),
@@ -609,13 +637,22 @@ mod tests {
     #[test]
     fn a_page_with_two_reasons_reports_the_first() {
         assert_eq!(
-            first_reason(true, true, true, true),
-            Some(Holds::Downloading)
+            first_reason(true, true, true, true, true),
+            Some(Holds::Claude)
         );
-        assert_eq!(first_reason(false, true, true, true), Some(Holds::Playing));
-        assert_eq!(first_reason(false, false, true, true), Some(Holds::Typed));
-        assert_eq!(first_reason(false, false, false, true), Some(Holds::Popup));
-        assert_eq!(first_reason(false, false, false, false), None);
+        for (reasons, first) in [
+            ([true, true, true, true], Some(Holds::Downloading)),
+            ([false, true, true, true], Some(Holds::Playing)),
+            ([false, false, true, true], Some(Holds::Typed)),
+            ([false, false, false, true], Some(Holds::Popup)),
+            ([false; 4], None),
+        ] {
+            let [downloading, playing, typed, opener] = reasons;
+            assert_eq!(
+                first_reason(false, downloading, playing, typed, opener),
+                first
+            );
+        }
     }
 
     #[test]

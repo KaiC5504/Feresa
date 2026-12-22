@@ -5,6 +5,7 @@ mod answer;
 mod area;
 mod asks;
 mod cdp;
+pub mod claude;
 mod container;
 mod cookies;
 mod downloads;
@@ -49,6 +50,7 @@ const NOTICE_EVENT: &str = "feresa://browser/notice";
 const ASK_EVENT: &str = "feresa://browser/ask";
 const ASK_GONE_EVENT: &str = "feresa://browser/ask_gone";
 const DOWNLOAD_EVENT: &str = "feresa://browser/download";
+const PICTURE_EVENT: &str = "feresa://browser/picture";
 
 const CLOSED: &str = "The page is closed.";
 
@@ -56,6 +58,7 @@ const CLOSED: &str = "The page is closed.";
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Holds {
+    Claude,
     Downloading,
     Playing,
     Typed,
@@ -87,6 +90,13 @@ struct OpenedPage {
     opener: String,
     url: String,
     behind: bool,
+}
+
+#[derive(Clone, Serialize)]
+struct PagePicture {
+    id: String,
+    /// A JPEG in base64.
+    data: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]

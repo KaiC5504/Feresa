@@ -1,7 +1,9 @@
 import { createEffect, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { ClaudeMark } from "../chat/ClaudeMark";
 import { Button } from "../ui/Button";
 import { Icon, type IconName } from "../ui/Icon";
 import type { Browsing } from "./browsing";
+import type { ClaudePages, ClaudeWork } from "./claude";
 import { DownloadRow } from "./DownloadRow";
 import { goesOn, type ListedDownload } from "./downloads";
 import type { PageAsk, SitePermission } from "./shell";
@@ -102,8 +104,8 @@ function isIn(card: HTMLElement, { clientX, clientY }: PointerEvent): boolean {
   return clientX >= x && clientX < x + width && clientY >= y && clientY < y + height;
 }
 
-/** What floats over the page at its top right: Find, then questions, then downloads. */
-export function Cards(props: { page: string; browsing: Browsing }) {
+/** What floats over the page at its top right: Claude at work, then Find, then questions, then downloads. */
+export function Cards(props: { page: string; browsing: Browsing; claude: ClaudePages }) {
   const asks = () => props.browsing.asksOf(props.page).slice(0, MOST_ASKS);
   const downloads = () => props.browsing.downloads;
   const more = () => downloads().cards().length - MOST_DOWNLOADS;
@@ -128,6 +130,9 @@ export function Cards(props: { page: string; browsing: Browsing }) {
   const hold = createHolds(() => column);
   return (
     <div class="page-notes" ref={column}>
+      <Show when={!covered() && props.claude.workIn(props.page)}>
+        {(work) => <WorkCard work={work()} hold={hold} claude={props.claude} />}
+      </Show>
       <Show when={props.browsing.find.shown()}>
         <FindCard hold={hold} browsing={props.browsing} />
       </Show>
@@ -177,6 +182,34 @@ function IconButton(props: { icon: IconName; label: string; keys?: string; onCli
     >
       <Icon name={props.icon} />
     </button>
+  );
+}
+
+function WorkCard(props: { work: ClaudeWork; hold: Hold; claude: ClaudePages }) {
+  return (
+    <div ref={(card) => props.hold(card)} class="popover page-note" role="group" aria-label="Claude on this page">
+      <ClaudeMark size={16} />
+      <span class="page-note-what" title={props.work.what}>
+        {props.work.what}
+      </span>
+      <Show
+        when={props.work.taken}
+        fallback={
+          <Button size="sm" onClick={() => props.claude.takeOver(props.work.page)}>
+            Take over
+          </Button>
+        }
+      >
+        <Button size="sm" kind="primary" onClick={() => props.claude.giveBack(props.work.page)}>
+          Give back
+        </Button>
+      </Show>
+      <Show when={!props.work.over}>
+        <Button size="sm" onClick={() => props.claude.stop(props.work)}>
+          Stop
+        </Button>
+      </Show>
+    </div>
   );
 }
 

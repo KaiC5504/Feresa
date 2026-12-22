@@ -35,7 +35,7 @@ const LOOK: &str = r#"(() => {
   };
 })()"#;
 
-const WORLD: &str = "feresa";
+pub const WORLD: &str = "feresa";
 
 #[derive(Clone, Copy, Debug, Default, Deserialize)]
 pub struct Watched {
@@ -71,6 +71,24 @@ pub fn look(view: &ICoreWebView2, frames: &[String], then: impl FnOnce(Option<Wa
     });
     for session in [""].into_iter().chain(frames.iter().map(String::as_str)) {
         look_in(view, session, &sum, &done);
+    }
+}
+
+const CLAUDE_BEGINS: &str = "if (globalThis.feresa) feresa.before = new Set(feresa.typed); 0";
+const CLAUDE_ENDS: &str = "for (const field of globalThis.feresa?.typed ?? []) \
+    if (!feresa.before?.has(field)) feresa.typed.delete(field); 0";
+
+/// Around what Claude does in a page: what it types is no reason for an update to wait.
+pub fn claude_types(
+    view: &ICoreWebView2,
+    frames: &[String],
+    begins: bool,
+    then: impl FnOnce() + 'static,
+) {
+    let script = if begins { CLAUDE_BEGINS } else { CLAUDE_ENDS };
+    let done = Last::new(then);
+    for session in [""].into_iter().chain(frames.iter().map(String::as_str)) {
+        in_frames(view, session, script, |_, _| (), &done);
     }
 }
 

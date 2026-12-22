@@ -979,6 +979,8 @@ export function createFakeConnection(seed: {
       if (url === undefined) downloads = [];
       return {};
     },
+    "browser.serve": () => ({}),
+    "browser.answer": () => ({}),
     "browser.bookmarks": () => bookmarks,
     "browser.set_bookmark": ({ url, title, on }) => {
       if (!on) bookmarks = bookmarks.filter((b) => b.url !== url);

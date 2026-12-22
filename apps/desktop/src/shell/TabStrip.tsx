@@ -14,6 +14,7 @@ export function TabStrip(props: {
     badge?: number;
     status?: TabStatus;
     unread?: boolean;
+    /** Claude's own chat, or a page it is at work in. */
     claude?: boolean;
     /** The device its session has moved to, in place of the status. */
     device?: DeviceKind;

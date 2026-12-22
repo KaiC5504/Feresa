@@ -57,6 +57,7 @@ const TALLIES = {
   web: { icon: "globe", one: "looked at 1 web page", many: (n) => `looked at ${n} web pages` },
   issue: { icon: "dot", one: "posted 1 issue", many: (n) => `posted ${n} issues` },
   draft: { icon: "edit", one: "changed 1 draft", many: (n) => `changed ${n} drafts` },
+  browser: { icon: "globe", one: "used the browser 1 time", many: (n) => `used the browser ${n} times` },
   mcp: { icon: "plug", one: "used 1 MCP tool", many: (n) => `used ${n} MCP tools` },
   tool: { icon: "tool", one: "used 1 tool", many: (n) => `used ${n} tools` },
   message: { icon: "send", one: "messaged 1 agent", many: (n) => `messaged ${n} agents` },
@@ -67,10 +68,11 @@ const TALLIES = {
 
 type TallyName = keyof typeof TALLIES;
 
-// The titles the core gives Claude's calls to Feresa's own post_issue and update_draft_issue.
-const DRAFT_STEPS = new Map<string, { tally: TallyName; doing: string }>([
+// The titles the core gives Claude's calls to Feresa's own tools.
+const OWN_STEPS = new Map<string, { tally: TallyName; doing: string }>([
   ["Posted issue", { tally: "issue", doing: "posting an issue" }],
   ["Changed a draft", { tally: "draft", doing: "changing a draft" }],
+  ["Browser", { tally: "browser", doing: "using the browser" }],
 ]);
 
 function tallyOf(body: ItemBody): TallyName | undefined {
@@ -82,7 +84,7 @@ function tallyOf(body: ItemBody): TallyName | undefined {
     case "todo":
       return "plan";
     case "tool_step":
-      if (DRAFT_STEPS.has(body.title)) return DRAFT_STEPS.get(body.title)!.tally;
+      if (OWN_STEPS.has(body.title)) return OWN_STEPS.get(body.title)!.tally;
       switch (body.kind) {
         case "command":
           return "command";
@@ -116,7 +118,7 @@ export function running(body: ItemBody): string | undefined {
       return body.status === "running" && !body.background ? `running ${body.label}` : undefined;
     case "tool_step": {
       if (body.status !== "running" && body.status !== "pending") return undefined;
-      if (DRAFT_STEPS.has(body.title)) return DRAFT_STEPS.get(body.title)!.doing;
+      if (OWN_STEPS.has(body.title)) return OWN_STEPS.get(body.title)!.doing;
       const what = body.kind === "command" ? (body.detail ?? body.title) : body.title;
       return `running ${what.split("\n")[0]}`;
     }

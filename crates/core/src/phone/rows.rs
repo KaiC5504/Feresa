@@ -156,6 +156,7 @@ enum Tally {
     Web,
     Issue,
     Draft,
+    Browser,
     Mcp,
     Tool,
     Message,
@@ -164,9 +165,10 @@ enum Tally {
     Plan,
 }
 
-// The titles the core gives Claude's calls to Feresa's own post_issue and update_draft_issue.
+// The titles the core gives Claude's calls to Feresa's own tools.
 const POSTED: &str = "Posted issue";
 const DRAFTED: &str = "Changed a draft";
+const BROWSED: &str = "Browser";
 
 fn tally(body: &ItemBody) -> Option<Tally> {
     Some(match body {
@@ -176,6 +178,7 @@ fn tally(body: &ItemBody) -> Option<Tally> {
         ItemBody::ToolStep(step) => match (step.title.as_str(), step.kind) {
             (POSTED, _) => Tally::Issue,
             (DRAFTED, _) => Tally::Draft,
+            (BROWSED, ToolKind::Mcp) => Tally::Browser,
             (_, ToolKind::Command) => Tally::Command,
             (_, ToolKind::Read) => Tally::Read,
             (_, ToolKind::Edit | ToolKind::Write) => Tally::Edit,
@@ -198,6 +201,7 @@ fn counted(tally: Tally, n: usize) -> String {
         Tally::Web => ("looked at", "web page", "web pages"),
         Tally::Issue => ("posted", "issue", "issues"),
         Tally::Draft => ("changed", "draft", "drafts"),
+        Tally::Browser => ("used the browser", "time", "times"),
         Tally::Mcp => ("used", "MCP tool", "MCP tools"),
         Tally::Tool => ("used", "tool", "tools"),
         Tally::Message => ("messaged", "agent", "agents"),
@@ -250,6 +254,7 @@ fn running(body: &ItemBody) -> Option<String> {
         ItemBody::ToolStep(step) if is_running(step) => Some(match step.title.as_str() {
             POSTED => "posting an issue".into(),
             DRAFTED => "changing a draft".into(),
+            BROWSED => "using the browser".into(),
             title => format!("running {}", first_line(command(step).unwrap_or(title))),
         }),
         _ => None,

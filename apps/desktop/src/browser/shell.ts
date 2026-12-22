@@ -1,3 +1,5 @@
+import type { PageTask } from "../protocol/PageTask";
+
 /** CSS pixels from the window's top left. */
 export type Rect = { x: number; y: number; width: number; height: number };
 /** `radius` rounds the page's two bottom corners, which would cover the island's own. */
@@ -21,8 +23,11 @@ export type PageState = {
   /** An error page shows instead of its address. */
   failed?: true;
   /** Why an update must wait for it: not sent once its process has died, but kept while it only hangs. */
-  holds?: "typed" | "playing" | "downloading" | "popup";
+  holds?: "claude" | "typed" | "playing" | "downloading" | "popup";
 };
+
+/** A JPEG in base64, and the size Claude gives its places in. */
+export type PagePicture = { data: string; width: number; height: number };
 
 export type PageAction =
   | "back"
@@ -98,6 +103,14 @@ export interface BrowserShell {
   clearCookies(site: string | null): Promise<void>;
   /** Scroll positions, for the window an update starts; also saves the sign-ins. */
   settle(): Promise<Record<string, number>>;
+  /** The address of what Claude wants to open; refused when a chat may not open it. */
+  address(workdir: string, written: string): Promise<string>;
+  /** Does one thing for Claude in an open page, which stays live from then on, in view or not. */
+  use(id: string, task: PageTask): Promise<{ text: string; picture?: PagePicture }>;
+  /** Claude has finished with the page. */
+  rest(id: string): Promise<void>;
+  /** Sends pictures of this one page while Claude uses it, a few a second. */
+  picture(id: string | null): Promise<void>;
   onState(handler: (state: PageState) => void): () => void;
   /** The shell makes a pop-up's id, unique across restarts; the interface makes every other page's. */
   onOpened(handler: (page: OpenedPage) => void): () => void;
@@ -111,4 +124,6 @@ export interface BrowserShell {
   onAskGone(handler: (ask: number) => void): () => void;
   onDownload(handler: (download: Download) => void): () => void;
   onNotice(handler: (text: string) => void): () => void;
+  /** `data` is a JPEG in base64. */
+  onPicture(handler: (picture: { id: string; data: string }) => void): () => void;
 }
