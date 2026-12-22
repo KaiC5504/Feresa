@@ -414,6 +414,8 @@ pub fn in_a_real_window(
     // Off the owner's screen.
     .position(-20_000.0, 100.0)
     .focused(false)
+    // Else Windows brings it to the front when the owner closes the window in front.
+    .focusable(false)
     .data_directory(data.join("webview"))
     .build()
     .unwrap();
