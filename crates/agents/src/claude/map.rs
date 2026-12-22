@@ -58,6 +58,8 @@ pub enum Effect {
     Context(Option<ContextReport>),
     /// The version of Claude Code running, from its reply to initialize.
     Program(String),
+    /// The slash commands Claude Code just listed, also when they are the ones it listed before.
+    Commands(Vec<SlashCommand>),
 }
 
 /// What a request this side sent asked for, so its reply can be put to use.
@@ -1218,6 +1220,7 @@ impl Mapper {
                 };
                 self.notice(NoticeKind::Retry, text, at_ms, out);
             }
+            System::CommandsChanged(raw) => self.commands_listed(&raw, out),
             System::Noise => {}
             System::Unknown { subtype, .. } => unrecognised(&format!("system/{subtype}")),
         }
@@ -1406,6 +1409,7 @@ impl Mapper {
         match asked {
             HostRequest::Initialize => {
                 self.initialized(&payload);
+                self.commands_listed(&payload, out);
                 if let Some(version) = said("claude_code_version") {
                     out.push(Effect::Program(version));
                 }
@@ -1493,7 +1497,17 @@ impl Mapper {
                 }
             }
         }
-        self.meta.slash_commands = list("commands")
+        if let Some(mode) = text_field(payload, "current_permission_mode") {
+            self.set_mode(mode);
+        }
+        self.refresh_efforts();
+    }
+
+    fn commands_listed(&mut self, payload: &Value, out: &mut Vec<Effect>) {
+        let Some(listed) = payload.get("commands").and_then(Value::as_array) else {
+            return;
+        };
+        self.meta.slash_commands = listed
             .iter()
             .filter_map(|c| {
                 Some(SlashCommand {
@@ -1502,10 +1516,7 @@ impl Mapper {
                 })
             })
             .collect();
-        if let Some(mode) = text_field(payload, "current_permission_mode") {
-            self.set_mode(mode);
-        }
-        self.refresh_efforts();
+        out.push(Effect::Commands(self.meta.slash_commands.clone()));
     }
 
     fn set_mode(&mut self, mode: String) {

@@ -521,6 +521,59 @@ async fn reattach_keeps_remote_control_and_the_background_task() {
     lab.finish(second).await;
 }
 
+/// The agent's tape starts with the list it gave when it started, which another chat's may have
+/// overtaken since.
+#[tokio::test]
+async fn reattach_does_not_bring_back_the_commands_listed_long_ago() {
+    let (lab, first, mut a) = Lab::new().await;
+    let mut chat = a.open(&lab.thread).await;
+    a.send(&lab.thread, "hello").await;
+    a.until(&mut chat, |s| idle(s) && oks(s) == 1).await;
+    let sessions = a
+        .call::<SessionList>(SessionListParams { project_id: None })
+        .await
+        .unwrap();
+    let asked = ProjectCommandsParams {
+        project_id: sessions[0].project_id.clone(),
+    };
+    let listed = a.call::<ProjectCommands>(asked.clone()).await.unwrap();
+    assert!(listed.iter().any(|c| c.name == "tidy"), "{listed:?}");
+    lab.hand_over(first).await;
+
+    let newer = vec![SlashCommand {
+        name: "newer".into(),
+        description: String::new(),
+    }];
+    Connection::open(lab.dir.path().join("feresa.db"))
+        .unwrap()
+        .execute(
+            "UPDATE prefs SET json = ?1 WHERE key LIKE 'claude.commands%'",
+            [serde_json::to_string(&newer).unwrap()],
+        )
+        .unwrap();
+    let second = lab.start().await;
+    let mut b = Client::connect(&second).await;
+    let mut chat = b.open(&lab.thread).await;
+    b.send(&lab.thread, "hello again").await;
+    b.until(&mut chat, |s| idle(s) && oks(s) == 2).await;
+    let kept = b.call::<ProjectCommands>(asked.clone()).await.unwrap();
+    assert_eq!(kept, newer);
+    lab.hand_over(second).await;
+
+    // A core from before the lists were kept leaves none, and the tape's is better than none.
+    Connection::open(lab.dir.path().join("feresa.db"))
+        .unwrap()
+        .execute("DELETE FROM prefs WHERE key LIKE 'claude.commands%'", [])
+        .unwrap();
+    let third = lab.start().await;
+    let mut c = Client::connect(&third).await;
+    let mut chat = c.open(&lab.thread).await;
+    c.send(&lab.thread, "hello once more").await;
+    c.until(&mut chat, |s| idle(s) && oks(s) == 3).await;
+    assert_eq!(c.call::<ProjectCommands>(asked).await.unwrap(), listed);
+    lab.finish(third).await;
+}
+
 #[tokio::test]
 async fn reattach_during_compaction_keeps_its_card() {
     let (lab, first, mut a) = Lab::new().await;

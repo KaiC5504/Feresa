@@ -408,7 +408,10 @@ impl Fake {
         let field = |name: &str| request[name].as_str().unwrap_or_default().to_string();
         let response = match subtype {
             "initialize" => json!({
-                "commands": [],
+                "commands": [
+                    {"name": "compact", "description": "Free up context"},
+                    {"name": "tidy", "description": "A skill of this project (project)"},
+                ],
                 "agents": [],
                 "models": [{
                     "value": "default",

@@ -5,7 +5,7 @@ import { ChatView } from "./chat/ChatView";
 import { chatDraftKey, joinDrafts, returnDraft } from "./chat/drafts";
 import { openLink } from "./chat/links";
 import { LinksContext } from "./chat/linksContext";
-import { latestMeta, rememberCommands } from "./chat/metaCache";
+import { latestMeta } from "./chat/metaCache";
 import { shownPath } from "./chat/paths";
 import type { ThreadStore } from "./chat/threadStore";
 import { ConnectionContext, useConnection } from "./client/connection";
@@ -454,24 +454,6 @@ export function App(props: {
     const sessionId = state.thread(threadId)?.session_id;
     return state.sessions().find((s) => s.id === sessionId);
   };
-  createEffect(() => {
-    const store = chatStore();
-    if (store === undefined) return;
-    let seen: string | undefined;
-    createEffect(() => {
-      const thread = store.thread();
-      // A chat still being made only repeats what its start page showed.
-      if (thread === undefined || state.standIn(thread.id)) return;
-      const projectId = sessionOfThread(thread.id)?.project_id;
-      if (projectId === undefined) return;
-      const commands = store.meta().slash_commands;
-      const reported = JSON.stringify(commands);
-      if (reported === seen) return;
-      // A chat opens with what its Claude reported at some time since the chat was made, perhaps long ago.
-      rememberCommands(projectId, commands, seen === undefined ? thread.created_ms : Date.now());
-      seen = reported;
-    });
-  });
   // The tabs stay with the tab in view: kept as they were until the session's chat list is in.
   const shownTabs = createMemo<ReturnType<typeof tabItems>>((before) => {
     const tabs = state.tabsLoading();

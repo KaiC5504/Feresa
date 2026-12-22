@@ -15,9 +15,9 @@ use feresa_helper_protocol::read_tape;
 use feresa_protocol::{
     AgentKind, AlertKind, Compacted, ContextReport, Decision, Empty, FileAttachment, ImageInput,
     ImageRef, Item, ItemBody, ItemId, NoticeKind, OnSessionChanged, OnThreadAlert, OnThreadChanged,
-    OnThreadEvent, ProjectId, RpcError, SessionId, ThreadAlert, ThreadEvent, ThreadEventData,
-    ThreadId, ThreadMeta, ThreadSendResult, ThreadSnapshot, ThreadState, ThreadStatus, TurnId,
-    TurnOutcome,
+    OnThreadEvent, ProjectId, RpcError, SessionId, SlashCommand, ThreadAlert, ThreadEvent,
+    ThreadEventData, ThreadId, ThreadMeta, ThreadSendResult, ThreadSnapshot, ThreadState,
+    ThreadStatus, TurnId, TurnOutcome,
 };
 use rusqlite::Connection;
 use tokio::sync::mpsc;
@@ -369,6 +369,14 @@ impl ThreadTask {
             Output::Program(version) => Some(version.clone()),
             _ => None,
         });
+        let commands = silent.iter().rev().find_map(|output| match output {
+            Output::Commands(commands) => Some(commands.clone()),
+            _ => None,
+        });
+        if let Some(commands) = commands {
+            // Other chats may have had newer ones since.
+            self.remember_commands(commands, true).await;
+        }
         for output in silent {
             self.silent(output).await;
         }
@@ -418,7 +426,8 @@ impl ThreadTask {
             | Output::Taken(_)
             | Output::Mark(_)
             | Output::Exited(_)
-            | Output::Program(_) => {}
+            | Output::Program(_)
+            | Output::Commands(_) => {}
         }
     }
 
@@ -584,6 +593,7 @@ impl ThreadTask {
                     agent.version = Some(version);
                 }
             }
+            Some(Output::Commands(commands)) => self.remember_commands(commands, false).await,
             None => self.agent_gone(None).await,
         }
     }
@@ -1887,6 +1897,21 @@ impl ThreadTask {
             .await;
         if let Err(err) = saved {
             tracing::error!("saving the compaction's figures failed: {err:#}");
+        }
+    }
+
+    async fn remember_commands(&self, commands: Vec<SlashCommand>, long_ago: bool) {
+        if self.kind != AgentKind::Claude {
+            return;
+        }
+        let project = self.project_id.clone();
+        let saved = self
+            .core
+            .store
+            .call(move |db| prefs::remember_commands(db, &project, &commands, long_ago))
+            .await;
+        if let Err(err) = saved {
+            tracing::error!("saving the commands Claude listed failed: {err:#}");
         }
     }
 

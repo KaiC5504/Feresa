@@ -3310,7 +3310,10 @@ impl AgentDriver for GoneDriver {
                 Effect::Event(event) => Output::Event(event),
                 Effect::Session(id) => Output::AgentSession(id),
                 Effect::Taken(item_id) => Output::Taken(item_id),
-                Effect::Write(_) | Effect::Context(_) | Effect::Program(_) => continue,
+                Effect::Write(_)
+                | Effect::Context(_)
+                | Effect::Program(_)
+                | Effect::Commands(_) => continue,
             };
             output.try_send(sent).unwrap();
         }
@@ -3595,18 +3598,17 @@ async fn thread_context_answers_with_the_last_report_when_the_agent_never_does()
     let mut agent = h.agent().await;
     agent.input().await;
     turn_starts(&agent, "t1").await;
+    // Before anything is asked, so a slow machine cannot run past the time limit here.
+    agent
+        .output
+        .send(Output::Context(Some(report(200))))
+        .await
+        .unwrap();
     turn_ends(&agent, "t1").await;
-    let (asked, ()) = tokio::join!(a.call::<ThreadContext>(ask.clone()), async {
-        assert_eq!(agent.input().await, Input::ContextUsage);
-        agent
-            .output
-            .send(Output::Context(Some(report(200))))
-            .await
-            .unwrap();
-    });
-    assert_eq!(asked.unwrap(), report(200));
+    a.thread_events_until(|e| matches!(e, ThreadEvent::TurnEnded { .. }))
+        .await;
 
-    // Asked again, the agent says nothing; the last report comes back after the time limit.
+    // Asked, the agent says nothing; the last report comes back after the time limit.
     let (asked, input) = tokio::join!(a.call::<ThreadContext>(ask.clone()), agent.input());
     assert_eq!(input, Input::ContextUsage);
     assert_eq!(asked.unwrap(), report(200));
@@ -4057,6 +4059,119 @@ async fn an_agent_meta_without_models_keeps_the_known_list() {
     assert_eq!(meta.mode.as_deref(), Some("acceptEdits"));
     let snapshot = h.client().await.open(&thread_id).await;
     assert_eq!(snapshot.meta.models, listed.models);
+    h.stop().await;
+}
+
+fn command(name: &str, description: &str) -> SlashCommand {
+    SlashCommand {
+        name: name.into(),
+        description: description.into(),
+    }
+}
+
+async fn list_commands(agent: &Agent, commands: &[SlashCommand]) {
+    agent
+        .output
+        .send(Output::Commands(commands.to_vec()))
+        .await
+        .unwrap();
+}
+
+async fn commands_of(client: &mut Client, project: &ProjectId) -> Vec<SlashCommand> {
+    client
+        .call::<ProjectCommands>(ProjectCommandsParams {
+            project_id: project.clone(),
+        })
+        .await
+        .unwrap()
+}
+
+/// The core saves a report off the wire, so a test asks until it shows.
+async fn commands_become(client: &mut Client, project: &ProjectId, wanted: &[SlashCommand]) {
+    let deadline = tokio::time::Instant::now() + TIMEOUT;
+    loop {
+        let now = commands_of(client, project).await;
+        if now == wanted {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{now:?} is not {wanted:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_project_has_the_commands_claude_last_listed_in_any_of_its_chats() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let project = h.session.project_id.clone();
+    let compact = command("compact", "Free up context (keeps a summary)");
+    let mine = command("mine", "A skill of the owner's (user)");
+    let ship = command("ship", "Ship a change (project)");
+    let local = command("local", "Not shared (project, gitignored)");
+    let nested = command("nested", "In a subfolder (project:web)");
+    assert_eq!(commands_of(&mut a, &project).await, []);
+
+    // No client has either chat open.
+    let first = h.thread.id.clone();
+    let second = h.new_thread(&mut a, AgentKind::Claude).await.id;
+    a.call::<ThreadPrewarm>(ThreadPrewarmParams { thread_id: first })
+        .await
+        .unwrap();
+    let older = h.agent().await;
+    a.call::<ThreadPrewarm>(ThreadPrewarmParams { thread_id: second })
+        .await
+        .unwrap();
+    let newer = h.agent().await;
+    let all = [compact.clone(), mine.clone(), ship, local, nested];
+    list_commands(&newer, &all).await;
+    commands_become(&mut a, &project, &all).await;
+
+    // The older chat's Claude lists them after the project's own were removed.
+    let left = [compact.clone(), mine.clone()];
+    list_commands(&older, &left).await;
+    commands_become(&mut a, &project, &left).await;
+    list_commands(&newer, &all).await;
+    commands_become(&mut a, &project, &all).await;
+
+    // A project Claude has listed none in gets the ones that belong to no project.
+    let folder = tempfile::tempdir().unwrap();
+    let other = a
+        .call::<ProjectAdd>(ProjectAddParams {
+            path: folder.path().to_str().unwrap().into(),
+        })
+        .await
+        .unwrap()
+        .id;
+    assert_eq!(commands_of(&mut a, &other).await, left);
+
+    let long = command("long", &"é".repeat(1_000));
+    list_commands(&newer, &[long]).await;
+    commands_become(&mut a, &project, &[command("long", &"é".repeat(200))]).await;
+    drop((older, newer));
+
+    a.call::<ProjectRemove>(ProjectRemoveParams {
+        project_id: project.clone(),
+    })
+    .await
+    .unwrap();
+    let gone = a
+        .call::<ProjectCommands>(ProjectCommandsParams {
+            project_id: project.clone(),
+        })
+        .await;
+    assert_code(gone, ErrorCode::NotFound);
+    let db = rusqlite::Connection::open(h.dir.path().join("feresa.db")).unwrap();
+    let kept: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM prefs WHERE key LIKE ?1",
+            [format!("%{}%", project.0)],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(kept, 0, "a removed project's commands go with it");
     h.stop().await;
 }
 
