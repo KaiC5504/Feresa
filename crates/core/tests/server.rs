@@ -2375,7 +2375,9 @@ async fn core_json_says_whether_the_helper_holds_the_children() {
 async fn a_core_that_cannot_start_the_helper_runs_children_itself() {
     let dir = tempfile::tempdir().unwrap();
     let missing = dir.path().join("not here").join("feresa-helper.exe");
-    let host = open_host(helper_options(dir.path(), missing)).await;
+    let host = open_host(helper_options(dir.path(), missing))
+        .await
+        .unwrap();
     assert_eq!(host.kind(), HostKind::Local);
     let mut config = CoreConfig::new(dir.path().to_path_buf(), true);
     config.host = Some(host.clone());
@@ -2394,6 +2396,18 @@ async fn a_core_that_cannot_start_the_helper_runs_children_itself() {
     assert!(host.children().iter().any(|info| info.alive));
     drop(client);
     running.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn a_core_does_not_start_beside_a_helper_it_cannot_reach_or_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let held = std::fs::File::create(dir.path().join(feresa_helper_protocol::HELPER_LOCK)).unwrap();
+    held.lock().unwrap();
+    let missing = dir.path().join("not here").join("feresa-helper.exe");
+    let Err(err) = open_host(helper_options(dir.path(), missing)).await else {
+        panic!("the core went on beside a live helper");
+    };
+    assert!(err.to_string().contains("could not be ended"), "{err}");
 }
 
 /// A core starting beside a running one learns so before it reaches the helper, whose one

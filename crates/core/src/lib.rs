@@ -35,7 +35,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::Context;
-use feresa_agents::host::{HelperOptions, HostKind, LocalHost, ProcessHost, connect_or_start};
+use feresa_agents::host::{HelperOptions, HostKind, LocalHost, ProcessHost, take_over};
 use feresa_protocol::{PROTOCOL_VERSION, RpcError, Session, SessionId};
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, watch};
@@ -320,16 +320,15 @@ impl From<anyhow::Error> for StartError {
     }
 }
 
-/// The data folder's helper, started when none runs. A helper that cannot be reached or started
-/// leaves this core to run the children in its own process, where they end with it.
-pub async fn open_host(opts: HelperOptions) -> Arc<dyn ProcessHost> {
-    match connect_or_start(opts).await {
-        Ok(helper) => helper,
-        Err(err) => {
-            tracing::error!(
-                "cannot reach the helper, so agents and terminals run in the core: {err}"
-            );
-            LocalHost::new(None)
+/// The data folder's helper, started when none runs. With no helper to be had this core runs the
+/// children in its own process, where they end with it. It must not start while a helper it
+/// cannot reach still runs them: it would resume their chats a second time.
+pub async fn open_host(opts: HelperOptions) -> Result<Arc<dyn ProcessHost>, StartError> {
+    match take_over(opts).await.context("taking over the helper")? {
+        Some(helper) => Ok(helper),
+        None => {
+            tracing::error!("no helper can be started, so agents and terminals run in the core");
+            Ok(LocalHost::new(None))
         }
     }
 }
