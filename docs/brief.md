@@ -29,7 +29,7 @@ The owner's own words for each are in §2.
 
 ## How it is built
 
-- Three programs side by side: `feresa.exe` (Tauri 2 window, SolidJS; the crate is still `feresa-desktop`), `feresa-core.exe` (Rust; sessions, database, GitHub through `gh`), `feresa-helper.exe` (holds every `claude` process and terminal shell). Window protocol 6, database schema 12, forward only (§5). Web pages are WebView2 windows `feresa.exe` lays over its own interface; nothing of them runs before the first page (§19).
+- Three programs side by side: `feresa.exe` (Tauri 2 window, SolidJS; the crate is still `feresa-desktop`), `feresa-core.exe` (Rust; sessions, database, GitHub through `gh`), `feresa-helper.exe` (holds every `claude` process and terminal shell). Window protocol 6, database schema 13, forward only (§5). Web pages are WebView2 windows `feresa.exe` lays over its own interface; nothing of them runs before the first page (§19).
 - Paired devices talk core to core over iroh (`crates/link`), with no relay and no lookup service. Nothing is open on the network before the first Pair a device (§20).
 - The core speaks `stream-json` straight to the installed `claude` (§4). Codex will speak `codex app-server`; not built yet.
 - The iPhone app (`ios/`, SwiftUI) reaches the core over a peer-to-peer link (iroh) that its Rust library `crates/phone` holds; the two speak `crates/phone-protocol`, which only grows. No link is open until a phone is paired (§16).
