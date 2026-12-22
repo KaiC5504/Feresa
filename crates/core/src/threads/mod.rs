@@ -623,6 +623,7 @@ impl Threads {
                     name: thread.title.clone(),
                     can_wait: kind != RunningKind::Question,
                     can_stop: true,
+                    started_ms: None,
                 });
             }
             running.extend(doing.background.into_iter().map(|task| RunningThing {
@@ -635,6 +636,7 @@ impl Threads {
                 name: task.name,
                 can_wait: true,
                 can_stop: true,
+                started_ms: Some(task.started_ms),
             }));
         }
         running

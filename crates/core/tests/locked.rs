@@ -1380,14 +1380,14 @@ async fn running_lists_turns_questions_and_background_work() {
     client.send(&lab.thread, "Take your time").await;
     let asking = script.agent().await;
     asking.turn_starts().await;
-    let task = |id: &str, kind, ended| BackgroundTask {
+    let task = |id: &str, kind, started_ms, ended| BackgroundTask {
         id: id.into(),
         kind,
         name: id.into(),
         detail: None,
         by_subagent: false,
         item_id: None,
-        started_ms: 1_000,
+        started_ms,
         ended,
     };
     let done = TaskEnd {
@@ -1399,9 +1399,9 @@ async fn running_lists_turns_questions_and_background_work() {
             meta: ThreadMeta {
                 background_agents: 1,
                 background_tasks: vec![
-                    task("Look around", TaskKind::Agent, None),
-                    task("npm run dev", TaskKind::Command, None),
-                    task("Finished", TaskKind::Agent, Some(done)),
+                    task("Look around", TaskKind::Agent, 1_000, None),
+                    task("npm run dev", TaskKind::Command, 3_000, None),
+                    task("Finished", TaskKind::Agent, 1_000, Some(done)),
                 ],
                 ..ThreadMeta::default()
             },
@@ -1436,17 +1436,28 @@ async fn running_lists_turns_questions_and_background_work() {
         .await;
 
     let core = &running.core;
-    let thing = |kind, name: &str, can_wait| RunningThing {
+    let thing = |kind, name: &str, can_wait, started_ms| RunningThing {
         kind,
         name: name.into(),
         can_wait,
         can_stop: true,
+        started_ms,
     };
-    let own = thing(RunningKind::Chat, "Take your time", true);
+    let own = thing(RunningKind::Chat, "Take your time", true, None);
     let rest = [
-        thing(RunningKind::BackgroundAgent, "Look around", true),
-        thing(RunningKind::BackgroundCommand, "npm run dev", true),
-        thing(RunningKind::Question, "Ask me", false),
+        thing(
+            RunningKind::BackgroundAgent,
+            "Look around",
+            true,
+            Some(1_000),
+        ),
+        thing(
+            RunningKind::BackgroundCommand,
+            "npm run dev",
+            true,
+            Some(3_000),
+        ),
+        thing(RunningKind::Question, "Ask me", false, None),
     ];
     let all = core.threads.running(core, &lab.session, None).await;
     assert_eq!(all[0], own);
