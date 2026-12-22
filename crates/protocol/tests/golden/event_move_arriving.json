@@ -1,0 +1,13 @@
+{
+  "event": "move.changed",
+  "data": {
+    "id": "m-7d2k",
+    "session_id": "s1",
+    "device_id": "9b3e",
+    "device": "PC",
+    "phase": { "type": "handing_over" },
+    "updated_ms": 1766200000000,
+    "left_out": [],
+    "arriving": { "title": "Fix the login", "project": "Feresa", "project_id": "p1" }
+  }
+}

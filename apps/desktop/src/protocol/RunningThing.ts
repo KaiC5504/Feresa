@@ -5,4 +5,8 @@ export type RunningThing = { kind: RunningKind, name: string,
 /**
  * Whether it ends by itself.
  */
-can_wait: boolean, can_stop: boolean, };
+can_wait: boolean, can_stop: boolean, 
+/**
+ * When it started, where that is known.
+ */
+started_ms?: number, };
