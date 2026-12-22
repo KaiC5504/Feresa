@@ -1290,8 +1290,8 @@
 
 /*
  * On Files changed the files take the window's width and the height left under the head, and each
- * side scrolls inside itself, so a diff's sideways scrollbar is always in view. The head keeps its
- * column, so nothing in it moves between the page's tabs.
+ * side scrolls inside itself, so a diff's sideways scrollbar shows without scrolling to the end of
+ * the file. The head keeps its column, so nothing in it moves between the page's tabs.
  */
 .gh-on-files {
   display: flex;
@@ -1306,7 +1306,7 @@
 
 .gh-files {
   display: grid;
-  flex: 1 0 300px;
+  flex: 1 0 240px;
   grid-template-rows: minmax(0, 1fr);
   grid-template-columns: 240px minmax(0, 1fr);
   gap: 16px;

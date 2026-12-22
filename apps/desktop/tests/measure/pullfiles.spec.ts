@@ -37,15 +37,18 @@ describe.each([
     page = await context.newPage();
     await page.goto(url);
     // The app's own fake core has no GitHub project, so the page is given one and its answers.
+    // The files show from the kept copy until `sendFresh` answers with the long file changed.
     await page.evaluate(
       ({ github, pull, files, lists }) => {
         const fake = (window as unknown as { feresaFake: FakeConnection }).feresaFake;
         const request = fake.request.bind(fake) as (method: string, params: unknown) => Promise<unknown>;
-        const answers: Record<string, (params: { kind?: "issue" | "pull" }) => unknown> = {
+        const answers: Record<string, (params: { kind?: "issue" | "pull"; cached?: boolean }) => unknown> = {
           "github.pull": () => pull,
-          "github.pull_files": () => files,
+          "github.pull_files": ({ cached }) => (cached ? files : fresh),
           "github.list": ({ kind }) => ({ items: lists[kind!], total: lists[kind!]!.length }),
         };
+        const changed = files.map((file, i) => (i === 1 ? { ...file, added: file.added + 1 } : file));
+        const fresh = new Promise((resolve) => Object.assign(window, { sendFresh: () => resolve(changed) }));
         fake.request = (async (method: string, params: { kind?: "issue" | "pull" }) =>
           answers[method]?.(params) ?? (await request(method, params))) as unknown as typeof fake.request;
         return request("project.list", {}).then((projects) => {
@@ -83,7 +86,7 @@ describe.each([
   it("shows the end of the longest line without scrolling the file down first", async () => {
     await page.screenshot({ path: join(shots, `pull-files-${viewport.width}.png`) });
     const body = await box(".gh-files .diff-body");
-    expect(body.bottom, "the sideways scrollbar is in the window").toBeLessThanOrEqual(viewport.height);
+    expect(body.bottom, "the sideways scrollbar is in the window").toBeLessThanOrEqual((await box(".gh-scroll")).bottom);
     const scrolled = await page.evaluate(() => {
       const body = document.querySelector<HTMLElement>(".gh-files .diff-body")!;
       const bar = body.offsetHeight - body.clientHeight;
@@ -105,5 +108,25 @@ describe.each([
       return [...body.querySelectorAll(".diff-line")].at(-1)!.getBoundingClientRect().bottom;
     });
     expect(last).toBeLessThanOrEqual((await box(".gh-files .diff-body")).bottom);
+  });
+
+  const scrollTop = () => page.evaluate(() => document.querySelector(".gh-files .diff-body")!.scrollTop);
+
+  it("keeps the reader's place when a refresh changes the open file", async () => {
+    await page.evaluate(() => document.querySelector(".gh-files .diff-body")!.scrollTo(0, 700));
+    await page.waitForTimeout(100);
+    await page.evaluate(() => (window as unknown as { sendFresh(): void }).sendFresh());
+    await page.locator(".gh-files .diff-head", { hasText: "+164" }).waitFor();
+    expect(await scrollTop()).toBe(700);
+  });
+
+  it("starts another file at its top, and pages it from the button that picked it", async () => {
+    await page.getByRole("tab", { name: /pty\.rs/ }).click();
+    await page.getByRole("tab", { name: /terminals\.rs/ }).click();
+    expect(await scrollTop()).toBe(0);
+    await page.keyboard.press("PageDown");
+    expect(await scrollTop()).toBeGreaterThan(100);
+    await page.keyboard.press("PageUp");
+    expect(await scrollTop()).toBeLessThanOrEqual(1);
   });
 });

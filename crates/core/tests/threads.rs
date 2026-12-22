@@ -3160,6 +3160,30 @@ async fn retry_can_be_pressed_again_after_the_agent_did_not_take_the_message() {
 }
 
 #[tokio::test]
+async fn a_new_message_after_a_failure_starts_over_without_the_one_before() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    let left = a.send(&thread_id, "Hello").await;
+    let agent = h.agent().await;
+    turn_starts(&agent, "t1").await;
+    agent.exit_with(3, "Error: boom").await;
+    a.thread_events_until(is_status(ThreadStatus::Failed)).await;
+
+    let sent = a.send(&thread_id, "Start here").await;
+    let mut agent = h.agent().await;
+    assert_eq!(agent.message().await, (sent, "Start here".into(), vec![]));
+    let snapshot = a.open(&thread_id).await;
+    assert!(
+        snapshot.items.iter().any(|item| item.id == left
+            && matches!(item.body, ItemBody::UserMessage { queued: false, .. })),
+        "the message left behind does not show as queued"
+    );
+    h.stop().await;
+}
+
+#[tokio::test]
 async fn retry_leaves_out_a_message_the_owner_stopped() {
     let mut h = harness().await;
     let mut a = h.client().await;

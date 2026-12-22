@@ -814,6 +814,97 @@ async fn discard_keeps_a_new_file_made_under_the_old_name() {
     core.stop().await;
 }
 
+#[tokio::test]
+async fn discard_keeps_an_ignored_file_made_under_the_old_name() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = git_repo(temp.path(), "repo").await;
+    write(&repo, "config.json", "a\nb\nc\nd\n");
+    commit_all(&repo, "first").await;
+    git(&repo, &["mv", "config.json", "config.example.json"]).await;
+    write(&repo, ".gitignore", "config.json\n");
+    write(&repo, "config.json", "feresa discard test, a new file\n");
+
+    let mut core = TestCore::start().await;
+    let session = core.session_in(&repo).await;
+    core.discard(&session, "config.example.json").await.unwrap();
+    assert_eq!(read(&repo, "config.json"), "a\nb\nc\nd\n");
+    assert_eq!(
+        take_from_recycle_bin(&repo),
+        ["config.example.json", "config.json"]
+    );
+    core.stop().await;
+}
+
+#[tokio::test]
+async fn discard_refuses_while_something_else_stands_where_the_file_was() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = git_repo(temp.path(), "repo").await;
+    write(&repo, "utils", "a\nb\nc\nd\n");
+    write(&repo, "lib/deep", "1\n2\n3\n4\n");
+    commit_all(&repo, "first").await;
+    git(&repo, &["mv", "utils", "helpers"]).await;
+    git(&repo, &["mv", "lib/deep", "shallow"]).await;
+    write(&repo, "utils/new.txt", "mine\n");
+    let _ = std::fs::remove_dir(repo.join("lib"));
+    write(&repo, "lib", "mine\n");
+
+    let mut core = TestCore::start().await;
+    let session = core.session_in(&repo).await;
+    for path in ["helpers", "shallow"] {
+        assert_bad_request(core.discard(&session, path).await);
+        assert!(repo.join(path).exists(), "{path}");
+    }
+    assert_eq!(read(&repo, "utils/new.txt"), "mine\n");
+    assert_eq!(read(&repo, "lib"), "mine\n");
+    core.stop().await;
+}
+
+#[tokio::test]
+async fn discard_undoes_a_file_moved_into_or_out_of_a_folder_of_its_own_name() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = git_repo(temp.path(), "repo").await;
+    write(&repo, "a", "a\nb\nc\nd\n");
+    write(&repo, "b/x", "1\n2\n3\n4\n");
+    commit_all(&repo, "first").await;
+    git(&repo, &["mv", "a", "moved"]).await;
+    std::fs::create_dir(repo.join("a")).unwrap();
+    git(&repo, &["mv", "moved", "a/x"]).await;
+    git(&repo, &["mv", "b/x", "moved"]).await;
+    let _ = std::fs::remove_dir(repo.join("b"));
+    git(&repo, &["mv", "moved", "b"]).await;
+
+    let mut core = TestCore::start().await;
+    let session = core.session_in(&repo).await;
+    assert_eq!(paths(&core.list(&session).await), ["a/x", "b"]);
+    core.discard(&session, "a/x").await.unwrap();
+    assert_eq!(take_from_recycle_bin(&repo.join("a")), ["x"]);
+    core.discard(&session, "b").await.unwrap();
+    assert_eq!(read(&repo, "a"), "a\nb\nc\nd\n");
+    assert_eq!(read(&repo, "b/x"), "1\n2\n3\n4\n");
+    assert_eq!(staged(&repo).await, "");
+    take_from_recycle_bin(&repo);
+    core.stop().await;
+}
+
+#[tokio::test]
+async fn discard_leaves_a_folder_made_where_a_renamed_file_went() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = git_repo(temp.path(), "repo").await;
+    write(&repo, "one", "a\nb\nc\nd\n");
+    commit_all(&repo, "first").await;
+    git(&repo, &["mv", "one", "docs"]).await;
+    std::fs::remove_file(repo.join("docs")).unwrap();
+    write(&repo, "docs/note", "mine\n");
+
+    let mut core = TestCore::start().await;
+    let session = core.session_in(&repo).await;
+    core.discard(&session, "one").await.unwrap();
+    assert_eq!(read(&repo, "one"), "a\nb\nc\nd\n");
+    assert_eq!(read(&repo, "docs/note"), "mine\n");
+    assert_eq!(staged(&repo).await, "");
+    core.stop().await;
+}
+
 /// Making a symbolic link takes a right that CI has and a PC may not.
 #[tokio::test]
 async fn an_untracked_symlink_is_not_followed() {

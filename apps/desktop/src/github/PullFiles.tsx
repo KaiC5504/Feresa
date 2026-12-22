@@ -19,6 +19,22 @@ export function PullFiles(props: { store: GithubStore; projectId: string; number
   const load = () => props.store.files(props.projectId, props.number);
   const [picked, setPicked] = createSignal(0);
   onMount(() => props.store.openFiles(props.projectId, props.number));
+  let panel: HTMLDivElement | undefined;
+  const scroller = () => panel?.querySelector(".diff-body");
+  // A refresh that changes the open file draws its diff again; the reader stays where they were.
+  let place = { path: "", top: 0, left: 0 };
+  const keepPlace = (path: string) =>
+    onMount(() => {
+      if (place.path === path) scroller()?.scrollTo(place.left, place.top);
+      else place = { path, top: 0, left: 0 };
+    });
+  // A picked file's button keeps the focus, and the diff it opened is what these keys are for.
+  const pageDiff = (event: KeyboardEvent) => {
+    const body = scroller();
+    if (!body || (event.key !== "PageDown" && event.key !== "PageUp")) return;
+    event.preventDefault();
+    body.scrollBy(0, (event.key === "PageDown" ? 0.9 : -0.9) * body.clientHeight);
+  };
 
   return (
     <>
@@ -49,7 +65,13 @@ export function PullFiles(props: { store: GithubStore; projectId: string; number
             }
           >
             <div class="gh-files">
-              <div class="gh-file-list" role="tablist" aria-label="Files" aria-orientation="vertical">
+              <div
+                class="gh-file-list"
+                role="tablist"
+                aria-label="Files"
+                aria-orientation="vertical"
+                onKeyDown={pageDiff}
+              >
                 <For each={files()}>
                   {(file, i) => (
                     <button
@@ -66,24 +88,38 @@ export function PullFiles(props: { store: GithubStore; projectId: string; number
                 </For>
               </div>
               <Show when={files()[Math.min(picked(), files().length - 1)]} keyed>
-                {(file) => (
-                  <div role="tabpanel" aria-label={file.path}>
-                    <Show
-                      when={noPreview(file)}
-                      fallback={<DiffView files={[file]} highlight cutText="The rest of this file is on GitHub." />}
+                {(file) => {
+                  keepPlace(file.path);
+                  return (
+                    <div
+                      ref={panel}
+                      role="tabpanel"
+                      aria-label={file.path}
+                      on:scroll={{
+                        capture: true,
+                        handleEvent: (event: Event) => {
+                          const body = event.target as Element;
+                          place = { path: file.path, top: body.scrollTop, left: body.scrollLeft };
+                        },
+                      }}
                     >
-                      {(why) => (
-                        <section class="diff-file">
-                          <header class="diff-head">
-                            <code class="diff-path">{file.path}</code>
-                            <Counts added={file.added} removed={file.removed} />
-                          </header>
-                          <p class="gh-file-note">{why()}</p>
-                        </section>
-                      )}
-                    </Show>
-                  </div>
-                )}
+                      <Show
+                        when={noPreview(file)}
+                        fallback={<DiffView files={[file]} highlight cutText="The rest of this file is on GitHub." />}
+                      >
+                        {(why) => (
+                          <section class="diff-file">
+                            <header class="diff-head">
+                              <code class="diff-path">{file.path}</code>
+                              <Counts added={file.added} removed={file.removed} />
+                            </header>
+                            <p class="gh-file-note">{why()}</p>
+                          </section>
+                        )}
+                      </Show>
+                    </div>
+                  );
+                }}
               </Show>
             </div>
           </Show>

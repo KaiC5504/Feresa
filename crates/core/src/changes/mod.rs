@@ -30,7 +30,7 @@ const BINARY_SNIFF_BYTES: u64 = 8_000;
 
 pub(crate) async fn list(session: &Session) -> Result<Changes, RpcError> {
     Ok(match listed(session).await? {
-        Some((base, entries)) => Changes {
+        Some((base, entries, _)) => Changes {
             is_git: true,
             base: base.name,
             files: entries.into_iter().map(|entry| entry.file).collect(),
@@ -114,7 +114,7 @@ pub(crate) fn patch_hunks(patch: &str) -> (Vec<Hunk>, bool) {
 /// file `HEAD` does not have goes to the Recycle Bin.
 pub(crate) async fn discard(session: &Session, path: &str) -> Result<(), RpcError> {
     let dir = PathBuf::from(&session.workdir);
-    let (_, entries) = listed(session).await?.ok_or_else(not_listed)?;
+    let (_, entries, status) = listed(session).await?.ok_or_else(not_listed)?;
     let entry = entries
         .iter()
         .find(|entry| entry.file.path == path)
@@ -127,36 +127,54 @@ pub(crate) async fn discard(session: &Session, path: &str) -> Result<(), RpcErro
     if entry.untracked {
         return to_recycle_bin(&dir, path).await;
     }
-    let mut restore = Vec::new();
+    let (mut restore, mut remove) = (Vec::new(), Vec::new());
     for path in &entry.uncommitted {
-        let in_head = git::output(&dir, &["cat-file", "-e", &format!("HEAD:{path}")])
-            .await
-            .map_err(internal)?
-            .status
-            .success();
-        if in_head {
+        if in_head(&dir, path).await? {
             restore.push(path.as_str());
-            // Git would write over a new file made where the old one was.
-            if entries.iter().any(|e| e.untracked && e.file.path == *path) {
-                to_recycle_bin(&dir, path).await?;
-            }
         } else {
-            // Restoring from HEAD would delete a file HEAD does not have, for good. `--force`
-            // because the file may have been edited since it was staged.
-            git::run(
-                &dir,
-                &[
-                    "--literal-pathspecs",
-                    "rm",
-                    "--cached",
-                    "--force",
-                    "--quiet",
-                    "--",
-                    path,
-                ],
-            )
-            .await
-            .map_err(internal)?;
+            remove.push(path.as_str());
+        }
+    }
+    let leaving: HashSet<PathBuf> = remove.iter().map(|path| in_folder(&dir, path)).collect();
+    let places: Vec<PathBuf> = restore.iter().map(|path| in_folder(&dir, path)).collect();
+    let root = dir.clone();
+    let blocked = blocking(move || {
+        places
+            .into_iter()
+            .find(|place| in_the_way(&root, place, &leaving))
+    })
+    .await?;
+    if let Some(place) = blocked {
+        return Err(bad_request(format!(
+            "Something else now stands where {} was. Move it away first, then discard.",
+            place.strip_prefix(&dir).unwrap_or(&place).display()
+        )));
+    }
+    for path in &restore {
+        // The file there now is a new one, ignored or not, that git would write over.
+        if status.left_index.contains(*path) {
+            to_recycle_bin(&dir, path).await?;
+        }
+    }
+    for path in remove {
+        // Restoring from HEAD would delete a file HEAD does not have, for good. `--force`
+        // because the file may have been edited since it was staged.
+        git::run(
+            &dir,
+            &[
+                "--literal-pathspecs",
+                "rm",
+                "--cached",
+                "--force",
+                "--quiet",
+                "--",
+                path,
+            ],
+        )
+        .await
+        .map_err(internal)?;
+        // What stands where a file went missing is not that file.
+        if !status.gone.contains(path) {
             to_recycle_bin(&dir, path).await?;
         }
     }
@@ -175,10 +193,48 @@ pub(crate) async fn discard(session: &Session, path: &str) -> Result<(), RpcErro
     Ok(())
 }
 
-/// Does nothing when the file is already gone.
+/// Whether `HEAD` has a file by that name, a folder being none.
+async fn in_head(dir: &Path, path: &str) -> Result<bool, RpcError> {
+    let found = git::output(
+        dir,
+        &["--literal-pathspecs", "ls-tree", "-z", "HEAD", "--", path],
+    )
+    .await
+    .map_err(internal)?;
+    let mode = found.stdout.split(|byte| *byte == b' ').next();
+    Ok(found.status.success() && mode.is_some_and(|mode| !mode.is_empty() && mode != b"040000"))
+}
+
+/// Whether putting a file back at `place` would destroy something git does not know it by: a
+/// folder there, or a file where one of its folders was. `leaving` is on its way out already.
+fn in_the_way(root: &Path, place: &Path, leaving: &HashSet<PathBuf>) -> bool {
+    let is_dir = |path: &Path| fs::symlink_metadata(path).map(|found| found.is_dir());
+    let folders = place.ancestors().skip(1);
+    folders
+        .take_while(|folder| *folder != root)
+        .any(|folder| is_dir(folder).is_ok_and(|dir| !dir) && !leaving.contains(folder))
+        || (is_dir(place).unwrap_or(false) && holds_other(place, leaving))
+}
+
+/// Whether `folder` holds a file not in `leaving`; one that cannot be read may.
+fn holds_other(folder: &Path, leaving: &HashSet<PathBuf>) -> bool {
+    let Ok(mut inside) = fs::read_dir(folder) else {
+        return true;
+    };
+    inside.any(|found| {
+        let Ok(found) = found else { return true };
+        match found.file_type() {
+            Ok(kind) if kind.is_dir() => holds_other(&found.path(), leaving),
+            _ => !leaving.contains(&found.path()),
+        }
+    })
+}
+
+/// Does nothing when no file is there.
 async fn to_recycle_bin(dir: &Path, path: &str) -> Result<(), RpcError> {
     let file = in_folder(dir, path);
     blocking(move || match fs::symlink_metadata(&file) {
+        Ok(found) if found.is_dir() => Ok(()),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
         _ => trash::delete(&file),
     })
@@ -219,6 +275,8 @@ struct Status {
     paths: HashSet<String>,
     /// Paths that are no longer in the folder, though `HEAD` or the index has them.
     gone: HashSet<String>,
+    /// Paths `HEAD` has and the index does not, so a file there now is a new one.
+    left_index: HashSet<String>,
     /// Staged renames, from and to.
     renames: Vec<(String, String)>,
 }
@@ -261,7 +319,7 @@ impl Status {
 }
 
 /// Every changed file, by path; `None` when the folder is not a repository.
-async fn listed(session: &Session) -> Result<Option<(Base, Vec<Entry>)>, RpcError> {
+async fn listed(session: &Session) -> Result<Option<(Base, Vec<Entry>, Status)>, RpcError> {
     let dir = PathBuf::from(&session.workdir);
     let (scan, status) = tokio::try_join!(scan(session), status(&dir))?;
     let Some(scan) = scan else {
@@ -300,7 +358,7 @@ async fn listed(session: &Session) -> Result<Option<(Base, Vec<Entry>)>, RpcErro
         uncommitted: Vec::new(),
     }));
     entries.sort_by(|a, b| a.file.path.cmp(&b.file.path));
-    Ok(Some((scan.base, entries)))
+    Ok(Some((scan.base, entries, status)))
 }
 
 async fn scan(session: &Session) -> Result<Option<Scan>, RpcError> {
@@ -400,11 +458,15 @@ fn read_status(out: &str) -> Status {
         if matches!(code, "D " | " D" | "MD" | "TD" | "AD" | "RD") {
             status.gone.insert(path.to_owned());
         }
+        if code.starts_with('D') {
+            status.left_index.insert(path.to_owned());
+        }
         // A rename is followed by the path it came from.
         if code.contains('R')
             && let Some(from) = fields.next()
         {
             status.gone.insert(from.to_owned());
+            status.left_index.insert(from.to_owned());
             status.paths.insert(from.to_owned());
             status.renames.push((from.to_owned(), path.to_owned()));
         }

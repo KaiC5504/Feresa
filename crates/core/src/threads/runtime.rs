@@ -1201,6 +1201,8 @@ impl ThreadTask {
         let driver = self.driver().await?;
         let refs = images::store(&self.core.config.data_dir, &self.id, &images).await?;
         let item_id = ItemId(new_id());
+        // After a turn cut off by its program's death, the messages behind it are not taken in yet.
+        let behind = self.busy || self.cut_off;
         let has_attachments = !attachments.is_empty();
         let message = Item {
             id: item_id.clone(),
@@ -1212,7 +1214,7 @@ impl ThreadTask {
                 images: refs,
                 mentions,
                 attachments,
-                queued: self.busy,
+                queued: behind,
             },
         };
         // Attachments follow the typed text after a blank line, as `@` references; a name made
@@ -1232,8 +1234,6 @@ impl ThreadTask {
             if !self.launch(&driver, false).await {
                 return Ok(ThreadSendResult { item_id });
             }
-            // This message started over from any that no agent took in.
-            self.unqueue(None).await;
         }
         let input = Input::Send {
             item_id: item_id.clone(),
@@ -1247,6 +1247,10 @@ impl ThreadTask {
                 self.set_idle(true);
             }
             return Err(err);
+        }
+        // This message starts over from any that no agent took in.
+        if !behind {
+            self.unqueue(None).await;
         }
         Ok(ThreadSendResult { item_id })
     }
