@@ -196,10 +196,13 @@ export function createPhoneStore(conn: Connection, here: Accessor<boolean> = () 
       if (reload) void load();
     },
     async remove(phoneId) {
-      const next = await conn.request("phone.remove", { phone_id: phoneId });
-      // With the last phone gone the page is for pairing again.
+      // With the last phone gone the page is for pairing again, which the core's news may say first.
       wanted = true;
-      apply(next);
+      try {
+        apply(await conn.request("phone.remove", { phone_id: phoneId }));
+      } finally {
+        wanted = false;
+      }
     },
     async setPushKey(path, keyId) {
       apply(await conn.request("phone.set_push_key", keyId === undefined ? { path } : { path, key_id: keyId }));
