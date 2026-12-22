@@ -173,7 +173,7 @@ fn times(process: &OwnedHandle) -> Option<(u64, u64, u64)> {
     (ok != 0).then(|| (ticks(started), ticks(ended), ticks(kernel) + ticks(user)))
 }
 
-pub(super) fn open(id: u32, rights: PROCESS_ACCESS_RIGHTS) -> Option<OwnedHandle> {
+pub(crate) fn open(id: u32, rights: PROCESS_ACCESS_RIGHTS) -> Option<OwnedHandle> {
     // SAFETY: plain call with no pointers; a null result is checked below.
     let raw = unsafe { OpenProcess(rights, 0, id) };
     // SAFETY: `raw` is a handle just opened here and owned by nothing else.

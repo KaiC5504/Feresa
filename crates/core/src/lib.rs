@@ -1,6 +1,7 @@
 //! The background program every Feresa client talks to.
 
 pub mod backup;
+mod build_files;
 mod changes;
 pub mod claude_home;
 pub mod claude_update;
@@ -282,6 +283,7 @@ pub struct RunningCore {
     server: JoinHandle<()>,
     backups: Option<JoinHandle<()>>,
     leftovers: JoinHandle<()>,
+    build_files: JoinHandle<()>,
     load: JoinHandle<()>,
     lock: InstanceLock,
 }
@@ -307,6 +309,7 @@ impl RunningCore {
             server,
             backups,
             leftovers,
+            build_files,
             load,
             lock,
             ..
@@ -353,6 +356,8 @@ impl RunningCore {
         core.load.stop().await;
         leftovers.abort();
         let _ = leftovers.await;
+        build_files.abort();
+        let _ = build_files.await;
         if let Some(backups) = backups {
             backups.abort();
             let _ = backups.await;
@@ -532,6 +537,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         .is_some()
         .then(|| tokio::spawn(keep_backing_up(core.clone())));
     let leftovers = tokio::spawn(leftovers::keep_sweeping(core.clone()));
+    let build_files = tokio::spawn(build_files::keep_small(core.clone()));
     let load = core.load.start(&core);
     // Last, so a start that fails leaves no agent running; and in the background, so the
     // socket answers while the cut-off turns are resumed.
@@ -547,6 +553,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         server,
         backups,
         leftovers,
+        build_files,
         load,
         lock,
     })

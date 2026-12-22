@@ -31,7 +31,7 @@ const MARK: &str = "feresa-session";
 pub(crate) const CLAUDES_OWN: &str = "claude";
 const SIZE_TIMEOUT: Duration = Duration::from_secs(10);
 /// For a size nobody waits for.
-const LONG_SIZE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+pub(crate) const LONG_SIZE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwnFolder {
@@ -122,7 +122,7 @@ pub(crate) async fn space(core: &Core, id: &SessionId) -> anyhow::Result<HashMap
 }
 
 /// The size of all files in the folder. Links are not followed.
-async fn size(folder: &Path, limit: Duration) -> Option<u64> {
+pub(crate) async fn size(folder: &Path, limit: Duration) -> Option<u64> {
     let mut left = vec![folder.to_path_buf()];
     let (done, counted) = tokio::sync::oneshot::channel();
     // Not `spawn_blocking`: the runtime waits for those before the core can exit.

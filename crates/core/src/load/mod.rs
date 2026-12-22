@@ -28,6 +28,7 @@ use priority::Lowered;
 pub use read::SystemLoad;
 use shares::Shares;
 pub use shares::Use;
+pub(crate) use tree::open as open_process;
 use warn::{Cause, Full};
 
 const DRIVES_EVERY: Duration = Duration::from_secs(30);
