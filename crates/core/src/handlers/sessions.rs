@@ -3,10 +3,10 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use feresa_protocol::{
-    DeleteCheck, Empty, GithubKind, GithubLink, OnSessionChanged, OnSessionRemoved, ProjectId,
-    RpcError, Session, SessionCreateParams, SessionDeleteCheckParams, SessionDeleteParams,
-    SessionDeleted, SessionId, SessionListParams, SessionRemoved, SessionReorderParams,
-    SessionUpdateParams, WorktreeCheck,
+    DeleteCheck, Empty, FinishReport, GithubKind, GithubLink, MadeCheck, MadeSize,
+    OnSessionChanged, OnSessionRemoved, ProjectId, RpcError, Session, SessionCreateParams,
+    SessionDeleteCheckParams, SessionDeleteParams, SessionDeleted, SessionFinishParams, SessionId,
+    SessionListParams, SessionRemoved, SessionReorderParams, SessionUpdateParams, WorktreeCheck,
 };
 use futures_util::future::join_all;
 
@@ -18,8 +18,8 @@ use crate::store::sessions::{self as store, Place};
 use crate::store::{new_id, now_ms};
 use crate::store::{projects, threads};
 use crate::threads::Scope;
-use crate::worktrees::{Agreed, FetchFailed, Removed, Survey};
-use crate::{Core, git, github, leftovers, worktrees};
+use crate::worktrees::{Agreed, FetchFailed, Losses, Removed, Survey};
+use crate::{Core, finish, git, github, leftovers, made, worktrees};
 
 pub(super) async fn list(ctx: Ctx, params: SessionListParams) -> Result<Vec<Session>, RpcError> {
     let mut sessions = ctx
@@ -236,49 +236,135 @@ pub(super) async fn reorder(ctx: Ctx, params: SessionReorderParams) -> Result<Em
         .map_err(internal)?
 }
 
+pub(super) async fn finish(
+    ctx: Ctx,
+    params: SessionFinishParams,
+) -> Result<FinishReport, RpcError> {
+    finish::finish(&ctx.core, params.thread_id).await
+}
+
 pub(super) async fn delete_check(
     ctx: Ctx,
     params: SessionDeleteCheckParams,
 ) -> Result<DeleteCheck, RpcError> {
     let session = ctx.core.session(&params.session_id).await?;
     let session = with_its_branch(&ctx.core, session).await;
-    if shares_worktree(&ctx.core, &session).await? {
-        return Ok(DeleteCheck {
-            worktree: None,
-            shared: true,
-            id: None,
-            unreadable: None,
+    let shared = shares_worktree(&ctx.core, &session).await?;
+    let (own, unreadable) = if shared {
+        (None, None)
+    } else {
+        match worktrees::survey(&session).await {
+            Ok(own) => (own, None),
+            Err(err) => (None, Some(err.message)),
+        }
+    };
+    let made = made_besides(&ctx.core, &session, shared).await?;
+    let mut losses = Losses::default();
+    let mut worktree = None;
+    if let Some(Survey { check, losses: own }) = own {
+        let id = params.session_id.clone();
+        let kept = ctx
+            .core
+            .store
+            .call(move |db| store::reuses_branch(db, &id))
+            .await
+            .map_err(internal)?;
+        losses = own;
+        worktree = Some(WorktreeCheck {
+            branch_kept: kept,
+            ..check
         });
     }
-    let id = params.session_id.clone();
-    let kept = ctx
-        .core
-        .store
-        .call(move |db| store::reuses_branch(db, &id))
-        .await
-        .map_err(internal)?;
-    let (found, unreadable) = match worktrees::survey(&session).await {
-        Ok(found) => (found, None),
-        Err(err) => (None, Some(err.message)),
-    };
-    let mut id = None;
-    let worktree = found.map(|Survey { check, losses }| {
+    let made: Vec<MadeCheck> = made
+        .into_iter()
+        .map(|folder| {
+            let path = folder.path.to_string_lossy().into_owned();
+            let (check, stays) = match folder.holds {
+                Ok(survey) => {
+                    losses.add(survey.losses);
+                    (Some(survey.check), None)
+                }
+                Err(why) => (None, why.stays().map(String::from)),
+            };
+            MadeCheck {
+                path,
+                kind: folder.kind,
+                uncommitted: check.as_ref().map_or(0, |check| check.uncommitted),
+                unbranched: check.as_ref().map_or(0, |check| check.unbranched),
+                stays,
+            }
+        })
+        .collect();
+    let id = (worktree.is_some() || !made.is_empty()).then(|| {
         let named = new_id();
         let mut told = lock(&ctx.core.told_losses);
         told.truncate(CHECKS_KEPT - 1);
         told.push_front((named.clone(), losses));
-        id = Some(named);
-        WorktreeCheck {
-            branch_kept: kept,
-            ..check
-        }
+        named
     });
     Ok(DeleteCheck {
         worktree,
-        shared: false,
+        shared,
         id,
         unreadable,
+        made,
     })
+}
+
+pub(super) async fn made_sizes(
+    ctx: Ctx,
+    params: SessionDeleteCheckParams,
+) -> Result<Vec<MadeSize>, RpcError> {
+    let folders = made::of(&ctx.core, &params.session_id)
+        .await
+        .map_err(internal)?;
+    Ok(folders
+        .into_iter()
+        .map(|folder| MadeSize {
+            path: folder.path.to_string_lossy().into_owned(),
+            bytes: folder.bytes,
+        })
+        .collect())
+}
+
+/// What the session made besides its own worktree, whose check covers what is inside it.
+async fn made_besides(
+    core: &Core,
+    session: &Session,
+    shared: bool,
+) -> Result<Vec<made::Found>, RpcError> {
+    let mut found = made::found(core, &session.id).await.map_err(internal)?;
+    let own = session.worktree.as_ref().filter(|w| w.made_by_feresa);
+    if own.is_some() && !shared {
+        let inside = format!("{}/", worktrees::path_key(Path::new(&session.workdir)));
+        found.retain(|folder| !worktrees::path_key(&folder.path).starts_with(&inside));
+    }
+    Ok(found)
+}
+
+/// Refuses a delete that would lose more than was agreed to.
+async fn ensure_nothing_lost(
+    core: &Core,
+    session: &Session,
+    shared: bool,
+    delete_branch: bool,
+    agreed: &Agreed,
+    agreed_besides: &Agreed,
+) -> Result<(), RpcError> {
+    if !shared {
+        worktrees::ensure_nothing_lost(session, delete_branch, agreed).await?;
+    }
+    for folder in made_besides(core, session, shared).await? {
+        if let Ok(survey) = &folder.holds
+            && !agreed_besides.covers(&survey.losses)
+        {
+            return Err(conflict(format!(
+                "{} has work that is not saved. Delete the session again to see all it would lose.",
+                folder.path.display()
+            )));
+        }
+    }
+    Ok(())
 }
 
 pub(super) async fn delete(
@@ -295,8 +381,7 @@ pub(super) async fn delete(
         .await
         .map_err(internal)?;
     let delete_branch = params.delete_branch && !reused;
-    let agreed = match params.agreed {
-        _ if params.force => Agreed::Anything,
+    let told = match params.agreed {
         Some(id) => {
             let told = lock(&ctx.core.told_losses)
                 .iter()
@@ -309,11 +394,14 @@ pub(super) async fn delete(
         }
         None => Agreed::Nothing,
     };
+    let agreed = if params.force {
+        &Agreed::Anything
+    } else {
+        &told
+    };
     let shared = shares_worktree(&ctx.core, &session).await?;
     // Refused before anything stops, so a refusal leaves running chats running.
-    if !shared {
-        worktrees::ensure_nothing_lost(&session, delete_branch, &agreed).await?;
-    }
+    ensure_nothing_lost(&ctx.core, &session, shared, delete_branch, agreed, &told).await?;
     // The agents and terminals working in the folder end before the folder goes.
     ctx.core
         .threads
@@ -326,10 +414,21 @@ pub(super) async fn delete(
     // One at a time, and asked again: of two sessions deleted from one folder, the last takes it.
     let removing = ctx.core.worktree_removals.lock().await;
     let shared = shares_worktree(&ctx.core, &session).await?;
+    ensure_nothing_lost(&ctx.core, &session, shared, delete_branch, agreed, &told).await?;
+    let besides = made::Scope::Delete(told.clone());
+    let folders = made::remove_alone(&ctx.core, &session.id, &besides, &removing).await;
+    let folders_stay = match folders {
+        Ok(folders) => folders_stay(&folders),
+        // The session can still go; its folders could keep it here for good.
+        Err(err) => {
+            tracing::error!("removing what the session made failed: {err:#}");
+            Some("The session is deleted, but not every folder it made could be.".into())
+        }
+    };
     let Removed { left, branch_stays } = if shared {
         Removed::default()
     } else {
-        worktrees::remove(&session, delete_branch, &agreed).await?
+        worktrees::remove(&session, delete_branch, agreed).await?
     };
     let id = params.session_id.clone();
     let has_leftover = left.is_some();
@@ -360,7 +459,29 @@ pub(super) async fn delete(
         .forget(Scope::Session(params.session_id))
         .await;
     images::delete(&ctx.core.config.data_dir, threads).await;
-    Ok(SessionDeleted { branch_stays })
+    Ok(SessionDeleted {
+        branch_stays,
+        folders_stay,
+    })
+}
+
+/// Names the folders left for a reason the owner can do something about.
+fn folders_stay(folders: &[made::Outcome]) -> Option<String> {
+    let left: Vec<String> = folders
+        .iter()
+        // One inside the session's own worktree went with it.
+        .filter(|folder| folder.path.exists())
+        .filter_map(|folder| {
+            let why = folder.kept.as_ref()?.stays()?;
+            Some(format!("{}: {why}", folder.path.display()))
+        })
+        .collect();
+    (!left.is_empty()).then(|| {
+        format!(
+            "The session is deleted, but not all it made. Still there:\n{}",
+            left.join("\n")
+        )
+    })
 }
 
 /// Delete checks remembered at once; each open delete dialog needs its own.
@@ -372,7 +493,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// Whether another session works in this one's folder: once an agent has removed its worktree, a
 /// later session from the same branch gets the same one.
-async fn shares_worktree(core: &Core, session: &Session) -> Result<bool, RpcError> {
+pub(crate) async fn shares_worktree(core: &Core, session: &Session) -> Result<bool, RpcError> {
     let (workdir, id) = (session.workdir.clone(), session.id.clone());
     core.store
         .call(move |db| store::has_workdir(db, &workdir, Some(&id)))
@@ -426,7 +547,7 @@ pub(crate) async fn follow_title(core: &Core, session: &Session) {
 }
 
 /// The session with the name its branch has now, which the agent may have changed.
-async fn with_its_branch(core: &Core, mut session: Session) -> Session {
+pub(crate) async fn with_its_branch(core: &Core, mut session: Session) -> Session {
     let Some(name) = worktrees::renamed(&session).await else {
         return session;
     };

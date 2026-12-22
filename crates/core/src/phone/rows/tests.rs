@@ -233,3 +233,23 @@ fn a_question_without_words_still_has_a_title() {
     });
     assert!(!rows(&[item("q", body)], &place())[0].title.is_empty());
 }
+
+#[test]
+fn a_finish_check_is_named_by_what_it_found() {
+    let named = |status| {
+        let body = ItemBody::SafeToRemove {
+            summary: "The queue is fixed.".into(),
+            facts: Vec::new(),
+            status,
+        };
+        let row = rows(&[item("f", body)], &place()).remove(0);
+        assert!(matches!(row.body, RowBody::Unknown));
+        row.title
+    };
+    assert_eq!(
+        named(StepStatus::Running),
+        "Checking whether this session can go"
+    );
+    assert_eq!(named(StepStatus::Failed), "Not safe to remove yet");
+    assert_eq!(named(StepStatus::Done), "Found safe to remove");
+}

@@ -4,13 +4,15 @@
 
 use std::ffi::OsString;
 
-use feresa_protocol::{BATCH_TOOL, DRAFT_TOOL, MCP_SERVER, UPDATE_TOOL};
+use feresa_protocol::{BATCH_TOOL, DRAFT_TOOL, FINISH_TOOL, MCP_SERVER, UPDATE_TOOL};
 use serde_json::json;
 
 use crate::driver::{McpLaunch, ThreadStart};
 use crate::env::claude_env;
 
 pub const DEFAULT_MODE: &str = "auto";
+/// What programs, and Claude Code itself, take the folder for temporary files from.
+const TEMP: [&str; 3] = ["TEMP", "TMP", "CLAUDE_CODE_TMPDIR"];
 
 pub fn args(spec: &ThreadStart) -> Vec<OsString> {
     let mut args: Vec<OsString> = [
@@ -46,13 +48,14 @@ pub fn args(spec: &ThreadStart) -> Vec<OsString> {
     if let Some(mcp) = &spec.mcp {
         args.push("--mcp-config".into());
         args.push(mcp_config(mcp).into());
-        // A draft or a proposed batch reaches nobody, so making one never waits for a
-        // permission; posting goes through the chat's permission mode like any other tool. Last,
+        // A draft or a proposed batch reaches nobody, and finishing takes no paths and removes
+        // only what the session made, so these never wait for a permission; posting goes through the chat's permission mode like any other tool. Last,
         // because the flag takes every value up to the next flag.
         args.push("--allowedTools".into());
         args.push(DRAFT_TOOL.into());
         args.push(UPDATE_TOOL.into());
         args.push(BATCH_TOOL.into());
+        args.push(FINISH_TOOL.into());
     }
     args
 }
@@ -77,6 +80,10 @@ pub fn env(
     env.push(("BUN_ENABLE_CRASH_REPORTING".into(), "0".into()));
     if spec.continue_interrupted {
         env.push(("CLAUDE_CODE_RESUME_INTERRUPTED_TURN".into(), "1".into()));
+    }
+    if let Some(temp) = &spec.temp {
+        env.retain(|(name, _)| !TEMP.iter().any(|temp| name.eq_ignore_ascii_case(temp)));
+        env.extend(TEMP.map(|name| (name.into(), temp.into())));
     }
     env
 }
@@ -127,14 +134,53 @@ mod tests {
             [
                 "mcp__feresa__draft_issue",
                 "mcp__feresa__update_draft_issue",
-                "mcp__feresa__propose_issue_batch"
+                "mcp__feresa__propose_issue_batch",
+                "mcp__feresa__finish_session"
             ]
         );
         assert!(!args.iter().any(|a| a.contains("post_issue")));
 
         let plain = strings(&ThreadStart::default());
         assert_eq!(args[..plain.len()], plain[..]);
-        assert_eq!(args.len(), plain.len() + 6);
+        assert_eq!(args.len(), plain.len() + 7);
+    }
+
+    #[test]
+    fn a_temp_folder_takes_the_place_of_the_parents() {
+        let parent = || {
+            [("Temp", "C:\\t"), ("TMP", "C:\\t"), ("PATH", "p")]
+                .map(|(name, value)| (name.into(), value.into()))
+        };
+        let temps = |spec: &ThreadStart| {
+            let mut temps: Vec<(String, String)> = env(parent(), spec)
+                .into_iter()
+                .map(|(name, value)| (name.into_string().unwrap(), value.into_string().unwrap()))
+                .filter(|(name, _)| TEMP.iter().any(|temp| name.eq_ignore_ascii_case(temp)))
+                .collect();
+            temps.sort();
+            temps
+        };
+        let pairs = |list: &[(&str, &str)]| -> Vec<(String, String)> {
+            list.iter()
+                .map(|&(name, value)| (name.into(), value.into()))
+                .collect()
+        };
+        assert_eq!(
+            temps(&ThreadStart::default()),
+            pairs(&[("TMP", "C:\\t"), ("Temp", "C:\\t")])
+        );
+        let own = ThreadStart {
+            temp: Some(PathBuf::from("C:\\own")),
+            ..ThreadStart::default()
+        };
+        assert_eq!(
+            temps(&own),
+            pairs(&[
+                ("CLAUDE_CODE_TMPDIR", "C:\\own"),
+                ("TEMP", "C:\\own"),
+                ("TMP", "C:\\own")
+            ])
+        );
     }
 
     #[test]

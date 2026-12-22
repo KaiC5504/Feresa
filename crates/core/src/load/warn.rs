@@ -59,8 +59,16 @@ pub(super) struct Cause {
     pub own: f32,
 }
 
-/// `None` when the chat causes neither.
-pub(super) fn text(cpu: Option<Cause>, ram: Option<Cause>) -> Option<String> {
+/// A nearly full drive, with the bytes the session's folders take of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Full {
+    pub letter: String,
+    pub free: u64,
+    pub own: u64,
+}
+
+/// `None` when the chat causes none of them.
+pub(super) fn text(cpu: Option<Cause>, ram: Option<Cause>, full: Option<Full>) -> Option<String> {
     let part = |name: &str, cause: Cause| {
         let own = (cause.own * 100.0 / f32::from(cause.load.max(1))).min(100.0);
         format!(
@@ -72,13 +80,25 @@ pub(super) fn text(cpu: Option<Cause>, ram: Option<Cause>) -> Option<String> {
         .into_iter()
         .filter_map(|(name, cause)| cause.map(|cause| part(name, cause)))
         .collect();
-    (!parts.is_empty()).then(|| {
-        format!(
-            "Feresa: the PC is overloaded: {}. Start nothing heavy at the same time as something \
-             else. Run builds and tests one at a time, with fewer jobs and at low priority.",
+    let mut said = Vec::new();
+    if !parts.is_empty() {
+        said.push(format!(
+            "the PC is overloaded: {}. Start nothing heavy at the same time as something else. Run \
+             builds and tests one at a time, with fewer jobs and at low priority.",
             parts.join("; ")
-        )
-    })
+        ));
+    }
+    if let Some(full) = full {
+        const GB: u64 = 1 << 30;
+        said.push(format!(
+            "drive {} has {} GB left, and this session's folders take {} GB. Delete build \
+             output you no longer need, only what this session made.",
+            full.letter,
+            full.free / GB,
+            full.own / GB
+        ));
+    }
+    (!said.is_empty()).then(|| format!("Feresa: {}", said.join(" Also, ")))
 }
 
 #[cfg(test)]
@@ -138,15 +158,26 @@ mod tests {
             load: 100,
             own: 30.0,
         };
-        assert_eq!(text(None, None), None);
+        assert_eq!(text(None, None, None), None);
         assert_eq!(
-            text(Some(cpu), None).unwrap(),
+            text(Some(cpu), None, None).unwrap(),
             "Feresa: the PC is overloaded: CPU 98%, 62% of it from this chat's commands. Start \
              nothing heavy at the same time as something else. Run builds and tests one at a time, \
              with fewer jobs and at low priority."
         );
-        let both = text(Some(cpu), Some(ram)).unwrap();
-        assert!(both.contains("CPU 98%, 62% of it from this chat's commands; RAM 100%, 30% of it"));
-        assert!(both.len() <= 400, "{} characters", both.len());
+        let full = Full {
+            letter: "D".into(),
+            free: 12 << 30,
+            own: 131 << 30,
+        };
+        assert_eq!(
+            text(None, None, Some(full.clone())).unwrap(),
+            "Feresa: drive D has 12 GB left, and this session's folders take 131 GB. Delete build \
+             output you no longer need, only what this session made."
+        );
+        let all = text(Some(cpu), Some(ram), Some(full)).unwrap();
+        assert!(all.contains("CPU 98%, 62% of it from this chat's commands; RAM 100%, 30% of it"));
+        assert!(all.contains("Also, drive D has"));
+        assert!(all.len() <= 400, "{} characters", all.len());
     }
 }

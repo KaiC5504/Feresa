@@ -10,9 +10,10 @@
 //! the answer as `told: <text>`. `compact slowly` compacts the
 //! conversation, which takes 40 intervals. `draft an issue` calls `draft_issue` on the `feresa`
 //! server of `--mcp-config`, as Claude Code would, and shows the call and its answer;
-//! `propose a batch` calls `propose_issue_batch` there with issues 1 and 2. `say` and a text is
-//! answered with that text. Any other message is answered `ok`, as is the turn a resumed process
-//! carries on by itself. Messages sent during a turn wait for it.
+//! `propose a batch` calls `propose_issue_batch` there with issues 1 and 2, and
+//! `finish the session` calls `finish_session`. `say` and a text is answered with that text. Any
+//! other message is answered `ok`, as is the turn a resumed process carries on by itself. Messages
+//! sent during a turn wait for it.
 //!
 //! `-p` starts with an `init` line on the subscription, then answers the title call with a title,
 //! and the issue writer's call (`--json-schema`) with a fixed issue labelled `bug`, `auth` and one
@@ -31,7 +32,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, ExitCode, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use feresa_protocol::{BATCH_TOOL, DRAFT_TOOL, MCP_SERVER};
+use feresa_protocol::{BATCH_TOOL, DRAFT_TOOL, FINISH_TOOL, MCP_SERVER};
 use serde_json::{Value, json};
 
 const VERSION: &str = "2.1.999";
@@ -48,6 +49,7 @@ const DRAFT_PROMPT: &str = "draft an issue";
 const DRAFT_TITLE: &str = "Fake issue";
 const DRAFT_BODY: &str = "Drafted by the fake claude.";
 const BATCH_PROMPT: &str = "propose a batch";
+const FINISH_PROMPT: &str = "finish the session";
 const BATCH_REASON: &str = "Both touch the fake claude.";
 const ISSUE_TITLE: &str = "Fake issue from a description";
 /// Labels a project may have, and one no project has, so the core's check shows.
@@ -590,6 +592,12 @@ impl Fake {
                 self.call_feresa(BATCH_TOOL, input);
                 self.delta("Proposed.");
                 self.end_turn(&turn, "Proposed.", false);
+            }
+            None if message.text.trim().eq_ignore_ascii_case(FINISH_PROMPT) => {
+                let input = json!({"summary": "The fake work is done."});
+                self.call_feresa(FINISH_TOOL, input);
+                self.delta("Checked.");
+                self.end_turn(&turn, "Checked.", false);
             }
             None => {
                 let answer = message.text.trim().strip_prefix("say ").unwrap_or("ok");

@@ -4,4 +4,8 @@ export type SessionDeleted = {
 /**
  * Tells the owner why the branch that was to go is still there.
  */
-branch_stays?: string, };
+branch_stays?: string, 
+/**
+ * Tells the owner which folders the session made are still there.
+ */
+folders_stay?: string, };

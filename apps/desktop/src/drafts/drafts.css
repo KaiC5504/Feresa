@@ -302,3 +302,38 @@
   background: var(--tone);
   color: var(--text);
 }
+
+.safe-line {
+  color: var(--text-3);
+}
+
+.safe-old .icon {
+  opacity: 0.35;
+}
+
+.safe-old .draft-title {
+  color: var(--text-3);
+}
+
+.safe-facts {
+  display: grid;
+  gap: 7px;
+  margin: 0;
+  padding: 12px 16px 14px;
+  border-top: 1px solid var(--line);
+  color: var(--text-2);
+  font-size: 13px;
+  list-style: none;
+}
+
+.safe-facts li {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+
+.safe-facts .icon {
+  margin-top: 0.15em;
+  color: var(--text-3);
+}

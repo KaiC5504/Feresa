@@ -55,6 +55,7 @@ function renderSidebar(
   );
   const calls = {
     select: vi.fn(),
+    remove: vi.fn(),
     sessions: vi.fn((ids: string[]) => setSessions((all) => reorder(all, ids))),
     projects: vi.fn((ids: string[]) => setProjects((all) => reorder(all, ids))),
     collapse: vi.fn((id: string, collapsed: boolean) =>
@@ -68,6 +69,7 @@ function renderSidebar(
       selected={seed.selected}
       unread={new Set(seed.unread)}
       onSelect={calls.select}
+      onRemoveSession={calls.remove}
       onNewSession={() => {}}
       onReorderSessions={seed.fixedSessions ? undefined : calls.sessions}
       onReorderProjects={calls.projects}
@@ -114,6 +116,28 @@ afterEach(() => {
   vi.runOnlyPendingTimers();
   vi.useRealTimers();
   vi.restoreAllMocks();
+});
+
+describe("a session that is safe to remove", () => {
+  it("shows a bin in place of its time, which asks to delete it without selecting it", () => {
+    const { view, row, calls, setSessions } = renderSidebar({
+      sessions: [session("s1", "p1", 0, { safe_to_remove: true }), session("s2", "p1", 1)],
+    });
+    expect(row("s1").querySelector("time")).toBeNull();
+    expect(row("s2").querySelector("time")).not.toBeNull();
+    const bin = view.getByRole("img", { name: "Safe to remove" });
+    expect(bin.getAttribute("title")).toBe("Safe to remove");
+    press(bin, 20);
+    vi.advanceTimersByTime(LONG_PRESS_MS + 1);
+    expect(row("s1").hasAttribute("data-held")).toBe(false);
+    fireEvent.click(bin);
+    expect(calls.remove.mock.calls).toEqual([["s1"]]);
+    expect(calls.select).not.toHaveBeenCalled();
+
+    setSessions((all) => all.map((s) => ({ ...s, safe_to_remove: undefined })));
+    expect(row("s1").querySelector("time")).not.toBeNull();
+    expect(view.queryByRole("img", { name: "Safe to remove" })).toBeNull();
+  });
 });
 
 describe("dragging a session", () => {

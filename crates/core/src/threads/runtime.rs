@@ -28,7 +28,7 @@ use tokio::time::Instant;
 use super::notices;
 use super::policy::{DEFAULT_TAIL, Idle, MAX_PAGE, MAX_RESUMES};
 use super::store::{self as thread_store, AgentPoint, Loaded, Storage};
-use super::{Answer, Command, Reply, Scope, Watched, lock};
+use super::{Answer, Command, Reply, Scope, Watched, Work, lock};
 use crate::claude_update::{HOLD_MAX, Hold, newer};
 use crate::events::{Conn, ConnId, event_frame};
 use crate::handlers::{images, sessions as session_handlers};
@@ -38,7 +38,7 @@ use crate::prefs::{self, Catalog};
 use crate::router::{agent_busy, agent_missing, conflict, internal, not_found, unavailable};
 use crate::store::{new_id, now_ms, sessions, threads};
 use crate::titles;
-use crate::{Core, github};
+use crate::{Core, github, guard, made};
 
 const TITLE_CHARS: usize = 60;
 const ALERT_CHARS: usize = 120;
@@ -119,6 +119,7 @@ impl Drop for ThreadTask {
         if self.at_work.is_some() {
             self.core.load.not_working(&self.id);
         }
+        self.core.commands.forget(&self.id);
     }
 }
 
@@ -239,6 +240,7 @@ fn refuse(
             Command::Shutdown { done }
             | Command::Forget { done, .. }
             | Command::Handover { done } => drop(done.send(())),
+            Command::Work { reply } => drop(reply.send(Work::default())),
             Command::Unsubscribe { .. } | Command::DropAgent { .. } | Command::ProgramChanged => {}
         }
     }
@@ -323,7 +325,7 @@ impl ThreadTask {
             return;
         }
         match now {
-            Some(pid) => self.core.load.working(&self.id, pid),
+            Some(pid) => self.core.load.working(&self.id, &self.session_id, pid),
             None => self.core.load.not_working(&self.id),
         }
         self.at_work = now;
@@ -572,6 +574,16 @@ impl ThreadTask {
                 }
                 let _ = reply.send(result);
             }
+            Command::Work { reply } => {
+                let tasks = self.state.meta.background_tasks.iter();
+                let _ = reply.send(Work {
+                    busy: !self.quiet() && self.agent.is_some(),
+                    tasks: tasks
+                        .filter(|task| task.ended.is_none())
+                        .map(|task| task.name.clone())
+                        .collect(),
+                });
+            }
             Command::SetMode { mode, reply } => {
                 let picked = mode.clone();
                 let result = if self.agent.is_some() {
@@ -649,7 +661,11 @@ impl ThreadTask {
         match output {
             Some(Output::Event(event)) => self.driver_event(event).await,
             Some(Output::AgentSession(id)) => self.remember_session(Some(id)).await,
-            Some(Output::Taken(item_id)) => self.unqueue(Some(&item_id)).await,
+            Some(Output::Taken(item_id)) => {
+                // `finish_session` may have run after the message was sent.
+                self.no_longer_safe().await;
+                self.unqueue(Some(&item_id)).await;
+            }
             Some(Output::Context(report)) => {
                 if report.is_some() {
                     self.context = report;
@@ -671,18 +687,29 @@ impl ThreadTask {
 
     async fn hook(&mut self, ask: HookAsk) {
         let told_before = self.told.clone();
-        let warning = match ask.point {
+        let (core, workdir) = (self.core.clone(), &self.workdir);
+        let mut warning = None;
+        let answer = match ask.point {
             HookPoint::AfterTool | HookPoint::AfterFailure => {
-                self.load_warning(ask.agent_id.as_deref())
+                core.commands.end(&core, &self.id, workdir, &ask).await;
+                warning = self.load_warning(ask.agent_id.as_deref());
+                warning
+                    .clone()
+                    .map_or(HookAnswer::Nothing, HookAnswer::Tell)
             }
-            HookPoint::BeforeShell => None,
+            HookPoint::BeforeShell => {
+                if let Some(reason) = guard::refuses(&core, &self.session_id, &ask).await {
+                    tracing::info!(thread = %self.id.0, reason, "a command was refused");
+                    HookAnswer::Refuse(reason)
+                } else {
+                    core.commands
+                        .begin(&core, &self.session_id, &self.id, workdir, &ask)
+                        .await;
+                    HookAnswer::Nothing
+                }
+            }
         };
-        let input = Input::Hook {
-            id: ask.id,
-            answer: warning
-                .clone()
-                .map_or(HookAnswer::Nothing, HookAnswer::Tell),
-        };
+        let input = Input::Hook { id: ask.id, answer };
         if let Err(err) = self.pass(input) {
             tracing::warn!(thread = %self.id.0, err = %err.message, "a hook request went unanswered");
             self.told = told_before;
@@ -702,6 +729,20 @@ impl ThreadTask {
             .call(move |db| prefs::remember_told(db, &chat, &told));
         if let Err(err) = saved.await {
             tracing::error!(thread = %self.id.0, "saving when the chat was warned failed: {err:#}");
+        }
+    }
+
+    /// The session works again, so what was found before may not be so any more.
+    async fn no_longer_safe(&self) {
+        let id = self.session_id.clone();
+        let changed = self.core.commit(move |db, out| {
+            if let Some(session) = sessions::set_safe_to_remove(db, &id, false)? {
+                out.broadcast::<OnSessionChanged>(&session);
+            }
+            Ok(())
+        });
+        if let Err(err) = changed.await {
+            tracing::error!(thread = %self.id.0, "taking back that the session is safe to remove failed: {err:#}");
         }
     }
 
@@ -739,6 +780,7 @@ impl ThreadTask {
                 self.busy = true;
                 self.cut_off = false;
                 self.set_idle(false);
+                self.no_longer_safe().await;
             }
             ThreadEvent::TurnEnded { outcome, usage, .. } => {
                 self.turn = None;
@@ -866,6 +908,7 @@ impl ThreadTask {
         else {
             return;
         };
+        self.core.commands.forget(&self.id);
         self.unmarked = false;
         drop(input);
         if let Some(link) = link {
@@ -916,6 +959,7 @@ impl ThreadTask {
 
     async fn agent_gone(&mut self, exit: Option<Exit>) {
         self.agent = None;
+        self.core.commands.forget(&self.id);
         self.unmarked = false;
         // Covers the exit, so the host deletes the tape, before a new agent takes the link.
         self.save().await;
@@ -949,6 +993,7 @@ impl ThreadTask {
         else {
             return;
         };
+        self.core.commands.forget(&self.id);
         self.unmarked = false;
         self.answer_context_waiting();
         // With its queue full, the dropped input ends the agent all the same, after a grace
@@ -1121,6 +1166,11 @@ impl ThreadTask {
             continue_interrupted,
             mcp: if self.kind == AgentKind::Claude {
                 self.mcp_launch()
+            } else {
+                None
+            },
+            temp: if self.kind == AgentKind::Claude {
+                made::open_temp(&self.core, &self.session_id).await
             } else {
                 None
             },
@@ -1349,6 +1399,7 @@ impl ThreadTask {
         };
         self.emit(ThreadEvent::Upsert { item: message }).await;
         self.name_after(typed).await;
+        self.no_longer_safe().await;
 
         let was_busy = std::mem::replace(&mut self.busy, true);
         self.cut_off = false;

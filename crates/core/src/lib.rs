@@ -3,16 +3,20 @@
 pub mod backup;
 mod changes;
 pub mod claude_update;
+mod commands;
 pub mod drafts;
 pub mod events;
+mod finish;
 mod git;
 pub mod github;
+mod guard;
 mod handlers;
 pub mod instance;
 pub mod issue_writer;
 mod leftovers;
 pub mod live;
 pub mod load;
+pub mod made;
 pub mod mcp;
 pub mod paths;
 mod phone;
@@ -100,6 +104,8 @@ pub struct CoreConfig {
     pub apple_push: Option<String>,
     /// Reads how busy the PC is; `None` reads nothing and warns nobody.
     pub load_source: Option<Arc<dyn LoadSource>>,
+    /// Holds a folder for each session's temporary files.
+    pub session_temps: PathBuf,
 }
 
 impl CoreConfig {
@@ -113,6 +119,12 @@ impl CoreConfig {
             allowed_origins.extend(["http://localhost:1420", "http://127.0.0.1:1420"]);
         }
         let allowed_origins = allowed_origins.into_iter().map(str::to_owned).collect();
+        // A dev core is told its folders, so that a test leaves nothing behind.
+        let session_temps = if dev {
+            data_dir.join("temp")
+        } else {
+            std::env::temp_dir().join("feresa-sessions")
+        };
         CoreConfig {
             data_dir,
             backup_dir: None,
@@ -131,6 +143,7 @@ impl CoreConfig {
             phone_waits: PhoneWaits::default(),
             apple_push: None,
             load_source: None,
+            session_temps,
         }
     }
 
@@ -158,11 +171,12 @@ pub struct Core {
     pub(crate) told_losses: Mutex<VecDeque<(String, worktrees::Losses)>>,
     /// Held from finding out whether a deleted session's folder is shared until its row is gone.
     pub(crate) worktree_removals: tokio::sync::Mutex<()>,
-    /// Woken when a deleted session leaves its worktree folder to be deleted.
+    /// Woken when a session leaves a folder to be deleted.
     pub(crate) leftover_added: Notify,
     pub(crate) claude_updates: ClaudeUpdates,
     pub(crate) phones: Phones,
     pub(crate) load: Arc<LoadMonitor>,
+    pub(crate) commands: made::Commands,
     /// Woken by `core.shutdown`; whoever runs the core stops it with `Stop::Quit`.
     pub shutdown: Notify,
     /// Woken by `core.handover`; whoever runs the core stops it with `Stop::Handover`.
@@ -414,6 +428,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         claude_updates,
         phones,
         load,
+        commands: made::Commands::default(),
         shutdown: Notify::new(),
         handover: Notify::new(),
         handing_over: AtomicBool::new(false),
@@ -452,7 +467,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         .is_some()
         .then(|| tokio::spawn(keep_backing_up(core.clone())));
     let leftovers = tokio::spawn(leftovers::keep_sweeping(core.clone()));
-    let load = core.load.start(&core.events);
+    let load = core.load.start(&core);
     // Last, so a start that fails leaves no agent running; and in the background, so the
     // socket answers while the cut-off turns are resumed.
     core.phones.open(&core);

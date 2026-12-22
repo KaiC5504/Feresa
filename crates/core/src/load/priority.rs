@@ -158,7 +158,7 @@ fn read() -> Option<Tree> {
 mod tests {
     use windows_sys::Win32::System::Threading::IDLE_PRIORITY_CLASS;
 
-    use super::super::tree::tests::{Agent, ORPHAN, WAIT, wait_until};
+    use super::super::tree::tests::{Agent, HELD, ORPHAN, WAIT, wait_until};
     use super::*;
 
     const NORMAL: u32 = NORMAL_PRIORITY_CLASS;
@@ -219,11 +219,12 @@ mod tests {
     #[test]
     fn a_command_started_low_during_the_overload_stays_low() {
         let low = format!("start /b /belownormal {WAIT} & {WAIT}");
-        let agent = Agent::run(&format!("ping -n 7 127.0.0.1 & cmd /d /s /c \"{low}\""));
+        let mut agent = Agent::run(&format!("{HELD} & cmd /d /s /c \"{low}\""));
         let family = family(&agent);
         wait_until("the first command runs", || under(&family).len() == 2);
         let mut priority = Lowered::default();
         priority.lower(std::slice::from_ref(&family));
+        agent.go_on();
         // The console host is lowered already; the new shell and what it waits for are not.
         wait_until("a new shell starts a low command", || {
             under(&family) == [NORMAL, NORMAL, LOW, LOW]
@@ -236,7 +237,7 @@ mod tests {
 
     #[test]
     fn an_orphan_born_lowered_goes_back_too() {
-        let agent = Agent::run(ORPHAN);
+        let mut agent = Agent::run(ORPHAN);
         let family = family(&agent);
         wait_until("the first command runs", || under(&family).len() == 2);
         let shell = Process::open(agent.id()).unwrap();
@@ -244,6 +245,7 @@ mod tests {
         assert!(shell.set_priority(LOW));
         let mut priority = Lowered::default();
         priority.lower(std::slice::from_ref(&family));
+        agent.go_on();
         wait_until("the orphan is born low, and its parent has ended", || {
             let reached = Tree::read().unwrap().under(family.agent()).len();
             under(&family) == [LOW; 3] && reached == 2

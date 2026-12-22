@@ -1,5 +1,5 @@
-//! Worktree folders of deleted sessions whose files are still there, kept in the database until
-//! they are gone: deleted right after the session, or once no program holds them.
+//! Folders of deleted sessions, and what else sessions no longer need, whose files are still
+//! there, kept in the database until they are gone: deleted at once, or once no program holds them.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -8,7 +8,7 @@ use std::time::Duration;
 use rusqlite::Connection;
 use tokio::time::MissedTickBehavior;
 
-use crate::store::{prefs, projects, sessions};
+use crate::store::{made, prefs, projects, sessions};
 use crate::{Core, worktrees};
 
 const KEY: &str = "worktrees.leftover";
@@ -57,23 +57,34 @@ async fn sweep(core: &Core) -> anyhow::Result<()> {
         .call(|db| Ok((all(db)?, projects::list(db)?)))
         .await?;
     // A core that ended in the middle of a delete had not written down the folder it set aside.
-    for project in projects {
-        for folder in worktrees::set_aside_for(Path::new(&project.path)) {
-            let folder = folder.to_string_lossy().into_owned();
-            if !folders.contains(&folder) {
-                folders.push(folder);
-            }
+    let aside = projects
+        .iter()
+        .flat_map(|project| worktrees::set_aside_for(Path::new(&project.path)))
+        .chain(worktrees::set_aside_in(&core.config.session_temps));
+    for folder in aside {
+        let folder = folder.to_string_lossy().into_owned();
+        if !folders.contains(&folder) {
+            folders.push(folder);
         }
     }
     for folder in folders {
         let path = folder.clone();
         // A database put back from a backup can have the session again.
-        let in_use = core
+        let (in_use, recorded) = core
             .store
-            .call(move |db| sessions::has_workdir(db, &path, None))
+            .call(move |db| {
+                Ok((
+                    sessions::has_workdir(db, &path, None)?,
+                    made::is_recorded(db, &path)?,
+                ))
+            })
             .await?;
+        // Its session is still being deleted.
+        if recorded {
+            continue;
+        }
         let settled = in_use
-            || worktrees::delete_leftover(Path::new(&folder))
+            || worktrees::delete_leftover(Path::new(&folder), &core.config.session_temps)
                 .await
                 .unwrap_or_else(|err| {
                     tracing::warn!("{folder} stays for now: {err:#}");

@@ -64,6 +64,10 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub pinned_position: Option<i64>,
+    /// Its Claude said it is done and Feresa found nothing a delete would lose; until a chat of
+    /// it works again.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub safe_to_remove: bool,
     /// The issue it was started from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -104,6 +108,42 @@ pub struct DeleteCheck {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub unreadable: Option<String>,
+    /// What the session made besides its own worktree, and goes with it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<MadeCheck>>", optional)]
+    pub made: Vec<MadeCheck>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum MadeKind {
+    /// The session's temp folder.
+    Temp,
+    /// A worktree one of its commands added, or a repository in its temp folder.
+    Worktree,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct MadeCheck {
+    pub path: String,
+    pub kind: MadeKind,
+    /// Files changed and not committed.
+    pub uncommitted: u32,
+    /// Commits only this folder has.
+    pub unbranched: u32,
+    /// Why it is left where it is, whatever the owner agrees to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub stays: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct MadeSize {
+    pub path: String,
+    /// Missing when counting it took too long.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

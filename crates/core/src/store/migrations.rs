@@ -185,6 +185,17 @@ pub const MIGRATIONS: &[&str] = &[
         state TEXT NOT NULL
     );
     ",
+    // 12: the folders a session made, which go with it, and whether it was found safe to remove
+    "
+    CREATE TABLE session_made (
+        session_id TEXT NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
+        kind TEXT NOT NULL,
+        path TEXT NOT NULL,
+        made_ms INTEGER NOT NULL,
+        PRIMARY KEY (session_id, path)
+    );
+    ALTER TABLE sessions ADD COLUMN safe_to_remove INTEGER NOT NULL DEFAULT 0;
+    ",
 ];
 
 /// Brings the database up to the latest schema; returns how many migrations ran.

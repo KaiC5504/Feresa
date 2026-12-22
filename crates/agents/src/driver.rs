@@ -32,6 +32,8 @@ pub struct ThreadStart {
     pub continue_interrupted: bool,
     /// Feresa's own MCP server, which the agent starts for itself.
     pub mcp: Option<McpLaunch>,
+    /// Where the agent and all it starts put their temporary files.
+    pub temp: Option<PathBuf>,
 }
 
 /// The command line of a stdio MCP server.
@@ -58,7 +60,11 @@ pub struct HookAsk {
     pub id: String,
     pub point: HookPoint,
     pub tool: String,
+    /// The same for the hooks before and after one call.
+    pub call: Option<String>,
     pub input: Value,
+    /// What the call gave, or its error; null before it ran.
+    pub output: Value,
     pub cwd: PathBuf,
     /// The subagent making the call; `None` for the main agent.
     pub agent_id: Option<String>,

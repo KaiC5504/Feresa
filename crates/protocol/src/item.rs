@@ -87,6 +87,14 @@ pub enum ItemBody {
         reason: String,
         status: StepStatus,
     },
+    /// Claude's `finish_session` call; `done` only when Feresa found the session safe to remove.
+    SafeToRemove {
+        /// Claude's own line on what the session did.
+        summary: String,
+        /// What Feresa found.
+        facts: Vec<String>,
+        status: StepStatus,
+    },
     /// Something an agent sent that had no item of its own, kept as it arrived. Stored chats
     /// still hold these; the interface does not show them.
     Other {

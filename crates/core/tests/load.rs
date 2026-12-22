@@ -10,7 +10,8 @@ use std::time::Duration;
 use feresa_agents::driver::{HookAnswer, HookAsk, HookPoint, Output};
 use feresa_agents::{AgentDriver, Input, Running, ThreadStart};
 use feresa_core::load::{LoadSource, Sample, Space, Use, Working};
-use feresa_core::{CoreConfig, RunningCore, Stop, base_router, start};
+use feresa_core::store::threads;
+use feresa_core::{CoreConfig, RunningCore, Stop, base_router, made, start};
 use feresa_protocol::*;
 use futures_util::future::BoxFuture;
 use futures_util::{SinkExt, StreamExt};
@@ -161,7 +162,9 @@ impl Agent {
                 id: "h".into(),
                 point,
                 tool: "Bash".into(),
+                call: None,
                 input: json!({"command": "cargo build"}),
+                output: Value::Null,
                 cwd: "C:\\".into(),
                 agent_id: agent_id.map(String::from),
             }))
@@ -283,6 +286,21 @@ impl Lab {
 
     async fn client(&self) -> Client {
         Client::connect(&self.running).await
+    }
+
+    /// Puts files in the temp folder of the chat's session.
+    async fn fill(&self, thread: &ThreadId, bytes: u64) {
+        let id = thread.clone();
+        let chat = self
+            .running
+            .core
+            .store
+            .call(move |db| threads::get(db, &id));
+        let session = chat.await.unwrap().unwrap().session_id;
+        let folder = made::temp_dir(&self.running.core, &session);
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = std::fs::File::create(folder.join("big")).unwrap();
+        file.set_len(bytes).unwrap();
     }
 
     async fn chat(&self, client: &mut Client) -> ThreadId {
@@ -626,4 +644,51 @@ async fn a_command_that_failed_brings_the_warning_too() {
     assert_eq!(agent.told_after(failed, None).await, None);
     assert_eq!(agent.told(None).await, None);
     lab.running.stop(Stop::Quit).await;
+}
+
+/// Until the folders of every session at work are counted.
+async fn told_in_time(agent: &mut Agent) -> String {
+    let told = async {
+        loop {
+            if let Some(text) = agent.told(None).await {
+                return text;
+            }
+            tokio::time::sleep(EVERY).await;
+        }
+    };
+    tokio::time::timeout(TIMEOUT, told)
+        .await
+        .expect("a warning")
+}
+
+#[tokio::test]
+async fn a_nearly_full_drive_is_told_to_the_sessions_that_fill_it() {
+    let nearly_full = |free: u64| Sample {
+        drives: Some(vec![Space {
+            letter: temp_drive(),
+            free: free << 20,
+            total: 1000 << 20,
+        }]),
+        ..busy(40)
+    };
+    let mut lab = Lab::new(Some(nearly_full(500))).await;
+    let mut client = lab.client().await;
+    let (large, small) = (lab.chat(&mut client).await, lab.chat(&mut client).await);
+    lab.fill(&large, 200 << 20).await;
+    lab.fill(&small, 20 << 20).await;
+    let mut first = lab.work(&mut client, &large, "t1").await;
+    let mut second = lab.work(&mut client, &small, "t2").await;
+    assert_eq!(first.told(None).await, None, "there is space");
+
+    lab.pc.set(Some(nearly_full(40)));
+    let text = told_in_time(&mut first).await;
+    let begins = format!("Feresa: drive {} has 0 GB left", temp_drive());
+    assert!(text.starts_with(&begins), "{text}");
+    assert_eq!(second.told(None).await, None);
+    assert_eq!(first.told(None).await, None, "once in half an hour");
+    lab.running.stop(Stop::Quit).await;
+}
+
+fn temp_drive() -> String {
+    std::env::temp_dir().to_str().unwrap()[..1].to_uppercase()
 }

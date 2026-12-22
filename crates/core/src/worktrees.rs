@@ -511,6 +511,14 @@ pub struct Losses {
     unmerged: bool,
 }
 
+impl Losses {
+    /// Adds what a folder holds that goes too, and whose branch stays.
+    pub(crate) fn add(&mut self, folder: Losses) {
+        self.files.extend(folder.files);
+        self.loose.extend(folder.loose);
+    }
+}
+
 /// What deleting the session would lose; `None` when nothing is left of its worktree and branch,
 /// or Feresa did not make them.
 pub async fn survey(session: &Session) -> Result<Option<Survey>, RpcError> {
@@ -540,16 +548,7 @@ async fn look(session: &Session) -> anyhow::Result<Option<Survey>> {
     let key = path_key(folder);
     let (mut files, mut loose) = (HashSet::new(), HashSet::new());
     if listed {
-        // Agents make worktrees of their own inside the session's, which go with it, and which
-        // `git status` does not show where they are ignored.
-        let inside = format!("{key}/");
-        let nested = worktrees
-            .iter()
-            .filter(|other| other.key.starts_with(&inside) && other.path.join(".git").exists());
-        for folder in [folder].into_iter().chain(nested.map(|other| &*other.path)) {
-            uncommitted_in(folder, &mut files, &mut loose).await?;
-            loose.extend(unbranched_in(folder).await?);
-        }
+        (files, loose) = held_only_by(folder, &worktrees).await?;
     } else if let Some(gone) = worktrees.iter().find(|other| other.key == key)
         && commit_exists(&repo, &gone.head).await?
     {
@@ -590,6 +589,77 @@ async fn look(session: &Session) -> anyhow::Result<Option<Survey>> {
         unmerged: !merged,
     };
     Ok(Some(Survey { check, losses }))
+}
+
+/// The files and commits that would go with a worktree's folder.
+async fn held_only_by(
+    folder: &Path,
+    worktrees: &[Entry],
+) -> anyhow::Result<(HashSet<String>, HashSet<String>)> {
+    let (mut files, mut loose) = (HashSet::new(), HashSet::new());
+    // Agents make worktrees of their own inside the session's, which go with it, and which
+    // `git status` does not show where they are ignored.
+    let inside = format!("{}/", path_key(folder));
+    let nested = worktrees
+        .iter()
+        .filter(|other| other.key.starts_with(&inside) && other.path.join(".git").exists());
+    for folder in [folder].into_iter().chain(nested.map(|other| &*other.path)) {
+        uncommitted_in(folder, &mut files, &mut loose).await?;
+        loose.extend(unbranched_in(folder).await?);
+    }
+    Ok((files, loose))
+}
+
+/// What removing a worktree a session made besides its own would lose. Its branch stays.
+pub(crate) async fn survey_folder(folder: &Path) -> anyhow::Result<Survey> {
+    let worktrees = worktrees_of(&main_repo(folder).await?).await?;
+    let key = path_key(folder);
+    let entry = worktrees.iter().find(|entry| entry.key == key);
+    let entry = entry.context("git does not know the worktree")?;
+    let (files, loose) = held_only_by(folder, &worktrees).await?;
+    let branch = entry.branch.as_deref().unwrap_or_default();
+    let branch = branch.trim_start_matches("refs/heads/").to_owned();
+    Ok(folder_survey(folder, branch, files, loose))
+}
+
+/// What deleting a repository or worktree found in a session's temp folder would lose.
+pub(crate) async fn survey_repo(folder: &Path) -> anyhow::Result<Survey> {
+    let (mut files, mut loose) = (HashSet::new(), HashSet::new());
+    uncommitted_in(folder, &mut files, &mut loose).await?;
+    if folder.join(".git").is_dir() {
+        loose.extend(commits_of_clone(folder).await?);
+    } else {
+        loose.extend(unbranched_in(folder).await?);
+    }
+    Ok(folder_survey(folder, String::new(), files, loose))
+}
+
+pub(crate) fn nothing_in(folder: &Path) -> Survey {
+    folder_survey(folder, String::new(), HashSet::new(), HashSet::new())
+}
+
+fn folder_survey(
+    folder: &Path,
+    branch: String,
+    files: HashSet<String>,
+    loose: HashSet<String>,
+) -> Survey {
+    Survey {
+        check: WorktreeCheck {
+            path: folder.to_string_lossy().into_owned(),
+            branch,
+            uncommitted: many(&files),
+            unbranched: many(&loose),
+            unpushed: 0,
+            merged: true,
+            branch_kept: true,
+        },
+        losses: Losses {
+            files,
+            loose,
+            ..Losses::default()
+        },
+    }
 }
 
 fn many(items: &HashSet<String>) -> u32 {
@@ -721,13 +791,36 @@ async fn branch_state(repo: &Path, worktree: &Worktree) -> anyhow::Result<(HashS
     Ok((unpushed, false))
 }
 
+pub(crate) async fn is_merged(folder: &Path, branch: &str, base: &str) -> anyhow::Result<bool> {
+    let worktree = Worktree {
+        branch: branch.to_owned(),
+        base: base.to_owned(),
+        made_by_feresa: false,
+    };
+    Ok(branch_state(folder, &worktree).await?.1)
+}
+
 /// What the owner agreed to lose with a delete.
+#[derive(Clone)]
 pub enum Agreed {
     Nothing,
     /// These, and nothing that turned up since.
     Losses(Losses),
     /// Whatever there is, also what git cannot tell.
     Anything,
+}
+
+impl Agreed {
+    /// For a folder whose branch stays.
+    pub(crate) fn covers(&self, losses: &Losses) -> bool {
+        match self {
+            Agreed::Anything => true,
+            Agreed::Losses(agreed) => {
+                losses.files.is_subset(&agreed.files) && losses.loose.is_subset(&agreed.loose)
+            }
+            Agreed::Nothing => losses.files.is_empty() && losses.loose.is_empty(),
+        }
+    }
 }
 
 /// Refuses a delete that would lose more than was agreed to, or whose losses git cannot tell.
@@ -871,16 +964,17 @@ async fn clear(repo: Option<&Path>, folder: &Path) -> anyhow::Result<Option<Path
     Ok(None)
 }
 
-/// Renames a worktree folder to a `SET_ASIDE` name beside it; only ever one under
-/// `.feresa-worktrees`. A process that ended a moment ago can still hold it, so this is tried
-/// again for a short while; `None` when it is held still, or not there.
+/// `move_aside`, only ever for a worktree folder under `.feresa-worktrees`.
 async fn set_aside(folder: &Path) -> Option<PathBuf> {
-    const ATTEMPTS: u32 = 5;
     project_of(folder)?;
-    let name = format!("{SET_ASIDE}{}", folder.file_name()?.to_str()?);
-    let aside = (1..)
-        .map(|n| folder.with_file_name(numbered(&name, n)))
-        .find(|aside| !aside.exists())?;
+    move_aside(folder).await
+}
+
+/// Renames a folder to a `SET_ASIDE` name beside it. A process that ended a moment ago can still
+/// hold it, so this is tried again for a short while; `None` when it is held still, or not there.
+pub(crate) async fn move_aside(folder: &Path) -> Option<PathBuf> {
+    const ATTEMPTS: u32 = 5;
+    let aside = aside_of(folder)?;
     for attempt in 1..=ATTEMPTS {
         match std::fs::rename(folder, &aside) {
             Ok(()) => return Some(aside),
@@ -894,9 +988,17 @@ async fn set_aside(folder: &Path) -> Option<PathBuf> {
     None
 }
 
+/// A free `SET_ASIDE` name beside the folder.
+pub(crate) fn aside_of(folder: &Path) -> Option<PathBuf> {
+    let name = format!("{SET_ASIDE}{}", folder.file_name()?.to_str()?);
+    (1..)
+        .map(|n| folder.with_file_name(numbered(&name, n)))
+        .find(|aside| !aside.exists())
+}
+
 /// Has git remove the worktree; also drops the record of one whose folder is gone. Whether git
 /// did.
-async fn forget_worktree(repo: &Path, folder: &Path) -> bool {
+pub(crate) async fn forget_worktree(repo: &Path, folder: &Path) -> bool {
     let path = folder.to_string_lossy();
     // Forced twice, git also removes a locked worktree and one with submodules.
     let args = ["worktree", "remove", "--force", "--force", &path];
@@ -916,7 +1018,7 @@ async fn forget_worktree(repo: &Path, folder: &Path) -> bool {
     }
 }
 
-async fn main_repo(worktree: &Path) -> anyhow::Result<PathBuf> {
+pub(crate) async fn main_repo(worktree: &Path) -> anyhow::Result<PathBuf> {
     let common = git::run(
         worktree,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
@@ -1019,7 +1121,7 @@ async fn listed(repo: &Path, folder: &Path) -> anyhow::Result<bool> {
 
 /// Git writes `/` and may spell a folder otherwise than it was given; Windows paths ignore
 /// case. A folder that is gone is spelled as its parent is.
-fn path_key(path: &Path) -> String {
+pub(crate) fn path_key(path: &Path) -> String {
     let path = dunce::canonicalize(path)
         .ok()
         .or_else(|| {
@@ -1080,13 +1182,14 @@ async fn delete_once(folder: &Path) -> anyhow::Result<std::io::Result<()>> {
 }
 
 /// Deletes a folder `remove` had to leave; `false` when it is still held. A folder that is a
-/// worktree again, or a clone, is someone's new one, and stays.
-pub async fn delete_leftover(folder: &Path) -> anyhow::Result<bool> {
+/// worktree again, or a clone, is someone's new one, and stays. `temps` holds the sessions' temp
+/// folders.
+pub async fn delete_leftover(folder: &Path, temps: &Path) -> anyhow::Result<bool> {
+    if is_set_aside(folder) || folder.parent() == Some(temps) {
+        return Ok(delete_once(folder).await?.is_ok());
+    }
     if project_of(folder).is_none() {
         return Ok(true);
-    }
-    if is_set_aside(folder) {
-        return Ok(delete_once(folder).await?.is_ok());
     }
     let git = folder.join(".git");
     // A worktree has a `.git` file; a folder there is a repository of its own.
@@ -1112,20 +1215,20 @@ pub async fn delete_leftover(folder: &Path) -> anyhow::Result<bool> {
 
 /// The folders of a project's deleted sessions whose files are still there.
 pub fn set_aside_for(project: &Path) -> Vec<PathBuf> {
-    let Some(entries) = worktrees_root(project)
-        .ok()
-        .and_then(|root| std::fs::read_dir(root).ok())
-    else {
-        return Vec::new();
-    };
-    entries
+    worktrees_root(project).map_or_else(|_| Vec::new(), |root| set_aside_in(&root))
+}
+
+pub fn set_aside_in(root: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
         .flatten()
         .map(|entry| entry.path())
         .filter(|folder| is_set_aside(folder))
         .collect()
 }
 
-fn is_set_aside(folder: &Path) -> bool {
+pub(crate) fn is_set_aside(folder: &Path) -> bool {
     folder
         .file_name()
         .is_some_and(|name| name.to_string_lossy().starts_with(SET_ASIDE))
@@ -1281,6 +1384,7 @@ mod tests {
             position: 0,
             pinned_position: None,
             issue: None,
+            safe_to_remove: false,
             more_issues: Vec::new(),
             pull: None,
             created_ms: 0,
@@ -1852,20 +1956,20 @@ mod tests {
         let project = project_in(folders.path());
         let session = worktree_session(&project).await;
         let workdir = Path::new(&session.workdir);
-        assert!(delete_leftover(workdir).await.unwrap());
+        assert!(delete_leftover(workdir, Path::new("")).await.unwrap());
         assert!(workdir.join(".git").exists());
 
         // Without git's record of it, it is what the delete left.
         std::fs::write(workdir.join(".git"), "gitdir: nowhere").unwrap();
         let root = Path::new(&project.path).join(".git").join("worktrees");
         std::fs::remove_dir_all(root).unwrap();
-        assert!(delete_leftover(workdir).await.unwrap());
+        assert!(delete_leftover(workdir, Path::new("")).await.unwrap());
         assert!(!workdir.exists());
 
         std::fs::create_dir_all(workdir).unwrap();
         git_in(workdir, &["init", "-q"]);
         std::fs::write(workdir.join("work.txt"), "mine").unwrap();
-        assert!(delete_leftover(workdir).await.unwrap());
+        assert!(delete_leftover(workdir, Path::new("")).await.unwrap());
         assert!(workdir.join("work.txt").exists());
     }
 
@@ -1948,11 +2052,11 @@ mod tests {
         assert_eq!(removed.branch_stays, None);
         assert!(!listed(repo, &workdir).await.unwrap());
         assert!(!branch_exists(&branch));
-        assert!(!delete_leftover(&workdir).await.unwrap());
+        assert!(!delete_leftover(&workdir, Path::new("")).await.unwrap());
         assert!(workdir.exists());
         sitter.kill().unwrap();
         sitter.wait().unwrap();
-        assert!(delete_leftover(&workdir).await.unwrap());
+        assert!(delete_leftover(&workdir, Path::new("")).await.unwrap());
         assert!(!workdir.exists());
 
         // Let go during the delete: the folder is set aside once the process has ended.
@@ -2000,10 +2104,10 @@ mod tests {
         );
         let second = remove(&session, true, false).await.unwrap().left.unwrap();
         assert_ne!(second, left);
-        assert!(delete_leftover(&left).await.unwrap());
+        assert!(delete_leftover(&left, Path::new("")).await.unwrap());
         assert!(!left.exists());
         assert!(second.exists());
-        assert!(delete_leftover(&second).await.unwrap());
+        assert!(delete_leftover(&second, Path::new("")).await.unwrap());
         assert!(!second.exists());
     }
 

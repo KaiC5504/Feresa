@@ -1,7 +1,7 @@
 //! Feresa's MCP server, which each Claude chat starts as `feresa-core mcp --data-dir <dir>
 //! --thread <id>`: MCP's stdio transport (one JSON-RPC 2.0 message per line) spoken by hand, with
-//! three tools for draft issues and one that proposes issues to work on together. Each draft
-//! tool call reads `core.json` and opens a connection of its own, so the server outlives a core
+//! three tools for draft issues, one that proposes issues to work on together and one that finishes
+//! the session. Each call but the proposal reads `core.json` and opens a connection of its own, so the server outlives a core
 //! restart. Stdout carries nothing but JSON-RPC.
 
 use std::io::{self, BufRead, Write};
@@ -11,7 +11,7 @@ use std::time::Duration;
 use feresa_protocol::{
     ClientFrame, DraftCreate, DraftCreateParams, DraftGet, DraftIdParams, DraftPost, DraftUpdate,
     DraftUpdateParams, Hello, HelloParams, MCP_SERVER, Method, PROTOCOL_VERSION, ServerFrame,
-    ThreadId, draft_result_text,
+    SessionFinish, SessionFinishParams, ThreadId, draft_result_text,
 };
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
@@ -26,13 +26,15 @@ use crate::instance::{INSTANCE_FILE, InstanceFile};
 
 /// How this server names itself to the core.
 pub(crate) const HELLO_CLIENT: &str = "feresa-mcp";
-const INSTRUCTIONS: &str = "When the owner asks for GitHub issues to be written, draft each one with draft_issue; it shows as a card they can edit. Post with post_issue only when they ask. Never use gh to create issues. When the owner asks which issues can be worked on together, call propose_issue_batch once per batch; each shows as a card they start one session and worktree from.";
+const INSTRUCTIONS: &str = "When the owner asks for GitHub issues to be written, draft each one with draft_issue; it shows as a card they can edit. Post with post_issue only when they ask. Never use gh to create issues. When the owner asks which issues can be worked on together, call propose_issue_batch once per batch; each shows as a card they start one session and worktree from. When the work a session was started for is finished, or the owner asks whether it can be removed, call finish_session.";
 const BATCH_SHOWN: &str = "Shown to the owner as a card in this chat. They can untick issues and start one session and worktree for the rest, or a session each. Nothing has started yet.";
 /// Answered when a client's `initialize` names no version of its own.
 const LATEST_VERSION: &str = "2025-06-18";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Posting waits on `gh`, which gives up after 30 s.
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
+/// Git reads every worktree of the session, which can be big.
+const FINISH_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 const PARSE_ERROR: i64 = -32700;
 const METHOD_NOT_FOUND: i64 = -32601;
@@ -110,6 +112,7 @@ impl Server {
             "update_draft_issue" => self.update(arguments),
             "post_issue" => self.post(arguments),
             "propose_issue_batch" => propose_batch(arguments),
+            "finish_session" => self.finish(arguments),
             _ => return Err((INVALID_PARAMS, format!("Unknown tool {name}."))),
         };
         let (text, is_error) = match answer {
@@ -158,6 +161,19 @@ impl Server {
         })
     }
 
+    /// The summary goes to the card from the call itself, so the core is not sent it.
+    fn finish(&self, arguments: Value) -> Result<String, String> {
+        let args: FinishArgs = parse("finish_session", arguments)?;
+        if args.summary.trim().is_empty() {
+            return Err("Say in one line what the session did.".into());
+        }
+        let params = SessionFinishParams {
+            thread_id: self.thread_id.clone(),
+        };
+        let report = self.call_within::<SessionFinish>(params, FINISH_TIMEOUT)?;
+        Ok(report.text())
+    }
+
     /// The core takes any chat's draft id, so this keeps Claude to its own chat's drafts.
     fn ensure_ours(&self, draft_id: &str) -> Result<(), String> {
         let draft = self.call::<DraftGet>(DraftIdParams {
@@ -171,9 +187,17 @@ impl Server {
 
     /// One call on a connection of its own; the error is the message to give Claude.
     fn call<M: Method>(&self, params: M::Params) -> Result<M::Result, String> {
+        self.call_within::<M>(params, CALL_TIMEOUT)
+    }
+
+    fn call_within<M: Method>(
+        &self,
+        params: M::Params,
+        limit: Duration,
+    ) -> Result<M::Result, String> {
         let call = call_core::<M>(&self.data_dir, params);
         self.runtime.block_on(async {
-            tokio::time::timeout(CALL_TIMEOUT, call)
+            tokio::time::timeout(limit, call)
                 .await
                 .unwrap_or_else(|_| Err("Feresa did not answer in time.".into()))
         })
@@ -208,6 +232,11 @@ struct PostArgs {
 struct BatchArgs {
     issues: Vec<u64>,
     reason: String,
+}
+
+#[derive(Deserialize)]
+struct FinishArgs {
+    summary: String,
 }
 
 /// The card is the chat's own item, made from the call itself, so the core keeps nothing.
@@ -305,6 +334,18 @@ fn tools() -> Value {
                     "reason": {"type": "string", "description": "One line on why they go together."},
                 },
                 "required": ["issues", "reason"],
+                "additionalProperties": false,
+            },
+        },
+        {
+            "name": "finish_session",
+            "description": "When the work this session was started for is finished, or the owner asks whether the session can be removed: check that everything is saved, then call this. Feresa checks it with git, removes the extra worktrees and temp files this session made, and shows the owner that the session is safe to remove, or tells you what is left. Never delete other sessions' worktrees, branches or files; ask the owner about anything you are not sure is yours.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "summary": {"type": "string", "description": "One line on what the session did."},
+                },
+                "required": ["summary"],
                 "additionalProperties": false,
             },
         },

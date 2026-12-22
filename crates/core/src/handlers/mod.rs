@@ -25,11 +25,11 @@ use feresa_protocol::{
     PhonePairStart, PhonePairStop, PhoneRemove, PhoneSetPushKey, PhoneStatusGet, PhoneTestPush,
     PlanAnswer, ProjectAdd, ProjectCommands, ProjectList, ProjectRemove, ProjectReorder,
     ProjectUpdate, QuestionAnswer, RpcError, SessionCreate, SessionDelete, SessionDeleteCheck,
-    SessionList, SessionReorder, SessionUpdate, TerminalClose, TerminalCreate, TerminalDetach,
-    TerminalInput, TerminalList, TerminalResize, ThreadClose, ThreadContext, ThreadCreate,
-    ThreadItems, ThreadList, ThreadMarkRead, ThreadOpen, ThreadPrewarm, ThreadRemoteControl,
-    ThreadRename, ThreadRetry, ThreadSend, ThreadSendNow, ThreadSetMode, ThreadSetModel,
-    ThreadStop, ThreadStopTask,
+    SessionFinish, SessionList, SessionMadeSizes, SessionReorder, SessionUpdate, TerminalClose,
+    TerminalCreate, TerminalDetach, TerminalInput, TerminalList, TerminalResize, ThreadClose,
+    ThreadContext, ThreadCreate, ThreadItems, ThreadList, ThreadMarkRead, ThreadOpen,
+    ThreadPrewarm, ThreadRemoteControl, ThreadRename, ThreadRetry, ThreadSend, ThreadSendNow,
+    ThreadSetMode, ThreadSetModel, ThreadStop, ThreadStopTask,
 };
 
 use crate::router::{Router, bad_request};
@@ -51,6 +51,7 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<SessionReorder, _, _>(sessions::reorder);
     router.on::<SessionDelete, _, _>(sessions::delete);
     router.on::<SessionDeleteCheck, _, _>(sessions::delete_check);
+    router.on::<SessionMadeSizes, _, _>(sessions::made_sizes);
     router.on::<ThreadList, _, _>(threads::list);
     router.on::<ThreadCreate, _, _>(threads::create);
     router.on::<ThreadRename, _, _>(threads::rename);
@@ -100,6 +101,7 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<GithubPrPreview, _, _>(github::pr_preview);
     router.on::<GithubCreatePr, _, _>(github::create_pr);
     router.on::<GithubImage, _, _>(github::image);
+    router.on::<SessionFinish, _, _>(sessions::finish);
     router.on::<DraftList, _, _>(drafts::list);
     router.on::<DraftGet, _, _>(drafts::get);
     router.on::<DraftCreate, _, _>(drafts::create);

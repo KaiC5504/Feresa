@@ -16,6 +16,8 @@ import type { GithubSummary } from "../protocol/GithubSummary";
 import type { ImageInput } from "../protocol/ImageInput";
 import type { IssueDraft } from "../protocol/IssueDraft";
 import type { Load } from "../protocol/Load";
+import type { MadeCheck } from "../protocol/MadeCheck";
+import type { MadeSize } from "../protocol/MadeSize";
 import type { Events, Methods } from "../protocol/methods";
 import { PROTOCOL_VERSION } from "../protocol/methods";
 import type { PageVisit } from "../protocol/PageVisit";
@@ -82,6 +84,9 @@ export function createFakeConnection(seed: {
   fullImages?: Record<string, ImageInput>;
   /** What `session.delete_check` reports per session; a worktree Feresa made otherwise has nothing to lose. */
   deleteChecks?: Record<string, WorktreeCheck>;
+  /** What each session made besides its own worktree, and what `session.made_sizes` answers. */
+  made?: Record<string, MadeCheck[]>;
+  madeSizes?: Record<string, MadeSize[]>;
   /** What `changes.list` reports per session, and `changes.diff` per path. */
   changes?: Record<string, Changes>;
   diffs?: Record<string, FileDiff>;
@@ -372,9 +377,12 @@ export function createFakeConnection(seed: {
     "session.delete_check": ({ session_id }) => {
       const session = sessionNamed(session_id);
       const worktree = session.worktree;
-      if (!worktree?.made_by_feresa) return {};
+      const made = seed.made?.[session_id];
+      const id = `check-${session_id}`;
+      if (!worktree?.made_by_feresa) return made === undefined ? {} : { id, made };
       return {
-        id: `check-${session_id}`,
+        id,
+        made,
         worktree: seed.deleteChecks?.[session_id] ?? {
           path: session.workdir,
           branch: worktree.branch,
@@ -386,6 +394,7 @@ export function createFakeConnection(seed: {
         },
       };
     },
+    "session.made_sizes": ({ session_id }) => seed.madeSizes?.[session_id] ?? [],
     "session.delete": ({ session_id }) => {
       sessionNamed(session_id);
       sessions = sessions.filter((s) => s.id !== session_id);

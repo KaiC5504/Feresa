@@ -516,7 +516,7 @@ async fn a_bookmark_is_also_found_by_the_title_it_was_last_visited_under() {
 }
 
 #[tokio::test]
-async fn a_schema_10_database_moves_to_11_and_keeps_its_sessions() {
+async fn a_schema_10_database_moves_on_and_keeps_its_sessions() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("feresa.db");
     {
@@ -552,7 +552,7 @@ async fn a_schema_10_database_moves_to_11_and_keeps_its_sessions() {
         })
         .await
         .unwrap();
-    assert_eq!(schema, 11);
+    assert_eq!(schema, MIGRATIONS.len() as i64);
     assert_eq!(session.unwrap().title, "Kept session");
     assert_eq!(rows, (1, 1, 1, 0));
 }

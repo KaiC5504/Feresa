@@ -29,7 +29,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 
 const TIMEOUT: Duration = Duration::from_secs(20);
-const INSTRUCTIONS: &str = "When the owner asks for GitHub issues to be written, draft each one with draft_issue; it shows as a card they can edit. Post with post_issue only when they ask. Never use gh to create issues. When the owner asks which issues can be worked on together, call propose_issue_batch once per batch; each shows as a card they start one session and worktree from.";
+const INSTRUCTIONS: &str = "When the owner asks for GitHub issues to be written, draft each one with draft_issue; it shows as a card they can edit. Post with post_issue only when they ask. Never use gh to create issues. When the owner asks which issues can be worked on together, call propose_issue_batch once per batch; each shows as a card they start one session and worktree from. When the work a session was started for is finished, or the owner asks whether it can be removed, call finish_session.";
 
 async fn start_in(dir: &Path, config: impl FnOnce(&mut CoreConfig)) -> RunningCore {
     let mut core_config = CoreConfig::new(dir.to_path_buf(), true);
@@ -187,7 +187,8 @@ async fn initialize_lists_four_tools_with_instructions() {
             "draft_issue",
             "update_draft_issue",
             "post_issue",
-            "propose_issue_batch"
+            "propose_issue_batch",
+            "finish_session"
         ]
     );
     let required = |tool: &Value| -> Vec<String> {
@@ -197,6 +198,9 @@ async fn initialize_lists_four_tools_with_instructions() {
     assert_eq!(required(&tools[1]), ["draft"]);
     assert_eq!(required(&tools[2]), ["draft"]);
     assert_eq!(required(&tools[3]), ["issues", "reason"]);
+    assert_eq!(required(&tools[4]), ["summary"]);
+    let finish = tools[4]["inputSchema"]["properties"].as_object().unwrap();
+    assert_eq!(finish.len(), 1, "Claude names no folder");
     for tool in tools {
         assert!(!tool["description"].as_str().unwrap().is_empty());
         assert_eq!(tool["inputSchema"]["type"], "object");
@@ -224,7 +228,7 @@ async fn initialize_lists_four_tools_with_instructions() {
     assert_eq!(garbled["id"], Value::Null);
     // Still answering after the bad line.
     let again = server.request("tools/list", json!({})).await;
-    assert_eq!(again["result"]["tools"].as_array().unwrap().len(), 4);
+    assert_eq!(again["result"]["tools"].as_array().unwrap().len(), 5);
 }
 
 #[tokio::test]

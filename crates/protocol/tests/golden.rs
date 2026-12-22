@@ -595,6 +595,8 @@ fn method_names_are_unique_and_match_the_table() {
         "thread.remote_control",
         "thread.context",
         "session.delete_check",
+        "session.made_sizes",
+        "session.finish",
         "terminal.list",
         "terminal.create",
         "terminal.attach",
@@ -734,6 +736,30 @@ fn item_issue_batch() {
         panic!("not an issue batch");
     };
     assert_eq!((issues, status), (vec![14, 15, 16], StepStatus::Done));
+}
+
+#[test]
+fn item_safe_to_remove() {
+    let item: Item = golden("item_safe_to_remove.json");
+    let ItemBody::SafeToRemove { facts, status, .. } = item.body else {
+        panic!("not a session that is safe to remove");
+    };
+    assert_eq!((facts.len(), status), (2, StepStatus::Done));
+}
+
+#[test]
+fn a_finish_answer_gives_its_facts_back_only_when_safe() {
+    let report = |safe| FinishReport {
+        safe,
+        left: vec!["A file is not committed.".into()],
+        facts: vec!["All work is committed".into(), "Two".into()],
+    };
+    assert_eq!(
+        finish_facts_in(&report(true).text()),
+        Some(report(true).facts)
+    );
+    assert_eq!(finish_facts_in(&report(false).text()), None);
+    assert!(report(false).text().contains("- A file is not committed."));
 }
 
 #[test]

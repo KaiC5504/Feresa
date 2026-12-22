@@ -1,0 +1,801 @@
+//! What a session made: its temp folder, and the worktrees its own commands added.
+
+#[path = "common/lab.rs"]
+mod lab;
+
+use std::collections::HashMap;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use feresa_agents::driver::HookAnswer;
+use feresa_core::load::{LoadSource, Sample, Space, Use, Working};
+use feresa_core::made::{self, Agreed, Kind, Outcome, Scope, Why};
+use feresa_core::store::made as store;
+use feresa_protocol::*;
+use lab::{Agent, Client, Lab, git};
+
+async fn worktrees(lab: &Lab, session: &Session) -> Vec<String> {
+    let made = made::of(lab.core(), &session.id).await.unwrap();
+    let mut names: Vec<String> = made
+        .into_iter()
+        .filter(|folder| folder.kind == Kind::Worktree)
+        .map(|folder| folder.path.file_name().unwrap().to_str().unwrap().into())
+        .collect();
+    names.sort();
+    names
+}
+
+fn temp(agent: &Agent) -> PathBuf {
+    agent.spec.temp.clone().expect("a temp folder")
+}
+
+/// Two worktree sessions of one project, each with a chat at work.
+async fn two(lab: &mut Lab) -> (Client, [(Session, Agent); 2]) {
+    let mut client = lab.client().await;
+    let project = client.project(&lab.repo()).await;
+    let a = client.session(&project, true).await;
+    let b = client.session(&project, true).await;
+    let first = lab.chat(&mut client, &a).await.1;
+    let second = lab.chat(&mut client, &b).await.1;
+    (client, [(a, first), (b, second)])
+}
+
+#[tokio::test]
+async fn the_chats_of_a_session_share_a_temp_folder_and_sessions_never_do() {
+    let mut lab = Lab::new().await;
+    let (mut client, [(a, first), (b, second)]) = two(&mut lab).await;
+    let other = lab.chat(&mut client, &a).await.1;
+    assert_eq!(temp(&first), temp(&other));
+    assert_ne!(temp(&first), temp(&second));
+    assert!(temp(&first).is_dir() && temp(&second).is_dir());
+
+    std::fs::write(temp(&second).join("notes.txt"), "12345").unwrap();
+    let made = made::of(lab.core(), &b.id).await.unwrap();
+    assert_eq!(made.len(), 1);
+    assert_eq!((made[0].kind, made[0].bytes), (Kind::Temp, Some(5)));
+    assert_eq!(made[0].path, temp(&second));
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_worktree_a_chat_adds_is_its_sessions_also_after_a_restart() {
+    let mut lab = Lab::new().await;
+    let (_, [(a, mut first), (b, _)]) = two(&mut lab).await;
+    let command = "git worktree add ../x-core -b x-core && cargo build";
+    first
+        .shell(command, || {
+            lab.git(&["worktree", "add", "-q", "../x-core", "-b", "x-core"])
+        })
+        .await;
+    // Named by its branch only, as the folder is in a variable.
+    let command = "W=../x-shell; git worktree add -b topic \"$W\"";
+    first
+        .shell(command, || {
+            lab.git(&["worktree", "add", "-q", "-b", "topic", "../x-shell"])
+        })
+        .await;
+    assert_eq!(worktrees(&lab, &a).await, ["x-core", "x-shell"]);
+    assert_eq!(worktrees(&lab, &b).await, [] as [&str; 0]);
+
+    let lab = lab.restart().await;
+    assert_eq!(worktrees(&lab, &a).await, ["x-core", "x-shell"]);
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_worktree_the_command_does_not_name_is_nobodys() {
+    let mut lab = Lab::new().await;
+    let (_, [(a, mut first), _]) = two(&mut lab).await;
+    let add = |name: &str, branch: &str| {
+        lab.git(&["worktree", "add", "-q", &format!("../{name}"), "-b", branch]);
+    };
+    first.shell("./worktrees.sh", || add("scripted", "s")).await;
+    // The owner adds one while the command runs.
+    first
+        .shell("git worktree add ../x-core main", || {
+            add("x-core", "x");
+            add("core", "o1");
+            add("main", "o2");
+        })
+        .await;
+    first
+        .shell("git worktree list && cargo test -p owner", || {
+            add("owner", "o3")
+        })
+        .await;
+    first
+        .shell("git worktree add ../y && cargo test -p owner2", || {
+            add("y", "y");
+            add("owner2", "o4");
+        })
+        .await;
+    assert_eq!(worktrees(&lab, &a).await, ["x-core", "y"]);
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_worktree_that_was_there_before_is_nobodys() {
+    let mut lab = Lab::new().await;
+    let (_, [(a, mut first), _]) = two(&mut lab).await;
+    lab.git(&["worktree", "add", "-q", "../x-core", "-b", "x-core"]);
+    first.shell("git worktree add ../x-core", || {}).await;
+    assert_eq!(worktrees(&lab, &a).await, [] as [&str; 0]);
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn one_two_sessions_could_have_added_belongs_to_neither() {
+    let mut lab = Lab::new().await;
+    let (_, [(a, mut first), (b, mut second)]) = two(&mut lab).await;
+    let command = "git worktree add ../x-core";
+    let one = first.begin(command).await.0;
+    let two = second.begin(command).await.0;
+    lab.git(&["worktree", "add", "-q", "../x-core"]);
+    first.ran(&one, command).await;
+    second.ran(&two, command).await;
+    assert_eq!(worktrees(&lab, &a).await, [] as [&str; 0]);
+    assert_eq!(worktrees(&lab, &b).await, [] as [&str; 0]);
+
+    // Two adding different ones at the same time each get their own.
+    let (command_a, command_b) = ("git worktree add ../left", "git worktree add ../right");
+    let one = first.begin(command_a).await.0;
+    let two = second.begin(command_b).await.0;
+    lab.git(&["worktree", "add", "-q", "../left"]);
+    lab.git(&["worktree", "add", "-q", "../right"]);
+    first.ran(&one, command_a).await;
+    second.ran(&two, command_b).await;
+    assert_eq!(worktrees(&lab, &a).await, ["left"]);
+    assert_eq!(worktrees(&lab, &b).await, ["right"]);
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_worktree_feresa_makes_for_a_session_is_not_anothers() {
+    let mut lab = Lab::new().await;
+    let (mut client, [(a, mut first), _]) = two(&mut lab).await;
+    let command = "git worktree add ../.feresa-worktrees/app/issue-7";
+    let call = first.begin(command).await.0;
+    let session = client
+        .call::<SessionCreate>(SessionCreateParams {
+            project_id: a.project_id.clone(),
+            title: None,
+            worktree: true,
+            from: Some(GithubLink {
+                kind: GithubKind::Issue,
+                number: 7,
+                title: "Seven".into(),
+                url: "https://github.com/a/b/issues/7".into(),
+                state: None,
+                head: None,
+            }),
+            more_issues: Vec::new(),
+        })
+        .await
+        .unwrap();
+    first.ran(&call, command).await;
+    assert!(session.workdir.ends_with("issue-7"), "{}", session.workdir);
+    assert_eq!(worktrees(&lab, &a).await, [] as [&str; 0]);
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_folder_made_again_by_someone_else_is_no_longer_the_sessions() {
+    let mut lab = Lab::new().await;
+    let (_, [(a, mut first), (b, mut second)]) = two(&mut lab).await;
+    let command = "git worktree add ../x-core";
+    let add = |lab: &Lab| lab.git(&["worktree", "add", "-q", "--detach", "../x-core"]);
+    let remove = |lab: &Lab| lab.git(&["worktree", "remove", "../x-core"]);
+    first.shell(command, || add(&lab)).await;
+    assert_eq!(worktrees(&lab, &a).await, ["x-core"]);
+    remove(&lab);
+    assert_eq!(worktrees(&lab, &a).await, [] as [&str; 0]);
+    add(&lab);
+    assert_eq!(worktrees(&lab, &a).await, [] as [&str; 0], "the owner's");
+
+    remove(&lab);
+    second.shell(command, || add(&lab)).await;
+    assert_eq!(worktrees(&lab, &a).await, [] as [&str; 0]);
+    assert_eq!(worktrees(&lab, &b).await, ["x-core"]);
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_worktree_that_was_in_the_way_is_not_the_commands() {
+    let mut lab = Lab::new().await;
+    let (_, [(a, mut first), (b, mut second)]) = two(&mut lab).await;
+    let command = "git worktree add ../x-core";
+    let add = |name: &str| lab.git(&["worktree", "add", "-q", name]);
+    // Made by the owner while the command waited to be allowed.
+    let call = first.begin(command).await.0;
+    add("../x-core");
+    let error = "Exit code 128\nPreparing worktree\nfatal: '../x-core' already exists";
+    first.failed(&call, command, error).await;
+    assert_eq!(worktrees(&lab, &a).await, [] as [&str; 0]);
+
+    // One that failed after its worktree was made.
+    let command = "git worktree add ../y && cargo build";
+    let call = first.begin(command).await.0;
+    add("../y");
+    first
+        .failed(&call, command, "error: could not compile")
+        .await;
+    assert_eq!(worktrees(&lab, &a).await, ["y"]);
+
+    // Another session's command in the background makes it only later.
+    let command = "git worktree add ../z";
+    let call = first.begin(command).await.0;
+    first.left_running(&call, command).await;
+    let call = second.begin(command).await.0;
+    add("../z");
+    second.ran(&call, command).await;
+    assert_eq!(worktrees(&lab, &a).await, ["y"]);
+    assert_eq!(worktrees(&lab, &b).await, [] as [&str; 0]);
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_worktree_that_became_a_project_is_no_longer_the_sessions() {
+    let mut lab = Lab::new().await;
+    let (mut client, [(a, mut first), _]) = two(&mut lab).await;
+    let extra = add_worktree(&lab, &mut first, "x").await;
+    assert_eq!(worktrees(&lab, &a).await, ["x"]);
+    client.project(&extra).await;
+    assert_eq!(worktrees(&lab, &a).await, [] as [&str; 0]);
+    lab.stop().await;
+}
+
+/// The drive of the temp folder is full; nothing else is wrong.
+struct FullDrive;
+
+impl LoadSource for FullDrive {
+    fn read(&self, _: bool) -> io::Result<Sample> {
+        let letter = std::env::temp_dir().to_str().unwrap()[..1].to_uppercase();
+        Ok(Sample {
+            cpu: 1,
+            threads: 1,
+            ram_used: 0,
+            ram_total: 1,
+            drives: Some(vec![Space {
+                letter,
+                free: 0,
+                total: 10_000,
+            }]),
+        })
+    }
+
+    fn uses(&self, _: &[Working]) -> io::Result<HashMap<ThreadId, Use>> {
+        Ok(HashMap::new())
+    }
+}
+
+#[tokio::test]
+async fn a_full_drive_is_told_to_the_session_with_the_largest_folders() {
+    let mut lab = Lab::with(|config| {
+        config.load_source = Some(Arc::new(FullDrive));
+        config.policy.load_every = Duration::from_millis(20);
+    })
+    .await;
+    let mut client = lab.client().await;
+    let project = client.project(&lab.repo()).await;
+    let (a, b) = (
+        client.session(&project, true).await,
+        client.session(&project, true).await,
+    );
+    std::fs::write(Path::new(&a.workdir).join("build.bin"), [0; 5000]).unwrap();
+    let mut first = lab.chat(&mut client, &a).await.1;
+    let mut second = lab.chat(&mut client, &b).await.1;
+
+    let text = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let (call, _) = first.begin("ls").await;
+            if let HookAnswer::Tell(text) = first.ran(&call, "ls").await {
+                return text;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("a warning");
+    assert!(text.contains("has 0 GB left"), "{text}");
+    let (call, _) = second.begin("ls").await;
+    assert_eq!(second.ran(&call, "ls").await, HookAnswer::Nothing);
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn records_and_their_folders_go_with_the_session() {
+    let mut lab = Lab::new().await;
+    let mut client = lab.client().await;
+    let project = client.project(&lab.repo()).await;
+    let session = client.session(&project, false).await;
+    let (_, mut agent) = lab.chat(&mut client, &session).await;
+    agent
+        .shell("git worktree add ../x", || {
+            lab.git(&["worktree", "add", "-q", "../x"]);
+        })
+        .await;
+    assert_eq!(worktrees(&lab, &session).await, ["x"]);
+    drop(agent);
+    client
+        .call::<SessionDelete>(SessionDeleteParams {
+            session_id: session.id.clone(),
+            delete_branch: false,
+            force: false,
+            agreed: None,
+        })
+        .await
+        .unwrap();
+    let made = made::of(lab.core(), &session.id).await.unwrap();
+    assert_eq!(made.len(), 0);
+    assert!(!lab.folders.path().join("x").exists());
+    lab.stop().await;
+}
+
+fn junction(link: &Path, target: &Path) {
+    let mut mklink = std::process::Command::new("cmd");
+    mklink.args(["/c", "mklink", "/J"]).arg(link).arg(target);
+    let made = feresa_agents::spawn_alone_std(&mut mklink).unwrap().wait();
+    assert!(made.unwrap().success());
+}
+
+async fn add_worktree(lab: &Lab, agent: &mut Agent, name: &str) -> PathBuf {
+    let folder = format!("../{name}");
+    agent
+        .shell(&format!("git worktree add {folder}"), || {
+            lab.git(&["worktree", "add", "-q", &folder]);
+        })
+        .await;
+    lab.folders.path().join(name)
+}
+
+async fn finish(lab: &Lab, session: &Session) -> Vec<Outcome> {
+    made::remove(lab.core(), &session.id, Scope::Finish)
+        .await
+        .unwrap()
+}
+
+/// The files of a folder set aside go in the background.
+async fn gone(folder: &Path) {
+    let gone = async {
+        while folder.exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), gone)
+        .await
+        .unwrap_or_else(|_| panic!("{} is still there", folder.display()));
+}
+
+#[tokio::test]
+async fn a_finished_session_loses_its_clean_worktrees_and_temp_files() {
+    let mut lab = Lab::new().await;
+    let (_, [(a, mut first), (_, second)]) = two(&mut lab).await;
+    std::fs::write(lab.repo().join(".git/info/exclude"), "*.log").unwrap();
+    let extra = add_worktree(&lab, &mut first, "x-core").await;
+    std::fs::write(extra.join("ignored.log"), [0; 1000]).unwrap();
+    std::fs::write(temp(&first).join("notes"), [0; 500]).unwrap();
+    std::fs::create_dir_all(temp(&first).join("claude/tasks")).unwrap();
+    std::fs::write(temp(&second).join("theirs"), "x").unwrap();
+
+    let outcomes = finish(&lab, &a).await;
+    assert!(
+        outcomes.iter().all(|one| one.kept.is_none()),
+        "{outcomes:?}"
+    );
+    let freed = |kind: Kind| outcomes.iter().find(|one| one.kind == kind).unwrap().freed;
+    assert_eq!(freed(Kind::Temp), Some(500));
+    assert!(freed(Kind::Worktree).unwrap() >= 1000);
+    assert!(!extra.exists());
+    gone(&lab.folders.path().join(".deleting-x-core")).await;
+    assert!(!lab.git_says(&["worktree", "list"]).contains("x-core"));
+    assert!(lab.git_says(&["branch"]).contains("x-core"));
+    assert!(!temp(&first).join("notes").exists());
+    assert!(
+        temp(&first).join("claude/tasks").is_dir(),
+        "its Claude still runs"
+    );
+    assert!(temp(&second).join("theirs").is_file());
+    assert!(Path::new(&a.workdir).join(".git").exists());
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_worktree_with_unsaved_work_stays() {
+    let mut lab = Lab::new().await;
+    let (_, [(a, mut first), _]) = two(&mut lab).await;
+    let dirty = add_worktree(&lab, &mut first, "dirty").await;
+    std::fs::write(dirty.join("new.txt"), "work").unwrap();
+    let loose = add_worktree(&lab, &mut first, "loose").await;
+    git(&loose, &["checkout", "-q", "--detach"]);
+    git(
+        &loose,
+        &["commit", "-q", "--allow-empty", "-m", "nowhere else"],
+    );
+    let broken = add_worktree(&lab, &mut first, "broken").await;
+    std::fs::write(lab.repo().join(".git/worktrees/broken/index"), "no index").unwrap();
+
+    for scope in [Scope::Finish, Scope::Delete(Agreed::Nothing)] {
+        let outcomes = made::remove(lab.core(), &a.id, scope).await.unwrap();
+        let kept = |name: &str| {
+            let one = outcomes.iter().find(|one| one.path.ends_with(name));
+            one.unwrap().kept.clone().unwrap()
+        };
+        let counts = |name: &str| match kept(name) {
+            Why::Unsaved(check) => (check.uncommitted, check.unbranched),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(counts("dirty"), (1, 0));
+        assert_eq!(counts("loose"), (0, 1));
+        assert_eq!(kept("broken"), Why::Unreadable);
+        assert!(dirty.join("new.txt").is_file() && loose.is_dir() && broken.is_dir());
+    }
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_worktree_in_use_or_locked_stays() {
+    let mut lab = Lab::new().await;
+    let (_, [(a, mut first), _]) = two(&mut lab).await;
+    let used = add_worktree(&lab, &mut first, "used").await;
+    let locked = add_worktree(&lab, &mut first, "locked").await;
+    lab.git(&["worktree", "lock", "../locked"]);
+    let mut shell = std::process::Command::new("cmd");
+    shell
+        .args(["/c", "echo in & set /p wait="])
+        .current_dir(&used)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped());
+    let mut shell = feresa_agents::spawn_alone_std(&mut shell).unwrap();
+    io::Read::read_exact(shell.stdout.as_mut().unwrap(), &mut [0; 2]).unwrap();
+
+    let outcomes = finish(&lab, &a).await;
+    let worktrees = outcomes.iter().filter(|one| one.kind == Kind::Worktree);
+    let kept: Vec<_> = worktrees.map(|one| one.kept.clone()).collect();
+    assert_eq!(kept, [Some(Why::InUse), Some(Why::InUse)]);
+    assert!(used.join(".git").exists() && locked.join(".git").exists());
+    assert!(lab.git_says(&["worktree", "list"]).contains("used"));
+
+    drop(shell.stdin.take());
+    shell.wait().unwrap();
+    finish(&lab, &a).await;
+    assert!(!used.exists() && locked.exists());
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_worktree_holding_one_of_the_owners_stays() {
+    let mut lab = Lab::new().await;
+    let (_, [(a, mut first), _]) = two(&mut lab).await;
+    std::fs::write(lab.repo().join(".git/info/exclude"), "inner").unwrap();
+    let outer = add_worktree(&lab, &mut first, "outer").await;
+    lab.git(&["worktree", "add", "-q", "../outer/inner"]);
+    let outcomes = finish(&lab, &a).await;
+    let kept = outcomes.iter().find(|one| one.path.ends_with("outer"));
+    assert_eq!(kept.unwrap().kept, Some(Why::Around));
+    assert!(outer.join("inner").join(".git").exists());
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_link_goes_and_what_it_points_to_stays() {
+    let mut lab = Lab::new().await;
+    let (_, [(a, mut first), _]) = two(&mut lab).await;
+    std::fs::write(lab.repo().join(".git/info/exclude"), "link").unwrap();
+    let extra = add_worktree(&lab, &mut first, "x").await;
+    let real = lab.folders.path().join("real");
+    std::fs::create_dir_all(real.join("deep")).unwrap();
+    std::fs::write(real.join("deep/file"), "x").unwrap();
+    let sub = temp(&first).join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    junction(&sub.join("link"), &real);
+    junction(&temp(&first).join("link"), &real);
+    junction(&extra.join("link"), &real);
+    finish(&lab, &a).await;
+    gone(&lab.folders.path().join(".deleting-x")).await;
+    assert!(!extra.exists() && !temp(&first).join("sub").exists());
+    assert!(std::fs::symlink_metadata(temp(&first).join("link")).is_err());
+    assert!(real.join("deep/file").is_file());
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn what_the_owner_agreed_to_covers_unsaved_work_and_never_someone_elses_folder() {
+    let mut lab = Lab::new().await;
+    let (_, [(a, mut first), (b, second)]) = two(&mut lab).await;
+    let dirty = add_worktree(&lab, &mut first, "dirty").await;
+    std::fs::write(dirty.join("new.txt"), "work").unwrap();
+    let shared = add_worktree(&lab, &mut first, "shared").await;
+    let (other, path) = (b.id.clone(), shared.clone());
+    let claim = move |db: &mut _| store::add(db, &other, &path, Kind::Worktree);
+    assert!(lab.core().store.call(claim).await.unwrap());
+    std::fs::write(temp(&first).join("notes"), "x").unwrap();
+    std::fs::write(temp(&second).join("theirs"), "x").unwrap();
+
+    let agreed = Scope::Delete(Agreed::Anything);
+    let outcomes = made::remove(lab.core(), &a.id, agreed).await.unwrap();
+    let kept = |name: &Path| {
+        let one = outcomes.iter().find(|one| one.path.ends_with(name));
+        one.unwrap().kept.clone()
+    };
+    assert_eq!(kept(Path::new("dirty")), None);
+    assert_eq!(kept(Path::new("shared")), Some(Why::Shared));
+    assert_eq!(kept(&temp(&first)), None);
+    assert!(!dirty.exists() && !temp(&first).exists());
+    assert!(shared.join(".git").exists() && temp(&second).join("theirs").is_file());
+    lab.stop().await;
+}
+
+fn kept_as(outcomes: &[Outcome], name: &str) -> Option<Why> {
+    let one = outcomes.iter().find(|one| one.path.ends_with(name));
+    one.unwrap_or_else(|| panic!("{name} in {outcomes:?}"))
+        .kept
+        .clone()
+}
+
+#[tokio::test]
+async fn work_in_the_temp_folder_is_not_emptied_with_it() {
+    let mut lab = Lab::new().await;
+    let (_, [(a, mut first), _]) = two(&mut lab).await;
+    let temp = temp(&first);
+    let in_temp = |name: &str| temp.join(name).to_str().unwrap().to_owned();
+    for name in ["dirty", "clean", "locked"] {
+        let folder = in_temp(name);
+        first
+            .shell(&format!("git worktree add '{folder}'"), || {
+                lab.git(&["worktree", "add", "-q", &folder])
+            })
+            .await;
+    }
+    std::fs::write(temp.join("dirty/new.txt"), "work").unwrap();
+    lab.git(&["worktree", "lock", &in_temp("locked")]);
+    std::fs::create_dir(temp.join("deep")).unwrap();
+    lab.git(&["worktree", "add", "-q", &in_temp("deep/scripted")]);
+    std::fs::write(temp.join("deep/scripted/new.txt"), "work").unwrap();
+    lab.git(&["clone", "-q", ".", &in_temp("copy")]);
+    lab.git(&["clone", "-q", ".", &in_temp("ahead")]);
+    git(
+        &temp.join("ahead"),
+        &["commit", "-q", "--allow-empty", "-m", "nowhere else"],
+    );
+    std::fs::write(temp.join("notes"), [0; 500]).unwrap();
+
+    for scope in [Scope::Finish, Scope::Delete(Agreed::Nothing)] {
+        let finishing = matches!(scope, Scope::Finish);
+        let outcomes = made::remove(lab.core(), &a.id, scope).await.unwrap();
+        for (name, files, commits) in [("dirty", 1, 0), ("deep/scripted", 1, 0), ("ahead", 0, 1)] {
+            let Some(Why::Unsaved(check)) = kept_as(&outcomes, name) else {
+                panic!("{name}: {outcomes:?}");
+            };
+            assert_eq!((check.uncommitted, check.unbranched), (files, commits));
+        }
+        assert_eq!(kept_as(&outcomes, "locked"), Some(Why::InUse));
+        let emptied = outcomes.iter().find(|one| one.path == temp).unwrap();
+        if finishing {
+            assert!(emptied.freed.unwrap() >= 500);
+        }
+        for kept in [
+            "dirty/new.txt",
+            "deep/scripted/new.txt",
+            "ahead/.git",
+            "locked/.git",
+        ] {
+            assert!(temp.join(kept).exists(), "{kept}");
+        }
+        for gone in ["notes", "copy", "clean"] {
+            assert!(!temp.join(gone).exists(), "{gone}");
+        }
+    }
+
+    let agreed = Scope::Delete(Agreed::Anything);
+    let outcomes = made::remove(lab.core(), &a.id, agreed).await.unwrap();
+    assert_eq!(kept_as(&outcomes, "locked"), Some(Why::InUse));
+    assert!(temp.join("locked/.git").exists());
+    assert!(!temp.join("dirty").exists() && !temp.join("deep").exists());
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_worktree_that_stays_keeps_the_one_around_it() {
+    let mut lab = Lab::new().await;
+    let (_, [(a, mut first), _]) = two(&mut lab).await;
+    std::fs::write(lab.repo().join(".git/info/exclude"), "inner").unwrap();
+    let outer = add_worktree(&lab, &mut first, "outer").await;
+    let inner = add_worktree(&lab, &mut first, "outer/inner").await;
+    lab.git(&["worktree", "lock", "../outer/inner"]);
+    let outcomes = finish(&lab, &a).await;
+    assert_eq!(kept_as(&outcomes, "inner"), Some(Why::InUse));
+    assert_eq!(kept_as(&outcomes, "outer"), Some(Why::Around));
+
+    // Removed, and made again by the owner.
+    lab.git(&["worktree", "unlock", "../outer/inner"]);
+    lab.git(&["worktree", "remove", "../outer/inner"]);
+    lab.git(&["worktree", "add", "-q", "../outer/inner", "inner"]);
+    let outcomes = finish(&lab, &a).await;
+    assert_eq!(kept_as(&outcomes, "outer"), Some(Why::Around));
+    assert!(inner.join(".git").exists() && outer.join(".git").exists());
+    lab.stop().await;
+}
+
+async fn check(client: &mut Client, session: &Session) -> DeleteCheck {
+    let session_id = session.id.clone();
+    client
+        .call::<SessionDeleteCheck>(SessionDeleteCheckParams { session_id })
+        .await
+        .unwrap()
+}
+
+async fn delete(
+    client: &mut Client,
+    session: &Session,
+    agreed: Option<String>,
+) -> Result<SessionDeleted, RpcError> {
+    client
+        .call::<SessionDelete>(SessionDeleteParams {
+            session_id: session.id.clone(),
+            delete_branch: false,
+            force: false,
+            agreed,
+        })
+        .await
+}
+
+fn made_as<'a>(check: &'a DeleteCheck, name: &str) -> &'a MadeCheck {
+    let named = |one: &&MadeCheck| Path::new(&one.path).ends_with(name);
+    let found = check.made.iter().find(named);
+    found.unwrap_or_else(|| panic!("{name} in {:?}", check.made))
+}
+
+#[tokio::test]
+async fn a_delete_takes_the_folders_its_check_told_of() {
+    let mut lab = Lab::new().await;
+    let (mut client, [(a, mut first), (b, second)]) = two(&mut lab).await;
+    let extra = add_worktree(&lab, &mut first, "extra").await;
+    let clean = add_worktree(&lab, &mut first, "clean").await;
+    let own_temp = temp(&first);
+    let in_temp = own_temp.join("copy");
+    lab.git(&["clone", "-q", ".", in_temp.to_str().unwrap()]);
+    std::fs::write(in_temp.join("new.txt"), "work").unwrap();
+    std::fs::write(extra.join("one.txt"), "work").unwrap();
+    std::fs::write(temp(&second).join("theirs"), "x").unwrap();
+
+    let told = check(&mut client, &a).await;
+    assert_eq!(made_as(&told, "extra").uncommitted, 1);
+    assert_eq!(made_as(&told, "clean").uncommitted, 0);
+    assert_eq!(made_as(&told, "copy").uncommitted, 1);
+    let kind = |path: &Path| made_as(&told, path.to_str().unwrap()).kind;
+    assert_eq!(kind(&own_temp), MadeKind::Temp);
+    assert_eq!(told.made.len(), 4);
+
+    let refused = delete(&mut client, &a, None).await.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Conflict);
+    std::fs::write(extra.join("two.txt"), "work").unwrap();
+    let refused = delete(&mut client, &a, told.id).await.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Conflict);
+    // Refused before anything stopped or went.
+    let (_, _) = first.begin("ls").await;
+    assert!(extra.join("two.txt").is_file() && clean.join(".git").exists());
+    assert!(in_temp.join("new.txt").is_file() && Path::new(&a.workdir).is_dir());
+
+    let told = check(&mut client, &a).await;
+    let done = delete(&mut client, &a, told.id).await.unwrap();
+    assert_eq!(done, SessionDeleted::default());
+    for gone in [&extra, &clean, &own_temp, &PathBuf::from(&a.workdir)] {
+        assert!(!gone.exists(), "{}", gone.display());
+    }
+    assert!(temp(&second).join("theirs").is_file() && Path::new(&b.workdir).is_dir());
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_delete_leaves_what_nobody_can_agree_to_and_tells_of_it() {
+    let mut lab = Lab::new().await;
+    let (mut client, [(a, mut first), (b, _)]) = two(&mut lab).await;
+    let locked = add_worktree(&lab, &mut first, "locked").await;
+    lab.git(&["worktree", "lock", "../locked"]);
+    let shared = add_worktree(&lab, &mut first, "shared").await;
+    let (other, path) = (b.id.clone(), shared.clone());
+    let claim = move |db: &mut _| store::add(db, &other, &path, Kind::Worktree);
+    assert!(lab.core().store.call(claim).await.unwrap());
+
+    let told = check(&mut client, &a).await;
+    assert!(made_as(&told, "locked").stays.is_some());
+    assert!(!told.made.iter().any(|one| one.path.ends_with("shared")));
+    let done = delete(&mut client, &a, told.id).await.unwrap();
+    let stays = done.folders_stay.unwrap();
+    assert!(stays.contains(locked.to_str().unwrap()), "{stays}");
+    assert!(!stays.contains("shared"), "{stays}");
+    assert!(locked.join(".git").exists() && shared.join(".git").exists());
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_folder_around_someone_elses_worktree_is_told_to_stay() {
+    let mut lab = Lab::new().await;
+    let (mut client, [(a, mut first), _]) = two(&mut lab).await;
+    std::fs::write(lab.repo().join(".git/info/exclude"), "inner\nmid").unwrap();
+    let outer = add_worktree(&lab, &mut first, "outer").await;
+    let mid = add_worktree(&lab, &mut first, "outer/mid").await;
+    let around_own = add_worktree(&lab, &mut first, "around-own").await;
+    let own = add_worktree(&lab, &mut first, "around-own/inner").await;
+    lab.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "theirs",
+        "../outer/mid/inner",
+    ]);
+
+    let told = check(&mut client, &a).await;
+    for stays in ["outer", "mid"] {
+        assert!(made_as(&told, stays).stays.is_some(), "{stays}");
+    }
+    for goes in ["around-own", "inner"] {
+        assert_eq!(made_as(&told, goes).stays, None, "{goes}");
+    }
+    let done = delete(&mut client, &a, told.id).await.unwrap();
+    let stays = done.folders_stay.unwrap();
+    assert!(stays.contains(outer.to_str().unwrap()), "{stays}");
+    assert!(!stays.contains("around-own"), "{stays}");
+    assert!(mid.join("inner").join(".git").exists());
+    assert!(!own.exists() && !around_own.exists());
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_worktree_inside_the_sessions_own_is_told_once() {
+    let mut lab = Lab::new().await;
+    let (mut client, [(a, mut first), _]) = two(&mut lab).await;
+    let inner = Path::new(&a.workdir).join("inner");
+    let folder = inner.to_str().unwrap().to_owned();
+    first
+        .shell(&format!("git worktree add '{folder}'"), || {
+            lab.git(&["worktree", "add", "-q", &folder])
+        })
+        .await;
+    std::fs::write(inner.join("new.txt"), "work").unwrap();
+    assert_eq!(worktrees(&lab, &a).await, ["inner"]);
+    let told = check(&mut client, &a).await;
+    // Nor is a temp folder nothing was put in.
+    assert_eq!(told.made, []);
+    assert!(told.worktree.unwrap().uncommitted > 0);
+    delete(&mut client, &a, told.id).await.unwrap();
+    assert!(!inner.exists());
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_session_in_the_projects_folder_takes_only_what_it_made() {
+    let mut lab = Lab::new().await;
+    let mut client = lab.client().await;
+    let project = client.project(&lab.repo()).await;
+    let session = client.session(&project, false).await;
+    let (_, mut agent) = lab.chat(&mut client, &session).await;
+    let extra = add_worktree(&lab, &mut agent, "extra").await;
+    std::fs::write(extra.join("one.txt"), "work").unwrap();
+    std::fs::write(lab.repo().join("mine.txt"), "the owner's").unwrap();
+    std::fs::write(temp(&agent).join("notes"), [0; 700]).unwrap();
+
+    let sizes = client
+        .call::<SessionMadeSizes>(SessionDeleteCheckParams {
+            session_id: session.id.clone(),
+        })
+        .await
+        .unwrap();
+    let notes = sizes
+        .iter()
+        .find(|one| Path::new(&one.path) == temp(&agent));
+    assert!(notes.unwrap().bytes.unwrap() >= 700);
+    assert_eq!(sizes.len(), 2);
+
+    let told = check(&mut client, &session).await;
+    assert_eq!(
+        (told.worktree.is_none(), made_as(&told, "extra").uncommitted),
+        (true, 1)
+    );
+    delete(&mut client, &session, told.id).await.unwrap();
+    assert!(!extra.exists() && lab.repo().join("mine.txt").is_file());
+    lab.stop().await;
+}
