@@ -1,0 +1,220 @@
+import LocalAuthentication
+import SwiftUI
+import UserNotifications
+
+@main
+struct FeresaApp: App {
+    @UIApplicationDelegateAdaptor(Delegate.self) private var delegate
+    @Environment(\.scenePhase) private var phase
+
+    var body: some Scene {
+        WindowGroup {
+            Root()
+                .preferredColorScheme(.dark)
+                .environment(Model.shared)
+                .onOpenURL { url in
+                    if let to = OpenLink.read(url) { Model.shared.show(thread: to.thread, item: to.item) }
+                }
+        }
+        .onChange(of: phase) { _, now in
+            #if DEBUG
+            if DemoScreen.asked != nil { return }
+            #endif
+            switch now {
+            case .active: Task { await Model.shared.cameToFront() }
+            case .background: Model.shared.leftFront()
+            default: break
+            }
+        }
+    }
+}
+
+final class Delegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    func application(
+        _ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        let center = UNUserNotificationCenter.current()
+        center.delegate = self
+        // The names are `NOTE_ASK` and `NOTE_OPEN` in `crates/phone-protocol/src/push.rs`.
+        center.setNotificationCategories([
+            UNNotificationCategory(
+                identifier: "ASK",
+                actions: [
+                    UNNotificationAction(identifier: "allow", title: "Allow once", options: .authenticationRequired),
+                    UNNotificationAction(identifier: "deny", title: "Deny"),
+                ],
+                intentIdentifiers: []),
+            UNNotificationCategory(identifier: "OPEN", actions: [], intentIdentifiers: []),
+        ])
+        #if DEBUG
+        if DemoScreen.asked != nil { return true }
+        #endif
+        Model.shared.start()
+        Model.shared.cards.watch()
+        if Model.shared.paired { application.registerForRemoteNotifications() }
+        return true
+    }
+
+    func application(_ app: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken token: Data) {
+        Model.shared.cards.registered(token)
+    }
+
+    func application(
+        _ app: UIApplication, didReceiveRemoteNotification info: [AnyHashable: Any]
+    ) async -> UIBackgroundFetchResult {
+        await Model.shared.sendPush()
+        return .newData
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse
+    ) async {
+        let info = response.notification.request.content.userInfo
+        guard let thread = info["thread"] as? String else { return }
+        let item = info["item"] as? String ?? ""
+        switch response.actionIdentifier {
+        case "allow": await answer(thread, item, allow: true)
+        case "deny": await answer(thread, item, allow: false)
+        case UNNotificationDefaultActionIdentifier: Model.shared.show(thread: thread, item: item)
+        default: break
+        }
+    }
+
+    /// The notification is gone once its button is pressed, so one that failed must say so again.
+    private func answer(_ thread: String, _ item: String, allow: Bool) async {
+        let model = Model.shared
+        switch await model.answer(thread: thread, item: item, allow ? .allow : .deny) {
+        case .answered(let answered) where answered.state == .expired:
+            await model.note("No longer needed", "Your answer came too late.", thread: thread, item: item)
+        case .answered(let answered) where !answered.yours:
+            await model.note("Already answered on your PC", "Your answer changed nothing.", thread: thread, item: item)
+        case .answered: break
+        case .kept:
+            await model.note(
+                "Your answer has not reached your PC", "Open Feresa to send it.", thread: thread, item: item,
+                final: false)
+        case .refused(let why):
+            await model.note("Your PC did not take your answer", why, thread: thread, item: item)
+        }
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter, willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        let info = notification.request.content.userInfo
+        if let thread = info["thread"] as? String, let item = info["item"] as? String,
+           Model.shared.isShown(thread: thread, item: item) { return [] }
+        return [.banner, .list, .sound]
+    }
+}
+
+struct Root: View {
+    @Environment(Model.self) private var model
+    @Environment(\.scenePhase) private var phase
+    private var lock: Lock { model.lock }
+
+    var body: some View {
+        @Bindable var model = model
+        ZStack {
+            pages
+                // Under the cover, but still within reach of VoiceOver and a keyboard.
+                .disabled(lock.covers)
+                .accessibilityHidden(lock.covers)
+            if lock.covers { LockCover(lock: lock) }
+        }
+        .foregroundStyle(Color.text1)
+        .alert("Remove this iPhone on your PC too", isPresented: $model.pcNotTold) {
+            Button("OK") {}
+        } message: {
+            Text("Your PC could not be reached, so it still lists this iPhone. In Feresa on the PC, open Phone and remove it.")
+        }
+        #if DEBUG
+        .task { DemoScreen.asked?.show(model) }
+        #endif
+        .onChange(of: phase, initial: true) { _, now in lock.phaseChanged(now) }
+    }
+
+    private var pages: some View {
+        @Bindable var model = model
+        return ZStack {
+            Color.page.ignoresSafeArea()
+            if let trouble = model.trouble {
+                Text(trouble).foregroundStyle(Color.text2).multilineTextAlignment(.center).padding(40)
+            } else if model.paired {
+                NavigationStack(path: $model.path) {
+                    HomePage().navigationDestination(for: Page.self) { page in
+                        switch page {
+                        case .chat(let thread): ChatScreen(thread: thread)
+                        case .ask(let thread, let item): AskPage(thread: thread, item: item)
+                        case .settings: SettingsPage()
+                        }
+                    }
+                }
+                .tint(Color.text1)
+            } else {
+                #if DEBUG
+                PairPage(joined: DemoScreen.asked == .joined ? "PC" : nil)
+                #else
+                PairPage()
+                #endif
+            }
+        }
+    }
+}
+
+/// Face ID to open Feresa. The cover also hides the chats from the app switcher.
+@Observable final class Lock {
+    static let setting = "faceID"
+    private var locked = UserDefaults.standard.bool(forKey: Lock.setting)
+    private var behind = false
+    private var asking = false
+    /// Turned away once; Face ID leaving the screen makes the app active again, which must not ask for ever.
+    private var refused = false
+
+    private var on: Bool { UserDefaults.standard.bool(forKey: Lock.setting) }
+    var covers: Bool { on && (locked || behind) }
+
+    func phaseChanged(_ phase: ScenePhase) {
+        switch phase {
+        case .background:
+            behind = true
+            locked = on
+            refused = false
+        case .inactive: behind = !asking
+        case .active:
+            behind = false
+            if locked, !refused { Task { await open() } }
+        @unknown default: break
+        }
+    }
+
+    func open() async {
+        guard locked, !asking else { return }
+        asking = true
+        refused = !(await Lock.confirm("Open Feresa"))
+        if !refused { locked = false }
+        asking = false
+    }
+
+    static func confirm(_ why: String) async -> Bool {
+        (try? await LAContext().evaluatePolicy(.deviceOwnerAuthentication, localizedReason: why)) ?? false
+    }
+}
+
+private struct LockCover: View {
+    let lock: Lock
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            Color.page.ignoresSafeArea()
+            Sky().ignoresSafeArea()
+            VStack(spacing: 28) {
+                Spacer()
+                Fin().fill(.white).frame(width: 84, height: 84)
+                Spacer()
+                Button("Open Feresa") { Task { await lock.open() } }.buttonStyle(PillButton(main: true))
+            }
+            .padding(24)
+        }
+    }
+}

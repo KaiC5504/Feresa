@@ -15,6 +15,7 @@ pub mod live;
 pub mod load;
 pub mod mcp;
 pub mod paths;
+mod phone;
 mod prefs;
 pub mod router;
 mod server;
@@ -24,6 +25,7 @@ pub mod threads;
 pub mod titles;
 mod worktrees;
 
+pub use phone::{PhoneNet, PhoneWaits};
 pub use threads::{Drivers, Policy};
 
 use std::collections::VecDeque;
@@ -51,6 +53,7 @@ pub use crate::instance::InstanceLock;
 use crate::issue_writer::{IssueWriter, NoIssueWriter};
 use crate::live::LiveChildren;
 use crate::load::{LoadMonitor, LoadSource};
+use crate::phone::Phones;
 use crate::router::{Router, internal, not_found};
 use crate::store::{Store, sessions};
 use crate::terminals::Terminals;
@@ -60,6 +63,7 @@ use crate::titles::{NoTitler, Titler};
 pub const DB_FILE: &str = "feresa.db";
 const TERMINALS_DIR: &str = "terminals";
 pub const TAPES_DIR: &str = "tapes";
+const PHONE_CODE_LIFE: Duration = Duration::from_secs(5 * 60);
 const BACKUP_EVERY: Duration = Duration::from_secs(30 * 60);
 
 pub struct CoreConfig {
@@ -87,6 +91,13 @@ pub struct CoreConfig {
     pub gh: Arc<dyn GhRunner>,
     /// Keeps Claude Code on its newest release; `None` leaves it as it is.
     pub claude_releases: Option<Arc<dyn ClaudeReleases>>,
+    /// Where paired phones reach this core from.
+    pub phone_net: PhoneNet,
+    /// How long a code to pair a phone with may be used.
+    pub phone_code_life: Duration,
+    pub phone_waits: PhoneWaits,
+    /// Stands in for Apple's push service; `None` is Apple itself.
+    pub apple_push: Option<String>,
     /// Reads how busy the PC is; `None` reads nothing and warns nobody.
     pub load_source: Option<Arc<dyn LoadSource>>,
 }
@@ -115,6 +126,10 @@ impl CoreConfig {
             lock: None,
             gh: Arc::new(SystemGh::new()),
             claude_releases: None,
+            phone_net: PhoneNet::Off,
+            phone_code_life: PHONE_CODE_LIFE,
+            phone_waits: PhoneWaits::default(),
+            apple_push: None,
             load_source: None,
         }
     }
@@ -146,6 +161,7 @@ pub struct Core {
     /// Woken when a deleted session leaves its worktree folder to be deleted.
     pub(crate) leftover_added: Notify,
     pub(crate) claude_updates: ClaudeUpdates,
+    pub(crate) phones: Phones,
     pub(crate) load: Arc<LoadMonitor>,
     /// Woken by `core.shutdown`; whoever runs the core stops it with `Stop::Quit`.
     pub shutdown: Notify,
@@ -240,7 +256,9 @@ impl RunningCore {
         let _ = stop.send(true);
         core.issue_runs.close();
         core.claude_updates.stop();
-        if let Err(err) = server.await {
+        // Before the chats are saved: a phone's request could load one again after that.
+        let (server, ()) = tokio::join!(server, core.phones.stop());
+        if let Err(err) = server {
             tracing::error!("the server task failed: {err}");
         }
         match how {
@@ -372,6 +390,11 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
     let terminals = Terminals::new(config.data_dir.join(TERMINALS_DIR));
     let github_images = github::Images::new(config.data_dir.join("cache").join("github-images"));
     let claude_updates = ClaudeUpdates::new(config.claude_releases.clone());
+    let phones = Phones::new(
+        config.phone_net,
+        config.phone_code_life,
+        config.apple_push.clone(),
+    );
     let load = LoadMonitor::new(config.load_source.clone(), &config.policy);
     let core = Arc::new(Core {
         config,
@@ -389,6 +412,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         worktree_removals: tokio::sync::Mutex::new(()),
         leftover_added: Notify::new(),
         claude_updates,
+        phones,
         load,
         shutdown: Notify::new(),
         handover: Notify::new(),
@@ -398,6 +422,10 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
     core.terminals.start(&core).await?;
     core.threads.start(&core);
     ClaudeUpdates::start(&core);
+    let router = Arc::new(router);
+    if let Err(err) = core.phones.start(&core, router.clone()).await {
+        tracing::error!("phones cannot reach this core: {err:#}");
+    }
 
     let instance = InstanceFile {
         port,
@@ -427,6 +455,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
     let load = core.load.start(&core.events);
     // Last, so a start that fails leaves no agent running; and in the background, so the
     // socket answers while the cut-off turns are resumed.
+    core.phones.open(&core);
     core.threads.recover(&core);
     tracing::info!(port, dev = core.config.dev, data_dir = %core.config.data_dir.display(), "core started");
     Ok(RunningCore {

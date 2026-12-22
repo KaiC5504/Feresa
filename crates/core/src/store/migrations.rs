@@ -145,6 +145,24 @@ pub const MIGRATIONS: &[&str] = &[
     "
     ALTER TABLE sessions ADD COLUMN more_issues_json TEXT;
     ",
+    // 10: the iPhones paired with this PC, whose keys are kept in `phone.keys`, and what each
+    // answer sent from one came to, so one that arrives twice is given once
+    "
+    CREATE TABLE phones (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        app_json TEXT NOT NULL,
+        push_json TEXT NOT NULL,
+        paired_ms INTEGER NOT NULL,
+        last_seen_ms INTEGER,
+        told_json TEXT
+    );
+    CREATE TABLE phone_sends (
+        id TEXT PRIMARY KEY,
+        result_json TEXT NOT NULL,
+        at_ms INTEGER NOT NULL
+    );
+    ",
 ];
 
 /// Brings the database up to the latest schema; returns how many migrations ran.

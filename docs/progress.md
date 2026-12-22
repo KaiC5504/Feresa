@@ -4,14 +4,16 @@ How to build, run, update and check Feresa, and what is next. What the owner dec
 
 ## Where it stands
 
-Everything is on `main`: stage 1 (Claude chat), stage 2 (sessions, worktrees, terminals, changes, right panel, in-app update), stage 3 (GitHub) and the agent helper, plus the work since: starting several issues at once, the fin icon, the stars, a session's pull request and Claude writing issues. Window protocol 4, database schema 9.
+Everything is on `main`: stage 1 (Claude chat), stage 2 (sessions, worktrees, terminals, changes, right panel, in-app update), stage 3 (GitHub) and the agent helper, plus the work since: starting several issues at once, the fin icon, the stars, a session's pull request and Claude writing issues, and the first stage of the iPhone app. Window protocol 5, database schema 10.
 
 - Every GitHub call goes through the installed `gh`; `FERESA_GH_EXE` names another program. Tests use a fake `gh` and never post to GitHub.
 - Each Claude chat starts `feresa-core mcp --data-dir <dir> --thread <id>` as its MCP server, which calls the core over its socket per call.
 - The fake claude answers `draft an issue` by drafting "Fake issue" through that server, and `propose a batch` by proposing issues 1 and 2 as a card.
 - The New issue page's Write runs `claude -p` in the project's folder with tools that only read (decisions §12); the fake claude answers it with "Fake issue from a description", and a description with `bill an api key` shows the refusal of a run that is not on the subscription. A first message with `bill an api key` gets no title from the fake (the core's log says why) and keeps its cut first message.
 
-Not built yet: Codex, settings, app tabs, the iPhone app.
+- The iPhone app (`ios/`) shows what waits, works and finished, answers permissions, questions and plans, and reads chats. Replying from it, starting a session and messages that wait for the PC are not built yet, nor is TestFlight (#8).
+
+Not built yet: Codex, settings, app tabs.
 
 ## Getting it onto another computer
 
@@ -43,17 +45,27 @@ Good to know:
 - Debug builds talk to `feresa-fake-claude.exe` beside the core, not Claude Code: it answers from a script, with no account, no network and no tokens (`cargo build -p feresa-agents --bin feresa-fake-claude`). `FERESA_CLAUDE_EXE` names another program, or `real` for Claude Code itself. Release builds always use Claude Code.
 - The core backs up its database into `%LOCALAPPDATA%\Feresa Backups` (`Feresa Dev Backups` for the dev app), beside the data folder, and puts the newest good backup back when `feresa.db` is missing (`docs/decisions.md` §13). `FERESA_BACKUP_DIR` points the backups at another folder.
 
+## The iPhone app
+
+SwiftUI in `ios/` (an XcodeGen project), over a Rust library, `crates/phone`, that holds the link and what is saved. What the phone and the PC say to each other is `crates/phone-protocol`: it only grows, so a phone and a PC of different ages still talk.
+
+- `python scripts/mac.py sim [screen ...]` builds it on the Mac and leaves pictures of its screens, with made-up content, in `ios/build/`. `phone` installs the development app on the iPhone, `build` does the same without installing, `stop` shuts the simulator down.
+- The development app is `com.kaichuan.feresa.dev`, beside the daily one, with a pairing of its own. Its three profiles are on the Mac; no key, team or device id is in the repo.
+- A PC with no paired phone opens no link, looks nothing up and may sleep. `FERESA_PHONE_NET=local` keeps a debug core's link on this PC, and `off` closes it.
+- Notifications need the owner's Apple push key (`.p8`), chosen on the Phone page. It is kept in `phone.keys` in the data folder with the link's own keys, readable only by this Windows account.
+- The simulator has no camera and no pushes. `mac.py sim --pair "<code>"` pairs it with a PC by the code's text, allows the first command that waits in a session named "Count for the phone" and opens its chat, by taps, with a picture of each step (`ios/Check`).
+
 ## Checks
 
 Every pull request and push to `main` runs fmt, typecheck, `npm test`, clippy and `cargo test` on GitHub Actions (`.github/workflows/ci.yml`, Windows, about 45 seconds, a minute or a little more when a change reaches every crate, and about 2.5 minutes without caches; docs-only changes are skipped). Its 15 jobs run side by side, and `CI passed` is the one that says whether all of them did. They start from caches only `.github/workflows/ci-cache.yml` writes, after a push to `main`; cargo still rebuilds what a change touched, and every test runs every time. `tools/ci/rust-tests.mjs` holds which runner takes which Rust tests: a new test file or crate is taken by itself, and `--shuffle` runs them in random order. `node tools/ci-bench.mjs times` shows how long the runs take, and `tests <run> [run]` compares two runs test by test. The measured checks and the smoke test run only on this PC. The last full local run is below; run the checks again before calling a change done.
 
 | Check | Command | Result |
 |---|---|---|
-| Rust tests | `cargo test --workspace` | all pass (at `f184d66`) |
-| Lints and format | `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check` | clean (at `f184d66`) |
-| Interface tests | `npm test` in `apps\desktop` | 682 pass |
+| Rust tests | `cargo test --workspace` | 881 pass |
+| Lints and format | `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check` | clean |
+| Interface tests | `npm test` in `apps\desktop` | 757 pass |
 | Types | `npm run typecheck` | clean |
-| Measured checks (headless browser) | `npm run measure` | 247 pass; one file at a time, about 2.5 minutes (below) |
+| Measured checks (headless browser) | `npm run measure` | 252 pass, 7 miss on a busy PC (below); one file at a time, about 2.5 minutes |
 | Real app with the real core | `npm run smoke` | not run: the owner's Feresa was open |
 
 Measured numbers from the last runs, at 100 to 175 % display scale:
@@ -70,7 +82,7 @@ Measured numbers from the last runs, at 100 to 175 % display scale:
 | Switching between long and short chats (sessions and tabs) | the chat left, then the next one at its end, no frame between; snapshot to painted < 60 ms | passes; 3 to 12 ms, and 33 to 37 ms for the first long-to-short switch in a fresh browser |
 | The start page and the GitHub page opened from a chat with the right panel, and the chat after | nothing moves from the first frame to 600 ms later; the panel open on the first frame back | passes |
 
-The files run one at a time, and a second `npm run measure` on the PC waits for the first to end (`tests/measure/lock.ts`; decisions §5). A run on a busy PC missed two: the 200 KB paste (218 ms against 200) and the first long-to-short switch (107 ms against 60); the build before the change missed both too, plus the 2,000-item chat. A run beside a debug build, with every core at 100 % for its first 12 seconds, missed one: the paste's key median at 100 % scale, 17 ms against 16.
+The files run one at a time, and a second `npm run measure` on the PC waits for the first to end (`tests/measure/lock.ts`; decisions §5). A run on a busy PC missed two: the 200 KB paste (218 ms against 200) and the first long-to-short switch (107 ms against 60); the build before the change missed both too, plus the 2,000-item chat. A run beside a debug build, with every core at 100 % for its first 12 seconds, missed one: the paste's key median at 100 % scale, 17 ms against 16. The last full run shared the PC with a compile and other programs and missed seven: the 2,000-item chat at every scale, one 200 KB paste, one switch and the flooding terminal. Beside the build before the change, 56 openings each in turns, the chat opened as fast in both (best 62.8 ms, median 75 and 78 ms), so it is the PC's load, and the run is to be repeated on a quiet one.
 
 ## Updating
 
@@ -100,5 +112,6 @@ Each running program is renamed to `.old.exe` and the new one moved into its pla
    - A message from the phone through Remote Control.
    - The real tray icon and Windows notifications, and the tray and taskbar fin turning white and back when the taskbar is switched to dark and light in Settings, Personalization, Colors (decisions §7), with Feresa pinned to the taskbar and not pinned.
    - Right-click "Open link in new window" on a link in a chat, and dragging a link out.
+   - The iPhone app, once it is on the phone: scanning the code, the card on the lock screen and in the Dynamic Island, Allow and Deny behind Face ID, a notification with the card turned off, and all of it on mobile data with the app closed.
    - GitHub: ticking three issues and starting them both ways (one session each, one for all).
 2. **Everything else is in GitHub issues** (`gh issue list`): planned features, known bugs and the small findings put off from stage 2 (#19).

@@ -332,6 +332,10 @@
   visibility: hidden;
 }
 
+.disk-tick[data-none] {
+  visibility: hidden;
+}
+
 .disk-tick[data-on] {
   border-color: var(--tab-on);
   background: var(--tab-on);

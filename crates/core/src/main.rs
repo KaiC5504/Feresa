@@ -11,8 +11,8 @@ use feresa_core::issue_writer::ClaudeIssueWriter;
 use feresa_core::load::SystemLoad;
 use feresa_core::titles::ClaudeTitler;
 use feresa_core::{
-    CoreConfig, DB_FILE, StartError, Stop, backup, base_router, lock_data_dir, mcp, open_host,
-    paths, start,
+    CoreConfig, DB_FILE, PhoneNet, StartError, Stop, backup, base_router, lock_data_dir, mcp,
+    open_host, paths, start,
 };
 use feresa_protocol::{AgentKind, PROTOCOL_VERSION, ThreadId};
 
@@ -130,6 +130,7 @@ async fn run(args: Args) -> ExitCode {
     config.backup_dir = Some(backup_dir);
     config.policy.remote_by_default = true;
     config.lock = Some(lock);
+    config.phone_net = phone_net();
     config.load_source = Some(Arc::new(SystemLoad::default()));
     // Debug builds run the fake or a Claude Code picked for a check, and leave the install alone.
     if !cfg!(debug_assertions) {
@@ -190,6 +191,16 @@ async fn run(args: Args) -> ExitCode {
     };
     running.stop(how).await;
     ExitCode::SUCCESS
+}
+
+/// `FERESA_PHONE_NET=local` keeps a debug build's phone link on this PC, and `off` closes it.
+fn phone_net() -> PhoneNet {
+    let asked = std::env::var("FERESA_PHONE_NET").unwrap_or_default();
+    match asked.as_str() {
+        "local" if cfg!(debug_assertions) => PhoneNet::Local,
+        "off" if cfg!(debug_assertions) => PhoneNet::Off,
+        _ => PhoneNet::Internet,
+    }
 }
 
 fn not_started(err: StartError) -> ExitCode {
