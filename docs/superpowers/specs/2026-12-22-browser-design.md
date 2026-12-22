@@ -55,8 +55,10 @@ The owner checks dev servers, local pages and some everyday sites without leavin
 - A page tab in the session's strip: the site's icon, its title, the close button. The tab row's + menu has "Browser page", and Ctrl+T opens one while a page is in front.
 - Under the strip, one row: Back, Forward, Reload (Stop while loading), the address, Bookmark, and a menu with Find, Zoom, Downloads, History, Bookmarks, Open file, Clear cookies, Developer tools.
 - The page fills the rest of the island. As on the GitHub page, the right panel is not shown.
-- A new page shows the address box with the focus, and the bookmarks and recent pages under it.
-- **Samples first** (§2): the layout is picked, but the new page, the menu, the rows for permissions, downloads and Find, and where the lists of History, Bookmarks and Downloads open are not. A second round of samples settles them before that part of the interface is built; the shell and the core do not wait for it.
+- **Picked by the owner from the second round of samples** ("1. D 2. A 3. B"):
+  - **New page, "Your work first"**: on top "On this PC", up to three cards of the owner's own pages (localhost and HTML files) with a picture of each; under them Bookmarks on the left and Recent sites on the right. The address is typed in the address row, which has the focus; there is no second box.
+  - **History, Bookmarks and Downloads, "Small pop-up"**: a card from the menu button, over the page, with a search, Clear, and the newest entries first; it scrolls for more.
+  - **Questions, downloads and Find, "Card in the corner"**: a small card over the page at its top right. The page does not move. Several stand under each other.
 - A page that fails to load shows WebView2's own error page.
 
 ### Behaviour
@@ -66,8 +68,8 @@ The owner checks dev servers, local pages and some everyday sites without leavin
 - **New windows.** Links that ask for one, and pop-ups, open as a tab right after theirs and keep the link to the page that opened them. Ctrl+click and middle click open behind. A page that closes itself closes its tab and returns to its opener.
 - **Chat and terminal links** open in a new page tab in front, in that session; Ctrl+click goes to the system's browser. Mail links go to the mail app. The project's own issues and pull requests keep opening on Feresa's GitHub page. Links on that page belong to no session and stay with the system's browser.
 - **Other programs' links** (`vscode:`, `mailto:` and the like) ask first, naming the program's address type and the site.
-- **Site permissions** (camera, microphone, location, notifications, clipboard reading) ask in a row under the address, with Allow and Block, remembered per site. The site's icon at the start of the address shows what is allowed or blocked and changes it.
-- **Downloads** go to the Downloads folder without a question, never over an existing file. A row under the address shows progress, speed, Pause, Cancel, Open and Show in folder. The list of downloads is kept with the history and cleared with it.
+- **Site permissions** (camera, microphone, location, notifications, clipboard reading) ask in the corner card, with Allow and Block, remembered per site. The site's icon at the start of the address shows what is allowed or blocked and changes it.
+- **Downloads** go to the Downloads folder without a question, never over an existing file. The corner card shows progress, speed, Pause, Cancel, Open and Show in folder. The list of downloads is kept with the history and cleared with it.
 - **Fast downloads**, asked for by the owner: "make sure to use the good speed meaning like those ghost downloaded where they speed up downloads ... it's important". Feresa's own downloader, on the method Ghost Downloader uses:
   - **Several connections to one file**: 8 to start. When a part finishes, the part with the most left is halved, down to 512 KB. While the speed keeps rising with them, 4 more are added at a time, to 32 at most; a server that refuses some gets fewer. All parts write into one file, with nothing to merge.
   - **It can only help.** WebView2's own download starts as usual and is dropped only once the server has proved, for the same address and size, that it sends parts. Anything else stays with WebView2: files under 4 MB or of unknown size, servers without parts, forms (POST), `blob:` and `data:`, a sign-in box, a system proxy.
