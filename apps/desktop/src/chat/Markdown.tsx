@@ -106,8 +106,8 @@ export function Markdown(props: { text: string; done?: boolean }) {
   const findPages = useLocalPages();
   /** The address of each path asked about; null until it is known, and when there is no such page. */
   const found = new Map<string, string | null>();
-  const linkFound = () => {
-    for (const { element, path } of pageNames(root)) {
+  const linkFound = (names: ReturnType<typeof pageNames>) => {
+    for (const { element, path } of names) {
       const address = found.get(path);
       if (address) linkTo(address, element);
     }
@@ -115,13 +115,14 @@ export function Markdown(props: { text: string; done?: boolean }) {
   createEffect(
     on([() => props.done, blocks], ([done]) => {
       if (!done) return;
-      linkFound();
-      const asked = [...new Set(pageNames(root).map(({ path }) => path))].filter((path) => !found.has(path));
+      const names = pageNames(root);
+      linkFound(names);
+      const asked = [...new Set(names.map(({ path }) => path))].filter((path) => !found.has(path));
       if (asked.length === 0) return;
       for (const path of asked) found.set(path, null);
       void findPages(asked).then((addresses) => {
         asked.forEach((path, i) => found.set(path, addresses[i] ?? null));
-        linkFound();
+        linkFound(pageNames(root));
       });
     }),
   );
