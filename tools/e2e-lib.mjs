@@ -19,6 +19,9 @@ export const HELPER = "feresa-helper.exe";
 /** Where tools/update.ps1 -Dev builds. */
 export const BUILT = join(repo, "target", "next", "debug");
 export const FAKE = join(BUILT, "feresa-fake-claude.exe");
+const PROTOCOL = Number(
+  readFileSync(join(repo, "crates/protocol/src/lib.rs"), "utf8").match(/PROTOCOL_VERSION: u32 = (\d+)/)[1],
+);
 
 export function ps(script) {
   return execFileSync("pwsh", ["-NoProfile", "-Command", script], { encoding: "utf8" }).trim();
@@ -199,7 +202,7 @@ export class Core {
       core.ws.addEventListener("open", done, { once: true });
       core.ws.addEventListener("error", () => failed(new Error("the core refused the connection")), { once: true });
     });
-    await core.request("hello", { protocol_version: 4, client: "e2e" });
+    await core.request("hello", { protocol_version: PROTOCOL, client: "e2e" });
     return core;
   }
 
