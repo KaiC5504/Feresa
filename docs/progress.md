@@ -45,7 +45,7 @@ Good to know:
 
 ## Checks
 
-Every pull request and push to `main` runs fmt, typecheck, `npm test`, clippy and `cargo test` on GitHub Actions (`.github/workflows/ci.yml`, Windows, about 15 minutes; docs-only changes are skipped). The measured checks and the smoke test run only on this PC. The last full local run is below; run the checks again before calling a change done.
+Every pull request and push to `main` runs fmt, typecheck, `npm test`, clippy and `cargo test` on GitHub Actions (`.github/workflows/ci.yml`, Windows, about 45 seconds, a minute or a little more when a change reaches every crate, and about 2.5 minutes without caches; docs-only changes are skipped). Its 15 jobs run side by side, and `CI passed` is the one that says whether all of them did. They start from caches only `.github/workflows/ci-cache.yml` writes, after a push to `main`; cargo still rebuilds what a change touched, and every test runs every time. `tools/ci/rust-tests.mjs` holds which runner takes which Rust tests: a new test file or crate is taken by itself, and `--shuffle` runs them in random order. `node tools/ci-bench.mjs times` shows how long the runs take, and `tests <run> [run]` compares two runs test by test. The measured checks and the smoke test run only on this PC. The last full local run is below; run the checks again before calling a change done.
 
 | Check | Command | Result |
 |---|---|---|

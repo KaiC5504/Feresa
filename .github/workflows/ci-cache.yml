@@ -1,0 +1,132 @@
+name: CI cache
+
+# Builds what ci.yml restores. Only runs on main save here, and GitHub gives a branch or a fork
+# no way to write to main's caches, so a pull request can't change what another one is built from.
+on:
+  push:
+    branches: [main]
+    paths: [crates/**, apps/desktop/**, tools/ci/**, .github/workflows/**, Cargo.*, rust-toolchain.toml]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-cache-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    name: ${{ matrix.part }}
+    # Builds with the toolchain ci.yml will use, at the same path, or clippy checks everything again.
+    needs: toolchain
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [rust-window, rust-github, rust-chats-1, rust-chats-2, rust-terminals, rust-server, rust-reattach, rust-core, rust-crates, lint-window, lint-rest]
+    steps:
+      - name: Restore toolchain
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/toolchain
+          key: toolchain-
+          restore-keys: toolchain-
+      - name: Checkout and setup
+        id: setup
+        shell: cmd
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q . || exit /b 1
+          git -c protocol.version=2 fetch -q --no-tags --depth=1 https://x-access-token:%TOKEN%@github.com/%GITHUB_REPOSITORY% %GITHUB_SHA% || exit /b 1
+          git -c advice.detachedHead=false checkout -q FETCH_HEAD || exit /b 1
+          node tools/ci/setup.mjs rust
+          echo image=%ImageVersion%>>"%GITHUB_OUTPUT%"
+      # From nothing each time, so nothing old piles up in the cache.
+      - name: Build
+        shell: cmd
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          node tools/ci/sources.mjs stamp || exit /b 1
+          if %PART%==lint-window (cargo clippy --locked -p feresa-desktop --all-targets -- -D warnings) else if %PART%==lint-rest (cargo clippy --locked --workspace --exclude feresa-desktop --all-targets -- -D warnings) else (node tools/ci/rust-tests.mjs %PART:rust-=% --build-only)
+          if errorlevel 1 exit /b 1
+          node tools/ci/trim.mjs
+      - name: Save
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            target
+            ${{ runner.temp }}/cargo/registry
+          key: ${{ matrix.part }}-${{ steps.setup.outputs.image }}-${{ github.sha }}-${{ github.run_attempt }}
+
+  toolchain:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout and setup
+        id: setup
+        shell: cmd
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q . || exit /b 1
+          git -c protocol.version=2 fetch -q --no-tags --depth=1 https://x-access-token:%TOKEN%@github.com/%GITHUB_REPOSITORY% %GITHUB_SHA% || exit /b 1
+          git -c advice.detachedHead=false checkout -q FETCH_HEAD || exit /b 1
+          node tools/ci/setup.mjs rust
+      - name: Look for the cache
+        id: found
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/toolchain
+          key: toolchain-${{ steps.setup.outputs.rust }}
+          lookup-only: true
+      - name: Copy
+        if: steps.found.outputs.cache-hit != 'true'
+        shell: cmd
+        run: node tools/ci/toolchain.mjs
+      - name: Save
+        if: steps.found.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/toolchain
+          key: toolchain-${{ steps.setup.outputs.rust }}
+
+  web:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout and setup
+        id: setup
+        shell: cmd
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q . || exit /b 1
+          git -c protocol.version=2 fetch -q --no-tags --depth=1 https://x-access-token:%TOKEN%@github.com/%GITHUB_REPOSITORY% %GITHUB_SHA% || exit /b 1
+          git -c advice.detachedHead=false checkout -q FETCH_HEAD || exit /b 1
+          node tools/ci/setup.mjs web
+      - name: Look for the cache
+        id: found
+        uses: actions/cache/restore@v6
+        with:
+          path: apps/desktop/node_modules
+          key: web-${{ steps.setup.outputs.modules }}
+          lookup-only: true
+      - uses: actions/setup-node@v7
+        if: steps.setup.outputs.install-node
+        with:
+          node-version: ${{ steps.setup.outputs.install-node }}
+      - name: npm ci
+        if: steps.found.outputs.cache-hit != 'true'
+        shell: cmd
+        working-directory: apps/desktop
+        run: npm ci --no-audit --no-fund && echo.> node_modules\.ci-${{ steps.setup.outputs.modules }}
+      - name: Save
+        if: steps.found.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: apps/desktop/node_modules
+          key: web-${{ steps.setup.outputs.modules }}

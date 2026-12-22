@@ -280,6 +280,8 @@ async fn git(folder: &Path, args: &[&str]) {
     std::fs::write(&empty_config, "").unwrap();
     let mut command = tokio::process::Command::new("git");
     command
+        // Its check for upkeep after each commit starts two more programs.
+        .args(["-c", "maintenance.auto=false"])
         .args(args)
         .current_dir(folder)
         .env("GIT_CONFIG_GLOBAL", &empty_config)
