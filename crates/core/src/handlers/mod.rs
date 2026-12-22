@@ -1,3 +1,4 @@
+mod browser;
 mod changes;
 mod core;
 mod drafts;
@@ -12,18 +13,20 @@ mod thread_live;
 mod threads;
 
 use feresa_protocol::{
-    ApprovalAnswer, AttachTerminal, ChangesDiff, ChangesDiscard, ChangesList, CoreHandover,
-    CoreShutdown, DraftCreate, DraftDiscard, DraftGet, DraftList, DraftPost, DraftUpdate,
-    FileSearch, FilesExist, GithubCommentAdd, GithubCountsGet, GithubCreateIssue, GithubCreatePr,
-    GithubImage, GithubIssueGet, GithubList, GithubMetaGet, GithubPrPreview, GithubPullFiles,
-    GithubPullGet, GithubSetState, GithubStatusGet, GithubSummaryGet, GithubWriteIssue,
-    GithubWriteIssueStop, Hello, ImageGet, PlanAnswer, ProjectAdd, ProjectCommands, ProjectList,
-    ProjectRemove, ProjectReorder, ProjectUpdate, QuestionAnswer, RpcError, SessionCreate,
-    SessionDelete, SessionDeleteCheck, SessionList, SessionReorder, SessionUpdate, TerminalClose,
-    TerminalCreate, TerminalDetach, TerminalInput, TerminalList, TerminalResize, ThreadClose,
-    ThreadContext, ThreadCreate, ThreadItems, ThreadList, ThreadMarkRead, ThreadOpen,
-    ThreadPrewarm, ThreadRemoteControl, ThreadRename, ThreadRetry, ThreadSend, ThreadSendNow,
-    ThreadSetMode, ThreadSetModel, ThreadStop, ThreadStopTask,
+    ApprovalAnswer, AttachTerminal, BrowserAddDownload, BrowserBookmarks, BrowserDownloads,
+    BrowserForget, BrowserHistory, BrowserSetBookmark, BrowserSuggest, BrowserVisit, ChangesDiff,
+    ChangesDiscard, ChangesList, CoreHandover, CoreShutdown, DraftCreate, DraftDiscard, DraftGet,
+    DraftList, DraftPost, DraftUpdate, FileSearch, FilesExist, GithubCommentAdd, GithubCountsGet,
+    GithubCreateIssue, GithubCreatePr, GithubImage, GithubIssueGet, GithubList, GithubMetaGet,
+    GithubPrPreview, GithubPullFiles, GithubPullGet, GithubSetState, GithubStatusGet,
+    GithubSummaryGet, GithubWriteIssue, GithubWriteIssueStop, Hello, ImageGet, PlanAnswer,
+    ProjectAdd, ProjectCommands, ProjectList, ProjectRemove, ProjectReorder, ProjectUpdate,
+    QuestionAnswer, RpcError, SessionCreate, SessionDelete, SessionDeleteCheck, SessionList,
+    SessionReorder, SessionUpdate, TerminalClose, TerminalCreate, TerminalDetach, TerminalInput,
+    TerminalList, TerminalResize, ThreadClose, ThreadContext, ThreadCreate, ThreadItems,
+    ThreadList, ThreadMarkRead, ThreadOpen, ThreadPrewarm, ThreadRemoteControl, ThreadRename,
+    ThreadRetry, ThreadSend, ThreadSendNow, ThreadSetMode, ThreadSetModel, ThreadStop,
+    ThreadStopTask,
 };
 
 use crate::router::{Router, bad_request};
@@ -99,6 +102,14 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<DraftUpdate, _, _>(drafts::update);
     router.on::<DraftDiscard, _, _>(drafts::discard);
     router.on::<DraftPost, _, _>(drafts::post);
+    router.on::<BrowserVisit, _, _>(browser::visit);
+    router.on::<BrowserHistory, _, _>(browser::history);
+    router.on::<BrowserSuggest, _, _>(browser::suggest);
+    router.on::<BrowserForget, _, _>(browser::forget);
+    router.on::<BrowserBookmarks, _, _>(browser::bookmarks);
+    router.on::<BrowserSetBookmark, _, _>(browser::set_bookmark);
+    router.on::<BrowserDownloads, _, _>(browser::downloads);
+    router.on::<BrowserAddDownload, _, _>(browser::add_download);
 }
 
 /// A reorder names each id once.

@@ -136,6 +136,29 @@ describe("fake connection", () => {
     expect(changed.map((d) => d.state)).toEqual(["draft", "posted"]);
   });
 
+  it("suggests bookmarks before the most visited pages and forgets all but them", async () => {
+    const conn = createFakeConnection({
+      ...fixtures,
+      browser: {
+        history: [
+          { url: "https://once.test/", title: "Docs", visited_ms: 2 },
+          { url: "https://docs.test/", title: "Often", visited_ms: 1, visits: 4 },
+        ],
+        bookmarks: [{ url: "https://starred.test/", title: "My docs", created_ms: 1 }],
+      },
+    });
+    const urls = (pages: { url: string }[]) => pages.map((p) => p.url);
+    const found = await conn.request("browser.suggest", { query: "DOCS", limit: 8 });
+    expect(urls(found)).toEqual(["https://starred.test/", "https://docs.test/", "https://once.test/"]);
+    await conn.request("browser.visit", { url: "https://docs.test/", title: "Often" });
+    await conn.request("browser.visit", { url: "about:blank", title: "" });
+    const history = await conn.request("browser.history", { limit: 8 });
+    expect(urls(history)).toEqual(["https://docs.test/", "https://once.test/"]);
+    await conn.request("browser.forget", {});
+    await expect(conn.request("browser.history", { limit: 8 })).resolves.toEqual([]);
+    expect(urls(await conn.request("browser.bookmarks", {}))).toEqual(["https://starred.test/"]);
+  });
+
   it("lists GitHub 30 at a time", async () => {
     const summary = (number: number) => ({
       kind: "issue" as const,
