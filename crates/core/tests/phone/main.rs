@@ -3,10 +3,12 @@
 mod chats;
 #[path = "../common/mod.rs"]
 mod common;
+mod kept;
 mod keys;
 mod lab;
 mod library;
 mod pushes;
+mod strangers;
 
 use std::net::UdpSocket;
 use std::time::Duration;
@@ -54,11 +56,14 @@ async fn an_expired_or_wrong_code_is_refused() {
         secret: "x".repeat(code.secret.len()),
         ..code.clone()
     };
-    for _ in 0..5 {
+    for _ in 0..6 {
         assert!(phone.pair(&wrong).await.is_none());
     }
-    assert!(phone.pair(&code).await.is_none(), "guessing went on");
-    assert!(lab.status().await.code.is_none());
+    assert!(
+        lab.status().await.code.is_some(),
+        "guessing closed the code"
+    );
+    assert!(phone.pair(&code).await.is_some(), "the phone was refused");
     lab.stop().await;
 
     let mut lab = Lab::with(|config| config.phone_code_life = Duration::from_secs(2)).await;

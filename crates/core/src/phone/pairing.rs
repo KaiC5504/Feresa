@@ -14,15 +14,17 @@ use tokio::time::Instant;
 
 use super::link::read_frame;
 use super::secrets::Key;
-use super::{CLOSE_TRY_AGAIN, Known, PhoneNet, Phones, close, pc_name, store};
+use super::{
+    CLOSE_TRY_AGAIN, KEYS_UNREAD, Known, PhoneNet, Phones, Standing, close, is_short, pc_name,
+    store,
+};
 use crate::Core;
 use crate::events::Conn;
 use crate::router::{internal, unavailable};
 use crate::server::same_secret;
 use crate::store::now_ms;
 
-const WRONG_TRIES: u32 = 5;
-const REQUEST_WAIT: Duration = Duration::from_secs(10);
+const REQUEST_WAIT: Duration = Duration::from_secs(5);
 const REQUEST_BYTES: usize = 16 * 1024;
 /// How long the phone gets to read the reply and close the connection itself.
 const REPLY_WAIT: Duration = Duration::from_secs(5);
@@ -36,7 +38,6 @@ pub(super) struct Code {
     secret: String,
     until: Instant,
     expires_ms: i64,
-    wrong: u32,
     /// Absent until this PC knows where it can be reached.
     shown: Option<PhoneCode>,
 }
@@ -47,22 +48,12 @@ impl Code {
     }
 }
 
-/// Uses the code up when `secret` is its own and it still counts. Whoever keeps guessing closes it.
+/// Uses the code up when `secret` is its own and it still counts. Wrong tries leave it open: its
+/// secret is too long to guess, and closing it would let anyone keep the owner from pairing.
 fn redeem(code: &mut Option<Code>, secret: &str) -> bool {
-    let Some(open) = code else { return false };
-    if Instant::now() >= open.until {
-        *code = None;
-        return false;
-    }
-    if same_secret(secret, &open.secret) {
-        *code = None;
-        return true;
-    }
-    open.wrong += 1;
-    if open.wrong >= WRONG_TRIES {
-        *code = None;
-    }
-    false
+    let redeemed =
+        code.take_if(|open| Instant::now() < open.until && same_secret(secret, &open.secret));
+    redeemed.is_some()
 }
 
 impl Phones {
@@ -75,10 +66,10 @@ impl Phones {
         if self.net == PhoneNet::Off {
             return Err(unavailable("This Feresa does not take phones."));
         }
-        if self
-            .secrets()
-            .is_some_and(|secrets| secrets.link().is_none())
-        {
+        let Some(secrets) = self.secrets() else {
+            return Err(unavailable(KEYS_UNREAD));
+        };
+        if secrets.link().is_none() {
             self.keep_secret(|secrets| match secrets.link() {
                 Some(_) => Ok(()),
                 None => secrets.set_link(Key::random()?),
@@ -92,7 +83,6 @@ impl Phones {
             secret: secret.clone(),
             until,
             expires_ms: now_ms() + self.code_life.as_millis() as i64,
-            wrong: 0,
             shown: None,
         });
         let expiring = core.clone();
@@ -172,8 +162,15 @@ impl Phones {
             tracing::warn!("a phone that wants to pair sent no key for its pushes");
             return None;
         };
-        if !redeem(&mut self.lock().code, &request.secret) {
+        if !is_short(&request.app) {
             return None;
+        }
+        {
+            let mut state = self.lock();
+            if !redeem(&mut state.code, &request.secret) {
+                return None;
+            }
+            state.joining += 1;
         }
         let phone = store::Phone {
             id: id.to_owned(),
@@ -183,7 +180,9 @@ impl Phones {
             paired_ms: now_ms(),
             last_seen_ms: Some(now_ms()),
         };
-        if let Err(err) = self.keep_phone(core, phone, key).await {
+        let kept = self.keep_phone(core, phone, key).await;
+        self.lock().joining -= 1;
+        if let Err(err) = kept {
             tracing::error!("keeping a new phone failed: {err:#}");
             return None;
         }
@@ -200,6 +199,7 @@ impl Phones {
         phone: store::Phone,
         key: Key,
     ) -> anyhow::Result<()> {
+        let _keeping = self.keeping.lock().await;
         let id = phone.id.clone();
         self.keep_secret(move |secrets| secrets.set_push_key(&id, key))
             .await?;
@@ -207,7 +207,6 @@ impl Phones {
         core.store.call(move |db| store::save(db, &saved)).await?;
         let replaced = {
             let mut state = self.lock();
-            state.keys_problem = None;
             let at = state
                 .phones
                 .iter()
@@ -215,6 +214,7 @@ impl Phones {
             let replaced = at.map(|at| state.phones.remove(at));
             state.phones.push(Known {
                 phone,
+                standing: Standing::Paired,
                 conns: Vec::new(),
             });
             replaced
@@ -248,7 +248,7 @@ pub(super) async fn serve(core: &Arc<Core>, conn: Connection) {
     send(tx, reply.as_ref().unwrap_or(&PairReply::Refused)).await;
     let _ = tokio::time::timeout(REPLY_WAIT, conn.closed()).await;
     close(&conn, CLOSE_TRY_AGAIN, "");
-    // One wrong try too many has closed the code.
+    // The code is used up as well when the phone could not be kept.
     if reply.is_none() {
         core.phones.settle(core).await;
         core.phones.announce(core).await;
@@ -298,23 +298,18 @@ mod tests {
             secret: "right".into(),
             until: Instant::now() + life,
             expires_ms: 0,
-            wrong: 0,
             shown: None,
         })
     }
 
     #[test]
-    fn a_code_is_used_once_and_closes_after_five_wrong_tries() {
+    fn a_code_is_used_once_and_outlives_wrong_tries() {
         let mut open = code(Duration::from_secs(60));
-        assert!(!redeem(&mut open, "wrong"));
+        for _ in 0..100 {
+            assert!(!redeem(&mut open, "wrong"));
+        }
         assert!(redeem(&mut open, "right"));
         assert!(!redeem(&mut open, "right"));
-
-        let mut guessed = code(Duration::from_secs(60));
-        for _ in 0..WRONG_TRIES {
-            assert!(!redeem(&mut guessed, "wrong"));
-        }
-        assert!(!redeem(&mut guessed, "right"));
 
         let mut old = code(Duration::ZERO);
         assert!(!redeem(&mut old, "right"));

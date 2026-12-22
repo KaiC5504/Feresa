@@ -14,7 +14,7 @@ use feresa_agents::driver::Output;
 use feresa_agents::{AgentDriver, Input, Running, ThreadStart};
 use feresa_core::{CoreConfig, PhoneNet, RunningCore, StartError, Stop, base_router, start};
 use feresa_phone_protocol::{
-    AppInfo, AppleService, Event, HomeSession, MAX_FRAME, PAIR_ALPN, PHONE_ALPN, PairCode,
+    AppInfo, AppleService, Event, Failure, HomeSession, MAX_FRAME, PAIR_ALPN, PHONE_ALPN, PairCode,
     PairReply, PairRequest, PcFrame, Reply, Request, RequestFrame, VERSION, body_length, decode,
     encode,
 };
@@ -149,19 +149,27 @@ impl Lab {
 
     /// Another core on the same data folder, and a window on it.
     pub async fn restart(self) -> Lab {
+        self.restart_after(|_| ()).await.0
+    }
+
+    /// As `restart`, with something done to the data folder in between, which is over once the
+    /// core has started.
+    pub async fn restart_after<T>(self, between: impl FnOnce(&Path) -> T) -> (Lab, T) {
         self.running.stop(Stop::Quit).await;
+        let done = between(self.dir.path());
         let (starts, agents) = mpsc::unbounded_channel();
         let mut config = CoreConfig::new(self.dir.path().to_path_buf(), true);
         config.phone_net = PhoneNet::Local;
         config.drivers.register(Arc::new(ScriptedDriver(starts)));
         let running = start_core(config).await;
         let window = Window::connect(&running).await;
-        Lab {
+        let lab = Lab {
             running,
             window,
             agents,
             ..self
-        }
+        };
+        (lab, done)
     }
 
     /// A chat in a session of its own, with its agent started and a turn begun.
@@ -227,8 +235,8 @@ pub fn read_code(code: &PhoneCode) -> PairCode {
 }
 
 pub struct Phone {
-    endpoint: Endpoint,
-    pc: EndpointAddr,
+    pub endpoint: Endpoint,
+    pub pc: EndpointAddr,
 }
 
 impl Phone {
@@ -437,6 +445,14 @@ impl Link {
         match self.ask(request).await {
             Reply::Chat { page } => page,
             other => panic!("expected the chat, got {other:?}"),
+        }
+    }
+
+    /// Why the PC does not do as asked.
+    pub async fn fails(&mut self, request: Request) -> Failure {
+        match self.ask(request).await {
+            Reply::Failed { code, .. } => code,
+            other => panic!("expected a refusal, got {other:?}"),
         }
     }
 

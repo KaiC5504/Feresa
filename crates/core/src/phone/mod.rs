@@ -14,9 +14,10 @@ mod rows;
 mod secrets;
 mod talk;
 mod tell;
+#[cfg(test)]
+mod tests;
 
 use std::future::Future;
-use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -55,8 +56,16 @@ const CLOSE_TRY_AGAIN: u32 = 2;
 /// How long the core's stop waits for the phones to hear of it.
 const STOP_GRACE: Duration = Duration::from_secs(1);
 const BIND_RETRY: Duration = Duration::from_secs(30);
+/// Another program, such as a virus scanner, may hold the keys' file for a moment.
+const KEYS_RETRY: Duration = Duration::from_secs(1);
 /// A phone's old connection can outlive the network it was made on by a little.
 const CONNECTIONS_EACH: usize = 3;
+/// More than any id, token or version is long.
+const LONGEST: usize = 1024;
+
+const KEYS_UNREAD: &str = "Feresa can't read its keys for iPhones yet. It keeps trying.";
+const KEYS_LOST: &str =
+    "Feresa can't read its keys for your iPhone any more. Remove it here, then add it again.";
 
 /// Where phones can reach this core from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -77,6 +86,8 @@ pub(crate) struct Phones {
     state: Mutex<State>,
     /// What runs because a phone is paired or a code shows. Held while that changes.
     running: tokio::sync::Mutex<Running>,
+    /// Held while the database and the keys take in who is paired, one after the other.
+    keeping: tokio::sync::Mutex<()>,
     /// `None` once the core stops.
     tasks: Mutex<Option<JoinSet<()>>>,
     awake: StayAwake,
@@ -93,8 +104,10 @@ struct State {
     /// Oldest first.
     phones: Vec<Known>,
     code: Option<Code>,
-    /// Why the keys of phones paired before are gone.
-    keys_problem: Option<String>,
+    /// Phones that have used a code up and are being kept.
+    joining: usize,
+    /// The keys are there, but have not been read yet.
+    keys_unread: bool,
     link_problem: Option<String>,
     /// What Apple last said of the owner's key.
     push_problem: Option<String>,
@@ -102,8 +115,20 @@ struct State {
 
 struct Known {
     phone: store::Phone,
+    standing: Standing,
     /// The newest last.
     conns: Vec<Connection>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Standing {
+    Paired,
+    /// Its key is gone, so it is a stranger that can only be removed: a database put back from
+    /// a backup may also name phones that were removed since.
+    NoKey,
+    /// Cut off, and listed until nothing is kept of it, so that a removal that failed can be
+    /// tried again.
+    Removing,
 }
 
 #[derive(Default)]
@@ -137,6 +162,7 @@ impl Phones {
             secrets: OnceLock::new(),
             state: Mutex::default(),
             running: tokio::sync::Mutex::default(),
+            keeping: tokio::sync::Mutex::default(),
             tasks: Mutex::new(Some(JoinSet::new())),
             awake: StayAwake::default(),
             home: watch::Sender::new(None),
@@ -151,28 +177,57 @@ impl Phones {
     pub(crate) async fn start(&self, core: &Arc<Core>, router: Arc<Router>) -> anyhow::Result<()> {
         let _ = self.router.set(router);
         let phones = core.store.call(|db| store::list(db)).await?;
+        let known = |phone| Known {
+            phone,
+            standing: Standing::NoKey,
+            conns: Vec::new(),
+        };
+        self.lock().phones = phones.into_iter().map(known).collect();
+        let read = self.read_keys(core).await;
+        if let Err(err) = &read {
+            tracing::error!("{err:#}");
+        }
+        let late = read.is_err();
+        let starting = core.clone();
+        self.spawn(async move {
+            let phones = &starting.phones;
+            while late && phones.read_keys(&starting).await.is_err() {
+                tokio::time::sleep(KEYS_RETRY).await;
+            }
+            phones.settle(&starting).await;
+            if late {
+                phones.announce(&starting).await;
+            }
+        });
+        self.spawn(tell::keep(core.clone()));
+        Ok(())
+    }
+
+    /// Reads the keys, which says who of those listed is paired.
+    async fn read_keys(&self, core: &Arc<Core>) -> anyhow::Result<()> {
         let data_dir = core.config.data_dir.clone();
-        let opened = tokio::task::spawn_blocking(move || open_secrets(&data_dir));
-        let (secrets, damaged) = opened.await.context("reading the phone keys failed")?;
-        let _ = self.secrets.set(Arc::new(secrets));
+        let opened = tokio::task::spawn_blocking(move || Secrets::open(&data_dir))
+            .await
+            .context("reading the phone keys failed")?;
+        let secrets = match opened {
+            Ok(secrets) => secrets,
+            Err(err) => {
+                self.lock().keys_unread = true;
+                return Err(err);
+            }
+        };
         {
             let mut state = self.lock();
-            if damaged && !phones.is_empty() {
-                state.keys_problem = Some(
-                    "Feresa can't read its keys for your iPhone any more. Remove it here, then add it again."
-                        .into(),
-                );
+            state.keys_unread = false;
+            for known in &mut state.phones {
+                let has_key = secrets.push_key(&known.phone.id).is_some();
+                if known.standing == Standing::NoKey && has_key && secrets.link().is_some() {
+                    known.standing = Standing::Paired;
+                }
             }
-            let known = |phone| Known {
-                phone,
-                conns: Vec::new(),
-            };
-            state.phones = phones.into_iter().map(known).collect();
         }
+        let _ = self.secrets.set(Arc::new(secrets));
         self.tell_pushes();
-        let settling = core.clone();
-        self.spawn(async move { settling.phones.settle(&settling).await });
-        self.spawn(tell::keep(core.clone()));
         Ok(())
     }
 
@@ -220,9 +275,10 @@ impl Phones {
         if lock(&self.tasks).is_none() {
             return;
         }
-        let (paired, code) = {
+        let (paired, code, joining) = {
             let state = self.lock();
-            (!state.phones.is_empty(), state.code.is_some())
+            let paired = state.phones.iter().any(Known::is_paired);
+            (paired, state.code.is_some(), state.joining > 0)
         };
         let on = self.net != PhoneNet::Off;
         self.awake.set(on && paired);
@@ -236,11 +292,11 @@ impl Phones {
         }
 
         let key = self.secrets().and_then(|secrets| secrets.link());
-        let Some(key) = key.filter(|_| on && (paired || code)) else {
+        let Some(key) = key.filter(|_| on && (paired || code || joining)) else {
+            self.lock().link_problem = None;
             if let Some(endpoint) = running.endpoint.take() {
                 // Closing can take seconds, and nothing waits for it.
                 self.spawn(async move { endpoint.close().await });
-                self.lock().link_problem = None;
             }
             return;
         };
@@ -274,6 +330,11 @@ impl Phones {
     pub(crate) fn status(&self) -> PhoneStatus {
         let apple = self.secrets().and_then(|secrets| secrets.apple());
         let state = self.lock();
+        let lost = |known: &Known| known.standing == Standing::NoKey;
+        let keys_problem = match state.keys_unread {
+            true => Some(KEYS_UNREAD),
+            false => state.phones.iter().any(lost).then_some(KEYS_LOST),
+        };
         PhoneStatus {
             code: state.code.as_ref().and_then(Code::shown),
             phones: state
@@ -291,9 +352,8 @@ impl Phones {
                 file_name: key.file_name,
                 problem: state.push_problem.clone(),
             }),
-            problem: state
-                .keys_problem
-                .clone()
+            problem: keys_problem
+                .map(Into::into)
                 .or_else(|| state.link_problem.clone()),
         }
     }
@@ -316,38 +376,59 @@ impl Phones {
 
     /// `false` when there is no such phone.
     pub(crate) async fn remove(&self, core: &Arc<Core>, id: &str) -> anyhow::Result<bool> {
-        let Some(conns) = self.forget(core, id).await? else {
-            return Ok(false);
-        };
-        for conn in conns {
-            close(&conn, CLOSE_NOT_PAIRED, "This iPhone was removed.");
-        }
+        let removed = self.forget(core, id, None).await;
         self.settle(core).await;
         self.announce(core).await;
+        removed
+    }
+
+    /// Cuts the phone off, then lets go of all that is kept of it; `false` when there is no such
+    /// phone. `own` is the connection it asked for this on, which is left to hear the answer.
+    async fn forget(
+        &self,
+        core: &Arc<Core>,
+        id: &str,
+        own: Option<&Connection>,
+    ) -> anyhow::Result<bool> {
+        if !self.cut_off(id, own) {
+            return Ok(false);
+        }
+        self.tell_pushes();
+        let _keeping = self.keeping.lock().await;
+        let gone = id.to_owned();
+        let row = core.store.call(move |db| store::remove(db, &gone)).await;
+        let gone = id.to_owned();
+        let key = self.keep_secret(move |secrets| secrets.forget(&gone)).await;
+        // It may have paired again while this waited.
+        self.cut_off(id, own);
+        row?;
+        key?;
+        self.lock().phones.retain(|known| known.phone.id != id);
+        self.tell_pushes();
         Ok(true)
     }
 
-    /// The phone's connections, which are still open; from here on its key is a stranger's.
-    async fn forget(&self, core: &Arc<Core>, id: &str) -> anyhow::Result<Option<Vec<Connection>>> {
-        let known = {
-            let mut state = self.lock();
-            let at = state.phones.iter().position(|known| known.phone.id == id);
-            at.map(|at| state.phones.remove(at))
+    /// From here on the phone is a stranger; `false` when it is not even listed.
+    fn cut_off(&self, id: &str, own: Option<&Connection>) -> bool {
+        let mut state = self.lock();
+        let Some(known) = state.phones.iter_mut().find(|known| known.phone.id == id) else {
+            return false;
         };
-        let Some(known) = known else { return Ok(None) };
-        self.tell_pushes();
-        let gone = id.to_owned();
-        core.store.call(move |db| store::remove(db, &gone)).await?;
-        let gone = id.to_owned();
-        self.keep_secret(move |secrets| secrets.forget(&gone))
-            .await?;
-        Ok(Some(known.conns))
+        known.standing = Standing::Removing;
+        let own = own.map(Connection::stable_id);
+        for conn in known
+            .conns
+            .extract_if(.., |conn| Some(conn.stable_id()) != own)
+        {
+            close(&conn, CLOSE_NOT_PAIRED, "This iPhone was removed.");
+        }
+        true
     }
 
     /// Registers a connection from a paired phone; `false` when it is a stranger's.
     fn connected(&self, id: &str, conn: &Connection) -> bool {
         let mut state = self.lock();
-        let Some(known) = state.known(id) else {
+        let Some(known) = state.paired(id) else {
             return false;
         };
         known.conns.push(conn.clone());
@@ -358,7 +439,7 @@ impl Phones {
     }
 
     async fn disconnected(&self, core: &Arc<Core>, id: &str, conn: &Connection) {
-        let still_paired = match self.lock().known(id) {
+        let still_paired = match self.lock().paired(id) {
             Some(known) => {
                 known
                     .conns
@@ -383,22 +464,22 @@ impl Phones {
         id: &str,
         change: impl FnOnce(&mut store::Phone),
     ) {
-        let changed = {
+        {
             let mut state = self.lock();
-            let Some(known) = state.known(id) else { return };
+            let Some(known) = state.paired(id) else {
+                return;
+            };
             change(&mut known.phone);
-            known.phone.clone()
-        };
+        }
         self.tell_pushes();
-        let asked = core.clone();
+        let (asked, id) = (core.clone(), id.to_owned());
         let saved = core
             .store
             .call(move |db| {
-                // A phone removed meanwhile stays removed.
-                match asked.phones.lock().known(&changed.id) {
-                    Some(_) => store::save(db, &changed),
-                    None => Ok(()),
-                }
+                // As it is by now: another change may have got to the database first, and a
+                // phone removed meanwhile stays removed.
+                let now = asked.phones.lock().paired(&id).map(|now| now.phone.clone());
+                now.map_or(Ok(()), |phone| store::save(db, &phone))
             })
             .await;
         if let Err(err) = saved {
@@ -469,21 +550,20 @@ impl Phones {
         let Some(secrets) = self.secrets() else {
             return;
         };
-        let phones = {
-            let state = self.lock();
-            let phones = state.phones.iter().filter_map(|known| {
-                Some(PushPhone {
-                    id: known.phone.id.clone(),
-                    app: known.phone.app.clone(),
-                    setup: known.phone.push.clone(),
-                    key: secrets.push_key(&known.phone.id)?,
-                })
-            });
-            phones.collect()
-        };
+        // Held until they are told, so an older list never replaces a newer one.
+        let state = self.lock();
+        let paired = state.phones.iter().filter(|known| known.is_paired());
+        let phones = paired.filter_map(|known| {
+            Some(PushPhone {
+                id: known.phone.id.clone(),
+                app: known.phone.app.clone(),
+                setup: known.phone.push.clone(),
+                key: secrets.push_key(&known.phone.id)?,
+            })
+        });
         self.push_to.send_replace(Arc::new(PushTo {
             key: secrets.apple(),
-            phones,
+            phones: phones.collect(),
         }));
     }
 
@@ -532,21 +612,24 @@ impl Phones {
 }
 
 impl State {
-    fn known(&mut self, id: &str) -> Option<&mut Known> {
-        self.phones.iter_mut().find(|known| known.phone.id == id)
+    fn paired(&mut self, id: &str) -> Option<&mut Known> {
+        let mut paired = self.phones.iter_mut().filter(|known| known.is_paired());
+        paired.find(|known| known.phone.id == id)
     }
 }
 
-/// The keys, and whether what was there could not be read. Then they start over: a link that
-/// cannot be told apart from a stranger's is worth nothing.
-fn open_secrets(data_dir: &Path) -> (Secrets, bool) {
-    match Secrets::open(data_dir) {
-        Ok(secrets) => (secrets, false),
-        Err(err) => {
-            tracing::error!("{err:#}");
-            (Secrets::empty(data_dir), true)
-        }
+impl Known {
+    fn is_paired(&self) -> bool {
+        self.standing == Standing::Paired
     }
+}
+
+fn are_short<'a>(texts: impl IntoIterator<Item = &'a String>) -> bool {
+    texts.into_iter().all(|text| text.len() <= LONGEST)
+}
+
+fn is_short(app: &AppInfo) -> bool {
+    are_short([&app.bundle_id, &app.team_id, &app.version])
 }
 
 fn close(conn: &Connection, code: u32, reason: &str) {

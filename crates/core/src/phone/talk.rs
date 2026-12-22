@@ -17,7 +17,7 @@ use feresa_protocol::{
 use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
 use futures_util::stream::FuturesUnordered;
-use iroh::endpoint::{Connection, RecvStream, SendStream};
+use iroh::endpoint::{Connection, ConnectionError, RecvStream, SendStream};
 use tokio::sync::{OwnedSemaphorePermit, mpsc, oneshot, watch};
 use tokio::time::Instant;
 
@@ -27,7 +27,7 @@ use super::home::{self, Home};
 use super::link::read_frame;
 use super::out::{Behind, Out};
 use super::pages::{self, Opened};
-use super::{CLOSE_TRY_AGAIN, Client, GATHER, Heard, close, link, pc_name};
+use super::{CLOSE_TRY_AGAIN, Client, GATHER, Heard, are_short, close, is_short, link, pc_name};
 use crate::Core;
 use crate::events::OUTBOUND_QUEUE;
 use crate::router::internal;
@@ -122,7 +122,7 @@ enum Done {
         page: Result<ChatPage, RpcError>,
     },
     Read(ThreadId),
-    Unpaired(u64),
+    Unpaired(u64, Reply),
 }
 
 impl Talk {
@@ -171,8 +171,8 @@ impl Talk {
                     None => return End::Gone,
                 },
                 Some(done) = talk.work.next(), if !talk.work.is_empty() => match done {
-                    Done::Unpaired(id) => {
-                        let _ = talk.reply(id, Reply::Done {});
+                    Done::Unpaired(id, reply) => {
+                        let _ = talk.reply(id, reply);
                         let Talk { out, .. } = talk;
                         drop(out);
                         let _ = tokio::time::timeout(LAST_WORDS, async {
@@ -230,13 +230,23 @@ impl Talk {
         let Some(request) = request else {
             return self.fail(id, Failure::Unsupported, "Update Feresa on your PC.");
         };
+        // The phone was removed with this request already read.
+        if let Some(ConnectionError::LocallyClosed) = self.conn.close_reason() {
+            return Err(End::Gone);
+        }
         if self.core.handing_over() {
             return self.fail(id, Failure::Unavailable, "Feresa is updating.");
         }
         if !self.said_hello && !matches!(request, Request::Hello { .. }) {
             return self.fail(id, Failure::Other, "Say hello first.");
         }
+        if !is_brief(&request) {
+            return self.fail(id, Failure::Other, "That is too long.");
+        }
         match request {
+            Request::Hello { .. } if self.said_hello => {
+                self.fail(id, Failure::Other, "You said hello already.")?;
+            }
             Request::Hello { app, .. } => {
                 self.said_hello = true;
                 self.reply(
@@ -302,16 +312,18 @@ impl Talk {
             Request::Unpair {} => {
                 let (core, phone, conn) =
                     (self.core.clone(), self.phone.clone(), self.conn.clone());
-                self.see_through(id, async move {
-                    let conns = match core.phones.forget(&core, &phone).await {
-                        Ok(conns) => conns,
-                        Err(err) => return Done::Reply(id, refused(internal(err))),
+                let answered = self.promise(id);
+                self.core.phones.spawn(async move {
+                    let forgotten = core.phones.forget(&core, &phone, Some(&conn)).await;
+                    let reply = match forgotten {
+                        Ok(_) => Reply::Done {},
+                        Err(err) => refused(internal(err)),
                     };
-                    let others = conns.into_iter().flatten();
-                    for other in others.filter(|other| other.stable_id() != conn.stable_id()) {
-                        close(&other, CLOSE_NOT_PAIRED, "Unpaired.");
-                    }
-                    Done::Unpaired(id)
+                    let _ = answered.send(Done::Unpaired(id, reply));
+                    // The last phone's going closes the link, which its answer still needs.
+                    conn.closed().await;
+                    core.phones.settle(&core).await;
+                    core.phones.announce(&core).await;
                 });
             }
         }
@@ -406,7 +418,7 @@ impl Talk {
                 }
                 Ok(())
             }
-            Done::Unpaired(_) => Err(End::Unpaired),
+            Done::Unpaired(..) => Err(End::Unpaired),
         }
     }
 
@@ -606,10 +618,15 @@ impl Talk {
 
     /// Runs `work` to its end even when the phone goes away meanwhile.
     fn see_through(&mut self, id: u64, work: impl Future<Output = Done> + Send + 'static) {
-        let (done, result) = oneshot::channel();
+        let done = self.promise(id);
         self.core.phones.spawn(async move {
             let _ = done.send(work.await);
         });
+    }
+
+    /// Takes in what is sent to it as part of this phone's work.
+    fn promise(&mut self, id: u64) -> oneshot::Sender<Done> {
+        let (done, result) = oneshot::channel();
         self.work.push(Box::pin(async move {
             result.await.unwrap_or_else(|_| {
                 let message = "Feresa is stopping.".into();
@@ -617,6 +634,36 @@ impl Talk {
                 Done::Reply(id, Reply::Failed { code, message })
             })
         }));
+        done
+    }
+}
+
+/// Whether what is kept of a request, or looked up by, is no longer than it can rightly be.
+fn is_brief(request: &Request) -> bool {
+    match request {
+        Request::Hello { app, .. } => is_short(app),
+        Request::OpenChat { thread_id, .. }
+        | Request::OlderRows { thread_id, .. }
+        | Request::CloseChat { thread_id } => are_short([thread_id]),
+        Request::Answer {
+            answer_id,
+            thread_id,
+            item_id,
+            ..
+        } => are_short([answer_id, thread_id, item_id]),
+        Request::SetPush { push } => {
+            let card = push
+                .card
+                .iter()
+                .flat_map(|card| [&card.card_id, &card.token]);
+            are_short(
+                [&push.device_token, &push.start_token]
+                    .into_iter()
+                    .flatten()
+                    .chain(card),
+            )
+        }
+        Request::WatchHome {} | Request::Unpair {} => true,
     }
 }
 

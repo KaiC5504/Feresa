@@ -7,18 +7,28 @@ use std::time::Duration;
 use anyhow::Context;
 use feresa_phone_protocol::{PAIR_ALPN, PHONE_ALPN, body_length};
 use feresa_protocol::PhoneLink;
-use iroh::endpoint::{Connection, Incoming, PortmapperConfig, RecvStream, presets};
+use iroh::endpoint::{
+    Connection, Incoming, PortmapperConfig, QuicTransportConfig, RecvStream, VarInt, presets,
+};
 use iroh::{Endpoint, RelayMode, SecretKey, TransportAddr, Watcher};
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
 
 use super::secrets::Key;
-use super::{PhoneNet, pairing, talk};
+use super::{CLOSE_TRY_AGAIN, PhoneNet, close, pairing, talk};
 use crate::Core;
 
-const HANDSHAKE: Duration = Duration::from_secs(10);
+/// Long enough for a first packet to be lost twice over.
+const HANDSHAKE: Duration = Duration::from_secs(5);
 /// Connections that have not yet shown who they are; any more are turned away.
 const UNKNOWN_AT_ONCE: usize = 32;
+/// Those from an address that may be made up. Past these the sender first has to show that it
+/// hears the PC, which costs a phone one more round trip but no place.
+const UNPROVEN_AT_ONCE: usize = 8;
+const PAIRING_AT_ONCE: usize = 8;
+/// What a connection may have sent before it is read. The phone's one stream is read as it
+/// comes, so this limits its speed, not the length of a frame.
+const UNREAD_BYTES: u32 = 256 << 10;
 /// How long the way to the internet may be gone before the owner is told.
 const REACH_GRACE: Duration = Duration::from_secs(20);
 
@@ -41,6 +51,7 @@ pub(super) async fn bind(net: PhoneNet, key: Key, code: bool) -> anyhow::Result<
             .bind_addr((Ipv4Addr::LOCALHOST, 0))?,
     };
     builder
+        .transport_config(limits())
         .secret_key(SecretKey::from_bytes(&key.0))
         .alpns(alpns(code))
         .bind()
@@ -48,20 +59,44 @@ pub(super) async fn bind(net: PhoneNet, key: Key, code: bool) -> anyhow::Result<
         .context("binding the phone endpoint")
 }
 
+/// A stranger may connect too, and what it sends is held in memory until it is read.
+fn limits() -> QuicTransportConfig {
+    QuicTransportConfig::builder()
+        .max_concurrent_bidi_streams(VarInt::from_u32(1))
+        .max_concurrent_uni_streams(VarInt::from_u32(0))
+        .stream_receive_window(VarInt::from_u32(UNREAD_BYTES))
+        .receive_window(VarInt::from_u32(UNREAD_BYTES))
+        .datagram_receive_buffer_size(None)
+        .build()
+}
+
 /// Answers phones until the endpoint closes.
 pub(super) async fn accept(core: Arc<Core>, endpoint: Endpoint) {
     let unknown = Arc::new(Semaphore::new(UNKNOWN_AT_ONCE));
+    let unproven = Arc::new(Semaphore::new(UNPROVEN_AT_ONCE));
+    let pairing = Arc::new(Semaphore::new(PAIRING_AT_ONCE));
     while let Some(incoming) = endpoint.accept().await {
-        let Ok(place) = unknown.clone().try_acquire_owned() else {
-            incoming.refuse();
+        let proven = incoming.remote_addr_validated();
+        let places = if proven { &unknown } else { &unproven };
+        let Ok(place) = places.clone().try_acquire_owned() else {
+            if proven {
+                incoming.refuse();
+            } else if let Err(err) = incoming.retry() {
+                tracing::debug!("a phone could not be asked to try again: {err}");
+            }
             continue;
         };
         let answering = core.clone();
+        let pairing = pairing.clone();
         core.phones.spawn(async move {
             let Some(conn) = shake_hands(incoming).await else {
                 return;
             };
             if conn.alpn() == PAIR_ALPN {
+                drop(place);
+                let Ok(_place) = pairing.try_acquire_owned() else {
+                    return close(&conn, CLOSE_TRY_AGAIN, "Too many are pairing.");
+                };
                 pairing::serve(&answering, conn).await;
             } else {
                 talk::serve(answering, conn, place).await;
