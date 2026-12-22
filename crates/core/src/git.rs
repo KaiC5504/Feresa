@@ -177,7 +177,22 @@ fn command(folder: &Path, args: &[&str]) -> tokio::process::Command {
 }
 
 fn too_slow(args: &[&str], limit: Duration) -> anyhow::Error {
-    anyhow::anyhow!("git {} took longer than {limit:?}", args.join(" "))
+    anyhow::anyhow!("git {} took longer than {limit:?}", subcommand(args))
+}
+
+/// Of a command that may hold a password, as an `origin` address can, only what is safe to log.
+fn subcommand<'a>(args: &[&'a str]) -> &'a str {
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match *arg {
+            "-c" => {
+                args.next();
+            }
+            option if option.starts_with('-') => {}
+            name => return name,
+        }
+    }
+    ""
 }
 
 /// What git printed; fails when git does.
@@ -265,6 +280,21 @@ fn parse_github_url(url: &str) -> Option<GithubRepo> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slow_git_does_not_repeat_its_arguments() {
+        let url = "https://me:secret@example.com/app.git";
+        let args = [
+            "-c",
+            "a.b=c",
+            "--attr-source=x",
+            "config",
+            "remote.origin.url",
+            url,
+        ];
+        let said = too_slow(&args, GIT_TIMEOUT).to_string();
+        assert_eq!(said, "git config took longer than 10s");
+    }
 
     #[test]
     fn github_remote_urls_parse() {

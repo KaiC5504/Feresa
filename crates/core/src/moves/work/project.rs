@@ -62,8 +62,8 @@ async fn fill_project(
     if let Some(url) = origin {
         let fetch = "+refs/heads/*:refs/remotes/origin/*";
         for (key, value) in [("remote.origin.url", url), ("remote.origin.fetch", fetch)] {
-            let set = git::output(folder, &["config", key, value]).await?;
             // The address can hold a password, so it is not repeated in the error.
+            let set = git::output(folder, &["config", key, value]).await?;
             anyhow::ensure!(set.status.success(), "git could not set {key}");
         }
     }
