@@ -4,6 +4,8 @@
   --surface: #1f1f1f;
   --raised: #2a2a2a;
   --composer: #262626;
+  /* What lies over a web page: solid, and a step above the surface. */
+  --pop: #242424;
   --text: #eeeeee;
   --text-2: #b4b4b4;
   --text-3: #8e8e8e;
@@ -30,6 +32,9 @@
   --tab-on: #eeeeee;
   --tab-on-text: #151515;
   --scrim: rgb(0 0 0 / 0.55);
+  /* A code to scan: cameras want it dark on white, whatever the window looks like. */
+  --code-dark: #111111;
+  --code-light: #ffffff;
   /* Star tiles, made by styles/stars.ts as the window starts. */
   --stars-page: none;
   --stars-frame: none;

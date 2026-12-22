@@ -265,6 +265,16 @@
   color: var(--warn);
 }
 
+.dialog-names {
+  max-height: 30vh;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+
+p + .dialog-lead {
+  margin-top: 8px;
+}
+
 .dialog-losses:empty {
   display: none;
 }

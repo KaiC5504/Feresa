@@ -21,7 +21,8 @@ export function createNotice(): {
       setTold([]);
       setMessage(undefined);
     },
-    tell: (what) => setTold((all) => [...all, what]),
+    // A web page can cause the same one over and over.
+    tell: (what) => setTold((all) => (all.includes(what) ? all : [...all, what])),
     async attempt(failed, action) {
       setMessage(undefined);
       try {

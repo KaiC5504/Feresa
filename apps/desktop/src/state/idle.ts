@@ -1,10 +1,12 @@
-import { onCleanup } from "solid-js";
+import { createSignal, onCleanup } from "solid-js";
 import type { FileDrag } from "../shell/host";
 
 /** How long the window must be left alone, while in front, before a window-only update swaps it. */
 export const IDLE_MS = 5_000;
 /** Out of focus: long enough for the message box to save the last thing typed (it waits 400 ms). */
 export const AWAY_MS = 1_000;
+/** After this long without input the owner counts as away, so a chat left on screen is not being read. */
+export const HERE_MS = 2 * 60_000;
 
 export interface Moment {
   now: number;
@@ -23,12 +25,13 @@ export function quiet(moment: Moment): boolean {
   return moment.now - moment.lastInput >= (moment.focused ? IDLE_MS : AWAY_MS);
 }
 
-const POPUPS = '[role="dialog"], [role="menu"], .popover';
+// The phone page's code counts too: the owner's hands are on the phone while it is up.
+const POPUPS = '[role="dialog"], [role="menu"], .popover, .phone-code';
 // The message box keeps its draft and xterm's input box only passes keys on; the rest keep
 // nothing across a relaunch.
 const KEPT_FIELDS = ".composer-input, .xterm-helper-textarea, [type=file], [type=checkbox], [type=radio], [type=hidden]";
 
-/** A popup is open, or a field nothing saves holds text, such as an answer typed on a question. */
+/** A popup or a code to scan is open, or a field nothing saves holds text, such as an answer typed on a question. */
 export function somethingOpen(root: ParentNode = document): boolean {
   if (root.querySelector(POPUPS) !== null) return true;
   return [...root.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("textarea, input")].some(
@@ -38,6 +41,11 @@ export function somethingOpen(root: ParentNode = document): boolean {
 
 export interface Activity {
   moment(): Moment;
+  /**
+   * Whether the owner used the window within `HERE_MS`. Tracked, it runs again at the first input
+   * after they were away, but not as they leave.
+   */
+  here(): boolean;
 }
 
 const TOUCHES = ["keydown", "keyup", "input", "wheel", "compositionstart", "compositionupdate"] as const;
@@ -51,10 +59,17 @@ export function createActivity(options: {
   const now = options.now ?? Date.now;
   const focused = options.focused ?? (() => document.hasFocus() && document.visibilityState !== "hidden");
   let lastInput = now();
+  // Apart from `lastInput`: a window that has only started was not used by anyone yet.
+  let lastUsed: number | undefined;
+  const isHere = () => lastUsed !== undefined && now() - lastUsed <= HERE_MS;
+  const [returned, setReturned] = createSignal(0);
   let held = false;
   let filesOver = false;
+  let pointer: { x: number; y: number } | undefined;
   const touch = () => {
-    lastInput = now();
+    const back = !isHere();
+    lastInput = lastUsed = now();
+    if (back) setReturned((times) => times + 1);
   };
   const listeners: [string, (event: Event) => void][] = [
     ...TOUCHES.map((name): [string, () => void] => [name, touch]),
@@ -83,8 +98,13 @@ export function createActivity(options: {
       // A window drag hands the pointer to Windows, so its button-up never reaches the page.
       "pointermove",
       (event) => {
-        if ((event as PointerEvent).buttons === 0) held = false;
-        touch();
+        const { buttons, screenX: x, screenY: y } = event as PointerEvent;
+        if (buttons === 0) held = false;
+        // Windows also reports a pointer lying still when a window comes up or moves under it.
+        const moved = pointer !== undefined && (pointer.x !== x || pointer.y !== y);
+        pointer = { x, y };
+        if (moved) touch();
+        else lastInput = now();
       },
     ],
     [
@@ -113,5 +133,9 @@ export function createActivity(options: {
       dragging: held || filesOver,
       open: somethingOpen(),
     }),
+    here() {
+      returned();
+      return isHere();
+    },
   };
 }

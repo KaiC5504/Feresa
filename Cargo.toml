@@ -16,6 +16,7 @@ feresa-protocol = { path = "crates/protocol" }
 feresa-agents = { path = "crates/agents" }
 feresa-helper-protocol = { path = "crates/helper-protocol" }
 feresa-helper = { path = "crates/helper" }
+feresa-phone-protocol = { path = "crates/phone-protocol" }
 anyhow = "1"
 base64 = "0.23"
 dunce = "1"
@@ -24,6 +25,12 @@ getrandom = "0.4"
 ignore = "0.4"
 # Only the formats GitHub issues carry; the defaults add a dozen more decoders.
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+# Not the defaults: `fast-apple-datapath` uses private Apple calls, which the App Store refuses.
+iroh = { version = "1.7", default-features = false, features = ["tls-ring"] }
+# The same TLS as everything else, over the HTTP/2 that Apple's push service insists on.
+reqwest = { version = "0.13", default-features = false, features = ["http2", "rustls-no-provider"] }
+qrcodegen = "1.8"
+ring = "0.17"
 rusqlite = { version = "0.44", features = ["backup", "bundled"] }
 # ring needs no build tools beyond the C compiler the bundled SQLite already uses.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
@@ -35,7 +42,9 @@ tracing = "0.1"
 tracing-subscriber = "0.3"
 trash = "5"
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+uniffi = { version = "0.33", features = ["tokio"] }
 uuid = { version = "1", features = ["v7"] }
+webpki-roots = "1"
 
 # Shrinking a phone screenshot for an issue page takes seconds unoptimised, longer than fetching
 # it, so debug builds optimise the crates that decode, resize and encode it.

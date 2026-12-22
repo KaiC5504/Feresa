@@ -28,7 +28,7 @@ use tokio::time::Instant;
 use super::notices;
 use super::policy::{DEFAULT_TAIL, Idle, MAX_PAGE, MAX_RESUMES};
 use super::store::{self as thread_store, AgentPoint, Loaded, Storage};
-use super::{Answer, Command, Reply, Scope, Work, lock};
+use super::{Answer, Command, Reply, Scope, Watched, Work, lock};
 use crate::claude_update::{HOLD_MAX, Hold, newer};
 use crate::events::{Conn, ConnId, event_frame};
 use crate::handlers::{images, sessions as session_handlers};
@@ -76,6 +76,8 @@ struct ThreadTask {
     state: ThreadState,
     storage: Storage,
     subscribers: HashMap<ConnId, Conn>,
+    /// Get every event as subscribers do, without the chat counting as looked at.
+    watchers: HashMap<ConnId, Conn>,
     agent: Option<Agent>,
     /// From a send, or a turn the agent starts itself, until the turn ends: an agent that
     /// exits in between exited mid-turn.
@@ -89,7 +91,7 @@ struct ThreadTask {
     /// The turn this failed thread gave up on was cut off, and Retry carries it on.
     resumable: bool,
     idle_since: Option<Instant>,
-    /// Remote Control goes on when the agent starts.
+    /// Turned on in this chat, so Remote Control goes on again when its agent starts.
     remote_wanted: bool,
     told: Told,
     /// The agent's last context report, kept while the thread is loaded.
@@ -146,10 +148,10 @@ pub(super) async fn run(
         .call(move |db| prefs::remote_choice(db, &chat))
         .await
     {
-        Ok(choice) => choice.unwrap_or(core.config.policy.remote_by_default),
+        Ok(choice) => choice.unwrap_or(false),
         Err(err) => {
             tracing::error!(thread = %id.0, "reading the Remote Control choice failed: {err:#}");
-            core.config.policy.remote_by_default
+            false
         }
     };
     let chat = id.clone();
@@ -222,6 +224,7 @@ fn refuse(
     while let Ok(command) = commands.try_recv() {
         match command {
             Command::Open { reply, .. } => drop(reply.send(Err(err.clone()))),
+            Command::Watch { reply, .. } => drop(reply.send(Err(err.clone()))),
             Command::Items { reply, .. } => drop(reply.send(Err(err.clone()))),
             Command::Send { reply, .. } => drop(reply.send(Err(err.clone()))),
             Command::Context { reply } => drop(reply.send(Err(err.clone()))),
@@ -282,6 +285,7 @@ impl ThreadTask {
             storage: Storage::new(&state, stored.agent),
             state,
             subscribers: HashMap::new(),
+            watchers: HashMap::new(),
             agent: None,
             busy: false,
             cut_off: false,
@@ -484,7 +488,10 @@ impl ThreadTask {
     }
 
     fn unloadable(&self) -> bool {
-        self.subscribers.is_empty() && self.agent.is_none() && !self.busy
+        self.subscribers.is_empty()
+            && self.watchers.is_empty()
+            && self.agent.is_none()
+            && !self.busy
     }
 
     async fn command(&mut self, command: Command) {
@@ -492,8 +499,21 @@ impl ThreadTask {
             Command::Open { conn, tail, reply } => {
                 let _ = reply.send(self.open(conn, tail).await);
             }
+            Command::Watch {
+                conn,
+                wanted,
+                reply,
+            } => {
+                self.watchers.insert(conn.id(), conn);
+                let items = self.state.items.iter().filter(|item| wanted(item));
+                let _ = reply.send(Ok(Watched {
+                    seq: self.state.seq,
+                    items: items.cloned().collect(),
+                }));
+            }
             Command::Unsubscribe { conn } => {
                 self.subscribers.remove(&conn);
+                self.watchers.remove(&conn);
             }
             Command::Items {
                 start,
@@ -1784,13 +1804,15 @@ impl ThreadTask {
 
     /// A subscriber that has fallen behind is dropped here and must open the thread again.
     fn publish(&mut self, data: ThreadEventData) {
-        if self.subscribers.is_empty() {
+        if self.subscribers.is_empty() && self.watchers.is_empty() {
             return;
         }
         let Some(frame) = event_frame::<OnThreadEvent>(&data) else {
             return;
         };
-        self.subscribers.retain(|_, conn| conn.offer(frame.clone()));
+        for conns in [&mut self.subscribers, &mut self.watchers] {
+            conns.retain(|_, conn| conn.offer(frame.clone()));
+        }
     }
 
     async fn set_status(&mut self, status: ThreadStatus) {

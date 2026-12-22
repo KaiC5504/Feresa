@@ -102,6 +102,13 @@ pub(crate) enum Command {
         tail: Option<u32>,
         reply: Reply<ThreadSnapshot>,
     },
+    /// The connection gets every event from here on, as after `Open`, but nobody is looking at
+    /// the chat: it is not marked read, and it still turns unread by itself.
+    Watch {
+        conn: Conn,
+        wanted: Wanted,
+        reply: Reply<Watched>,
+    },
     Unsubscribe {
         conn: ConnId,
     },
@@ -186,6 +193,14 @@ pub(crate) struct Work {
     pub busy: bool,
     /// The names of what runs in the background.
     pub tasks: Vec<String>,
+}
+
+/// Which of a chat's items a watcher needs, wherever they are in it.
+pub(crate) type Wanted = Arc<dyn Fn(&Item) -> bool + Send + Sync>;
+
+pub(crate) struct Watched {
+    pub seq: u64,
+    pub items: Vec<Item>,
 }
 
 pub(crate) enum Answer {

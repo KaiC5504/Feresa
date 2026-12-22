@@ -225,8 +225,7 @@ describe("composer", () => {
     await settle();
     const remote = () => view.conn.calls.filter((c) => c.method === "thread.remote_control").map((c) => c.params);
     const button = view.getByRole("button", { name: "Remote Control" });
-    // The chat's choice, on by default, before any link is live.
-    expect(button.getAttribute("aria-pressed")).toBe("true");
+    expect(button.getAttribute("aria-pressed")).toBe("false");
     expect(button.hasAttribute("data-live")).toBe(false);
     expect(button.getAttribute("title")).toBe("Remote Control");
 
@@ -235,6 +234,8 @@ describe("composer", () => {
     view.emit({ type: "meta", meta: { ...meta, remote_control: { url: link } } });
     await settle();
     expect(button.hasAttribute("data-live")).toBe(true);
+    // Live without a choice made here, so a click turns it off.
+    expect(button.getAttribute("aria-pressed")).toBe("true");
     fireEvent.contextMenu(button);
     expect(document.activeElement).toBe(view.getByRole("menuitem", { name: "Open link" }));
     fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });

@@ -1,5 +1,6 @@
 //! Every type the core and the desktop interface share, and their TypeScript bindings.
 
+mod browser;
 mod changes;
 mod drafts;
 mod event;
@@ -8,9 +9,11 @@ mod github;
 mod ids;
 mod item;
 mod model;
+mod phone;
 mod rpc;
 mod terminal;
 
+pub use browser::*;
 pub use changes::*;
 pub use drafts::*;
 pub use event::*;
@@ -19,7 +22,8 @@ pub use github::*;
 pub use ids::*;
 pub use item::*;
 pub use model::*;
+pub use phone::*;
 pub use rpc::*;
 pub use terminal::*;
 
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;

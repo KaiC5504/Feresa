@@ -1,0 +1,62 @@
+.page-pop > hr {
+  flex: none;
+  margin: 6px 4px;
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+
+.page-menu-item {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--r-row);
+  text-align: left;
+}
+
+.page-menu-item > .icon {
+  color: var(--text-2);
+}
+
+button.page-menu-item:is(:hover, :focus-visible):enabled,
+.page-menu-zoom > button:is(:hover, :focus-visible):enabled {
+  outline: none;
+  background: var(--tone);
+}
+
+.page-menu-item:disabled,
+.page-menu-zoom > button:disabled {
+  opacity: 0.4;
+}
+
+.page-menu-label {
+  flex: 1;
+}
+
+.page-menu-item > kbd {
+  color: var(--text-3);
+  font: inherit;
+  font-size: 12px;
+}
+
+.page-menu-zoom {
+  gap: 0;
+  padding-right: 0;
+}
+
+.page-menu-zoom > .page-menu-label {
+  margin-left: 10px;
+}
+
+.page-menu-zoom > button {
+  display: grid;
+  place-items: center;
+  min-width: 32px;
+  height: 28px;
+  border-radius: var(--r-pill);
+  color: var(--text-2);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}

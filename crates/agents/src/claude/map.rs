@@ -1348,11 +1348,25 @@ impl Mapper {
                 } else {
                     title
                 };
-                let title = [ask.title.clone(), ask.description.clone()]
+                let own = [ask.title.clone(), ask.description.clone()]
                     .into_iter()
                     .flatten()
-                    .find(|t| !t.trim().is_empty())
-                    .unwrap_or(title);
+                    .find(|t| !t.trim().is_empty());
+                let (title, detail) = match own {
+                    Some(own) => {
+                        let told = kind == ToolKind::Command
+                            || own.contains(&title)
+                            || detail.as_ref().is_some_and(|d| d.contains(&title));
+                        // Claude Code's words can leave out the address or tool it is about.
+                        let detail = match detail {
+                            _ if told => detail,
+                            Some(detail) => Some(format!("{title}\n{detail}")),
+                            None => Some(title),
+                        };
+                        (own, detail)
+                    }
+                    None => (title, detail),
+                };
                 let body = ItemBody::Approval(Approval {
                     tool_item_id: step.as_ref().map(|s| s.id.clone()),
                     kind,
@@ -2003,7 +2017,11 @@ fn describe(name: &str, input: &Value) -> (ToolKind, String, Option<String>) {
             .and_then(|rest| rest.split_once("__"))
         {
             Some((server, tool)) => (ToolKind::Mcp, format!("{server}: {tool}"), None),
-            None => (ToolKind::Other, name.to_string(), field("description")),
+            None => (
+                ToolKind::Other,
+                name.to_string(),
+                field("command").or_else(|| field("description")),
+            ),
         },
     }
 }

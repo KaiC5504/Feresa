@@ -1,5 +1,7 @@
 import { render } from "@solidjs/testing-library";
+import type { ILinkHandler, ITerminalOptions } from "@xterm/xterm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { LinksContext } from "../chat/linksContext";
 import { ConnectionContext } from "../client/connection";
 import { createFakeConnection, type FakeConnection } from "../client/fake";
 import { fixtures } from "../dev/fixtures";
@@ -19,6 +21,7 @@ const xterm = vi.hoisted(() => ({
         disposed: boolean;
         resets: number;
         pasted: string[];
+        options: ITerminalOptions;
       },
 }));
 
@@ -29,7 +32,8 @@ vi.mock("@xterm/xterm", () => ({
     state = { written: [] as string[], selection: "", disposed: false, resets: 0, pasted: [] as string[] } as NonNullable<
       typeof xterm.current
     >;
-    constructor() {
+    constructor(options: ITerminalOptions) {
+      this.state.options = options;
       xterm.current = this.state;
     }
     loadAddon() {}
@@ -77,7 +81,14 @@ vi.mock("../shell/host", () => ({
 }));
 vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
 vi.mock("@xterm/addon-search", () => ({ SearchAddon: class { findNext() {} findPrevious() {} } }));
-vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
+const links = vi.hoisted(() => ({ press: undefined as undefined | ((event: MouseEvent, uri: string) => void) }));
+vi.mock("@xterm/addon-web-links", () => ({
+  WebLinksAddon: class {
+    constructor(press: (event: MouseEvent, uri: string) => void) {
+      links.press = press;
+    }
+  },
+}));
 vi.mock("@xterm/addon-webgl", () => ({ WebglAddon: class { onContextLoss() {} dispose() {} } }));
 
 const TERMINAL: Terminal = {
@@ -117,6 +128,34 @@ afterEach(() => {
 });
 
 describe("TerminalView", () => {
+  /** The two ways xterm finds a link: an address in the text, and one a program wrote as a hyperlink. */
+  it.each([
+    ["an_address", (event: MouseEvent, uri: string) => links.press!(event, uri)],
+    [
+      "a_hyperlink",
+      (event: MouseEvent, uri: string) =>
+        xterm.current!.options.linkHandler!.activate(event, uri, {} as Parameters<ILinkHandler["activate"]>[2]),
+    ],
+  ])("%s_is_followed_as_in_a_chat_and_only_with_the_left_button", (_, press) => {
+    const openUrl = vi.fn();
+    render(() => (
+      <LinksContext.Provider value={openUrl}>
+        <ConnectionContext.Provider value={createFakeConnection(structuredClone(fixtures))}>
+          <TerminalView terminalId={TERMINAL.id} />
+        </ConnectionContext.Provider>
+      </LinksContext.Provider>
+    ));
+    press(new MouseEvent("mouseup"), "http://localhost:5173");
+    press(new MouseEvent("mouseup", { ctrlKey: true }), "https://example.com/");
+    for (const button of [1, 2]) press(new MouseEvent("mouseup", { button }), "https://example.com/other");
+    expect(openUrl.mock.calls).toEqual([
+      ["http://localhost:5173", { outside: false }],
+      ["https://example.com/", { outside: true }],
+    ]);
+    // Left off, xterm hands over web addresses alone.
+    expect(xterm.current!.options.linkHandler?.allowNonHttpProtocols).toBeFalsy();
+  });
+
   it("attach_writes_the_scrollback_then_live_output", async () => {
     const conn = createFakeConnection({ ...fixtures, terminals: [TERMINAL] });
     conn.emit("terminal.output", { terminal_id: TERMINAL.id, data: "before\r\n" });

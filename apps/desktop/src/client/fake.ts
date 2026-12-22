@@ -1,5 +1,8 @@
 import { createSignal } from "solid-js";
+import { fakeCode } from "../dev/fakeCode";
+import type { Bookmark } from "../protocol/Bookmark";
 import type { Changes } from "../protocol/Changes";
+import type { DownloadRecord } from "../protocol/DownloadRecord";
 import type { FileDiff } from "../protocol/FileDiff";
 import type { GithubCounts } from "../protocol/GithubCounts";
 import type { GithubIssue } from "../protocol/GithubIssue";
@@ -17,6 +20,9 @@ import type { MadeCheck } from "../protocol/MadeCheck";
 import type { MadeSize } from "../protocol/MadeSize";
 import type { Events, Methods } from "../protocol/methods";
 import { PROTOCOL_VERSION } from "../protocol/methods";
+import type { PageVisit } from "../protocol/PageVisit";
+import type { PairedPhone } from "../protocol/PairedPhone";
+import type { PhoneStatus } from "../protocol/PhoneStatus";
 import type { PrPreview } from "../protocol/PrPreview";
 import type { Project } from "../protocol/Project";
 import type { Session } from "../protocol/Session";
@@ -35,6 +41,8 @@ export type FakeConnection = Connection & {
   /** Threads whose events this connection receives: opened and not closed since. */
   subscribed: ReadonlySet<string>;
   setState(state: "connecting" | "open" | "closed"): void;
+  /** An iPhone scans the code on screen; without one open, nothing happens. */
+  phoneScans(name?: string): void;
 };
 
 /** What the fake core knows of GitHub; one repository stands for every project's. */
@@ -58,6 +66,7 @@ export type FakeGithub = {
 };
 
 const PAGE = 30;
+const CODE_MS = 5 * 60_000;
 
 type Answers = { [M in keyof Methods]?: (params: Methods[M]["params"]) => Methods[M]["result"] };
 
@@ -83,6 +92,9 @@ export function createFakeConnection(seed: {
   diffs?: Record<string, FileDiff>;
   github?: FakeGithub;
   drafts?: IssueDraft[];
+  /** What the core kept of the browser's pages; `visits` counts as one unless given. */
+  browser?: { history?: (PageVisit & { visits?: number })[]; bookmarks?: Bookmark[]; downloads?: DownloadRecord[] };
+  phone?: Partial<PhoneStatus>;
   /** What `load.watch` answers; nothing read yet unless given. */
   load?: Load;
 }): FakeConnection {
@@ -101,6 +113,10 @@ export function createFakeConnection(seed: {
     pull: [...(github.pages?.pull ?? [])],
   };
   let drafts = [...(seed.drafts ?? [])];
+  let pageVisits = (seed.browser?.history ?? []).map((v) => ({ ...v, visits: v.visits ?? 1 }));
+  let bookmarks = [...(seed.browser?.bookmarks ?? [])];
+  let downloads = [...(seed.browser?.downloads ?? [])];
+  let phone: PhoneStatus = { phones: [], ...structuredClone(seed.phone) };
   let nextId = 1;
   const calls: FakeConnection["calls"] = [];
   // One entry per registration, so the same handler registered twice is two subscriptions.
@@ -218,6 +234,13 @@ export function createFakeConnection(seed: {
     return { kind, number, title, url };
   };
 
+  const isKept = (url: string) => !/^(about|data|blob):/i.test(url);
+  const pageMatches = (query: string) => {
+    const wanted = query.trim().toLowerCase();
+    return (page: { url: string; title: string }) =>
+      page.title.toLowerCase().includes(wanted) || page.url.toLowerCase().includes(wanted);
+  };
+
   const draftNamed = (id: string) => {
     const found = drafts.find((d) => d.id === id);
     if (found === undefined) throw new RpcFailure("not_found", "That draft does not exist.");
@@ -238,6 +261,8 @@ export function createFakeConnection(seed: {
   const eachOnce = (ids: string[]) => {
     if (new Set(ids).size !== ids.length) throw new RpcFailure("bad_request", "An id is given twice.");
   };
+
+  const phoneChanged = (next: PhoneStatus) => changed("phone.changed", (phone = next));
 
   const answers: Answers = {
     hello: () => ({ protocol_version: PROTOCOL_VERSION, core_version: "fake", dev: true }),
@@ -654,6 +679,77 @@ export function createFakeConnection(seed: {
       const posted = open(draft.project_id, "issue", draft.title, draft.labels, { body: draft.body, assignees: draft.assignees });
       return saveDraft({ ...draft, state: "posted", posted, updated_ms: Date.now() });
     },
+    "browser.visit": ({ url, title, retitles }) => {
+      if (retitles) {
+        pageVisits = pageVisits.map((v) => (v.url === url ? { ...v, title } : v));
+        return {};
+      }
+      if (!isKept(url)) return {};
+      const visits = (pageVisits.find((v) => v.url === url)?.visits ?? 0) + 1;
+      pageVisits = [{ url, title, visits, visited_ms: Date.now() }, ...pageVisits.filter((v) => v.url !== url)];
+      return {};
+    },
+    "browser.history": ({ query, before_ms, limit }) =>
+      pageVisits
+        .filter((v) => v.visited_ms < (before_ms ?? Number.POSITIVE_INFINITY))
+        .filter(pageMatches(query ?? ""))
+        .sort((a, b) => b.visited_ms - a.visited_ms)
+        .slice(0, limit)
+        .map(({ url, title, visited_ms }) => ({ url, title, visited_ms })),
+    "browser.suggest": ({ query, limit }) => {
+      const mostVisited = [...pageVisits].sort((a, b) => b.visits - a.visits || b.visited_ms - a.visited_ms);
+      const rank = (url: string) => {
+        const at = mostVisited.findIndex((v) => v.url === url);
+        return at === -1 ? mostVisited.length : at;
+      };
+      const matches = pageMatches(query);
+      const starred = new Set(bookmarks.map((b) => b.url));
+      return [
+        ...[...bookmarks].sort((a, b) => rank(a.url) - rank(b.url)),
+        ...mostVisited.filter((v) => !starred.has(v.url)),
+      ]
+        .filter((page) => matches(page) || pageVisits.some((v) => v.url === page.url && matches(v)))
+        .slice(0, limit)
+        .map(({ url, title }) => ({ url, title, bookmarked: starred.has(url) }));
+    },
+    "browser.forget": ({ url }) => {
+      pageVisits = url === undefined ? [] : pageVisits.filter((v) => v.url !== url);
+      if (url === undefined) downloads = [];
+      return {};
+    },
+    "browser.bookmarks": () => bookmarks,
+    "browser.set_bookmark": ({ url, title, on }) => {
+      if (!on) bookmarks = bookmarks.filter((b) => b.url !== url);
+      else if (bookmarks.some((b) => b.url === url))
+        bookmarks = bookmarks.map((b) => (b.url === url ? { ...b, title } : b));
+      else if (isKept(url)) bookmarks = [...bookmarks, { url, title, created_ms: Date.now() }];
+      return bookmarks;
+    },
+    "browser.downloads": () => [...downloads].sort((a, b) => b.started_ms - a.started_ms),
+    "browser.add_download": (download) => {
+      downloads = [download, ...downloads.filter((d) => d.id !== download.id)];
+      return {};
+    },
+    "phone.status": () => phone,
+    "phone.pair_start": () => phoneChanged({ ...phone, code: fakeCode(nextId++, Date.now() + CODE_MS) }),
+    "phone.pair_stop": () => phoneChanged({ ...phone, code: undefined }),
+    "phone.remove": ({ phone_id }) => {
+      if (!phone.phones.some((p) => p.id === phone_id)) throw new RpcFailure("not_found", "That iPhone is not paired.");
+      return phoneChanged({ ...phone, phones: phone.phones.filter((p) => p.id !== phone_id) });
+    },
+    "phone.set_push_key": ({ path, key_id }) => {
+      const file_name = path.split(/[\\/]/).pop() ?? path;
+      if (!file_name.toLowerCase().endsWith(".p8"))
+        throw new RpcFailure("bad_request", `${file_name} is not a push key. Apple's ends in .p8.`);
+      if (key_id === undefined && !/^AuthKey_[A-Z0-9]{10}\.p8$/.test(file_name))
+        throw new RpcFailure("bad_request", `${file_name} does not say its Key ID. Give it too.`);
+      return phoneChanged({ ...phone, push_key: { file_name } });
+    },
+    "phone.test_push": () => {
+      if (phone.push_key === undefined) throw new RpcFailure("bad_request", "Choose a push key first.");
+      if (phone.push_key.problem !== undefined) throw new RpcFailure("unavailable", phone.push_key.problem);
+      return {};
+    },
     // Only stops this connection receiving the thread's events; the chat itself stays.
     "thread.close": ({ thread_id }) => {
       subscribed.delete(thread_id);
@@ -666,6 +762,12 @@ export function createFakeConnection(seed: {
     subscribed,
     state,
     setState,
+    phoneScans(name = "iPhone") {
+      if (phone.code === undefined || phone.code.expires_ms <= Date.now()) return;
+      const now = Date.now();
+      const paired: PairedPhone = { id: `fake-phone-${nextId++}`, name, paired_ms: now, last_seen_ms: now, link: "same_network" };
+      phoneChanged({ ...phone, code: undefined, phones: [...phone.phones, paired] });
+    },
     async request(method, params) {
       calls.push({ method, params: structuredClone(params) });
       const answer = answers[method];

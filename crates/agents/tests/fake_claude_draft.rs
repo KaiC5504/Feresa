@@ -70,6 +70,21 @@ async fn turn(text: &str) -> ThreadState {
 }
 
 #[tokio::test]
+async fn the_fake_says_what_it_is_told() {
+    for (message, answer) in [
+        ("say see [a page](a.html)", "see [a page](a.html)"),
+        ("hi", "ok"),
+    ] {
+        let state = turn(message).await;
+        let said = state.items.iter().find_map(|item| match &item.body {
+            ItemBody::AssistantText { text, .. } => Some(text.as_str()),
+            _ => None,
+        });
+        assert_eq!(said, Some(answer));
+    }
+}
+
+#[tokio::test]
 async fn the_fake_drafts_an_issue_through_its_mcp_server() {
     let state = turn("Draft an issue").await;
     let drafts: Vec<&ItemBody> = state

@@ -49,12 +49,12 @@
   font-weight: 650;
 }
 
-.md a {
+.md a[href] {
   color: var(--accent-text);
   text-decoration: none;
 }
 
-.md a:hover {
+.md a[href]:hover {
   text-decoration: underline;
 }
 

@@ -145,7 +145,47 @@ pub const MIGRATIONS: &[&str] = &[
     "
     ALTER TABLE sessions ADD COLUMN more_issues_json TEXT;
     ",
-    // 10: the folders a session made, which go with it, and whether it was found safe to remove
+    // 10: the iPhones paired with this PC, whose keys are kept in `phone.keys`, and what each
+    // answer sent from one came to, so one that arrives twice is given once
+    "
+    CREATE TABLE phones (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        app_json TEXT NOT NULL,
+        push_json TEXT NOT NULL,
+        paired_ms INTEGER NOT NULL,
+        last_seen_ms INTEGER,
+        told_json TEXT
+    );
+    CREATE TABLE phone_sends (
+        id TEXT PRIMARY KEY,
+        result_json TEXT NOT NULL,
+        at_ms INTEGER NOT NULL
+    );
+    ",
+    // 11: the browser's history, one row per page, its bookmarks, and the downloads that ended
+    "
+    CREATE TABLE page_visits (
+        url TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        visits INTEGER NOT NULL,
+        visited_ms INTEGER NOT NULL
+    );
+    CREATE INDEX page_visits_by_time ON page_visits (visited_ms);
+    CREATE TABLE bookmarks (
+        url TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        created_ms INTEGER NOT NULL
+    );
+    CREATE TABLE downloads (
+        id TEXT PRIMARY KEY,
+        url TEXT NOT NULL,
+        path TEXT NOT NULL,
+        started_ms INTEGER NOT NULL,
+        state TEXT NOT NULL
+    );
+    ",
+    // 12: the folders a session made, which go with it, and whether it was found safe to remove
     "
     CREATE TABLE session_made (
         session_id TEXT NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,

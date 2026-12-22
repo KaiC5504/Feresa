@@ -78,6 +78,18 @@ pub fn load(db: &Connection, thread_id: &ThreadId) -> anyhow::Result<Stored> {
     })
 }
 
+/// The chat's last `count` stored items, in order.
+pub fn last(db: &Connection, thread_id: &ThreadId, count: u32) -> anyhow::Result<Vec<Item>> {
+    let mut statement = db
+        .prepare_cached("SELECT json FROM items WHERE thread_id = ?1 ORDER BY pos DESC LIMIT ?2")?;
+    let mut items = statement
+        .query_map(params![thread_id.0, count], |row| row.get::<_, String>(0))?
+        .map(|json| serde_json::from_str(&json?).context("reading a stored item"))
+        .collect::<anyhow::Result<Vec<Item>>>()?;
+    items.reverse();
+    Ok(items)
+}
+
 /// Writes the changed items, the seq they are current at and where the agent stands in its
 /// child's records, all at once.
 pub fn save(
