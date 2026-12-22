@@ -1,0 +1,192 @@
+//! One version of the file on its way: what every connection of it does.
+
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{self, Read};
+use std::os::windows::fs::FileExt;
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::time::Duration;
+
+use tauri::Url;
+use ureq::Agent;
+
+use super::ask::{self, Answer, Check, Trouble};
+use super::files::{Files, Side};
+use super::plan::{Plan, SMALLEST};
+use super::run::Event;
+use super::{Cookies, Request, lock};
+
+const BUFFER: usize = 128 * 1024;
+// A part is halved while one buffer of it may be on its way to the disk.
+const _: () = assert!(BUFFER as u64 <= SMALLEST);
+
+/// How a connection ended.
+pub enum Outcome {
+    /// Its part is whole, or another connection took it.
+    Finished,
+    Lost,
+    Refused,
+    Busy(Option<Duration>),
+    Error(u16),
+    /// An address the server sent on to no longer answers; the first one has to be asked again.
+    Moved,
+    Changed,
+    Disk(io::Error),
+}
+
+/// One version of the file on its way, shared by its connections.
+pub struct Round {
+    request: Request,
+    cookies: Arc<dyn Cookies>,
+    /// Where the server last sent a connection on to.
+    address: Mutex<Url>,
+    check: Option<Check>,
+    size: u64,
+    files: Files,
+    pub sheet: Mutex<Sheet>,
+    /// Gone once the round is stopped, and nothing is written after that.
+    data: RwLock<Option<File>>,
+}
+
+pub struct Sheet {
+    pub plan: Plan,
+    /// Connections that are receiving.
+    pub open: usize,
+}
+
+/// One connection that is receiving, until it is dropped.
+struct Open<'a>(&'a Round);
+
+impl Drop for Open<'_> {
+    fn drop(&mut self) {
+        lock(&self.0.sheet).open -= 1;
+    }
+}
+
+impl Round {
+    pub fn new(
+        request: Request,
+        cookies: Arc<dyn Cookies>,
+        check: Option<Check>,
+        files: Files,
+        data: File,
+        plan: Plan,
+    ) -> Round {
+        Round {
+            address: Mutex::new(request.url.clone()),
+            size: request.size,
+            request,
+            cookies,
+            check,
+            files,
+            sheet: Mutex::new(Sheet { plan, open: 0 }),
+            data: RwLock::new(Some(data)),
+        }
+    }
+
+    pub fn received(&self) -> u64 {
+        self.size - lock(&self.sheet).plan.bytes_left()
+    }
+
+    pub fn work(&self, worker: u64, place: u64, agent: &Agent, events: &Sender<Event>) -> Outcome {
+        let address = lock(&self.address).clone();
+        let check = self.check.as_ref();
+        let asked = ask::from(agent, &self.request, &*self.cookies, &address, place, check);
+        let (reached, response) = match asked {
+            Ok(answered) => answered,
+            Err(Trouble::Refused) => return Outcome::Refused,
+            Err(Trouble::Lost | Trouble::Unusable) => {
+                return self.not_from(&address, Outcome::Lost);
+            }
+        };
+        match ask::judge(&response, place, self.size, check) {
+            Answer::Part => {}
+            Answer::Busy(wait) => return Outcome::Busy(wait),
+            Answer::Changed => return self.not_from(&address, Outcome::Changed),
+            Answer::Other(status) => return self.not_from(&address, Outcome::Error(status)),
+        }
+        let open = {
+            let mut sheet = lock(&self.sheet);
+            sheet.open += 1;
+            sheet.open
+        };
+        let _open = Open(self);
+        let _ = events.send(Event::Opened(worker, open));
+        *lock(&self.address) = reached;
+        self.receive(worker, place, response.into_body().into_reader())
+            .unwrap_or_else(Outcome::Disk)
+    }
+
+    /// A signed address runs out while the one that led to it still works.
+    fn not_from(&self, asked: &Url, outcome: Outcome) -> Outcome {
+        if *asked == self.request.url {
+            return outcome;
+        }
+        let mut address = lock(&self.address);
+        if *address == *asked {
+            *address = self.request.url.clone();
+        }
+        Outcome::Moved
+    }
+
+    fn receive(&self, worker: u64, mut place: u64, mut body: impl Read) -> io::Result<Outcome> {
+        let mut buffer = vec![0; BUFFER];
+        loop {
+            let Some(room) = lock(&self.sheet).plan.room(worker) else {
+                return Ok(Outcome::Finished);
+            };
+            let most = room.min(BUFFER as u64) as usize;
+            let read = match body.read(&mut buffer[..most]) {
+                Ok(0) | Err(_) => return Ok(Outcome::Lost),
+                Ok(read) => read,
+            };
+            let data = self.data.read().unwrap_or_else(PoisonError::into_inner);
+            let Some(file) = &*data else {
+                return Ok(Outcome::Finished);
+            };
+            // The part can have become shorter, or another's, while this waited.
+            let Some(room) = lock(&self.sheet).plan.room(worker) else {
+                return Ok(Outcome::Finished);
+            };
+            let bytes = &buffer[..read.min(room as usize)];
+            write_all_at(file, bytes, place)?;
+            place += bytes.len() as u64;
+            lock(&self.sheet).plan.wrote(worker, bytes.len() as u64);
+        }
+    }
+
+    /// Ends every connection and closes the data. A thread that still waits for its server is left
+    /// behind, since Windows does not wake it: it finds the data gone and touches nothing.
+    pub fn stop(&self, workers: HashMap<u64, Agent>) {
+        *self.data.write().unwrap_or_else(PoisonError::into_inner) = None;
+        for agent in workers.into_values() {
+            agent.shutdown();
+        }
+    }
+
+    /// Writes down what is left. The places are read before the data is flushed, so the side file
+    /// never counts bytes a power cut could take.
+    pub fn save(&self, side: &Side) -> io::Result<Vec<(u64, u64)>> {
+        let left = lock(&self.sheet).plan.left();
+        self.files.open()?.sync_data()?;
+        self.files.save(&Side {
+            left: left.clone(),
+            ..side.clone()
+        })?;
+        Ok(left)
+    }
+}
+
+fn write_all_at(file: &File, mut bytes: &[u8], mut place: u64) -> io::Result<()> {
+    while !bytes.is_empty() {
+        match file.seek_write(bytes, place)? {
+            0 => return Err(io::ErrorKind::WriteZero.into()),
+            written => {
+                bytes = &bytes[written..];
+                place += written as u64;
+            }
+        }
+    }
+    Ok(())
+}
