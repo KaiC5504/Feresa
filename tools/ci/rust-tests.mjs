@@ -15,7 +15,7 @@ const SHARDS = {
   github: { claims: ["feresa-core:github"], fakeClaude: true, threads: 8 },
   "chats-1": { claims: ["feresa-core:threads"], part: "1/2", fakeClaude: true, threads: 8 },
   "chats-2": { claims: ["feresa-core:threads"], part: "2/2", fakeClaude: true, threads: 8 },
-  terminals: { claims: ["feresa-core:terminals"], threads: 16 },
+  terminals: { claims: ["feresa-core:terminals"], threads: 8 },
   server: { claims: ["feresa-core:server", "feresa-core:mcp", "feresa-core:drafts", "feresa-core:order", "feresa-core:save_point"], threads: 8 },
   reattach: { claims: ["feresa-core:reattach", "feresa-core:backups", "feresa-core:changes"], fakeClaude: true, threads: 8 },
   core: { claims: ["feresa-core:*"], threads: 8 },
