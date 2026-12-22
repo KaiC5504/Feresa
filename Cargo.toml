@@ -52,6 +52,11 @@ uniffi = { version = "0.33", features = ["tokio"] }
 uuid = { version = "1", features = ["v7"] }
 webpki-roots = "1"
 
+# Panics keep file and line. What a debugger needs besides more than doubles the build files, which
+# every worktree has a copy of.
+[profile.dev]
+debug = "line-tables-only"
+
 # Shrinking a phone screenshot for an issue page takes seconds unoptimised, longer than fetching
 # it, so debug builds optimise the crates that decode, resize and encode it.
 [profile.dev.package.image]
