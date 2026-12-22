@@ -137,17 +137,27 @@ fn rename_to_free(from: &Path, to: &Path) -> std::io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
 
     const RENAME_EXCL: c_uint = 4;
+    const ENOTSUP: i32 = 45;
     unsafe extern "C" {
         fn renamex_np(from: *const c_char, to: *const c_char, flags: c_uint) -> c_int;
     }
 
-    let from = CString::new(from.as_os_str().as_bytes())?;
-    let to = CString::new(to.as_os_str().as_bytes())?;
+    let text = |path: &Path| CString::new(path.as_os_str().as_bytes());
+    let (old, new) = (text(from)?, text(to)?);
     // SAFETY: both end in a zero and are there for as long as the call takes.
-    match unsafe { renamex_np(from.as_ptr(), to.as_ptr(), RENAME_EXCL) } {
-        0 => Ok(()),
-        _ => Err(std::io::Error::last_os_error()),
+    if unsafe { renamex_np(old.as_ptr(), new.as_ptr(), RENAME_EXCL) } == 0 {
+        return Ok(());
     }
+    let err = std::io::Error::last_os_error();
+    if err.raw_os_error() != Some(ENOTSUP) {
+        return Err(err);
+    }
+    // Some drives have neither this nor hard links, and a file that was taken out still has to
+    // get back into its place there.
+    if there(to) {
+        return Err(ErrorKind::AlreadyExists.into());
+    }
+    std::fs::rename(from, to)
 }
 
 /// Whether anything has this name, a link that leads nowhere included. What cannot be looked at
