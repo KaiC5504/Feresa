@@ -104,23 +104,24 @@ const OF_PROJECT = /\(project\b[^()]*\)$/;
 // The picker shows one line of a description, and some skills' run past a thousand characters.
 const DESCRIPTION_KEPT = 200;
 
-function storedCommands(key: string): SlashCommand[] | undefined {
+type Reported = { at: number; commands: SlashCommand[] };
+
+function storedCommands(key: string): Reported | undefined {
   try {
-    return JSON.parse(localStorage.getItem(key) ?? "null") ?? undefined;
+    return (JSON.parse(localStorage.getItem(key) ?? "null") as Reported | null) ?? undefined;
   } catch {
     return undefined;
   }
 }
 
-/** The commands Claude Code reported in one of the project's chats, for its start page. */
-export function rememberCommands(projectId: string, commands: SlashCommand[]): void {
+/** The commands Claude Code reported in one of the project's chats, for its start page; a list from before the kept one is ignored. */
+export function rememberCommands(projectId: string, commands: SlashCommand[], at: number): void {
   // A chat whose Claude has not started yet has none.
   if (commands.length === 0) return;
   const keep = (key: string, list: SlashCommand[]) => {
-    const text = JSON.stringify(
-      list.map(({ name, description }) => ({ name, description: description.slice(0, DESCRIPTION_KEPT) })),
-    );
-    if (localStorage.getItem(key) !== text) localStorage.setItem(key, text);
+    if (at < (storedCommands(key)?.at ?? 0)) return;
+    const short = list.map(({ name, description }) => ({ name, description: description.slice(0, DESCRIPTION_KEPT) }));
+    localStorage.setItem(key, JSON.stringify({ at, commands: short } satisfies Reported));
   };
   try {
     keep(commandsKey(projectId), commands);
@@ -132,5 +133,5 @@ export function rememberCommands(projectId: string, commands: SlashCommand[]): v
 
 /** The project's commands, or before any of its chats reported them, those that belong to no project. */
 export function rememberedCommands(projectId: string): SlashCommand[] {
-  return storedCommands(commandsKey(projectId)) ?? storedCommands(SHARED_COMMANDS) ?? [];
+  return (storedCommands(commandsKey(projectId)) ?? storedCommands(SHARED_COMMANDS))?.commands ?? [];
 }

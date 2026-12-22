@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { App } from "../App";
+import { rememberCommands } from "../chat/metaCache";
 import { stubLayout } from "../chat/testing";
 import { ConnectionContext } from "../client/connection";
 import { createFakeConnection } from "../client/fake";
@@ -46,7 +47,13 @@ async function openApp(reported: SlashCommand[]) {
     const names = list.queryAllByRole("option").map((o) => o.querySelector(".popover-item-label")!.textContent);
     return { names, list };
   }
-  return { typed };
+  /** Claude reports its commands in the open chat. */
+  async function report(slash_commands: SlashCommand[]) {
+    const meta = { ...seed.snapshots[threadId]!.meta, slash_commands };
+    conn.emit("thread.event", { thread_id: threadId, seq: 1, event: { type: "meta", meta } });
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+  }
+  return { typed, report };
 }
 
 describe("commands on the start page", () => {
@@ -62,6 +69,19 @@ describe("commands on the start page", () => {
   it("leave_out_another_projects_own_ones", async () => {
     const { typed } = await openApp(commands);
     expect((await typed("Lockbox", "/")).names).toEqual(["/compact", "/review"]);
+  });
+
+  it("stay_the_newest_when_an_older_chat_is_opened_until_its_claude_reports", async () => {
+    const deploy = { name: "deploy", description: "Deploy the site (project)" };
+    rememberCommands("feresa", [...commands, deploy], Date.now());
+    const { typed, report } = await openApp(commands);
+    expect((await typed("Feresa", "/")).names).toEqual(["/compact", "/review", "/ship", "/deploy"]);
+
+    // The first closes the picker, the second the page.
+    for (let i = 0; i < 2; i++) fireEvent.keyDown(document.querySelector(".start-page textarea")!, { key: "Escape" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await report([deploy]);
+    expect((await typed("Feresa", "/")).names).toEqual(["/deploy"]);
   });
 
   it("say_when_they_will_show_if_no_chat_has_reported_any", async () => {
