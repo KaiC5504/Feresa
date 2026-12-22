@@ -92,21 +92,70 @@ pub(super) fn has_links(folder: &Path) -> std::io::Result<bool> {
     Ok(has)
 }
 
-/// Puts a file where there is none, and fails when there is one. With `links`, as `has_links`
-/// tells, not even one made at the same instant is written over; `from` then stays as well.
+/// Puts a file where there is none, and fails when there is one, also one made at the same
+/// instant. With `links`, as `has_links` tells, `from` stays as well.
 pub(super) fn put(from: &Path, to: &Path, links: bool) -> std::io::Result<()> {
     if links {
         return std::fs::hard_link(from, to);
     }
-    if there(to) {
-        return Err(ErrorKind::AlreadyExists.into());
-    }
-    std::fs::rename(from, to)
+    rename_to_free(from, to)
 }
 
-/// Whether anything has this name, a link that leads nowhere included.
+/// `std::fs::rename` replaces what is there.
+#[cfg(windows)]
+fn rename_to_free(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+
+    // Without `\\?\` a path must not be longer than 260 characters.
+    let wide = |path: &Path| -> std::io::Result<Vec<u16>> {
+        let path = std::path::absolute(path)?.into_os_string();
+        let text = path.to_string_lossy();
+        let (before, left_out) = if text.starts_with(r"\\?\") || text.starts_with(r"\\.\") {
+            ("", 0)
+        } else if text.starts_with(r"\\") {
+            (r"\\?\UNC", 1)
+        } else {
+            (r"\\?\", 0)
+        };
+        let path = path.encode_wide().skip(left_out);
+        Ok(before.encode_utf16().chain(path).chain([0]).collect())
+    };
+    let (from, to) = (wide(from)?, wide(to)?);
+    // SAFETY: both end in a zero and are there for as long as the call takes.
+    match unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } {
+        0 => Err(std::io::Error::last_os_error()),
+        _ => Ok(()),
+    }
+}
+
+/// `std::fs::rename` replaces what is there.
+#[cfg(target_os = "macos")]
+fn rename_to_free(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::ffi::{CString, c_char, c_int, c_uint};
+    use std::os::unix::ffi::OsStrExt;
+
+    const RENAME_EXCL: c_uint = 4;
+    unsafe extern "C" {
+        fn renamex_np(from: *const c_char, to: *const c_char, flags: c_uint) -> c_int;
+    }
+
+    let from = CString::new(from.as_os_str().as_bytes())?;
+    let to = CString::new(to.as_os_str().as_bytes())?;
+    // SAFETY: both end in a zero and are there for as long as the call takes.
+    match unsafe { renamex_np(from.as_ptr(), to.as_ptr(), RENAME_EXCL) } {
+        0 => Ok(()),
+        _ => Err(std::io::Error::last_os_error()),
+    }
+}
+
+/// Whether anything has this name, a link that leads nowhere included. What cannot be looked at
+/// counts as there.
 pub(super) fn there(file: &Path) -> bool {
-    file.symlink_metadata().is_ok()
+    !file
+        .symlink_metadata()
+        .is_err_and(|err| matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory))
 }
 
 #[cfg(test)]
@@ -127,6 +176,44 @@ mod tests {
             std::fs::remove_file(&to).unwrap();
             put(&from, &to, links).unwrap();
             assert_eq!(std::fs::read(&to).unwrap(), b"ours");
+        }
+    }
+
+    #[test]
+    fn a_file_is_put_at_a_path_of_any_length_and_with_slashes() {
+        let folder = tempfile::tempdir().unwrap();
+        let deep = folder.path().join(["long"; 80].join("/"));
+        std::fs::create_dir_all(&deep).unwrap();
+        for links in [true, false] {
+            let (from, to) = (folder.path().join("from"), deep.join(format!("a/{links}")));
+            std::fs::write(&from, "ours").unwrap();
+            let missing = put(&from, &to, links).unwrap_err();
+            assert_eq!(missing.kind(), ErrorKind::NotFound);
+            std::fs::create_dir_all(deep.join("a")).unwrap();
+            put(&from, &to, links).unwrap();
+            assert_eq!(std::fs::read(&to).unwrap(), b"ours");
+            std::fs::remove_dir_all(deep.join("a")).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_file_made_at_the_same_instant_is_not_written_over() {
+        let folder = tempfile::tempdir().unwrap();
+        let (from, to) = (folder.path().join("from"), folder.path().join("to"));
+        let start = std::sync::Barrier::new(2);
+        for n in 0..3000 {
+            std::fs::write(&from, "ours").unwrap();
+            let (made, put) = std::thread::scope(|scope| {
+                let theirs = scope.spawn(|| {
+                    start.wait();
+                    File::create_new(&to).is_ok()
+                });
+                start.wait();
+                let put = put(&from, &to, false).is_ok();
+                (theirs.join().unwrap(), put)
+            });
+            assert!(!(made && put), "written over at try {n}");
+            std::fs::remove_file(&to).unwrap();
         }
     }
 
