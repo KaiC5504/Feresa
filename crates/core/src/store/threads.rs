@@ -59,14 +59,17 @@ pub fn in_project(db: &Connection, project_id: &ProjectId) -> anyhow::Result<Vec
     Ok(ids)
 }
 
-/// Threads whose status is one of [`UNDER_WAY`], longest untouched first.
+/// Threads whose status is one of [`UNDER_WAY`], in sessions that run on this device, longest
+/// untouched first.
 pub fn under_way(db: &Connection) -> anyhow::Result<Vec<ThreadId>> {
     let names = UNDER_WAY
         .iter()
         .map(sql_name)
         .collect::<anyhow::Result<Vec<_>>>()?;
     let mut statement = db.prepare_cached(
-        "SELECT id FROM threads WHERE status IN (?1, ?2, ?3, ?4, ?5) ORDER BY updated_ms, id",
+        "SELECT t.id FROM threads t JOIN sessions s ON s.id = t.session_id
+         WHERE t.status IN (?1, ?2, ?3, ?4, ?5) AND s.place_json IS NULL
+         ORDER BY t.updated_ms, t.id",
     )?;
     let ids = statement
         .query_map(rusqlite::params_from_iter(names), |row| {
@@ -319,4 +322,46 @@ fn from_row(row: &Row) -> rusqlite::Result<Thread> {
         created_ms: row.get(7)?,
         updated_ms: row.get(8)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use feresa_protocol::{DeviceId, SessionPlace};
+
+    use super::*;
+    use crate::store::testing;
+
+    #[test]
+    fn under_way_skips_sessions_not_here() {
+        let mut db = testing::db();
+        let session = testing::session(&db).id;
+        let thread = create(&mut db, &session, AgentKind::Claude)
+            .unwrap()
+            .unwrap()
+            .thread
+            .id;
+        set_status(&mut db, &thread, ThreadStatus::Running).unwrap();
+        assert_eq!(under_way(&db).unwrap(), std::slice::from_ref(&thread));
+
+        let (device_id, device) = (DeviceId("ab12".into()), "Laptop".to_owned());
+        for place in [
+            SessionPlace::Moving {
+                device: device.clone(),
+            },
+            SessionPlace::Moved {
+                device_id: device_id.clone(),
+                device: device.clone(),
+            },
+            SessionPlace::Arriving { device_id, device },
+        ] {
+            let set = sessions::set_place(&db, &session, &place, 1).unwrap();
+            assert_eq!(set.unwrap().place, place);
+            assert!(!sessions::runs_here(&db, &session).unwrap());
+            assert!(under_way(&db).unwrap().is_empty(), "{place:?}");
+        }
+
+        sessions::set_place(&db, &session, &SessionPlace::Here, 2).unwrap();
+        assert!(sessions::runs_here(&db, &session).unwrap());
+        assert_eq!(under_way(&db).unwrap(), [thread]);
+    }
 }

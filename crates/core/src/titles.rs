@@ -121,6 +121,13 @@ pub(crate) fn start(
         let id = thread.clone();
         let saved = core
             .commit(move |db, out| {
+                let Some(thread) = threads::get(db, &id)? else {
+                    return Ok(None);
+                };
+                // Elsewhere, or on its way, it keeps the title it is packed with.
+                if !sessions::runs_here(db, &thread.session_id)? {
+                    return Ok(None);
+                }
                 if let Some(thread) = threads::retitle_if(db, &id, &cut, &title)? {
                     out.broadcast::<OnThreadChanged>(&thread);
                 }

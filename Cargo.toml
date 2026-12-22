@@ -16,6 +16,7 @@ feresa-protocol = { path = "crates/protocol" }
 feresa-agents = { path = "crates/agents" }
 feresa-helper-protocol = { path = "crates/helper-protocol" }
 feresa-helper = { path = "crates/helper" }
+feresa-link = { path = "crates/link" }
 anyhow = "1"
 base64 = "0.23"
 dunce = "1"
@@ -24,6 +25,11 @@ getrandom = "0.4"
 ignore = "0.4"
 # Only the formats GitHub issues carry; the defaults add a dozen more decoders.
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+# The defaults add opening ports on the router; everything public stays off in `net.rs` too.
+iroh = { version = "1.7", default-features = false, features = ["tls-ring"] }
+iroh-mdns-address-lookup = "0.6.1"
+# iroh's own QUIC, for the one thing iroh cannot do: ask an address which key it has.
+noq = { version = "1.7", default-features = false, features = ["ring", "runtime-tokio", "rustls"] }
 rusqlite = { version = "0.44", features = ["backup", "bundled"] }
 # ring needs no build tools beyond the C compiler the bundled SQLite already uses.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

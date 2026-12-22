@@ -7,13 +7,15 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use feresa_protocol::{
     DraftCreateParams, DraftState, DraftUpdateParams, GithubLink, IssueDraft, OnDraftChanged,
-    Project, ProjectId, RpcError,
+    Project, ProjectId, RpcError, SessionId, ThreadId,
 };
+use rusqlite::Connection;
 
 use crate::Core;
 use crate::router::{conflict, internal, not_found};
+use crate::session_work::not_here;
 use crate::store::drafts::{self as store, Refused};
-use crate::store::projects;
+use crate::store::{projects, sessions, threads};
 
 /// Drafts whose issue GitHub is making now. Nothing else may change them meanwhile, so what is
 /// posted is what the card shows, and a second Post cannot make a second issue.
@@ -38,21 +40,26 @@ pub async fn get(core: &Core, draft_id: String) -> Result<IssueDraft, RpcError> 
 
 pub async fn create(core: &Core, params: DraftCreateParams) -> Result<IssueDraft, RpcError> {
     core.commit(move |db, out| {
+        if let Err(refused) = session_of(db, Some(&params.thread_id))? {
+            return Ok(Err(refused));
+        }
         let draft = store::create(db, params)?;
         if let Some(draft) = &draft {
             out.broadcast::<OnDraftChanged>(draft);
         }
-        Ok(draft)
+        Ok(draft.ok_or_else(|| not_found("That chat does not exist.")))
     })
     .await
     .map_err(internal)?
-    .ok_or_else(|| not_found("That chat does not exist."))
 }
 
 pub async fn update(core: &Core, params: DraftUpdateParams) -> Result<IssueDraft, RpcError> {
     core.commit(move |db, out| {
         if posting().contains(&params.draft_id) {
             return Ok(Err(conflict(BEING_POSTED)));
+        }
+        if let Err(refused) = open(db, &params.draft_id)? {
+            return Ok(Err(refused));
         }
         let changed = store::update(db, params)?;
         Ok(announce(changed, out))
@@ -65,6 +72,9 @@ pub async fn discard(core: &Core, draft_id: String) -> Result<IssueDraft, RpcErr
     core.commit(move |db, out| {
         if posting().contains(&draft_id) {
             return Ok(Err(conflict(BEING_POSTED)));
+        }
+        if let Err(refused) = open(db, &draft_id)? {
+            return Ok(Err(refused));
         }
         let changed = store::discard(db, &draft_id)?;
         Ok(announce(changed, out))
@@ -85,13 +95,14 @@ where
     Fut: Future<Output = Result<GithubLink, RpcError>>,
 {
     let id = draft_id.clone();
+    let work = core.session_work.clone();
     // Claimed under the database lock, where every other change to a draft checks for it.
-    let (draft, project) = core
+    let (draft, project, _working) = core
         .store
         .call(move |db| {
-            let draft = match store::open(db, &id)? {
-                Ok(draft) => draft,
-                Err(refused) => return Ok(Err(refusal(refused))),
+            let (draft, session) = match open(db, &id)? {
+                Ok(open) => open,
+                Err(refused) => return Ok(Err(refused)),
             };
             let Some(project) = projects::get(db, &draft.project_id)? else {
                 return Ok(Err(gone()));
@@ -99,7 +110,8 @@ where
             if !posting().insert(id) {
                 return Ok(Err(conflict(BEING_POSTED)));
             }
-            Ok(Ok((draft, project)))
+            let working = session.map(|session| work.begin(&session));
+            Ok(Ok((draft, project, working)))
         })
         .await
         .map_err(internal)??;
@@ -111,6 +123,36 @@ where
     })
     .await
     .map_err(internal)?
+}
+
+/// The draft while it may still be changed or posted here, and its chat's session.
+fn open(
+    db: &Connection,
+    id: &str,
+) -> anyhow::Result<Result<(IssueDraft, Option<SessionId>), RpcError>> {
+    let draft = match store::open(db, id)? {
+        Ok(draft) => draft,
+        Err(refused) => return Ok(Err(refusal(refused))),
+    };
+    Ok(session_of(db, draft.thread_id.as_ref())?.map(|session| (draft, session)))
+}
+
+/// The chat's session, or why its drafts cannot be changed on this device. A draft outlives its
+/// chat, and then has no session to ask about.
+fn session_of(
+    db: &Connection,
+    thread: Option<&ThreadId>,
+) -> anyhow::Result<Result<Option<SessionId>, RpcError>> {
+    let thread = match thread {
+        Some(id) => threads::get(db, id)?,
+        None => None,
+    };
+    let Some(thread) = thread else {
+        return Ok(Ok(None));
+    };
+    let refused =
+        sessions::get(db, &thread.session_id)?.and_then(|session| not_here(&session.place));
+    Ok(refused.map_or(Ok(Some(thread.session_id)), Err))
 }
 
 struct Claim(String);
@@ -139,6 +181,7 @@ fn refusal(refused: Refused) -> RpcError {
         Refused::Missing => gone(),
         Refused::Closed(DraftState::Posted) => conflict("That draft was posted already."),
         Refused::Closed(_) => conflict("That draft was discarded."),
+        Refused::Elsewhere => conflict("That draft is on your other device, with its session."),
     }
 }
 

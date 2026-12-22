@@ -3,6 +3,7 @@
 pub mod backup;
 mod changes;
 pub mod claude_update;
+pub mod devices;
 pub mod drafts;
 pub mod events;
 mod git;
@@ -12,10 +13,13 @@ pub mod instance;
 pub mod issue_writer;
 pub mod live;
 pub mod mcp;
+#[doc(hidden)]
+pub mod moves;
 pub mod paths;
 mod prefs;
 pub mod router;
 mod server;
+mod session_work;
 pub mod store;
 pub mod terminals;
 pub mod threads;
@@ -33,6 +37,8 @@ use std::time::Duration;
 
 use anyhow::Context;
 use feresa_agents::host::{HelperOptions, HostKind, LocalHost, ProcessHost, connect_or_start};
+use feresa_link::Links;
+use feresa_link::net::Bind;
 use feresa_protocol::{PROTOCOL_VERSION, RpcError, Session, SessionId};
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, watch};
@@ -41,6 +47,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::backup::Restored;
 use crate::claude_update::{ClaudeReleases, ClaudeUpdates};
+use crate::devices::Devices;
 use crate::events::{EventBus, Outbox};
 use crate::github::{GhRunner, SystemGh};
 use crate::instance::InstanceFile;
@@ -48,6 +55,7 @@ pub use crate::instance::InstanceLock;
 use crate::issue_writer::{IssueWriter, NoIssueWriter};
 use crate::live::LiveChildren;
 use crate::router::{Router, internal, not_found};
+use crate::session_work::SessionWork;
 use crate::store::{Store, sessions};
 use crate::terminals::Terminals;
 use crate::threads::Threads;
@@ -83,6 +91,10 @@ pub struct CoreConfig {
     pub gh: Arc<dyn GhRunner>,
     /// Keeps Claude Code on its newest release; `None` leaves it as it is.
     pub claude_releases: Option<Arc<dyn ClaudeReleases>>,
+    /// Opens the link to the owner's other devices; `None` never does.
+    pub links: Option<Arc<dyn Links>>,
+    /// What `links` binds to, which says which addresses it can reach.
+    pub link_bind: Bind,
 }
 
 impl CoreConfig {
@@ -109,6 +121,8 @@ impl CoreConfig {
             lock: None,
             gh: Arc::new(SystemGh::new()),
             claude_releases: None,
+            links: None,
+            link_bind: Bind::Lan,
         }
     }
 
@@ -125,6 +139,7 @@ pub struct Core {
     pub threads: Threads,
     title_calls: Arc<tokio::sync::Semaphore>,
     pub(crate) issue_runs: issue_writer::Runs,
+    pub(crate) session_work: SessionWork,
     pub terminals: Terminals,
     pub host: Arc<dyn ProcessHost>,
     /// The children the host still ran at start whose chat or terminal is still here, until
@@ -133,6 +148,7 @@ pub struct Core {
     pub github_images: github::Images,
     pub(crate) pull_lookups: github::PullLookups,
     pub(crate) claude_updates: ClaudeUpdates,
+    pub devices: Devices,
     /// Woken by `core.shutdown`; whoever runs the core stops it with `Stop::Quit`.
     pub shutdown: Notify,
     /// Woken by `core.handover`; whoever runs the core stops it with `Stop::Handover`.
@@ -205,8 +221,8 @@ impl RunningCore {
     }
 
     /// Closes every connection, saves every loaded thread and writes every terminal's
-    /// scrollback, then ends or leaves the children as `how` says, backs up the database,
-    /// removes `core.json` and releases the instance lock.
+    /// scrollback, then ends or leaves the children as `how` says, closes the link to other
+    /// devices, backs up the database, removes `core.json` and releases the instance lock.
     pub async fn stop(self, how: Stop) {
         let RunningCore {
             core,
@@ -221,7 +237,13 @@ impl RunningCore {
         }
         let _ = stop.send(true);
         core.issue_runs.close();
+        core.threads.refuse_freezes();
         core.claude_updates.stop();
+        // Beside the rest, so waiting for a device that does not answer adds little to a stop.
+        let unlinked = tokio::spawn({
+            let core = core.clone();
+            async move { Devices::close(&core).await }
+        });
         if let Err(err) = server.await {
             tracing::error!("the server task failed: {err}");
         }
@@ -246,6 +268,9 @@ impl RunningCore {
         if let Some(backups) = backups {
             backups.abort();
             let _ = backups.await;
+        }
+        if let Err(err) = unlinked.await {
+            tracing::error!("closing the link to other devices failed: {err}");
         }
         // Before core.json goes, so an update waiting for that finds the snapshot made.
         core.store.back_up().await;
@@ -343,12 +368,11 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         .clone()
         .unwrap_or_else(|| LocalHost::new(None) as Arc<dyn ProcessHost>);
     let reported = live::sort(host.children());
-    let (live, strays) = store.call(move |db| live::known(db, reported)).await?;
-    if !strays.is_empty() {
-        tokio::spawn(live::end(host.clone(), strays));
-    }
+    let live = store.call(move |db| live::known(db, reported)).await?;
+    let strays = live.unknown.clone();
     let terminals = Terminals::new(config.data_dir.join(TERMINALS_DIR));
     let github_images = github::Images::new(config.data_dir.join("cache").join("github-images"));
+    let devices = store.call(|db| Ok(Devices::load(db))).await?;
     let claude_updates = ClaudeUpdates::new(config.claude_releases.clone());
     let core = Arc::new(Core {
         config,
@@ -357,17 +381,23 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         threads: Threads::new(),
         title_calls: Arc::new(tokio::sync::Semaphore::new(titles::MAX_CALLS)),
         issue_runs: issue_writer::Runs::default(),
+        session_work: SessionWork::default(),
         terminals,
         host,
         live: Mutex::new(Some(live)),
         github_images,
         pull_lookups: github::PullLookups::default(),
         claude_updates,
+        devices,
         shutdown: Notify::new(),
         handover: Notify::new(),
         handing_over: AtomicBool::new(false),
         restored_from_ms: restored.map(|restored| restored.made_ms),
     });
+    if !strays.is_empty() {
+        let host = core.host.clone();
+        tokio::spawn(live::end_strays(Arc::downgrade(&core), host, strays));
+    }
     core.terminals.start(&core).await?;
     core.threads.start(&core);
     ClaudeUpdates::start(&core);
@@ -399,6 +429,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
     // Last, so a start that fails leaves no agent running; and in the background, so the
     // socket answers while the cut-off turns are resumed.
     core.threads.recover(&core);
+    Devices::start(&core);
     tracing::info!(port, dev = core.config.dev, data_dir = %core.config.data_dir.display(), "core started");
     Ok(RunningCore {
         port,
