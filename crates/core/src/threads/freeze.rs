@@ -23,7 +23,7 @@ use crate::store::{items, sessions, threads};
 /// a pull request, can take.
 const WORK_GRACE: Duration = CREATE_PR_MAX;
 /// How long a session's agents and shells get to end, and a lost host to be reached again.
-const FREEZE_GRACE: Duration = Duration::from_secs(10);
+const FREEZE_GRACE: Duration = Duration::from_secs(20);
 /// A chat that says nothing for this long is busy starting its agent.
 const DOING_GRACE: Duration = Duration::from_secs(2);
 
@@ -73,7 +73,7 @@ impl Threads {
         let deadline = Instant::now() + FREEZE_GRACE;
         let (agents, shells) = tokio::join!(
             self.end_agents(core, &threads, deadline),
-            core.terminals.end_session(core, id)
+            core.terminals.end_session(core, id, deadline)
         );
         if self.registry.stopping.load(Ordering::SeqCst) {
             // A stopping core lets go of its chats, and may leave their agents to the next one.

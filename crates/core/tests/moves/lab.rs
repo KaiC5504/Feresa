@@ -12,7 +12,7 @@ use feresa_agents::claude::folder_name;
 use feresa_agents::host::LocalHost;
 use feresa_agents::{AgentDriver, ClaudeDriver, Install, Running, ThreadStart, find_claude};
 use feresa_core::claude_home::{ClaudeHome, HomeStatus, SystemClaudeHome};
-use feresa_core::store::moves::{self, MoveState};
+use feresa_core::store::moves::{self, MoveRow, MoveState};
 use feresa_core::store::{sessions, threads};
 use feresa_link::PeerId;
 use feresa_link::memory::Network;
@@ -486,15 +486,52 @@ pub async fn until_clear(device: &Device) {
     }
 }
 
+/// Waits until the other device has answered for every move this one called off. Until then it is
+/// told again and again, at growing intervals.
+pub async fn until_told(device: &Device) {
+    let deadline = Instant::now() + TIMEOUT;
+    while rows(device)
+        .await
+        .iter()
+        .any(|row| row.state == MoveState::Cancelled && row.plan["announced"] == true)
+    {
+        assert!(Instant::now() < deadline, "a cancelled move is still told");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Waits until the devices have nothing more to say to each other.
+pub async fn until_quiet(network: &Network) {
+    let deadline = Instant::now() + TIMEOUT;
+    let mut opened = network.opened();
+    loop {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let now = network.opened();
+        if now == opened {
+            return;
+        }
+        assert!(Instant::now() < deadline, "the devices never fall silent");
+        opened = now;
+    }
+}
+
 /// The states of every move the device knows of, oldest first.
 pub async fn states(device: &Device) -> Vec<MoveState> {
+    rows(device)
+        .await
+        .into_iter()
+        .map(|row| row.state)
+        .collect()
+}
+
+async fn rows(device: &Device) -> Vec<MoveRow> {
     let read = device.core().store.call(|db| {
         let mut read = db.prepare("SELECT id FROM moves ORDER BY created_ms, rowid")?;
         let ids = read.query_map([], |row| row.get::<_, String>(0))?;
         let ids = ids.collect::<Result<Vec<_>, _>>()?;
         let rows = ids.into_iter().map(|id| moves::get(db, &MoveId(id)));
         let rows = rows.collect::<anyhow::Result<Vec<_>>>()?;
-        Ok(rows.into_iter().flatten().map(|row| row.state).collect())
+        Ok(rows.into_iter().flatten().collect())
     });
     read.await.unwrap()
 }

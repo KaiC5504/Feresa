@@ -97,7 +97,7 @@ impl Terminals {
                 term.take_back(core, info).await;
                 if !here {
                     let core = core.clone();
-                    tokio::spawn(async move { term.end(&core).await });
+                    tokio::spawn(async move { term.end(&core, Instant::now() + SHELL_END).await });
                 }
             }
         }
@@ -249,14 +249,19 @@ impl Terminals {
 
     /// Ends the session's shells with everything they started and writes their scrollback; the
     /// terminals stay. Only for a session that is locked, where no fresh shell can start after.
-    pub async fn end_session(&self, core: &Arc<Core>, id: &SessionId) -> Result<(), RpcError> {
+    pub async fn end_session(
+        &self,
+        core: &Arc<Core>,
+        id: &SessionId,
+        deadline: Instant,
+    ) -> Result<(), RpcError> {
         if core.session(id).await?.place.is_here() {
             return Err(internal(anyhow::anyhow!(
                 "the shells of a session that runs here were to be ended"
             )));
         }
         let terms = self.in_session(id);
-        let ended = join_all(terms.iter().map(|term| term.end(core))).await;
+        let ended = join_all(terms.iter().map(|term| term.end(core, deadline))).await;
         save_all(terms).await;
         if ended.into_iter().all(|ended| ended) {
             Ok(())
@@ -777,7 +782,7 @@ impl Term {
 
     /// Ends the shell and everything it started, one just starting included; false when it did
     /// not end in time.
-    async fn end(&self, core: &Core) -> bool {
+    async fn end(&self, core: &Core, deadline: Instant) -> bool {
         let ended = async {
             let _starting = self.starting.lock().await;
             let shell = lock(&self.run).shell.clone();
@@ -788,7 +793,7 @@ impl Term {
             let _ = self.live.subscribe().wait_for(|live| *live == 0).await;
             core.end_left(&Owner::Terminal(self.id.clone())).await
         };
-        let ended = tokio::time::timeout(SHELL_END, ended)
+        let ended = tokio::time::timeout_at(deadline, ended)
             .await
             .unwrap_or(false);
         if !ended {

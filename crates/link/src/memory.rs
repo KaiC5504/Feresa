@@ -117,6 +117,11 @@ impl Network {
         self.state().opens_left.insert(from, after);
     }
 
+    /// How many streams were ever opened.
+    pub fn opened(&self) -> u64 {
+        self.state().last_connection
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         // A device's panic must not turn into a second one while its link is dropped.
         self.0.lock().unwrap_or_else(PoisonError::into_inner)

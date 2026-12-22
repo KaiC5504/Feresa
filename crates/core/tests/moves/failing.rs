@@ -49,7 +49,7 @@ async fn fails_at_every_step(lab: &mut Lab, way: Where) {
     for step in STEPS {
         for cut in [true, false] {
             // What the devices say to each other once they meet must not count as a step.
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            until_quiet(&lab.network).await;
             if cut {
                 lab.network.cut_at_open(from, step);
             } else {
@@ -71,6 +71,8 @@ async fn fails_at_every_step(lab: &mut Lab, way: Where) {
             }
             until_clear(&lab.pc).await;
             until_clear(&lab.laptop).await;
+            until_told(&lab.pc).await;
+            until_told(&lab.laptop).await;
             assert_eq!(lab.runs_on().await, [stays], "step {step}, cut {cut}");
             let now = way.picture(lab).await;
             assert_eq!(changes(&before, &now), [""; 0], "step {step}, cut {cut}");
@@ -273,8 +275,9 @@ async fn an_install_that_ends_after_a_cancel_undoes_itself() {
     lab.network.cut(pc, laptop);
     lab.there().until_failed().await;
     lab.network.heal(pc, laptop);
+    // Its folder is cleared before that is saved.
+    until_state(&lab.laptop, MoveState::Undone).await;
     until_clear(&lab.laptop).await;
-    assert_eq!(states(&lab.laptop).await, [MoveState::Undone]);
     assert_eq!(lab.runs_on().await, ["PC"]);
     let now = picture(&lab, &lab.laptop, "laptop").await;
     assert_eq!(changes(&before, &now), [""; 0]);
