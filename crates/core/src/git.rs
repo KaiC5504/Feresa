@@ -250,7 +250,7 @@ pub(crate) fn succeeded(
     anyhow::ensure!(
         status.success(),
         "git {} failed in {}: {}",
-        args.join(" "),
+        subcommand(args),
         folder.display(),
         String::from_utf8_lossy(stderr).trim()
     );
@@ -294,6 +294,22 @@ mod tests {
         ];
         let said = too_slow(&args, GIT_TIMEOUT).to_string();
         assert_eq!(said, "git config took longer than 10s");
+    }
+
+    #[tokio::test]
+    async fn a_failing_git_says_why_without_its_arguments() {
+        let here = std::env::temp_dir();
+        let args = [
+            "config",
+            "--file",
+            "none",
+            "--bad",
+            "https://me:secret@example.com",
+        ];
+        let said = run(&here, &args).await.unwrap_err().to_string();
+        assert!(said.starts_with("git config failed in "), "{said}");
+        assert!(said.contains("unknown option"), "{said}");
+        assert!(!said.contains("secret"), "{said}");
     }
 
     #[test]
