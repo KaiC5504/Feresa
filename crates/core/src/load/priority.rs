@@ -195,7 +195,7 @@ mod tests {
     #[test]
     fn a_command_already_lower_stays_as_it_was_with_what_it_starts() {
         // Under a shell that is lowered itself; the low one starts another after some seconds.
-        let low = format!("start /b /belownormal cmd /d /c ping -n 4 127.0.0.1 ^& {WAIT}");
+        let low = format!("start /b /belownormal cmd /d /c ping -n 7 127.0.0.1 ^& {WAIT}");
         let agent = Agent::run(&format!("cmd /d /s /c \"{low} & {WAIT}\""));
         let family = family(&agent);
         let mixed = [NORMAL, NORMAL, NORMAL, LOW, LOW];
@@ -219,7 +219,7 @@ mod tests {
     #[test]
     fn a_command_started_low_during_the_overload_stays_low() {
         let low = format!("start /b /belownormal {WAIT} & {WAIT}");
-        let agent = Agent::run(&format!("ping -n 4 127.0.0.1 & cmd /d /s /c \"{low}\""));
+        let agent = Agent::run(&format!("ping -n 7 127.0.0.1 & cmd /d /s /c \"{low}\""));
         let family = family(&agent);
         wait_until("the first command runs", || under(&family).len() == 2);
         let mut priority = Lowered::default();
@@ -244,7 +244,10 @@ mod tests {
         assert!(shell.set_priority(LOW));
         let mut priority = Lowered::default();
         priority.lower(std::slice::from_ref(&family));
-        wait_until("the orphan is born low", || under(&family) == [LOW; 3]);
+        wait_until("the orphan is born low, and its parent has ended", || {
+            let reached = Tree::read().unwrap().under(family.agent()).len();
+            under(&family) == [LOW; 3] && reached == 2
+        });
         priority.restore();
         assert_eq!(under(&family), [NORMAL; 3]);
     }

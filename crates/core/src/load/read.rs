@@ -256,7 +256,7 @@ mod tests {
     fn commands_that_end_between_two_readings_count() {
         // The first one leaves time to be seen before the loop.
         let agent = Agent::run(
-            "ping -n 3 127.0.0.1 & cmd /d /c \"for /l %i in (1,1,150000) do @set x=1\" & ping -n 30 127.0.0.1",
+            "ping -n 4 127.0.0.1 & cmd /d /c \"for /l %i in (1,1,150000) do @set x=1\" & ping -n 30 127.0.0.1",
         );
         let family = family(&agent);
         let loops = || {

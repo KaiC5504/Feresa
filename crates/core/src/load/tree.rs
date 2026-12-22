@@ -207,7 +207,7 @@ pub(super) mod tests {
     pub const WAIT: &str = "ping -n 30 127.0.0.1";
     /// Runs a command alone for some seconds, then one whose own parent ends at once.
     pub const ORPHAN: &str =
-        "ping -n 4 127.0.0.1 & cmd /d /c start /b ping -n 30 127.0.0.1 & ping -n 30 127.0.0.1";
+        "ping -n 7 127.0.0.1 & cmd /d /c start /b ping -n 30 127.0.0.1 & ping -n 30 127.0.0.1";
 
     /// A `cmd` standing for an agent, running `script`; its tree ends with it.
     pub struct Agent(Child);
