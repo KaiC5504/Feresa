@@ -125,11 +125,11 @@ A worktree is recorded only when all hold: it is in git's `worktrees` folder aft
 
 **Files:** modify `made.rs`, `worktrees.rs` (reuse `survey`, `set_aside`, `delete_folder`), `leftovers.rs`; test `crates/core/tests/made.rs`.
 
-**Produces:** `made::remove(core, &SessionId, scope: Scope) -> Vec<Outcome>`, `Scope::{Finish, Delete}`, `Outcome { path, kind, freed: u64, kept: Option<Why> }`, `Why::{Unsaved(WorktreeCheck), InUse, Shared, NotOurs, Unreadable}`.
+**Produces:** `made::remove(core, &SessionId, scope: Scope) -> Vec<Outcome>`, `Scope::{Finish, Delete(Agreed)}` (`Agreed` from #48), `Outcome { path, kind, freed: u64, kept: Option<Why> }`, `Why::{Unsaved(WorktreeCheck), InUse, Shared, NotOurs, Unreadable}`.
 
-Checked for each folder right before it goes, under `worktree_removals`: recorded for this session only; no session's folder equals it, holds it or is inside it; not a project's folder, a parent of one or a drive root; a temp folder is exactly `temp_dir(id)`; a worktree is listed by git with no uncommitted files and no commits found nowhere else; no running child of Feresa works in it. `Finish` keeps Claude Code's own `claude` folder in the temp folder, as that Claude still uses it; `Delete` takes it. Branches of extra worktrees stay.
+Checked for each folder right before it goes, under `worktree_removals`: recorded for this session only; no session's folder equals it, holds it or is inside it; not a project's folder, a parent of one or a drive root; a temp folder is exactly `temp_dir(id)`; a worktree is listed by git with no uncommitted files and no commits found nowhere else, beyond what `Agreed` names; no running child of Feresa works in it. `Finish` keeps Claude Code's own `claude` folder in the temp folder, as that Claude still uses it; `Delete` takes it. Branches of extra worktrees stay.
 
-- [ ] Failing tests, each asserting that the files are still on disk: a record naming the project folder, its parent, a drive root, another session's folder, another session's temp folder; a worktree with an uncommitted file, with a commit on a detached HEAD; git not answering; a folder two sessions recorded; a junction to a folder outside (the target keeps its files).
+- [ ] Failing tests, each asserting that the files are still on disk: a record naming the project folder, its parent, a drive root, another session's folder, another session's temp folder; a worktree with an uncommitted file, with a commit on a detached HEAD; git not answering; a folder two sessions recorded; a junction to a folder outside (the target keeps its files). `Agreed::Anything` gets past none of the ownership ones.
 - [ ] Failing tests that it does remove a clean worktree and the temp folder, says how much was freed, and hands a folder still held to `leftovers`.
 - [ ] Implement. Run the tests. Commit.
 
@@ -141,7 +141,6 @@ Checked for each folder right before it goes, under `worktree_removals`: recorde
 ```rust
 pub fn judge(command: &str, cwd: &Path, own: &[PathBuf], others: &Protected) -> Option<String>; // the refusal
 SessionFinish = "session.finish": SessionFinishParams { thread_id, summary: String } => FinishReport { safe: bool, left: Vec<String>, facts: Vec<String> };
-SessionSafe = "session.safe": SessionSafeParams { session_id } => SafeState { fresh: bool, facts: Vec<String> };
 ItemBody::SafeToRemove { summary: String, status: StepStatus }; pub const FINISH_TOOL: &str = "mcp__feresa__finish_session";
 Session.safe_to_remove: bool
 ```
@@ -151,17 +150,19 @@ Guard, as the spec's section 5.2 lists: a deleting command whose target, resolve
 Tool: `When the work this session was started for is finished, or the owner asks whether the session can be removed: check that everything is saved, then call this. Feresa checks it with git, removes the extra worktrees and temp files this session made, and shows the owner that the session is safe to remove, or tells you what is left. Never delete other sessions' worktrees, branches or files; ask the owner about anything you are not sure is yours.` One sentence pointing to it joins the server's instructions.
 
 - [ ] Failing table test for `judge`, refused: `rm -rf ../issue-8`, `rm -rf /d/x/.feresa-worktrees/Feresa/issue-8`, `Remove-Item -Recurse "D:\x\...\issue-8"`, `cd .. && rm -rf issue-8`, `git worktree remove ../issue-8`, `git branch -D issue-8`, `git -C ../issue-8 clean -fdx`, `rm -rf ..`, `rm -rf "$TEMP"`, `rd /s /q ..\issue-8`. Allowed: `rm -rf target`, `rm -rf ../issue-47-core` (own), `git branch -D issue-47-core`, `echo "rm -rf ../issue-8"`, `ls ../issue-8`, `cat ../issue-8/a.txt`.
-- [ ] Failing tests for finish: uncommitted, unpushed and unmerged work, a running background task and another working chat each come back in `left`, remove nothing and set no mark; a clean session is cleaned, marked, and gets facts such as `All work is committed and merged into main`, `2 extra worktrees removed, 9.1 GB freed`, `Temp files removed, 640 MB freed`, `Nothing is still running`; the caller's own turn does not count as running; a session in the project's folder says its files stay; Claude can pass no paths.
-- [ ] Failing tests for freshness: a new turn in any chat of the session clears `safe_to_remove`, the rest of the turn that called does not; `session.safe` turns stale when a file changed without a turn.
+The check is `worktrees::survey`, the one the delete dialog uses: `safe` only when the dialog would offer plain "Delete session".
+
+- [ ] Failing tests for finish: after `safe` the session's `delete_check` has no losses, also not for a branch pushed and not merged; uncommitted, unpushed and unmerged work, a running background task and another working chat each come back in `left`, remove nothing and set no mark; a clean session is cleaned, marked, and gets facts such as `All work is committed and merged into main`, `2 extra worktrees removed, 9.1 GB freed`, `Temp files removed, 640 MB freed`, `Nothing is still running`; the caller's own turn does not count as running; a session in the project's folder says its files stay; Claude can pass no paths.
+- [ ] Failing tests for freshness: a new turn in any chat of the session clears `safe_to_remove`, the rest of the turn that called does not; a file changed without a turn is told by `delete_check`.
 - [ ] Implement. Run the tests. Commit.
 
 ### Task 9: Card, sidebar mark, delete dialog
 
-**Files:** create `apps/desktop/src/chat/items/SafeToRemove.tsx` and its test; modify `ItemView.tsx`, `items.css`, `shell/Sidebar.{tsx,css}`, `flows/Dialog.tsx`, `App.tsx`, `state/app.ts`, `client/fake.ts`, `crates/protocol/src/{model.rs,rpc.rs}` and `handlers/sessions.rs` (`DeleteCheck.made: Vec<MadeCheck { path, kind, bytes, worktree: Option<WorktreeCheck> }>`, `SessionDeleteParams.made: Vec<String>`); delete the round 2 and 3 sample pages.
+**Files:** create `apps/desktop/src/chat/items/SafeToRemove.tsx` and its test; modify `ItemView.tsx`, `items.css`, `shell/Sidebar.{tsx,css}`, `flows/Dialog.tsx`, `App.tsx`, `state/app.ts`, `client/fake.ts`, `crates/protocol/src/{model.rs,rpc.rs}` and `handlers/sessions.rs` (`DeleteCheck.made: Vec<MadeCheck { path, kind, bytes, worktree: Option<WorktreeCheck> }>`; their losses join the `Losses` that `agreed` names, and a delete takes no list of folders); delete the round 2 and 3 sample pages.
 
 - [ ] Failing window tests: card A shows the title "Safe to remove this session", Claude's summary, each fact with a tick, and Delete session, which opens the delete dialog and deletes nothing itself; stale shows "Changed since this check" and no button; a call that found something left shows no card; the sidebar shows the bin in place of the time only while `safe_to_remove`, hint "Safe to remove", a click opens the dialog without selecting the session.
-- [ ] Failing dialog tests: recorded folders are listed with sizes and ticked; one with unsaved work starts unticked and says what is lost; sizes arrive later without holding up the dialog; only ticked paths are sent.
-- [ ] Failing core test: `session.delete` refuses a path in `made` that is not recorded for the session, and runs the checks of task 7 on the rest.
+- [ ] Failing dialog tests: recorded folders are listed with sizes and no ticks; one with unsaved work says what is lost and turns the button to "Delete anyway"; sizes arrive later without holding up the dialog.
+- [ ] Failing core test: `session.delete` refuses when a recorded worktree gained a file the check did not tell of, and removes the recorded folders by the checks of task 7.
 - [ ] Implement. Run `npm run typecheck`, `npm test`, `npx vite build` and `npm run measure`. Commit.
 
 ### Task 10: Try it in the dev app

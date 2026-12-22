@@ -64,7 +64,7 @@ Three rings with label and value: CPU %, RAM %, space left on the drive the sess
 
 ### 5. Removing only what is the session's own
 Three separate protections, so one mistake is not enough for an accident:
-1. **Claude does not delete worktrees or temp folders, Feresa does.** `finish_session` takes no paths, so Claude cannot name a wrong one. Feresa removes only what it recorded for this session, and checks each folder again right before: recorded for this session and no other, not used by any other session, not the project's own folder or a parent of one, no link leading outside, no unsaved work, nothing running in it. If any check fails or cannot be answered, the folder stays and is listed.
+1. **Claude does not delete worktrees or temp folders, Feresa does.** `finish_session` takes no paths, so Claude cannot name a wrong one. Feresa removes only what it recorded for this session, and checks each folder again right before: recorded for this session and no other, not used by any other session, not the project's own folder or a parent of one, no link leading outside, no unsaved work, nothing running in it. If any check fails or cannot be answered, the folder stays and is listed. Only unsaved work can be agreed to, in the delete dialog; the rest never.
 2. **A guard before shell commands.** A `PreToolUse` hook on Bash and PowerShell refuses a deleting command (`rm`, `Remove-Item`, `rmdir`, `del`, `git worktree remove`, `git clean`, `git branch -D` and the like) that touches the project's own folder from a worktree session, or another session's worktree, branch or temp folder. It also refuses a deleting command aimed at a folder that holds one of those, such as the worktrees folder or the whole temp folder. Subagents are covered too. With no answer from Feresa in 30 s, Claude Code refuses the command: in doubt, nothing is deleted.
 3. **Claude is told the rule**: it may only remove what this session made, asks the owner about anything else, and leaves the rest to Feresa.
 
@@ -72,14 +72,14 @@ The guard reads the command's text, so it cannot see a delete hidden inside a sc
 
 ### 6. Safe to remove
 - New Feresa tool `finish_session(summary)`. Claude is told: when the work this session was started for is finished, or when the owner asks whether the session can go, check that everything is saved, then call it.
-- Feresa checks: files not committed, commits not pushed or merged, commands or agents still running, another chat of the session still working. Anything found goes back to Claude as a list, nothing is removed and no card shows.
+- Feresa checks with the same `survey` the delete dialog uses (#48), so the card shows only when the dialog would have nothing to warn of: files not committed, commits not pushed, a branch not merged. It also looks for commands or agents still running, another chat of the session still working. Anything found goes back to Claude as a list, nothing is removed and no card shows.
 - Then Feresa removes the session's extra worktrees and temp files as in 5. Anything it had to leave goes back to Claude as a list too.
 - With nothing left, the chat shows the card. Its facts are Feresa's own check, its one-line summary is Claude's.
 - The card's button opens the normal delete dialog. It never deletes the session by itself. The session's own worktree goes then, as Claude is still working in it.
-- The card checks again each time it shows. New work since turns it grey: "Changed since this check", and the sidebar shows the time again.
+- A new turn in the session turns the card grey: "Changed since this check", and the sidebar shows the time again. The card runs no check of its own: opening the dialog does, which also finds a file changed by hand.
 
 ### 7. Delete dialog
-Also lists the recorded worktrees and the temp folder with their sizes, ticked. One with unsaved work starts unticked and says what would be lost. The checks of 5 apply here too. This covers sessions whose Claude never called the tool.
+One check and one button, those of #48; the owner asked that the two not double check them. The recorded worktrees and the temp folder join the same list with their sizes, with no tick of their own. Unsaved work in a recorded worktree is a loss like any other: it is listed, joins the losses `agreed` names, and takes "Delete anyway". Whose a folder is, is checked as in 5, and no button gets past that. This covers sessions whose Claude never called the tool.
 
 ### 8. Lower priority for commands
 The owner: "yes can put commands behind if I need the PC". While CPU is past its limit, Feresa sets the commands its chats run to below-normal Windows priority and puts them back after. The PC stays usable at once, also for a build already running, with no tokens. Builds only slow down when something else wants the CPU. The CPU number itself stays high until the work ends.
