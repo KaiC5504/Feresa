@@ -1086,6 +1086,43 @@ fn background_tasks_leave_out_housekeeping_and_say_how_they_ended() {
     assert!(replay.state.meta.background_tasks.is_empty());
 }
 
+/// Claude Code wakes by itself when something in the background reports, and sends no
+/// `command_lifecycle` for the turn it then takes.
+#[test]
+fn a_turn_claude_starts_by_itself_runs_until_its_result() {
+    let name = "background-tasks.jsonl";
+    let all = records(name);
+    let after = |needle: &str, from: usize| {
+        from + 1
+            + all[from..]
+                .iter()
+                .position(|r| r.dir == "out" && r.line.contains(needle))
+                .unwrap()
+    };
+    let replay_to =
+        |end: usize| replay_records(name, records(name).into_iter().take(end).collect());
+
+    let first_end = after("\"type\":\"result\"", 0);
+    assert_eq!(replay_to(first_end).state.status, ThreadStatus::Idle);
+
+    let woken = after("\"subtype\":\"init\"", first_end);
+    assert_eq!(replay_to(woken).state.status, ThreadStatus::Running);
+
+    let second_end = after("\"type\":\"result\"", woken);
+    let ended = replay_to(second_end);
+    assert_eq!(ended.state.status, ThreadStatus::Idle);
+    assert_eq!(
+        ended.turn_ends(),
+        [TurnOutcome::Completed, TurnOutcome::Completed]
+    );
+    let answer = ended
+        .items()
+        .iter()
+        .rfind(|i| matches!(i.body, ItemBody::AssistantText { .. }))
+        .unwrap();
+    assert!(answer.turn_id.is_some(), "{answer:?}");
+}
+
 /// A real run with the driver's `initialize`: a background agent of a minute and one of twenty
 /// seconds, a background command, and a foreground command that Stop ends; then a stop for the
 /// long agent alone, then one for the command.

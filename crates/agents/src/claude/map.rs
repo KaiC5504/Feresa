@@ -1128,6 +1128,11 @@ impl Mapper {
                         status: s.status,
                     })
                     .collect();
+                // Every turn opens with this line. It is the only sign of a turn Claude Code starts
+                // by itself, as when a background task reports: that has no `command_lifecycle`.
+                if self.turn.is_none() {
+                    self.start_turn(out);
+                }
             }
             System::Status(status) => {
                 if let Some(mode) = status.permission_mode {
