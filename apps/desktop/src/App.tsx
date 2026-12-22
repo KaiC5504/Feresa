@@ -296,7 +296,7 @@ export function App(props: {
       githubStore.startPicked(projectId, issues, together, (picked, both) => startIssues(projectId, picked, both)),
     startingIn: (projectId) => githubStore.starting(projectId),
     showSession,
-      askDelete,
+    askDelete,
   };
   createEffect(
     on(startIn, (projectId) => {

@@ -300,6 +300,15 @@ async fn a_file_changed_by_hand_is_told_by_the_delete_check() {
     on.lab.stop().await;
 }
 
+#[tokio::test]
+async fn a_check_that_finds_something_takes_the_mark_back() {
+    let mut on = Finishing::new(true).await;
+    assert!(on.finish().await.safe && on.marked().await);
+    std::fs::write(on.workdir().join("a.txt"), "one more").unwrap();
+    on.is_left("1 file").await;
+    on.lab.stop().await;
+}
+
 /// Only asks; none of these commands runs.
 #[tokio::test]
 async fn a_chat_may_not_delete_what_is_not_its_sessions() {

@@ -8,7 +8,9 @@ use feresa_protocol::{SessionId, WorktreeCheck};
 use rusqlite::Connection;
 use tokio::sync::MutexGuard;
 
-use super::{CLAUDES_OWN, Kind, SIZE_TIMEOUT, git_dir, is_marked, list, present, size, temp_dir};
+use super::{
+    CLAUDES_OWN, Kind, Listed, SIZE_TIMEOUT, git_dir, is_marked, list, present, size, temp_dir,
+};
 use crate::store::{made as store, projects, sessions};
 pub use crate::worktrees::Agreed;
 use crate::worktrees::{self, Survey, path_key};
@@ -37,6 +39,8 @@ pub enum Why {
     Unsaved(WorktreeCheck),
     /// A program works in it, or its worktree is locked.
     InUse,
+    /// A worktree inside it stays, or is not the session's.
+    Around,
     /// Another session has it, or something in it.
     Shared,
     NotOurs,
@@ -51,6 +55,7 @@ impl Why {
         match self {
             Why::Unsaved(_) => Some("it has work that is not saved"),
             Why::InUse => Some("it is locked, or a program works in it"),
+            Why::Around => Some("another worktree inside it stays"),
             Why::Unreadable => Some("git cannot tell what it holds"),
             Why::Shared | Why::NotOurs => None,
         }
@@ -185,18 +190,21 @@ pub(crate) struct Found {
 /// without a file is left out.
 pub(crate) async fn found(core: &Core, id: &SessionId) -> anyhow::Result<Vec<Found>> {
     let mut found: Vec<Found> = Vec::new();
-    let mut rows = present(core, id).await?;
-    // Also those in the temp folder are the session's worktrees first.
-    rows.sort_by_key(|row| row.kind == Kind::Temp);
-    for store::Row { path, kind } in rows {
+    let mut temps = Vec::new();
+    for store::Row { path, kind } in present(core, id).await? {
         if objection(core, id, kind, &path).await?.is_some() {
             continue;
         }
-        if kind == Kind::Worktree {
-            let holds = read(&path, worktrees::survey_folder(&path).await);
-            found.push(Found { path, kind, holds });
+        if kind == Kind::Temp {
+            temps.push(path);
             continue;
         }
+        let holds = read(&path, worktrees::survey_folder(&path).await);
+        found.push(Found { path, kind, holds });
+    }
+    keep_those_around(&mut found).await;
+    // A worktree in the temp folder is told of as the session's own, above.
+    for path in temps {
         let Contents { repos, any_file } = contents(&path).await?;
         for repo in repos {
             let key = path_key(&repo);
@@ -210,10 +218,34 @@ pub(crate) async fn found(core: &Core, id: &SessionId) -> anyhow::Result<Vec<Fou
         }
         if any_file {
             let holds = Ok(worktrees::nothing_in(&path));
-            found.push(Found { path, kind, holds });
+            found.push(Found {
+                path,
+                kind: Kind::Temp,
+                holds,
+            });
         }
     }
     Ok(found)
+}
+
+/// Has each worktree stay that holds one that does not go.
+async fn keep_those_around(found: &mut [Found]) {
+    let mut inner_first: Vec<usize> = (0..found.len()).collect();
+    inner_first.sort_by_key(|at| std::cmp::Reverse(found[*at].path.as_os_str().len()));
+    for at in inner_first {
+        if found[at].holds.is_err() {
+            continue;
+        }
+        // One whose list cannot be read stays when it comes to it.
+        let listed = list(&found[at].path).await.unwrap_or_default();
+        let goes = |key: &str| {
+            let mut going = found.iter().filter(|one| one.holds.is_ok());
+            going.any(|one| path_key(&one.path) == key)
+        };
+        if !inside(&found[at].path, &listed).all(goes) {
+            found[at].holds = Err(Why::Around);
+        }
+    }
 }
 
 /// Why the folder is not the session's to remove, as the database has it now.
@@ -406,12 +438,8 @@ async fn remove_worktree(
         return Ok(Err(Why::Unreadable));
     };
     // The session's own went before this one, so any still there is someone else's or has to stay.
-    let inside = format!("{}/", path_key(path));
-    if listed
-        .iter()
-        .any(|other| other.key.starts_with(&inside) && other.path.exists())
-    {
-        return Ok(Err(Why::NotOurs));
+    if inside(path, &listed).next().is_some() {
+        return Ok(Err(Why::Around));
     }
     let survey = worktrees::survey_folder(path).await;
     if let Some(why) = holding(scope, path, survey) {
@@ -442,6 +470,15 @@ async fn remove_worktree(
         .call(move |db| store::remove(db, &own, &gone))
         .await?;
     Ok(Ok(bytes))
+}
+
+/// The keys of the worktrees inside a folder that are still there.
+fn inside<'a>(path: &Path, listed: &'a [Listed]) -> impl Iterator<Item = &'a str> {
+    let inside = format!("{}/", path_key(path));
+    let there = listed
+        .iter()
+        .filter(move |other| other.key.starts_with(&inside) && other.path.exists());
+    there.map(|other| other.key.as_str())
 }
 
 /// Has the folder's files deleted in the background.

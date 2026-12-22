@@ -473,7 +473,7 @@ async fn a_worktree_holding_one_of_the_owners_stays() {
     lab.git(&["worktree", "add", "-q", "../outer/inner"]);
     let outcomes = finish(&lab, &a).await;
     let kept = outcomes.iter().find(|one| one.path.ends_with("outer"));
-    assert_eq!(kept.unwrap().kept, Some(Why::NotOurs));
+    assert_eq!(kept.unwrap().kept, Some(Why::Around));
     assert!(outer.join("inner").join(".git").exists());
     lab.stop().await;
 }
@@ -606,14 +606,14 @@ async fn a_worktree_that_stays_keeps_the_one_around_it() {
     lab.git(&["worktree", "lock", "../outer/inner"]);
     let outcomes = finish(&lab, &a).await;
     assert_eq!(kept_as(&outcomes, "inner"), Some(Why::InUse));
-    assert_eq!(kept_as(&outcomes, "outer"), Some(Why::NotOurs));
+    assert_eq!(kept_as(&outcomes, "outer"), Some(Why::Around));
 
     // Removed, and made again by the owner.
     lab.git(&["worktree", "unlock", "../outer/inner"]);
     lab.git(&["worktree", "remove", "../outer/inner"]);
     lab.git(&["worktree", "add", "-q", "../outer/inner", "inner"]);
     let outcomes = finish(&lab, &a).await;
-    assert_eq!(kept_as(&outcomes, "outer"), Some(Why::NotOurs));
+    assert_eq!(kept_as(&outcomes, "outer"), Some(Why::Around));
     assert!(inner.join(".git").exists() && outer.join(".git").exists());
     lab.stop().await;
 }
@@ -707,6 +707,40 @@ async fn a_delete_leaves_what_nobody_can_agree_to_and_tells_of_it() {
     assert!(stays.contains(locked.to_str().unwrap()), "{stays}");
     assert!(!stays.contains("shared"), "{stays}");
     assert!(locked.join(".git").exists() && shared.join(".git").exists());
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_folder_around_someone_elses_worktree_is_told_to_stay() {
+    let mut lab = Lab::new().await;
+    let (mut client, [(a, mut first), _]) = two(&mut lab).await;
+    std::fs::write(lab.repo().join(".git/info/exclude"), "inner\nmid").unwrap();
+    let outer = add_worktree(&lab, &mut first, "outer").await;
+    let mid = add_worktree(&lab, &mut first, "outer/mid").await;
+    let around_own = add_worktree(&lab, &mut first, "around-own").await;
+    let own = add_worktree(&lab, &mut first, "around-own/inner").await;
+    lab.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "theirs",
+        "../outer/mid/inner",
+    ]);
+
+    let told = check(&mut client, &a).await;
+    for stays in ["outer", "mid"] {
+        assert!(made_as(&told, stays).stays.is_some(), "{stays}");
+    }
+    for goes in ["around-own", "inner"] {
+        assert_eq!(made_as(&told, goes).stays, None, "{goes}");
+    }
+    let done = delete(&mut client, &a, told.id).await.unwrap();
+    let stays = done.folders_stay.unwrap();
+    assert!(stays.contains(outer.to_str().unwrap()), "{stays}");
+    assert!(!stays.contains("around-own"), "{stays}");
+    assert!(mid.join("inner").join(".git").exists());
+    assert!(!own.exists() && !around_own.exists());
     lab.stop().await;
 }
 

@@ -55,7 +55,7 @@ describe("the card of a session that is safe to remove", () => {
   });
 
   it("is only the last one when the session was checked twice", async () => {
-    const { row } = await show([report("first", "done"), report("second", "done"), report("third", "failed")]);
+    const { row } = await show([report("first", "done"), report("second", "done")]);
     row("first").getByText("Changed since this check");
     row("second").getByRole("button", { name: "Delete session" });
   });

@@ -807,6 +807,13 @@ impl<'a> Reader<'a> {
                 short("S") == 0 && !long(&["--staged"]) || short("W") > 0 || long(&["--worktree"])
             }
             "rm" => !long(&["--cached"]),
+            "stash" => match rest.first().map_or("push", |word| word.text.as_str()) {
+                // Every worktree of a repository keeps its stashes in the one list.
+                "clear" if !self.protected.branches.is_empty() => {
+                    return Some(refusal("the stash holds other sessions' work too"));
+                }
+                action => action.starts_with('-') || ["push", "save"].contains(&action),
+            },
             _ => false,
         };
         if work_goes {

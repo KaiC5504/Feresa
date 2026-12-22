@@ -24,10 +24,25 @@ pub(crate) async fn finish(core: &Core, chat: ThreadId) -> Result<FinishReport, 
         .map_err(internal)?
         .ok_or_else(|| not_found("That chat does not exist."))?;
     let session = with_its_branch(core, session).await;
+    let report = look(core, &session, &chat).await;
+    // One that was safe before is not any more once something is left, or nobody can tell.
+    let safe = report.as_ref().is_ok_and(|report| report.safe);
+    core.commit(move |db, out| {
+        if let Some(session) = sessions::set_safe_to_remove(db, &session.id, safe)? {
+            out.broadcast::<OnSessionChanged>(&session);
+        }
+        Ok(())
+    })
+    .await
+    .map_err(internal)?;
+    report
+}
 
+/// Checks the session, and cleans up what else it made when nothing is left.
+async fn look(core: &Core, session: &Session, chat: &ThreadId) -> Result<FinishReport, RpcError> {
     let mut facts = Vec::new();
-    let mut left = still_working(core, &session, &chat).await?;
-    match own_place(core, &session).await? {
+    let mut left = still_working(core, session, chat).await?;
+    match own_place(core, session).await? {
         Ok(fact) => facts.push(fact),
         Err(unsaved) => left.extend(unsaved),
     }
@@ -43,7 +58,7 @@ pub(crate) async fn finish(core: &Core, chat: ThreadId) -> Result<FinishReport, 
     if !left.is_empty() {
         return Ok(not_safe(left, Vec::new()));
     }
-    facts.extend(unmerged(&session, branches).await);
+    facts.extend(unmerged(session, branches).await);
 
     let outcomes = made::remove(core, &session.id, Scope::Finish)
         .await
@@ -54,25 +69,21 @@ pub(crate) async fn finish(core: &Core, chat: ThreadId) -> Result<FinishReport, 
                 "{} stays, as it is not only this session's",
                 one.path.display()
             )),
+            Some(Why::Around) => facts.push(format!(
+                "{} stays, as a worktree inside it does",
+                one.path.display()
+            )),
             Some(why) => left.extend(told(&one.path, why)),
             None => {}
         }
     }
     facts.extend(removed(&outcomes));
     // Another chat may have begun while the folders went.
-    left.extend(still_working(core, &session, &chat).await?);
+    left.extend(still_working(core, session, chat).await?);
     if !left.is_empty() {
         return Ok(not_safe(left, facts));
     }
     facts.push("Nothing is still running".into());
-    core.commit(move |db, out| {
-        if let Some(session) = sessions::set_safe_to_remove(db, &session.id, true)? {
-            out.broadcast::<OnSessionChanged>(&session);
-        }
-        Ok(())
-    })
-    .await
-    .map_err(internal)?;
     Ok(FinishReport {
         safe: true,
         left: Vec::new(),
@@ -237,7 +248,7 @@ fn told(path: &Path, why: &Why) -> Vec<String> {
         Why::Unsaved(check) => unsaved(check),
         Why::InUse => vec![format!("{path} is locked, or a program still works in it.")],
         Why::Unreadable => vec![format!("Git cannot tell what {path} holds.")],
-        Why::Shared | Why::NotOurs => Vec::new(),
+        Why::Around | Why::Shared | Why::NotOurs => Vec::new(),
     }
 }
 
