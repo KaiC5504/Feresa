@@ -24,3 +24,5 @@ pub const VERSION: u32 = 1;
 /// Open only while the PC shows a code.
 pub const PAIR_ALPN: &[u8] = b"feresa/phone-pair/1";
 pub const PHONE_ALPN: &[u8] = b"feresa/phone/1";
+/// The PC closes a connection with this code when it does not know the phone, or was told to forget it.
+pub const CLOSE_NOT_PAIRED: u32 = 1;
