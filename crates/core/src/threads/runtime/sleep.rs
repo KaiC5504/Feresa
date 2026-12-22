@@ -1,10 +1,13 @@
 //! The part of a chat's task that stops it when its session does not run on this device, and
 //! says what the chat is doing.
 
-use feresa_agents::host::{ChildKey, tape_path};
+use feresa_agents::Input;
+use feresa_agents::driver::Output;
 use feresa_protocol::{RpcError, RunningKind, ThreadStatus};
+use tokio::time::Instant;
 
-use super::{ThreadTask, is_waiting};
+use super::{KILL_WAIT, ThreadTask, is_waiting};
+use crate::live::Owner;
 use crate::router::{internal, not_found};
 use crate::session_work::not_here;
 use crate::store::sessions;
@@ -15,17 +18,12 @@ impl ThreadTask {
     /// and a cut-off turn is left as it is.
     pub(super) async fn stay_asleep(&mut self) {
         self.asleep = true;
-        let live = lock(&self.core.live)
-            .as_mut()
-            .and_then(|live| live.chats.remove(&self.id));
-        if let Some((info, _)) = live {
-            let tape = tape_path(&self.core.config.tapes_dir(), &ChildKey(info.key.clone()));
-            self.end_child(info, tape).await;
-        }
+        self.core.end_left(&Owner::Chat(self.id.clone())).await;
     }
 
-    /// Why the chat cannot work on this device now; `None` when it can.
-    pub(super) async fn not_here(&self) -> Option<RpcError> {
+    /// Why the chat cannot work on this device now; `None` when it can, and an error when where
+    /// its session runs cannot be read.
+    pub(super) async fn not_here(&self) -> Result<Option<RpcError>, RpcError> {
         let id = self.session_id.clone();
         match self
             .core
@@ -33,26 +31,17 @@ impl ThreadTask {
             .call(move |db| sessions::place(db, &id))
             .await
         {
-            Ok(Some((place, _))) => not_here(&place),
-            Ok(None) => Some(not_found("That session does not exist.")),
-            Err(err) => Some(internal(err.context("reading where a session runs"))),
+            Ok(Some((place, _))) => Ok(not_here(&place)),
+            Ok(None) => Ok(Some(not_found("That session does not exist."))),
+            Err(err) => Err(internal(err.context("reading where a session runs"))),
         }
     }
 
     /// Saves the chat and ends its agent, leaving a turn this cuts off for whichever device runs
     /// the session next. False when the chat could not be saved.
     pub(super) async fn freeze(&mut self) -> bool {
-        self.settle().await;
-        // What the agent has said already may end the turn, or take in a message behind it.
-        let said = self.agent.as_ref().map_or(0, |agent| agent.output.len());
-        for _ in 0..said {
-            let Some(agent) = &mut self.agent else { break };
-            let output = agent.output.recv().await;
-            self.output(output).await;
-        }
-        self.settle().await;
+        self.end_agent().await;
         let mid_turn = self.busy || self.cut_off;
-        self.kill_agent().await;
         self.set_idle(false);
         self.agent_state_ended().await;
         if mid_turn {
@@ -66,11 +55,64 @@ impl ThreadTask {
         self.save().await
     }
 
+    /// Kills the agent and takes in all it says until it has exited: what it did up to then is
+    /// part of the work that is packed.
+    async fn end_agent(&mut self) {
+        let Some(agent) = &self.agent else {
+            return;
+        };
+        if agent.input.try_send(Input::Kill).is_err()
+            && let Some(link) = &agent.link
+        {
+            link.control.kill();
+        }
+        let deadline = Instant::now() + KILL_WAIT;
+        let mut exited = false;
+        while let Some(agent) = &mut self.agent {
+            match tokio::time::timeout_at(deadline, agent.output.recv()).await {
+                Ok(None | Some(Output::Exited(_))) => {
+                    exited = true;
+                    break;
+                }
+                Ok(output) => self.output(output).await,
+                Err(_) => break,
+            }
+        }
+        self.unmarked = false;
+        self.answer_context_waiting();
+        if exited {
+            self.agent = None;
+        } else {
+            tracing::warn!(thread = %self.id.0, "the agent did not end in time");
+            self.let_go();
+        }
+    }
+
+    /// Queues the message a lock kept from the agent again, to be sent once the session may work.
+    pub(super) async fn hold_back(&mut self) {
+        self.busy = false;
+        self.asleep = true;
+        self.requeue().await;
+        self.set_status(ThreadStatus::Idle).await;
+        self.save().await;
+    }
+
+    pub(super) async fn send_held_back(&mut self) {
+        let Ok(driver) = self.driver().await else {
+            return;
+        };
+        self.resumes = 0;
+        if let Err(err) = self.send_waiting(&driver).await {
+            tracing::warn!(thread = %self.id.0, "a message held back was not sent: {}", err.message);
+        }
+    }
+
     /// Leaves the cut-off turn, and the messages behind it, stored as under way.
     pub(super) async fn lay_aside(&mut self) {
         self.busy = false;
         self.cut_off = false;
         self.asleep = true;
+        lock(&self.core.threads.registry.locked).insert(self.id.clone());
         self.set_status(ThreadStatus::Running).await;
         self.save().await;
     }

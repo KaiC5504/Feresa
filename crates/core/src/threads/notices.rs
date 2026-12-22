@@ -156,6 +156,11 @@ pub(super) fn resuming_after_restart(kind: AgentKind) -> String {
     )
 }
 
+/// One let go of earlier, or that would not end when it was told to.
+pub(super) fn earlier_agent_alive() -> String {
+    "The agent this chat had before has not ended yet, so a new one was not started. Try again in a moment.".into()
+}
+
 /// The session was locked, so its agent was ended, and it stayed on this device after all.
 pub(super) fn resuming_after_lock(kind: AgentKind) -> String {
     format!(

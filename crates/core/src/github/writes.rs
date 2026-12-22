@@ -11,13 +11,19 @@ use feresa_protocol::{
 };
 use serde_json::json;
 
-use super::{NO_REMOTE, gql, item_vars, missing_item, parse, queries, repo_of, rest, unreadable};
+use super::{
+    GH_LIMIT, NO_REMOTE, gql, item_vars, missing_item, parse, queries, repo_of, rest, unreadable,
+};
 use crate::router::{bad_request, conflict, github_unavailable, internal, unavailable};
 use crate::store::sessions;
 use crate::worktrees::PullHead;
 use crate::{Core, git};
 
 const PUSH_TIMEOUT: Duration = Duration::from_secs(60);
+/// The longest `create_pr` can take: the push, the post, and the four git reads before them.
+pub(crate) const CREATE_PR_MAX: Duration = PUSH_TIMEOUT
+    .saturating_add(GH_LIMIT)
+    .saturating_add(git::GIT_TIMEOUT.saturating_mul(4));
 /// More than the form shows; the count of the rest is in `ahead`.
 const MAX_LISTED: &str = "--max-count=100";
 

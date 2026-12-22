@@ -9,31 +9,32 @@
 mod common;
 
 use std::collections::VecDeque;
-use std::future::poll_fn;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
 use std::process::Command;
-use std::sync::Arc;
-use std::task::Poll;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use feresa_agents::claude::SpawnTag;
 use feresa_agents::driver::Output;
-use feresa_agents::host::{LocalHost, ProcessHost};
+use feresa_agents::host::{
+    Child, ChildInfo, ChildKey, HostKind, LocalHost, ProcessHost, SpawnSpec,
+};
 use feresa_agents::{
     AgentDriver, ClaudeDriver, Exit, Input, Install, Running, ThreadStart, find_claude,
 };
 use feresa_core::github::FakeGh;
 use feresa_core::store::sessions;
 use feresa_core::threads::Frozen;
+use feresa_core::titles::Titler;
 use feresa_core::{CoreConfig, RunningCore, Stop, TAPES_DIR, base_router, start};
 use feresa_protocol::*;
 use futures_util::future::BoxFuture;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -178,10 +179,123 @@ impl AgentDriver for ScriptedDriver {
     }
 }
 
+/// The host that outlives each core, as the helper does, and can be made to fail as it can.
+struct BreakableHost {
+    inner: Arc<LocalHost>,
+    /// To hand over a child that still runs.
+    refuses_attach: AtomicBool,
+    unreachable: AtomicBool,
+}
+
+fn unreachable_host() -> io::Error {
+    io::Error::new(io::ErrorKind::BrokenPipe, "the test broke the host")
+}
+
+impl ProcessHost for BreakableHost {
+    fn kind(&self) -> HostKind {
+        self.inner.kind()
+    }
+
+    fn spawn(&self, spec: SpawnSpec) -> BoxFuture<'_, io::Result<Child>> {
+        self.inner.spawn(spec)
+    }
+
+    fn attach(&self, key: &ChildKey, from_seq: u64) -> BoxFuture<'_, io::Result<Child>> {
+        let mut children = self.inner.children().into_iter();
+        if self.refuses_attach.load(Ordering::SeqCst)
+            && children.any(|info| info.alive && info.key == key.0)
+        {
+            return Box::pin(async { Err(unreachable_host()) });
+        }
+        self.inner.attach(key, from_seq)
+    }
+
+    fn children(&self) -> Vec<ChildInfo> {
+        self.inner.children()
+    }
+
+    fn lost_children_ended(&self) -> BoxFuture<'_, io::Result<()>> {
+        Box::pin(async {
+            if self.unreachable.load(Ordering::SeqCst) {
+                return Err(unreachable_host());
+            }
+            Ok(())
+        })
+    }
+
+    fn detach(&self) -> BoxFuture<'_, ()> {
+        self.inner.detach()
+    }
+
+    fn leave(&self) -> BoxFuture<'_, ()> {
+        self.inner.leave()
+    }
+
+    fn shutdown(&self) -> BoxFuture<'_, ()> {
+        self.inner.shutdown()
+    }
+}
+
+/// The real driver on the fake claude, for a chat whose task breaks: once `panics` is set, the
+/// next look at the program is a panic, which the agent, held on to here, outlives.
+struct BreakingDriver {
+    claude: ClaudeDriver,
+    panics: Arc<AtomicBool>,
+}
+
+/// Passes the agent's outputs on, and keeps it going when nobody takes them any more.
+fn hold(running: Running) -> Running {
+    let (outputs, output) = mpsc::channel(256);
+    let (kept, mut said) = (running.input.clone(), running.output);
+    tokio::spawn(async move {
+        let mut taken = true;
+        while let Some(output) = said.recv().await {
+            taken = taken && outputs.send(output).await.is_ok();
+        }
+        drop(kept);
+    });
+    Running {
+        input: running.input,
+        output,
+        link: running.link,
+    }
+}
+
+impl AgentDriver for BreakingDriver {
+    fn kind(&self) -> AgentKind {
+        self.claude.kind()
+    }
+
+    fn start(&self, spec: ThreadStart, id: &str) -> BoxFuture<'static, io::Result<Running>> {
+        let started = self.claude.start(spec, id);
+        Box::pin(async move { started.await.map(hold) })
+    }
+
+    fn install(&self) -> Option<&Install> {
+        assert!(
+            !self.panics.swap(false, Ordering::SeqCst),
+            "the test breaks this chat's task"
+        );
+        self.claude.install()
+    }
+}
+
+/// Answers each request for a title once the test does.
+struct SlowTitler(mpsc::UnboundedSender<oneshot::Sender<String>>);
+
+impl Titler for SlowTitler {
+    fn title(&self, _: String) -> BoxFuture<'static, io::Result<String>> {
+        let (answer, answered) = oneshot::channel();
+        let _ = self.0.send(answer);
+        Box::pin(async move { answered.await.map_err(io::Error::other) })
+    }
+}
+
 #[derive(Clone)]
 enum Claude {
     Scripted(Arc<ScriptedDriver>),
     Fake(Install),
+    Breaking(Install, Arc<AtomicBool>),
     /// Looked for as a chat needs it, and found once `found` gives a permit.
     Sought {
         driver: Arc<ScriptedDriver>,
@@ -190,11 +304,12 @@ enum Claude {
     },
 }
 
-/// A data folder with one session in a project on GitHub, and the host that outlives each core,
-/// as the helper does.
+/// A data folder with one session in a project on GitHub.
 struct Lab {
     dir: tempfile::TempDir,
-    host: Arc<LocalHost>,
+    host: Arc<BreakableHost>,
+    titles: Mutex<mpsc::UnboundedReceiver<oneshot::Sender<String>>>,
+    titler: Arc<SlowTitler>,
     claude: Claude,
     gh: Arc<FakeGh>,
     idle_timeout: Duration,
@@ -261,10 +376,17 @@ impl Lab {
         let folder = dir.path().join("app");
         std::fs::create_dir_all(&folder).unwrap();
         git(&folder, &["-c", "init.defaultBranch=main", "init", "-q"]);
-        let host = LocalHost::new(Some(dir.path().join("data").join(TAPES_DIR)));
+        let host = Arc::new(BreakableHost {
+            inner: LocalHost::new(Some(dir.path().join("data").join(TAPES_DIR))),
+            refuses_attach: AtomicBool::new(false),
+            unreachable: AtomicBool::new(false),
+        });
+        let (titler, titles) = mpsc::unbounded_channel();
         let mut lab = Lab {
             dir,
             host,
+            titles: Mutex::new(titles),
+            titler: Arc::new(SlowTitler(titler)),
             claude,
             gh: FakeGh::new(),
             idle_timeout,
@@ -329,6 +451,7 @@ impl Lab {
         let mut config = CoreConfig::new(self.dir.path().join("data"), true);
         config.host = Some(self.host.clone());
         config.gh = self.gh.clone();
+        config.titler = self.titler.clone();
         config.policy.idle_timeout = self.idle_timeout;
         match &self.claude {
             Claude::Scripted(driver) => config.drivers.register(driver.clone()),
@@ -336,6 +459,15 @@ impl Lab {
                 install: install.clone(),
                 host: self.host.clone(),
             })),
+            Claude::Breaking(install, panics) => {
+                config.drivers.register(Arc::new(BreakingDriver {
+                    claude: ClaudeDriver {
+                        install: install.clone(),
+                        host: self.host.clone(),
+                    },
+                    panics: panics.clone(),
+                }));
+            }
             Claude::Sought {
                 driver,
                 looking,
@@ -377,7 +509,7 @@ impl Lab {
             .map_err(|still| still.why)
     }
 
-    /// The freeze under way in the background, which must not end before `then` is done.
+    /// The freeze under way in the background.
     fn freezing(
         &self,
         running: &RunningCore,
@@ -411,6 +543,15 @@ impl Lab {
             .count()
     }
 
+    /// Runs SQL the core never would, to break or mend what it reads.
+    async fn sql(&self, running: &RunningCore, sql: &'static str) {
+        let ran = running
+            .core
+            .store
+            .call(move |db| Ok(db.execute_batch(sql)?));
+        ran.await.unwrap();
+    }
+
     async fn stored(&self, running: &RunningCore) -> (ThreadStatus, Vec<Item>) {
         let id = self.thread.clone();
         running
@@ -440,20 +581,6 @@ fn git(folder: &Path, args: &[&str]) {
         "git {args:?}: {}",
         String::from_utf8_lossy(&done.stderr)
     );
-}
-
-/// Polls once, then returns when it is woken to be polled again.
-async fn poll_once<F: Future>(mut future: Pin<&mut F>) {
-    let mut polled = false;
-    poll_fn(|cx| {
-        if polled {
-            return Poll::Ready(());
-        }
-        polled = true;
-        assert!(future.as_mut().poll(cx).is_pending());
-        Poll::Pending
-    })
-    .await;
 }
 
 async fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
@@ -639,6 +766,16 @@ fn queued(items: &[Item], id: &ItemId) -> Option<bool> {
         ItemBody::UserMessage { queued, .. } if item.id == *id => Some(*queued),
         _ => None,
     })
+}
+
+fn notices(items: &[Item]) -> Vec<&str> {
+    items
+        .iter()
+        .filter_map(|item| match &item.body {
+            ItemBody::Notice { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
 }
 
 fn assert_refused(what: &str, answer: Result<Value, RpcError>, message: &str) {
@@ -983,10 +1120,32 @@ async fn freeze_reports_an_agent_that_does_not_exit() {
         "The agent of the chat \"Take your time\" did not end in time."
     );
 
-    // Once it has gone, the session can be frozen after all.
+    // It stays here after all: no second agent starts beside the first.
+    lab.put(&running, SessionPlace::Here).await;
+    let chat = client
+        .chat_until(&lab.thread, "the chat says why it waits", |chat| {
+            chat.thread.status == ThreadStatus::Failed
+        })
+        .await;
+    script.no_new_agent();
+    assert!(
+        notices(&chat.items).contains(&"The agent this chat had before has not ended yet, so a new one was not started. Try again in a moment."),
+        "{:#?}",
+        chat.items
+    );
+
     agent.exits().await;
-    let frozen = lab.freeze(&running).await.unwrap();
-    assert!(frozen[0].cut_off);
+    client
+        .call::<ThreadRetry>(ThreadRetryParams {
+            thread_id: lab.thread.clone(),
+        })
+        .await
+        .unwrap();
+    let next = script.agent().await;
+    assert!(next.spec.continue_interrupted);
+    next.obey();
+    lab.put(&running, moving()).await;
+    lab.freeze(&running).await.unwrap();
     running.stop(Stop::Quit).await;
 }
 
@@ -1013,7 +1172,7 @@ async fn an_agent_starting_as_the_session_is_locked_is_ended() {
     assert!(!freezing.is_finished(), "the agent has not exited");
     agent.exits().await;
     let frozen = freezing.await.unwrap().unwrap();
-    assert!(frozen[0].cut_off);
+    assert!(!frozen[0].cut_off, "it had no conversation to carry on");
     sending.await.unwrap();
     script.gate.add_permits(1000);
     script.no_new_agent();
@@ -1119,48 +1278,22 @@ async fn queued_messages_stay_queued_through_a_freeze() {
     running.stop(Stop::Quit).await;
 }
 
-/// What an agent has said by the time its chat is told to freeze still counts. The chat takes
-/// the two in either order, so several are tried at once.
+/// What an agent does up to its end belongs to the work that is packed.
 #[tokio::test]
-async fn freeze_takes_in_what_the_agents_have_said_already() {
+async fn freeze_takes_in_what_the_agent_says_until_it_has_ended() {
     let (lab, mut script, running, mut client) = Lab::scripted().await;
-    let mut chats = Vec::new();
-    for _ in 0..8 {
-        let thread = lab.new_thread(&mut client).await;
-        client.send(&thread, "Take your time").await;
-        let agent = script.agent().await;
-        agent.turn_starts().await;
-        let behind = client.send(&thread, "And then this").await;
-        chats.push((thread, behind, agent));
-    }
+    client.send(&lab.thread, "Take your time").await;
+    let mut agent = script.agent().await;
+    agent.turn_starts().await;
+    let behind = client.send(&lab.thread, "And then this").await;
     lab.put(&running, moving()).await;
-
-    let mut freezing = Box::pin(lab.freeze(&running));
-    // Two reads of the database, and the third poll tells the chats, which run only after it.
-    for _ in 0..2 {
-        poll_once(freezing.as_mut()).await;
-    }
-    poll_fn(|cx| {
-        assert!(freezing.as_mut().poll(cx).is_pending());
-        for (_, behind, agent) in &chats {
-            agent
-                .output
-                .try_send(Output::Taken(behind.clone()))
-                .unwrap();
-        }
-        Poll::Ready(())
-    })
-    .await;
-    let agents = chats.into_iter().map(|(thread, behind, agent)| {
-        agent.obey();
-        (thread, behind)
-    });
-    let taken: Vec<_> = agents.collect();
-    freezing.await.unwrap();
-    for (thread, behind) in taken {
-        let chat = client.open(&thread).await;
-        assert_eq!(queued(&chat.items, &behind), Some(false));
-    }
+    let freezing = lab.freezing(&running);
+    agent.until_input(|input| *input == Input::Kill).await;
+    agent.say(Output::Taken(behind.clone())).await;
+    agent.exits().await;
+    assert!(freezing.await.unwrap().unwrap()[0].cut_off);
+    let (_, items) = lab.stored(&running).await;
+    assert_eq!(queued(&items, &behind), Some(false));
     running.stop(Stop::Quit).await;
 }
 
@@ -1459,13 +1592,18 @@ async fn running_lists_turns_questions_and_background_work() {
         ),
         thing(RunningKind::Question, "Ask me", false, None),
     ];
-    let all = core.threads.running(core, &lab.session, None).await;
+    let all = core
+        .threads
+        .running(core, &lab.session, None)
+        .await
+        .unwrap();
     assert_eq!(all[0], own);
     assert_eq!(all[1..], rest);
     let others = core
         .threads
         .running(core, &lab.session, Some(&lab.thread))
-        .await;
+        .await
+        .unwrap();
     assert_eq!(others, rest);
 
     asking.obey();
@@ -1476,7 +1614,315 @@ async fn running_lists_turns_questions_and_background_work() {
         core.threads
             .running(core, &lab.session, None)
             .await
+            .unwrap()
             .is_empty()
+    );
+    running.stop(Stop::Quit).await;
+}
+
+const BREAK_CHATS: &str = "UPDATE thread_state SET meta_json = 'x' || meta_json";
+const MEND_CHATS: &str = "UPDATE thread_state SET meta_json = substr(meta_json, 2)";
+
+/// A session with an agent at work and a shell, locked, whose core has handed both over.
+async fn left_running() -> Lab {
+    let (lab, running, mut client) = Lab::fake().await;
+    client.send(&lab.thread, "count to 500 slowly").await;
+    client
+        .chat_until(&lab.thread, "the count starts", |chat| {
+            chat.thread.status == ThreadStatus::Running && chat.thread.agent_session_id.is_some()
+        })
+        .await;
+    client.terminal(&lab.session).await;
+    lab.put(&running, moving()).await;
+    running.stop(Stop::Handover).await;
+    assert_eq!(lab.children_alive(), 2);
+    lab
+}
+
+#[tokio::test]
+async fn freeze_gives_up_on_a_chat_that_does_not_load() {
+    let (lab, running, mut client) = Lab::fake().await;
+    client.send(&lab.thread, "count to 500 slowly").await;
+    client
+        .chat_until(&lab.thread, "the count starts", |chat| {
+            chat.thread.status == ThreadStatus::Running && chat.thread.agent_session_id.is_some()
+        })
+        .await;
+    lab.put(&running, moving()).await;
+    lab.host.refuses_attach.store(true, Ordering::SeqCst);
+    running.stop(Stop::Handover).await;
+    let running = lab.start().await;
+    // The first load finds the host of no use; later ones find the chat unreadable.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    lab.host.refuses_attach.store(false, Ordering::SeqCst);
+    lab.sql(&running, BREAK_CHATS).await;
+    for _ in 0..2 {
+        assert_eq!(
+            lab.freeze(&running).await,
+            Err("The chat \"count to 500 slowly\" could not be opened.".into())
+        );
+        assert_eq!(lab.agents_alive(), 1);
+    }
+    let core = &running.core;
+    let doing = core.threads.running(core, &lab.session, None).await;
+    assert_eq!(doing.unwrap().len(), 1, "its agent still runs");
+
+    lab.sql(&running, MEND_CHATS).await;
+    assert!(lab.freeze(&running).await.unwrap()[0].cut_off);
+    assert_eq!(lab.agents_alive(), 0);
+    running.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn freeze_gives_up_when_the_host_does_not_hand_over_what_it_runs() {
+    let lab = left_running().await;
+    lab.host.refuses_attach.store(true, Ordering::SeqCst);
+    let running = lab.start().await;
+    for _ in 0..2 {
+        lab.freeze(&running).await.unwrap_err();
+        assert_eq!(lab.children_alive(), 2);
+    }
+    // One at a time: with the agent gone, the shell alone keeps the session from being frozen.
+    let agent = lab
+        .host
+        .children()
+        .into_iter()
+        .find(|info| info.alive && SpawnTag::decode(&info.tag).is_some());
+    let agent = ChildKey(agent.unwrap().key);
+    let child = lab.host.inner.attach(&agent, 1).await.unwrap();
+    child.control.kill();
+    wait_until("the agent ends", || lab.children_alive() == 1).await;
+    drop(child);
+    assert_eq!(
+        lab.freeze(&running).await,
+        Err("A terminal in this session did not close in time.".into())
+    );
+
+    lab.host.refuses_attach.store(false, Ordering::SeqCst);
+    lab.freeze(&running).await.unwrap();
+    assert_eq!(lab.children_alive(), 0);
+    running.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn freeze_waits_for_the_agent_of_a_chat_whose_task_broke() {
+    let install = find_claude(Some(fake_claude())).await.unwrap();
+    let panics = Arc::new(AtomicBool::new(false));
+    let claude = Claude::Breaking(install, panics.clone());
+    let (lab, running, mut client) = Lab::with(claude, Duration::from_secs(1800)).await;
+    client.send(&lab.thread, "count to 500 slowly").await;
+    client
+        .chat_until(&lab.thread, "the count shows", |chat| {
+            chat.thread.agent_session_id.is_some() && chat.items.len() > 1
+        })
+        .await;
+    panics.store(true, Ordering::SeqCst);
+    wait_until("the chat's task breaks", || !panics.load(Ordering::SeqCst)).await;
+    assert_eq!(lab.agents_alive(), 1);
+    lab.put(&running, moving()).await;
+    lab.freeze(&running).await.unwrap();
+    assert_eq!(lab.agents_alive(), 0);
+    running.stop(Stop::Quit).await;
+}
+
+/// The host was lost, and said to have ended children that may run on.
+#[tokio::test]
+async fn freeze_gives_up_while_the_host_cannot_be_reached_again() {
+    let (lab, _script, running, _client) = Lab::scripted().await;
+    lab.put(&running, moving()).await;
+    lab.host.unreachable.store(true, Ordering::SeqCst);
+    lab.freeze(&running).await.unwrap_err();
+    lab.host.unreachable.store(false, Ordering::SeqCst);
+    lab.freeze(&running).await.unwrap();
+    running.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn a_chat_starts_no_agent_beside_one_it_let_go_of() {
+    let (lab, mut script, running, mut client) =
+        Lab::scripted_with(Duration::from_millis(50)).await;
+    client
+        .call::<ThreadPrewarm>(ThreadPrewarmParams {
+            thread_id: lab.thread.clone(),
+        })
+        .await
+        .unwrap();
+    let mut agent = script.agent().await;
+    agent.until_let_go().await;
+    let thread = lab.thread.clone();
+    let sending = tokio::spawn(async move { client.send(&thread, "Fix the crash").await });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    script.no_new_agent();
+    agent.exits().await;
+    let next = script.agent().await;
+    sending.await.unwrap();
+    next.obey();
+    running.stop(Stop::Quit).await;
+}
+
+/// The message was accepted, so it is neither lost nor shown as a failure: it is sent once the
+/// session may work again.
+#[tokio::test]
+async fn a_message_caught_by_the_lock_waits_for_the_session() {
+    let (driver, mut script) = Script::new();
+    let (looking, found) = (Arc::new(Semaphore::new(0)), Arc::new(Semaphore::new(0)));
+    let claude = Claude::Sought {
+        driver,
+        looking: looking.clone(),
+        found: found.clone(),
+    };
+    let (lab, running, mut client) = Lab::with(claude, Duration::from_secs(1800)).await;
+    let thread = lab.thread.clone();
+    let sending = tokio::spawn(async move { client.send(&thread, "Fix the crash").await });
+    looking.acquire().await.unwrap().forget();
+    lab.put(&running, moving()).await;
+    let freezing = lab.freezing(&running);
+    found.add_permits(1);
+    let sent = sending.await.unwrap();
+    assert!(!freezing.await.unwrap().unwrap()[0].cut_off);
+    script.no_new_agent();
+    let (status, items) = lab.stored(&running).await;
+    assert_eq!(status, ThreadStatus::Idle);
+    assert_eq!(queued(&items, &sent), Some(true));
+    assert_eq!(items.len(), 1, "{items:#?}");
+
+    lab.put(&running, SessionPlace::Here).await;
+    let mut client = Client::connect(&running).await;
+    client.open(&lab.thread).await;
+    let mut agent = script.agent().await;
+    assert!(!agent.spec.continue_interrupted);
+    agent
+        .until_input(|input| matches!(input, Input::Send { item_id, .. } if *item_id == sent))
+        .await;
+    agent.obey();
+    running.stop(Stop::Quit).await;
+}
+
+const HIDE_PLACES: &str = "ALTER TABLE sessions RENAME COLUMN place_json TO hidden_json";
+const SHOW_PLACES: &str = "ALTER TABLE sessions RENAME COLUMN hidden_json TO place_json";
+
+#[tokio::test]
+async fn a_failed_read_of_the_place_neither_refuses_a_stop_nor_parks_a_turn() {
+    let (lab, mut script, running, mut client) = Lab::scripted().await;
+    client.send(&lab.thread, "Take your time").await;
+    let mut agent = script.agent().await;
+    agent.turn_starts().await;
+    client
+        .chat_until(&lab.thread, "the turn starts", |chat| {
+            chat.thread.agent_session_id.is_some()
+        })
+        .await;
+    lab.sql(&running, HIDE_PLACES).await;
+    client
+        .call::<ThreadStop>(ThreadStopParams {
+            thread_id: lab.thread.clone(),
+        })
+        .await
+        .unwrap();
+    agent.until_input(|input| *input == Input::Stop).await;
+
+    agent.exits().await;
+    let deadline = Instant::now() + TIMEOUT;
+    while notices(&lab.stored(&running).await.1).is_empty() {
+        assert!(Instant::now() < deadline, "the turn was parked");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    lab.sql(&running, SHOW_PLACES).await;
+    client
+        .call::<ThreadRetry>(ThreadRetryParams {
+            thread_id: lab.thread.clone(),
+        })
+        .await
+        .unwrap();
+    let next = script.agent().await;
+    assert!(next.spec.continue_interrupted);
+    next.obey();
+    running.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn what_runs_is_not_guessed_when_it_cannot_be_read() {
+    let (lab, _script, running, _client) = Lab::scripted().await;
+    lab.sql(&running, HIDE_PLACES).await;
+    let core = &running.core;
+    let doing = core.threads.running(core, &lab.session, None).await;
+    assert!(doing.is_err());
+    lab.sql(&running, SHOW_PLACES).await;
+    running.stop(Stop::Quit).await;
+}
+
+/// Refused or not, a project never loses its terminals and stays.
+#[tokio::test]
+async fn a_session_that_sets_off_while_its_project_is_removed_costs_no_terminals() {
+    let (lab, _script, running, mut client) = Lab::scripted().await;
+    let other = lab.new_session(&mut client).await;
+    client.terminal(&other).await;
+    client.terminal(&lab.session).await;
+    let project_id = lab.project.clone();
+    let removing = tokio::spawn(async move {
+        client
+            .call::<ProjectRemove>(ProjectRemoveParams { project_id })
+            .await
+    });
+    let terminals = &running.core.terminals;
+    wait_until("the first shell is closed", || {
+        terminals.list(&other).is_empty() || terminals.list(&lab.session).is_empty()
+    })
+    .await;
+    let id = lab.session.clone();
+    let place = moving();
+    let set_off = running
+        .core
+        .store
+        .call(move |db| sessions::set_place(db, &id, &place, 1))
+        .await
+        .unwrap();
+    let removed = removing.await.unwrap();
+    assert!(set_off.is_none(), "the session set off");
+    removed.unwrap();
+    assert_eq!(lab.children_alive(), 0);
+    running.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn a_title_that_comes_after_the_lock_is_not_written() {
+    let (lab, mut script, running, mut client) = Lab::scripted().await;
+    client.send(&lab.thread, "Fix the crash on save").await;
+    let answer = lab.titles.lock().unwrap().try_recv().unwrap();
+    script.agent().await.obey();
+    lab.put(&running, moving()).await;
+    lab.freeze(&running).await.unwrap();
+    answer.send("Save crash".into()).unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let chat = client.open(&lab.thread).await;
+    assert_eq!(chat.thread.title, "Fix the crash on save");
+    let sessions = client
+        .call::<SessionList>(SessionListParams { project_id: None })
+        .await
+        .unwrap();
+    assert_eq!(sessions[0].title, "Fix the crash on save");
+    running.stop(Stop::Quit).await;
+}
+
+/// With no window on it a frozen chat is unloaded, and what stopped it is still known.
+#[tokio::test]
+async fn an_unlocked_chat_nobody_had_open_says_what_stopped_it() {
+    let (lab, mut script, running, mut client) = Lab::scripted().await;
+    client.send(&lab.thread, "Take your time").await;
+    let agent = script.agent().await;
+    agent.turn_starts().await;
+    agent.obey();
+    lab.put(&running, moving()).await;
+    lab.freeze(&running).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    lab.put(&running, SessionPlace::Here).await;
+    let chat = client.open(&lab.thread).await;
+    script.agent().await.obey();
+    assert_eq!(
+        notices(&chat.items),
+        [
+            "This chat was stopped in the middle of an answer. Starting Claude Code again to carry on."
+        ]
     );
     running.stop(Stop::Quit).await;
 }

@@ -1,26 +1,27 @@
 //! Each loaded thread is one task that alone owns its state and its agent; everything else
 //! talks to it through commands.
 
+mod agents;
 mod freeze;
 mod notices;
 pub mod policy;
 mod runtime;
 mod store;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use feresa_agents::{AgentDriver, ChildLink};
+use feresa_agents::AgentDriver;
 use feresa_protocol::{
     AgentKind, BackgroundTask, ContextReport, Decision, Empty, FileAttachment, ImageInput, Item,
     ItemId, ProjectId, RpcError, RunningKind, SessionId, ThreadId, ThreadSendResult,
     ThreadSnapshot,
 };
 use futures_util::future::BoxFuture;
-use tokio::sync::{Notify, mpsc, oneshot, watch};
+use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
@@ -28,6 +29,7 @@ use crate::Core;
 use crate::events::{Conn, ConnId};
 use crate::router::internal;
 use crate::store::threads;
+use agents::Agents;
 pub use freeze::{Frozen, StillRunning};
 pub use policy::Policy;
 
@@ -285,14 +287,10 @@ struct Registry {
     idle_changed: Notify,
     reaper: Mutex<Option<JoinHandle<()>>>,
     recovery: Mutex<Option<JoinHandle<()>>>,
-    /// Agents no task holds any more that have not exited yet.
-    leaving: watch::Sender<HashMap<u64, Leaving>>,
+    agents: Agents,
+    /// Chats whose turn a lock cut off, for when they are loaded again.
+    locked: Mutex<HashSet<ThreadId>>,
     stopping: AtomicBool,
-}
-
-struct Leaving {
-    thread: ThreadId,
-    link: Option<ChildLink>,
 }
 
 struct Entry {

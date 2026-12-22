@@ -127,7 +127,7 @@ impl Agent {
         self.exit_with(1, "it crashed").await;
     }
 
-    async fn exit_with(self, code: i32, stderr: &str) {
+    async fn exit_with(&self, code: i32, stderr: &str) {
         let _ = self
             .output
             .send(Output::Exited(Exit {
@@ -162,13 +162,14 @@ impl Agent {
         }
     }
 
-    /// Waits until the runtime lets go of the agent.
+    /// Waits until the runtime lets go of the agent, which then exits.
     async fn dropped(&mut self) {
         tokio::time::timeout(TIMEOUT, async {
             while self.input.recv().await.is_some() {}
         })
         .await
         .expect("the agent was never dropped");
+        self.exit_with(0, "").await;
     }
 
     fn alive(&mut self) -> bool {

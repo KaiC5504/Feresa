@@ -61,27 +61,12 @@ pub(super) async fn add(ctx: Ctx, params: ProjectAddParams) -> Result<Project, R
 
 pub(super) async fn remove(ctx: Ctx, params: ProjectRemoveParams) -> Result<Empty, RpcError> {
     let id = params.project_id.clone();
-    let in_project = ctx
-        .core
-        .store
-        .call(move |db| sessions::list(db, Some(&id)))
-        .await
-        .map_err(internal)?;
-    ensure_settled(&in_project)?;
-    // Their shells would otherwise run on with nothing to show them, and their logs stay.
-    for session in &in_project {
-        ctx.core
-            .terminals
-            .close_session(&ctx.core, &session.id)
-            .await?;
-    }
-    let id = params.project_id.clone();
     let removed = ctx
         .core
         .commit(move |db, out| {
-            // Asked again under the lock a session's place is written under: one may have set
-            // off meanwhile.
-            if let Err(refused) = ensure_settled(&sessions::list(db, Some(&id))?) {
+            // Under the lock a session's place is written under, so none sets off meanwhile.
+            let in_project = sessions::list(db, Some(&id))?;
+            if let Err(refused) = ensure_settled(&in_project) {
                 return Ok(Err(refused));
             }
             let threads = threads::in_project(db, &id)?;
@@ -90,11 +75,11 @@ pub(super) async fn remove(ctx: Ctx, params: ProjectRemoveParams) -> Result<Empt
                 prefs::forget_commands(db, &id)?;
                 out.broadcast::<OnProjectRemoved>(&ProjectRemoved { project_id: id });
             }
-            Ok(Ok(removed.then_some(threads)))
+            Ok(Ok(removed.then_some((in_project, threads))))
         })
         .await
         .map_err(internal)??;
-    let Some(threads) = removed else {
+    let Some((in_project, threads)) = removed else {
         return Err(not_found("That project is not in Feresa."));
     };
     ctx.core
@@ -102,6 +87,13 @@ pub(super) async fn remove(ctx: Ctx, params: ProjectRemoveParams) -> Result<Empt
         .forget(Scope::Project(params.project_id))
         .await;
     images::delete(&ctx.core.config.data_dir, threads).await;
+    // Their shells would otherwise run on with nothing to show them, and their logs stay.
+    let mut closed = Ok(());
+    for session in &in_project {
+        let one = ctx.core.terminals.close_session(&ctx.core, &session.id);
+        closed = closed.and(one.await);
+    }
+    closed?;
     Ok(Empty {})
 }
 

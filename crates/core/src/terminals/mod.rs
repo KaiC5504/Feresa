@@ -27,7 +27,7 @@ use tokio::time::Instant;
 
 use crate::Core;
 use crate::events::{Conn, ConnId, event_frame};
-use crate::live::terminal_tag;
+use crate::live::{Owner, terminal_tag};
 use crate::router::{bad_request, blocking, internal, not_found, unavailable};
 use crate::store::{sessions, terminals as store};
 
@@ -89,14 +89,15 @@ impl Terminals {
                 .live
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .as_mut()
-                .and_then(|live| live.terminals.remove(&terminal.id));
+                .as_ref()
+                .and_then(|live| live.terminals.get(&terminal.id).cloned());
             let term = Term::new(terminal, &self.dir, true);
             lock(&self.registry).insert(term.id.clone(), term.clone());
             if let Some(info) = child {
                 term.take_back(core, info).await;
                 if !here {
-                    tokio::spawn(async move { term.end().await });
+                    let core = core.clone();
+                    tokio::spawn(async move { term.end(&core).await });
                 }
             }
         }
@@ -255,7 +256,7 @@ impl Terminals {
             )));
         }
         let terms = self.in_session(id);
-        let ended = join_all(terms.iter().map(|term| term.end())).await;
+        let ended = join_all(terms.iter().map(|term| term.end(core))).await;
         save_all(terms).await;
         if ended.into_iter().all(|ended| ended) {
             Ok(())
@@ -341,10 +342,14 @@ async fn remove(core: &Core, term: Arc<Term>) -> Result<(), RpcError> {
     }
     // Ending the job only starts the shell's end, and a shell still ending keeps the session's
     // folder in use, which deleting the session removes next.
-    let mut live = term.live.subscribe();
-    if tokio::time::timeout(SHELL_END, live.wait_for(|live| *live == 0))
+    let ended = async {
+        // Fails only when the sender is gone, and `term` holds it.
+        let _ = term.live.subscribe().wait_for(|live| *live == 0).await;
+        core.end_left(&Owner::Terminal(term.id.clone())).await
+    };
+    if !tokio::time::timeout(SHELL_END, ended)
         .await
-        .is_err()
+        .unwrap_or(false)
     {
         tracing::warn!(terminal = %term.id.0, "the shell did not end in time");
     }
@@ -573,7 +578,7 @@ impl Term {
 
     /// Carries on with a shell an earlier core started, from the record after the last one its
     /// log holds, then has the console repaint the screen, which a full-screen program rebuilt
-    /// from scrollback needs.
+    /// from scrollback needs. A shell that cannot be taken back stays known as left running.
     async fn take_back(self: &Arc<Self>, core: &Arc<Core>, info: ChildInfo) {
         let term = self.clone();
         let Ok(log) = blocking(move || term.read_log()).await else {
@@ -588,6 +593,9 @@ impl Term {
             Ok(child) => child,
             Err(err) => {
                 tracing::warn!(terminal = %self.id.0, %err, "cannot take back the shell");
+                if err.kind() == io::ErrorKind::NotFound {
+                    core.no_longer_left(&info.key);
+                }
                 return;
             }
         };
@@ -611,6 +619,7 @@ impl Term {
             run.pid = Some(child.pid);
         }
         self.live.send_modify(|live| *live += 1);
+        core.no_longer_left(&info.key);
         self.run_shell(core, child.control.clone(), child.records);
         child.control.resize(size.0, size.1);
     }
@@ -742,7 +751,7 @@ impl Term {
 
     /// Ends the shell and everything it started, one just starting included; false when it did
     /// not end in time.
-    async fn end(&self) -> bool {
+    async fn end(&self, core: &Core) -> bool {
         let ended = async {
             let _starting = self.starting.lock().await;
             let shell = lock(&self.run).shell.clone();
@@ -751,8 +760,11 @@ impl Term {
             }
             // Fails only when the sender is gone, and `self` holds it.
             let _ = self.live.subscribe().wait_for(|live| *live == 0).await;
+            core.end_left(&Owner::Terminal(self.id.clone())).await
         };
-        let ended = tokio::time::timeout(SHELL_END, ended).await.is_ok();
+        let ended = tokio::time::timeout(SHELL_END, ended)
+            .await
+            .unwrap_or(false);
         if !ended {
             tracing::warn!(terminal = %self.id.0, "the shell did not end in time");
         }

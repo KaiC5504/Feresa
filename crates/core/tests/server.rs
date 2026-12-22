@@ -1883,7 +1883,7 @@ async fn unknown_children_are_ended_at_start() {
             .expect("taken only by the chats and terminals");
         // The kept chat may have taken its child back already.
         assert!(live.chats.keys().all(|id| *id == kept_chat.id));
-        assert!(live.terminals.is_empty() && live.unknown.is_empty());
+        assert!(live.terminals.is_empty());
     }
     let running = |key: &str| {
         host.children()
@@ -1891,7 +1891,11 @@ async fn unknown_children_are_ended_at_start() {
             .any(|info| info.key == key && info.alive)
     };
     let deadline = std::time::Instant::now() + TIMEOUT;
-    while ended.iter().any(|key| running(key)) {
+    let known = || {
+        let live = second.core.live.lock().unwrap();
+        !live.as_ref().unwrap().unknown.is_empty()
+    };
+    while ended.iter().any(|key| running(key)) || known() {
         assert!(
             std::time::Instant::now() < deadline,
             "the strays were not ended"

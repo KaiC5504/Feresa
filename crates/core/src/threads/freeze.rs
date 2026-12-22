@@ -2,23 +2,25 @@
 //! would be stopped by it.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use feresa_agents::ChildLink;
-use feresa_agents::driver::Output;
 use feresa_protocol::{RunningKind, RunningThing, SessionId, TaskKind, Thread, ThreadId};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::oneshot;
 use tokio::time::Instant;
 
-use super::{Command, Doing, Leaving, Threads, lock, runtime};
+use super::agents::Listed;
+use super::{Command, Doing, Threads, lock};
 use crate::Core;
+use crate::github::CREATE_PR_MAX;
+use crate::live::Owner;
 use crate::store::{sessions, threads};
 
-/// How long a post or a pull request already on its way gets before a freeze gives up: as long
-/// as `gh` itself does.
-const WORK_GRACE: Duration = Duration::from_secs(30);
-/// How long a session's agents and shells get to end.
+/// How long work already on its way gets before a freeze gives up: as long as the longest of it,
+/// a pull request, can take.
+const WORK_GRACE: Duration = CREATE_PR_MAX;
+/// How long a session's agents and shells get to end, and a lost host to be reached again.
 const FREEZE_GRACE: Duration = Duration::from_secs(10);
 /// A chat that says nothing for this long is busy starting its agent.
 const DOING_GRACE: Duration = Duration::from_secs(2);
@@ -27,8 +29,8 @@ const DOING_GRACE: Duration = Duration::from_secs(2);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Frozen {
     pub thread_id: ThreadId,
-    /// The freeze ended it in the middle of a turn, which is stored as under way: it carries on
-    /// when the chat loads where the session runs.
+    /// It was ended in the middle of a turn that carries on when the chat loads where the session
+    /// runs. A turn whose conversation had not begun cannot, and is not counted.
     pub cut_off: bool,
 }
 
@@ -71,8 +73,6 @@ impl Threads {
             self.end_agents(core, &threads, deadline),
             core.terminals.end_session(core, id)
         );
-        agents?;
-        shells.map_err(|err| still_running(err.message))?;
         if self.registry.stopping.load(Ordering::SeqCst) {
             // A stopping core lets go of its chats, and may leave their agents to the next one.
             return Err(still_running("Feresa is stopping."));
@@ -81,10 +81,23 @@ impl Threads {
         if here {
             return Err(still_running("This session still runs here."));
         }
+        agents?;
+        shells.map_err(|err| still_running(err.message))?;
+        // Last, since a host lost any time before this has made up the exits seen above.
+        let reached = tokio::time::timeout_at(deadline, core.host.lost_children_ended()).await;
+        if let Ok(Err(err)) = &reached {
+            tracing::warn!("the host cannot be reached to see its children end: {err}");
+        }
+        if !matches!(reached, Ok(Ok(()))) {
+            return Err(still_running(
+                "Feresa lost touch with the programs of this session and cannot tell whether they have ended.",
+            ));
+        }
         Ok(threads
             .into_iter()
             .map(|thread| Frozen {
-                cut_off: threads::UNDER_WAY.contains(&thread.status),
+                cut_off: threads::UNDER_WAY.contains(&thread.status)
+                    && thread.agent_session_id.is_some(),
                 thread_id: thread.id,
             })
             .collect())
@@ -99,26 +112,21 @@ impl Threads {
         let asked: Vec<_> = threads
             .iter()
             .filter_map(|thread| {
-                // Read before the loaded ones, which a chat joins before it takes its agent
-                // back. An agent nobody has taken back yet is ended by loading its chat.
-                let live = lock(&core.live)
-                    .as_ref()
-                    .is_some_and(|live| live.chats.contains_key(&thread.id));
                 let (done, frozen) = oneshot::channel();
-                let command = Command::Freeze { done };
-                let sent = if live {
-                    self.send(core, &thread.id, command)
-                } else {
-                    let loaded = lock(&self.registry.loaded);
-                    loaded.get(&thread.id)?.commands.send(command).is_ok()
-                };
+                let sent = self.ask_if_working(core, &thread.id, Command::Freeze { done });
                 sent.then_some((thread, frozen))
             })
             .collect();
         for (thread, frozen) in asked {
             match tokio::time::timeout_at(deadline, frozen).await {
-                // A task that ended without answering has let go of its agent, watched below.
-                Ok(Ok(true) | Err(_)) => {}
+                Ok(Ok(true)) => {}
+                // It did not load, or broke: what its agent did last may not be saved.
+                Ok(Err(_)) => {
+                    return Err(still_running(format!(
+                        "The chat \"{}\" could not be opened.",
+                        thread.title
+                    )));
+                }
                 Ok(Ok(false)) => {
                     return Err(still_running(format!(
                         "The chat \"{}\" could not be saved.",
@@ -133,17 +141,15 @@ impl Threads {
                 }
             }
         }
-        let mut leaving = self.registry.leaving.subscribe();
-        for agent in leaving.borrow().values() {
-            if let Some(link) = &agent.link
-                && threads.iter().any(|thread| thread.id == agent.thread)
-            {
-                link.control.kill();
-            }
-        }
         for thread in threads {
-            let exited = leaving.wait_for(|all| all.values().all(|a| a.thread != thread.id));
-            if tokio::time::timeout_at(deadline, exited).await.is_err() {
+            let ended = async {
+                self.registry.agents.end(&thread.id).await;
+                core.end_left(&Owner::Chat(thread.id.clone())).await
+            };
+            if !tokio::time::timeout_at(deadline, ended)
+                .await
+                .unwrap_or(false)
+            {
                 return Err(still_running(format!(
                     "The agent of the chat \"{}\" did not end in time.",
                     thread.title
@@ -151,6 +157,15 @@ impl Threads {
             }
         }
         Ok(())
+    }
+
+    /// Sends the command to a chat that is loaded, or that an agent left running makes load; the
+    /// others have nothing at work.
+    fn ask_if_working(&self, core: &Arc<Core>, id: &ThreadId, command: Command) -> bool {
+        // Read before the loaded ones, which a chat joins before it takes its agent back.
+        let working = core.left_running(&Owner::Chat(id.clone()))
+            || lock(&self.registry.loaded).contains_key(id);
+        working && self.send(core, id, command)
     }
 
     /// From then on no session is frozen, since its agents may be left to the next core.
@@ -165,34 +180,32 @@ impl Threads {
         core: &Arc<Core>,
         id: &SessionId,
         except: Option<&ThreadId>,
-    ) -> Vec<RunningThing> {
-        let Ok((_, threads)) = chats(core, id).await else {
-            return Vec::new();
-        };
-        let asked: Vec<_> = {
-            let loaded = lock(&self.registry.loaded);
-            threads
-                .iter()
-                .filter_map(|thread| {
-                    let (reply, doing) = oneshot::channel();
-                    let sent = loaded
-                        .get(&thread.id)?
-                        .commands
-                        .send(Command::Doing { reply });
-                    sent.is_ok().then_some((thread, doing))
-                })
-                .collect()
-        };
+    ) -> anyhow::Result<Vec<RunningThing>> {
+        let (_, threads) = read_chats(core, id).await?;
+        let asked: Vec<_> = threads
+            .iter()
+            .filter_map(|thread| {
+                let (reply, doing) = oneshot::channel();
+                let sent = self.ask_if_working(core, &thread.id, Command::Doing { reply });
+                sent.then_some((thread, doing))
+            })
+            .collect();
         let deadline = Instant::now() + DOING_GRACE;
         let mut running = Vec::new();
         for (thread, doing) in asked {
-            let doing = match tokio::time::timeout_at(deadline, doing).await {
+            let answer = tokio::time::timeout_at(deadline, doing).await;
+            // An agent its chat does not hold is at work all the same: the chat does not load,
+            // or could not end what an earlier core left.
+            let unheld = core.left_running(&Owner::Chat(thread.id.clone()))
+                || (matches!(answer, Ok(Err(_))) && self.registry.agents.any(&thread.id));
+            let mut doing = match answer {
                 Ok(doing) => doing.unwrap_or_default(),
                 Err(_) => Doing {
                     turn: Some(RunningKind::Chat),
                     background: Vec::new(),
                 },
             };
+            doing.turn = doing.turn.or(unheld.then_some(RunningKind::Chat));
             if let Some(kind) = doing.turn.filter(|_| Some(&thread.id) != except) {
                 running.push(RunningThing {
                     kind,
@@ -215,47 +228,31 @@ impl Threads {
                 started_ms: Some(task.started_ms),
             }));
         }
-        running
+        Ok(running)
     }
 
-    /// Watches an agent its task let go of until it has exited, and tells the host to forget its
-    /// child then.
-    pub(super) fn leave(
-        &self,
-        id: &ThreadId,
-        mut output: mpsc::Receiver<Output>,
-        link: Option<ChildLink>,
-    ) {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let key = NEXT.fetch_add(1, Ordering::Relaxed);
-        let agent = Leaving {
-            thread: id.clone(),
-            link: link.clone(),
-        };
-        self.registry.leaving.send_modify(|all| {
-            all.insert(key, agent);
-        });
-        let registry = self.registry.clone();
-        tokio::spawn(async move {
-            let last = runtime::until_exited(&mut output).await;
-            if let (Some(link), Some(seq)) = (link, last) {
-                link.control.saved(seq);
-            }
-            registry.leaving.send_modify(|all| {
-                all.remove(&key);
-            });
-        });
+    /// Lists an agent that has started until it has exited.
+    pub(super) fn started(&self, id: &ThreadId, link: Option<&ChildLink>) -> Option<Listed> {
+        self.registry.agents.list(id, link)
+    }
+
+    /// Whether a lock cut the chat's turn off while this core ran. Asking forgets it.
+    pub(super) fn was_locked(&self, id: &ThreadId) -> bool {
+        lock(&self.registry.locked).remove(id)
     }
 }
 
-/// Whether the session runs here, and its chats.
 async fn chats(core: &Core, id: &SessionId) -> Result<(bool, Vec<Thread>), StillRunning> {
+    read_chats(core, id).await.map_err(|err| {
+        tracing::error!("reading a session's chats failed: {err:#}");
+        still_running("Feresa could not read this session's chats.")
+    })
+}
+
+/// Whether the session runs here, and its chats.
+async fn read_chats(core: &Core, id: &SessionId) -> anyhow::Result<(bool, Vec<Thread>)> {
     let id = id.clone();
     core.store
         .call(move |db| Ok((sessions::runs_here(db, &id)?, threads::list(db, &id)?)))
         .await
-        .map_err(|err| {
-            tracing::error!("reading a session's chats failed: {err:#}");
-            still_running("Feresa could not read this session's chats.")
-        })
 }

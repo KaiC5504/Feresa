@@ -347,10 +347,8 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         .clone()
         .unwrap_or_else(|| LocalHost::new(None) as Arc<dyn ProcessHost>);
     let reported = live::sort(host.children());
-    let (live, strays) = store.call(move |db| live::known(db, reported)).await?;
-    if !strays.is_empty() {
-        tokio::spawn(live::end(host.clone(), strays));
-    }
+    let live = store.call(move |db| live::known(db, reported)).await?;
+    let strays = live.unknown.clone();
     let terminals = Terminals::new(config.data_dir.join(TERMINALS_DIR));
     let github_images = github::Images::new(config.data_dir.join("cache").join("github-images"));
     let claude_updates = ClaudeUpdates::new(config.claude_releases.clone());
@@ -373,6 +371,10 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         handing_over: AtomicBool::new(false),
         restored_from_ms: restored.map(|restored| restored.made_ms),
     });
+    if !strays.is_empty() {
+        let host = core.host.clone();
+        tokio::spawn(live::end_strays(Arc::downgrade(&core), host, strays));
+    }
     core.terminals.start(&core).await?;
     core.threads.start(&core);
     ClaudeUpdates::start(&core);
