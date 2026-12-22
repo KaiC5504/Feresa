@@ -29,6 +29,8 @@ import { pickedAgent, type Start, StartPage, startDraftKey } from "./flows/Start
 import { ChangesCard } from "./panel/ChangesCard";
 import { createPanelTurns } from "./panel/GithubCards";
 import { keepLimits, PanelCards } from "./panel/PanelCards";
+import { PhonePage } from "./phone/PhonePage";
+import { createPhoneStore } from "./phone/store";
 import { FilePicker } from "./picker/FilePicker";
 import { pickRequest } from "./picker/request";
 import type { GithubLink } from "./protocol/GithubLink";
@@ -38,7 +40,7 @@ import type { Session } from "./protocol/Session";
 import type { Thread } from "./protocol/Thread";
 import type { ThreadStatus } from "./protocol/ThreadStatus";
 import { Frame } from "./shell/Frame";
-import type { AppShell, PickerShell, UpdateShell } from "./shell/host";
+import { type AppShell, detectHost, type PickerShell, type UpdateShell } from "./shell/host";
 import { Island } from "./shell/Island";
 import { createPanelMotion, prefersReducedMotion, ToggleSlot } from "./shell/panelMotion";
 import { PanelToggle } from "./shell/PanelToggle";
@@ -47,6 +49,7 @@ import { Sidebar } from "./shell/Sidebar";
 import { type TabStatus, TabStrip } from "./shell/TabStrip";
 import { TitleBar } from "./shell/TitleBar";
 import { createAppState, holdSends, messageOf, StartFailed, type TabRef } from "./state/app";
+import { createActivity } from "./state/idle";
 import { createNotifier } from "./state/notify";
 import { createUpdater, takeHandover } from "./state/update";
 import { parseTabKey, tabKey } from "./state/tabs";
@@ -102,10 +105,12 @@ export function App(props: {
   // The project whose start page is open; nothing is made in the core until its first message. It
   // closes only when the owner leaves it: the selection behind it can change on its own.
   const [startIn, setStartIn] = createSignal<string>();
-  const state = createAppState(conn, () => startIn() !== undefined);
+  const activity = createActivity({ fileDrags: detectHost()?.onFileDrag });
+  const state = createAppState(conn, () => startIn() !== undefined, activity);
   const chatConnection = holdSends(conn);
   // What the GitHub page read stays for the window, so it shows at once each time the page opens again.
   const githubStore = createGithubStore(conn);
+  const phoneStore = createPhoneStore(conn);
   // Only the WebSocket connection keeps its last failure, the core's hello and its endpoint's word; the fake one has none.
   const { lastError, hello, rolledBack } = conn as Partial<Pick<WsConnection, "lastError" | "hello" | "rolledBack">>;
   const [rollbackDismissed, setRollbackDismissed] = createSignal(false);
@@ -136,9 +141,9 @@ export function App(props: {
   onCleanup(() => window.removeEventListener("resize", onResize));
   const [chatStore, setChatStore] = createSignal<ThreadStore>();
   // The panel shows for any tab of a session once its tabs are up: chat cards with a chat in front, Changes always.
-  // Hidden while the start page or the GitHub page covers the tabs: a click on its Changes card would open a diff behind the page.
+  // Hidden while a page covers the tabs: a click on its Changes card would open a diff behind the page.
   const panelSession = () =>
-    shownKey() === undefined || startIn() !== undefined || state.github() !== undefined
+    shownKey() === undefined || state.covered()
       ? undefined
       : state.selectedSession()?.id;
   // Usage windows belong to the account, so the last ones any chat reported stay shown in every chat.
@@ -179,7 +184,11 @@ export function App(props: {
   const openStart = (projectId?: string) => {
     const target = newSessionProject(state, projectId);
     state.setStartFrom();
-    if (target !== undefined) setStartIn(target);
+    if (target === undefined) return;
+    batch(() => {
+      state.showPhone(false);
+      setStartIn(target);
+    });
   };
   /** The project's start page, starting from an issue or pull request; nothing is made until the owner sends. */
   const startFromGithub = (projectId: string, from: GithubLink) =>
@@ -251,6 +260,11 @@ export function App(props: {
     setStartIn();
     state.showGithub();
   };
+  const showPhone = () =>
+    batch(() => {
+      setStartIn();
+      state.showPhone();
+    });
   const addProject = async (path: string) => {
     await state.addProject(path);
     setStartIn();
@@ -318,7 +332,7 @@ export function App(props: {
         const back = (failed?.after ?? []).reduce(joinDrafts, first);
         const onItsPage =
           startIn() === projectId && state.startFrom()?.kind === from?.kind && state.startFrom()?.number === from?.number;
-        const covered = startIn() !== undefined || state.github() !== undefined;
+        const covered = state.covered();
         batch(() => {
           returnDraft(startDraftKey(projectId, from), { ...back, problem: messageOf(error) });
           if (!onItsPage && (failed?.shown === false || covered)) {
@@ -364,6 +378,7 @@ export function App(props: {
       : createUpdater(chatConnection, state, props.updates, {
           keep: () => ({ sidebarHidden: sidebarHidden(), startIn: startIn() }),
           contentReady,
+          activity,
           attempt: notice.attempt,
         });
   if (props.updates !== undefined) onCleanup(props.updates.onUpdateAsked(() => void askToUpdate()));
@@ -561,12 +576,14 @@ export function App(props: {
   // Only while the owner has hidden it: a panel hidden by a narrow window or a page in front has no button.
   const panelRowShown = () => panelHidden() && wide() && panelSession() !== undefined;
 
+  const pageShown = () => state.github() !== undefined || state.phone();
+
   // `code` names the key's place, so the shortcuts stay put on any keyboard layout.
   const onKeyDown = (event: KeyboardEvent) => {
     if (!event.ctrlKey || event.altKey || event.metaKey || event.repeat) return;
     if (asking() !== undefined || pickRequest() !== undefined) return;
-    // The tabs are behind the start page or the GitHub page, so what acts on them waits until it closes.
-    const covered = startProject() !== undefined || state.github() !== undefined;
+    // The tabs are behind a page, so what acts on them waits until it closes.
+    const covered = startProject() !== undefined || pageShown();
     if (covered && ["Tab", "KeyT", "KeyW", "Backquote"].includes(event.code)) return;
     if (event.code === "Tab") cycleTab(event.shiftKey ? -1 : 1);
     else if (event.shiftKey && event.code === "KeyB") togglePanel();
@@ -593,10 +610,11 @@ export function App(props: {
           <Sidebar
             projects={state.projects()}
             sessions={state.sessions()}
-            selected={state.github() === undefined || startProject() !== undefined ? state.selectedSession()?.id : undefined}
+            selected={!pageShown() || startProject() !== undefined ? state.selectedSession()?.id : undefined}
             unread={state.unreadSessions()}
             toggle={<PanelToggle panel="sidebar" hidden={sidebarHidden()} onToggle={toggleSidebar} ref={sidebarButton} />}
             github={{ selected: state.github() !== undefined && startProject() === undefined, onOpen: showGithub }}
+            phone={{ selected: state.phone(), onOpen: showPhone }}
             onSelect={(sessionId) => {
               setStartIn();
               state.selectSession(sessionId);
@@ -626,7 +644,7 @@ export function App(props: {
             <ToggleSlot side="start" open={sidebarHidden()} moving={sidebarMotion.moving()}>
               <PanelToggle panel="sidebar" hidden={sidebarHidden()} onToggle={toggleSidebar} ref={sidebarRowButton} />
             </ToggleSlot>
-            <Show when={state.selectedSession() && startProject() === undefined && state.github() === undefined}>
+            <Show when={state.selectedSession() && startProject() === undefined && !pageShown()}>
               <TabStrip
                 tabs={shownTabs()}
                 selected={shownKey()}
@@ -678,6 +696,10 @@ export function App(props: {
                 </Show>
               </div>
               <Switch>
+                {/* Before the lists: it needs none of them. */}
+                <Match when={state.phone()}>
+                  <PhonePage store={phoneStore} />
+                </Match>
                 <Match when={state.lists().state === "loading"}>
                   <LoadingState />
                 </Match>

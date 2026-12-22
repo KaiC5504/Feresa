@@ -1,0 +1,351 @@
+.phone-page {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable both-edges;
+  container-type: inline-size;
+}
+
+.phone-column {
+  max-width: 900px;
+  margin: 0 auto;
+  padding: 8px 50px 40px;
+}
+
+.phone-title {
+  font: 600 var(--fs-title) / 1.2 var(--font-title);
+  letter-spacing: -0.02em;
+}
+
+.phone-lead {
+  margin-top: 6px;
+  color: var(--text-2);
+}
+
+.phone-problem {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.phone-cards {
+  display: flex;
+  align-items: flex-start;
+  gap: 18px;
+  margin-top: 24px;
+}
+
+.phone-page h2 {
+  font-weight: 600;
+  outline: none;
+}
+
+.phone-add {
+  --phone-stage: 268px;
+  --join-ms: 420ms;
+
+  position: relative;
+  flex: none;
+  width: calc(var(--phone-stage) + 34px);
+}
+
+.phone-words {
+  min-height: calc(var(--lh) * 1em);
+  margin: 4px 0 16px;
+  color: var(--text-2);
+}
+
+/* The code and the stars share one square, so the card keeps its size as one gives way to the other. */
+.phone-stage {
+  display: grid;
+  place-items: center;
+  height: var(--phone-stage);
+}
+
+.phone-stage > * {
+  grid-area: 1 / 1;
+}
+
+.phone-code {
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  border-radius: var(--r-card);
+  background: var(--code-light);
+}
+
+.phone-code svg {
+  display: block;
+}
+
+.phone-code[data-leaving] {
+  animation: phone-code-leave var(--join-ms) cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes phone-code-leave {
+  to {
+    opacity: 0;
+    scale: 0.94;
+  }
+}
+
+.phone-failed {
+  text-align: center;
+  text-wrap: pretty;
+}
+
+.phone-stars {
+  width: 100%;
+}
+
+.phone-stars svg {
+  display: block;
+  fill: #fff;
+}
+
+.phone-stars line {
+  stroke: #fff;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  stroke-opacity: 0.5;
+  stroke-width: 1.1;
+}
+
+.phone-far {
+  opacity: 0.3;
+}
+
+.phone-stars[data-joined] line {
+  stroke-dashoffset: 0;
+}
+
+.phone-stars[data-joined] .phone-far {
+  opacity: 1;
+}
+
+.phone-stars[data-joining] line {
+  animation: phone-line var(--join-ms) cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.phone-stars[data-joining] .phone-far {
+  animation: phone-far var(--join-ms) cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes phone-line {
+  from {
+    stroke-dashoffset: 1;
+  }
+}
+
+@keyframes phone-far {
+  from {
+    opacity: 0.3;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .phone-code[data-leaving],
+  .phone-stars[data-joining] line,
+  .phone-stars[data-joining] .phone-far {
+    animation: none;
+  }
+}
+
+/* Each name centred under its star, 72 px in from either side. */
+.phone-names {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 14px;
+  padding: 0 10px;
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.phone-names span {
+  width: 124px;
+  overflow: hidden;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.phone-foot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--btn-h);
+  margin-top: 12px;
+}
+
+.phone-countdown {
+  color: var(--text-3);
+  font-size: 13.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Pulled out by its padding, so the word and not its hidden pill ends at the code's edge. */
+.phone-countdown + .btn-ghost {
+  margin: 0 -14px 0 auto;
+}
+
+.phone-said {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.phone-side {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+}
+
+.phone-none {
+  padding: 10px 0 6px;
+  color: var(--text-2);
+}
+
+.phone-side .skeleton {
+  margin: 14px 0 8px;
+}
+
+.phone-list {
+  padding: 0;
+  list-style: none;
+}
+
+.phone-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  margin-top: 8px;
+}
+
+.phone-row + .phone-row {
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.phone-row-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.phone-name {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.phone-row small {
+  display: block;
+  color: var(--text-3);
+  font-size: 12.5px;
+  line-height: 1.4;
+  text-wrap: pretty;
+}
+
+.phone-row small.phone-refused,
+.phone-hint.phone-refused {
+  color: var(--del);
+}
+
+.phone-row-actions {
+  display: flex;
+  flex: none;
+}
+
+/* Ghost buttons end where the text above them does. */
+.phone-row > .btn-ghost,
+.phone-row-actions .btn-ghost {
+  margin-right: -6px;
+}
+
+.phone-note {
+  margin: 8px 0 0 28px;
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.phone-note.flow-error {
+  color: var(--del);
+}
+
+.phone-key-id {
+  margin: 14px 0 2px 28px;
+}
+
+.phone-key-line {
+  display: flex;
+  gap: 8px;
+}
+
+.phone-key-line .dialog-input {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-code);
+}
+
+.phone-hint {
+  margin-top: 8px;
+  color: var(--text-3);
+  font-size: 12.5px;
+  text-wrap: pretty;
+}
+
+.phone-awake {
+  padding: 0 4px;
+  color: var(--text-3);
+  font-size: 13.5px;
+  text-wrap: pretty;
+}
+
+@container (max-width: 760px) {
+  .phone-column {
+    padding-inline: 18px;
+  }
+
+  .phone-key {
+    flex-wrap: wrap;
+  }
+
+  .phone-key .phone-row-text {
+    flex-basis: calc(100% - 28px);
+  }
+
+  .phone-key .phone-row-actions {
+    margin-left: 28px;
+  }
+
+  .phone-key-line {
+    flex-wrap: wrap;
+  }
+
+  .phone-key-line .dialog-input {
+    flex-basis: 100%;
+  }
+}
+
+@container (max-width: 560px) {
+  .phone-cards {
+    flex-direction: column;
+  }
+
+  .phone-add,
+  .phone-side {
+    width: 100%;
+  }
+
+  .phone-stage > * {
+    max-width: var(--phone-stage);
+  }
+}

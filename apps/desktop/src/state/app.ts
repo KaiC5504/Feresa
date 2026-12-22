@@ -18,6 +18,7 @@ import type { SessionDeleteParams } from "../protocol/SessionDeleteParams";
 import type { Terminal } from "../protocol/Terminal";
 import type { Thread } from "../protocol/Thread";
 import type { ThreadMeta } from "../protocol/ThreadMeta";
+import { type Activity, createActivity } from "./idle";
 import { createJournal, mergeReply } from "./journal";
 import { firstPosition, reorder } from "./order";
 import { createProjects } from "./projects";
@@ -72,6 +73,9 @@ export interface AppState {
    * and kind shown; an item or form is shown only when asked for.
    */
   showGithub(view?: Partial<GithubView>): void;
+  /** Whether the Phone page fills the island; it and the GitHub page take each other's place. */
+  phone: Accessor<boolean>;
+  showPhone(shown?: boolean): void;
   /** The issue or pull request the open start page starts from. */
   startFrom: Accessor<GithubLink | undefined>;
   setStartFrom(from?: GithubLink): void;
@@ -266,7 +270,11 @@ export function holdSends(conn: Connection): Connection {
   };
 }
 
-export function createAppState(conn: Connection, covered: Accessor<boolean> = () => false): AppState {
+export function createAppState(
+  conn: Connection,
+  covered: Accessor<boolean> = () => false,
+  activity: Activity = createActivity(),
+): AppState {
   const sends = holdSends(conn);
   const projects = createProjects();
   const sessions = createSessions();
@@ -282,6 +290,7 @@ export function createAppState(conn: Connection, covered: Accessor<boolean> = ()
     sessionId: localStorage.getItem(SESSION_KEY) ?? undefined,
   });
   const [githubWanted, setGithubWanted] = createSignal<Partial<GithubView>>();
+  const [phone, setPhone] = createSignal(false);
   const [startFrom, setStartFrom] = createSignal<GithubLink>();
   let lastGithub = rememberedGithub();
 
@@ -314,7 +323,12 @@ export function createAppState(conn: Connection, covered: Accessor<boolean> = ()
       }
     }),
   );
-  const isCovered = () => covered() || github() !== undefined;
+  const isCovered = () => covered() || github() !== undefined || phone();
+  const leavePages = () =>
+    batch(() => {
+      setGithubWanted();
+      setPhone(false);
+    });
 
   // Starts under way, each shown as a stand-in session and chat from the frame Send is pressed. The
   // session the core makes stays out of the lists until it takes its stand-in's place: while it is
@@ -808,13 +822,15 @@ export function createAppState(conn: Connection, covered: Accessor<boolean> = ()
     return front?.kind === "chat" ? front.id : undefined;
   });
 
-  // An alert for the watched chat marks it unread, and this marks it read again.
+  // An alert for the watched chat marks it unread, and this marks it read again once the owner is
+  // there to see it: until then the phone still shows it.
   createEffect(() => {
     const id = watched();
-    if (id !== undefined && threads.find(id)?.unread === true) markRead(id);
+    if (id !== undefined && threads.find(id)?.unread === true && activity.here()) markRead(id);
   });
 
-  // The watched chat is unread only until the core hears it was seen, which would flash its mark.
+  // The watched chat is unread only until the owner's next input or until the core hears it was
+  // seen, either of which would flash its mark.
   const unreadChat = (id: string) => id !== watched() && threads.find(id)?.unread === true;
   function unreadSession(session: Session) {
     if (!session.unread || watched() === undefined || session.id !== selectedSessionId()) return session.unread;
@@ -861,17 +877,26 @@ export function createAppState(conn: Connection, covered: Accessor<boolean> = ()
     windowFocused,
     covered: isCovered,
     github,
+    phone,
+    showPhone: (shown = true) =>
+      batch(() => {
+        if (shown) setGithubWanted();
+        setPhone(shown);
+      }),
     startFrom,
     setStartFrom: (from) => setStartFrom(from),
     reload,
 
     showGithub(view = {}) {
       const now = github();
-      setGithubWanted({
-        projectId: view.projectId ?? now?.projectId,
-        kind: view.kind ?? kindOf(view) ?? now?.kind,
-        open: view.open,
-        form: view.form,
+      batch(() => {
+        setPhone(false);
+        setGithubWanted({
+          projectId: view.projectId ?? now?.projectId,
+          kind: view.kind ?? kindOf(view) ?? now?.kind,
+          open: view.open,
+          form: view.form,
+        });
       });
     },
 
@@ -879,14 +904,14 @@ export function createAppState(conn: Connection, covered: Accessor<boolean> = ()
       try {
         const project = await change("projects", () => conn.request("project.add", { path }), projects.upsert);
         batch(() => {
-          setGithubWanted();
+          leavePages();
           setWanted({ projectId: project.id });
         });
       } catch (error) {
         const existing = error instanceof RpcFailure && error.code === "conflict" ? projects.byPath(path) : undefined;
         if (existing === undefined) throw error;
         batch(() => {
-          setGithubWanted();
+          leavePages();
           setWanted({ projectId: existing.id });
         });
       }
@@ -988,7 +1013,7 @@ export function createAppState(conn: Connection, covered: Accessor<boolean> = ()
         threads.upsert(thread);
         threads.setStatus(sessionId, { state: "ready" });
         tabMemory.show(sessionId, { kind: "chat", id: threadId });
-        setGithubWanted();
+        leavePages();
         setWanted({ projectId, sessionId });
       });
 
@@ -1130,7 +1155,7 @@ export function createAppState(conn: Connection, covered: Accessor<boolean> = ()
       const listed = threads.status(sessionId)?.state === "ready";
       if (listed && !threads.list(sessionId).some((t) => t.id === threadId)) return false;
       batch(() => {
-        setGithubWanted();
+        leavePages();
         setWanted({ projectId: session.project_id, sessionId });
         tabMemory.show(sessionId, { kind: "chat", id: threadId });
       });
@@ -1140,14 +1165,14 @@ export function createAppState(conn: Connection, covered: Accessor<boolean> = ()
     selectSession(sessionId) {
       const session = sessions.list().find((s) => s.id === sessionId);
       batch(() => {
-        setGithubWanted();
+        leavePages();
         setWanted({ projectId: session?.project_id, sessionId });
       });
     },
 
     selectProject(projectId) {
       batch(() => {
-        setGithubWanted();
+        leavePages();
         setWanted({ projectId });
       });
     },

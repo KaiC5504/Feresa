@@ -8,6 +8,7 @@ import { GithubMark } from "../github/icons";
 import { refOf } from "../github/links";
 import { groupSessions, type SessionGroups } from "../state/sessions";
 import { Icon } from "../ui/Icon";
+import { createPixelRatio } from "../ui/pixelRatio";
 import { StatusMark } from "../ui/StatusMark";
 import { finPaths } from "./fin";
 import { prefersReducedMotion } from "./panelMotion";
@@ -51,6 +52,8 @@ export function Sidebar(props: {
   action?: JSX.Element;
   /** GitHub's icon button under the brand; `selected` while the GitHub page shows. */
   github?: { selected: boolean; onOpen(): void };
+  /** The phone's icon button, after `action`; `selected` while the Phone page shows. */
+  phone?: { selected: boolean; onOpen(): void };
 }) {
   const action = children(() => props.action);
   const groups = createMemo(() => groupSessions(props.projects, props.sessions));
@@ -120,7 +123,7 @@ export function Sidebar(props: {
         Feresa
         {props.toggle}
       </div>
-      <Show when={props.github !== undefined || action() !== undefined}>
+      <Show when={props.github !== undefined || action() !== undefined || props.phone !== undefined}>
         <div class="sidebar-strip motion-piece">
           <Show when={props.github}>
             {(github) => (
@@ -136,6 +139,19 @@ export function Sidebar(props: {
             )}
           </Show>
           {action()}
+          <Show when={props.phone}>
+            {(phone) => (
+              <button
+                type="button"
+                aria-label="Phone"
+                title="Phone"
+                aria-current={phone().selected ? "page" : undefined}
+                onClick={() => phone().onOpen()}
+              >
+                <Icon name="phone" />
+              </button>
+            )}
+          </Show>
         </div>
       </Show>
       <div ref={list} class="sidebar-list motion-pieces" data-sort-list="projects">
@@ -214,21 +230,6 @@ function FinMark() {
       <path d={paths().line} />
     </svg>
   );
-}
-
-/** Device pixels per CSS pixel, kept current when the display scale changes or the window moves screens. */
-function createPixelRatio() {
-  const [ratio, setRatio] = createSignal(window.devicePixelRatio || 1);
-  let query: MediaQueryList | undefined;
-  const watch = () => {
-    query?.removeEventListener("change", watch);
-    setRatio(window.devicePixelRatio || 1);
-    query = window.matchMedia?.(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
-    query?.addEventListener("change", watch);
-  };
-  watch();
-  onCleanup(() => query?.removeEventListener("change", watch));
-  return ratio;
 }
 
 /** Whether a project's list is still easing open or shut; while it moves, it is clipped. */
