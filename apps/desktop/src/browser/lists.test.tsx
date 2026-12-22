@@ -453,7 +453,9 @@ describe("the menu and its lists", () => {
     const app = await show();
     app.menu("Clear cookies");
     const dialog = within(app.getByRole("dialog", { name: "Clear cookies?" }));
-    dialog.getByText(/signs you out there\. Clear them for example\.com only/);
+    dialog.getByText(
+      "The site will most likely ask you to sign in again. Clear them for example.com only, or for all sites?",
+    );
     expect(app.calls("clearCookies")).toEqual([]);
     fireEvent.click(dialog.getByRole("button", { name: "All sites" }));
     await settle();
@@ -931,9 +933,40 @@ describe("what is kept of a page", () => {
     app.browser.emit.state(pageState({ title: "Page a" }));
     expect(app.asked("browser.visit")).toEqual([]);
     await waitFor(() => expect(app.asked("browser.visit")).toEqual([{ url: "https://example.com/a", title: "Page a" }]));
-    app.browser.emit.state(pageState({ title: "(1) Page a" }));
-    await new Promise((resolve) => setTimeout(resolve, 600));
-    expect(app.asked("browser.visit")).toHaveLength(1);
+  });
+
+  it("a_title_that_comes_late_is_kept_without_another_visit", async () => {
+    const app = await show();
+    const visits = () => app.asked("browser.visit");
+    vi.useFakeTimers();
+    app.browser.emit.state(pageState({ loading: true }));
+    app.browser.emit.state(pageState({ title: "Loading" }));
+    await vi.advanceTimersByTimeAsync(600);
+    expect(visits()).toEqual([{ url: "https://example.com/a", title: "Loading" }]);
+    app.browser.emit.state(pageState({ title: "Page a" }));
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(visits().slice(1)).toEqual([{ url: "https://example.com/a", title: "Page a", retitles: true }]);
+
+    for (let i = 0; i < 100; i++) {
+      app.browser.emit.state(pageState({ title: `(${i}) Page a` }));
+      await vi.advanceTimersByTimeAsync(200);
+    }
+    expect(visits()).toHaveLength(3);
+    expect((visits() as { retitles?: boolean }[]).filter((it) => it.retitles !== true)).toHaveLength(1);
+  });
+
+  it("a_page_that_was_left_keeps_its_own_title", async () => {
+    const app = await show();
+    vi.useFakeTimers();
+    app.browser.emit.state(pageState({ loading: true }));
+    app.browser.emit.state(pageState({ title: "Page a" }));
+    await vi.advanceTimersByTimeAsync(600);
+    app.browser.emit.state(pageState({ url: "https://example.com/b", title: "Page b" }));
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(app.asked("browser.visit")).toEqual([
+      { url: "https://example.com/a", title: "Page a" },
+      { url: "https://example.com/b", title: "Page b" },
+    ]);
   });
 
   it("an_error_page_is_neither_kept_nor_pictured", async () => {

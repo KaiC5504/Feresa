@@ -756,7 +756,11 @@ fn error_code_github_unavailable() {
 #[test]
 fn method_browser_visit() {
     let (params, Empty {}) = method::<BrowserVisit>("method_browser_visit.json");
-    assert_eq!(params.title, "Example");
+    assert_eq!((params.title.as_str(), params.retitles), ("Example", false));
+
+    let late: BrowserVisitParams =
+        round_trip(&json!({ "url": params.url, "title": "Late", "retitles": true }));
+    assert!(late.retitles);
 }
 
 #[test]

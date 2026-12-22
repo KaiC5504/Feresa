@@ -660,7 +660,11 @@ export function createFakeConnection(seed: {
       const posted = open(draft.project_id, "issue", draft.title, draft.labels, { body: draft.body, assignees: draft.assignees });
       return saveDraft({ ...draft, state: "posted", posted, updated_ms: Date.now() });
     },
-    "browser.visit": ({ url, title }) => {
+    "browser.visit": ({ url, title, retitles }) => {
+      if (retitles) {
+        pageVisits = pageVisits.map((v) => (v.url === url ? { ...v, title } : v));
+        return {};
+      }
       if (!isKept(url)) return {};
       const visits = (pageVisits.find((v) => v.url === url)?.visits ?? 0) + 1;
       pageVisits = [{ url, title, visits, visited_ms: Date.now() }, ...pageVisits.filter((v) => v.url !== url)];

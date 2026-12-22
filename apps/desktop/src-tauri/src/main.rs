@@ -158,8 +158,9 @@ fn take_over(window: &WebviewWindow, from: Predecessor) {
         // frame it takes.
         let _ = window.show();
         let _ = window.set_focus();
-        browser::window_changed();
     }
+    // Also for one that came up behind: nothing else says that it shows now.
+    browser::window_changed();
     takeover::signal_ready(from.pid);
     let app = window.app_handle().clone();
     thread::spawn(move || {
@@ -450,6 +451,7 @@ fn main() {
                 if takeover::tell_on_focus() {
                     let _ = window.show();
                 }
+                browser::window_changed();
                 browser::window_in_front();
             }
             WindowEvent::DragDrop(event) => dropped::on_drag_drop(window, event),

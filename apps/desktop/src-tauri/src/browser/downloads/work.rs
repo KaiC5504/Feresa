@@ -14,6 +14,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_HIDDEN, FILE_SHARE_DELETE, FILE_SHARE_READ, SetFileAttributesW,
 };
 
+use super::names;
 use crate::browser::fetch::{self, Mark, Marked, PATIENCE, patiently};
 
 /// WebView2 writes straight into the file's name, so what is not whole yet stays in here.
@@ -200,7 +201,9 @@ pub fn take_left(folder: &Path, mark: Mark) -> Vec<Left> {
     all.sort();
     all.dedup();
     all.retain(|own| is_ended(own));
-    all.iter().filter_map(|own| take(own, mark)).collect()
+    all.iter()
+        .filter_map(|own| take(folder, own, mark))
+        .collect()
 }
 
 fn is_ended(own: &Path) -> bool {
@@ -212,7 +215,13 @@ fn is_ended(own: &Path) -> bool {
     })
 }
 
-fn take(own: &Path, mark: Mark) -> Option<Left> {
+/// Anybody can put a note here, by an archive that is extracted in this folder for one.
+fn is_from(folder: &Path, note: &Note) -> bool {
+    let name = note.path.file_name();
+    name.is_some_and(|name| names::is_among(&note.path, &[folder.join(name)]))
+}
+
+fn take(folder: &Path, own: &Path, mark: Mark) -> Option<Left> {
     let note = match read(own) {
         Ok(note) => note,
         Err(err) => {
@@ -222,6 +231,9 @@ fn take(own: &Path, mark: Mark) -> Option<Left> {
             return None;
         }
     };
+    if !is_from(folder, &note) {
+        return None;
+    }
     let file = there(own, &note.path);
     let size = fs::metadata(&file).ok().map(|file| file.len());
     let gone = |note, why: &str| {
@@ -239,14 +251,12 @@ fn take(own: &Path, mark: Mark) -> Option<Left> {
         remove(own);
         return None;
     }
-    if !note.whole {
-        let name = note.path.file_name().unwrap_or_default();
-        // The address that answered may be another one, so it counts as any on the internet.
-        match mark(&file, &name.to_string_lossy(), &[]) {
-            Marked::Fine if file.exists() => {}
-            Marked::Unchecked => return Some(kept(note, own, "Windows could not check it")),
-            _ => return gone(note, "Windows blocked this file."),
-        }
+    let name = note.path.file_name().unwrap_or_default();
+    // The address that answered may be another one, so it counts as any on the internet.
+    match mark(&file, &name.to_string_lossy(), &[]) {
+        Marked::Fine if file.exists() => {}
+        Marked::Unchecked => return Some(kept(note, own, "Windows could not check it")),
+        _ => return gone(note, "Windows blocked this file."),
     }
     match finish(own, &note.path) {
         Ok(path) => Some(Left {
@@ -414,13 +424,52 @@ mod tests {
     fn a_whole_file_that_cannot_be_moved_stays_for_the_next_start() {
         let folder = tempfile::tempdir().unwrap();
         let folder = folder.path();
-        let mut note = note(folder, None, true);
-        note.path = folder.join("gone").join("a.zip");
+        let note = note(folder, None, true);
         let own = left(folder, Some(&note), "file");
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(own.join("a.zip"))
+            .unwrap();
         assert!(taken(folder)[0].path.is_err());
+        drop(held);
         assert_eq!(fs::read(own.join("a.zip")).unwrap(), b"file");
-        fs::create_dir(folder.join("gone")).unwrap();
         assert_eq!(taken(folder)[0].path, Ok(note.path));
+    }
+
+    #[test]
+    fn a_note_that_leads_out_of_its_folder_moves_nothing() {
+        for leads_to in [
+            "else/a.zip",
+            "downloads/../else/a.zip",
+            "downloads/else/a.zip",
+            "downloads/..",
+        ] {
+            let place = tempfile::tempdir().unwrap();
+            let folder = place.path().join("downloads");
+            fs::create_dir_all(folder.join("else")).unwrap();
+            fs::create_dir(place.path().join("else")).unwrap();
+            let mut note = note(&folder, Some(4), true);
+            note.path = place.path().join(leads_to);
+            let own = left(&folder, Some(&note), "file");
+            assert!(taken(&folder).is_empty(), "{leads_to}");
+            assert_eq!(fs::read(own.join("a.zip")).unwrap(), b"file");
+            assert!(!place.path().join("else/a.zip").exists());
+            assert!(!folder.join("else/a.zip").exists());
+        }
+    }
+
+    #[test]
+    fn a_file_that_is_said_to_be_whole_is_checked_all_the_same() {
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path();
+        left(folder, Some(&note(folder, None, true)), "file");
+        let left = take_left(folder, |_, name, _| {
+            assert_eq!(name, "a.zip");
+            Marked::Refused
+        });
+        assert_eq!(left[0].path, Err("Windows blocked this file.".into()));
+        assert!(!folder.join("a.zip").exists());
     }
 
     #[test]

@@ -136,6 +136,9 @@ impl Pages {
             let up = self.is_on().then_some(());
             then(self, up.ok_or_else(|| "The browser stopped.".into()));
         }
+        if self.is_on() {
+            self.tell_left();
+        }
         if !self.ticking {
             self.ticking = true;
             self.tick_later();

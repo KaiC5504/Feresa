@@ -600,7 +600,7 @@ impl Pages {
         self.find_left(move |pages, _| reply.send(pages.downloads.unfinished()));
     }
 
-    /// The Feresa this one replaces has let go of its downloads.
+    /// Tells of what an ended Feresa left, and finishes its whole files.
     pub fn tell_left(&mut self) {
         self.find_left(|pages, new| {
             for download in new {

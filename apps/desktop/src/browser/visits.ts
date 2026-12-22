@@ -7,6 +7,8 @@ import { isLocal, pageOf, siteOf } from "./site";
 
 /** Long enough for a page's title to follow its address, and for a redirect to move on. */
 const VISIT_MS = 500;
+/** Many pages set their title late by script. The waits after the visit, for one write each at most. */
+const LATE_TITLE_MS = [1500, 8000];
 /** Long enough for a page to have drawn what it loads after itself. */
 const PICTURE_MS = 1500;
 const PICTURE_W = 480;
@@ -30,6 +32,22 @@ export function keepVisits(shell: BrowserShell, pages: Pages, records: Records, 
     clearTimeout(kept.get(id)?.timer);
     kept.delete(id);
   };
+  const keep = (id: string, url: string) => {
+    const waits = [VISIT_MS, ...LATE_TITLE_MS];
+    let title: string | undefined;
+    const next = () => {
+      const wait = waits.shift();
+      if (wait !== undefined) kept.set(id, { url, timer: setTimeout(write, wait) });
+    };
+    const write = () => {
+      const now = pages.of(id)?.title ?? "";
+      if (title === undefined) records.visit(url, now);
+      else if (now !== title && now !== "") records.retitle(url, now);
+      title = now;
+      next();
+    };
+    next();
+  };
 
   onCleanup(
     shell.onState(({ id, url, loading, gone, failed, icon }) => {
@@ -39,8 +57,7 @@ export function keepVisits(shell: BrowserShell, pages: Pages, records: Records, 
         void pictures.icons.keep(site, icon);
       if (kept.get(id)?.url === url) return;
       drop(id);
-      const timer = setTimeout(() => records.visit(url, pages.of(id)?.title ?? ""), VISIT_MS);
-      kept.set(id, { url, timer });
+      keep(id, url);
     }),
   );
   onCleanup(shell.onClosed(drop));

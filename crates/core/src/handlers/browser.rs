@@ -10,7 +10,13 @@ use crate::store::browser as store;
 pub(super) async fn visit(ctx: Ctx, params: BrowserVisitParams) -> Result<Empty, RpcError> {
     ctx.core
         .store
-        .call(move |db| store::visit(db, &params.url, &params.title))
+        .call(move |db| {
+            if params.retitles {
+                store::retitle(db, &params.url, &params.title)
+            } else {
+                store::visit(db, &params.url, &params.title)
+            }
+        })
         .await
         .map_err(internal)?;
     Ok(Empty {})
