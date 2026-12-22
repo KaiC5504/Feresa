@@ -1,0 +1,20 @@
+{
+  "method": "session.move",
+  "params": {
+    "session_id": "s1",
+    "device_id": "5f0c",
+    "thread_id": "t1",
+    "running": "stop",
+    "project_folder": "D:\\Repos\\Apps\\Feresa",
+    "continue_with": "Run the tests again."
+  },
+  "result": {
+    "id": "m-7d2k",
+    "session_id": "s1",
+    "thread_id": "t1",
+    "device_id": "5f0c",
+    "device": "Laptop",
+    "phase": { "type": "waiting" },
+    "left_out": []
+  }
+}

@@ -82,7 +82,7 @@ pub struct VersionLine {
     pub helper: Option<[u32; 2]>,
 }
 
-/// `feresa-core 0.1.0 (protocol 4, schema 8, helper-protocol 1-2)`; older builds leave out the
+/// `feresa-core 0.1.0 (protocol 5, schema 8, helper-protocol 1-2)`; older builds leave out the
 /// helper range, and older still the schema.
 pub fn parse_version_line(line: &str) -> Option<VersionLine> {
     let inside = line.split_once('(')?.1.trim().strip_suffix(')')?;
@@ -810,9 +810,9 @@ mod tests {
     #[test]
     fn the_version_line_gives_the_helper_range() {
         assert_eq!(
-            parse_version_line("feresa-core 0.1.0 (protocol 4, schema 8, helper-protocol 1-2)"),
+            parse_version_line("feresa-core 0.1.0 (protocol 5, schema 8, helper-protocol 1-2)"),
             Some(VersionLine {
-                protocol: 4,
+                protocol: 5,
                 schema: Some(8),
                 helper: Some([1, 2])
             })
@@ -834,7 +834,7 @@ mod tests {
             })
         );
         assert_eq!(
-            parse_version_line("feresa-core 0.1.0 (protocol 4, schema 8, helper-protocol 1)")
+            parse_version_line("feresa-core 0.1.0 (protocol 5, schema 8, helper-protocol 1)")
                 .map(|line| line.helper),
             Some(None)
         );

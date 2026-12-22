@@ -616,6 +616,19 @@ fn method_names_are_unique_and_match_the_table() {
         "draft.update",
         "draft.discard",
         "draft.post",
+        "device.list",
+        "device.pair_start",
+        "device.pair_stop",
+        "device.pair_pick",
+        "device.pair_address",
+        "device.pair_confirm",
+        "device.rename",
+        "device.unpair",
+        "session.move_check",
+        "session.move",
+        "session.move_cancel",
+        "session.take",
+        "move.list",
     ]);
     assert_eq!(unique, table);
 }
@@ -640,6 +653,8 @@ fn event_names_are_unique_and_match_the_table() {
         "terminal.removed",
         "thread.alert",
         "draft.changed",
+        "devices.changed",
+        "move.changed",
     ]);
     assert_eq!(unique, table);
 }
@@ -730,4 +745,91 @@ fn github_image_full_size() {
 fn error_code_github_unavailable() {
     let code: ErrorCode = round_trip(&json!("github_unavailable"));
     assert_eq!(code, ErrorCode::GithubUnavailable);
+}
+
+#[test]
+fn session_move() {
+    let (params, moving) = method::<SessionMove>("method_session_move.json");
+    assert_eq!(params.running, Some(MoveRunning::Stop));
+    assert_eq!(
+        params.continue_with.as_deref(),
+        Some("Run the tests again.")
+    );
+    assert_eq!(moving.device_id, params.device_id);
+    assert_eq!(moving.phase, MovePhase::Waiting);
+
+    let bare: SessionMoveParams = round_trip(&json!({ "session_id": "s1", "device_id": "5f0c" }));
+    assert_eq!(
+        (bare.thread_id, bare.running, bare.project_folder),
+        (None, None, None)
+    );
+}
+
+#[test]
+fn session_move_check() {
+    let (_, check) = method::<SessionMoveCheck>("method_session_move_check.json");
+    assert_eq!(check.problem, None);
+    let kinds: Vec<_> = check.running.iter().map(|thing| thing.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            RunningKind::Chat,
+            RunningKind::Question,
+            RunningKind::BackgroundAgent,
+            RunningKind::BackgroundCommand,
+            RunningKind::Terminal,
+            RunningKind::OtherSession,
+        ]
+    );
+    let missing = check.missing_project.expect("the project is not there");
+    assert_eq!(missing.bytes, 125_829_120);
+    assert_eq!(check.shares_folder, ["Menu tick"]);
+}
+
+#[test]
+fn devices_changed_event() {
+    let devices = event::<OnDevicesChanged>("event_devices_changed.json");
+    let online: Vec<_> = devices.devices.iter().map(|d| d.online).collect();
+    assert_eq!(online, [true, false]);
+    let pairing = devices.pairing.expect("pairing is open");
+    assert_eq!(pairing.failed, None);
+    let confirm = pairing.confirm.expect("a device is picked");
+    assert_eq!(confirm.digits, "048213");
+    assert_eq!(confirm.device, pairing.found[0]);
+}
+
+#[test]
+fn move_changed_event() {
+    let moving = event::<OnMoveChanged>("event_move_changed.json");
+    assert_eq!(
+        moving.phase,
+        MovePhase::Sending {
+            sent: 88_080_384,
+            total: 125_829_120,
+        }
+    );
+    assert_eq!(moving.thread_id, None);
+
+    let failed: MovePhase = round_trip(&json!({ "type": "failed", "why": "Laptop went away." }));
+    assert!(matches!(failed, MovePhase::Failed { .. }));
+    let handing: MovePhase = round_trip(&json!({ "type": "handing_over" }));
+    assert_eq!(handing, MovePhase::HandingOver);
+}
+
+#[test]
+fn session_moved_to_another_device() {
+    let session: Session = golden("session_moved.json");
+    assert_eq!(
+        session.place,
+        SessionPlace::Moved {
+            device_id: DeviceId("5f0c".into()),
+            device: "Laptop".into(),
+        }
+    );
+}
+
+#[test]
+fn a_session_without_place_reads_as_here() {
+    let session: Session = golden("session_with_links.json");
+    assert_eq!(session.place, SessionPlace::Here);
 }

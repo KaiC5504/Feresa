@@ -1,6 +1,6 @@
 use anyhow::Context;
 use feresa_protocol::{
-    GithubLink, ProjectId, Session, SessionId, SessionStatus, ThreadStatus, Worktree,
+    GithubLink, ProjectId, Session, SessionId, SessionPlace, SessionStatus, ThreadStatus, Worktree,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::de::DeserializeOwned;
@@ -117,6 +117,7 @@ pub fn create(
         issue: None,
         more_issues: Vec::new(),
         pull: None,
+        place: SessionPlace::Here,
         created_ms: now,
         updated_ms: now,
     };
@@ -377,6 +378,7 @@ fn from_row(row: &Row) -> rusqlite::Result<Session> {
         issue: from_json(row, 15)?,
         more_issues: from_json(row, 18)?.unwrap_or_default(),
         pull: from_json(row, 16)?,
+        place: SessionPlace::Here,
         created_ms: row.get(9)?,
         updated_ms: row.get(10)?,
     })

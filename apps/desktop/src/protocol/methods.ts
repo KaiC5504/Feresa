@@ -6,6 +6,12 @@ import type { ChangesDiscardParams } from "./ChangesDiscardParams";
 import type { ChangesListParams } from "./ChangesListParams";
 import type { ContextReport } from "./ContextReport";
 import type { DeleteCheck } from "./DeleteCheck";
+import type { DevicePairAddressParams } from "./DevicePairAddressParams";
+import type { DevicePairConfirmParams } from "./DevicePairConfirmParams";
+import type { DevicePairPickParams } from "./DevicePairPickParams";
+import type { DeviceRenameParams } from "./DeviceRenameParams";
+import type { DeviceUnpairParams } from "./DeviceUnpairParams";
+import type { Devices } from "./Devices";
 import type { DraftCreateParams } from "./DraftCreateParams";
 import type { DraftIdParams } from "./DraftIdParams";
 import type { DraftUpdateParams } from "./DraftUpdateParams";
@@ -40,6 +46,8 @@ import type { ImageGetParams } from "./ImageGetParams";
 import type { ImageInput } from "./ImageInput";
 import type { IssueDraft } from "./IssueDraft";
 import type { Item } from "./Item";
+import type { Move } from "./Move";
+import type { MoveCheck } from "./MoveCheck";
 import type { PlanAnswerParams } from "./PlanAnswerParams";
 import type { PrPreview } from "./PrPreview";
 import type { Project } from "./Project";
@@ -56,8 +64,12 @@ import type { SessionCreateParams } from "./SessionCreateParams";
 import type { SessionDeleteCheckParams } from "./SessionDeleteCheckParams";
 import type { SessionDeleteParams } from "./SessionDeleteParams";
 import type { SessionListParams } from "./SessionListParams";
+import type { SessionMoveCancelParams } from "./SessionMoveCancelParams";
+import type { SessionMoveCheckParams } from "./SessionMoveCheckParams";
+import type { SessionMoveParams } from "./SessionMoveParams";
 import type { SessionRemoved } from "./SessionRemoved";
 import type { SessionReorderParams } from "./SessionReorderParams";
+import type { SessionTakeParams } from "./SessionTakeParams";
 import type { SessionUpdateParams } from "./SessionUpdateParams";
 import type { SlashCommand } from "./SlashCommand";
 import type { Terminal } from "./Terminal";
@@ -95,7 +107,7 @@ import type { ThreadStopParams } from "./ThreadStopParams";
 import type { ThreadStopTaskParams } from "./ThreadStopTaskParams";
 import type { WrittenIssue } from "./WrittenIssue";
 
-export const PROTOCOL_VERSION = 4;
+export const PROTOCOL_VERSION = 5;
 
 export interface Methods {
   "hello": { params: HelloParams; result: HelloResult };
@@ -168,6 +180,19 @@ export interface Methods {
   "draft.update": { params: DraftUpdateParams; result: IssueDraft };
   "draft.discard": { params: DraftIdParams; result: IssueDraft };
   "draft.post": { params: DraftIdParams; result: IssueDraft };
+  "device.list": { params: Empty; result: Devices };
+  "device.pair_start": { params: Empty; result: Devices };
+  "device.pair_stop": { params: Empty; result: Devices };
+  "device.pair_pick": { params: DevicePairPickParams; result: Empty };
+  "device.pair_address": { params: DevicePairAddressParams; result: Empty };
+  "device.pair_confirm": { params: DevicePairConfirmParams; result: Empty };
+  "device.rename": { params: DeviceRenameParams; result: Empty };
+  "device.unpair": { params: DeviceUnpairParams; result: Empty };
+  "session.move_check": { params: SessionMoveCheckParams; result: MoveCheck };
+  "session.move": { params: SessionMoveParams; result: Move };
+  "session.move_cancel": { params: SessionMoveCancelParams; result: Empty };
+  "session.take": { params: SessionTakeParams; result: Session };
+  "move.list": { params: Empty; result: Array<Move> };
 }
 
 export interface Events {
@@ -182,4 +207,6 @@ export interface Events {
   "terminal.removed": TerminalRemoved;
   "thread.alert": ThreadAlert;
   "draft.changed": IssueDraft;
+  "devices.changed": Devices;
+  "move.changed": Move;
 }

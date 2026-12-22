@@ -2,15 +2,18 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use ts_rs::TS;
 
 use crate::{
-    AgentKind, Changes, ContextReport, Decision, DeleteCheck, DraftCreateParams, DraftIdParams,
-    DraftUpdateParams, FileAttachment, FileDiff, GithubComment, GithubCommentParams, GithubCounts,
-    GithubCreateIssueParams, GithubCreatePrParams, GithubImageParams, GithubIssue,
-    GithubItemParams, GithubLink, GithubListParams, GithubMeta, GithubPage, GithubPrPreviewParams,
-    GithubProjectParams, GithubPull, GithubSetStateParams, GithubStatus, GithubSummary,
-    GithubSummaryParams, GithubWriteIssueParams, GithubWriteIssueStopParams, IssueDraft, Item,
-    ItemId, PrPreview, Project, ProjectId, Session, SessionId, SlashCommand, Terminal,
-    TerminalAttach, TerminalId, TerminalOutput, TerminalRemoved, Thread, ThreadAlert, ThreadEvent,
-    ThreadId, ThreadMeta, WrittenIssue,
+    AgentKind, Changes, ContextReport, Decision, DeleteCheck, DevicePairAddressParams,
+    DevicePairConfirmParams, DevicePairPickParams, DeviceRenameParams, DeviceUnpairParams, Devices,
+    DraftCreateParams, DraftIdParams, DraftUpdateParams, FileAttachment, FileDiff, GithubComment,
+    GithubCommentParams, GithubCounts, GithubCreateIssueParams, GithubCreatePrParams,
+    GithubImageParams, GithubIssue, GithubItemParams, GithubLink, GithubListParams, GithubMeta,
+    GithubPage, GithubPrPreviewParams, GithubProjectParams, GithubPull, GithubSetStateParams,
+    GithubStatus, GithubSummary, GithubSummaryParams, GithubWriteIssueParams,
+    GithubWriteIssueStopParams, IssueDraft, Item, ItemId, Move, MoveCheck, PrPreview, Project,
+    ProjectId, Session, SessionId, SessionMoveCancelParams, SessionMoveCheckParams,
+    SessionMoveParams, SessionTakeParams, SlashCommand, Terminal, TerminalAttach, TerminalId,
+    TerminalOutput, TerminalRemoved, Thread, ThreadAlert, ThreadEvent, ThreadId, ThreadMeta,
+    WrittenIssue,
 };
 
 pub trait Method {
@@ -580,6 +583,29 @@ methods! {
     DraftDiscard = "draft.discard": DraftIdParams => IssueDraft;
     /// Posts the draft as it is now, edits included.
     DraftPost = "draft.post": DraftIdParams => IssueDraft;
+    DeviceList = "device.list": Empty => Devices;
+    /// Looks for other devices for two minutes. The first one ever opens the link on the network.
+    DevicePairStart = "device.pair_start": Empty => Devices;
+    DevicePairStop = "device.pair_stop": Empty => Devices;
+    /// Agrees on the digits with a device in the pairing's `found`.
+    DevicePairPick = "device.pair_pick": DevicePairPickParams => Empty;
+    /// As `device.pair_pick`, for a device the search does not find.
+    DevicePairAddress = "device.pair_address": DevicePairAddressParams => Empty;
+    /// Pairs once both devices have said `same`; a no on either ends the try.
+    DevicePairConfirm = "device.pair_confirm": DevicePairConfirmParams => Empty;
+    DeviceRename = "device.rename": DeviceRenameParams => Empty;
+    /// Refused while a session moves to or from the device.
+    DeviceUnpair = "device.unpair": DeviceUnpairParams => Empty;
+    /// Stops nothing.
+    SessionMoveCheck = "session.move_check": SessionMoveCheckParams => MoveCheck;
+    /// Answers before the move has run; `move.changed` follows it. While the check still has
+    /// something the params leave open, answers `bad_request` naming it.
+    SessionMove = "session.move": SessionMoveParams => Move;
+    /// Only while the move is `waiting`; any later answers `conflict`.
+    SessionMoveCancel = "session.move_cancel": SessionMoveCancelParams => Empty;
+    /// Makes a moved or arriving session run here, though the other device may have it too.
+    SessionTake = "session.take": SessionTakeParams => Session;
+    MoveList = "move.list": Empty => Vec<Move>;
 }
 
 pub(crate) trait EventVisitor {
@@ -624,4 +650,6 @@ events! {
     OnTerminalRemoved = "terminal.removed": TerminalRemoved;
     OnThreadAlert = "thread.alert": ThreadAlert;
     OnDraftChanged = "draft.changed": IssueDraft;
+    OnDevicesChanged = "devices.changed": Devices;
+    OnMoveChanged = "move.changed": Move;
 }

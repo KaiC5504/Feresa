@@ -45,7 +45,7 @@ try {
 $core = Join-Path $built 'feresa-core.exe'
 $desktop = Join-Path $built 'feresa.exe'
 $helper = Join-Path $built 'feresa-helper.exe'
-# "feresa-core 0.1.0 (protocol 4, schema 8, helper-protocol 1-2)"; older cores leave out the helper range.
+# "feresa-core 0.1.0 (protocol 5, schema 8, helper-protocol 1-2)"; older cores leave out the helper range.
 $version = & $core --version
 if ($version -notmatch '^feresa-core (\S+) \(protocol (\d+), schema (\d+)(?:, helper-protocol (\d+)-(\d+))?\)') { throw "Unexpected version line from feresa-core: $version" }
 $line = $Matches.Clone()

@@ -853,6 +853,7 @@ mod tests {
             issue: None,
             more_issues: Vec::new(),
             pull: None,
+            place: feresa_protocol::SessionPlace::Here,
             created_ms: 0,
             updated_ms: 0,
         }

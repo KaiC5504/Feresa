@@ -1,0 +1,16 @@
+{
+  "method": "session.move_check",
+  "params": { "session_id": "s1", "device_id": "5f0c", "thread_id": "t1" },
+  "result": {
+    "running": [
+      { "kind": "chat", "name": "Review the diff", "can_wait": true, "can_stop": true },
+      { "kind": "question", "name": "Fix the login", "can_wait": false, "can_stop": true },
+      { "kind": "background_agent", "name": "Find the callers", "can_wait": true, "can_stop": true },
+      { "kind": "background_command", "name": "npm run dev", "can_wait": true, "can_stop": true },
+      { "kind": "terminal", "name": "Terminal 2", "can_wait": false, "can_stop": true },
+      { "kind": "other_session", "name": "Menu tick", "can_wait": true, "can_stop": false }
+    ],
+    "missing_project": { "bytes": 125829120, "folder": "D:\\Repos\\Apps\\Feresa" },
+    "shares_folder": ["Menu tick"]
+  }
+}
