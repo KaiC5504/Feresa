@@ -14,13 +14,14 @@ pub enum Refused {
     Missing,
     /// It was posted or discarded already.
     Closed(DraftState),
-    /// Its session runs on another device now, and the draft with it.
-    Moved,
+    /// Another device owns its session, and the draft with it.
+    Elsewhere,
 }
 
-/// Whether the session of the draft's thread was moved to another device.
-const MOVED: &str = "EXISTS (SELECT 1 FROM threads t JOIN sessions s ON s.id = t.session_id
-    WHERE t.id = drafts.thread_id AND json_extract(s.place_json, '$.type') = 'moved')";
+/// Whether another device owns the session of the draft's thread: it was moved there, or is on
+/// its way back without a go yet.
+const ELSEWHERE: &str = "EXISTS (SELECT 1 FROM threads t JOIN sessions s ON s.id = t.session_id
+    WHERE t.id = drafts.thread_id AND json_extract(s.place_json, '$.type') IN ('moved', 'arriving'))";
 
 /// A draft in the project of the thread's session. `None` when there is no such thread.
 pub fn create(db: &Connection, new: DraftCreateParams) -> anyhow::Result<Option<IssueDraft>> {
@@ -80,11 +81,12 @@ pub fn get(db: &Connection, id: &str) -> anyhow::Result<Option<IssueDraft>> {
     Ok(json.as_deref().map(serde_json::from_str).transpose()?)
 }
 
-/// The project's drafts still in state `draft`, oldest first, without those of moved sessions.
+/// The project's drafts still in state `draft`, oldest first, without those of sessions
+/// another device owns.
 pub fn list(db: &Connection, project_id: &ProjectId) -> anyhow::Result<Vec<IssueDraft>> {
     let mut statement = db.prepare_cached(&format!(
         "SELECT json FROM drafts
-         WHERE project_id = ?1 AND json_extract(json, '$.state') = 'draft' AND NOT {MOVED}
+         WHERE project_id = ?1 AND json_extract(json, '$.state') = 'draft' AND NOT {ELSEWHERE}
          ORDER BY created_ms, rowid"
     ))?;
     let rows = statement
@@ -95,30 +97,30 @@ pub fn list(db: &Connection, project_id: &ProjectId) -> anyhow::Result<Vec<Issue
         .collect()
 }
 
-/// The draft while it is still in state `draft` and its session was not moved.
+/// The draft while it is still in state `draft` and no other device owns its session.
 pub fn open(db: &Connection, id: &str) -> anyhow::Result<Result<IssueDraft, Refused>> {
     Ok(match get(db, id)? {
         None => Err(Refused::Missing),
         Some(draft) if draft.state != DraftState::Draft => Err(Refused::Closed(draft.state)),
-        Some(_) if moved(db, id)? => Err(Refused::Moved),
+        Some(_) if elsewhere(db, id)? => Err(Refused::Elsewhere),
         Some(draft) => Ok(draft),
     })
 }
 
-fn moved(db: &Connection, id: &str) -> anyhow::Result<bool> {
+fn elsewhere(db: &Connection, id: &str) -> anyhow::Result<bool> {
     Ok(db.query_row(
-        &format!("SELECT {MOVED} FROM drafts WHERE id = ?1"),
+        &format!("SELECT {ELSEWHERE} FROM drafts WHERE id = ?1"),
         [id],
         |row| row.get(0),
     )?)
 }
 
-/// Removes the drafts of a session that was moved; one that runs here keeps its own.
-pub(super) fn remove_moved(db: &Connection, session: &SessionId) -> anyhow::Result<()> {
+/// Removes the session's drafts when another device owns it; otherwise they outlive it.
+pub(super) fn remove_elsewhere(db: &Connection, session: &SessionId) -> anyhow::Result<()> {
     db.execute(
         &format!(
             "DELETE FROM drafts
-             WHERE thread_id IN (SELECT id FROM threads WHERE session_id = ?1) AND {MOVED}"
+             WHERE thread_id IN (SELECT id FROM threads WHERE session_id = ?1) AND {ELSEWHERE}"
         ),
         [&session.0],
     )?;
@@ -227,6 +229,17 @@ mod tests {
         (thread, draft)
     }
 
+    fn owned_by_laptop() -> [SessionPlace; 2] {
+        let (device_id, device) = (DeviceId("ab12".into()), "Laptop".to_owned());
+        [
+            SessionPlace::Moved {
+                device_id: device_id.clone(),
+                device: device.clone(),
+            },
+            SessionPlace::Arriving { device_id, device },
+        ]
+    }
+
     #[test]
     fn a_moved_sessions_drafts_are_not_listed() {
         let mut db = testing::db();
@@ -241,15 +254,16 @@ mod tests {
             std::slice::from_ref(&draft)
         );
 
-        let moved = SessionPlace::Moved {
-            device_id: DeviceId("ab12".into()),
-            device: "Laptop".into(),
-        };
-        sessions::set_place(&db, &session.id, &moved, 2).unwrap();
-        assert!(list(&db, &session.project_id).unwrap().is_empty());
-        assert_eq!(open(&db, &draft.id).unwrap(), Err(Refused::Moved));
-        assert_eq!(discard(&db, &draft.id).unwrap(), Err(Refused::Moved));
-        assert_eq!(get(&db, &draft.id).unwrap(), Some(draft.clone()));
+        for place in owned_by_laptop() {
+            sessions::set_place(&db, &session.id, &place, 2).unwrap();
+            assert!(
+                list(&db, &session.project_id).unwrap().is_empty(),
+                "{place:?}"
+            );
+            assert_eq!(open(&db, &draft.id).unwrap(), Err(Refused::Elsewhere));
+            assert_eq!(discard(&db, &draft.id).unwrap(), Err(Refused::Elsewhere));
+            assert_eq!(get(&db, &draft.id).unwrap(), Some(draft.clone()));
+        }
 
         sessions::set_place(&db, &session.id, &SessionPlace::Here, 3).unwrap();
         assert_eq!(
@@ -262,19 +276,20 @@ mod tests {
     #[test]
     fn deleting_a_moved_session_does_not_bring_its_drafts_back() {
         let mut db = testing::db();
-        let (kept, moved) = (testing::session(&db), testing::session(&db));
+        let kept = testing::session(&db);
         let (_, kept_draft) = draft_in(&mut db, &kept);
-        let (_, moved_draft) = draft_in(&mut db, &moved);
-        let place = SessionPlace::Moved {
-            device_id: DeviceId("ab12".into()),
-            device: "Laptop".into(),
-        };
-        sessions::set_place(&db, &moved.id, &place, 1).unwrap();
-        assert!(sessions::delete(&mut db, &moved.id).unwrap());
+        for place in owned_by_laptop() {
+            let session = testing::session(&db);
+            let (_, draft) = draft_in(&mut db, &session);
+            sessions::set_place(&db, &session.id, &place, 1).unwrap();
+            assert!(sessions::delete(&mut db, &session.id).unwrap());
+            assert!(
+                list(&db, &session.project_id).unwrap().is_empty(),
+                "{place:?}"
+            );
+            assert_eq!(open(&db, &draft.id).unwrap(), Err(Refused::Missing));
+        }
         assert!(sessions::delete(&mut db, &kept.id).unwrap());
-
-        assert!(list(&db, &moved.project_id).unwrap().is_empty());
-        assert_eq!(open(&db, &moved_draft.id).unwrap(), Err(Refused::Missing));
         assert_eq!(list(&db, &kept.project_id).unwrap(), [kept_draft]);
     }
 

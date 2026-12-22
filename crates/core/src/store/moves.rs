@@ -51,13 +51,21 @@ pub struct MoveRow {
     pub plan: serde_json::Value,
 }
 
-/// Adds the attempt, or updates how far it has come and its plan; the rest of it never changes.
+/// Adds the attempt, or updates how far it has come and its plan. Refused, changing nothing, when
+/// that would take back a hand-over, reopen an attempt that came to an end, or write over another
+/// attempt that has the same id.
 pub fn save(db: &Connection, row: &MoveRow) -> anyhow::Result<()> {
-    db.execute(
+    let [done, cancelled, live, undone] = ENDS;
+    let changed = db.execute(
         "INSERT INTO moves (id, session_id, outgoing, device_id, state, json, created_ms, updated_ms)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
          ON CONFLICT (id) DO UPDATE SET state = excluded.state, json = excluded.json,
-             updated_ms = excluded.updated_ms",
+             updated_ms = excluded.updated_ms
+         WHERE session_id = excluded.session_id AND outgoing = excluded.outgoing
+             AND device_id = excluded.device_id
+             AND (state = excluded.state
+                 OR (state = ?8 AND excluded.state = ?9)
+                 OR state NOT IN (?8, ?9, ?10, ?11, ?12))",
         params![
             row.id.0,
             row.session_id.0,
@@ -65,9 +73,20 @@ pub fn save(db: &Connection, row: &MoveRow) -> anyhow::Result<()> {
             row.device_id.0,
             sql_name(&row.state)?,
             serde_json::to_string(&row.plan)?,
-            now_ms()
+            now_ms(),
+            sql_name(&MoveState::Moved)?,
+            sql_name(&done)?,
+            sql_name(&cancelled)?,
+            sql_name(&live)?,
+            sql_name(&undone)?
         ],
     )?;
+    ensure!(
+        changed == 1,
+        "move {} cannot become {:?}: it was handed over, has ended, or is another move",
+        row.id.0,
+        row.state
+    );
     Ok(())
 }
 
@@ -218,6 +237,85 @@ mod tests {
         assert_eq!(get(&db, &MoveId("other".into())).unwrap(), None);
     }
 
+    /// Saves `row` over what is stored, which must refuse it and stay as it was.
+    fn refuses(db: &Connection, row: &MoveRow) {
+        let stored = get(db, &row.id).unwrap();
+        assert!(save(db, row).is_err(), "{row:?} over {stored:?}");
+        assert_eq!(get(db, &row.id).unwrap(), stored);
+    }
+
+    #[test]
+    fn a_late_save_cannot_undo_a_hand_over_or_reopen_an_end() {
+        use MoveState::*;
+        let mut db = testing::db();
+        let mut row = ready_to_hand_over(&db);
+        let late = row.clone();
+        hand_over(&mut db, &row.id).unwrap();
+        refuses(&db, &late);
+        for state in [Waiting, Closing, Sending, Cancelled, Undone] {
+            row.state = state;
+            refuses(&db, &row);
+        }
+
+        row.state = Moved;
+        row.plan = json!({"asked": 2});
+        save(&db, &row).unwrap();
+        assert_eq!(get(&db, &row.id).unwrap(), Some(row.clone()));
+        row.state = Done;
+        save(&db, &row).unwrap();
+
+        for end in ENDS {
+            let mut row = MoveRow {
+                id: MoveId(format!("{end:?}")),
+                state: end,
+                ..row.clone()
+            };
+            save(&db, &row).unwrap();
+            row.plan = json!({"asked": 3});
+            save(&db, &row).unwrap();
+            assert_eq!(get(&db, &row.id).unwrap(), Some(row.clone()));
+            for state in [Installing, Moved, Ready, Done, Cancelled, Live, Undone] {
+                if state != end {
+                    row.state = state;
+                    refuses(&db, &row);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_reused_id_changes_no_other_move() {
+        let db = testing::db();
+        let stored = row("m", &SessionId("s".into()), true, MoveState::Sending);
+        save(&db, &stored).unwrap();
+        let later = MoveRow {
+            state: MoveState::Installing,
+            ..stored
+        };
+        refuses(
+            &db,
+            &MoveRow {
+                session_id: SessionId("other".into()),
+                ..later.clone()
+            },
+        );
+        refuses(
+            &db,
+            &MoveRow {
+                outgoing: false,
+                ..later.clone()
+            },
+        );
+        refuses(
+            &db,
+            &MoveRow {
+                device_id: DeviceId("cd34".into()),
+                ..later.clone()
+            },
+        );
+        save(&db, &later).unwrap();
+    }
+
     #[test]
     fn unfinished_leaves_out_every_end() {
         use MoveState::*;
@@ -336,10 +434,7 @@ mod tests {
             );
         };
         for state in [Waiting, Closing, Sending, Moved, Done, Cancelled] {
-            let row = MoveRow {
-                state,
-                ..ready.clone()
-            };
+            let row = row(&format!("{state:?}"), &ready.session_id, true, state);
             save(&db, &row).unwrap();
             refused(&mut db, &row, &to_laptop());
         }
@@ -347,7 +442,6 @@ mod tests {
         save(&db, &incoming).unwrap();
         refused(&mut db, &incoming, &to_laptop());
 
-        save(&db, &ready).unwrap();
         sessions::set_place(&db, &ready.session_id, &SessionPlace::Here, 4).unwrap();
         refused(&mut db, &ready, &SessionPlace::Here);
         assert!(hand_over(&mut db, &MoveId("other".into())).is_err());

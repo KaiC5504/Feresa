@@ -353,8 +353,8 @@ pub fn reorder(db: &mut Connection, ids: &[SessionId]) -> anyhow::Result<Option<
 /// `false` when there is no such session. Its threads go with it.
 pub fn delete(db: &mut Connection, id: &SessionId) -> anyhow::Result<bool> {
     let tx = db.transaction()?;
-    // Without their thread, drafts the other device has now would be listed here again.
-    drafts::remove_moved(&tx, id)?;
+    // Without their thread, drafts another device owns would be listed here again.
+    drafts::remove_elsewhere(&tx, id)?;
     let deleted = tx.execute("DELETE FROM sessions WHERE id = ?1", [&id.0])? == 1;
     tx.commit()?;
     Ok(deleted)
