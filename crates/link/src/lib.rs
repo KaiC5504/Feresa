@@ -88,9 +88,11 @@ pub enum LinkEvent {
         id: PeerId,
         name: String,
     },
+    /// It closed pairing or went away, or pairing closed here.
     Lost(PeerId),
     /// A paired device can be reached, and has this one paired too.
     Online(PeerId),
+    /// It went away, or either side unpaired the other.
     Offline(PeerId),
 }
 
@@ -107,18 +109,19 @@ pub trait Link: Send + Sync {
     fn addresses(&self) -> Vec<SocketAddr>;
 
     /// Replaces the whole list, each with its last known addresses. Leaving a device out closes
-    /// its connection and every stream on it.
+    /// its connection and every stream on it, but not its pairing streams.
     fn set_paired(&self, peers: Vec<(PeerId, Vec<SocketAddr>)>);
 
     /// Announces this device by name and accepts strangers, for pairing only. Closing it does
     /// not end a pairing stream that is already open.
     fn set_pairing(&self, open: bool);
 
-    /// Fails when `to` is out of reach or either side has not paired the other, and then `to`
-    /// hears nothing of it.
+    /// The stream reaches `to` without waiting for the first bytes written here. Fails when `to`
+    /// is out of reach or either side has not paired the other, and then `to` hears nothing of
+    /// it. Can wait long on a device that stopped answering, so callers set their own limit.
     fn open(&self, to: PeerId) -> BoxFuture<'static, io::Result<Stream>>;
 
-    /// Fails unless `to` has pairing open.
+    /// As `open`, but fails unless `to` has pairing open, paired or not.
     fn open_pairing(&self, to: PeerTarget) -> BoxFuture<'static, io::Result<(PeerId, Stream)>>;
 
     /// Ends every stream, and then the events.

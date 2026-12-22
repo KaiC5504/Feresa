@@ -1,5 +1,5 @@
-//! A network inside one process, for tests, that can be cut and can lose replies. It uses no
-//! timers, so paused tokio time works over it.
+//! A network inside one process, for tests, that can be cut, stall and lose replies. It uses
+//! no timers, so paused tokio time works over it.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{self, ErrorKind};
@@ -28,10 +28,13 @@ pub struct Network(Arc<Mutex<State>>);
 struct State {
     devices: BTreeMap<PeerId, Device>,
     cut: BTreeSet<Pair>,
+    stalled: BTreeSet<Pair>,
     online: BTreeSet<Pair>,
     found: BTreeSet<Pair>,
     connections: Vec<Connection>,
-    replies_to_drop: HashMap<PeerId, usize>,
+    replies_to_drop: HashMap<PeerId, Losses>,
+    /// Told of every change, for the opens that wait out a stall.
+    settled: watch::Sender<()>,
     last_start: u16,
     last_connection: u64,
 }
@@ -45,12 +48,18 @@ struct Device {
     events: mpsc::Sender<LinkEvent>,
 }
 
-/// One open stream. Dropping `alive` breaks both of its ends.
+struct Losses {
+    after: usize,
+    left: usize,
+}
+
+/// One open stream. Dropping `stalled` breaks both of its ends.
 struct Connection {
     id: u64,
     between: Pair,
     pairing: bool,
-    alive: watch::Sender<()>,
+    lost_reply: bool,
+    stalled: watch::Sender<bool>,
 }
 
 /// Two devices, whichever way round they were given.
@@ -76,16 +85,29 @@ impl Network {
         state.settle();
     }
 
-    pub fn heal(&self, a: PeerId, b: PeerId) {
+    /// Holds back everything between the two until `heal`, as when one goes to sleep: reads and
+    /// opens wait, and nothing fails or is announced. `cut`, unpairing and closing still show at
+    /// once.
+    pub fn stall(&self, a: PeerId, b: PeerId) {
         let mut state = self.state();
-        state.cut.remove(&Pair::new(a, b));
+        state.stalled.insert(Pair::new(a, b));
         state.settle();
     }
 
-    /// Loses the next `n` replies of `from`: what it writes on a stream another device opened.
-    /// The stream breaks for the asker once the reply is written, and `from` is not told.
-    pub fn drop_replies(&self, from: PeerId, n: usize) {
-        self.state().replies_to_drop.insert(from, n);
+    /// Ends a cut or a stall. What was written during a stall arrives.
+    pub fn heal(&self, a: PeerId, b: PeerId) {
+        let mut state = self.state();
+        state.cut.remove(&Pair::new(a, b));
+        state.stalled.remove(&Pair::new(a, b));
+        state.settle();
+    }
+
+    /// Lets the next `after` replies of `from` through and loses the `n` that follow. A reply is
+    /// all it writes on one stream another device opened, counted at the first write. The stream
+    /// then breaks for the asker, and `from` is not told.
+    pub fn drop_replies(&self, from: PeerId, after: usize, n: usize) {
+        let losses = Losses { after, left: n };
+        self.state().replies_to_drop.insert(from, losses);
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -93,13 +115,31 @@ impl Network {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn connect(
-        &self,
+    async fn connect(
+        self,
         from: PeerId,
         start: u16,
         to: PeerTarget,
         pairing: bool,
     ) -> io::Result<(PeerId, Stream)> {
+        let mut settled = self.state().settled.subscribe();
+        loop {
+            if let Some(connected) = self.try_connect(from, start, to, pairing)? {
+                return Ok(connected);
+            }
+            // The sender is in the state `self` keeps alive, so this cannot fail.
+            let _ = settled.changed().await;
+        }
+    }
+
+    /// `None` while the network between the two is stalled.
+    fn try_connect(
+        &self,
+        from: PeerId,
+        start: u16,
+        to: PeerTarget,
+        pairing: bool,
+    ) -> io::Result<Option<(PeerId, Stream)>> {
         let mut state = self.state();
         if !state.is_running(from, start) {
             return Err(io::Error::new(
@@ -109,10 +149,17 @@ impl Network {
         }
         let to = state.reach(from, to)?;
         let between = Pair::new(from, to);
+        if !pairing && !state.devices[&from].paired.contains(&to) {
+            return Err(refused());
+        }
+        if state.stalled.contains(&between) {
+            return Ok(None);
+        }
+        let there = &state.devices[&to];
         let accepted = if pairing {
-            state.devices[&to].pairing
+            there.pairing
         } else {
-            state.online.contains(&between)
+            there.paired.contains(&from)
         };
         if !accepted {
             return Err(refused());
@@ -120,18 +167,18 @@ impl Network {
 
         state.last_connection += 1;
         let id = state.last_connection;
-        let alive = watch::Sender::new(());
+        let stalled = watch::Sender::new(false);
         let (our_send, their_recv) = duplex(BUFFER);
         let (their_send, our_recv) = duplex(BUFFER);
         let stream = |send, recv, reply| Stream {
             send: Box::new(SendEnd {
                 pipe: send,
-                broken: Broken::new(&alive),
+                line: Line::new(&stalled),
                 reply,
             }),
             recv: Box::new(RecvEnd {
                 pipe: recv,
-                broken: Broken::new(&alive),
+                line: Line::new(&stalled),
             }),
         };
         let ours = stream(our_send, our_recv, Reply::Goes);
@@ -156,24 +203,32 @@ impl Network {
         if !state.devices[&to].tell(LinkEvent::Incoming(incoming)) {
             return Err(refused());
         }
-        state.connections.retain(|open| !open.alive.is_closed());
+        state.connections.retain(|open| !open.stalled.is_closed());
         state.connections.push(Connection {
             id,
             between,
             pairing,
-            alive,
+            lost_reply: false,
+            stalled,
         });
-        Ok((to, ours))
+        Ok(Some((to, ours)))
     }
 
     /// Whether the reply `from` is about to write is one to lose, breaking its stream if so.
     fn loses_reply(&self, from: PeerId, connection: u64) -> bool {
         let mut state = self.state();
         match state.replies_to_drop.get_mut(&from) {
-            Some(left) if *left > 0 => *left -= 1,
-            _ => return false,
+            Some(Losses { after: 0, left }) if *left > 0 => *left -= 1,
+            Some(Losses { after, .. }) => {
+                *after = after.saturating_sub(1);
+                return false;
+            }
+            None => return false,
         }
-        state.connections.retain(|open| open.id != connection);
+        if let Some(open) = state.connections.iter_mut().find(|it| it.id == connection) {
+            open.lost_reply = true;
+        }
+        state.settle();
         true
     }
 }
@@ -252,10 +307,16 @@ impl State {
                 if self.cut.contains(&pair) {
                     continue;
                 }
-                if device_a.paired.contains(b) && device_b.paired.contains(a) {
+                // Neither side can learn anything new of the other over a stalled network.
+                let stalled = self.stalled.contains(&pair);
+                if device_a.paired.contains(b)
+                    && device_b.paired.contains(a)
+                    && (!stalled || self.online.contains(&pair))
+                {
                     online.insert(pair);
                 }
-                if device_a.pairing && device_b.pairing {
+                if device_a.pairing && device_b.pairing && (!stalled || self.found.contains(&pair))
+                {
                     found.insert(pair);
                 }
             }
@@ -279,6 +340,12 @@ impl State {
 
         self.connections.retain(|open| {
             let Pair(a, b) = open.between;
+            let stalled = self.stalled.contains(&open.between);
+            open.stalled
+                .send_if_modified(|was| std::mem::replace(was, stalled) != stalled);
+            if open.lost_reply && !stalled {
+                return false;
+            }
             if open.pairing {
                 let both_run = self.devices.contains_key(&a) && self.devices.contains_key(&b);
                 both_run && !self.cut.contains(&open.between)
@@ -288,6 +355,7 @@ impl State {
         });
         self.online = online;
         self.found = found;
+        self.settled.send_replace(());
     }
 }
 
@@ -297,6 +365,8 @@ impl Device {
         match self.events.try_send(event) {
             Ok(()) => true,
             Err(TrySendError::Closed(_)) => false,
+            // A second panic, in a link's `Drop`, would abort and hide the first.
+            Err(TrySendError::Full(_)) if std::thread::panicking() => false,
             Err(TrySendError::Full(_)) => {
                 panic!("{} left {EVENTS} link events unread", self.name)
             }
@@ -350,7 +420,8 @@ impl Link for MemoryLink {
     fn open(&self, to: PeerId) -> BoxFuture<'static, io::Result<Stream>> {
         let (network, from, start) = (self.network.clone(), self.id, self.start);
         async move {
-            let (_, stream) = network.connect(from, start, PeerTarget::Id(to), false)?;
+            let to = PeerTarget::Id(to);
+            let (_, stream) = network.connect(from, start, to, false).await?;
             Ok(stream)
         }
         .boxed()
@@ -358,7 +429,7 @@ impl Link for MemoryLink {
 
     fn open_pairing(&self, to: PeerTarget) -> BoxFuture<'static, io::Result<(PeerId, Stream)>> {
         let (network, from, start) = (self.network.clone(), self.id, self.start);
-        async move { network.connect(from, start, to, true) }.boxed()
+        network.connect(from, start, to, true).boxed()
     }
 
     fn close(&self) -> BoxFuture<'static, ()> {
@@ -380,28 +451,36 @@ fn refused() -> io::Error {
     )
 }
 
-/// Resolves once the connection's `alive` is dropped; empty after that.
-struct Broken(Option<BoxFuture<'static, ()>>);
+/// One end's view of its connection.
+struct Line {
+    stalled: bool,
+    /// Resolves at the next change, to nothing when the connection is broken; `None` after that.
+    change: Option<BoxFuture<'static, Option<watch::Receiver<bool>>>>,
+}
 
-impl Broken {
-    fn new(alive: &watch::Sender<()>) -> Self {
-        let mut alive = alive.subscribe();
-        Broken(Some(
-            async move {
-                let _ = alive.changed().await;
-            }
-            .boxed(),
-        ))
+impl Line {
+    fn new(stalled: &watch::Sender<bool>) -> Self {
+        Line {
+            stalled: *stalled.borrow(),
+            change: Some(Self::next(stalled.subscribe())),
+        }
     }
 
-    /// Fails once broken, and until then wakes the task when that happens.
-    fn check(&mut self, cx: &mut Context<'_>) -> io::Result<()> {
-        if let Some(broken) = &mut self.0
-            && broken.poll_unpin(cx).is_pending()
-        {
-            return Ok(());
+    fn next(mut line: watch::Receiver<bool>) -> BoxFuture<'static, Option<watch::Receiver<bool>>> {
+        async move { line.changed().await.ok().map(|()| line) }.boxed()
+    }
+
+    /// Whether the line is stalled, or an error once broken. Wakes the task when that changes.
+    fn is_stalled(&mut self, cx: &mut Context<'_>) -> io::Result<bool> {
+        while let Some(change) = &mut self.change {
+            let Poll::Ready(line) = change.poll_unpin(cx) else {
+                return Ok(self.stalled);
+            };
+            self.change = line.map(|line| {
+                self.stalled = *line.borrow();
+                Self::next(line)
+            });
         }
-        self.0 = None;
         Err(io::Error::new(
             ErrorKind::ConnectionReset,
             "the connection to the device was lost",
@@ -411,7 +490,7 @@ impl Broken {
 
 struct RecvEnd {
     pipe: DuplexStream,
-    broken: Broken,
+    line: Line,
 }
 
 impl AsyncRead for RecvEnd {
@@ -420,14 +499,16 @@ impl AsyncRead for RecvEnd {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        self.broken.check(cx)?;
+        if self.line.is_stalled(cx)? {
+            return Poll::Pending;
+        }
         Pin::new(&mut self.pipe).poll_read(cx, buf)
     }
 }
 
 struct SendEnd {
     pipe: DuplexStream,
-    broken: Broken,
+    line: Line,
     reply: Reply,
 }
 
@@ -450,7 +531,7 @@ impl AsyncWrite for SendEnd {
         if let Reply::Lost = self.reply {
             return Poll::Ready(Ok(buf.len()));
         }
-        self.broken.check(cx)?;
+        let stalled = self.line.is_stalled(cx)?;
         if let Reply::Unsent {
             network,
             from,
@@ -463,14 +544,18 @@ impl AsyncWrite for SendEnd {
             }
             self.reply = Reply::Goes;
         }
-        Pin::new(&mut self.pipe).poll_write(cx, buf)
+        match Pin::new(&mut self.pipe).poll_write(cx, buf) {
+            // That the other side stopped reading is not known here until the line is back.
+            Poll::Ready(Err(_)) if stalled => Poll::Pending,
+            written => written,
+        }
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         if let Reply::Lost = self.reply {
             return Poll::Ready(Ok(()));
         }
-        self.broken.check(cx)?;
+        self.line.is_stalled(cx)?;
         Pin::new(&mut self.pipe).poll_flush(cx)
     }
 
@@ -478,7 +563,7 @@ impl AsyncWrite for SendEnd {
         if let Reply::Lost = self.reply {
             return Poll::Ready(Ok(()));
         }
-        self.broken.check(cx)?;
+        self.line.is_stalled(cx)?;
         Pin::new(&mut self.pipe).poll_shutdown(cx)
     }
 }

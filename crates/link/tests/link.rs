@@ -248,25 +248,199 @@ async fn a_closed_link_goes_offline_and_comes_back_with_the_same_id() {
 }
 
 #[tokio::test]
-async fn a_dropped_reply_is_lost_after_the_request_arrived() {
+async fn starting_again_without_closing_ends_the_old_link() {
+    let network = Network::new();
+    let [(pc, mut pc_events), (old, mut old_events)] = paired(&network).await;
+    let mut ours = pc.open(old.id()).await.unwrap();
+    incoming(&mut old_events).await;
+
+    let (new, _new_events) = device(&network, 2, "Laptop").await;
+    assert_eq!(new.id(), old.id());
+    assert_read_fails(&mut ours).await;
+    assert_offline(&mut pc_events, old.id()).await;
+    assert!(old_events.recv().await.is_none());
+    assert!(old.open(pc.id()).await.is_err());
+
+    new.set_paired(vec![(pc.id(), Vec::new())]);
+    assert_online(&mut pc_events, new.id()).await;
+    old.set_paired(Vec::new());
+    drop(old);
+    assert_quiet(&mut pc_events);
+    pc.open(new.id()).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_pairing_stream_outlives_set_paired_and_ends_on_a_cut_or_close() {
     let network = Network::new();
     let [(pc, _pc_events), (laptop, mut laptop_events)] = paired(&network).await;
-    network.drop_replies(laptop.id(), 1);
+    laptop.set_pairing(true);
 
-    for lost in [true, false] {
-        let mut ours = pc.open(laptop.id()).await.unwrap();
-        let (_, mut theirs) = incoming(&mut laptop_events).await;
-        frame::write(&mut ours.send, &"go").await.unwrap();
-        assert_eq!(frame::read::<String>(&mut theirs.recv).await.unwrap(), "go");
-        frame::write(&mut theirs.send, &"live").await.unwrap();
-        frame::write(&mut theirs.send, &"more").await.unwrap();
-        if lost {
-            assert_read_fails(&mut ours).await;
+    for ends in ["cut", "close"] {
+        let to = PeerTarget::Id(laptop.id());
+        let (_, mut ours) = pc.open_pairing(to).await.unwrap();
+        let mut theirs = loop {
+            if let LinkEvent::Incoming(Incoming::Pairing { stream, .. }) =
+                next(&mut laptop_events).await
+            {
+                break stream;
+            }
+        };
+
+        laptop.set_paired(Vec::new());
+        pair(&pc, &laptop);
+        ours.send.write_u8(9).await.unwrap();
+        assert_eq!(theirs.recv.read_u8().await.unwrap(), 9);
+
+        if ends == "cut" {
+            network.cut(pc.id(), laptop.id());
+            network.heal(pc.id(), laptop.id());
         } else {
-            let answer: String = frame::read(&mut ours.recv).await.unwrap();
-            assert_eq!(answer, "live");
+            pc.close().await;
+        }
+        assert_read_fails(&mut ours).await;
+        assert_read_fails(&mut theirs).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stalled_network_hangs_without_an_error_until_healed() {
+    let network = Network::new();
+    let [(pc, mut pc_events), (laptop, mut laptop_events)] = paired(&network).await;
+    let mut ours = pc.open(laptop.id()).await.unwrap();
+    let (_, mut theirs) = incoming(&mut laptop_events).await;
+    let mut dropped_there = pc.open(laptop.id()).await.unwrap();
+    let (_, unread) = incoming(&mut laptop_events).await;
+    ours.send.write_u8(1).await.unwrap();
+
+    network.stall(laptop.id(), pc.id());
+    ours.send.write_u8(2).await.unwrap();
+    theirs.send.write_u8(3).await.unwrap();
+    drop(unread);
+    let opening = tokio::spawn(pc.open(laptop.id()));
+    let minute = Duration::from_secs(60);
+    assert!(timeout(minute, theirs.recv.read_u8()).await.is_err());
+    assert!(timeout(minute, ours.recv.read_u8()).await.is_err());
+    assert!(
+        timeout(minute, dropped_there.send.write_u8(4))
+            .await
+            .is_err()
+    );
+    assert!(!opening.is_finished());
+    assert_quiet(&mut pc_events);
+    assert_quiet(&mut laptop_events);
+
+    network.heal(pc.id(), laptop.id());
+    assert_eq!(theirs.recv.read_u16().await.unwrap(), 0x0102);
+    assert_eq!(ours.recv.read_u8().await.unwrap(), 3);
+    assert!(dropped_there.send.write_u8(4).await.is_err());
+    opening.await.unwrap().unwrap();
+    incoming(&mut laptop_events).await;
+    assert_quiet(&mut pc_events);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_healed_stall_wakes_a_waiting_read_and_a_cut_breaks_it() {
+    let network = Network::new();
+    let [(pc, mut pc_events), (laptop, mut laptop_events)] = paired(&network).await;
+    let mut ours = pc.open(laptop.id()).await.unwrap();
+    let (_, mut theirs) = incoming(&mut laptop_events).await;
+
+    network.stall(pc.id(), laptop.id());
+    theirs.send.write_u8(1).await.unwrap();
+    let reading = tokio::spawn(async move { (ours.recv.read_u8().await.unwrap(), ours) });
+    tokio::task::yield_now().await;
+    network.heal(pc.id(), laptop.id());
+    let (read, mut ours) = timeout(Duration::from_secs(1), reading)
+        .await
+        .expect("the read still waits")
+        .unwrap();
+    assert_eq!(read, 1);
+
+    network.stall(pc.id(), laptop.id());
+    let opening = tokio::spawn(pc.open(laptop.id()));
+    let reading = tokio::spawn(async move { assert_read_fails(&mut ours).await });
+    tokio::task::yield_now().await;
+    network.cut(pc.id(), laptop.id());
+    reading.await.unwrap();
+    assert_read_fails(&mut theirs).await;
+    assert!(opening.await.unwrap().is_err());
+    assert_offline(&mut pc_events, laptop.id()).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn devices_that_pair_over_a_stalled_network_come_online_when_it_heals() {
+    let network = Network::new();
+    let (pc, mut pc_events) = device(&network, 1, "PC").await;
+    let (laptop, _laptop_events) = device(&network, 2, "Laptop").await;
+    network.stall(pc.id(), laptop.id());
+    pair(&pc, &laptop);
+    assert_quiet(&mut pc_events);
+    network.heal(pc.id(), laptop.id());
+    assert_online(&mut pc_events, laptop.id()).await;
+}
+
+/// Asks once over a new stream. The answer, or `None` when it was lost.
+async fn ask(pc: &Arc<dyn Link>, laptop: &Arc<dyn Link>, events: &mut Events) -> Option<String> {
+    let mut ours = pc.open(laptop.id()).await.unwrap();
+    let (_, mut theirs) = incoming(events).await;
+    frame::write(&mut ours.send, &"go").await.unwrap();
+    let asked: String = frame::read(&mut theirs.recv).await.unwrap();
+    assert_eq!(asked, "go");
+    frame::write(&mut theirs.send, &"live").await.unwrap();
+    frame::write(&mut theirs.send, &"more").await.unwrap();
+    match frame::read(&mut ours.recv).await {
+        Ok(answer) => Some(answer),
+        Err(err) => {
+            assert_eq!(err.kind(), ErrorKind::ConnectionReset);
+            None
         }
     }
+}
+
+#[tokio::test]
+async fn chosen_replies_are_lost_after_their_requests_arrived() {
+    let network = Network::new();
+    let [(pc, _pc_events), (laptop, mut laptop_events)] = paired(&network).await;
+    network.drop_replies(laptop.id(), 2, 2);
+
+    for arrives in [true, true, false, false, true] {
+        let answer = ask(&pc, &laptop, &mut laptop_events).await;
+        assert_eq!(answer.as_deref(), arrives.then_some("live"));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reply_lost_on_a_stalled_network_shows_only_when_it_heals() {
+    let network = Network::new();
+    let [(pc, _pc_events), (laptop, mut laptop_events)] = paired(&network).await;
+    let mut ours = pc.open(laptop.id()).await.unwrap();
+    let (_, mut theirs) = incoming(&mut laptop_events).await;
+    network.drop_replies(laptop.id(), 0, 1);
+    network.stall(pc.id(), laptop.id());
+    theirs.send.write_u8(1).await.unwrap();
+
+    let waiting = timeout(Duration::from_secs(60), ours.recv.read_u8()).await;
+    assert!(waiting.is_err(), "it learned of the loss too early");
+    network.heal(pc.id(), laptop.id());
+    assert_read_fails(&mut ours).await;
+}
+
+#[tokio::test]
+async fn unread_events_do_not_hide_the_first_failure() {
+    let network = Network::new();
+    let [(pc, _pc_events), (laptop, _laptop_events)] = paired(&network).await;
+    let failed = std::thread::spawn(move || {
+        pc.set_pairing(true);
+        // Each round is a `Lost` and a `Found`; one more event is over the limit.
+        for _ in 0..512 {
+            laptop.set_pairing(true);
+            laptop.set_pairing(false);
+        }
+        panic!("the first failure");
+    })
+    .join();
+    let message = failed.unwrap_err();
+    assert_eq!(message.downcast_ref(), Some(&"the first failure"));
 }
 
 #[tokio::test(start_paused = true)]
