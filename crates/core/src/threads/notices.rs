@@ -185,6 +185,13 @@ pub(super) fn retrying(kind: AgentKind) -> String {
     )
 }
 
+pub(super) fn not_taken(kind: AgentKind) -> String {
+    format!(
+        "{} started but did not take your message. {RETRY}",
+        agent_name(kind)
+    )
+}
+
 pub(super) fn image_missing() -> String {
     "An image from this message is missing; sent the text without it.".to_owned()
 }

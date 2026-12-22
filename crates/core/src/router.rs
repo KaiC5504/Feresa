@@ -100,6 +100,15 @@ fn panic_message(panic: &(dyn Any + Send)) -> &str {
     }
 }
 
+/// Runs blocking work (file system checks) off the async threads.
+pub(crate) async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, RpcError> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|err| internal(err.into()))
+}
+
 pub(crate) fn bad_request(message: impl Into<String>) -> RpcError {
     RpcError {
         code: ErrorCode::BadRequest,

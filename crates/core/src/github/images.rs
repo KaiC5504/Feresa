@@ -17,8 +17,7 @@ use ureq::http::Uri;
 use ureq::http::header::LOCATION;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
-use crate::handlers::blocking;
-use crate::router::{bad_request, unavailable};
+use crate::router::{bad_request, blocking, unavailable};
 
 const MAX_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;

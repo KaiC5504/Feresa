@@ -5,10 +5,10 @@ use feresa_protocol::{
     ProjectRemoveParams, ProjectRemoved, ProjectReorderParams, ProjectUpdateParams, RpcError,
 };
 
-use super::{blocking, each_once, images};
+use super::{each_once, images};
 use crate::git;
 use crate::paths::{self, FolderError};
-use crate::router::{Ctx, bad_request, conflict, internal, not_found};
+use crate::router::{Ctx, bad_request, blocking, conflict, internal, not_found};
 use crate::store::projects::{self as store, NewProject};
 use crate::store::{sessions, threads};
 use crate::threads::Scope;

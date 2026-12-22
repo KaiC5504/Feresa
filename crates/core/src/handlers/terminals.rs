@@ -9,22 +9,14 @@ use feresa_protocol::{
     TerminalResizeParams,
 };
 
-use crate::router::{Ctx, internal, not_found};
-use crate::store::sessions;
+use crate::router::Ctx;
 
 pub(super) async fn list(ctx: Ctx, params: TerminalListParams) -> Result<Vec<Terminal>, RpcError> {
     Ok(ctx.core.terminals.list(&params.session_id))
 }
 
 pub(super) async fn create(ctx: Ctx, params: TerminalCreateParams) -> Result<Terminal, RpcError> {
-    let id = params.session_id;
-    let session = ctx
-        .core
-        .store
-        .call(move |db| sessions::get(db, &id))
-        .await
-        .map_err(internal)?
-        .ok_or_else(|| not_found("That session does not exist."))?;
+    let session = ctx.core.session(&params.session_id).await?;
     ctx.core.terminals.create(&ctx.core, &session).await
 }
 

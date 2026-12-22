@@ -14,7 +14,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::Core;
-use crate::handlers::blocking;
+use crate::router::blocking;
 
 /// Items kept across every project; the least recently fetched go first.
 const MAX_ITEMS: usize = 300;
