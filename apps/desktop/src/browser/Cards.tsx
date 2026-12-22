@@ -14,7 +14,9 @@ const MOST_DOWNLOADS = 3;
 const MOST_SCHEME = 24;
 /** Long enough that a press meant for something else, or the second of a double-click, answers nothing. */
 const STEADY_MS = 500;
-const LOOK_MS = 100;
+
+/** Set on a card as it is made, a question's with `question`. */
+type Hold = (card: HTMLElement, question?: boolean) => void;
 
 const WANTS: Record<SitePermission, { icon: IconName; to: string }> = {
   camera: { icon: "camera", to: "use your camera" },
@@ -23,6 +25,61 @@ const WANTS: Record<SitePermission, { icon: IconName; to: string }> = {
   notifications: { icon: "bell", to: "send you notifications" },
   clipboard: { icon: "clipboard", to: "read your clipboard" },
 };
+
+/** Lets a card take no press until it has stood at one place for a while, as the press was meant for what was there. */
+function createHolds(column: () => HTMLElement): Hold {
+  const looks = new Set<() => void>();
+  const look = () => looks.forEach((one) => one());
+  onMount(() => {
+    // Every move of a card comes with a change of the column's height, of the page's area, or with a new card.
+    const observer = new ResizeObserver(look);
+    observer.observe(column());
+    observer.observe(column().parentElement!);
+    onCleanup(() => observer.disconnect());
+  });
+
+  return (card, question = false) => {
+    let since = performance.now();
+    let place: string | undefined;
+    const start = () => (since = performance.now());
+    // Where its buttons are, which stay there while its own text changes.
+    const lookHere = () => {
+      const { x, y, width } = card.getBoundingClientRect();
+      const now = `${x + width} ${y}`;
+      if (now !== place) start();
+      place = now;
+    };
+    // A press or a key can close what stood over the card. Only a question restarts for one that did not.
+    const elsewhere = (event: Event) => {
+      if (card.contains(event.target as Node)) return;
+      if (question || (event instanceof PointerEvent && isIn(card, event))) start();
+    };
+    const onClick = (event: Event) => {
+      look();
+      if (performance.now() - since >= STEADY_MS) return;
+      if (question) start();
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    card.addEventListener("click", onClick, true);
+    onMount(() => {
+      looks.add(lookHere);
+      look();
+      document.addEventListener("pointerdown", elsewhere, true);
+      document.addEventListener("keydown", elsewhere, true);
+    });
+    onCleanup(() => {
+      looks.delete(lookHere);
+      document.removeEventListener("pointerdown", elsewhere, true);
+      document.removeEventListener("keydown", elsewhere, true);
+    });
+  };
+}
+
+function isIn(card: HTMLElement, { clientX, clientY }: PointerEvent): boolean {
+  const { x, y, width, height } = card.getBoundingClientRect();
+  return clientX >= x && clientX < x + width && clientY >= y && clientY < y + height;
+}
 
 /** What floats over the page at its top right: Find, then questions, then downloads. */
 export function Cards(props: { page: string; browsing: Browsing }) {
@@ -46,14 +103,16 @@ export function Cards(props: { page: string; browsing: Browsing }) {
     below.set(ask, stands);
     return stands;
   }
+  let column!: HTMLDivElement;
+  const hold = createHolds(() => column);
   return (
-    <div class="page-notes">
+    <div class="page-notes" ref={column}>
       <Show when={props.browsing.find.shown()}>
-        <FindCard browsing={props.browsing} />
+        <FindCard hold={hold} browsing={props.browsing} />
       </Show>
       <div class="page-notes-asks" role="status">
         <Show when={!covered()}>
-          <For each={asks()}>{(ask) => <AskCard ask={ask} last={standsBelow(ask)} browsing={props.browsing} />}</For>
+          <For each={asks()}>{(ask) => <AskCard ask={ask} last={standsBelow(ask)} hold={hold} browsing={props.browsing} />}</For>
         </Show>
       </div>
       <div
@@ -65,12 +124,17 @@ export function Cards(props: { page: string; browsing: Browsing }) {
           <For each={downloads().cards().slice(0, MOST_DOWNLOADS)}>
             {(id) => (
               <Show when={downloads().of(id)}>
-                {(download) => <DownloadCard download={download()} browsing={props.browsing} />}
+                {(download) => <DownloadCard download={download()} hold={hold} browsing={props.browsing} />}
               </Show>
             )}
           </For>
           <Show when={more() > 0}>
-            <button type="button" class="popover page-note page-note-more" onClick={() => props.browsing.open("downloads")}>
+            <button
+              ref={(card) => hold(card)}
+              type="button"
+              class="popover page-note page-note-more"
+              onClick={() => props.browsing.open("downloads")}
+            >
               and {more()} more
             </button>
           </Show>
@@ -95,7 +159,7 @@ function IconButton(props: { icon: IconName; label: string; keys?: string; onCli
   );
 }
 
-function FindCard(props: { browsing: Browsing }) {
+function FindCard(props: { hold: Hold; browsing: Browsing }) {
   let box!: HTMLInputElement;
   const find = () => props.browsing.find;
   const count = () => {
@@ -107,6 +171,7 @@ function FindCard(props: { browsing: Browsing }) {
   onMount(() => box.focus());
   return (
     <div
+      ref={(card) => props.hold(card)}
       class="popover page-note"
       role="search"
       onKeyDown={(event) => {
@@ -140,46 +205,8 @@ function FindCard(props: { browsing: Browsing }) {
   );
 }
 
-/** Whether a press on the card is meant for it: it has stood in view at one place, and unpressed, for long enough. */
-function createSteady(card: () => HTMLElement) {
-  let since = performance.now();
-  let place = "";
-  const look = () => {
-    const { x, y, width, height } = card().getBoundingClientRect();
-    const now = `${x} ${y} ${width} ${height}`;
-    if (now !== place) since = performance.now();
-    place = now;
-  };
-  // What a press or a key elsewhere closes could have stood over the card.
-  const elsewhere = (event: Event) => {
-    if (!card().contains(event.target as Node)) since = performance.now();
-  };
-  onMount(() => {
-    look();
-    const timer = setInterval(look, LOOK_MS);
-    document.addEventListener("pointerdown", elsewhere, true);
-    document.addEventListener("keydown", elsewhere, true);
-    onCleanup(() => {
-      clearInterval(timer);
-      document.removeEventListener("pointerdown", elsewhere, true);
-      document.removeEventListener("keydown", elsewhere, true);
-    });
-  });
-  return () => {
-    look();
-    const steady = performance.now() - since >= STEADY_MS;
-    if (!steady) since = performance.now();
-    return steady;
-  };
-}
-
 /** `last` puts it under the downloads. */
-function AskCard(props: { ask: PageAsk; last: boolean; browsing: Browsing }) {
-  let card!: HTMLDivElement;
-  const steady = createSteady(() => card);
-  const answer = (allow: boolean) => {
-    if (steady()) props.browsing.answer(props.ask, allow);
-  };
+function AskCard(props: { ask: PageAsk; last: boolean; hold: Hold; browsing: Browsing }) {
   const says = (): { icon: IconName; wants: string } => {
     const { ask } = props;
     if (ask.kind === "permission") {
@@ -192,7 +219,7 @@ function AskCard(props: { ask: PageAsk; last: boolean; browsing: Browsing }) {
   };
   return (
     <div
-      ref={card}
+      ref={(card) => props.hold(card, true)}
       class="popover page-note"
       role="group"
       aria-label="Question from the page"
@@ -203,17 +230,17 @@ function AskCard(props: { ask: PageAsk; last: boolean; browsing: Browsing }) {
         <b>{shownOrigin(props.ask.site)}</b>{" "}
         <span>{says().wants}</span>
       </p>
-      <Button size="sm" onClick={() => answer(false)}>
+      <Button size="sm" onClick={() => props.browsing.answer(props.ask, false)}>
         Block
       </Button>
-      <Button size="sm" kind="primary" onClick={() => answer(true)}>
+      <Button size="sm" kind="primary" onClick={() => props.browsing.answer(props.ask, true)}>
         Allow
       </Button>
     </div>
   );
 }
 
-function DownloadCard(props: { download: ListedDownload; browsing: Browsing }) {
+function DownloadCard(props: { download: ListedDownload; hold: Hold; browsing: Browsing }) {
   const [pointed, setPointed] = createSignal(false);
   const [focused, setFocused] = createSignal(false);
   const hide = () => props.browsing.downloads.hide(props.download.id);
@@ -224,6 +251,7 @@ function DownloadCard(props: { download: ListedDownload; browsing: Browsing }) {
   });
   return (
     <div
+      ref={(card) => props.hold(card)}
       class="popover page-note"
       onPointerEnter={() => setPointed(true)}
       onPointerLeave={() => setPointed(false)}

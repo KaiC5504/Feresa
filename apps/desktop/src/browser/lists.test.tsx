@@ -69,6 +69,10 @@ const ask = (id: number, change: Partial<PermissionAsk> = {}): PageAsk => ({
   ...change,
 });
 
+const observers = new Set<() => void>();
+/** What a frame does once the layout has changed. */
+const frame = () => observers.forEach((look) => look());
+
 /** Lays the cards under each other, which jsdom does not. */
 function stackCards() {
   const measured = Element.prototype.getBoundingClientRect;
@@ -131,9 +135,14 @@ beforeEach(() => {
   vi.stubGlobal(
     "ResizeObserver",
     class {
-      observe() {}
+      constructor(private look: () => void) {}
+      observe() {
+        observers.add(this.look);
+      }
       unobserve() {}
-      disconnect() {}
+      disconnect() {
+        observers.delete(this.look);
+      }
     },
   );
 });
@@ -592,6 +601,90 @@ describe("the cards over a page", () => {
     expect(says()).toEqual(["site1", "site4", "photos"]);
   });
 
+  it("a_double_click_on_a_question_does_not_reach_the_download_that_moves_up", async () => {
+    const app = await show();
+    stackCards();
+    vi.useFakeTimers();
+    app.browser.emit.ask(ask(1));
+    app.browser.emit.download(download());
+    vi.advanceTimersByTime(600);
+    app.click("Block");
+    frame();
+    vi.advanceTimersByTime(150);
+    app.click("Cancel");
+    app.click("Hide");
+    expect(app.calls("answer")).toEqual([["answer", 1, false]]);
+    expect(app.calls("downloadAct")).toEqual([]);
+    // A refused press on a download makes nobody wait longer.
+    vi.advanceTimersByTime(300);
+    app.click("Cancel");
+    expect(app.calls("downloadAct")).toEqual([]);
+    vi.advanceTimersByTime(60);
+    app.click("Cancel");
+    expect(app.calls("downloadAct")).toEqual([["downloadAct", "d1", "cancel"]]);
+  });
+
+  it("a_download_that_stands_still_answers_every_press_at_once", async () => {
+    const app = await show();
+    let height = 70;
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(() => new DOMRect(0, 100, 440, height));
+    vi.useFakeTimers();
+    app.browser.emit.download(download());
+    vi.advanceTimersByTime(600);
+    fireEvent.pointerDown(app.address(), { clientX: 200, clientY: 20 });
+    app.click("Pause");
+    height = 74;
+    app.browser.emit.download(download({ state: "paused", speed: undefined }));
+    frame();
+    app.click("Resume");
+    height = 70;
+    app.browser.emit.download(download({ received: 20 * 1024 * 1024 }));
+    frame();
+    app.click("Cancel");
+    expect(app.calls("downloadAct").map((call) => call[2])).toEqual(["pause", "resume", "cancel"]);
+  });
+
+  it("a_press_on_what_lies_over_a_card_does_not_go_on_to_the_card", async () => {
+    const app = await show();
+    stackCards();
+    vi.useFakeTimers();
+    app.browser.emit.download(download());
+    vi.advanceTimersByTime(600);
+    // On a suggestion, which closes the list.
+    fireEvent.pointerDown(app.address(), { clientX: 200, clientY: 20 });
+    vi.advanceTimersByTime(150);
+    app.click("Cancel");
+    expect(app.calls("downloadAct")).toEqual([]);
+    vi.advanceTimersByTime(400);
+    app.click("Cancel");
+    expect(app.calls("downloadAct")).toHaveLength(1);
+  });
+
+  it("a_new_download_above_a_held_question_gets_no_press_meant_for_it", async () => {
+    const app = await show();
+    stackCards();
+    vi.useFakeTimers();
+    app.browser.emit.download(download());
+    const downloads = document.querySelector(".page-notes-downloads")!;
+    fireEvent.pointerEnter(downloads);
+    app.browser.emit.ask(ask(1));
+    fireEvent.pointerLeave(downloads);
+    vi.advanceTimersByTime(600);
+    app.browser.emit.download(download({ id: "d2", path: "D:\\Downloads\\new.zip" }));
+    frame();
+    const allow = () => app.click("Allow");
+    const cancels = () => app.getAllByRole("button", { name: "Cancel" }).forEach((button) => fireEvent.click(button));
+    allow();
+    cancels();
+    vi.advanceTimersByTime(450);
+    allow();
+    cancels();
+    expect([...app.calls("answer"), ...app.calls("downloadAct")]).toEqual([]);
+    vi.advanceTimersByTime(500);
+    allow();
+    expect(app.calls("answer")).toEqual([["answer", 1, true]]);
+  });
+
   it("a_question_shows_its_whole_site", async () => {
     const app = await show();
     const long = "secure-login-for-the-customers-of-wellsfargo.com";
@@ -608,6 +701,7 @@ describe("the cards over a page", () => {
     const app = await show();
     app.browser.emit.download(download());
     const card = () => within(app.getByRole("group", { name: "photos.zip" }));
+    await seen();
     card().getByText("18.4 of 29.6 MB · 12.1 MB/s");
     fireEvent.click(card().getByRole("button", { name: "Pause" }));
     app.browser.emit.download(download({ state: "paused", speed: undefined }));
@@ -619,6 +713,7 @@ describe("the cards over a page", () => {
     expect(app.queryByRole("group", { name: "photos.zip" })).toBeNull();
 
     app.browser.emit.download(download({ id: "d2", state: "done" }));
+    await seen();
     fireEvent.click(card().getByRole("button", { name: "Open" }));
     fireEvent.click(card().getByRole("button", { name: "Show in folder" }));
     await settle();
@@ -659,6 +754,9 @@ describe("the cards over a page", () => {
     const app = await show({ browser });
     for (const n of [1, 2, 3, 4, 5]) app.browser.emit.download(download({ id: `n${n}`, path: `D:\\Downloads\\n${n}.zip` }));
     expect(app.getAllByRole("group", { name: /zip/ })).toHaveLength(3);
+    app.click("and 2 more");
+    expect(app.queryByRole("region", { name: "Downloads" })).toBeNull();
+    await seen();
     app.click("and 2 more");
     await settle();
     const list = within(app.getByRole("region", { name: "Downloads" }));
@@ -704,6 +802,7 @@ describe("the cards over a page", () => {
     await app.findByText("2 of 3");
     fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
     await app.findByText("1 of 3");
+    await seen();
     app.click("Next");
     await app.findByText("2 of 3");
     expect(find.mock.calls).toEqual([
