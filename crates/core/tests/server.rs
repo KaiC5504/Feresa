@@ -962,6 +962,52 @@ async fn deleting_refuses_uncommitted_work_unless_forced() {
 }
 
 #[tokio::test]
+async fn a_delete_agrees_only_to_what_its_check_told() {
+    let core = TestCore::start().await;
+    let folders = tempfile::tempdir().unwrap();
+    let mut client = core.client().await;
+    let repo = repo_with_a_commit(folders.path(), "app").await;
+    let project = client.add_project(&repo).await.unwrap();
+    let session = worktree_session(&mut client, &project.id).await;
+    let workdir = PathBuf::from(&session.workdir);
+    std::fs::write(workdir.join("one.txt"), "new").unwrap();
+    let check = async |client: &mut Client| {
+        client
+            .call::<SessionDeleteCheck>(SessionDeleteCheckParams {
+                session_id: session.id.clone(),
+            })
+            .await
+            .unwrap()
+    };
+    let delete = |agreed: Option<String>| SessionDeleteParams {
+        session_id: session.id.clone(),
+        delete_branch: true,
+        force: false,
+        agreed,
+    };
+
+    let first = check(&mut client).await;
+    std::fs::write(workdir.join("two.txt"), "new").unwrap();
+    let refused = client.call::<SessionDelete>(delete(first.id.clone())).await;
+    let refused = assert_code(refused, ErrorCode::Conflict);
+    assert!(refused.message.contains("files"), "{}", refused.message);
+    assert!(workdir.join("two.txt").exists());
+    assert_eq!(listed(&mut client, &session.id).await.id, session.id);
+
+    // The newest check is the one agreed to; an older answer agrees to nothing.
+    let second = check(&mut client).await;
+    assert_eq!(second.worktree.unwrap().uncommitted, 2);
+    let stale = client.call::<SessionDelete>(delete(first.id)).await;
+    assert_code(stale, ErrorCode::Conflict);
+    client
+        .call::<SessionDelete>(delete(second.id))
+        .await
+        .unwrap();
+    assert!(!workdir.exists());
+    core.stop().await;
+}
+
+#[tokio::test]
 async fn a_deleted_sessions_files_go_right_after_it() {
     let core = TestCore::start().await;
     let folders = tempfile::tempdir().unwrap();
@@ -1043,6 +1089,13 @@ async fn a_session_whose_project_folder_is_gone_deletes_once_forced() {
         force,
         agreed: None,
     };
+    let check = client
+        .call::<SessionDeleteCheck>(SessionDeleteCheckParams {
+            session_id: session.id.clone(),
+        })
+        .await
+        .unwrap();
+    assert!(check.unreadable.unwrap().contains(&session.workdir));
     let refused = assert_code(
         client.call::<SessionDelete>(delete(false)).await,
         ErrorCode::Unavailable,

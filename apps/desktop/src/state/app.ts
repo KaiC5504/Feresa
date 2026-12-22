@@ -18,7 +18,6 @@ import type { SessionDeleteParams } from "../protocol/SessionDeleteParams";
 import type { Terminal } from "../protocol/Terminal";
 import type { Thread } from "../protocol/Thread";
 import type { ThreadMeta } from "../protocol/ThreadMeta";
-import type { WorktreeCheck } from "../protocol/WorktreeCheck";
 import { createJournal, mergeReply } from "./journal";
 import { firstPosition, reorder } from "./order";
 import { createProjects } from "./projects";
@@ -44,8 +43,8 @@ export interface DeleteOptions {
   deleteBranch: boolean;
   /** Whatever would be lost, when git could not tell what that is. */
   force?: boolean;
-  /** The losses the owner was told of and agreed to; the core refuses to lose more. */
-  agreed?: WorktreeCheck;
+  /** The delete check whose losses the owner agreed to; the core refuses to lose anything else. */
+  agreed?: string;
 }
 
 export interface AppState {

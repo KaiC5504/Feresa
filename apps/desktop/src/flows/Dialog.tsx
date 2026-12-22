@@ -159,29 +159,32 @@ export function DeleteWorktreeDialog(props: {
   onDelete(options: DeleteOptions): void;
   onClose(): void;
 }) {
-  const [check] = createResource(() => props.check());
+  const [check, { refetch }] = createResource(() => props.check());
   const [deleteBranch, setDeleteBranch] = createSignal(true);
   const tickId = createUniqueId();
   const worktree = () => (check.state === "ready" ? check().worktree : undefined);
-  const unknown = () => check.state === "errored";
+  const unreadable = () => (check.state === "ready" ? check().unreadable : undefined);
+  /** The check itself did not get through, so nothing is known to agree to. */
+  const unchecked = () => check.state === "errored";
+  const unknown = () => unchecked() || unreadable() !== undefined;
   /** Empty when there is none left to delete. */
   const branch = () =>
     check.state === "ready" ? (check().worktree?.branch ?? "") : (props.session.worktree?.branch ?? "");
   // The tick stays set when the branch turns out to be the owner's.
   const deletesBranch = () => deleteBranch() && !unknown() && !worktree()?.branch_kept && branch() !== "";
   const wouldLose = () => {
-    if (unknown()) return true;
+    if (unreadable() !== undefined) return true;
     const w = worktree();
     if (w === undefined) return false;
     return w.uncommitted > 0 || w.unbranched > 0 || (deletesBranch() && (!w.merged || w.unpushed > 0));
   };
-  const failed = () => (check.state === "errored" ? messageOf(check.error) : undefined);
+  const failed = () => (check.state === "errored" ? messageOf(check.error) : unreadable());
 
   function confirm() {
     props.onDelete({
       deleteBranch: deletesBranch(),
-      force: unknown(),
-      agreed: wouldLose() ? worktree() : undefined,
+      force: unreadable() !== undefined,
+      agreed: wouldLose() && check.state === "ready" ? check().id : undefined,
     });
     props.onClose();
   }
@@ -196,9 +199,14 @@ export function DeleteWorktreeDialog(props: {
         <>
           <Button onClick={props.onClose}>Cancel</Button>
           <span class="dialog-danger">
-            <Button disabled={check.loading} onClick={confirm}>
-              {wouldLose() ? "Delete anyway" : "Delete session"}
-            </Button>
+            <Show
+              when={!unchecked()}
+              fallback={<Button onClick={() => void refetch()}>Check again</Button>}
+            >
+              <Button disabled={check.loading} onClick={confirm}>
+                {wouldLose() ? "Delete anyway" : "Delete session"}
+              </Button>
+            </Show>
           </span>
         </>
       }

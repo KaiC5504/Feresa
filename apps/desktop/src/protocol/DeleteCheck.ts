@@ -8,4 +8,12 @@ export type DeleteCheck = { worktree?: WorktreeCheck,
 /**
  * Another session works in the worktree, so deleting this one leaves it.
  */
-shared?: boolean, };
+shared?: boolean, 
+/**
+ * Names this answer, so a delete can agree to exactly the losses it told of.
+ */
+id?: string, 
+/**
+ * Why git cannot tell what would be lost; only `force` deletes the session then.
+ */
+unreadable?: string, };

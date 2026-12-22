@@ -10,7 +10,7 @@ use crate::{
     GithubSummaryParams, GithubWriteIssueParams, GithubWriteIssueStopParams, IssueDraft, Item,
     ItemId, PrPreview, Project, ProjectId, Session, SessionId, SlashCommand, Terminal,
     TerminalAttach, TerminalId, TerminalOutput, TerminalRemoved, Thread, ThreadAlert, ThreadEvent,
-    ThreadId, ThreadMeta, WorktreeCheck, WrittenIssue,
+    ThreadId, ThreadMeta, WrittenIssue,
 };
 
 pub trait Method {
@@ -215,10 +215,11 @@ pub struct SessionDeleteParams {
     /// Deletes whatever the worktree and branch hold, for one git cannot read.
     #[serde(default, skip_serializing_if = "is_false")]
     pub force: bool,
-    /// The delete check whose losses the owner agreed to; one that would lose more is refused.
+    /// The `id` of the delete check whose losses the owner agreed to; one that would lose
+    /// anything else is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub agreed: Option<WorktreeCheck>,
+    pub agreed: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

@@ -356,12 +356,9 @@ fn session_delete_with_its_branch() {
     assert_eq!(stays.branch_stays.as_deref(), Some("It is in use."));
     let agreed: SessionDeleteParams = round_trip(&json!({
         "session_id": "s1",
-        "agreed": {
-            "path": "C:/wt", "branch": "issue-6", "uncommitted": 2, "unbranched": 0,
-            "unpushed": 1, "merged": false, "branch_kept": false
-        }
+        "agreed": "c1"
     }));
-    assert_eq!(agreed.agreed.map(|losses| losses.uncommitted), Some(2));
+    assert_eq!(agreed.agreed.as_deref(), Some("c1"));
 }
 
 /// A session from a core that does not report branches has none.
@@ -420,6 +417,9 @@ fn session_delete_check() {
 
     let without: DeleteCheck = round_trip(&json!({}));
     assert_eq!(without.worktree, None);
+    let unreadable: DeleteCheck =
+        round_trip(&json!({ "id": "c1", "unreadable": "Git could not read it." }));
+    assert!(unreadable.id.is_some() && unreadable.unreadable.is_some());
 }
 
 #[test]
