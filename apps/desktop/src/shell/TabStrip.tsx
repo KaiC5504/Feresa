@@ -1,5 +1,6 @@
 import { createMemo, For, Show } from "solid-js";
 import { ClaudeMark } from "../chat/ClaudeMark";
+import type { DeviceKind } from "../protocol/DeviceKind";
 import { Icon } from "../ui/Icon";
 import { StatusMark } from "../ui/StatusMark";
 import "./TabStrip.css";
@@ -7,17 +8,26 @@ import "./TabStrip.css";
 export type TabStatus = "running" | "needs_you" | "failed";
 
 export function TabStrip(props: {
-  tabs: { id: string; label: string; badge?: number; status?: TabStatus; unread?: boolean; claude?: boolean }[];
+  tabs: {
+    id: string;
+    label: string;
+    badge?: number;
+    status?: TabStatus;
+    unread?: boolean;
+    claude?: boolean;
+    /** The device its session has moved to, in place of the status. */
+    device?: DeviceKind;
+  }[];
   selected?: string;
   onSelect(id: string): void;
   onClose(id: string): void;
   onRename?(id: string): void;
   onMenu?(id: string, at: { x: number; y: number }): void;
-  /** Given the add button, for anything that opens beside it. */
-  onAdd(button: HTMLElement): void;
+  /** Given the add button, for anything that opens beside it; without it there is no button. */
+  onAdd?(button: HTMLElement): void;
 }) {
   let list!: HTMLDivElement;
-  let add!: HTMLButtonElement;
+  let add: HTMLButtonElement | undefined;
   // Keyed by id, so a tab keeps its element, and the focus, while others come, go or change.
   const ids = createMemo(() => props.tabs.map((tab) => tab.id));
   const tabOf = (id: string) => props.tabs.find((tab) => tab.id === id);
@@ -27,7 +37,7 @@ export function TabStrip(props: {
     props.onClose(id);
     // The close button that had the focus is gone with its tab; the tab now in its place takes it.
     const tabs = list.querySelectorAll<HTMLElement>('[role="tab"]');
-    (tabs[Math.min(at, tabs.length - 1)] ?? add).focus();
+    (tabs[Math.min(at, tabs.length - 1)] ?? add)?.focus();
   }
 
   return (
@@ -60,8 +70,15 @@ export function TabStrip(props: {
                   <Show when={tabOf(id)?.claude}>
                     <ClaudeMark />
                   </Show>
-                  <Show when={status() !== undefined || tabOf(id)?.unread}>
-                    <StatusMark status={status() ?? "idle"} unread={tabOf(id)?.unread} />
+                  <Show
+                    when={tabOf(id)?.device}
+                    fallback={
+                      <Show when={status() !== undefined || tabOf(id)?.unread}>
+                        <StatusMark status={status() ?? "idle"} unread={tabOf(id)?.unread} />
+                      </Show>
+                    }
+                  >
+                    {(kind) => <Icon name={kind()} />}
                   </Show>
                   {label()}
                   <Show when={badge() !== undefined}>
@@ -77,15 +94,17 @@ export function TabStrip(props: {
           }}
         </For>
       </div>
-      <button
-        type="button"
-        class="tabstrip-add"
-        aria-label="New tab"
-        ref={add}
-        onClick={(event) => props.onAdd(event.currentTarget)}
-      >
-        <Icon name="plus" />
-      </button>
+      <Show when={props.onAdd}>
+        <button
+          type="button"
+          class="tabstrip-add"
+          aria-label="New tab"
+          ref={add}
+          onClick={(event) => props.onAdd?.(event.currentTarget)}
+        >
+          <Icon name="plus" />
+        </button>
+      </Show>
     </nav>
   );
 }

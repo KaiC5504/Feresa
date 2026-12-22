@@ -43,6 +43,7 @@ const paths = {
   phone: "M9.5 2.5h5a3 3 0 0 1 3 3v13a3 3 0 0 1-3 3h-5a3 3 0 0 1-3-3v-13a3 3 0 0 1 3-3zM10.5 5.5h3",
   fold: "M4 7h16M7 12h10M10 17h4",
   home: "M4 11l8-7 8 7v9H4zM10 20v-6h4v6",
+  comment: "M5 6h14a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-8l-4 3v-3H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1z",
   desktop: "M3 5h18v12H3zM9 21h6M12 17v4",
   download: "M12 4v11M7 10l5 5 5-5M5 20h14",
   drive: "M4 6h16v12H4zM4 14h16M16 16h.01",

@@ -10,7 +10,10 @@ export type IconName =
   | "folder"
   | "folder-open"
   | "folder-plus"
-  | "panel";
+  | "panel"
+  | "laptop"
+  | "desktop"
+  | "devices";
 
 const paths: Record<IconName, string> = {
   plus: "M12 5v14M5 12h14",
@@ -23,6 +26,9 @@ const paths: Record<IconName, string> = {
   "folder-open": "M3 17V7a2 2 0 0 1 2-2h4l2 2.5h6a2 2 0 0 1 2 2V11M3 17l2.6-4.9A2 2 0 0 1 7.4 11H21l-2.5 6.7a2 2 0 0 1-1.9 1.3H5a2 2 0 0 1-2-2z",
   "folder-plus": "M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM12 10.5v5M9.5 13h5",
   panel: "M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM15 4v16",
+  laptop: "M5 5h14v11H5zM2 20h20",
+  desktop: "M3 5h18v12H3zM9 21h6M12 17v4",
+  devices: "M10 16H3V5h16v4M6 20h4M14 13h7v7h-7z",
 };
 
 /** The same marks drawn smaller on whole units, for small buttons such as a tab's close. */

@@ -1,0 +1,221 @@
+.devices-page {
+  flex: 1;
+  min-height: 0;
+  padding: 0 28px;
+  overflow-y: auto;
+  outline: none;
+}
+
+.devices-column {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: min(560px, 100%);
+  margin: 0 auto;
+  padding: 6px 0 24px;
+}
+
+.devices-head {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 14px 0 10px;
+  text-align: center;
+}
+
+.devices-sky {
+  position: absolute;
+  top: 2px;
+  left: 50%;
+  z-index: -1;
+  translate: -50% 0;
+  pointer-events: none;
+}
+
+.devices-title {
+  font: 600 var(--fs-title) / 1.15 var(--font-title);
+  letter-spacing: -0.02em;
+}
+
+.devices-head p {
+  color: var(--text-2);
+  text-wrap: balance;
+}
+
+.devices-list {
+  padding: 0 6px 0 16px;
+}
+
+.device-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 58px;
+}
+
+.device-row + .device-row {
+  border-top: 1px solid var(--line);
+}
+
+.device-row > .icon {
+  color: var(--text-2);
+}
+
+.device-who {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.device-name {
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.device-row[data-off] .device-name {
+  color: var(--text-2);
+}
+
+.device-sub {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text-3);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* No colour: blue only ever means working. */
+.device-point {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--r-pill);
+  box-shadow: inset 0 0 0 1.5px var(--text-3);
+}
+
+.device-point[data-on] {
+  background: var(--text);
+  box-shadow: none;
+}
+
+.device-acts {
+  display: flex;
+  flex: none;
+  gap: 2px;
+}
+
+.device-acts-tone {
+  padding-right: 8px;
+}
+
+.devices-end {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  text-align: center;
+}
+
+.devices-end:empty {
+  display: none;
+}
+
+.devices-quiet {
+  color: var(--text-3);
+  font-size: 13px;
+}
+
+.devices-trouble {
+  color: var(--warn);
+  text-wrap: balance;
+}
+
+.devices-buttons {
+  display: flex;
+  gap: 8px;
+}
+
+.code {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+  padding: 10px 4px 4px;
+  text-align: center;
+}
+
+.code h2,
+.pair-help h2 {
+  font-size: 1.07em;
+  font-weight: 650;
+}
+
+/* Large enough to compare from across the desk. */
+.code-digits {
+  display: flex;
+  justify-content: center;
+  gap: 6px;
+  font: 600 28px / 1 var(--font-code);
+  font-variant-numeric: tabular-nums;
+}
+
+.code-digits i {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 54px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-row);
+  background: var(--page);
+  font-style: normal;
+}
+
+.code-digits i:nth-child(4) {
+  margin-left: 14px;
+}
+
+.pair-help {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.pair-help ul {
+  display: grid;
+  gap: 10px;
+  padding: 0;
+  list-style: none;
+}
+
+.pair-help li {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 10px;
+  color: var(--text-2);
+}
+
+.pair-help li .icon {
+  margin-top: 2.5px;
+  color: var(--text-3);
+}
+
+.pair-help b {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.pair-address {
+  display: flex;
+  gap: 8px;
+}
+
+.pair-address .dialog-input {
+  min-width: 0;
+}

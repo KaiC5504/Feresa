@@ -182,7 +182,7 @@ describe.each(SCALES)("flows at display scale %s", (scale) => {
     });
     await page.locator(".menu").waitFor();
     const menu = expectReadable(await page.evaluate(audit, ".menu"), "session menu");
-    expect(menu.texts).toEqual(["Rename", "Pin", "Delete session"]);
+    expect(menu.texts).toEqual(["Move to…", "Rename", "Pin", "Delete session"]);
     await shot("menu-session");
     await press(".menu", "Escape");
     expect(await page.locator(".menu").count()).toBe(0);

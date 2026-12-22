@@ -1,0 +1,345 @@
+/* The move card: the star's way from this device to the other. */
+.card.path-card {
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+
+  overflow: hidden;
+  padding: 20px 24px 18px;
+}
+
+.path {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 18px;
+}
+
+.path-end {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-3);
+  font-weight: 600;
+  transition: color 420ms var(--ease);
+}
+
+.path-end[data-lit] {
+  color: var(--text);
+}
+
+.path-track {
+  position: relative;
+  height: 24px;
+  container-type: inline-size;
+}
+
+.path-track::before {
+  position: absolute;
+  top: 11px;
+  right: 0;
+  left: 0;
+  height: 2px;
+  background: radial-gradient(circle, var(--text-3) 1px, transparent 1.2px) 0 0 / 10px 2px repeat-x;
+  content: "";
+}
+
+.path-fill {
+  position: absolute;
+  top: 11px;
+  left: 0;
+  width: 100%;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent-text);
+  transform: scaleX(var(--p));
+  transform-origin: left;
+  transition:
+    transform 420ms var(--ease),
+    background-color 420ms ease;
+}
+
+/* Blue only ever means working. */
+.path-card:is([data-s="done"], [data-s="failed"], [data-s="cancelled"]) .path-fill {
+  background: var(--text-3);
+}
+
+.path-star {
+  position: absolute;
+  top: 0;
+  left: -12px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  background: radial-gradient(circle, var(--surface) 45%, transparent 72%);
+  transform: translateX(calc(var(--p) * 100cqw));
+  transition: transform 420ms var(--ease);
+}
+
+.path-star > span {
+  display: grid;
+}
+
+.path-words {
+  margin-top: 14px;
+  text-align: center;
+}
+
+.path-words b {
+  display: block;
+  font-weight: 600;
+}
+
+.path-words p {
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+
+.path-words .btn {
+  margin-top: 10px;
+}
+
+/* The message box's own shape and height, so nothing jumps when it takes the box's place. */
+.moved-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 54px;
+  padding: 8px 9px 8px 18px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-composer);
+  background: var(--composer);
+  box-shadow: var(--sh-focal);
+}
+
+.moved-bar > .icon {
+  color: var(--text-2);
+}
+
+.moved-words {
+  flex: 1;
+  min-width: 0;
+}
+
+.moved-words b {
+  font-weight: 600;
+}
+
+.moved-words span {
+  margin-left: 8px;
+  color: var(--text-3);
+}
+
+/* A session arriving: the card stands where its chat will begin. */
+.arriving {
+  flex: 1;
+  min-height: 0;
+  padding: 24px 28px;
+  overflow-y: auto;
+}
+
+.arriving-column {
+  max-width: var(--column-w);
+  margin: 0 auto;
+}
+
+.move-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 650;
+}
+
+.move-head .icon {
+  color: var(--text-2);
+}
+
+.move-steps {
+  display: grid;
+  gap: 4px;
+  margin-top: 10px;
+  padding: 0;
+  list-style: none;
+}
+
+.move-steps li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 24px;
+  color: var(--text-3);
+}
+
+.move-steps li[data-s="in_progress"] {
+  color: var(--text);
+}
+
+.move-amount {
+  margin-left: auto;
+  color: var(--text-3);
+  font: var(--fs-code) / 1.5 var(--font-code);
+  font-variant-numeric: tabular-nums;
+}
+
+.move-foot {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  color: var(--text-3);
+}
+
+.giveup {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  color: var(--text-3);
+}
+
+.giveup > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  margin-left: -8px;
+  padding: 0 10px 0 8px;
+  border-radius: 8px;
+}
+
+.giveup > button:hover {
+  background: var(--tone);
+  color: var(--text);
+}
+
+.giveup .icon {
+  transition: rotate 160ms ease-out;
+}
+
+.giveup [aria-expanded="true"] .icon {
+  rotate: 90deg;
+}
+
+.giveup-body {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding-top: 6px;
+  color: var(--text-2);
+  animation: move-fade 200ms ease;
+}
+
+.giveup-body p {
+  flex: 1;
+}
+
+/* Every question of a move in one dialog. */
+.move-dialog {
+  width: min(480px, 100%);
+  max-height: 100%;
+}
+
+.move-dialog > .dialog-body {
+  display: grid;
+  gap: 12px;
+  min-height: 0;
+  /* Room for the focus ring, which the scroll area would cut off. */
+  margin: -4px;
+  padding: 4px;
+  overflow-y: auto;
+}
+
+.move-part {
+  display: grid;
+  gap: 8px;
+}
+
+.move-part + .move-part {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.move-part-name {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.move-part-note {
+  color: var(--text-3);
+  font-size: 13px;
+}
+
+.move-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 6px;
+}
+
+.move-options .ask-option:disabled {
+  opacity: 0.5;
+}
+
+.move-options .ask-option:hover[aria-pressed="true"] {
+  background: var(--tab-on);
+}
+
+.move-options .ask-option-label,
+.move-options .ask-option-desc {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.move-options [aria-pressed="true"] .device-point[data-on] {
+  background: var(--tab-on-text);
+}
+
+.move-running {
+  display: grid;
+  gap: 6px;
+  padding: 0;
+  list-style: none;
+}
+
+.move-running li {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  color: var(--text-2);
+}
+
+.move-running .icon {
+  margin-top: 2.5px;
+  color: var(--text-3);
+}
+
+.move-running li > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.move-running .move-running-end {
+  flex: none;
+  margin-left: auto;
+  color: var(--text-3);
+  font-size: 12.5px;
+  line-height: 21px;
+}
+
+@keyframes move-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .path-end,
+  .path-fill,
+  .path-star,
+  .giveup .icon {
+    transition: none;
+  }
+
+  .giveup-body {
+    animation: none;
+  }
+}

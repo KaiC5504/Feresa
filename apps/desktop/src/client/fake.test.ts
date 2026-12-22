@@ -280,7 +280,7 @@ describe("fake connection", () => {
       await expect(busy.request("session.move", answered)).resolves.toMatchObject({ device: "Laptop" });
     });
 
-    it("waits only for what can end by itself, and stops only what can be stopped", async () => {
+    it("waits only for what can end by itself", async () => {
       const conn = createFakeConnection({
         ...fixtures,
         moveChecks: {
@@ -300,9 +300,56 @@ describe("fake connection", () => {
         conn.request("session.move", { session_id, device_id: laptop.id, running });
       vi.useFakeTimers();
       await expect(move("toast", "wait")).rejects.toMatchObject({ code: "bad_request" });
-      await expect(move("resume", "stop")).rejects.toMatchObject({ code: "bad_request" });
       await expect(move("toast", "stop")).resolves.toMatchObject({ phase: { type: "waiting" } });
       await expect(move("resume", "wait")).resolves.toMatchObject({ phase: { type: "waiting" } });
+    });
+
+    it("stops what it can and waits for the rest when told to stop", async () => {
+      const conn = createFakeConnection({
+        ...fixtures,
+        moveChecks: {
+          toast: {
+            running: [
+              { kind: "question", name: "Which one?", can_wait: false, can_stop: true },
+              { kind: "other_session", name: "Menu tick", can_wait: true, can_stop: false },
+            ],
+            shares_folder: ["Menu tick"],
+          },
+        },
+      });
+      const laptop = (await conn.request("device.list", {})).devices[0]!;
+      vi.useFakeTimers();
+      const move = (running: "wait" | "stop") =>
+        conn.request("session.move", { session_id: "toast", device_id: laptop.id, running });
+      await expect(move("wait")).rejects.toMatchObject({ code: "bad_request" });
+      await expect(move("stop")).resolves.toMatchObject({ phase: { type: "waiting" } });
+    });
+
+    it("cancels a waiting move when the owner writes in the session", async () => {
+      const { conn, laptop } = await open();
+      await conn.request("session.move", { session_id: "toast", device_id: laptop.id });
+      await conn.request("thread.send", { thread_id: "toast-claude", text: "Wait", images: [], mentions: [] });
+      await vi.runAllTimersAsync();
+      expect(await conn.request("move.list", {})).toMatchObject([{ phase: { type: "cancelled" } }]);
+    });
+
+    it("lists a session's drafts only on the device it is on", async () => {
+      const { conn, laptop } = await open();
+      const draft = await conn.request("draft.create", {
+        thread_id: "toast-claude",
+        title: "Toast twice",
+        body: "",
+        labels: [],
+        assignees: [],
+      });
+      const listed = async () => (await conn.request("draft.list", { project_id: "feresa" })).map((d) => d.id);
+      expect(await listed()).toEqual([draft.id]);
+      await conn.request("session.move", { session_id: "toast", device_id: laptop.id });
+      await vi.runAllTimersAsync();
+      expect(await listed()).toEqual([]);
+      await expect(conn.request("draft.post", { draft_id: draft.id })).rejects.toMatchObject({ code: "conflict" });
+      await conn.request("session.take", { session_id: "toast" });
+      expect(await listed()).toEqual([draft.id]);
     });
 
     it("pairs a found device once both sides say the digits match", async () => {

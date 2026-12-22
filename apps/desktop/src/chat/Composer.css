@@ -36,6 +36,11 @@
   outline-offset: -1px;
 }
 
+/* Closed while the session is moving: what is in it stays, dimmed. */
+.composer-off > * {
+  opacity: 0.5;
+}
+
 .composer-drop {
   position: absolute;
   inset: 0;

@@ -29,9 +29,13 @@ export function createThreads() {
         return { ...all, [thread.session_id]: next };
       });
     },
-    /** Marks every list as old, so each session is read again when next opened; the tabs stay meanwhile. */
-    stale() {
-      setStatus({});
+    /** Marks one session's list as old, or every list, so it is read again when next opened; the tabs stay meanwhile. */
+    stale(sessionId?: string) {
+      setStatus((all) => {
+        if (sessionId === undefined) return {};
+        const { [sessionId]: _, ...rest } = all;
+        return rest;
+      });
     },
     dropSession(sessionId: string) {
       const without = <T>(all: Record<string, T>) => {

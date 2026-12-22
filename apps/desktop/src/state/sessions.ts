@@ -1,7 +1,9 @@
 import { createSignal } from "solid-js";
+import type { Move } from "../protocol/Move";
 import type { Project } from "../protocol/Project";
 import type { Session } from "../protocol/Session";
-import { byPinnedPosition, byPosition } from "./order";
+import type { SessionStatus } from "../protocol/SessionStatus";
+import { byPinnedPosition, byPosition, firstPosition } from "./order";
 
 export type SessionGroups = {
   pinned: Session[];
@@ -21,13 +23,73 @@ export function groupSessions(projects: Project[], sessions: Session[]): Session
   };
 }
 
-/** The session the sidebar shows first for a project, or overall. */
+/**
+ * What the session is doing on this device. One that is not here can keep the status of a turn its move
+ * cut off, though nothing works on that turn here; a move under way is work of its own.
+ */
+export function statusHere(session: Session): SessionStatus {
+  if (session.place?.type === "moving") return "running";
+  return session.place === undefined ? session.status : "idle";
+}
+
+/** How many sessions have an agent at work here, or waiting on the owner. */
+export const countWorking = (sessions: Session[]) =>
+  sessions.map(statusHere).filter((status) => status === "running" || status === "needs_you").length;
+
+/** The session the sidebar shows first for a project, or overall; one still arriving is never picked for the owner. */
 export function firstSession(groups: SessionGroups, projectId?: string): Session | undefined {
-  if (projectId === undefined) return groups.pinned[0] ?? groups.projects.find((g) => g.sessions.length)?.sessions[0];
-  return (
-    groups.pinned.find((s) => s.project_id === projectId) ??
-    groups.projects.find((g) => g.project.id === projectId)?.sessions[0]
-  );
+  const lists = [groups.pinned, ...groups.projects.map((g) => g.sessions)];
+  return lists.flat().find((s) => !isArriving(s) && (projectId === undefined || s.project_id === projectId));
+}
+
+export const isArriving = (session: Session | undefined) => session?.place?.type === "arriving";
+
+const COMING = "coming:";
+
+/** Whether the project is only the name an arriving session came with. */
+export const isComingProject = (projectId: string) => projectId.startsWith(COMING);
+
+/**
+ * Rows for the sessions on their way here that the core has no row for yet, each in its project, or
+ * under that project's name while the project itself is still being sent.
+ */
+export function comingRows(
+  moves: Move[],
+  projects: Project[],
+  sessions: Session[],
+): { projects: Project[]; sessions: Session[] } {
+  const rows: Session[] = [];
+  const named = new Map<string, Project>();
+  for (const { session_id, device_id, device, arriving, updated_ms } of moves) {
+    if (arriving === undefined || sessions.some((s) => s.id === session_id)) continue;
+    const known = projects.some((p) => p.id === arriving.project_id);
+    const project_id = known ? arriving.project_id! : COMING + arriving.project;
+    if (!known)
+      named.set(project_id, {
+        id: project_id,
+        name: arriving.project,
+        path: "",
+        is_git: false,
+        position: Math.max(0, ...projects.map((p) => p.position)) + 1,
+        collapsed: false,
+        created_ms: updated_ms,
+      });
+    rows.push({
+      id: session_id,
+      project_id,
+      title: arriving.title,
+      workdir: "",
+      pinned: false,
+      archived: false,
+      status: "idle",
+      unread: false,
+      position: firstPosition(sessions),
+      created_ms: updated_ms,
+      updated_ms,
+      place: { type: "arriving", device_id, device },
+    });
+  }
+  return { projects: [...named.values()], sessions: rows };
 }
 
 export function createSessions() {

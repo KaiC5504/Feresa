@@ -130,6 +130,10 @@ export function Composer(props: {
   busy?: boolean;
   /** Whether the chat offers Remote Control. */
   remote?: boolean;
+  /** While set, the box takes nothing and says this instead; what is typed in it stays. */
+  locked?: string;
+  /** A message was sent from the box. */
+  onSent?(): void;
 }) {
   const store = props.store;
   let dock!: HTMLDivElement;
@@ -296,7 +300,7 @@ export function Composer(props: {
   }
 
   function send() {
-    if (props.busy) return;
+    if (props.busy || props.locked !== undefined) return;
     if (attachedLoading) {
       sendWhenLoaded = true;
       return;
@@ -330,6 +334,7 @@ export function Composer(props: {
     mentioned.clear();
     save();
     const shown = { images: attached, files: attachedFiles };
+    props.onSent?.();
     store.send(message, payload, mentions, attachments, shown).catch((error: unknown) => {
       // Chips and images added since Send stay, after the ones that come back; the text comes back
       // only into an empty box, so nothing typed since is overwritten.
@@ -409,7 +414,7 @@ export function Composer(props: {
   const [dropping, setDropping] = createSignal(false);
   onCleanup(
     onFileDrag((drag) => {
-      if (drag.type === "leave") return setDropping(false);
+      if (drag.type === "leave" || props.locked !== undefined) return setDropping(false);
       const inside = pointIsOn(dock.closest("[data-drop-zone]") ?? dock, drag.x, drag.y);
       if (drag.type === "over") return setDropping(inside);
       setDropping(false);
@@ -487,6 +492,8 @@ export function Composer(props: {
     <div class="composer-dock" ref={dock}>
       <div
         class="composer"
+        classList={{ "composer-off": props.locked !== undefined }}
+        inert={props.locked !== undefined}
         data-dropping={dropping() ? "" : undefined}
         onDragOver={(event) => {
           if (hasFiles(event)) event.preventDefault();
@@ -569,7 +576,8 @@ export function Composer(props: {
           ref={box}
           class="composer-input"
           aria-label="Message"
-          placeholder={props.placeholder ?? "Ask Claude anything. @ for files, / for commands"}
+          disabled={props.locked !== undefined}
+          placeholder={props.locked ?? props.placeholder ?? "Ask Claude anything. @ for files, / for commands"}
           rows={1}
           onInput={onInput}
           onKeyDown={onKeyDown}
@@ -628,7 +636,7 @@ export function Composer(props: {
       </div>
       <div class="composer-under">
         <div class="composer-where">{props.where}</div>
-        <div class="composer-how">
+        <div class="composer-how" classList={{ "composer-off": props.locked !== undefined }} inert={props.locked !== undefined}>
           <ModePicker meta={meta()} onMode={(mode) => void store.setMode(mode)} />
           {props.chipsAfter}
           <Show when={props.remote !== false}>

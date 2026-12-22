@@ -256,6 +256,17 @@ describe("update", () => {
     expect(steps).toEqual(["settled", "swap with core", "shutdown", "take over"]);
   });
 
+  it("the_confirm_leaves_out_a_turn_that_waits_in_a_moved_session", async () => {
+    const away: Session = { ...session("s1", "running"), place: { type: "moved", device_id: "d1", device: "Laptop" } };
+    const { view, trayAsks } = show(withCore, { sessions: [away, session("s2", "idle")] });
+    await settle();
+    trayAsks();
+    await settle();
+    within(view.getByRole("dialog", { name: "Update and restart Feresa?" })).getByText(
+      `Running now: 1 terminal. ${RESTART_BODY}`,
+    );
+  });
+
   it("a_core_that_will_not_stop_puts_the_old_programs_back", async () => {
     const { view, steps } = show(withCore, { shutdownFails: true });
     await settle();

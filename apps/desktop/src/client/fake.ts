@@ -260,8 +260,16 @@ export function createFakeConnection(seed: {
     return changed("draft.changed", draft);
   };
 
+  /** Whether the draft's session is on another device, which then has the draft. */
+  const elsewhere = (draft: IssueDraft) => {
+    const sessionId = threads.find((t) => t.id === draft.thread_id)?.session_id;
+    const place = sessions.find((s) => s.id === sessionId)?.place?.type;
+    return place === "moved" || place === "arriving";
+  };
+
   const openDraft = (id: string) => {
     const draft = draftNamed(id);
+    if (elsewhere(draft)) throw new RpcFailure("conflict", "That draft is on your other device, with its session.");
     if (draft.state !== "draft") throw new RpcFailure("conflict", `That draft was already ${draft.state}.`);
     return draft;
   };
@@ -529,7 +537,12 @@ export function createFakeConnection(seed: {
       const from = start - snapshot.first_index;
       return snapshot.items.slice(Math.max(0, from), Math.max(0, from + limit));
     },
-    "thread.send": () => ({ item_id: `fake-item-${nextId++}` }),
+    "thread.send": ({ thread_id }) => {
+      const sessionId = threads.find((t) => t.id === thread_id)?.session_id;
+      const waiting = moves.find((m) => m.session_id === sessionId && m.phase.type === "waiting");
+      if (waiting !== undefined) saveMove({ ...waiting, phase: { type: "cancelled" } });
+      return { item_id: `fake-item-${nextId++}` };
+    },
     "thread.stop": () => ({}),
     "thread.send_now": () => ({}),
     "thread.stop_task": () => ({}),
@@ -700,7 +713,7 @@ export function createFakeConnection(seed: {
     },
     "draft.list": ({ project_id }) =>
       drafts
-        .filter((d) => d.project_id === project_id && d.state === "draft")
+        .filter((d) => d.project_id === project_id && d.state === "draft" && !elsewhere(d))
         .sort((a, b) => a.created_ms - b.created_ms),
     "draft.get": ({ draft_id }) => draftNamed(draft_id),
     "draft.create": ({ thread_id, title, body, labels, assignees }) => {
@@ -784,12 +797,9 @@ export function createFakeConnection(seed: {
       if (check.problem !== undefined) throw new RpcFailure("bad_request", check.problem);
       if (check.running.length > 0 && running === undefined)
         throw new RpcFailure("bad_request", "Something is still running: wait for it or stop it.");
-      const refusing = check.running.find((thing) => (running === "wait" ? !thing.can_wait : !thing.can_stop));
-      if (refusing !== undefined)
-        throw new RpcFailure(
-          "bad_request",
-          running === "wait" ? `${refusing.name} does not end by itself.` : `${refusing.name} can only be waited for.`,
-        );
+      // Told to stop, it still waits for what only can be waited for, such as another session's turn.
+      const endless = running === "wait" ? check.running.find((thing) => !thing.can_wait) : undefined;
+      if (endless !== undefined) throw new RpcFailure("bad_request", `${endless.name} does not end by itself.`);
       if (check.missing_project !== undefined && project_folder === undefined)
         throw new RpcFailure("bad_request", "The project is not there yet: say which folder it goes in.");
       const move = saveMove({

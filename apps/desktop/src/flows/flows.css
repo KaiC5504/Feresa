@@ -99,6 +99,10 @@
   color: var(--text-2);
 }
 
+.dialog-body > p + p {
+  margin-top: 8px;
+}
+
 .dialog-actions {
   display: flex;
   justify-content: flex-end;

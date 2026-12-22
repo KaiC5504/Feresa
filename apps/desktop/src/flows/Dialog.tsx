@@ -1,4 +1,4 @@
-import { createResource, createSignal, createUniqueId, type JSX, Show } from "solid-js";
+import { createResource, createSignal, createUniqueId, For, type JSX, Show } from "solid-js";
 import type { DeleteCheck } from "../protocol/DeleteCheck";
 import type { Session } from "../protocol/Session";
 import { messageOf } from "../state/app";
@@ -6,8 +6,10 @@ import { Button } from "../ui/Button";
 import { Modal } from "./Modal";
 import "./flows.css";
 
-function Dialog(props: {
+/** A titled box over the dimmed page, with what it asks and its buttons; `class` adds to the box's own. */
+export function Dialog(props: {
   title: string;
+  class?: string;
   error?: string;
   busy: boolean;
   onClose(): void;
@@ -17,7 +19,7 @@ function Dialog(props: {
   const titleId = createUniqueId();
   const bodyId = createUniqueId();
   return (
-    <Modal class="dialog" labelledBy={titleId} describedBy={bodyId} busy={props.busy} onClose={props.onClose}>
+    <Modal class={`dialog ${props.class ?? ""}`} labelledBy={titleId} describedBy={bodyId} busy={props.busy} onClose={props.onClose}>
       <h2 id={titleId} class="dialog-title">
         {props.title}
       </h2>
@@ -37,7 +39,8 @@ function Dialog(props: {
 /** Asks before something is removed; stays open with the reason if it fails. */
 export function ConfirmDialog(props: {
   title: string;
-  body: string;
+  /** Its text; a list is one paragraph each. */
+  body: string | string[];
   action: string;
   onConfirm(): Promise<void>;
   onClose(): void;
@@ -85,7 +88,7 @@ export function ConfirmDialog(props: {
         </>
       }
     >
-      <p>{props.body}</p>
+      <For each={[props.body].flat()}>{(text) => <p>{text}</p>}</For>
     </Dialog>
   );
 }

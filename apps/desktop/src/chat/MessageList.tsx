@@ -11,6 +11,9 @@ import {
   Show,
   untrack,
 } from "solid-js";
+import { useMoves } from "../devices/context";
+import { MoveCard } from "../devices/MoveCard";
+import type { Move } from "../protocol/Move";
 import { Skeleton } from "../ui/Skeleton";
 import { CompactCard, landedState } from "./CompactCard";
 import { ChatIcon } from "./icons";
@@ -29,6 +32,8 @@ const PIN_SLACK = 2;
 const COMPACTING_ROW = "live:compacting";
 /** The row that says the agent is at work while nothing at the end of its turn moves; last in the list. */
 const WAITING_ROW = "live:waiting";
+/** The row of the session's move to another device, after everything else. */
+const MOVE_ROW = "live:move";
 
 function sameIds(a: string[], b: string[]) {
   return a.length === b.length && a.every((id, i) => id === b[i]);
@@ -40,8 +45,12 @@ function sameIds(a: string[], b: string[]) {
  * Heights are measured as items render and estimated until then; a change above the viewport is
  * offset in the scroll position so nothing on screen moves.
  */
-export function MessageList(props: { store: ThreadStore }) {
+export function MessageList(props: { store: ThreadStore; move?: Move; onTryMoveAgain?(): void }) {
   const store = props.store;
+  const moves = useMoves();
+  const move = createMemo(() => (store.phase() === "ready" ? props.move : undefined));
+  /** A turn the move cut off keeps its status, but nothing works on it here. */
+  const away = () => moves.placeOf(store.thread()?.id ?? "") !== undefined;
   let scroller!: HTMLDivElement;
   let space!: HTMLDivElement;
   let rowsEl!: HTMLDivElement;
@@ -60,8 +69,9 @@ export function MessageList(props: { store: ThreadStore }) {
   const waiting = createWaiting(store, compacting);
   const keys = createMemo(
     () => {
-      if (compacting()) return [...rows().keys, COMPACTING_ROW];
-      return waiting() === undefined ? rows().keys : [...rows().keys, WAITING_ROW];
+      const live = compacting() ? [COMPACTING_ROW] : waiting() === undefined || away() ? [] : [WAITING_ROW];
+      if (move() !== undefined) live.push(MOVE_ROW);
+      return live.length === 0 ? rows().keys : [...rows().keys, ...live];
     },
     undefined,
     { equals: sameIds },
@@ -287,7 +297,7 @@ export function MessageList(props: { store: ThreadStore }) {
             <Skeleton width="75%" />
           </div>
         </Show>
-        <Show when={store.phase() === "ready" && store.ids().length === 0 && waiting() === undefined}>
+        <Show when={store.phase() === "ready" && store.ids().length === 0 && waiting() === undefined && move() === undefined}>
           <p class="chat-empty">Nothing here yet. Write to {store.thread()?.agent === "codex" ? "Codex" : "Claude"} below.</p>
         </Show>
         <div class="chat-space" ref={space} style={{ height: `${offsets()[offsets().length - 1] ?? 0}px` }}>
@@ -306,6 +316,23 @@ export function MessageList(props: { store: ThreadStore }) {
                       <Show when={waiting()}>
                         {(since) => (
                           <WaitingRow since={since()} agent={store.thread()?.agent === "codex" ? "Codex" : "Claude"} />
+                        )}
+                      </Show>
+                    </div>
+                  );
+                }
+                if (id === MOVE_ROW) {
+                  return (
+                    <div class="chat-row" ref={row} data-row-id={id}>
+                      <Show when={move()}>
+                        {(now) => (
+                          <MoveCard
+                            move={now()}
+                            kind={moves.kindOf(now().device_id)}
+                            reached={moves.reached(now())}
+                            turnRunning={store.running() && now().thread_id === store.thread()?.id}
+                            onTryAgain={() => props.onTryMoveAgain?.()}
+                          />
                         )}
                       </Show>
                     </div>

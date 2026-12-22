@@ -9,7 +9,7 @@ export const agentNames: Record<AgentKind, string> = { claude: "Claude Code", co
 export function createNewChat(state: AppState, attempt: Attempt) {
   return (agent: AgentKind = "claude") => {
     const session = state.selectedSession();
-    if (session === undefined) return Promise.resolve();
+    if (session === undefined || session.place !== undefined) return Promise.resolve();
     return attempt("Could not start a new chat.", () => state.newChat(session.id, agent));
   };
 }
@@ -18,21 +18,25 @@ export function createNewChat(state: AppState, attempt: Attempt) {
 export function createNewTerminal(state: AppState, attempt: Attempt) {
   return () => {
     const session = state.selectedSession();
-    if (session === undefined) return Promise.resolve();
+    if (session === undefined || session.place !== undefined) return Promise.resolve();
     return attempt("Could not open a terminal.", () => state.openTerminal(session.id));
   };
 }
 
-/** What the tab strip's add button offers: a chat, a terminal, then the session's closed chats. */
+/** What the tab strip's add button offers: a chat, a terminal, then the session's closed chats; only those while it is not here. */
 export function newTabEntries(
   state: AppState,
   newChat: (agent: AgentKind) => void,
   newTerminal: () => void,
 ): MenuEntry[] {
   const closed = state.closedTabs();
-  return [
+  const here = state.selectedSession()?.place === undefined;
+  const fresh: MenuEntry[] = [
     { label: agentNames.claude, onSelect: () => newChat("claude") },
     { label: "Terminal", onSelect: newTerminal },
+  ];
+  return [
+    ...(here ? fresh : []),
     ...(closed.length === 0 ? [] : [{ heading: "Closed chats" }]),
     ...closed.map((thread) => ({ label: thread.title, onSelect: () => state.openTab(thread.id) })),
   ];

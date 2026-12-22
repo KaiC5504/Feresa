@@ -13,6 +13,10 @@ import { DiffTab } from "./diff/DiffTab";
 import { DraftsContext, type DraftsEnv } from "./drafts/context";
 import { DraftList } from "./drafts/DraftList";
 import type { WsConnection } from "./client/ws";
+import { ArrivingCard } from "./devices/ArrivingCard";
+import { createMovesEnv, MovesContext } from "./devices/context";
+import { DevicesPage } from "./devices/DevicesPage";
+import { MoveDialog } from "./devices/MoveDialog";
 import { AddProject } from "./flows/AddProject";
 import { ConnectionBanner } from "./flows/ConnectionBanner";
 import { ConfirmDialog, DeleteWorktreeDialog, RenameDialog } from "./flows/Dialog";
@@ -32,6 +36,7 @@ import { keepLimits, PanelCards } from "./panel/PanelCards";
 import { FilePicker } from "./picker/FilePicker";
 import { pickRequest } from "./picker/request";
 import type { GithubLink } from "./protocol/GithubLink";
+import type { Move } from "./protocol/Move";
 import type { Project } from "./protocol/Project";
 import type { RateLimit } from "./protocol/RateLimit";
 import type { Session } from "./protocol/Session";
@@ -47,7 +52,9 @@ import { Sidebar } from "./shell/Sidebar";
 import { type TabStatus, TabStrip } from "./shell/TabStrip";
 import { TitleBar } from "./shell/TitleBar";
 import { createAppState, holdSends, messageOf, StartFailed, type TabRef } from "./state/app";
+import { createDevices, underWay } from "./state/devices";
 import { createNotifier } from "./state/notify";
+import { countWorking, isArriving } from "./state/sessions";
 import { createUpdater, takeHandover } from "./state/update";
 import { parseTabKey, tabKey } from "./state/tabs";
 import { Button } from "./ui/Button";
@@ -59,6 +66,8 @@ type Asking =
   | { kind: "renameChat"; thread: Thread }
   | { kind: "remove"; project: Project }
   | { kind: "quit"; working: number }
+  | { kind: "move"; session: Session; device?: string }
+  | { kind: "take"; sessionId: string; device: string; arriving: boolean }
   | { kind: "update"; running: string };
 
 const tabStatus: Record<ThreadStatus, TabStatus | undefined> = {
@@ -76,6 +85,9 @@ function threadTabStatus(thread: Thread): TabStatus | undefined {
   if (thread.status === "idle" && (thread.background_agents ?? 0) > 0) return "running";
   return tabStatus[thread.status];
 }
+
+/** A page over the chats: the start page of a project, or the devices. */
+type Page = { startIn: string } | "devices";
 
 const KEPT = "The folder and its files stay as they are.";
 const PANEL_KEY = "feresa.panel";
@@ -99,10 +111,16 @@ export function App(props: {
   updates?: UpdateShell;
 }) {
   const conn = useConnection();
-  // The project whose start page is open; nothing is made in the core until its first message. It
-  // closes only when the owner leaves it: the selection behind it can change on its own.
-  const [startIn, setStartIn] = createSignal<string>();
-  const state = createAppState(conn, () => startIn() !== undefined);
+  // It closes only when the owner leaves it: the selection behind it can change on its own.
+  const [page, setPage] = createSignal<Page>();
+  // The project whose start page is open; nothing is made in the core until its first message.
+  const startIn = createMemo(() => {
+    const open = page();
+    return typeof open === "object" ? open.startIn : undefined;
+  });
+  const leavePage = () => setPage();
+  const devices = createDevices(conn);
+  const state = createAppState(conn, () => page() !== undefined, devices.arrivals);
   const chatConnection = holdSends(conn);
   // What the GitHub page read stays for the window, so it shows at once each time the page opens again.
   const githubStore = createGithubStore(conn);
@@ -136,9 +154,10 @@ export function App(props: {
   onCleanup(() => window.removeEventListener("resize", onResize));
   const [chatStore, setChatStore] = createSignal<ThreadStore>();
   // The panel shows for any tab of a session once its tabs are up: chat cards with a chat in front, Changes always.
-  // Hidden while the start page or the GitHub page covers the tabs: a click on its Changes card would open a diff behind the page.
+  // Hidden while a page covers the tabs: a click on its Changes card would open a diff behind the page.
+  // A session still arriving has no tabs yet.
   const panelSession = () =>
-    shownKey() === undefined || startIn() !== undefined || state.github() !== undefined
+    shownKey() === undefined || page() !== undefined || state.github() !== undefined || isArriving(state.selectedSession())
       ? undefined
       : state.selectedSession()?.id;
   // Usage windows belong to the account, so the last ones any chat reported stay shown in every chat.
@@ -179,7 +198,7 @@ export function App(props: {
   const openStart = (projectId?: string) => {
     const target = newSessionProject(state, projectId);
     state.setStartFrom();
-    if (target !== undefined) setStartIn(target);
+    if (target !== undefined) setPage({ startIn: target });
   };
   /** The project's start page, starting from an issue or pull request; nothing is made until the owner sends. */
   const startFromGithub = (projectId: string, from: GithubLink) =>
@@ -215,7 +234,7 @@ export function App(props: {
       openLink(link.url);
       return;
     }
-    setStartIn();
+    leavePage();
     state.showGithub({ projectId: owner, kind: link.kind, open: { kind: link.kind, number: link.number } });
   };
   const sessionNamed = (id: string) => state.sessions().find((s) => s.id === id);
@@ -238,7 +257,7 @@ export function App(props: {
       githubStore.startPicked(projectId, issues, together, (picked, both) => startIssues(projectId, picked, both)),
     startingIn: (projectId) => githubStore.starting(projectId),
     showSession: (sessionId) => {
-      setStartIn();
+      leavePage();
       state.selectSession(sessionId);
     },
   };
@@ -248,15 +267,15 @@ export function App(props: {
     }),
   );
   const showGithub = () => {
-    setStartIn();
+    leavePage();
     state.showGithub();
   };
   const addProject = async (path: string) => {
     await state.addProject(path);
-    setStartIn();
+    leavePage();
   };
   createEffect(() => {
-    if (startIn() !== undefined && state.lists().state === "ready" && startProject() === undefined) setStartIn();
+    if (startIn() !== undefined && state.lists().state === "ready" && startProject() === undefined) leavePage();
   });
   let reopenStart = handover?.startIn;
   createEffect(() => {
@@ -269,7 +288,7 @@ export function App(props: {
   function start(projectId: string, picked: Start) {
     const from = state.startFrom();
     const { made } = state.startSession(projectId, from === undefined ? picked : { ...picked, from });
-    setStartIn();
+    leavePage();
     // Focus was on the page that just went; the new chat's message box takes it, as after any send.
     queueMicrotask(() => document.querySelector<HTMLTextAreaElement>(".chat-view .composer-input")?.focus());
     const attachments = picked.attachments ?? [];
@@ -318,7 +337,7 @@ export function App(props: {
         const back = (failed?.after ?? []).reduce(joinDrafts, first);
         const onItsPage =
           startIn() === projectId && state.startFrom()?.kind === from?.kind && state.startFrom()?.number === from?.number;
-        const covered = startIn() !== undefined || state.github() !== undefined;
+        const covered = page() !== undefined || state.github() !== undefined;
         batch(() => {
           returnDraft(startDraftKey(projectId, from), { ...back, problem: messageOf(error) });
           if (!onItsPage && (failed?.shown === false || covered)) {
@@ -354,7 +373,7 @@ export function App(props: {
   // Not a loading state: the lists, the session's tabs and the chat in front have come from the core.
   const contentReady = () => {
     if (state.lists().state === "loading") return false;
-    if (startIn() !== undefined || state.selectedSession() === undefined) return true;
+    if (page() !== undefined || state.selectedSession() === undefined || isArriving(state.selectedSession())) return true;
     if (state.tabsLoading()?.state !== "ready") return state.tabsLoading()?.state === "failed";
     return state.frontTab()?.kind !== "chat" || chatStore()?.phase() === "ready" || chatStore()?.phase() === "failed";
   };
@@ -381,7 +400,7 @@ export function App(props: {
   if (shell !== undefined) {
     const showChat = (sessionId: string, threadId: string) => {
       const shown = state.showChat(sessionId, threadId);
-      if (shown) setStartIn();
+      if (shown) leavePage();
       return shown;
     };
     createNotifier(chatConnection, { ...state, showChat }, shell);
@@ -400,7 +419,7 @@ export function App(props: {
 
   function askToQuit(shell: AppShell) {
     if (conn.state() !== "open") return void shell.exit();
-    const working = state.sessions().filter((s) => s.status === "running" || s.status === "needs_you").length;
+    const working = countWorking(state.sessions());
     if (working > 0) setAsking({ kind: "quit", working });
     else void notice.attempt("Feresa could not stop its core.", () => quit(shell));
   }
@@ -421,8 +440,10 @@ export function App(props: {
     return tab.path.split(/[\\/]/).pop() ?? tab.path;
   };
   // Only chat tabs carry a status and an unread mark; terminals and diffs have neither.
-  const tabItems = () =>
-    state.tabs().map((tab) => {
+  const tabItems = () => {
+    const place = state.selectedSession()?.place;
+    const device = place?.type === "moved" ? devices.kindOf(place.device_id) : undefined;
+    return state.tabs().map((tab) => {
       const thread = tab.kind === "chat" ? state.thread(tab.id) : undefined;
       return {
         id: tabKey(tab),
@@ -430,8 +451,12 @@ export function App(props: {
         status: thread === undefined ? undefined : threadTabStatus(thread),
         unread: thread !== undefined && state.unreadChat(thread.id),
         claude: thread?.agent === "claude",
+        ...(thread === undefined ? {} : { device }),
       };
     });
+  };
+  /** Whether the tab strip's add button has anything to offer. */
+  const canAdd = () => state.selectedSession()?.place === undefined || state.closedTabs().length > 0;
   const frontKey = () => {
     const front = state.frontTab();
     return front === undefined ? undefined : tabKey(front);
@@ -509,13 +534,56 @@ export function App(props: {
     });
   }
 
+  function moveEntries(session: Session): MenuEntry[] {
+    const move = devices.moveOf(session.id);
+    if (move?.phase.type === "waiting")
+      return [
+        {
+          label: "Cancel the move",
+          onSelect: () => void notice.attempt("Could not cancel the move.", () => devices.cancel(session.id)),
+        },
+      ];
+    const moving = move !== undefined && underWay(move);
+    if (session.place !== undefined || moving || !devices.devices()?.devices.length) return [];
+    return [{ label: "Move to…", onSelect: () => setAsking({ kind: "move", session }) }];
+  }
+
+  /** Moves again with nothing more to ask; whatever does need an answer opens the dialog on the same device. */
+  async function tryMoveAgain(move: Move) {
+    const { session_id, device_id } = move;
+    const check = await devices.check(session_id, device_id).catch(() => undefined);
+    const clear = check !== undefined && check.problem === undefined && check.running.length === 0 && !check.missing_project;
+    const moved = clear && (await devices.move({ session_id, device_id }).then(() => true, () => false));
+    const session = sessionNamed(session_id);
+    if (!moved && session !== undefined) setAsking({ kind: "move", session, device: device_id });
+  }
+
+  const movesEnv = createMovesEnv(state, devices, {
+    useHere(sessionId) {
+      const place = sessionNamed(sessionId)?.place;
+      if (place?.type === "moved") setAsking({ kind: "take", sessionId, device: place.device, arriving: false });
+    },
+    tryAgain: (move) => void tryMoveAgain(move),
+  });
+  const arriving = () => {
+    const session = state.selectedSession();
+    return session?.place?.type === "arriving" ? { sessionId: session.id, ...session.place } : undefined;
+  };
+  const reachOf = (deviceId: string) => {
+    // Until the devices are listed nothing is known to be wrong.
+    if (devices.devices() === undefined) return "on";
+    const device = devices.device(deviceId);
+    return device === undefined ? "unpaired" : device.online ? "on" : "off";
+  };
+
   function sessionMenu(sessionId: string, at: Point) {
     const session = state.sessions().find((s) => s.id === sessionId);
-    if (session === undefined || state.standIn(sessionId)) return;
+    if (session === undefined || state.standIn(sessionId) || isArriving(session)) return;
     setMenu({
       at,
       label: session.title,
       entries: [
+        ...moveEntries(session),
         { label: "Rename", onSelect: () => setAsking({ kind: "rename", session }) },
         {
           label: session.pinned ? "Unpin" : "Pin",
@@ -561,13 +629,15 @@ export function App(props: {
   // Only while the owner has hidden it: a panel hidden by a narrow window or a page in front has no button.
   const panelRowShown = () => panelHidden() && wide() && panelSession() !== undefined;
 
+  const tabsCovered = () =>
+    page() === "devices" || startProject() !== undefined || state.github() !== undefined || isArriving(state.selectedSession());
+
   // `code` names the key's place, so the shortcuts stay put on any keyboard layout.
   const onKeyDown = (event: KeyboardEvent) => {
     if (!event.ctrlKey || event.altKey || event.metaKey || event.repeat) return;
     if (asking() !== undefined || pickRequest() !== undefined) return;
-    // The tabs are behind the start page or the GitHub page, so what acts on them waits until it closes.
-    const covered = startProject() !== undefined || state.github() !== undefined;
-    if (covered && ["Tab", "KeyT", "KeyW", "Backquote"].includes(event.code)) return;
+    // The tabs are behind the page in front, so what acts on them waits until it closes.
+    if (tabsCovered() && ["Tab", "KeyT", "KeyW", "Backquote"].includes(event.code)) return;
     if (event.code === "Tab") cycleTab(event.shiftKey ? -1 : 1);
     else if (event.shiftKey && event.code === "KeyB") togglePanel();
     else if (event.shiftKey) return;
@@ -591,14 +661,23 @@ export function App(props: {
         sidebarToggle={() => sidebarRowButton}
         sidebar={
           <Sidebar
-            projects={state.projects()}
+            projects={state.listedProjects()}
             sessions={state.sessions()}
-            selected={state.github() === undefined || startProject() !== undefined ? state.selectedSession()?.id : undefined}
+            selected={
+              page() !== "devices" && (state.github() === undefined || startProject() !== undefined)
+                ? state.selectedSession()?.id
+                : undefined
+            }
             unread={state.unreadSessions()}
             toggle={<PanelToggle panel="sidebar" hidden={sidebarHidden()} onToggle={toggleSidebar} ref={sidebarButton} />}
-            github={{ selected: state.github() !== undefined && startProject() === undefined, onOpen: showGithub }}
+            github={{ selected: state.github() !== undefined && page() === undefined, onOpen: showGithub }}
+            devices={{
+              selected: page() === "devices",
+              onOpen: () => (page() === "devices" ? leavePage() : setPage("devices")),
+            }}
+            deviceKind={devices.kindOf}
             onSelect={(sessionId) => {
-              setStartIn();
+              leavePage();
               state.selectSession(sessionId);
             }}
             onNewSession={openStart}
@@ -621,12 +700,13 @@ export function App(props: {
       >
         <LinksContext.Provider value={openUrl}>
         <DraftsContext.Provider value={draftsEnv}>
+        <MovesContext.Provider value={movesEnv}>
         <Island>
           <div class="app-top" data-drag-region>
             <ToggleSlot side="start" open={sidebarHidden()} moving={sidebarMotion.moving()}>
               <PanelToggle panel="sidebar" hidden={sidebarHidden()} onToggle={toggleSidebar} ref={sidebarRowButton} />
             </ToggleSlot>
-            <Show when={state.selectedSession() && startProject() === undefined && state.github() === undefined}>
+            <Show when={state.selectedSession() && !tabsCovered()}>
               <TabStrip
                 tabs={shownTabs()}
                 selected={shownKey()}
@@ -634,7 +714,7 @@ export function App(props: {
                 onClose={byKey(state.closeTab)}
                 onRename={renameChat}
                 onMenu={tabMenu}
-                onAdd={addTab}
+                onAdd={canAdd() ? addTab : undefined}
               />
             </Show>
             <TitleBar>
@@ -688,13 +768,29 @@ export function App(props: {
                     </EmptyState>
                   )}
                 </Match>
+                <Match when={page() === "devices"}>
+                  <Show
+                    when={devices.devices()}
+                    fallback={
+                      <Show when={devices.problem()} fallback={<LoadingState />}>
+                        {(message) => (
+                          <EmptyState title="The devices could not be loaded" text={message()}>
+                            <Button onClick={() => void devices.reload()}>Try again</Button>
+                          </EmptyState>
+                        )}
+                      </Show>
+                    }
+                  >
+                    {(list) => <DevicesPage state={devices} devices={list()} onLeave={leavePage} />}
+                  </Show>
+                </Match>
                 <Match when={startTarget()} keyed>
                   {({ project, from }) => (
                     <StartPage
                       project={project}
                       from={from}
                       onStart={(picked) => start(project.id, picked)}
-                      onLeave={() => setStartIn()}
+                      onLeave={() => leavePage()}
                     />
                   )}
                 </Match>
@@ -711,19 +807,34 @@ export function App(props: {
                       leftover={state.leftover}
                       drafts={(projectId) => <DraftList projectId={projectId} onOpenIssue={(link) => openGithubLink(link, projectId)} />}
                       onGoToSession={(sessionId) => {
-                        setStartIn();
+                        leavePage();
                         state.selectSession(sessionId);
                       }}
                     />
                   )}
                 </Match>
-                <Match when={state.projects().length === 0}>
+                <Match when={state.projects().length === 0 && state.selectedSession() === undefined}>
                   <EmptyState
                     title="Add a project to start"
                     text="A project is a folder on this PC. Sessions and their chats with agents work inside it."
                   >
                     <AddProject pickFolder={pickFolder} addProject={addProject} />
                   </EmptyState>
+                </Match>
+                <Match when={arriving()}>
+                  {(place) => (
+                    <Show when={place().sessionId} keyed>
+                      {(sessionId) => (
+                        <ArrivingCard
+                          device={place().device}
+                          kind={devices.kindOf(place().device_id)}
+                          move={devices.arrivals().find((m) => m.session_id === sessionId)}
+                          from={reachOf(place().device_id)}
+                          onTake={() => setAsking({ kind: "take", sessionId, device: place().device, arriving: true })}
+                        />
+                      )}
+                    </Show>
+                  )}
                 </Match>
                 <Match when={state.selectedSession()}>
                   <Switch>
@@ -763,10 +874,12 @@ export function App(props: {
                     </Match>
                     <Match when={true}>
                       <EmptyState title="No chat open" text="Closed chats are under the + beside the tabs.">
-                        <Button kind="primary" onClick={() => void newChat("claude")}>
-                          <Icon name="plus" />
-                          New {agentNames.claude} chat
-                        </Button>
+                        <Show when={state.selectedSession()?.place === undefined}>
+                          <Button kind="primary" onClick={() => void newChat("claude")}>
+                            <Icon name="plus" />
+                            New {agentNames.claude} chat
+                          </Button>
+                        </Show>
                       </EmptyState>
                     </Match>
                   </Switch>
@@ -825,6 +938,7 @@ export function App(props: {
             </Show>
           </div>
         </Island>
+        </MovesContext.Provider>
         </DraftsContext.Provider>
         </LinksContext.Provider>
       </Frame>
@@ -882,6 +996,42 @@ export function App(props: {
                         },
                       }
                 }
+              />
+            );
+          if (ask.kind === "move")
+            return (
+              <MoveDialog
+                title={ask.session.title}
+                project={state.projects().find((p) => p.id === ask.session.project_id)?.name ?? "The project"}
+                devices={devices.devices()?.devices ?? []}
+                picked={ask.device}
+                check={(deviceId) => devices.check(ask.session.id, deviceId)}
+                onMove={(answers) => devices.move({ session_id: ask.session.id, ...answers })}
+                onClose={close}
+              />
+            );
+          if (ask.kind === "take")
+            return ask.arriving ? (
+              <ConfirmDialog
+                title={`Carry on here without ${ask.device}?`}
+                body={[
+                  `${ask.device} has not said that it let go, so it may still have this session, with newer work.`,
+                  `If you carry on here, ${ask.device}’s copy locks the next time the two meet. Its files are left alone.`,
+                ]}
+                action="Carry on here"
+                onConfirm={() => devices.take(ask.sessionId)}
+                onClose={close}
+              />
+            ) : (
+              <ConfirmDialog
+                title="Use this session here again?"
+                body={[
+                  `${ask.device} has it now, maybe with newer work. This copy does not have that work.`,
+                  `If you go on here, ${ask.device}’s copy locks the next time the two meet. Its files are left alone. If ${ask.device} is on, moving the session back from there brings everything along.`,
+                ]}
+                action="Use here again"
+                onConfirm={() => devices.take(ask.sessionId)}
+                onClose={close}
               />
             );
           if (ask.kind === "quit")

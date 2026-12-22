@@ -4,6 +4,7 @@ import type { Attempt } from "../flows/Notice";
 import { detectHost, type UpdateReady, type UpdateShell } from "../shell/host";
 import type { AppState } from "./app";
 import { type Activity, createActivity, quiet } from "./idle";
+import { countWorking } from "./sessions";
 
 /** "2 agents working, 1 terminal", for the confirm before the core restarts. */
 export function runningSummary(agents: number, terminals: number): string {
@@ -202,7 +203,7 @@ export function createUpdater(
 
   async function running() {
     const sessions = state.sessions().filter((s) => !s.archived);
-    const agents = sessions.filter((s) => s.status === "running" || s.status === "needs_you").length;
+    const agents = countWorking(sessions);
     const lists = await Promise.all(
       sessions.map((s) => conn.request("terminal.list", { session_id: s.id }).catch(() => [])),
     );
