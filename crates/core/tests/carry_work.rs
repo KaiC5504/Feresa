@@ -470,6 +470,229 @@ async fn different_autocrlf_keeps_the_bytes() {
     }
 }
 
+/// Both have the same `origin`; `topic` is pushed from the PC, then has a commit `origin` lacks
+/// and lacks one `origin` has. The laptop has not fetched since `topic` was made.
+fn pushed_topic() -> (Devices, PathBuf) {
+    let devices = Devices::new();
+    let origin = devices.dir.path().join("origin.git");
+    let url = origin.to_str().unwrap();
+    git(devices.dir.path(), &["init", "-q", "--bare", url]);
+    git(&devices.pc, &["remote", "add", "origin", url]);
+    git(&devices.laptop, &["remote", "add", "origin", url]);
+    let session = devices.worktree("topic");
+    git(&session, &["push", "-q", "-u", "origin", "topic"]);
+    push_from_elsewhere(&devices, "elsewhere.txt");
+    git(&session, &["fetch", "-q"]);
+    write(&session, "here.txt", "here\n");
+    commit_all(&session, "here");
+    (devices, session)
+}
+
+/// A commit on `origin`'s `topic` that neither device has.
+fn push_from_elsewhere(devices: &Devices, file: &str) {
+    let other = devices.dir.path().join(format!("other-{file}"));
+    let origin = devices.dir.path().join("origin.git");
+    let args = ["clone", "-q", "-b", "topic", origin.to_str().unwrap()];
+    git(
+        devices.dir.path(),
+        &[&args[..], &[other.to_str().unwrap()]].concat(),
+    );
+    write(&other, file, "elsewhere\n");
+    commit_all(&other, "elsewhere");
+    git(&other, &["push", "-q", "origin", "topic"]);
+}
+
+/// `git status -sb`'s first line: the branch, what it follows, ahead and behind.
+fn standing(folder: &Path) -> String {
+    let said = git(folder, &["status", "-sb"]);
+    said.lines().next().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn a_pushed_branch_arrives_with_its_upstream() {
+    let (devices, session) = pushed_topic();
+    let laptop = &devices.laptop;
+    assert_eq!(
+        standing(&session),
+        "## topic...origin/topic [ahead 1, behind 1]"
+    );
+    let (_, landed) = devices.move_new(&session, "topic").await;
+    assert_eq!(standing(&landed.folder), standing(&session));
+    let topic = "refs/remotes/origin/topic";
+    let there = git(&session, &["rev-parse", topic]);
+    assert_eq!(git(laptop, &["rev-parse", topic]), there);
+    undo(&landed.undo).await.unwrap();
+
+    // A number changes the branch's name, not what it follows. An older `origin/topic` moves on.
+    git(laptop, &["update-ref", topic, "main"]);
+    git(laptop, &["switch", "-q", "-c", "topic"]);
+    let (_, landed) = devices.move_new(&session, "topic").await;
+    assert_eq!(
+        standing(&landed.folder),
+        "## topic-2...origin/topic [ahead 1, behind 1]"
+    );
+    assert_eq!(git(laptop, &["rev-parse", topic]), there);
+    assert_eq!(standing(laptop), "## topic");
+    undo(&landed.undo).await.unwrap();
+
+    // Gone from `origin` since, it is gone there too.
+    git(&session, &["update-ref", "-d", topic]);
+    git(laptop, &["update-ref", "-d", topic]);
+    let (_, landed) = devices.move_new(&session, "other").await;
+    assert_eq!(standing(&landed.folder), "## other...origin/topic [gone]");
+}
+
+#[tokio::test]
+async fn a_remote_branch_in_the_way_does_not_stop_the_landing() {
+    let (devices, session) = pushed_topic();
+    git(
+        &devices.laptop,
+        &["update-ref", "refs/remotes/origin/topic/old", "main"],
+    );
+    let work = devices.send(&session, &devices.laptop).await;
+    let before = snapshot(&devices.laptop);
+    let landed = devices
+        .land(&work, &devices.laptop, new("topic"))
+        .await
+        .unwrap();
+    assert_eq!(standing(&landed.folder), "## topic...origin/topic [gone]");
+    undo(&landed.undo).await.unwrap();
+    assert!(before == snapshot(&devices.laptop));
+}
+
+#[tokio::test]
+async fn an_unpushed_branch_gets_none() {
+    let (devices, _) = pushed_topic();
+    let session = devices.worktree("private");
+    let before = snapshot(&devices.laptop);
+    let (_, landed) = devices.move_new(&session, "private").await;
+    assert_eq!(standing(&landed.folder), "## private");
+    undo(&landed.undo).await.unwrap();
+
+    // Following a branch that is not on `origin` counts as none.
+    git(&session, &["branch", "-q", "--set-upstream-to=main"]);
+    let (_, landed) = devices.move_new(&session, "private").await;
+    assert_eq!(standing(&landed.folder), "## private");
+    undo(&landed.undo).await.unwrap();
+    assert!(before == snapshot(&devices.laptop));
+
+    // Nor is there anything to follow on a device without an `origin`.
+    git(&devices.pc, &["push", "-q", "-u", "origin", "private"]);
+    git(&devices.laptop, &["remote", "remove", "origin"]);
+    let (_, landed) = devices.move_new(&session, "private").await;
+    let set = git_output(
+        &devices.laptop,
+        &["config", "--get-regexp", r"^branch\.private"],
+    );
+    assert_eq!(set.status.code(), Some(1));
+    assert_eq!(standing(&landed.folder), "## private");
+}
+
+#[tokio::test]
+async fn undo_takes_the_upstream_back() {
+    let (devices, session) = pushed_topic();
+    let laptop = &devices.laptop;
+    let topic = "refs/remotes/origin/topic";
+    let work = devices.send(&session, laptop).await;
+    let before = snapshot(laptop);
+    let landed = devices.land(&work, laptop, new("topic")).await.unwrap();
+    undo(&saved(&landed.undo)).await.unwrap();
+    assert!(before == snapshot(laptop));
+
+    // An older `origin/topic` and a branch that followed another one.
+    git(laptop, &["update-ref", topic, "main"]);
+    git(laptop, &["update-ref", "refs/remotes/origin/main", "main"]);
+    git(laptop, &["branch", "-q", "topic", "main"]);
+    git(
+        laptop,
+        &["branch", "-q", "--set-upstream-to=origin/main", "topic"],
+    );
+    let before = snapshot(laptop);
+    let landed = devices.land(&work, laptop, new("topic")).await.unwrap();
+    assert!(!landed.made_branch);
+    assert_eq!(standing(&landed.folder), standing(&session));
+    undo(&landed.undo).await.unwrap();
+    assert!(before == snapshot(laptop));
+
+    // A fetch and a setting of the owner's since the landing stay.
+    let landed = devices.land(&work, laptop, new("topic")).await.unwrap();
+    push_from_elsewhere(&devices, "newer.txt");
+    git(laptop, &["fetch", "-q", "origin", "topic"]);
+    git(
+        laptop,
+        &["config", "branch.topic.merge", "refs/heads/theirs"],
+    );
+    let newer = git(laptop, &["rev-parse", topic]);
+    assert_ne!(newer, git(&session, &["rev-parse", topic]));
+    undo(&landed.undo).await.unwrap();
+    assert_eq!(git(laptop, &["rev-parse", topic]), newer);
+    assert_eq!(
+        git(laptop, &["config", "branch.topic.merge"]),
+        "refs/heads/theirs"
+    );
+    assert_eq!(
+        git(laptop, &["rev-parse", "topic"]),
+        git(laptop, &["rev-parse", "main"])
+    );
+}
+
+#[tokio::test]
+async fn an_upstream_made_there_comes_back_and_undo_takes_it_away() {
+    let (devices, _) = pushed_topic();
+    let session = devices.worktree("fresh");
+    let (last, landed) = devices.move_new(&session, "fresh").await;
+    git(&landed.folder, &["push", "-q", "-u", "origin", "fresh"]);
+    let work = devices.send(&landed.folder, &devices.pc).await;
+    let refs = || {
+        (
+            git(&devices.pc, &["for-each-ref"]),
+            std::fs::read_to_string(devices.pc.join(".git/config")).unwrap(),
+        )
+    };
+    let before = refs();
+    // Only the upstream is new, so nothing else tells the first record that anything landed.
+    let mut record = None;
+    let to = Landing {
+        repo: devices.pc.clone(),
+        place: back(&session, &last),
+    };
+    let keep = |undo: &WorkUndo| {
+        record = Some(undo.clone());
+        Ok(())
+    };
+    let home = install_recording(&devices.bundle(), &work, to, keep)
+        .await
+        .unwrap();
+    assert_eq!(home.folder, session);
+    assert_eq!(standing(&session), "## fresh...origin/fresh");
+    undo(&record.unwrap()).await.unwrap();
+    assert_eq!(refs(), before);
+    assert_eq!(standing(&session), "## fresh");
+}
+
+#[tokio::test]
+async fn a_newer_remote_branch_there_stays() {
+    let (devices, session) = pushed_topic();
+    push_from_elsewhere(&devices, "newer.txt");
+    git(&devices.laptop, &["fetch", "-q"]);
+    let topic = "refs/remotes/origin/topic";
+    let newer = git(&devices.laptop, &["rev-parse", topic]);
+    assert_ne!(newer, git(&session, &["rev-parse", topic]));
+    let work = devices.send(&session, &devices.laptop).await;
+    let before = snapshot(&devices.laptop);
+    let landed = devices
+        .land(&work, &devices.laptop, new("topic"))
+        .await
+        .unwrap();
+    assert_eq!(git(&devices.laptop, &["rev-parse", topic]), newer);
+    assert_eq!(
+        standing(&landed.folder),
+        "## topic...origin/topic [ahead 1, behind 2]"
+    );
+    undo(&landed.undo).await.unwrap();
+    assert!(before == snapshot(&devices.laptop));
+}
+
 #[tokio::test]
 async fn a_missing_project_is_set_up_whole() {
     let devices = Devices::new();

@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::refusals::{is_partial, is_shallow, refuse_reason};
+use super::upstream::{Upstream, upstream_of};
 use super::{
     LITERALLY, MOVE_REFS, REFRESH, Work, entries, is_object_id, line, nul_list, on_disk, output,
     paths, refreshed, run, settled, text, trimmed,
@@ -37,6 +38,7 @@ pub(super) struct Notes {
     pub(super) intent_to_add: Vec<String>,
     pub(super) assume_unchanged: Vec<String>,
     pub(super) skip_worktree: Vec<String>,
+    pub(super) upstream: Option<Upstream>,
 }
 
 /// The commits a repository has, so a bundle for it can leave them out. None for a shallow or
@@ -75,13 +77,17 @@ pub async fn pack(
         .context("the folder is not on a branch")?;
     let head = worktrees::rev(folder, "HEAD").await?;
     let bench = Bench::new(folder).await?;
-    let (trees, notes) = bench.trees_and_notes().await?;
-    let staged = commit(folder, &trees.staged, &head, "What was staged").await?;
+    let (trees, mut notes) = bench.trees_and_notes().await?;
+    notes.upstream = upstream_of(folder, &branch).await?;
+    let staged = commit(folder, &trees.staged, &[&head], "What was staged").await?;
     let message = format!(
         "Every file as it was on the disk\n\n{}",
         serde_json::to_string(&notes)?
     );
-    let work = commit(folder, &trees.work, &staged, &message).await?;
+    // The remote branch can have commits the session's does not, and as a parent it brings them.
+    let mut parents = vec![staged.as_str()];
+    parents.extend(notes.upstream.iter().filter_map(|it| it.tip.as_deref()));
+    let work = commit(folder, &trees.work, &parents, &message).await?;
     let reference = format!("{MOVE_REFS}{}", session.0);
     git::run(folder, &["update-ref", &reference, &work]).await?;
 
@@ -126,22 +132,18 @@ async fn commits_here(repo: &Path, known: &[String]) -> anyhow::Result<Vec<Strin
 pub(super) async fn commit(
     folder: &Path,
     tree: &str,
-    parent: &str,
+    parents: &[&str],
     message: &str,
 ) -> anyhow::Result<String> {
     let (name, email) = (OsStr::new("Feresa"), OsStr::new("feresa@localhost"));
+    let mut args = vec!["-c", "i18n.commitEncoding=UTF-8", "commit-tree", tree];
+    for parent in parents {
+        args.extend(["-p", parent]);
+    }
+    args.extend(["-F", "-"]);
     let said = run(
         folder,
-        &[
-            "-c",
-            "i18n.commitEncoding=UTF-8",
-            "commit-tree",
-            tree,
-            "-p",
-            parent,
-            "-F",
-            "-",
-        ],
+        &args,
         message.as_bytes(),
         &[
             ("GIT_AUTHOR_NAME", name),

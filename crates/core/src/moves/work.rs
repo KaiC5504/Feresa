@@ -6,6 +6,7 @@ mod landing;
 mod packing;
 mod project;
 mod refusals;
+mod upstream;
 
 use std::ffi::OsStr;
 use std::path::Path;

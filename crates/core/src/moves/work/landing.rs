@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 use super::packing::{Bench, Bytes, Notes, Trees, commit, notes_of, saved_as};
 use super::refusals::refuse_reason;
+use super::upstream::{self, Follow, follow, unfollow};
 use super::{
     FETCH, LITERALLY, MOVE_REFS, REFRESH, Work, is_object_id, line, nul_list, on_disk, output,
     paths, refreshed, run, settled, text, trimmed,
@@ -57,6 +58,8 @@ pub struct WorkUndo {
     work: String,
     /// Where the branch was; `None` when the landing makes it.
     branch_was: Option<String>,
+    /// What the branch gets to follow on `origin`.
+    follow: Option<Follow>,
     /// What an old place held; `None` for a new worktree.
     place: Option<Place>,
     /// The repository gets `core.longpaths`.
@@ -137,6 +140,7 @@ async fn receive(repo: &Path, bundle: &Path, work: &Work) -> anyhow::Result<()> 
 /// Decides where the work goes, changing nothing.
 async fn plan(work: &Work, to: Landing) -> anyhow::Result<WorkUndo> {
     let repo = to.repo;
+    let upstream = notes_of(&repo, &work.work).await?.upstream;
     let branch = match to.place {
         LandingPlace::New { branch } => branch,
         LandingPlace::Back { folder, last } => {
@@ -151,6 +155,7 @@ async fn plan(work: &Work, to: Landing) -> anyhow::Result<WorkUndo> {
                 return Ok(WorkUndo {
                     id: Uuid::now_v7().to_string(),
                     long_paths: needs_long_paths(&repo, &folder, work).await?,
+                    follow: upstream::plan(&repo, &last.branch, upstream).await?,
                     repo,
                     folder,
                     branch: last.branch,
@@ -183,6 +188,7 @@ async fn plan(work: &Work, to: Landing) -> anyhow::Result<WorkUndo> {
     Ok(WorkUndo {
         id: Uuid::now_v7().to_string(),
         long_paths: needs_long_paths(&repo, &folder, work).await?,
+        follow: upstream::plan(&repo, &branch, upstream).await?,
         repo,
         folder,
         branch,
@@ -373,6 +379,9 @@ async fn land(plan: &WorkUndo, work: &Work) -> anyhow::Result<Trees> {
         let args = ["update-ref", "-m", "feresa: move", &branch, &plan.head, was];
         git::run(repo, &args).await?;
     }
+    if let Some(upstream) = &plan.follow {
+        follow(repo, &plan.branch, upstream).await?;
+    }
     if let Some(path) = bench.unlike(&work.work).await?.first() {
         anyhow::bail!("{path} did not arrive as it was sent");
     }
@@ -509,13 +518,18 @@ async fn made_by(repo: &Path, id: &str) -> anyhow::Result<bool> {
     }))
 }
 
-/// Only from where the landing put it, so a branch the owner has moved stays.
+/// With what it follows, and only from where the landing put it: a branch the owner has moved
+/// stays.
 async fn put_branch_back(undo: &WorkUndo) -> anyhow::Result<()> {
     let branch = format!("refs/heads/{}", undo.branch);
     if !worktrees::commit_exists(&undo.repo, &branch).await?
         || worktrees::rev(&undo.repo, &branch).await? != undo.head
     {
         return Ok(());
+    }
+    // Before the branch, which tells an undo cut off here that this is still to do.
+    if let Some(upstream) = &undo.follow {
+        unfollow(&undo.repo, &undo.branch, upstream).await?;
     }
     let args = match &undo.branch_was {
         Some(was) if *was == undo.head => return Ok(()),
@@ -575,10 +589,12 @@ async fn undo_place(undo: &WorkUndo, place: &Place) -> anyhow::Result<bool> {
             let new_staged = worktrees::rev(folder, &format!("{}^^{{tree}}", undo.work)).await?;
             let index_landed = now.staged == new_staged && new_staged != was_staged;
             if head == was.head && !index_landed && untouched(folder, place, &to_new) {
+                put_branch_back(undo).await?;
                 return Ok(true);
             }
             if to_old.iter().any(|(_, path)| to_new.contains(path)) {
-                let kept = commit(folder, &now.work, &head, "Before a landing was undone").await?;
+                let kept =
+                    commit(folder, &now.work, &[&head], "Before a landing was undone").await?;
                 let reference = format!("{KEPT_REFS}{}", Uuid::now_v7());
                 git::run(folder, &["update-ref", &reference, &kept]).await?;
             }
