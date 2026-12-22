@@ -6,7 +6,8 @@ use feresa_agents::driver::Output;
 use feresa_protocol::{ItemBody, ItemId, RpcError, RunningKind, ThreadStatus};
 use tokio::time::Instant;
 
-use super::{KILL_WAIT, Message, ThreadTask, is_waiting, message};
+use super::queue::{Message, message};
+use super::{KILL_WAIT, ThreadTask, is_waiting};
 use crate::live::Owner;
 use crate::router::{internal, not_found};
 use crate::session_work::not_here;
