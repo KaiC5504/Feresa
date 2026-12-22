@@ -126,7 +126,15 @@ pub(crate) async fn reattach(
         stdin_closed,
         exit,
     } = replayed;
-    let silent = silent.into_iter().filter_map(output).collect();
+    // A hook request is asked again below while it waits, and never once it has its answer.
+    let not_hook = |effect: &Effect| !matches!(effect, Effect::Hook(_));
+    let silent = silent
+        .into_iter()
+        .filter(not_hook)
+        .filter_map(output)
+        .collect();
+    let mut live: Vec<Effect> = live.into_iter().filter(not_hook).collect();
+    live.extend(feed.open_hooks().iter().cloned().map(Effect::Hook));
     let (mut agent, (running, inputs)) = Agent::new(host, child, feed);
     tokio::spawn(async move {
         let mut going = agent.apply(live).await && agent.mark().await;
@@ -347,6 +355,7 @@ fn output(effect: Effect) -> Option<Output> {
         Effect::Context(report) => Output::Context(report),
         Effect::Program(version) => Output::Program(version),
         Effect::Commands(commands) => Output::Commands(commands),
+        Effect::Hook(ask) => Output::Hook(ask),
     })
 }
 

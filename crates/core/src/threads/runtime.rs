@@ -9,7 +9,8 @@ use feresa_agents::claude::{Position, SpawnTag};
 use feresa_agents::driver::Output;
 use feresa_agents::host::{ChildInfo, ChildKey, tape_path};
 use feresa_agents::{
-    AgentDriver, ChildLink, Exit, Input, McpLaunch, Reattach, Reattached, ThreadStart,
+    AgentDriver, ChildLink, Exit, HookAnswer, HookAsk, Input, McpLaunch, Reattach, Reattached,
+    ThreadStart,
 };
 use feresa_helper_protocol::read_tape;
 use feresa_protocol::{
@@ -428,7 +429,8 @@ impl ThreadTask {
             | Output::Mark(_)
             | Output::Exited(_)
             | Output::Program(_)
-            | Output::Commands(_) => {}
+            | Output::Commands(_)
+            | Output::Hook(_) => {}
         }
     }
 
@@ -595,7 +597,18 @@ impl ThreadTask {
                 }
             }
             Some(Output::Commands(commands)) => self.remember_commands(commands, false).await,
+            Some(Output::Hook(ask)) => self.hook(ask),
             None => self.agent_gone(None).await,
+        }
+    }
+
+    fn hook(&self, ask: HookAsk) {
+        let input = Input::Hook {
+            id: ask.id,
+            answer: HookAnswer::Nothing,
+        };
+        if let Err(err) = self.pass(input) {
+            tracing::warn!(thread = %self.id.0, err = %err.message, "a hook request went unanswered");
         }
     }
 

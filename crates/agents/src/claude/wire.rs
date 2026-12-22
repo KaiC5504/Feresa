@@ -2,6 +2,8 @@
 //! ignored, and a message type or block type this driver does not know is kept as raw JSON.
 #![deny(clippy::iter_over_hash_type)]
 
+use std::path::PathBuf;
+
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
@@ -470,6 +472,15 @@ pub struct ToolProgressLine {
 pub struct ControlRequestLine {
     pub request_id: String,
     pub request: Value,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct HookInput {
+    pub tool_name: String,
+    pub tool_input: Value,
+    pub cwd: PathBuf,
+    #[serde(default)]
+    pub agent_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

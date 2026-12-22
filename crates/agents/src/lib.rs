@@ -15,8 +15,8 @@ pub mod update;
 
 pub use alone::{spawn_alone, spawn_alone_std};
 pub use driver::{
-    AgentDriver, ChildLink, ClaudeDriver, Input, McpLaunch, Reattach, Reattached, Running,
-    ThreadStart,
+    AgentDriver, ChildLink, ClaudeDriver, HookAnswer, HookAsk, HookPoint, Input, McpLaunch,
+    Reattach, Reattached, Running, ThreadStart,
 };
 pub use env::scrubbed_env;
 pub use job::Job;

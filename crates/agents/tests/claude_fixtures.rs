@@ -51,7 +51,7 @@ impl Replay {
                     self.events.push(event);
                 }
                 Effect::Session(id) => self.sessions.push(id),
-                Effect::Taken(_) | Effect::Program(_) | Effect::Commands(_) => {}
+                Effect::Taken(_) | Effect::Program(_) | Effect::Commands(_) | Effect::Hook(_) => {}
                 Effect::Context(report) => self.contexts.push(report),
                 Effect::Write(line) => written.push(serde_json::from_str(&line).unwrap()),
             }
@@ -1960,7 +1960,7 @@ fn control_replies_match_the_recorded_host_lines() {
         let replay = replay_fixture(name);
         for (recorded, written) in &replay.writes {
             let mut recorded = without_ids(recorded.clone());
-            let written = without_ids(written.clone());
+            let mut written = without_ids(written.clone());
             let kind = match recorded["type"].as_str().unwrap() {
                 "control_request" => recorded["request"]["subtype"].as_str().unwrap().to_string(),
                 "control_response" => {
@@ -1978,9 +1978,13 @@ fn control_replies_match_the_recorded_host_lines() {
                 }
                 other => other.to_string(),
             };
-            if kind == "initialize" && name != "stop-task.jsonl" {
-                // Only that recording declared all the driver declares.
-                continue;
+            if kind == "initialize" {
+                // Only that recording declared all the driver declares, short of the hooks.
+                if name != "stop-task.jsonl" {
+                    continue;
+                }
+                let request = written["request"].as_object_mut().unwrap();
+                assert!(request.remove("hooks").is_some());
             }
             assert_eq!(written, recorded, "{name}: {kind}");
             *seen.entry(kind).or_default() += 1;

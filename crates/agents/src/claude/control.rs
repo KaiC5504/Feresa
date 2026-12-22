@@ -8,7 +8,7 @@ use feresa_protocol::{
 use serde_json::{Map, Value, json};
 
 use super::map::{Effect, HostRequest, Mapper, PendingKind};
-use crate::driver::Input;
+use crate::driver::{HookAnswer, HookPoint, Input};
 
 /// A deny's message reaches the model as the tool's result, so without the user's own words it
 /// states only the fact.
@@ -34,6 +34,56 @@ pub fn reply_error(request_id: &str, error: &str) -> String {
     .to_string()
 }
 
+const BEFORE_SHELL: &str = "before-shell";
+const AFTER_TOOL: &str = "after-tool";
+
+pub fn hook_point(callback_id: &str) -> Option<HookPoint> {
+    match callback_id {
+        BEFORE_SHELL => Some(HookPoint::BeforeShell),
+        AFTER_TOOL => Some(HookPoint::AfterTool),
+        _ => None,
+    }
+}
+
+/// The response to a hook request. A call that has run can no longer be refused.
+pub fn hook_output(point: HookPoint, answer: &HookAnswer) -> Value {
+    let event = match point {
+        HookPoint::BeforeShell => "PreToolUse",
+        HookPoint::AfterTool => "PostToolUse",
+    };
+    match (answer, point) {
+        (HookAnswer::Tell(text), _) => json!({"hookSpecificOutput": {
+            "hookEventName": event,
+            "additionalContext": text,
+        }}),
+        (HookAnswer::Refuse(reason), HookPoint::BeforeShell) => json!({"hookSpecificOutput": {
+            "hookEventName": event,
+            "permissionDecision": "deny",
+            "permissionDecisionReason": reason,
+        }}),
+        (HookAnswer::Nothing | HookAnswer::Refuse(_), _) => json!({}),
+    }
+}
+
+/// The answer `hook_output` made a response from.
+pub fn hook_answer(output: &Value) -> HookAnswer {
+    let text = |name: &str| {
+        let text = output.get("hookSpecificOutput")?.get(name)?.as_str()?;
+        Some(text.to_string())
+    };
+    text("permissionDecisionReason")
+        .map(HookAnswer::Refuse)
+        .or_else(|| text("additionalContext").map(HookAnswer::Tell))
+        .unwrap_or(HookAnswer::Nothing)
+}
+
+/// The `initialize` line as builds from before hooks wrote it, whose chats may still run.
+pub fn without_hooks(initialize: &[u8]) -> Option<Vec<u8>> {
+    let mut line: Value = serde_json::from_slice(initialize).ok()?;
+    line.get_mut("request")?.as_object_mut()?.remove("hooks")?;
+    Some(format!("{line}\n").into_bytes())
+}
+
 pub fn initialize() -> Value {
     // Without forwardSubagentText a subagent's own messages never reach the host, only its
     // prompt. Without perTaskStopAffordance an interrupt also kills every background agent,
@@ -42,6 +92,18 @@ pub fn initialize() -> Value {
         "subtype": "initialize",
         "forwardSubagentText": true,
         "perTaskStopAffordance": true,
+        "hooks": {
+            "PreToolUse": [{
+                "matcher": "Bash|PowerShell",
+                "hookCallbackIds": [BEFORE_SHELL],
+                "timeout": 30,
+            }],
+            "PostToolUse": [{
+                "matcher": "Bash|PowerShell|Agent|Task",
+                "hookCallbackIds": [AFTER_TOOL],
+                "timeout": 2,
+            }],
+        },
     })
 }
 
@@ -278,6 +340,12 @@ impl Mapper {
                 )));
             }
             Input::ContextUsage => self.ask_context_usage(&mut out),
+            Input::Hook { id, answer } => {
+                if let Some(ask) = self.take_hook(&id) {
+                    let output = hook_output(ask.point, &answer);
+                    out.push(Effect::Write(reply(&id, output)));
+                }
+            }
             Input::Approval { item_id, decision } => {
                 self.answer_approval(&item_id, decision, &mut out)
             }
