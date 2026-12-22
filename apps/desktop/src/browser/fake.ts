@@ -58,6 +58,7 @@ export function createFakeBrowser(files: Record<string, string> = {}): FakeBrows
   const notice = channel<string>();
 
   const open = new Set<string>();
+  const unfinished = new Map<string, Download>();
 
   /** The shell's events come after the call that caused them, never during it. */
   async function load(id: string, url: string) {
@@ -80,7 +81,11 @@ export function createFakeBrowser(files: Record<string, string> = {}): FakeBrows
       pressed: pressed.emit,
       ask: ask.emit,
       askGone: askGone.emit,
-      download: download.emit,
+      download(told) {
+        if (told.state === "running" || told.state === "paused") unfinished.set(told.id, told);
+        else unfinished.delete(told.id);
+        download.emit(told);
+      },
       notice: notice.emit,
     },
     async open(...args) {
@@ -134,7 +139,7 @@ export function createFakeBrowser(files: Record<string, string> = {}): FakeBrows
     },
     async downloads() {
       calls.push(["downloads"]);
-      return [];
+      return [...unfinished.values()];
     },
     async downloadAct(...args) {
       calls.push(["downloadAct", ...args]);

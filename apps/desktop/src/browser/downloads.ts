@@ -43,6 +43,8 @@ export function createDownloads(shell: BrowserShell, records: Records) {
 
   return {
     of: (id: string) => live().get(id),
+    /** Those the shell told of. */
+    told: () => live().values(),
     cards,
     hide,
     /** Unfinished ones first, then newest first. */

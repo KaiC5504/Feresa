@@ -1,9 +1,10 @@
-import { type Accessor, createEffect, createSignal, on, onCleanup } from "solid-js";
+import { type Accessor, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
 import { type Connection, RpcFailure } from "../client/connection";
 import type { Attempt } from "../flows/Notice";
 import { detectHost, type UpdateReady, type UpdateShell } from "../shell/host";
 import type { AppState } from "./app";
 import { type Activity, createActivity, quiet } from "./idle";
+import { within } from "./within";
 
 /** "2 agents working, 1 terminal", for the confirm before the core restarts. */
 export function runningSummary(agents: number, terminals: number): string {
@@ -20,6 +21,8 @@ export interface Handover {
   startIn?: string;
   /** No agent or terminal was stopped: the update changed only the window, or the core handed them over. */
   nothingStopped?: boolean;
+  /** How far down each web page was, by its id. */
+  scroll?: Record<string, number>;
 }
 
 const HANDOVER_KEY = "feresa.handover";
@@ -29,6 +32,10 @@ const HANDOVER_FRESH_MS = 2 * 60_000;
 const LOOK_EVERY_MS = 500;
 /** How often an update waiting for quiet asks what runs; each look asks the core for every session's terminals. */
 const QUIET_EVERY_MS = 2_000;
+/** How long an update waits for a page before it offers its button. */
+const PAGE_WAIT_MS = 10 * 60_000;
+/** How long the pages get to save their sign-ins and scroll positions. */
+const SETTLE_MS = 3_000;
 
 function leaveHandover(handover: Handover) {
   try {
@@ -46,6 +53,11 @@ function dropHandover() {
   }
 }
 
+function asScroll(saved: unknown): Record<string, number> | undefined {
+  if (saved === null || typeof saved !== "object") return undefined;
+  return Object.fromEntries(Object.entries(saved).filter(([, at]) => typeof at === "number"));
+}
+
 /** Read once by a window an update started; undefined for any other start. */
 export function takeHandover(now = Date.now()): Handover | undefined {
   let saved: unknown;
@@ -56,17 +68,19 @@ export function takeHandover(now = Date.now()): Handover | undefined {
   }
   dropHandover();
   if (saved === null || typeof saved !== "object") return undefined;
-  const { at, sidebarHidden, startIn, nothingStopped } = saved as {
+  const { at, sidebarHidden, startIn, nothingStopped, scroll } = saved as {
     at?: unknown;
     sidebarHidden?: unknown;
     startIn?: unknown;
     nothingStopped?: unknown;
+    scroll?: unknown;
   };
   if (typeof at !== "number" || now - at > HANDOVER_FRESH_MS || at > now) return undefined;
   return {
     sidebarHidden: sidebarHidden === true,
     startIn: typeof startIn === "string" ? startIn : undefined,
     nothingStopped: nothingStopped === true,
+    scroll: asScroll(scroll),
   };
 }
 
@@ -74,14 +88,23 @@ export interface Updater {
   ready: Accessor<UpdateReady | undefined>;
   /** A window-only update waiting for a quiet moment to put itself in; nothing is shown for it. */
   waiting: Accessor<boolean>;
+  /** A page alone has kept the update waiting long enough to offer its button, and still does. */
+  heldByPages: Accessor<boolean>;
   /** An update that restarts the core, held until nothing runs. */
   waitingForQuiet: Accessor<boolean>;
   waitForQuiet(): void;
   /** What a core restart would interrupt; empty when nothing runs. */
   running(): Promise<string>;
-  /** With the core, a seamless update hands its agents and terminals over; any other restarts it. */
-  apply(withCore: boolean): Promise<void>;
+  /**
+   * Puts in what the owner agreed to. With the core, a seamless update hands its agents and terminals
+   * over; any other restarts it. False when nothing was done, as the build ready by now is of another
+   * kind and has its own question.
+   */
+  apply(offered: UpdateReady): Promise<boolean>;
 }
+
+/** Whether both ask the same of the owner: a change of the window, a core that hands over, or one that restarts. */
+const sameKind = (a: UpdateReady, b: UpdateReady) => a.with_core === b.with_core && a.seamless === b.seamless;
 
 /** What a core from before protocol 4 answers to `core.handover`. */
 function unknownMethod(error: unknown): boolean {
@@ -100,6 +123,8 @@ export function createUpdater(
     /** Reports a window-only update that failed to put itself in. */
     attempt?: Attempt;
     activity?: Activity;
+    /** The web pages: whether one is in front, and those that would lose something. */
+    pages?: { front(): boolean; holding(): { title: string; why: string }[]; settle(): Promise<void> };
   } = {},
 ): Updater {
   const [ready, setReady] = createSignal<UpdateReady>();
@@ -137,12 +162,41 @@ export function createUpdater(
     return status !== undefined && !status.with_core && failedBuild() !== status.built_ms;
   };
 
-  async function apply(withCore: boolean, takeOver: boolean) {
+  const { pages } = options;
+  const held = createMemo(() => pages !== undefined && (pages.front() || pages.holding().length > 0));
+  /** Before any program is swapped, so an update put off after it has changed nothing. */
+  const settlePages = async () => void (pages && (await within(pages.settle(), SETTLE_MS)));
+
+  const [waitingForQuiet, setWaitingForQuiet] = createSignal(false);
+  const [nothingRuns, setNothingRuns] = createSignal(false);
+  const waits = createMemo(() => waiting() || waitingForQuiet());
+  const heldByPageAlone = createMemo(() => held() && (waiting() || nothingRuns()));
+  const [overdue, setOverdue] = createSignal(false);
+  createEffect(() => {
+    if (!waits()) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // Runs on once started: an owner who keeps going back to a page would never see the button.
+    createEffect(() => {
+      if (heldByPageAlone()) timer ??= setTimeout(() => setOverdue(true), PAGE_WAIT_MS);
+    });
+    onCleanup(() => {
+      clearTimeout(timer);
+      setOverdue(false);
+    });
+  });
+  const heldByPages = () => overdue() && heldByPageAlone();
+
+  /** `calledOff` is asked once the programs are swapped; false when it was. */
+  async function apply(offered: UpdateReady, takeOver: boolean, calledOff = () => false): Promise<boolean> {
+    const { with_core: withCore, seamless } = offered;
     // A core that cannot be asked to stop would still hold the data folder when the new one starts.
     if (withCore && conn.state() !== "open")
       throw new Error("Feresa's core is not answering. Update once it is back.");
-    const seamless = withCore && ready()?.seamless === true;
-    await shell.swapUpdate(withCore);
+    await shell.swapUpdate(offered);
+    if (calledOff()) {
+      await shell.undoUpdate();
+      return false;
+    }
     let handedOver = false;
     if (withCore) {
       try {
@@ -160,6 +214,7 @@ export function createUpdater(
       dropHandover();
       throw error;
     }
+    return true;
   }
 
   /** False when the core is too old to hand over, so it has to be stopped. */
@@ -179,26 +234,55 @@ export function createUpdater(
     (async (_failed, action) => {
       await action().catch(() => {});
     });
+  const disturbsNothing = () => !held() && quiet(activity.moment());
+  let settling = false;
   let applying = false;
+  /** Once relaunched this window is on its way out, so only one that failed or was put off lets another try. */
+  async function once(update: () => Promise<boolean>): Promise<boolean> {
+    if (applying) return true;
+    applying = true;
+    try {
+      return (applying = await update());
+    } catch (error) {
+      applying = false;
+      throw error;
+    }
+  }
+
   createEffect(() => {
     if (!waiting()) return;
-    const timer = setInterval(() => {
-      if (applying || !quiet(activity.moment())) return;
-      const built = ready()?.built_ms;
-      // Once relaunched this window is on its way out, so it never tries again.
-      applying = true;
+    const timer = setInterval(async () => {
+      if (applying || settling || !disturbsNothing()) return;
+      settling = true;
+      await settlePages();
+      settling = false;
+      const offered = ready();
+      if (applying || offered === undefined || !waiting() || !disturbsNothing()) return;
       void attempt("Feresa could not update itself.", async () => {
         try {
-          await apply(false, true);
+          await once(() => apply(offered, true, held));
         } catch (error) {
-          setFailedBuild(built);
-          applying = false;
+          setFailedBuild(offered.built_ms);
           throw error;
         }
       });
     }, LOOK_EVERY_MS);
     onCleanup(() => clearInterval(timer));
   });
+
+  const applyByHand = (offered: UpdateReady) =>
+    once(async () => {
+      await settlePages();
+      const now = ready();
+      if (now !== undefined && !sameKind(now, offered)) return false;
+      try {
+        return await apply(offered, failedBuild() === undefined);
+      } catch (error) {
+        // While a page holds it no automatic try follows, whose failure would lead to the plain relaunch.
+        if (!offered.with_core && held()) setFailedBuild((now ?? offered).built_ms);
+        throw error;
+      }
+    });
 
   async function running() {
     const sessions = state.sessions().filter((s) => !s.archived);
@@ -210,20 +294,30 @@ export function createUpdater(
     return runningSummary(agents, terminals);
   }
 
-  const [waitingForQuiet, setWaitingForQuiet] = createSignal(false);
+  async function updateIfQuiet() {
+    const quietNow = async () => (await running()) === "";
+    setNothingRuns(await quietNow());
+    if (!nothingRuns() || held()) return;
+    await settlePages();
+    if (!(await quietNow())) return;
+    const offered = ready();
+    if (applying || held() || !waitingForQuiet() || offered?.with_core !== true) return;
+    await attempt("Feresa could not update.", async () => {
+      try {
+        if (await once(() => apply(offered, failedBuild() === undefined, held))) setWaitingForQuiet(false);
+      } catch (error) {
+        setWaitingForQuiet(false);
+        throw error;
+      }
+    });
+  }
   createEffect(() => {
     if (!waitingForQuiet() || ready()?.with_core !== true) return;
     let looking = false;
     const timer = setInterval(() => {
       if (looking) return;
       looking = true;
-      void running()
-        .then((now) => {
-          if (now !== "" || !waitingForQuiet()) return;
-          setWaitingForQuiet(false);
-          return attempt("Feresa could not update.", () => apply(true, failedBuild() === undefined));
-        })
-        .finally(() => (looking = false));
+      void updateIfQuiet().finally(() => (looking = false));
     }, QUIET_EVERY_MS);
     onCleanup(() => clearInterval(timer));
   });
@@ -231,9 +325,13 @@ export function createUpdater(
   return {
     ready,
     waiting,
+    heldByPages,
     waitingForQuiet,
-    waitForQuiet: () => setWaitingForQuiet(true),
+    waitForQuiet() {
+      setNothingRuns(false);
+      setWaitingForQuiet(true);
+    },
     running,
-    apply: (withCore) => apply(withCore, failedBuild() === undefined),
+    apply: applyByHand,
   };
 }

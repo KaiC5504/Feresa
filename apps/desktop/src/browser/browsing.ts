@@ -25,6 +25,7 @@ export function createBrowsing(
   const records = createRecords(conn);
   const pictures = createPictures();
   const downloads = createDownloads(shell, records);
+  pages.followDownloads(downloads.told);
   const find = createFind(shell, pages);
   keepVisits(shell, pages, records, pictures);
 

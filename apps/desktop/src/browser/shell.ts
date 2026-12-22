@@ -20,7 +20,7 @@ export type PageState = {
   gone: boolean;
   /** An error page shows instead of its address. */
   failed?: true;
-  /** Why an update must wait for it. */
+  /** Why an update must wait for it: not sent once its process has died, but kept while it only hangs. */
   holds?: "typed" | "playing" | "downloading" | "popup";
 };
 
@@ -54,6 +54,8 @@ export type Download = {
   /** Bytes a second, only while it runs. */
   speed?: number;
   state: "running" | "paused" | "done" | "cancelled" | "failed";
+  /** It can go on after a restart. */
+  resumes?: true;
 };
 
 export type PageKey = { page: string; code: string; ctrl: boolean; shift: boolean; alt: boolean };

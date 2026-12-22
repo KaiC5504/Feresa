@@ -44,6 +44,19 @@ describe("fake browser", () => {
     expect(states).toEqual([page, { ...page, can_go_back: true }]);
   });
 
+  it("the_unfinished_downloads_it_told_of_are_listed", async () => {
+    const browser = createFakeBrowser();
+    const told = (id: string, state: Download["state"]) =>
+      browser.emit.download({ id, page: "p1", url: `https://x.test/${id}`, path: `D:\\${id}`, received: 1, state });
+    for (const id of ["a", "b", "c"]) told(id, "running");
+    told("b", "paused");
+    told("c", "done");
+    expect((await browser.downloads()).map(({ id, state }) => [id, state])).toEqual([
+      ["a", "running"],
+      ["b", "paused"],
+    ]);
+  });
+
   it("each_event_reaches_its_handler_until_it_is_dropped", () => {
     const { emit, ...browser } = createFakeBrowser();
     const opened: OpenedPage = { id: "popup-1", opener: "p1", url: "https://example.com/", behind: false };

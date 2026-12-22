@@ -1,4 +1,4 @@
-import { createResource, createSignal, createUniqueId, type JSX, Show } from "solid-js";
+import { createResource, createSignal, createUniqueId, For, type JSX, Show } from "solid-js";
 import type { DeleteCheck } from "../protocol/DeleteCheck";
 import type { Session } from "../protocol/Session";
 import { messageOf } from "../state/app";
@@ -37,8 +37,11 @@ function Dialog(props: {
 /** Asks before something is removed; stays open with the reason if it fails. */
 export function ConfirmDialog(props: {
   title: string;
-  body: string;
+  body?: string;
+  /** What would be lost, by name, under a line that says so. */
+  losses?: { lead: string; names: string[] };
   action: string;
+  cancel?: string;
   onConfirm(): Promise<void>;
   onClose(): void;
   /** A second way forward beside the action, such as doing it later. */
@@ -68,7 +71,7 @@ export function ConfirmDialog(props: {
       actions={
         <>
           <Button disabled={busy()} onClick={props.onClose}>
-            Cancel
+            {props.cancel ?? "Cancel"}
           </Button>
           <Show when={props.secondary}>
             {(secondary) => (
@@ -85,7 +88,15 @@ export function ConfirmDialog(props: {
         </>
       }
     >
-      <p>{props.body}</p>
+      <Show when={props.body}>
+        <p>{props.body}</p>
+      </Show>
+      <Show when={props.losses?.names.length}>
+        <p class="dialog-lead">{props.losses!.lead}</p>
+        <ul class="dialog-losses dialog-names">
+          <For each={props.losses!.names}>{(name) => <li>{name}</li>}</For>
+        </ul>
+      </Show>
     </Dialog>
   );
 }
