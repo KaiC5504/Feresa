@@ -1,5 +1,5 @@
-//! A pairing stream holds a place among the few allowed, from the event that brings it to the
-//! moment the core drops it, and its connection a little longer.
+//! A pairing stream holds its connection, and one of the few places for them, until the core has
+//! dropped it and what was written has arrived.
 
 use std::io;
 use std::pin::Pin;
@@ -16,12 +16,8 @@ use crate::Stream;
 
 struct Held<T> {
     half: T,
-    _place: Arc<Place>,
-}
-
-struct Place {
-    _taken: Option<OwnedSemaphorePermit>,
-    _dropped: oneshot::Sender<()>,
+    /// Both halves have it, so it goes with the later one.
+    _dropping: Arc<oneshot::Sender<()>>,
 }
 
 impl Inner {
@@ -31,26 +27,24 @@ impl Inner {
         &self,
         send: SendStream,
         recv: RecvStream,
-        taken: Option<OwnedSemaphorePermit>,
+        place: Option<OwnedSemaphorePermit>,
     ) -> Stream {
         let (dropping, dropped) = oneshot::channel();
         let arrived = send.stopped();
         self.spawn(async move {
             let _ = dropped.await;
             let _ = timeout(GREETING, arrived).await;
+            drop(place);
         });
-        let place = Arc::new(Place {
-            _taken: taken,
-            _dropped: dropping,
-        });
+        let dropping = Arc::new(dropping);
         Stream {
             send: Box::new(Held {
                 half: send,
-                _place: place.clone(),
+                _dropping: dropping.clone(),
             }),
             recv: Box::new(Held {
                 half: recv,
-                _place: place,
+                _dropping: dropping,
             }),
         }
     }

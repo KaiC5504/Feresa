@@ -141,6 +141,8 @@ async fn endpoint(bind: Bind, key: &SecretKey, port: u16) -> Result<Endpoint, Bi
         .max_concurrent_uni_streams(VarInt::from_u32(0))
         .max_concurrent_bidi_streams(VarInt::from_u32(1))
         .receive_window(LITTLE)
+        // Nothing here reads datagrams, and the window does not count them.
+        .datagram_receive_buffer_size(None)
         .build();
     Endpoint::builder(presets::Minimal)
         .relay_mode(RelayMode::Disabled)
@@ -181,9 +183,9 @@ impl Bind {
         }
     }
 
-    /// Whether `address` can be a device in the house. What a device says of itself is not
-    /// proven before it is dialed, so the link must not be sent anywhere else.
-    fn reaches(self, address: &SocketAddr) -> bool {
+    /// Whether `address` can be a device in the house. The link remembers and dials no other for a
+    /// paired device: what a device says of itself is not proven before it is dialed.
+    pub fn reaches(self, address: &SocketAddr) -> bool {
         match (self, address.ip()) {
             (Bind::Lan, IpAddr::V4(ip)) => ip.is_private() || ip.is_link_local(),
             (Bind::Lan, IpAddr::V6(_)) => false,
@@ -212,6 +214,10 @@ struct State {
     nearby: HashMap<PeerId, Nearby>,
     /// Counts the times discovery started.
     search: u64,
+    /// This search found a device there was no room for.
+    turned_away: bool,
+    /// Wakes `tell_late`.
+    late: Arc<Notify>,
     closing: Option<Shared<BoxFuture<'static, ()>>>,
 }
 
@@ -250,7 +256,8 @@ impl State {
     }
 
     fn addresses(&self, of: PeerId) -> Vec<SocketAddr> {
-        let nearby = self.nearby.get(&of).map(|it| &it.addresses);
+        let nearby = self.nearby.get(&of).and_then(|it| it.said.as_ref());
+        let nearby = nearby.map(|it| &it.addresses);
         let known = self.peers.get(&of).map(|it| &it.addresses);
         nearby.into_iter().chain(known).flatten().copied().collect()
     }

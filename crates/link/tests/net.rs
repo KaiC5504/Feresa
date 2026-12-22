@@ -6,7 +6,7 @@ use std::future::pending;
 use std::io;
 use std::net::Ipv4Addr;
 use std::sync::Arc;
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{Sender, channel};
 use std::time::Duration;
 
 use feresa_link::net::{Bind, IrohLinks};
@@ -15,7 +15,7 @@ use iroh::endpoint::{Connection, ConnectionError, RecvStream, SendStream, preset
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey, TransportAddr};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::time::{sleep, timeout};
+use tokio::time::{Instant, sleep, timeout};
 
 use common::{
     Events, assert_offline, assert_online, assert_quiet, device, incoming, next, pair, paired,
@@ -71,6 +71,28 @@ async fn greet_by_hand(from: &Endpoint, to: &Arc<dyn Link>, alpn: &str) -> io::R
         Ok((connection, send, recv))
     };
     timeout(SOON, greeting).await?
+}
+
+/// A stranger who pairs by hand and then stands still, sockets open and nothing answering, until
+/// it is woken.
+fn stranger_who_falls_asleep(key: u8, to: &Arc<dyn Link>) -> Sender<()> {
+    let to = to.clone();
+    let (wake, woken) = channel::<()>();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (_stranger, by_hand) = runtime.block_on(async {
+            let stranger = mute_device(key, "feresa/pair/1").await;
+            let by_hand = greet_by_hand(&stranger, &to, "feresa/pair/1").await;
+            (stranger, by_hand.unwrap())
+        });
+        if woken.recv().is_ok() {
+            runtime.block_on(by_hand.0.closed());
+        }
+    });
+    wake
 }
 
 async fn close_code(connection: &Connection) -> u64 {
@@ -392,9 +414,48 @@ async fn only_a_few_devices_can_pair_at_once() {
             .is_err()
     );
     drop(stream);
+    sleep(Duration::from_millis(200)).await;
     greet_by_hand(&stranger, &laptop, "feresa/pair/1")
         .await
         .unwrap();
+}
+
+/// Real time: it waits out the 10 seconds a dropped stream has to arrive, which must end before
+/// the 15 seconds after which a silent connection is gone anyway.
+#[tokio::test]
+async fn a_dropped_pairing_stream_keeps_its_place_as_long_as_its_connection() {
+    let (laptop, mut laptop_events) = device(&LINKS, 2, "Laptop").await;
+    laptop.set_pairing(true);
+    let wakes = stranger_who_falls_asleep(4, &laptop);
+    let (_, to_one_who_wakes) = incoming_pairing(&mut laptop_events).await;
+    let _sleeps = stranger_who_falls_asleep(5, &laptop);
+    let (_, to_one_who_sleeps) = incoming_pairing(&mut laptop_events).await;
+
+    let stranger = mute_device(3, "feresa/pair/1").await;
+    let pair = || greet_by_hand(&stranger, &laptop, "feresa/pair/1");
+    let _others = (pair().await.unwrap(), pair().await.unwrap());
+    let _their_ends = (
+        incoming_pairing(&mut laptop_events).await,
+        incoming_pairing(&mut laptop_events).await,
+    );
+
+    let dropped = Instant::now();
+    drop((to_one_who_wakes, to_one_who_sleeps));
+    sleep(Duration::from_secs(1)).await;
+    assert!(pair().await.is_err(), "the connections are still there");
+
+    wakes.send(()).unwrap();
+    let mut third = pair().await;
+    while third.is_err() && dropped.elapsed() < Duration::from_secs(7) {
+        sleep(Duration::from_millis(200)).await;
+        third = pair().await;
+    }
+    let _third = third.expect("everything arrived at the one who woke");
+    let _third_end = incoming_pairing(&mut laptop_events).await;
+    assert!(pair().await.is_err(), "the other one still sleeps");
+
+    sleep(Duration::from_secs(12).saturating_sub(dropped.elapsed())).await;
+    pair().await.expect("its time is over");
 }
 
 #[tokio::test]
