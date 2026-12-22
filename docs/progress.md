@@ -67,7 +67,7 @@ Its checks open real windows, but off every screen, without taking the front and
   - `$env:FERESA_STEP="files,window"` runs only the steps it names.
 - **The fast downloader's gain**: `cargo test -p feresa-desktop faster_where_each_connection_is_limited -- --ignored --nocapture`, about 40 seconds.
 
-The last run of these, on a busy PC: the whole app 14 of 14 steps in 105 s, the pages 101 s, questions and downloads 92 s. A 32 s download from a server that limits each connection took 4 s.
+The last run of these, on a busy PC: the whole app 15 of 15 steps in 106 s, the pages 101 s, questions and downloads 92 s. A 32 s download from a server that limits each connection took 4 s.
 
 ## Moving between devices
 
