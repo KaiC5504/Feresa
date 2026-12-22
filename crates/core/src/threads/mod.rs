@@ -264,8 +264,8 @@ impl Command {
 #[derive(Default)]
 pub(crate) struct Doing {
     /// `Chat` or `Question` while a turn runs or the owner's answer is waited for.
-    turn: Option<RunningKind>,
-    background: Vec<BackgroundTask>,
+    pub turn: Option<RunningKind>,
+    pub background: Vec<BackgroundTask>,
 }
 
 /// Which of a chat's items a watcher needs, wherever they are in it.
@@ -443,6 +443,13 @@ impl Threads {
         if let Some(entry) = lock(&self.registry.loaded).get(id) {
             let _ = entry.commands.send(command);
         }
+    }
+
+    /// A thread that is not loaded does nothing.
+    pub(crate) async fn doing(&self, id: &ThreadId) -> Doing {
+        let (reply, answer) = oneshot::channel();
+        self.tell(id, Command::Doing { reply });
+        answer.await.unwrap_or_default()
     }
 
     pub(crate) fn program_changed(&self) {

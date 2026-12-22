@@ -146,8 +146,9 @@ mod tests {
 
     #[test]
     fn a_command_whose_parent_has_ended_still_belongs_to_its_chat() {
-        let agent = Agent::run(ORPHAN);
+        let mut agent = Agent::run(ORPHAN);
         let family = Family::of(agent.id()).unwrap();
+        agent.go_on();
         let found = |tree: &Tree| family.members(tree).len();
         wait_until("the orphan runs", || {
             let tree = Tree::read().unwrap();

@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use feresa_protocol::ThreadId;
+use feresa_protocol::{SessionId, ThreadId};
 
 /// How much a new reading counts against the ones before it. At a reading every 2 s a build still
 /// counts for some seconds after it ended, which is when its chat can be told.
@@ -46,6 +46,19 @@ impl Shares {
     }
 }
 
+/// What a session's folders take of a drive, when they are the largest there or at least half as
+/// large, and no less than a hundredth of the drive.
+pub(super) fn large<'a>(
+    session: &SessionId,
+    uses: impl Iterator<Item = (&'a SessionId, u64)>,
+    total: u64,
+) -> Option<u64> {
+    let uses: HashMap<&SessionId, u64> = uses.collect();
+    let most = uses.values().copied().max()?;
+    let own = *uses.get(session)?;
+    (own >= most / 2 && own >= total / 100 && own > 0).then_some(own)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -74,6 +87,20 @@ mod tests {
     fn no_chat_is_the_cause_when_something_else_is() {
         assert_eq!(heavy(&[4.0, 1.0]), [false, false]);
         assert_eq!(heavy(&[]), [] as [bool; 0]);
+    }
+
+    #[test]
+    fn the_sessions_with_the_largest_folders_fill_a_drive() {
+        let id = |n: usize| SessionId(n.to_string());
+        let large_ones = |bytes: &[u64]| -> Vec<bool> {
+            let ids: Vec<SessionId> = (0..bytes.len()).map(id).collect();
+            ids.iter()
+                .map(|own| large(own, ids.iter().zip(bytes.iter().copied()), 1000).is_some())
+                .collect()
+        };
+        assert_eq!(large_ones(&[300, 150, 149, 0]), [true, true, false, false]);
+        assert_eq!(large_ones(&[9, 9]), [false, false]);
+        assert_eq!(large_ones(&[10]), [true]);
     }
 
     #[test]

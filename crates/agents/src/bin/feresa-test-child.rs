@@ -168,8 +168,8 @@ fn console() {
     }
 }
 
-/// Answers `initialize`, a `draft_issue` call with a title and a `propose_issue_batch` call with
-/// issues as Feresa would; any other request gets a tool error.
+/// Answers `initialize`, a `draft_issue` call with a title, a `propose_issue_batch` call with
+/// issues and a `finish_session` call with a summary as Feresa would; any other request gets a tool error.
 fn mcp() {
     let mut out = io::stdout().lock();
     for line in io::stdin().lock().lines() {
@@ -198,6 +198,17 @@ fn mcp() {
                     && params["arguments"]["issues"].is_array() =>
             {
                 json!({"content": [{"type": "text", "text": "Shown."}], "isError": false})
+            }
+            Some("tools/call")
+                if params["name"] == "finish_session"
+                    && params["arguments"]["summary"].is_string() =>
+            {
+                let report = feresa_protocol::FinishReport {
+                    safe: true,
+                    left: Vec::new(),
+                    facts: vec!["Nothing is still running".into()],
+                };
+                json!({"content": [{"type": "text", "text": report.text()}], "isError": false})
             }
             _ => json!({"content": [{"type": "text", "text": "unexpected"}], "isError": true}),
         };

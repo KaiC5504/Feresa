@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use anyhow::Context;
 use feresa_protocol::{
     GithubLink, ProjectId, Session, SessionId, SessionPlace, SessionStatus, ThreadStatus, Worktree,
@@ -6,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::de::DeserializeOwned;
 
 use super::{
-    Ordered, drafts, first_position, from_sql_json, from_sql_name, new_id, now_ms, projects,
+    Ordered, drafts, first_position, from_sql_json, from_sql_name, made, new_id, now_ms, projects,
 };
 
 pub const DEFAULT_TITLE: &str = "New session";
@@ -19,7 +21,7 @@ const SELECT: &str =
         b.branch,
         EXISTS (SELECT 1 FROM threads t WHERE t.session_id = s.id AND t.unread),
         s.position, s.issue_json, s.pull_json, s.pinned_position, s.more_issues_json,
-        s.place_json
+        s.safe_to_remove, s.place_json
     FROM sessions s LEFT JOIN temp.session_branches b ON b.session_id = s.id";
 
 /// A folder session's branch is git's to know, so it lives only as long as the connection: every
@@ -102,6 +104,8 @@ pub fn create(
             base,
             made_branch,
         } => {
+            // A chat's command that ran meanwhile can have been taken for what made it.
+            made::forget(db, Path::new(&workdir))?;
             let worktree = Worktree {
                 branch: branch.clone(),
                 base,
@@ -125,6 +129,7 @@ pub fn create(
         position: first_position(db, Ordered::Sessions)?,
         pinned_position: None,
         issue: None,
+        safe_to_remove: false,
         more_issues: Vec::new(),
         pull: None,
         place: SessionPlace::Here,
@@ -158,7 +163,8 @@ pub fn create(
 
 /// Adds a session that has its id already, to run on this device, in place of the older copy of
 /// it here, whose chats and terminals go. It keeps the older copy's place in the lists; a first
-/// arrival comes first. The session's own drafts must be gone before.
+/// arrival comes first, and what the older copy made on this device stays the session's. The
+/// session's own drafts must be gone before.
 pub(crate) fn replace(
     db: &Connection,
     session: &Session,
@@ -178,6 +184,7 @@ pub(crate) fn replace(
         (true, was) => was,
         (false, _) => None,
     };
+    let made = made::of(db, &session.id)?;
     db.execute("DELETE FROM sessions WHERE id = ?1", [&session.id.0])?;
     let worktree = session.worktree.as_ref();
     db.execute(
@@ -202,6 +209,12 @@ pub(crate) fn replace(
             pinned_position
         ],
     )?;
+    for folder in made {
+        made::add(db, &session.id, &folder.path, folder.kind)?;
+    }
+    if worktree.is_some() {
+        made::forget(db, Path::new(&session.workdir))?;
+    }
     let branch = match worktree {
         Some(_) => None,
         None => session.branch.as_deref(),
@@ -280,6 +293,22 @@ pub fn set_links(
     get(db, id)
 }
 
+/// `None` when it was so already, or there is no such session.
+pub fn set_safe_to_remove(
+    db: &Connection,
+    id: &SessionId,
+    safe: bool,
+) -> anyhow::Result<Option<Session>> {
+    let changed = db.execute(
+        "UPDATE sessions SET safe_to_remove = ?2 WHERE id = ?1 AND safe_to_remove != ?2",
+        params![id.0, safe],
+    )?;
+    if changed == 0 {
+        return Ok(None);
+    }
+    get(db, id)
+}
+
 /// Sets the issues the session works on after `issue`, in their order. `None` when there is no
 /// such session.
 pub fn set_more_issues(
@@ -319,6 +348,7 @@ pub fn place(db: &Connection, id: &SessionId) -> anyhow::Result<Option<(SessionP
     Ok(Some((place.unwrap_or_default(), epoch)))
 }
 
+/// Whether it is safe to remove was found of the work as it was here, so that is taken back.
 /// `None` when there is no such session.
 pub fn set_place(
     db: &Connection,
@@ -336,7 +366,7 @@ pub fn set_place(
         return Ok(None);
     };
     db.execute(
-        "UPDATE sessions SET place_json = ?2, epoch = ?3 WHERE id = ?1",
+        "UPDATE sessions SET place_json = ?2, epoch = ?3, safe_to_remove = 0 WHERE id = ?1",
         params![id.0, json, i64::try_from(epoch)?],
     )?;
     let mut after = get(db, id)?.context("a session vanished while its place changed")?;
@@ -602,10 +632,11 @@ fn from_row(row: &Row) -> rusqlite::Result<Session> {
         unread: row.get(13)?,
         position: row.get(14)?,
         pinned_position: row.get(17)?,
+        safe_to_remove: row.get(19)?,
         issue: from_json(row, 15)?,
         more_issues: from_json(row, 18)?.unwrap_or_default(),
         pull: from_json(row, 16)?,
-        place: from_json(row, 19)?.unwrap_or_default(),
+        place: from_json(row, 20)?.unwrap_or_default(),
         created_ms: row.get(9)?,
         updated_ms: row.get(10)?,
     })

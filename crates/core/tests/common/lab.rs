@@ -1,0 +1,361 @@
+//! A core whose Claudes the test plays, with a real git repository as its project.
+
+#![allow(dead_code, reason = "each test file uses a part of it")]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "in a test, a pipe end one of these takes only delays a child's exit"
+)]
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use feresa_agents::driver::{HookAnswer, HookAsk, HookPoint, Output};
+use feresa_agents::{AgentDriver, Input, Running, ThreadStart};
+use feresa_core::{Core, CoreConfig, RunningCore, Stop, base_router, start};
+use feresa_protocol::*;
+use futures_util::future::BoxFuture;
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use tokio::net::TcpStream;
+use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
+
+const TIMEOUT: Duration = Duration::from_secs(20);
+
+struct ScriptedDriver(mpsc::UnboundedSender<Agent>);
+
+/// The test's end of a chat's Claude.
+pub struct Agent {
+    pub spec: ThreadStart,
+    pub input: mpsc::Receiver<Input>,
+    pub output: mpsc::Sender<Output>,
+    calls: u32,
+}
+
+impl AgentDriver for ScriptedDriver {
+    fn kind(&self) -> AgentKind {
+        AgentKind::Claude
+    }
+
+    fn start(&self, spec: ThreadStart, _: &str) -> BoxFuture<'static, io::Result<Running>> {
+        let (input_tx, input) = mpsc::channel(256);
+        let (output, output_rx) = mpsc::channel(256);
+        let _ = self.0.send(Agent {
+            spec,
+            input,
+            output,
+            calls: 0,
+        });
+        Box::pin(async move {
+            Ok(Running {
+                input: input_tx,
+                output: output_rx,
+                link: None,
+            })
+        })
+    }
+}
+
+impl Agent {
+    pub async fn emit(&self, event: ThreadEvent) {
+        self.output.send(Output::Event(event)).await.unwrap();
+    }
+
+    pub async fn takes(&self, message: ItemId) {
+        self.output.send(Output::Taken(message)).await.unwrap();
+    }
+
+    async fn ask(
+        &mut self,
+        point: HookPoint,
+        call: &str,
+        input: Value,
+        output: Value,
+    ) -> HookAnswer {
+        let id = format!("{point:?} {call}");
+        self.output
+            .send(Output::Hook(HookAsk {
+                id: id.clone(),
+                point,
+                tool: "Bash".into(),
+                call: Some(call.into()),
+                input,
+                output,
+                cwd: self.spec.cwd.clone(),
+                agent_id: None,
+            }))
+            .await
+            .unwrap();
+        loop {
+            let input = tokio::time::timeout(TIMEOUT, self.input.recv())
+                .await
+                .expect("an answer to the hook")
+                .expect("the agent is kept");
+            if let Input::Hook {
+                id: answered,
+                answer,
+            } = input
+            {
+                assert_eq!(answered, id);
+                return answer;
+            }
+        }
+    }
+
+    /// Asks for a command as Claude Code does before it runs; `ran` ends it.
+    pub async fn begin(&mut self, command: &str) -> (String, HookAnswer) {
+        self.calls += 1;
+        let call = format!("call-{}", self.calls);
+        let input = json!({ "command": command });
+        let answer = self
+            .ask(HookPoint::BeforeShell, &call, input, Value::Null)
+            .await;
+        (call, answer)
+    }
+
+    pub async fn ran(&mut self, call: &str, command: &str) -> HookAnswer {
+        let input = json!({ "command": command });
+        let output = json!({ "stdout": "", "stderr": "" });
+        self.ask(HookPoint::AfterTool, call, input, output).await
+    }
+
+    /// The command goes on in the background.
+    pub async fn left_running(&mut self, call: &str, command: &str) {
+        let input = json!({ "command": command, "run_in_background": true });
+        let output = json!({ "stdout": "", "stderr": "", "backgroundTaskId": "b1" });
+        self.ask(HookPoint::AfterTool, call, input, output).await;
+    }
+
+    pub async fn failed(&mut self, call: &str, command: &str, error: &str) {
+        let input = json!({ "command": command });
+        self.ask(HookPoint::AfterFailure, call, input, json!(error))
+            .await;
+    }
+
+    /// Runs a command, with `work` in its place.
+    pub async fn shell(&mut self, command: &str, work: impl FnOnce()) {
+        let (call, answer) = self.begin(command).await;
+        assert_eq!(answer, HookAnswer::Nothing);
+        work();
+        self.ran(&call, command).await;
+    }
+}
+
+pub struct Lab {
+    pub dir: tempfile::TempDir,
+    /// Holds the repository `app`.
+    pub folders: tempfile::TempDir,
+    pub running: RunningCore,
+    starts: mpsc::UnboundedReceiver<Agent>,
+    set_up: fn(&mut CoreConfig),
+}
+
+async fn run(
+    dir: &Path,
+    set_up: fn(&mut CoreConfig),
+) -> (RunningCore, mpsc::UnboundedReceiver<Agent>) {
+    let (starts_tx, starts) = mpsc::unbounded_channel();
+    let mut config = CoreConfig::new(dir.to_path_buf(), true);
+    config
+        .drivers
+        .register(std::sync::Arc::new(ScriptedDriver(starts_tx)));
+    set_up(&mut config);
+    (start(config, base_router()).await.unwrap(), starts)
+}
+
+impl Lab {
+    pub async fn new() -> Lab {
+        Lab::with(|_| {}).await
+    }
+
+    pub async fn with(set_up: fn(&mut CoreConfig)) -> Lab {
+        let (dir, folders) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let repo = folders.path().join("app");
+        std::fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        let (running, starts) = run(dir.path(), set_up).await;
+        Lab {
+            dir,
+            folders,
+            running,
+            starts,
+            set_up,
+        }
+    }
+
+    pub async fn restart(self) -> Lab {
+        self.running.stop(Stop::Quit).await;
+        let (running, starts) = run(self.dir.path(), self.set_up).await;
+        Lab {
+            running,
+            starts,
+            ..self
+        }
+    }
+
+    pub async fn stop(self) {
+        self.running.stop(Stop::Quit).await;
+    }
+
+    pub fn core(&self) -> &Core {
+        &self.running.core
+    }
+
+    pub fn repo(&self) -> PathBuf {
+        self.folders.path().join("app")
+    }
+
+    /// Runs git in the repository, as the owner or as the command a chat asked for.
+    pub fn git(&self, args: &[&str]) {
+        git(&self.repo(), args);
+    }
+
+    pub fn git_says(&self, args: &[&str]) -> String {
+        git(&self.repo(), args)
+    }
+
+    pub async fn client(&self) -> Client {
+        Client::connect(&self.running).await
+    }
+
+    /// A new chat of the session at work on turn `t1`.
+    pub async fn chat(&mut self, client: &mut Client, session: &Session) -> (ThreadId, Agent) {
+        let thread = client
+            .call::<ThreadCreate>(ThreadCreateParams {
+                session_id: session.id.clone(),
+                agent: AgentKind::Claude,
+            })
+            .await
+            .unwrap();
+        let agent = self.wake(client, &thread.id).await;
+        (thread.id, agent)
+    }
+
+    /// Sends a message to a chat with no Claude running.
+    pub async fn wake(&mut self, client: &mut Client, thread: &ThreadId) -> Agent {
+        let message = client.send(thread).await;
+        let agent = tokio::time::timeout(TIMEOUT, self.starts.recv())
+            .await
+            .expect("an agent starts")
+            .unwrap();
+        agent.takes(message).await;
+        agent
+            .emit(ThreadEvent::TurnStarted {
+                turn_id: TurnId("t1".into()),
+            })
+            .await;
+        agent
+    }
+}
+
+/// What git printed.
+pub fn git(folder: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+        .args(args)
+        .current_dir(folder)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+pub struct Client {
+    ws: WebSocketStream<MaybeTlsStream<TcpStream>>,
+    next_id: u64,
+}
+
+impl Client {
+    async fn connect(core: &RunningCore) -> Client {
+        let mut request = format!("ws://127.0.0.1:{}/", core.port)
+            .into_client_request()
+            .unwrap();
+        request.headers_mut().insert(
+            "Sec-WebSocket-Protocol",
+            HeaderValue::from_str(&format!("feresa.v1, feresa.token.{}", core.token)).unwrap(),
+        );
+        let (ws, _) = connect_async(request).await.unwrap();
+        let mut client = Client { ws, next_id: 1 };
+        client
+            .call::<Hello>(HelloParams {
+                protocol_version: PROTOCOL_VERSION,
+                client: "tests".into(),
+            })
+            .await
+            .unwrap();
+        client
+    }
+
+    pub async fn call<M: Method>(&mut self, params: M::Params) -> Result<M::Result, RpcError> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let frame = ClientFrame::Request {
+            id,
+            method: M::NAME.into(),
+            params: serde_json::to_value(params).unwrap(),
+        };
+        let text = serde_json::to_string(&frame).unwrap();
+        self.ws.send(Message::text(text)).await.unwrap();
+        loop {
+            let message = tokio::time::timeout(TIMEOUT, self.ws.next())
+                .await
+                .expect("a frame in time")
+                .expect("the connection stays open")
+                .unwrap();
+            let Message::Text(text) = message else {
+                continue;
+            };
+            match serde_json::from_str(&text).unwrap() {
+                ServerFrame::Result { result, .. } => {
+                    return Ok(serde_json::from_value(result).unwrap());
+                }
+                ServerFrame::Error { error, .. } => return Err(error),
+                ServerFrame::Event { .. } => {}
+            }
+        }
+    }
+
+    pub async fn project(&mut self, folder: &Path) -> Project {
+        self.call::<ProjectAdd>(ProjectAddParams {
+            path: folder.to_str().unwrap().into(),
+        })
+        .await
+        .unwrap()
+    }
+
+    pub async fn session(&mut self, project: &Project, worktree: bool) -> Session {
+        self.call::<SessionCreate>(SessionCreateParams {
+            project_id: project.id.clone(),
+            title: None,
+            worktree,
+            from: None,
+            more_issues: Vec::new(),
+        })
+        .await
+        .unwrap()
+    }
+
+    pub async fn send(&mut self, thread: &ThreadId) -> ItemId {
+        self.call::<ThreadSend>(ThreadSendParams {
+            thread_id: thread.clone(),
+            text: "go".into(),
+            images: Vec::new(),
+            mentions: Vec::new(),
+            attachments: Vec::new(),
+        })
+        .await
+        .unwrap()
+        .item_id
+    }
+}

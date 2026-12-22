@@ -12,6 +12,7 @@ pub const UPDATE_TOOL: &str = "mcp__feresa__update_draft_issue";
 pub const POST_TOOL: &str = "mcp__feresa__post_issue";
 pub const BATCH_TOOL: &str = "mcp__feresa__propose_issue_batch";
 pub const MOVE_TOOL: &str = "mcp__feresa__move_session";
+pub const FINISH_TOOL: &str = "mcp__feresa__finish_session";
 
 const DRAFTED: &str = "Drafted ";
 

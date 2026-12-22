@@ -63,6 +63,7 @@ pub fn spec_from_args(args: &[String]) -> ThreadStart {
         mode: value("--permission-mode"),
         continue_interrupted: false,
         mcp: None,
+        temp: None,
     }
 }
 

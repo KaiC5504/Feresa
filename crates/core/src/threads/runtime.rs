@@ -42,7 +42,7 @@ use crate::prefs::{self, Catalog};
 use crate::router::{agent_busy, agent_missing, conflict, internal, not_found, unavailable};
 use crate::store::{new_id, now_ms, sessions, threads};
 use crate::titles;
-use crate::{Core, github, moves};
+use crate::{Core, github, guard, made, moves};
 
 const TITLE_CHARS: usize = 60;
 const ALERT_CHARS: usize = 120;
@@ -194,6 +194,7 @@ impl Drop for ThreadTask {
         if self.at_work.is_some() {
             self.core.load.not_working(&self.id);
         }
+        self.core.commands.forget(&self.id);
     }
 }
 
@@ -396,7 +397,7 @@ impl ThreadTask {
             return;
         }
         match now {
-            Some(pid) => self.core.load.working(&self.id, pid),
+            Some(pid) => self.core.load.working(&self.id, &self.session_id, pid),
             None => self.core.load.not_working(&self.id),
         }
         self.at_work = now;
@@ -856,7 +857,11 @@ impl ThreadTask {
                 self.driver_event(event).await;
             }
             Some(Output::AgentSession(id)) => self.remember_session(Some(id)).await,
-            Some(Output::Taken(item_id)) => self.taken(&item_id).await,
+            Some(Output::Taken(item_id)) => {
+                // `finish_session` may have run after the message was sent.
+                self.no_longer_safe().await;
+                self.taken(&item_id).await;
+            }
             Some(Output::Dropped(item_id)) => self.dropped(&item_id).await,
             Some(Output::Stopped(message)) => self.stopped(message).await,
             Some(Output::Context(report)) => {
@@ -887,18 +892,29 @@ impl ThreadTask {
 
     async fn hook(&mut self, ask: HookAsk) {
         let told_before = self.told.clone();
-        let warning = match ask.point {
+        let (core, workdir) = (self.core.clone(), &self.workdir);
+        let mut warning = None;
+        let answer = match ask.point {
             HookPoint::AfterTool | HookPoint::AfterFailure => {
-                self.load_warning(ask.agent_id.as_deref()).await
+                core.commands.end(&core, &self.id, workdir, &ask).await;
+                warning = self.load_warning(ask.agent_id.as_deref()).await;
+                warning
+                    .clone()
+                    .map_or(HookAnswer::Nothing, HookAnswer::Tell)
             }
-            HookPoint::BeforeShell => None,
+            HookPoint::BeforeShell => {
+                if let Some(reason) = guard::refuses(&core, &self.session_id, &ask).await {
+                    tracing::info!(thread = %self.id.0, reason, "a command was refused");
+                    HookAnswer::Refuse(reason)
+                } else {
+                    core.commands
+                        .begin(&core, &self.session_id, &self.id, workdir, &ask)
+                        .await;
+                    HookAnswer::Nothing
+                }
+            }
         };
-        let input = Input::Hook {
-            id: ask.id,
-            answer: warning
-                .clone()
-                .map_or(HookAnswer::Nothing, HookAnswer::Tell),
-        };
+        let input = Input::Hook { id: ask.id, answer };
         if let Err(err) = self.pass(input) {
             tracing::warn!(thread = %self.id.0, err = %err.message, "a hook request went unanswered");
             self.told = told_before;
@@ -918,6 +934,20 @@ impl ThreadTask {
             .call(move |db| prefs::remember_told(db, &chat, &told));
         if let Err(err) = saved.await {
             tracing::error!(thread = %self.id.0, "saving when the chat was warned failed: {err:#}");
+        }
+    }
+
+    /// The session works again, so what was found before may not be so any more.
+    async fn no_longer_safe(&self) {
+        let id = self.session_id.clone();
+        let changed = self.core.commit(move |db, out| {
+            if let Some(session) = sessions::set_safe_to_remove(db, &id, false)? {
+                out.broadcast::<OnSessionChanged>(&session);
+            }
+            Ok(())
+        });
+        if let Err(err) = changed.await {
+            tracing::error!(thread = %self.id.0, "taking back that the session is safe to remove failed: {err:#}");
         }
     }
 
@@ -969,6 +999,7 @@ impl ThreadTask {
                     Work::Asked(_) | Work::Turn(_) | Work::Stopped(_) => {}
                 }
                 self.set_idle(false);
+                self.no_longer_safe().await;
             }
             ThreadEvent::TurnEnded { outcome, usage, .. } => {
                 self.turn = None;
@@ -1105,6 +1136,7 @@ impl ThreadTask {
         else {
             return;
         };
+        self.core.commands.forget(&self.id);
         self.unmarked = false;
         drop(input);
         leave(output, link, listed);
@@ -1149,6 +1181,7 @@ impl ThreadTask {
 
     async fn agent_gone(&mut self, exit: Option<Exit>) {
         self.agent = None;
+        self.core.commands.forget(&self.id);
         self.unmarked = false;
         let gone = self.agent_session_id.is_some() && notices::is_conversation_gone(exit.as_ref());
         self.agent_ended(Cut::Died(exit.as_ref()), gone).await;
@@ -1202,6 +1235,7 @@ impl ThreadTask {
         else {
             return;
         };
+        self.core.commands.forget(&self.id);
         self.unmarked = false;
         self.answer_context_waiting();
         // With its queue full, the dropped input ends the agent all the same, after a grace
@@ -1408,6 +1442,11 @@ impl ThreadTask {
             continue_interrupted,
             mcp: if self.kind == AgentKind::Claude {
                 self.mcp_launch()
+            } else {
+                None
+            },
+            temp: if self.kind == AgentKind::Claude {
+                made::open_temp(&self.core, &self.session_id).await
             } else {
                 None
             },
@@ -1663,6 +1702,7 @@ impl ThreadTask {
         };
         self.emit(ThreadEvent::Upsert { item: message }).await;
         self.name_after(typed).await;
+        self.no_longer_safe().await;
 
         self.set_idle(false);
         if behind && (self.carrying_on() || self.ungiven().len() > 1) {

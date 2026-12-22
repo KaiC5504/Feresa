@@ -45,6 +45,8 @@ export function Sidebar(props: {
   onSelect(id: string): void;
   onNewSession(projectId: string): void;
   onSessionMenu?(sessionId: string, at: Point): void;
+  /** Asks to delete a session, from the mark on one that is safe to remove. */
+  onRemoveSession?(sessionId: string): void;
   onProjectMenu?(projectId: string, at: Point): void;
   /** One list's sessions in their new order: a project's, or the pinned. Without it they do not move. */
   onReorderSessions?(sessionIds: string[]): void;
@@ -187,6 +189,7 @@ export function Sidebar(props: {
             movable={props.onReorderSessions !== undefined}
             onSelect={props.onSelect}
             onMenu={props.onSessionMenu}
+            onRemove={props.onRemoveSession}
             onMoveKeys={moveKeys}
             deviceKind={props.deviceKind}
           />
@@ -212,6 +215,7 @@ export function Sidebar(props: {
                 grouped={{ held: heldList(), byHand: () => byHand }}
                 onSelect={props.onSelect}
                 onMenu={props.onSessionMenu}
+                onRemove={props.onRemoveSession}
                 onMoveKeys={moveKeys}
                 deviceKind={props.deviceKind}
                 add={
@@ -309,6 +313,7 @@ function Section(props: {
   grouped?: { held: HTMLElement | undefined; byHand(): boolean };
   onSelect(id: string): void;
   onMenu?(sessionId: string, at: Point): void;
+  onRemove?(sessionId: string): void;
   onMoveKeys(event: KeyboardEvent): void;
   deviceKind?(deviceId: string): DeviceKind;
   add?: { label: string; onClick(): void };
@@ -459,6 +464,7 @@ function Section(props: {
                     group={props.grouped ? groupOf(statusHere(session()), props.unread?.has(id) ?? false) : undefined}
                     onSelect={props.onSelect}
                     onMenu={props.onMenu}
+                    onRemove={props.onRemove}
                     onMoveKeys={props.onMoveKeys}
                     deviceKind={props.deviceKind}
                   />
@@ -483,6 +489,7 @@ function Row(props: {
   group?: SessionGroup;
   onSelect(id: string): void;
   onMenu?(sessionId: string, at: Point): void;
+  onRemove?(sessionId: string): void;
   onMoveKeys(event: KeyboardEvent): void;
   deviceKind?(deviceId: string): DeviceKind;
 }) {
@@ -541,9 +548,29 @@ function Row(props: {
         {props.session.title}
         <Show when={refOf(props.session)}>{(ref) => <span class="sidebar-row-ref"> {ref()}</span>}</Show>
       </span>{" "}
-      <time class="sidebar-row-age" dateTime={new Date(props.session.updated_ms).toISOString()}>
-        {age(props.session.updated_ms, props.now)}
-      </time>{" "}
+      <Show
+        when={props.session.safe_to_remove}
+        fallback={
+          <time class="sidebar-row-age" dateTime={new Date(props.session.updated_ms).toISOString()}>
+            {age(props.session.updated_ms, props.now)}
+          </time>
+        }
+      >
+        {/* The row is a button already; from the keyboard, its menu has the same. */}
+        <span
+          class="sidebar-row-bin"
+          role="img"
+          aria-label="Safe to remove"
+          title="Safe to remove"
+          data-sort-ignore
+          onClick={(event) => {
+            event.stopPropagation();
+            props.onRemove?.(props.session.id);
+          }}
+        >
+          <Icon name="bin" />
+        </span>
+      </Show>{" "}
       <span class="sidebar-row-place">
         <span class="sidebar-row-branch" data-truncate>
           {where()}

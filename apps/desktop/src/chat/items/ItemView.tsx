@@ -11,6 +11,7 @@ import { Notice } from "./Notice";
 import { Other } from "./Other";
 import { PlanProposal } from "./PlanProposal";
 import { Question } from "./Question";
+import { SafeToRemove } from "./SafeToRemove";
 import type { ItemProps } from "./shared";
 import { Subagent } from "./Subagent";
 import { Thinking } from "./Thinking";
@@ -31,6 +32,7 @@ const views: Record<ItemBody["type"], Component<ItemProps>> = {
   notice: Notice,
   issue_draft: IssueDraft,
   issue_batch: IssueBatch,
+  safe_to_remove: SafeToRemove,
   other: Other,
 };
 

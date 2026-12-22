@@ -185,7 +185,18 @@ pub const MIGRATIONS: &[&str] = &[
         state TEXT NOT NULL
     );
     ",
-    // 12: the paired devices, every attempt to move a session between them, and which device
+    // 12: the folders a session made, which go with it, and whether it was found safe to remove
+    "
+    CREATE TABLE session_made (
+        session_id TEXT NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
+        kind TEXT NOT NULL,
+        path TEXT NOT NULL,
+        made_ms INTEGER NOT NULL,
+        PRIMARY KEY (session_id, path)
+    );
+    ALTER TABLE sessions ADD COLUMN safe_to_remove INTEGER NOT NULL DEFAULT 0;
+    ",
+    // 13: the paired devices, every attempt to move a session between them, and which device
     // each session runs on; an arriving session has a move before it has a row
     "
     CREATE TABLE devices (
@@ -241,7 +252,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_older_database_moves_up_with_every_session_here() {
-        for schema in [9, 11] {
+        for schema in [9, 11, 12] {
             moves_up_from(schema).await;
         }
     }

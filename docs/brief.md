@@ -6,7 +6,7 @@ What stands today. `docs/decisions.md` holds the owner's decisions by topic, wit
 
 The owner's own ADE: a Windows app for working with Claude Code (and later Codex) through the owner's installed CLIs, built from scratch because Orca and T3 Code do not look the way the owner wants. The look comes first, then features. Later it grows into one system across the owner's PC, laptop, Mac and iPhone (§16); moving a session between the PC and the laptop is its first part (§20).
 
-Built so far, all merged into `main`: Claude chat, sessions, worktrees, terminals, changes, the right panel, in-app updates, GitHub issues and pull requests with draft issues and cards of issues to work on together in the chat, the agent helper (a core update stops nothing), Claude Code kept on its newest release, browser tabs (§19; importing Chrome's cookies, Claude's own use of the browser and docked developer tools come later), the first stage of the iPhone app (what waits, works and finished, answers to it, chats to read, and notifications, §16), and moving a session to another paired device (§20).
+Built so far, all merged into `main`: Claude chat, sessions, worktrees, terminals, changes, the right panel, in-app updates, GitHub issues and pull requests with draft issues and cards of issues to work on together in the chat, the agent helper (a core update stops nothing), Claude Code kept on its newest release, browser tabs (§19; importing Chrome's cookies, Claude's own use of the browser and docked developer tools come later), the first stage of the iPhone app (what waits, works and finished, answers to it, chats to read, and notifications, §16), and moving a session to another paired device (§20). The right panel shows the PC's CPU, RAM and disk, the Claudes overloading the PC are told to ease off (§5), and a session's Claude says when the session is safe to remove (§11, §13).
 
 ## Standing rules from the owner
 
@@ -24,12 +24,13 @@ The owner's own words for each are in §2.
 - **Checks stay out of the way** (§2): no sound, nothing on the owner's screen, never taking the front.
 - **Normal use first** (§2): rare cases go into an issue and hold nothing up.
 - **No extra apps to install** for a feature (Tailscale was rejected). Everything lives in the Windows app and the iPhone app.
+- **A session's Claude removes only what its session made** (§3, §13): "do not want accident". Feresa does the removing, never on a guess.
 - **Names and anything that could clash** with another product: offer only ones already checked.
 - The crafting-ui house style (`kaic-taste.md`) is optional here: drop any part that fights what a developer tool needs.
 
 ## How it is built
 
-- Three programs side by side: `feresa.exe` (Tauri 2 window, SolidJS; the crate is still `feresa-desktop`), `feresa-core.exe` (Rust; sessions, database, GitHub through `gh`), `feresa-helper.exe` (holds every `claude` process and terminal shell). Window protocol 6, database schema 12, forward only (§5). Web pages are WebView2 windows `feresa.exe` lays over its own interface; nothing of them runs before the first page (§19).
+- Three programs side by side: `feresa.exe` (Tauri 2 window, SolidJS; the crate is still `feresa-desktop`), `feresa-core.exe` (Rust; sessions, database, GitHub through `gh`), `feresa-helper.exe` (holds every `claude` process and terminal shell). Window protocol 6, database schema 13, forward only (§5). Web pages are WebView2 windows `feresa.exe` lays over its own interface; nothing of them runs before the first page (§19).
 - Paired devices talk core to core over iroh (`crates/link`), with no relay and no lookup service. Nothing is open on the network before the first Pair a device (§20).
 - The core speaks `stream-json` straight to the installed `claude` (§4). Codex will speak `codex app-server`; not built yet.
 - The iPhone app (`ios/`, SwiftUI) reaches the core over a peer-to-peer link (iroh) that its Rust library `crates/phone` holds; the two speak `crates/phone-protocol`, which only grows. No link is open until a phone is paired (§16).

@@ -1,8 +1,9 @@
 //! Sessions that arrive.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use feresa_core::Stop;
+use feresa_core::store::{made, sessions};
 use feresa_protocol::*;
 
 use crate::lab::*;
@@ -526,6 +527,88 @@ async fn deleting_a_moved_session_changed_since_still_refuses() {
     let refused = delete(&mut lab).await.unwrap_err();
     assert_eq!(refused.code, ErrorCode::Conflict);
     assert_eq!(read(Path::new(&folder), "new.txt"), "changed here since\n");
+}
+
+/// Adds a worktree beside the session's own and has the PC know that the session made it.
+async fn made_beside(lab: &Lab) -> PathBuf {
+    let project = lab.root.join("pc/app");
+    let folder = lab.root.join("pc/extra");
+    let at = folder.to_str().unwrap();
+    git(&project, &["worktree", "add", "-q", "-b", "extra", at]);
+    let mark = project.join(".git/worktrees/extra/feresa-session");
+    std::fs::write(mark, &lab.session.0).unwrap();
+    let (id, made) = (lab.session.clone(), folder.clone());
+    let store = &lab.pc.core().store;
+    let known = store.call(move |db| made::add_worktree(db, &id, &made));
+    assert!(known.await.unwrap());
+    folder
+}
+
+async fn made_at(lab: &Lab, device: &Device) -> Vec<made::Row> {
+    let id = lab.session.clone();
+    let store = &device.core().store;
+    store.call(move |db| made::of(db, &id)).await.unwrap()
+}
+
+async fn found_safe(lab: &Lab, device: &Device) {
+    let id = lab.session.clone();
+    let store = &device.core().store;
+    let found = store.call(move |db| sessions::set_safe_to_remove(db, &id, true));
+    assert!(found.await.unwrap().unwrap().safe_to_remove);
+}
+
+#[tokio::test]
+async fn what_a_session_made_stays_known_where_it_is_and_being_safe_does_not() {
+    let mut lab = Lab::new(WORKTREE).await;
+    let chat = lab.thread.clone();
+    ask(&mut lab.pc, &chat, "hello").await;
+    let extra = made_beside(&lab).await;
+    let made = made_at(&lab, &lab.pc).await;
+    assert!(made.iter().any(|row| row.path == extra), "{made:?}");
+    assert!(made.iter().any(|row| row.kind == MadeKind::Temp));
+
+    found_safe(&lab, &lab.pc).await;
+    let mut way = lab.there();
+    let params = way.params();
+    way.go(params).await;
+    assert_eq!(made_at(&lab, &lab.pc).await, made);
+    let there = made_at(&lab, &lab.laptop).await;
+    assert!(there.iter().all(|row| row.path != extra), "{there:?}");
+    for device in [&lab.pc, &lab.laptop] {
+        assert!(!lab.session_at(device).await.unwrap().safe_to_remove);
+    }
+
+    found_safe(&lab, &lab.laptop).await;
+    let mut way = lab.back();
+    let params = way.params();
+    way.go(params).await;
+    assert_eq!(made_at(&lab, &lab.pc).await, made);
+    for device in [&lab.pc, &lab.laptop] {
+        assert!(!lab.session_at(device).await.unwrap().safe_to_remove);
+    }
+}
+
+#[tokio::test]
+async fn deleting_a_moved_session_still_tells_of_a_worktree_it_made_beside_its_own() {
+    let mut lab = Lab::new(WORKTREE).await;
+    let chat = lab.thread.clone();
+    ask(&mut lab.pc, &chat, "hello").await;
+    let extra = made_beside(&lab).await;
+    write(&extra, "found.txt", "only here\n");
+    let mut way = lab.there();
+    let params = way.params();
+    way.go(params).await;
+
+    let params = SessionDeleteCheckParams {
+        session_id: lab.session.clone(),
+    };
+    let check = lab.pc.client.call::<SessionDeleteCheck>(params).await;
+    let made = check.unwrap().made;
+    let told = made.iter().find(|one| Path::new(&one.path) == extra);
+    assert_eq!(told.unwrap().uncommitted, 1, "{made:?}");
+    let refused = delete(&mut lab).await.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Conflict);
+    assert_eq!(read(&extra, "found.txt"), "only here\n");
 }
 
 /// An ignored folder is no part of a move, so what an agent's own worktree in there holds is

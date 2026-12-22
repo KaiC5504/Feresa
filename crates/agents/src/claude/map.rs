@@ -12,11 +12,11 @@ use std::sync::Mutex;
 
 use feresa_protocol::{
     AccountKind, Approval, BATCH_TOOL, Choice, Compacted, Compacting, ContextReport, ContextUse,
-    DRAFT_TOOL, Decision, DeltaField, DiffLine, FileChange, FileDiff, Hunk, Item, ItemBody, ItemId,
-    LineKind, MOVE_TOOL, McpServer, ModelEfforts, NoticeKind, POST_TOOL, Question, QuestionOption,
-    QuestionPrompt, RateLimit, RemoteControl, SlashCommand, StepStatus, TaskKind, ThreadEvent,
-    ThreadMeta, ThreadStatus, TodoEntry, TodoStatus, ToolKind, ToolResult, ToolStep, TurnId,
-    TurnOutcome, UPDATE_TOOL, Usage, draft_id_in,
+    DRAFT_TOOL, Decision, DeltaField, DiffLine, FINISH_TOOL, FileChange, FileDiff, Hunk, Item,
+    ItemBody, ItemId, LineKind, MOVE_TOOL, McpServer, ModelEfforts, NoticeKind, POST_TOOL,
+    Question, QuestionOption, QuestionPrompt, RateLimit, RemoteControl, SlashCommand, StepStatus,
+    TaskKind, ThreadEvent, ThreadMeta, ThreadStatus, TodoEntry, TodoStatus, ToolKind, ToolResult,
+    ToolStep, TurnId, TurnOutcome, UPDATE_TOOL, Usage, draft_id_in, finish_facts_in,
 };
 use serde_json::{Map, Value};
 
@@ -146,6 +146,7 @@ enum Role {
     Todo,
     Draft,
     Batch,
+    Finish,
 }
 
 #[derive(Debug, Clone)]
@@ -741,6 +742,7 @@ impl Mapper {
             "Agent" | "Task" => Role::Subagent,
             DRAFT_TOOL => Role::Draft,
             BATCH_TOOL => Role::Batch,
+            FINISH_TOOL => Role::Finish,
             _ => Role::Step,
         };
         match role {
@@ -792,6 +794,15 @@ impl Mapper {
                 let body = ItemBody::IssueBatch {
                     issues: issue_numbers(&input),
                     reason: text_field(&input, "reason").unwrap_or_default(),
+                    status: StepStatus::Running,
+                };
+                let item = self.item(id.clone(), parent.as_deref(), at_ms, body);
+                self.upsert(item, out);
+            }
+            Role::Finish => {
+                let body = ItemBody::SafeToRemove {
+                    summary: text_field(&input, "summary").unwrap_or_default(),
+                    facts: Vec::new(),
                     status: StepStatus::Running,
                 };
                 let item = self.item(id.clone(), parent.as_deref(), at_ms, body);
@@ -983,6 +994,23 @@ impl Mapper {
                         } else {
                             StepStatus::Done
                         };
+                    }
+                });
+            }
+            Role::Finish => {
+                let found = if is_error {
+                    None
+                } else {
+                    finish_facts_in(&content_text(content))
+                };
+                self.update(&item_id, out, |body| {
+                    if let ItemBody::SafeToRemove { facts, status, .. } = body {
+                        *status = if found.is_some() {
+                            StepStatus::Done
+                        } else {
+                            StepStatus::Failed
+                        };
+                        *facts = found.unwrap_or_default();
                     }
                 });
             }
@@ -1524,7 +1552,13 @@ impl Mapper {
                     id,
                     point,
                     tool: input.tool_name,
+                    call: input.tool_use_id,
                     input: input.tool_input,
+                    output: if input.error.is_null() {
+                        input.tool_response
+                    } else {
+                        input.error
+                    },
                     cwd: input.cwd,
                     agent_id: input.agent_id,
                 };
@@ -1946,6 +1980,7 @@ fn close_open(body: &mut ItemBody) {
         | ItemBody::Subagent { status, .. }
         | ItemBody::IssueDraft { status, .. }
         | ItemBody::IssueBatch { status, .. }
+        | ItemBody::SafeToRemove { status, .. }
             if is_open(*status) =>
         {
             *status = StepStatus::Stopped
@@ -2453,6 +2488,8 @@ fn window_label(name: &str) -> String {
 mod tests {
     use feresa_protocol::draft_result_text;
 
+    use feresa_protocol::FinishReport;
+
     use super::*;
     use crate::driver::Input;
 
@@ -2923,6 +2960,40 @@ mod tests {
             panic!("not a batch");
         };
         assert_eq!(status, StepStatus::Failed);
+    }
+
+    #[test]
+    fn finish_tool_becomes_a_card_with_feresas_facts() {
+        let mut mapper = Mapper::new(&ThreadStart::default(), "t");
+        let input = serde_json::json!({"summary": "Built."});
+        let body = |status, facts: &[String]| ItemBody::SafeToRemove {
+            summary: "Built.".into(),
+            facts: facts.to_vec(),
+            status,
+        };
+        let mut report = FinishReport {
+            safe: true,
+            left: Vec::new(),
+            facts: vec!["All work is committed".into()],
+        };
+        let effects = mapper.line(&tool_use_line("toolu_1", FINISH_TOOL, input.clone()), 1);
+        assert_eq!(
+            last_body(&effects, "toolu_1"),
+            body(StepStatus::Running, &[])
+        );
+        let effects = mapper.line(&tool_result_line("toolu_1", &report.text(), false), 2);
+        assert_eq!(
+            last_body(&effects, "toolu_1"),
+            body(StepStatus::Done, &report.facts)
+        );
+
+        report.safe = false;
+        mapper.line(&tool_use_line("toolu_2", FINISH_TOOL, input), 3);
+        let effects = mapper.line(&tool_result_line("toolu_2", &report.text(), false), 4);
+        assert_eq!(
+            last_body(&effects, "toolu_2"),
+            body(StepStatus::Failed, &[])
+        );
     }
 
     #[test]

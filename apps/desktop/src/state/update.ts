@@ -331,16 +331,17 @@ export function createUpdater(
   }
 
   async function updateIfQuiet() {
-    const quietNow = async () => (ready()?.seamless ? !breaksMove() : (await running()) === "");
-    setNothingRuns(await quietNow());
+    // A delete ends in this window, so even a handover waits for it.
+    const quietFor = async (build: UpdateReady | undefined) =>
+      build?.seamless ? !breaksMove() && state.beingDeleted() === 0 : (await running()) === "";
+    setNothingRuns(await quietFor(ready()));
     if (!nothingRuns() || held()) return;
     await settlePages();
-    if (!(await quietNow())) return;
+    if (!(await quietFor(ready()))) return;
     const build = ready();
     if (applying || held() || !waitingForQuiet() || build?.with_core !== true) return;
     // The swap checks files and backs up the data, long enough for an agent, a terminal or a move to start.
-    const stops = async () => (build.seamless ? breaksMove() : (await running()) !== "");
-    const calledOff = async () => (await stops()) || held() || state.beingDeleted() > 0;
+    const calledOff = async () => !(await quietFor(build)) || held();
     await attempt("Feresa could not update.", async () => {
       try {
         if (await once(() => apply(build, failedBuild() === undefined, calledOff))) setWaitingForQuiet(false);

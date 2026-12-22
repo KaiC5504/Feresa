@@ -35,4 +35,12 @@ latest_step?: string, summary?: string, } | { "type": "notice", kind: NoticeKind
 /**
  * What the notice says; a compaction's figures, when known, are in `compacted`.
  */
-text: string, compacted?: Compacted, } | { "type": "issue_draft", draft_id?: string, title: string, status: StepStatus, } | { "type": "issue_batch", issues: Array<number>, reason: string, status: StepStatus, } | { "type": "other", label: string, raw: JsonValue, };
+text: string, compacted?: Compacted, } | { "type": "issue_draft", draft_id?: string, title: string, status: StepStatus, } | { "type": "issue_batch", issues: Array<number>, reason: string, status: StepStatus, } | { "type": "safe_to_remove", 
+/**
+ * Claude's own line on what the session did.
+ */
+summary: string, 
+/**
+ * What Feresa found.
+ */
+facts: Array<string>, status: StepStatus, } | { "type": "other", label: string, raw: JsonValue, };

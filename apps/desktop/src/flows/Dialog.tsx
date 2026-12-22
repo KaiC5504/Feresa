@@ -1,5 +1,8 @@
 import { createEffect, createResource, createSignal, createUniqueId, For, type JSX, on, onCleanup, Show } from "solid-js";
+import { shownSize } from "../picker/listing";
 import type { DeleteCheck } from "../protocol/DeleteCheck";
+import type { MadeCheck } from "../protocol/MadeCheck";
+import type { MadeSize } from "../protocol/MadeSize";
 import type { Session } from "../protocol/Session";
 import { type DeleteOptions, messageOf } from "../state/app";
 import { Button } from "../ui/Button";
@@ -164,24 +167,48 @@ export function RenameDialog(props: {
 
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
+const nameOf = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+
+/** Names the unsaved work that goes with a folder the session made; empty when there is none. */
+const lostIn = (one: MadeCheck) =>
+  [
+    one.uncommitted > 0 && count(one.uncommitted, "file not committed", "files not committed"),
+    one.unbranched > 0 && count(one.unbranched, "commit found nowhere else", "commits found nowhere else"),
+  ]
+    .filter(Boolean)
+    .join(", ");
+
+export const KEPT = "The folder and its files stay as they are.";
+
 /** A check quicker than this answers before anyone has aimed at the button. */
 const AIMED_MS = 300;
 /** How long "Delete anyway" takes no click after it replaced "Delete session" under the pointer. */
 const REREAD_MS = 600;
 
 /**
- * Deleting a session in a worktree Feresa made: says what would be lost before the folder goes. A
- * press before the check answers agrees to no loss, so the core refuses if there is any.
+ * Deleting a session: says what goes with it and what would be lost. A press before the check
+ * answers agrees to no loss, so the core refuses if there is any.
  */
-export function DeleteWorktreeDialog(props: {
+export function DeleteSessionDialog(props: {
   session: Session;
   check(): Promise<DeleteCheck>;
+  /** Of what the check says the session made. */
+  sizes(): Promise<MadeSize[]>;
   onDelete(options: DeleteOptions): void;
   onClose(): void;
 }) {
   const [check, { refetch }] = createResource(() => props.check());
   const [deleteBranch, setDeleteBranch] = createSignal(true);
   const tickId = createUniqueId();
+  const ownWorktree = () => props.session.worktree?.made_by_feresa === true;
+  const made = () => (check.state === "ready" ? (check().made ?? []) : []);
+  const [sizes] = createResource(
+    () => made().length > 0,
+    // Only a hint beside each folder, so one that fails is left out.
+    () => props.sizes().catch(() => []),
+  );
+  const sizeOf = (path: string) =>
+    sizes.state === "ready" ? shownSize(sizes().find((one) => one.path === path)?.bytes) : "";
   const worktree = () => (check.state === "ready" ? check().worktree : undefined);
   const unreadable = () => (check.state === "ready" ? check().unreadable : undefined);
   /** The check itself did not get through, so nothing is known to agree to. */
@@ -189,11 +216,11 @@ export function DeleteWorktreeDialog(props: {
   const unknown = () => unchecked() || unreadable() !== undefined;
   /** Empty when there is none left to delete. */
   const branch = () =>
-    check.state === "ready" ? (check().worktree?.branch ?? "") : (props.session.worktree?.branch ?? "");
+    check.state === "ready" ? (check().worktree?.branch ?? "") : ownWorktree() ? props.session.worktree!.branch : "";
   // The tick stays set when the branch turns out to be the owner's.
   const deletesBranch = () => deleteBranch() && !unknown() && !worktree()?.branch_kept && branch() !== "";
   const wouldLose = () => {
-    if (unreadable() !== undefined) return true;
+    if (unreadable() !== undefined || made().some((one) => lostIn(one) !== "")) return true;
     const w = worktree();
     if (w === undefined) return false;
     return w.uncommitted > 0 || w.unbranched > 0 || (deletesBranch() && (!w.merged || w.unpushed > 0));
@@ -245,7 +272,13 @@ export function DeleteWorktreeDialog(props: {
     >
       <Show
         when={check.state === "ready" && check().shared}
-        fallback={<p>Its chats and its worktree folder are removed.</p>}
+        fallback={
+          <p>
+            {ownWorktree()
+              ? "Its chats and its worktree folder are removed."
+              : `Its chats are removed from Feresa. ${KEPT}`}
+          </p>
+        }
       >
         <p>Its chats are removed. Its worktree folder stays: another session works in it.</p>
       </Show>
@@ -266,6 +299,25 @@ export function DeleteWorktreeDialog(props: {
             </Show>
           </ul>
         )}
+      </Show>
+      <Show when={made().length > 0}>
+        <p class="dialog-made-label">Also removed, as the session made them:</p>
+        <ul class="dialog-made">
+          <For each={made()}>
+            {(one) => (
+              <li title={one.path}>
+                <span class="dialog-made-name">
+                  {one.kind === "temp" ? "Temp files" : nameOf(one.path)}
+                  <Show when={one.stays}>{(why) => <span class="dialog-made-stays"> stays: {why()}</span>}</Show>
+                </span>
+                <Show when={one.stays === undefined}>
+                  <span class="dialog-made-size">{sizeOf(one.path)}</span>
+                </Show>
+                <Show when={lostIn(one)}>{(lost) => <span class="dialog-made-lost">{lost()}</span>}</Show>
+              </li>
+            )}
+          </For>
+        </ul>
       </Show>
       <Show when={!unknown() && branch() !== ""}>
         <Show

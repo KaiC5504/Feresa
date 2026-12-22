@@ -1072,6 +1072,26 @@ describe("an update with pages open", () => {
     expect(steps).toEqual(["settled", "swap with core", "handover", "take over"]);
   });
 
+  it("a_handover_left_until_quiet_waits_for_a_delete_under_way", async () => {
+    const { steps, view, stage, conn } = await leftUntilQuiet("Chat");
+    stage(seamless);
+    const request = conn.request.bind(conn);
+    let done!: () => void;
+    conn.request = (async (method: string, params: never) => {
+      if (method === "session.delete") await new Promise<void>((resolve) => (done = resolve));
+      return request(method as "session.delete", params);
+    }) as typeof conn.request;
+    fireEvent.contextMenu(view.getByRole("option", { name: /Session s2/ }));
+    fireEvent.click(view.getByRole("menuitem", { name: "Delete session" }));
+    fireEvent.click(within(view.getByRole("dialog")).getByRole("button", { name: "Delete session" }));
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(steps).toEqual(["settled"]);
+    view.getByText("Update waits until nothing is running");
+    done();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(steps).toEqual(["settled", "swap with core", "handover", "take over"]);
+  });
+
   it("a_restart_agreed_to_asks_nothing_more_when_the_core_can_hand_over", async () => {
     const { steps, view, browser, stage } = await showPages("Chat", withCore);
     browser.emit.state(pageState("a", { holds: "typed" }));

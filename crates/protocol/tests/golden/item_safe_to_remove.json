@@ -1,0 +1,11 @@
+{
+  "id": "i11",
+  "turn_id": "u3",
+  "at_ms": 1766200000000,
+  "body": {
+    "type": "safe_to_remove",
+    "summary": "The load readout is built and merged.",
+    "facts": ["All work is committed and merged into main", "Nothing is still running"],
+    "status": "done"
+  }
+}

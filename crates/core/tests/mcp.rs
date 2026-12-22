@@ -33,7 +33,7 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use crate::tools::Server;
 
 const TIMEOUT: Duration = Duration::from_secs(20);
-const INSTRUCTIONS: &str = "When the owner asks for GitHub issues to be written, draft each one with draft_issue; it shows as a card they can edit. Post with post_issue only when they ask. Never use gh to create issues. When the owner asks which issues can be worked on together, call propose_issue_batch once per batch; each shows as a card they start one session and worktree from. When the owner asks to move this session to another device, call move_session.";
+const INSTRUCTIONS: &str = "When the owner asks for GitHub issues to be written, draft each one with draft_issue; it shows as a card they can edit. Post with post_issue only when they ask. Never use gh to create issues. When the owner asks which issues can be worked on together, call propose_issue_batch once per batch; each shows as a card they start one session and worktree from. When the work a session was started for is finished, or the owner asks whether it can be removed, call finish_session. When the owner asks to move this session to another device, call move_session.";
 const MOVE_LINE: &str =
     "When the owner asks to move this session to another device, call move_session.";
 
@@ -74,7 +74,7 @@ async fn seed(core: &Core, folder: &Path) -> (ProjectId, ThreadId) {
 }
 
 #[tokio::test]
-async fn initialize_lists_five_tools_with_instructions() {
+async fn initialize_lists_six_tools_with_instructions() {
     let dir = tempfile::tempdir().unwrap();
     let mut server = Server::start(dir.path(), &ThreadId("t-1".into()));
     let reply = server.initialize().await;
@@ -95,6 +95,7 @@ async fn initialize_lists_five_tools_with_instructions() {
             "update_draft_issue",
             "post_issue",
             "propose_issue_batch",
+            "finish_session",
             "move_session"
         ]
     );
@@ -105,6 +106,9 @@ async fn initialize_lists_five_tools_with_instructions() {
     assert_eq!(required(&tools[1]), ["draft"]);
     assert_eq!(required(&tools[2]), ["draft"]);
     assert_eq!(required(&tools[3]), ["issues", "reason"]);
+    assert_eq!(required(&tools[4]), ["summary"]);
+    let finish = tools[4]["inputSchema"]["properties"].as_object().unwrap();
+    assert_eq!(finish.len(), 1, "Claude names no folder");
     for tool in tools {
         assert!(!tool["description"].as_str().unwrap().is_empty());
         assert_eq!(tool["inputSchema"]["type"], "object");
@@ -132,7 +136,7 @@ async fn initialize_lists_five_tools_with_instructions() {
     assert_eq!(garbled["id"], Value::Null);
     // Still answering after the bad line.
     let again = server.request("tools/list", json!({})).await;
-    assert_eq!(again["result"]["tools"].as_array().unwrap().len(), 5);
+    assert_eq!(again["result"]["tools"].as_array().unwrap().len(), 6);
 }
 
 #[tokio::test]

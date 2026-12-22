@@ -4,7 +4,7 @@ How to build, run, update and check Feresa, and what is next. What the owner dec
 
 ## Where it stands
 
-Everything is on `main`: stage 1 (Claude chat), stage 2 (sessions, worktrees, terminals, changes, right panel, in-app update), stage 3 (GitHub) and the agent helper, plus the work since: starting several issues at once, the fin icon, the stars, a session's pull request, Claude writing issues, the first stage of the iPhone app, browser tabs, and moving a session to another device. Window protocol 6 (`PROTOCOL_VERSION` in `crates/protocol/src/lib.rs`), database schema 12 (`crates/core/src/store/migrations.rs`; 11 brings the browser's history, bookmarks and downloads, 12 the devices and moves).
+Everything is on `main`: stage 1 (Claude chat), stage 2 (sessions, worktrees, terminals, changes, right panel, in-app update), stage 3 (GitHub) and the agent helper, plus the work since: starting several issues at once, the fin icon, the stars, a session's pull request, Claude writing issues, the first stage of the iPhone app, browser tabs, and moving a session to another device. Window protocol 6 (`PROTOCOL_VERSION` in `crates/protocol/src/lib.rs`), database schema 13 (`crates/core/src/store/migrations.rs`; 11 brings the browser's history, bookmarks and downloads, 12 what a session made and whether it is safe to remove, 13 the devices and moves).
 
 - Every GitHub call goes through the installed `gh`; `FERESA_GH_EXE` names another program. Tests use a fake `gh` and never post to GitHub.
 - Each Claude chat starts `feresa-core mcp --data-dir <dir> --thread <id>` as its MCP server, which calls the core over its socket per call.

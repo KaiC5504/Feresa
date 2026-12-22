@@ -846,6 +846,7 @@ async fn a_moved_session_refuses_every_method_that_works() {
         ),
         (ThreadPrewarm::NAME, json!({"thread_id": thread})),
         (ThreadRetry::NAME, json!({"thread_id": thread})),
+        (SessionFinish::NAME, json!({"thread_id": thread})),
         (
             ThreadSetModel::NAME,
             json!({"thread_id": thread, "model": "opus"}),
@@ -1707,6 +1708,50 @@ async fn freeze_waits_for_a_pull_request_in_flight() {
     gate.add_permits(1);
     freezing.await.unwrap().unwrap();
     assert_eq!(creating.await.unwrap().unwrap().number, 8);
+    running.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn freeze_waits_for_a_finish_that_may_remove_folders() {
+    let (mut lab, _script, running, mut client) = Lab::scripted().await;
+    git(&lab.folder, &["commit", "-q", "--allow-empty", "-m", "a"]);
+    let made = client.call::<SessionCreate>(SessionCreateParams {
+        project_id: lab.project.clone(),
+        title: None,
+        worktree: true,
+        from: None,
+        more_issues: Vec::new(),
+    });
+    lab.session = made.await.unwrap().id;
+    let chat = lab.new_thread(&mut client).await;
+    // Git asks this before it looks for changes, so the check lasts until it answers.
+    let hook = lab.dir.path().join("hook");
+    let (asked, answer) = (lab.dir.path().join("asked"), lab.dir.path().join("answer"));
+    let plain = |path: &Path| path.to_str().unwrap().replace('\\', "/");
+    std::fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\n: > '{}'\nwhile [ ! -f '{}' ]; do sleep 0.1; done\nexit 1\n",
+            plain(&asked),
+            plain(&answer)
+        ),
+    )
+    .unwrap();
+    git(&lab.folder, &["config", "core.fsmonitor", &plain(&hook)]);
+    let finishing = tokio::spawn(async move {
+        let params = SessionFinishParams { thread_id: chat };
+        client.call::<SessionFinish>(params).await
+    });
+    wait_until("git is asked", || asked.exists()).await;
+
+    lab.put(&running, moving()).await;
+    let freezing = lab.freezing(&running);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!freezing.is_finished(), "the session is still checked");
+    std::fs::write(&answer, "").unwrap();
+    freezing.await.unwrap().unwrap();
+    let report = finishing.await.unwrap().unwrap();
+    assert!(report.safe, "{report:?}");
     running.stop(Stop::Quit).await;
 }
 

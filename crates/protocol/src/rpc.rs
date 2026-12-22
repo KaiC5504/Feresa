@@ -11,7 +11,7 @@ use crate::{
     GithubItemParams, GithubLink, GithubListParams, GithubMeta, GithubPage, GithubPrPreviewParams,
     GithubProjectParams, GithubPull, GithubSetStateParams, GithubStatus, GithubSummary,
     GithubSummaryParams, GithubWriteIssueParams, GithubWriteIssueStopParams, IssueDraft, Item,
-    ItemId, Load, Move, MoveCheck, PageSuggestion, PageVisit, PhoneRemoveParams,
+    ItemId, Load, MadeSize, Move, MoveCheck, PageSuggestion, PageVisit, PhoneRemoveParams,
     PhoneSetPushKeyParams, PhoneStatus, PrPreview, Project, ProjectId, Session, SessionId,
     SessionMoveCancelParams, SessionMoveCheckParams, SessionMoveParams, SessionTakeParams,
     SlashCommand, Terminal, TerminalAttach, TerminalId, TerminalOutput, TerminalRemoved, Thread,
@@ -227,17 +227,69 @@ pub struct SessionDeleteParams {
     pub agreed: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct SessionDeleted {
     /// Tells the owner why the branch that was to go is still there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub branch_stays: Option<String>,
+    /// Tells the owner which folders the session made are still there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub folders_stay: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct SessionDeleteCheckParams {
     pub session_id: SessionId,
+}
+
+/// From Feresa's MCP server, on Claude's `finish_session`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct SessionFinishParams {
+    /// The chat whose Claude asks; its own turn does not count as work still running.
+    pub thread_id: ThreadId,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct FinishReport {
+    pub safe: bool,
+    /// What keeps the session from being safe to remove.
+    pub left: Vec<String>,
+    /// What Feresa found and removed.
+    pub facts: Vec<String>,
+}
+
+const SAFE: &str = "Safe to remove.";
+
+impl FinishReport {
+    /// What `finish_session` answers Claude; `finish_facts_in` reads the facts back for the card.
+    pub fn text(&self) -> String {
+        let list = |lines: &[String]| -> String {
+            lines.iter().map(|line| format!("\n- {line}")).collect()
+        };
+        if self.safe {
+            return format!(
+                "{SAFE}{}\nThe owner sees this as a card in the chat. Say in one sentence that the session is safe to remove, without the list.",
+                list(&self.facts)
+            );
+        }
+        let mut text = format!("Not safe to remove yet:{}", list(&self.left));
+        if !self.facts.is_empty() {
+            text += &format!("\nDone:{}", list(&self.facts));
+        }
+        text + "\nSort these out, asking the owner where it is theirs to decide, and call finish_session again."
+    }
+}
+
+/// The facts in a `finish_session` answer that found the session safe to remove.
+pub fn finish_facts_in(text: &str) -> Option<Vec<String>> {
+    let mut lines = text.lines();
+    (lines.next()? == SAFE).then(|| {
+        lines
+            .map_while(|line| line.strip_prefix("- ").map(str::to_owned))
+            .collect()
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -517,6 +569,11 @@ methods! {
     SessionReorder = "session.reorder": SessionReorderParams => Empty;
     SessionDelete = "session.delete": SessionDeleteParams => SessionDeleted;
     SessionDeleteCheck = "session.delete_check": SessionDeleteCheckParams => DeleteCheck;
+    /// Of the folders in the check's `made`; counting them can take seconds.
+    SessionMadeSizes = "session.made_sizes": SessionDeleteCheckParams => Vec<MadeSize>;
+    /// Checks that nothing of the session would be lost, removes the extra worktrees and temp
+    /// files it made, and marks it safe to remove.
+    SessionFinish = "session.finish": SessionFinishParams => FinishReport;
     ThreadList = "thread.list": ThreadListParams => Vec<Thread>;
     /// Unlike `thread.open`, neither subscribes to the chat nor marks it read.
     ThreadGet = "thread.get": ThreadGetParams => Thread;

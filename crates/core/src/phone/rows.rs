@@ -97,6 +97,14 @@ fn single(item: &Item, place: &Place) -> Row {
             let title = format!("Issues for one session: {}", numbers.join(", "));
             (cut(&title, TITLE_CHARS), RowBody::Unknown)
         }
+        ItemBody::SafeToRemove { status, .. } => {
+            let title = match status {
+                StepStatus::Pending | StepStatus::Running => "Checking whether this session can go",
+                StepStatus::Done => "Found safe to remove",
+                _ => "Not safe to remove yet",
+            };
+            (title.into(), RowBody::Unknown)
+        }
         _ => match ask(item, place) {
             Some(ask) => (ask_title(&ask.kind), RowBody::Ask { ask }),
             None => (String::new(), RowBody::Unknown),

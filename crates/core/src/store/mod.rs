@@ -2,6 +2,7 @@ pub mod browser;
 pub mod devices;
 pub mod drafts;
 pub mod items;
+pub mod made;
 pub mod migrations;
 pub mod moves;
 pub mod phones;

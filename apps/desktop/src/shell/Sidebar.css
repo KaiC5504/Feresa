@@ -425,6 +425,24 @@
   font-weight: 400;
 }
 
+.sidebar-row-bin {
+  display: grid;
+  grid-row: 1;
+  grid-column: 3;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  /* Wider than the time it stands in for, so it is easy to press without moving the row's text. */
+  margin: -4px -4px -4px 0;
+  border-radius: var(--r-pill);
+  color: var(--text-3);
+}
+
+.sidebar-row-bin:hover {
+  background: var(--tone);
+  color: var(--text);
+}
+
 .sidebar-row-ref {
   color: var(--text-3);
   font-weight: 400;

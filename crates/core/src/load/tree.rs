@@ -200,14 +200,16 @@ pub(super) fn ticks(time: FILETIME) -> u64 {
 pub(super) mod tests {
     use std::os::windows::process::CommandExt;
     use std::process::{Child, Command, Stdio};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, NORMAL_PRIORITY_CLASS};
 
-    pub const WAIT: &str = "ping -n 30 127.0.0.1";
-    /// Runs a command alone for some seconds, then one whose own parent ends at once.
+    pub const WAIT: &str = "ping -n 90 127.0.0.1";
+    /// Runs until `Agent::go_on`.
+    pub const HELD: &str = "findstr x";
+    /// Runs a command alone until `Agent::go_on`, then one whose own parent ends at once.
     pub const ORPHAN: &str =
-        "ping -n 7 127.0.0.1 & cmd /d /c start /b ping -n 30 127.0.0.1 & ping -n 30 127.0.0.1";
+        "findstr x & cmd /d /c start /b ping -n 90 127.0.0.1 & ping -n 90 127.0.0.1";
 
     /// A `cmd` standing for an agent, running `script`; its tree ends with it.
     pub struct Agent(Child);
@@ -218,7 +220,7 @@ pub(super) mod tests {
                 .raw_arg(format!("/d /s /c \"{script}\""))
                 // CI runs the tests below normal, which the agent would take over.
                 .creation_flags(CREATE_NO_WINDOW | NORMAL_PRIORITY_CLASS)
-                .stdin(Stdio::null())
+                .stdin(Stdio::piped())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn()
@@ -228,6 +230,10 @@ pub(super) mod tests {
 
         pub fn id(&self) -> u32 {
             self.0.id()
+        }
+
+        pub fn go_on(&mut self) {
+            drop(self.0.stdin.take());
         }
     }
 
@@ -244,7 +250,9 @@ pub(super) mod tests {
     }
 
     pub fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
-        for _ in 0..600 {
+        // What runs at low priority hardly moves while CI's other tests fill its few cores.
+        let end = Instant::now() + Duration::from_secs(80);
+        while Instant::now() < end {
             if done() {
                 return;
             }

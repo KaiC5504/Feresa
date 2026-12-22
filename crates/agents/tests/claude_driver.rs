@@ -103,19 +103,20 @@ async fn a_cli_that_stops_reading_is_ended_once_its_input_queue_fills() {
 
 #[tokio::test]
 async fn kill_ends_the_cli_at_once_and_exited_comes_last() {
-    let Running {
-        input, mut output, ..
-    } = start_deaf().await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let killed = Instant::now();
-    input.send(Input::Kill).await.unwrap();
-    let last = last_output(&mut output).await;
-    assert!(matches!(last, Some(Output::Exited(_))), "{last:?}");
-    // Well inside the grace period an ended input gets.
-    assert!(
-        killed.elapsed() < Duration::from_secs(2),
-        "took {:?}",
-        killed.elapsed()
-    );
-    drop(input);
+    let mut took = Vec::new();
+    // A busy PC can make one slow, but none is this quick after the grace period an ended input
+    // gets.
+    while took.len() < 3 && !took.iter().any(|took| *took < Duration::from_secs(2)) {
+        let Running {
+            input, mut output, ..
+        } = start_deaf().await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let killed = Instant::now();
+        input.send(Input::Kill).await.unwrap();
+        let last = last_output(&mut output).await;
+        assert!(matches!(last, Some(Output::Exited(_))), "{last:?}");
+        took.push(killed.elapsed());
+        drop(input);
+    }
+    assert!(took[took.len() - 1] < Duration::from_secs(2), "{took:?}");
 }

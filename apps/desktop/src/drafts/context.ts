@@ -18,6 +18,8 @@ export type DraftsEnv = {
   /** Whether a start of the project's issues is under way, from anywhere. */
   startingIn(projectId: string): boolean;
   showSession(sessionId: string): void;
+  /** Opens the dialog that deletes a session once the owner agrees. */
+  askDelete?(sessionId: string): void;
 };
 
 export const DraftsContext: Context<DraftsEnv> = createContext<DraftsEnv>({

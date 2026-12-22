@@ -1,8 +1,9 @@
 //! Feresa's MCP server, which each Claude chat starts as `feresa-core mcp --data-dir <dir>
 //! --thread <id>`: MCP's stdio transport (one JSON-RPC 2.0 message per line) spoken by hand, with
-//! three tools for draft issues, one that proposes issues to work on together, and one that moves
-//! the session to another device. Each call to the core reads `core.json` and opens a connection
-//! of its own, so the server outlives a core restart. Stdout carries nothing but JSON-RPC.
+//! three tools for draft issues, one that proposes issues to work on together, one that finishes
+//! the session and one that moves it to another device. Each call to the core reads `core.json`
+//! and opens a connection of its own, so the server outlives a core restart. Stdout carries
+//! nothing but JSON-RPC.
 
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -11,9 +12,9 @@ use std::time::Duration;
 use feresa_protocol::{
     ClientFrame, Device, DeviceList, DraftCreate, DraftCreateParams, DraftGet, DraftIdParams,
     DraftPost, DraftUpdate, DraftUpdateParams, Empty, Hello, HelloParams, MCP_SERVER, Method,
-    MoveCheck, MoveRunning, PROTOCOL_VERSION, RunningKind, RunningThing, ServerFrame, SessionMove,
-    SessionMoveCheck, SessionMoveCheckParams, SessionMoveParams, ThreadGet, ThreadGetParams,
-    ThreadId, draft_result_text,
+    MoveCheck, MoveRunning, PROTOCOL_VERSION, RunningKind, RunningThing, ServerFrame,
+    SessionFinish, SessionFinishParams, SessionMove, SessionMoveCheck, SessionMoveCheckParams,
+    SessionMoveParams, ThreadGet, ThreadGetParams, ThreadId, draft_result_text,
 };
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
@@ -28,8 +29,9 @@ use crate::instance::{INSTANCE_FILE, InstanceFile};
 
 /// How this server names itself to the core.
 pub(crate) const HELLO_CLIENT: &str = "feresa-mcp";
-const INSTRUCTIONS: &str = "When the owner asks for GitHub issues to be written, draft each one with draft_issue; it shows as a card they can edit. Post with post_issue only when they ask. Never use gh to create issues. When the owner asks which issues can be worked on together, call propose_issue_batch once per batch; each shows as a card they start one session and worktree from. When the owner asks to move this session to another device, call move_session.";
+const INSTRUCTIONS: &str = "When the owner asks for GitHub issues to be written, draft each one with draft_issue; it shows as a card they can edit. Post with post_issue only when they ask. Never use gh to create issues. When the owner asks which issues can be worked on together, call propose_issue_batch once per batch; each shows as a card they start one session and worktree from. When the work a session was started for is finished, or the owner asks whether it can be removed, call finish_session. When the owner asks to move this session to another device, call move_session.";
 const BATCH_SHOWN: &str = "Shown to the owner as a card in this chat. They can untick issues and start one session and worktree for the rest, or a session each. Nothing has started yet.";
+const NO_ANSWER: &str = "Feresa did not answer in time.";
 const MOVE_ACCEPTED: &str = "The move starts when this turn ends. End your turn now.";
 /// The core finishes what it was asked, also once nobody waits for the answer any more.
 const MOVE_UNANSWERED: &str = "Feresa has no answer yet, and the move may still start. If it does, the card in this chat shows it. Do not call move_session again for this move: tell the owner to look at the card, and end your turn now.";
@@ -38,6 +40,8 @@ const LATEST_VERSION: &str = "2025-06-18";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Posting waits on `gh`, which gives up after 30 s.
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
+/// Git reads every worktree of the session, which can be big.
+const FINISH_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 const PARSE_ERROR: i64 = -32700;
 const METHOD_NOT_FOUND: i64 = -32601;
@@ -74,7 +78,7 @@ struct Server {
     data_dir: PathBuf,
     thread_id: ThreadId,
     runtime: tokio::runtime::Runtime,
-    /// How long a call to the core may take.
+    /// How long most calls to the core may take.
     patience: Duration,
 }
 
@@ -118,6 +122,7 @@ impl Server {
             "update_draft_issue" => self.update(arguments),
             "post_issue" => self.post(arguments),
             "propose_issue_batch" => propose_batch(arguments),
+            "finish_session" => self.finish(arguments),
             "move_session" => self.move_session(arguments),
             _ => return Err((INVALID_PARAMS, format!("Unknown tool {name}."))),
         };
@@ -167,6 +172,21 @@ impl Server {
         })
     }
 
+    /// The summary goes to the card from the call itself, so the core is not sent it.
+    fn finish(&self, arguments: Value) -> Result<String, String> {
+        let args: FinishArgs = parse("finish_session", arguments)?;
+        if args.summary.trim().is_empty() {
+            return Err("Say in one line what the session did.".into());
+        }
+        let params = SessionFinishParams {
+            thread_id: self.thread_id.clone(),
+        };
+        let report = self
+            .answer_in_time::<SessionFinish>(params, FINISH_TIMEOUT)
+            .unwrap_or_else(|| Err(NO_ANSWER.into()))?;
+        Ok(report.text())
+    }
+
     /// Moves nothing while something is left for the owner to say; the answer is then what to ask.
     fn move_session(&self, arguments: Value) -> Result<String, String> {
         let args: MoveArgs = parse("move_session", arguments)?;
@@ -194,14 +214,15 @@ impl Server {
         if let Some(open) = left_open(&check, &args, device) {
             return Ok(open);
         }
-        let asked = self.answer_in_time::<SessionMove>(SessionMoveParams {
+        let params = SessionMoveParams {
             session_id: thread.session_id,
             device_id: device.id.clone(),
             thread_id: Some(self.thread_id.clone()),
             running: args.running,
             project_folder: args.project_folder,
             continue_with: args.continue_with,
-        });
+        };
+        let asked = self.answer_in_time::<SessionMove>(params, self.patience);
         let answer = match asked {
             Some(accepted) => accepted.map(|_| MOVE_ACCEPTED)?,
             None => MOVE_UNANSWERED,
@@ -233,16 +254,19 @@ impl Server {
 
     /// One call on a connection of its own; the error is the message to give Claude.
     fn call<M: Method>(&self, params: M::Params) -> Result<M::Result, String> {
-        self.answer_in_time::<M>(params)
-            .unwrap_or_else(|| Err("Feresa did not answer in time.".into()))
+        self.answer_in_time::<M>(params, self.patience)
+            .unwrap_or_else(|| Err(NO_ANSWER.into()))
     }
 
-    /// As `call`, with `None` when no answer came in time: the core may still do what it was
-    /// asked.
-    fn answer_in_time<M: Method>(&self, params: M::Params) -> Option<Result<M::Result, String>> {
+    /// `None` when no answer came in time: the core may still do what it was asked.
+    fn answer_in_time<M: Method>(
+        &self,
+        params: M::Params,
+        limit: Duration,
+    ) -> Option<Result<M::Result, String>> {
         let call = call_core::<M>(&self.data_dir, params);
         self.runtime
-            .block_on(async { tokio::time::timeout(self.patience, call).await })
+            .block_on(async { tokio::time::timeout(limit, call).await })
             .ok()
     }
 }
@@ -275,6 +299,11 @@ struct PostArgs {
 struct BatchArgs {
     issues: Vec<u64>,
     reason: String,
+}
+
+#[derive(Deserialize)]
+struct FinishArgs {
+    summary: String,
 }
 
 #[derive(Deserialize)]
@@ -441,6 +470,18 @@ fn tools() -> Value {
                     "reason": {"type": "string", "description": "One line on why they go together."},
                 },
                 "required": ["issues", "reason"],
+                "additionalProperties": false,
+            },
+        },
+        {
+            "name": "finish_session",
+            "description": "When the work this session was started for is finished, or the owner asks whether the session can be removed: check that everything is saved, then call this. Feresa checks it with git, removes the extra worktrees and temp files this session made, and shows the owner that the session is safe to remove, or tells you what is left. Never delete other sessions' worktrees, branches or files; ask the owner about anything you are not sure is yours.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "summary": {"type": "string", "description": "One line on what the session did."},
+                },
+                "required": ["summary"],
                 "additionalProperties": false,
             },
         },

@@ -1,8 +1,10 @@
+use std::path::Path;
+
 use anyhow::Context;
 use feresa_protocol::{GithubRepo, Project, ProjectId};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-use super::{Ordered, first_position, new_id, now_ms};
+use super::{Ordered, first_position, made, new_id, now_ms};
 
 pub struct NewProject {
     pub name: String,
@@ -41,6 +43,7 @@ pub fn path(db: &Connection, id: &ProjectId) -> anyhow::Result<Option<String>> {
 
 /// Puts the new project first. `None` when a project with the same `path_key` is already stored.
 pub fn insert(db: &Connection, new: NewProject) -> anyhow::Result<Option<Project>> {
+    made::forget(db, Path::new(&new.path))?;
     let project = Project {
         id: ProjectId(new_id()),
         name: new.name,
