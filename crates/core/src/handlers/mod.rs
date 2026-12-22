@@ -1,3 +1,4 @@
+mod browser;
 mod changes;
 mod core;
 mod devices;
@@ -16,17 +17,18 @@ mod thread_live;
 mod threads;
 
 use feresa_protocol::{
-    ApprovalAnswer, AttachTerminal, ChangesDiff, ChangesDiscard, ChangesList, CoreHandover,
-    CoreShutdown, DeviceList, DevicePairAddress, DevicePairConfirm, DevicePairPick,
-    DevicePairStart, DevicePairStop, DeviceRename, DeviceUnpair, DraftCreate, DraftDiscard,
-    DraftGet, DraftList, DraftPost, DraftUpdate, FileSearch, FilesExist, GithubCommentAdd,
-    GithubCountsGet, GithubCreateIssue, GithubCreatePr, GithubImage, GithubIssueGet, GithubList,
-    GithubMetaGet, GithubPrPreview, GithubPullFiles, GithubPullGet, GithubSetState,
-    GithubStatusGet, GithubSummaryGet, GithubWriteIssue, GithubWriteIssueStop, Hello, ImageGet,
-    LoadWatch, MoveList, PhonePairStart, PhonePairStop, PhoneRemove, PhoneSetPushKey,
-    PhoneStatusGet, PhoneTestPush, PlanAnswer, ProjectAdd, ProjectCommands, ProjectList,
-    ProjectRemove, ProjectReorder, ProjectUpdate, QuestionAnswer, RpcError, SessionCreate,
-    SessionDelete, SessionDeleteCheck, SessionList, SessionMove, SessionMoveCancel,
+    ApprovalAnswer, AttachTerminal, BrowserAddDownload, BrowserBookmarks, BrowserDownloads,
+    BrowserForget, BrowserHistory, BrowserSetBookmark, BrowserSuggest, BrowserVisit, ChangesDiff,
+    ChangesDiscard, ChangesList, CoreHandover, CoreShutdown, DeviceList, DevicePairAddress,
+    DevicePairConfirm, DevicePairPick, DevicePairStart, DevicePairStop, DeviceRename, DeviceUnpair,
+    DraftCreate, DraftDiscard, DraftGet, DraftList, DraftPost, DraftUpdate, FileSearch, FilesExist,
+    GithubCommentAdd, GithubCountsGet, GithubCreateIssue, GithubCreatePr, GithubImage,
+    GithubIssueGet, GithubList, GithubMetaGet, GithubPrPreview, GithubPullFiles, GithubPullGet,
+    GithubSetState, GithubStatusGet, GithubSummaryGet, GithubWriteIssue, GithubWriteIssueStop,
+    Hello, ImageGet, LoadWatch, MoveList, PhonePairStart, PhonePairStop, PhoneRemove,
+    PhoneSetPushKey, PhoneStatusGet, PhoneTestPush, PlanAnswer, ProjectAdd, ProjectCommands,
+    ProjectList, ProjectRemove, ProjectReorder, ProjectUpdate, QuestionAnswer, RpcError,
+    SessionCreate, SessionDelete, SessionDeleteCheck, SessionList, SessionMove, SessionMoveCancel,
     SessionMoveCheck, SessionReorder, SessionTake, SessionUpdate, TerminalClose, TerminalCreate,
     TerminalDetach, TerminalInput, TerminalList, TerminalResize, ThreadClose, ThreadContext,
     ThreadCreate, ThreadGet, ThreadItems, ThreadList, ThreadMarkRead, ThreadOpen, ThreadPrewarm,
@@ -122,6 +124,14 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<SessionMoveCancel, _, _>(moves::cancel);
     router.on::<SessionTake, _, _>(moves::take);
     router.on::<MoveList, _, _>(moves::list);
+    router.on::<BrowserVisit, _, _>(browser::visit);
+    router.on::<BrowserHistory, _, _>(browser::history);
+    router.on::<BrowserSuggest, _, _>(browser::suggest);
+    router.on::<BrowserForget, _, _>(browser::forget);
+    router.on::<BrowserBookmarks, _, _>(browser::bookmarks);
+    router.on::<BrowserSetBookmark, _, _>(browser::set_bookmark);
+    router.on::<BrowserDownloads, _, _>(browser::downloads);
+    router.on::<BrowserAddDownload, _, _>(browser::add_download);
     router.on::<PhoneStatusGet, _, _>(phone::status);
     router.on::<PhonePairStart, _, _>(phone::pair_start);
     router.on::<PhonePairStop, _, _>(phone::pair_stop);

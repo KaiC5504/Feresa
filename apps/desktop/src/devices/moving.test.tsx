@@ -566,16 +566,25 @@ function updateShell(ready: UpdateReady) {
     updateSettled: async () => {},
     pageReady: async () => {},
     swapUpdate: async () => void steps.push("swap"),
-    undoUpdate: async () => {},
+    undoUpdate: async () => void steps.push("undo"),
     relaunch: async () => {},
   } as unknown as UpdateShell;
-  return { updates, steps, ask: () => ask() };
+  /** Runs `during` once, while the programs are swapped. */
+  const onSwap = (during: () => void) => {
+    const swap = updates.swapUpdate;
+    updates.swapUpdate = async (offered) => {
+      updates.swapUpdate = swap;
+      await swap(offered);
+      during();
+    };
+  };
+  return { updates, steps, ask: () => ask(), onSwap };
 }
 
 describe("an update beside a move", () => {
   async function start(seed: Partial<Seed>, ready: UpdateReady = WITH_CORE) {
     vi.useFakeTimers();
-    const { updates, steps, ask } = updateShell(ready);
+    const { updates, steps, ask, onSwap } = updateShell(ready);
     const opened = open({ terminals: [], ...seed }, "toast", undefined, updates);
     await vi.advanceTimersByTimeAsync(100);
     const { conn, view } = await opened;
@@ -588,7 +597,7 @@ describe("an update beside a move", () => {
     };
     const waitForQuiet = (dialog: Awaited<ReturnType<typeof question>>) =>
       fireEvent.click(dialog.getByRole("button", { name: "Update when nothing is running" }));
-    return { conn, view, steps, ask, question, waitForQuiet };
+    return { conn, view, steps, ask, onSwap, question, waitForQuiet };
   }
 
   it("waits for the move, and says what a restart does to it", async () => {
@@ -670,6 +679,38 @@ describe("an update beside a move", () => {
     expect(view.queryByRole("dialog")).toBeNull();
     expect(steps).toEqual(["swap"]);
     expect(takeHandover()?.nothingStopped).toBe(true);
+  });
+
+  it("a move that starts during the swap puts a waiting handed-over update off", async () => {
+    const { conn, steps, onSwap, question, waitForQuiet } = await start(
+      { sessions: resting(["issue-view"]), moves: [moveOf(SENDING)] },
+      SEAMLESS,
+    );
+    waitForQuiet(await question());
+    onSwap(() => conn.emit("move.changed", moveOf(SENDING, COMING)));
+    conn.emit("move.changed", moveOf({ type: "done" }));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(steps).toEqual(["swap", "undo"]);
+    expect(called(conn, "core.handover")).toHaveLength(0);
+    conn.emit("move.changed", moveOf(HANDING, COMING));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(steps).toEqual(["swap", "undo", "swap"]);
+    expect(takeHandover()?.nothingStopped).toBe(true);
+  });
+
+  it("a move that starts during the swap of a pressed update is asked about", async () => {
+    const { conn, view, steps, ask, onSwap } = await start({ sessions: resting() }, SEAMLESS);
+    onSwap(() => conn.emit("move.changed", moveOf(SENDING)));
+    ask();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(steps).toEqual(["swap", "undo"]);
+    expect(called(conn, "core.handover")).toHaveLength(0);
+    const dialog = within(view.getByRole("dialog", { name: "Update and restart Feresa?" }));
+    dialog.getByText(/^The move of “Windows toast when done” to Laptop is called off/);
+    fireEvent.click(dialog.getByRole("button", { name: "Update and restart" }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(steps).toEqual(["swap", "undo", "swap"]);
+    expect(called(conn, "core.handover")).toHaveLength(1);
   });
 
   it("does not say nothing was stopped after breaking a move", async () => {

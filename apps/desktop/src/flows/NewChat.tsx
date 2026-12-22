@@ -23,17 +23,22 @@ export function createNewTerminal(state: AppState, attempt: Attempt) {
   };
 }
 
-/** What the tab strip's add button offers: a chat, a terminal, then the session's closed chats; only those while it is not here. */
+/**
+ * What the tab strip's add button offers: a chat, a terminal, a page where there is a browser, then
+ * the session's closed chats; only those while it is not here.
+ */
 export function newTabEntries(
   state: AppState,
   newChat: (agent: AgentKind) => void,
   newTerminal: () => void,
+  newPage?: () => void,
 ): MenuEntry[] {
   const closed = state.closedTabs();
   const here = state.selectedSession()?.place === undefined;
   const fresh: MenuEntry[] = [
     { label: agentNames.claude, onSelect: () => newChat("claude") },
     { label: "Terminal", onSelect: newTerminal },
+    ...(newPage === undefined ? [] : [{ label: "Browser page", onSelect: newPage }]),
   ];
   return [
     ...(here ? fresh : []),

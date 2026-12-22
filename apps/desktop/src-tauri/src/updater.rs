@@ -158,11 +158,11 @@ async fn off_main<T: Send + 'static>(
     .map_err(|err| format!("The update step failed: {err}"))?
 }
 
-/// Checks the staged build again and puts it in place, only if it is still the update the page
-/// offered: `with_core` is what the owner saw, and confirmed when it was true. Before a core
+/// Checks the staged build again and puts it in place, only if it does no more than the page
+/// offered: `with_core` and `seamless` are what the owner saw, and confirmed. Before a core
 /// update the data is backed up, and the update stops if it cannot be.
 #[tauri::command]
-pub async fn update_swap(app: AppHandle, with_core: bool) -> Result<(), String> {
+pub async fn update_swap(app: AppHandle, with_core: bool, seamless: bool) -> Result<(), String> {
     off_main(app, move |app, updates| {
         let mut swapped = updates.swapped.lock().unwrap();
         if swapped.is_some() {
@@ -170,7 +170,7 @@ pub async fn update_swap(app: AppHandle, with_core: bool) -> Result<(), String> 
         }
         let verdict = updates.check()?;
         match &verdict {
-            Verdict::Ready(ready) if ready.with_core == with_core => {
+            Verdict::Ready(ready) if ready.fits_offer(with_core, seamless) => {
                 if ready.with_core {
                     update::back_up(
                         &updates.update_dir().join(update::CORE_EXE),

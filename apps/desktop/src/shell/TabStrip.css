@@ -77,6 +77,18 @@
   color: var(--del-on-light);
 }
 
+.tab-icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+
+.tab-page-title {
+  overflow: hidden;
+  max-width: 180px;
+  text-overflow: ellipsis;
+}
+
 .tab-badge {
   font-variant-numeric: tabular-nums;
 }

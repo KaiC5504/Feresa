@@ -41,7 +41,7 @@ export function PlanProposal(props: ItemProps) {
     <Card>
       <div class="ask">
         <p class="ask-header">Plan</p>
-        <Markdown text={body().markdown} />
+        <Markdown text={body().markdown} done />
         <Show
           when={settled()}
           fallback={

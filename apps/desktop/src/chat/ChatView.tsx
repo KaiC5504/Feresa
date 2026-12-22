@@ -6,6 +6,7 @@ import { Button } from "../ui/Button";
 import "./ChatView.css";
 import { Composer, chatDraftKey } from "./Composer";
 import { ChatIcon } from "./icons";
+import { ChatFolderContext } from "./linksContext";
 import { MessageList } from "./MessageList";
 import type { ThreadStatus } from "../protocol/ThreadStatus";
 import { createThreadStore, type ThreadStore } from "./threadStore";
@@ -184,12 +185,14 @@ function OneChat(props: {
           </div>
         }
       >
-        <MessageList
-          store={store}
-          move={moves.moveIn(props.threadId)}
-          onTryMoveAgain={() => moves.tryAgain(props.threadId)}
-          onUseHere={() => moves.useHere(props.threadId)}
-        />
+        <ChatFolderContext.Provider value={workdir}>
+          <MessageList
+            store={store}
+            move={moves.moveIn(props.threadId)}
+            onTryMoveAgain={() => moves.tryAgain(props.threadId)}
+            onUseHere={() => moves.useHere(props.threadId)}
+          />
+        </ChatFolderContext.Provider>
       </Show>
       <div class="chat-dock" ref={dock}>
         <Show

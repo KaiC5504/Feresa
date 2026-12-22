@@ -17,6 +17,8 @@ export function TabStrip(props: {
     claude?: boolean;
     /** The device its session has moved to, in place of the status. */
     device?: DeviceKind;
+    /** A web page, with its site's icon once that is known. */
+    page?: { icon?: string };
   }[];
   selected?: string;
   onSelect(id: string): void;
@@ -49,6 +51,7 @@ export function TabStrip(props: {
             const label = () => tabOf(id)?.label ?? "";
             const badge = () => tabOf(id)?.badge;
             const status = () => tabOf(id)?.status;
+            const page = () => tabOf(id)?.page;
             return (
               <div class="tab" classList={{ "tab-selected": selected() }}>
                 <button
@@ -56,6 +59,7 @@ export function TabStrip(props: {
                   role="tab"
                   class="tab-label"
                   aria-selected={selected()}
+                  title={page() && label()}
                   onClick={() => props.onSelect(id)}
                   onDblClick={() => props.onRename?.(id)}
                   onContextMenu={(event) => {
@@ -80,7 +84,14 @@ export function TabStrip(props: {
                   >
                     {(kind) => <Icon name={kind()} />}
                   </Show>
-                  {label()}
+                  <Show when={page()} fallback={label()}>
+                    <Show when={page()?.icon} fallback={<Icon name="globe" />}>
+                      {(icon) => <img class="tab-icon" src={icon()} alt="" />}
+                    </Show>
+                    <span class="tab-page-title" data-truncate>
+                      {label()}
+                    </span>
+                  </Show>
                   <Show when={badge() !== undefined}>
                     {" "}
                     <span class="tab-badge">{badge()}</span>

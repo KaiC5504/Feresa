@@ -10,6 +10,17 @@ export type MenuEntry = { label: string; detail?: string; checked?: boolean; onS
 
 const EDGE = 8;
 
+/** Moves the focus among `items` for an arrow key, Home or End. Returns whether the key was one of them. */
+export function moveFocus(event: KeyboardEvent, items: HTMLElement[]): boolean {
+  const at = items.indexOf(document.activeElement as HTMLElement);
+  if (event.key === "ArrowDown") items[(at + 1) % items.length]?.focus();
+  else if (event.key === "ArrowUp") items[(at - 1 + items.length) % items.length]?.focus();
+  else if (event.key === "Home") items[0]?.focus();
+  else if (event.key === "End") items[items.length - 1]?.focus();
+  else return false;
+  return true;
+}
+
 /**
  * A list of actions at a point on screen, closed by a pick, Escape, Tab or a press outside it.
  * `many` makes the ticked entries a set any number of which can be on, rather than one choice.
@@ -39,15 +50,9 @@ export function Menu(props: { at: Point; label: string; entries: MenuEntry[]; ma
   onCleanup(() => document.removeEventListener("pointerdown", outside, true));
 
   function onKeyDown(event: KeyboardEvent) {
-    const all = items();
-    const at = all.indexOf(document.activeElement as HTMLButtonElement);
     if (event.key === "Escape") close(true);
     else if (event.key === "Tab") close(false);
-    else if (event.key === "ArrowDown") all[(at + 1) % all.length]?.focus();
-    else if (event.key === "ArrowUp") all[(at - 1 + all.length) % all.length]?.focus();
-    else if (event.key === "Home") all[0]?.focus();
-    else if (event.key === "End") all[all.length - 1]?.focus();
-    else return;
+    else if (!moveFocus(event, items())) return;
     event.preventDefault();
     event.stopPropagation();
   }

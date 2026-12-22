@@ -30,18 +30,19 @@ import {
   attach,
   BUILT,
   buildDev,
+  buildFakeClaude,
   childrenOf,
   cleanUp,
   clickUpdate,
   Core,
   coreFile,
+  FAKE,
   freePort,
   helperFile,
   installDev,
   launch,
   ps,
   refuseBesideFeresaDev,
-  repo,
   running,
   scratchLayout,
   sleep,
@@ -56,7 +57,6 @@ const MEMORY_LIMIT = 6 * 1024 * 1024;
 const FIRST_WORD_SENDS = 20;
 const FIRST_WORD_NOISE_MS = 5;
 const COUNT_TO = 300;
-const FAKE = join(BUILT, "feresa-fake-claude.exe");
 const GAP_MESSAGE = "sent in the gap";
 const LOOP = "for ($i=0;;$i++){ $i; Start-Sleep -m 50 }";
 
@@ -573,11 +573,7 @@ try {
   const reuse = process.argv.includes("--no-build");
   log(reuse ? "using what target\\next holds" : "building Feresa Dev and the fake claude into target\\next");
   const built = reuse ? BUILT : buildDev(layout);
-  const fake = reuse ? { status: 0 } : spawnSync("cargo", ["build", "-p", "feresa-agents", "--bin", "feresa-fake-claude", "--target-dir", join(repo, "target", "next")], {
-    stdio: "inherit",
-    cwd: repo,
-  });
-  if (!reuse && fake.status !== 0) fail("building the fake claude failed");
+  if (!reuse) buildFakeClaude();
 
   const gaps = [];
   if (only === undefined || only === "update") for (let i = 0; i < gapRuns; i++) gaps.push(await updateRun(built));

@@ -163,7 +163,29 @@ pub const MIGRATIONS: &[&str] = &[
         at_ms INTEGER NOT NULL
     );
     ",
-    // 11: the paired devices, every attempt to move a session between them, and which device
+    // 11: the browser's history, one row per page, its bookmarks, and the downloads that ended
+    "
+    CREATE TABLE page_visits (
+        url TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        visits INTEGER NOT NULL,
+        visited_ms INTEGER NOT NULL
+    );
+    CREATE INDEX page_visits_by_time ON page_visits (visited_ms);
+    CREATE TABLE bookmarks (
+        url TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        created_ms INTEGER NOT NULL
+    );
+    CREATE TABLE downloads (
+        id TEXT PRIMARY KEY,
+        url TEXT NOT NULL,
+        path TEXT NOT NULL,
+        started_ms INTEGER NOT NULL,
+        state TEXT NOT NULL
+    );
+    ",
+    // 12: the paired devices, every attempt to move a session between them, and which device
     // each session runs on; an arriving session has a move before it has a row
     "
     CREATE TABLE devices (
@@ -218,12 +240,18 @@ mod tests {
     use crate::store::{Store, drafts, sessions, threads};
 
     #[tokio::test]
-    async fn schema_9_moves_up_with_every_session_here() {
+    async fn an_older_database_moves_up_with_every_session_here() {
+        for schema in [9, 11] {
+            moves_up_from(schema).await;
+        }
+    }
+
+    async fn moves_up_from(older: usize) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("feresa.db");
         {
             let db = Connection::open(&path).unwrap();
-            for (index, script) in MIGRATIONS[..9].iter().enumerate() {
+            for (index, script) in MIGRATIONS[..older].iter().enumerate() {
                 db.execute_batch(script).unwrap();
                 db.pragma_update(None, "user_version", index as i64 + 1)
                     .unwrap();

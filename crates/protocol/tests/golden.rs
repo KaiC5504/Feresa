@@ -642,6 +642,14 @@ fn method_names_are_unique_and_match_the_table() {
         "session.move_cancel",
         "session.take",
         "move.list",
+        "browser.visit",
+        "browser.history",
+        "browser.suggest",
+        "browser.forget",
+        "browser.bookmarks",
+        "browser.set_bookmark",
+        "browser.downloads",
+        "browser.add_download",
         "phone.status",
         "phone.pair_start",
         "phone.pair_stop",
@@ -872,6 +880,74 @@ fn session_moved_to_another_device() {
 fn a_session_without_place_reads_as_here() {
     let session: Session = golden("session_with_links.json");
     assert_eq!(session.place, SessionPlace::Here);
+}
+
+#[test]
+fn method_browser_visit() {
+    let (params, Empty {}) = method::<BrowserVisit>("method_browser_visit.json");
+    assert_eq!((params.title.as_str(), params.retitles), ("Example", false));
+
+    let late: BrowserVisitParams =
+        round_trip(&json!({ "url": params.url, "title": "Late", "retitles": true }));
+    assert!(late.retitles);
+}
+
+#[test]
+fn method_browser_history() {
+    let (params, visits) = method::<BrowserHistory>("method_browser_history.json");
+    assert_eq!(params.query.as_deref(), Some("exam"));
+    assert_eq!(visits[0].visited_ms, 1_790_000_000_000);
+
+    let newest: BrowserHistoryParams = round_trip(&json!({ "limit": 50 }));
+    assert_eq!((newest.query, newest.before_ms), (None, None));
+}
+
+#[test]
+fn method_browser_suggest() {
+    let (params, pages) = method::<BrowserSuggest>("method_browser_suggest.json");
+    assert_eq!(params.limit, 8);
+    assert!(pages[0].bookmarked && !pages[1].bookmarked);
+}
+
+#[test]
+fn method_browser_forget() {
+    let (params, Empty {}) = method::<BrowserForget>("method_browser_forget.json");
+    assert_eq!(params.url.as_deref(), Some("https://example.com/"));
+
+    let everything: BrowserForgetParams = round_trip(&json!({}));
+    assert_eq!(everything.url, None);
+}
+
+#[test]
+fn method_browser_bookmarks() {
+    let (Empty {}, bookmarks) = method::<BrowserBookmarks>("method_browser_bookmarks.json");
+    assert_eq!(bookmarks[0].title, "My app");
+}
+
+#[test]
+fn method_browser_set_bookmark() {
+    let (params, bookmarks) = method::<BrowserSetBookmark>("method_browser_set_bookmark.json");
+    assert!(params.on);
+    assert_eq!(bookmarks[0].url, params.url);
+}
+
+#[test]
+fn method_browser_downloads() {
+    let (Empty {}, downloads) = method::<BrowserDownloads>("method_browser_downloads.json");
+    assert_eq!(
+        downloads.iter().map(|d| d.state).collect::<Vec<_>>(),
+        [
+            DownloadState::Done,
+            DownloadState::Cancelled,
+            DownloadState::Failed
+        ]
+    );
+}
+
+#[test]
+fn method_browser_add_download() {
+    let (download, Empty {}) = method::<BrowserAddDownload>("method_browser_add_download.json");
+    assert_eq!(download.state, DownloadState::Done);
 }
 
 #[test]

@@ -1,0 +1,8 @@
+{
+  "method": "browser.visit",
+  "params": {
+    "url": "https://example.com/",
+    "title": "Example"
+  },
+  "result": {}
+}

@@ -59,7 +59,7 @@ function TextNotice(props: ItemProps) {
                   href={part}
                   onClick={(event) => {
                     event.preventDefault();
-                    openUrl(part);
+                    openUrl(part, { outside: event.ctrlKey });
                   }}
                 >
                   {part}

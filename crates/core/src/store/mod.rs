@@ -1,3 +1,4 @@
+pub mod browser;
 pub mod devices;
 pub mod drafts;
 pub mod items;
