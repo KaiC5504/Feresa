@@ -34,8 +34,8 @@ export function BrowserQuestions(props: { browsing: Browsing | undefined }) {
             title="Clear cookies?"
             body={
               site === undefined
-                ? "This signs you out of every site."
-                : `This signs you out there. Clear them for ${shownOrigin(site)} only, or for all sites?`
+                ? "Most sites will ask you to sign in again."
+                : `The site will most likely ask you to sign in again. Clear them for ${shownOrigin(site)} only, or for all sites?`
             }
             action="All sites"
             onConfirm={() => props.browsing!.clearCookies(null)}
