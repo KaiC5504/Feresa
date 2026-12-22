@@ -10,7 +10,7 @@ mod common;
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use feresa_agents::find_claude;
@@ -162,49 +162,21 @@ impl TestCore {
             .await
     }
 
-    /// A clone of a local `origin` standing in for `cli/cli`: `trunk`, the same-repository
-    /// head of pull request 15178, and a fork's head of 15381 under `refs/pull`.
+    /// A clone of a local `origin` standing in for `cli/cli`: see `Repos`.
     async fn cloned_project(&mut self) -> Cloned {
+        let repos = repos().await;
         let parent = self.folder("repos");
         let origin = parent.join("origin.git");
-        std::fs::create_dir_all(&origin).unwrap();
-        git(
-            &origin,
-            &["-c", "init.defaultBranch=trunk", "init", "-q", "--bare"],
-        )
-        .await;
-        let origin_url = origin.to_str().unwrap().to_owned();
-        git(&parent, &["clone", "-q", &origin_url, "seed"]).await;
-        let seed = parent.join("seed");
-        git(&seed, &["checkout", "-q", "-b", "trunk"]).await;
-        git(&seed, &["commit", "-q", "--allow-empty", "-m", "first"]).await;
-        git(&seed, &["push", "-q", "origin", "trunk"]).await;
-        git(
-            &seed,
-            &["checkout", "-q", "-b", "babakks/refresh-storage-errors"],
-        )
-        .await;
-        git(&seed, &["commit", "-q", "--allow-empty", "-m", "refresh"]).await;
-        git(
-            &seed,
-            &["push", "-q", "origin", "babakks/refresh-storage-errors"],
-        )
-        .await;
-        let same_repo_head = git(&seed, &["rev-parse", "HEAD"]).await;
-        git(&seed, &["checkout", "-q", "--detach", "trunk"]).await;
-        git(
-            &seed,
-            &["commit", "-q", "--allow-empty", "-m", "from a fork"],
-        )
-        .await;
-        git(
-            &seed,
-            &["push", "-q", "origin", "HEAD:refs/pull/15381/head"],
-        )
-        .await;
-        let fork_head = git(&seed, &["rev-parse", "HEAD"]).await;
-        git(&parent, &["clone", "-q", &origin_url, "app"]).await;
         let app = parent.join("app");
+        copy_folder(&repos.dir.path().join("origin.git"), &origin);
+        copy_folder(&repos.dir.path().join("app"), &app);
+        git(
+            &app,
+            &["remote", "set-url", "origin", origin.to_str().unwrap()],
+        )
+        .await;
+        let same_repo_head = repos.same_repo_head.clone();
+        let fork_head = repos.fork_head.clone();
         let project = self.add_project(&app).await;
         let id = project.id.0.clone();
         self.running
@@ -225,6 +197,7 @@ impl TestCore {
             app,
             same_repo_head,
             fork_head,
+            _repos: repos,
         }
     }
 
@@ -292,6 +265,91 @@ struct Cloned {
     app: PathBuf,
     same_repo_head: String,
     fork_head: String,
+    _repos: Arc<Repos>,
+}
+
+/// `origin.git` with `trunk`, the same-repository head of pull request 15178 and a fork's head of
+/// 15381 under `refs/pull`; and `app`, a clone of it.
+struct Repos {
+    dir: tempfile::TempDir,
+    same_repo_head: String,
+    fork_head: String,
+}
+
+/// Git makes these once for all the tests running, which copy them: they take it about 40
+/// programs. The last test to let go deletes them.
+async fn repos() -> Arc<Repos> {
+    static MADE: tokio::sync::Mutex<Weak<Repos>> = tokio::sync::Mutex::const_new(Weak::new());
+    let mut made = MADE.lock().await;
+    if let Some(repos) = made.upgrade() {
+        return repos;
+    }
+    let repos = Arc::new(Repos::make().await);
+    *made = Arc::downgrade(&repos);
+    repos
+}
+
+impl Repos {
+    async fn make() -> Repos {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path();
+        let origin = parent.join("origin.git");
+        std::fs::create_dir_all(&origin).unwrap();
+        git(
+            &origin,
+            &["-c", "init.defaultBranch=trunk", "init", "-q", "--bare"],
+        )
+        .await;
+        let origin_url = origin.to_str().unwrap().to_owned();
+        git(parent, &["clone", "-q", &origin_url, "seed"]).await;
+        let seed = parent.join("seed");
+        git(&seed, &["checkout", "-q", "-b", "trunk"]).await;
+        git(&seed, &["commit", "-q", "--allow-empty", "-m", "first"]).await;
+        git(&seed, &["push", "-q", "origin", "trunk"]).await;
+        git(
+            &seed,
+            &["checkout", "-q", "-b", "babakks/refresh-storage-errors"],
+        )
+        .await;
+        git(&seed, &["commit", "-q", "--allow-empty", "-m", "refresh"]).await;
+        git(
+            &seed,
+            &["push", "-q", "origin", "babakks/refresh-storage-errors"],
+        )
+        .await;
+        let same_repo_head = git(&seed, &["rev-parse", "HEAD"]).await;
+        git(&seed, &["checkout", "-q", "--detach", "trunk"]).await;
+        git(
+            &seed,
+            &["commit", "-q", "--allow-empty", "-m", "from a fork"],
+        )
+        .await;
+        git(
+            &seed,
+            &["push", "-q", "origin", "HEAD:refs/pull/15381/head"],
+        )
+        .await;
+        let fork_head = git(&seed, &["rev-parse", "HEAD"]).await;
+        git(parent, &["clone", "-q", &origin_url, "app"]).await;
+        Repos {
+            dir,
+            same_repo_head,
+            fork_head,
+        }
+    }
+}
+
+fn copy_folder(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_folder(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
 }
 
 fn issue_link(number: u32) -> GithubLink {
@@ -436,6 +494,8 @@ async fn git(folder: &Path, args: &[&str]) -> String {
     let mut command = tokio::process::Command::new("git");
     command
         .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+        // Its check for upkeep after each commit starts two more programs.
+        .args(["-c", "maintenance.auto=false"])
         .args(args)
         .current_dir(folder)
         .env("GIT_CONFIG_GLOBAL", &empty_config)

@@ -27,7 +27,7 @@ jobs:
       fail-fast: false
       matrix:
         # The shards of tools/ci/rust-tests.mjs, which fails when one is missing here.
-        rust-shards: [window, github, chats, core, crates]
+        rust-shards: [window, github, chats, terminals, core, replay, crates]
     steps:
       - &image
         id: image
@@ -59,6 +59,11 @@ jobs:
               path: ${{ runner.temp }}/toolchain
               key: toolchain-
               restore-keys: toolchain-
+          # The first start of anything from the runner's C: drive is slow, and tests start this one.
+          - name: Warm PowerShell
+            if: matrix.rust-shards == 'terminals'
+            shell: cmd
+            run: pwsh -NoLogo -NoProfile -Command exit
       - &setup-rust
         name: Setup
         shell: cmd

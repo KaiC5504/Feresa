@@ -198,6 +198,8 @@ async fn git(folder: &Path, args: &[&str]) -> String {
     let mut command = tokio::process::Command::new("git");
     command
         .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+        // Its check for upkeep after each commit starts two more programs.
+        .args(["-c", "maintenance.auto=false"])
         .args(args)
         .current_dir(folder)
         .env("GIT_CONFIG_GLOBAL", &empty_config)

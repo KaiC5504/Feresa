@@ -5,12 +5,15 @@ import { execFileSync, spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
+// `threads` is for tests that mostly wait: more of them at once than the runner has cores.
 const SHARDS = {
   window: { claims: ["feresa-desktop:*"] },
-  github: { claims: ["feresa-core:github"], fakeClaude: true },
-  chats: { claims: ["feresa-core:threads", "feresa-core:reattach", "feresa-core:backups"], fakeClaude: true },
-  core: { claims: ["feresa-core:*"] },
-  crates: { claims: ["*"] },
+  github: { claims: ["feresa-core:github"], fakeClaude: true, threads: 8 },
+  chats: { claims: ["feresa-core:threads", "feresa-core:backups", "feresa-core:reattach"], fakeClaude: true, threads: 16 },
+  terminals: { claims: ["feresa-core:terminals", "feresa-core:server"], threads: 16 },
+  core: { claims: ["feresa-core:*"], threads: 8 },
+  replay: { claims: ["feresa-agents:replay"] },
+  crates: { claims: ["*"], threads: 8 },
 };
 // The program of feresa-agents some core tests start. Cargo builds a package's programs only for
 // its own integration tests, so a shard that needs it also builds this small one.
@@ -37,8 +40,7 @@ checkWorkflow();
 const mine = targets.filter((t) => ownerOf(t) === name);
 if (!mine.length) fail(`shard ${name} has no tests`);
 
-const built = [];
-for (const args of buildCommands()) built.push(...(await build(args)));
+const built = await build(buildArgs());
 const tests = mine.map((t) => {
   const exe = built.find((b) => b.test && b.pkg === t.pkg && b.kind === t.kind && b.name === t.name);
   if (!exe) fail(`cargo built nothing for ${t.pkg} ${t.kind} ${t.name}`);
@@ -51,6 +53,7 @@ const env = { ...process.env, CARGO: process.env.CARGO ?? "cargo" };
 if (shard.fakeClaude) {
   env.FERESA_TEST_FAKE_CLAUDE = built.find((b) => !b.test && b.name === FAKE_CLAUDE.bin).exe;
 }
+if (shard.threads) env.RUST_TEST_THREADS = String(shard.threads);
 const running = Date.now();
 const documented = [...new Set(mine.filter((t) => t.doctest).map((t) => t.pkg))];
 const jobs = [
@@ -90,21 +93,16 @@ function checkWorkflow() {
   }
 }
 
-function buildCommands() {
-  const whole = [];
-  const commands = [];
-  for (const pkg of new Set(mine.map((t) => t.pkg))) {
-    const own = mine.filter((t) => t.pkg === pkg);
-    if (own.length === targets.filter((t) => t.pkg === pkg).length) {
-      whole.push("-p", pkg);
-      continue;
-    }
-    const fake = shard.fakeClaude ? ["-p", FAKE_CLAUDE.pkg, "--test", FAKE_CLAUDE.via] : [];
-    if (fake.length && own.some((t) => t.kind !== "test")) fail(`${name} would also build ${FAKE_CLAUDE.pkg}'s own tests`);
-    commands.push(["-p", pkg, ...own.flatMap((t) => (t.kind === "lib" ? ["--lib"] : [`--${t.kind}`, t.name])), ...fake]);
+/** One command for the whole shard: packages built apart can need their dependencies twice. */
+function buildArgs() {
+  const names = [...new Set(mine.map((t) => t.pkg))];
+  const whole = targets.every((t) => !names.includes(t.pkg) || mine.includes(t));
+  const flags = mine.map((t) => (t.kind === "lib" ? "--lib" : `--${t.kind}=${t.name}`));
+  if (shard.fakeClaude) {
+    names.push(FAKE_CLAUDE.pkg);
+    flags.push(`--test=${FAKE_CLAUDE.via}`);
   }
-  if (whole.length) commands.push(whole);
-  return commands;
+  return [...names.flatMap((n) => ["-p", n]), ...(whole && !shard.fakeClaude ? [] : new Set(flags))];
 }
 
 function build(args) {

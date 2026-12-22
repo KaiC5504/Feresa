@@ -19,14 +19,13 @@ for (const index of readdirSync(path.join(registry, "src"))) {
     trimmed.push(download);
     const manifest = readFileSync(path.join(dir, "Cargo.toml"), "utf8");
     if (existsSync(path.join(dir, "build.rs")) || /^build = "/m.test(manifest)) continue;
-    // An older manifest leaves its targets for cargo to find by file name.
-    const named = /^autobins = false/m.test(manifest);
     for (const entry of readdirSync(dir, { recursive: true, withFileTypes: true })) {
       if (entry.isDirectory()) continue;
       const file = path.join(entry.parentPath, entry.name);
       const inside = path.relative(dir, file).replaceAll("\\", "/");
       if (["Cargo.toml", ".cargo-ok", "src/lib.rs"].includes(inside)) continue;
-      if (!named && /^(src\/main|src\/bin\/.*|examples\/.*|tests\/.*|benches\/.*)\.rs$/.test(inside)) continue;
+      // Some manifests leave a target's file for cargo to find.
+      if (/^(src\/main|src\/bin\/.*|examples\/.*|tests\/.*|benches\/.*)\.rs$/.test(inside)) continue;
       rmSync(file);
     }
     trimmed.push(dir);

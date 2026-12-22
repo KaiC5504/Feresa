@@ -23,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [rust-window, rust-github, rust-chats, rust-core, rust-crates, lint]
+        part: [rust-window, rust-github, rust-chats, rust-terminals, rust-core, rust-replay, rust-crates, lint]
     steps:
       - name: Checkout and setup
         id: setup
