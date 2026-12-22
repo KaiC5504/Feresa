@@ -28,7 +28,7 @@ use super::notices;
 use super::policy::{DEFAULT_TAIL, Idle, MAX_PAGE, MAX_RESUMES};
 use super::store::{self as thread_store, AgentPoint, Loaded, Storage};
 use super::{Answer, Command, Reply, Scope, lock};
-use crate::claude_update::{HOLD_MAX, Hold};
+use crate::claude_update::{HOLD_MAX, Hold, newer};
 use crate::events::{Conn, ConnId, event_frame};
 use crate::handlers::{images, sessions as session_handlers};
 use crate::live;
@@ -50,8 +50,8 @@ struct Agent {
     output: mpsc::Receiver<Output>,
     /// The host child it runs as, when its driver runs one; such a driver marks its outputs.
     link: Option<ChildLink>,
-    /// The generation of the installed program it was started on.
-    program: u64,
+    /// The version of Claude Code it runs, as it said when it started.
+    version: Option<String>,
 }
 
 /// How a turn was cut off.
@@ -365,6 +365,10 @@ impl ThreadTask {
                 return false;
             }
         };
+        let version = silent.iter().rev().find_map(|output| match output {
+            Output::Program(version) => Some(version.clone()),
+            _ => None,
+        });
         for output in silent {
             self.silent(output).await;
         }
@@ -374,7 +378,7 @@ impl ThreadTask {
             input: running.input,
             output: running.output,
             link: running.link,
-            program: self.core.claude_updates.generation(),
+            version,
         });
         // Timers from the old core start again from zero.
         if !self.busy && !self.cut_off {
@@ -410,7 +414,11 @@ impl ThreadTask {
                     self.context = report;
                 }
             }
-            Output::Event(_) | Output::Taken(_) | Output::Mark(_) | Output::Exited(_) => {}
+            Output::Event(_)
+            | Output::Taken(_)
+            | Output::Mark(_)
+            | Output::Exited(_)
+            | Output::Program(_) => {}
         }
     }
 
@@ -571,6 +579,11 @@ impl ThreadTask {
             }
             Some(Output::Exited(exit)) => self.agent_gone(Some(exit)).await,
             Some(Output::Mark(position)) => self.marked(position).await,
+            Some(Output::Program(version)) => {
+                if let Some(agent) = &mut self.agent {
+                    agent.version = Some(version);
+                }
+            }
             None => self.agent_gone(None).await,
         }
     }
@@ -977,7 +990,6 @@ impl ThreadTask {
                 None
             },
         };
-        let program = self.core.claude_updates.generation();
         let running = driver.start(spec, &self.id.0).await.map_err(|err| {
             if err.kind() == io::ErrorKind::NotFound {
                 self.core.config.drivers.lost(driver);
@@ -994,7 +1006,7 @@ impl ThreadTask {
             input: running.input,
             output: running.output,
             link: running.link,
-            program,
+            version: None,
         })
     }
 
@@ -1039,13 +1051,20 @@ impl ThreadTask {
         waited
     }
 
-    /// The agent runs a Claude Code that has since been updated, and has nothing to do.
+    /// The agent runs a Claude Code older than the one installed now, and has nothing to do.
     fn on_old_program(&self) -> bool {
-        self.kind == AgentKind::Claude
-            && self
-                .agent
-                .as_ref()
-                .is_some_and(|agent| agent.program < self.core.claude_updates.generation())
+        let Some(running) = self
+            .agent
+            .as_ref()
+            .and_then(|agent| agent.version.as_deref())
+        else {
+            return false;
+        };
+        let installed = self.core.config.drivers.get(self.kind);
+        installed
+            .as_ref()
+            .and_then(|driver| driver.install())
+            .is_some_and(|install| newer(&install.version, running))
             && self.quiet()
     }
 

@@ -3141,7 +3141,7 @@ impl AgentDriver for GoneDriver {
                 Effect::Event(event) => Output::Event(event),
                 Effect::Session(id) => Output::AgentSession(id),
                 Effect::Taken(item_id) => Output::Taken(item_id),
-                Effect::Write(_) | Effect::Context(_) => continue,
+                Effect::Write(_) | Effect::Context(_) | Effect::Program(_) => continue,
             };
             output.try_send(sent).unwrap();
         }
@@ -4072,6 +4072,7 @@ impl AgentDriver for InstalledDriver {
 /// Claude Code's releases as the test sets them. Each update hands the test its end, and moves
 /// the install to the newest version once the test lets it succeed.
 struct FakeReleases {
+    exe: PathBuf,
     latest: Mutex<String>,
     installed: Arc<Mutex<String>>,
     started_on: Arc<Mutex<Vec<String>>>,
@@ -4082,8 +4083,13 @@ type Updates = mpsc::UnboundedReceiver<oneshot::Sender<Result<(), String>>>;
 
 impl FakeReleases {
     fn new(installed: &str, latest: &str) -> (Arc<FakeReleases>, Updates) {
+        FakeReleases::at(r"C:\Users\me\.local\bin\claude.exe", installed, latest)
+    }
+
+    fn at(exe: &str, installed: &str, latest: &str) -> (Arc<FakeReleases>, Updates) {
         let (updates, asked) = mpsc::unbounded_channel();
         let releases = FakeReleases {
+            exe: exe.into(),
             latest: Mutex::new(latest.into()),
             installed: Arc::new(Mutex::new(installed.into())),
             started_on: Arc::default(),
@@ -4097,11 +4103,12 @@ impl FakeReleases {
     fn install_in(self: &Arc<Self>, config: &mut CoreConfig) {
         let scripted = config.drivers.get(AgentKind::Claude).unwrap();
         let (installed, started_on) = (self.installed.clone(), self.started_on.clone());
+        let exe = self.exe.clone();
         let driver = move || -> Arc<dyn AgentDriver> {
             Arc::new(InstalledDriver {
                 scripted: scripted.clone(),
                 install: Install {
-                    exe: PathBuf::from(r"C:\Users\me\.local\bin\claude.exe"),
+                    exe: exe.clone(),
                     version: installed.lock().unwrap().clone(),
                 },
                 started_on: started_on.clone(),
@@ -4227,6 +4234,11 @@ async fn a_running_chat_moves_to_the_updated_claude_code_once_its_turn_ends() {
     a.send(&thread_id, "Refactor the parser").await;
     let mut agent = h.agent().await;
     agent.session("s1").await;
+    agent
+        .output
+        .send(Output::Program("2.1.0".into()))
+        .await
+        .unwrap();
     agent.input().await;
     turn_starts(&agent, "t1").await;
     a.thread_events_until(is_status(ThreadStatus::Running))
@@ -4248,5 +4260,24 @@ async fn a_running_chat_moves_to_the_updated_claude_code_once_its_turn_ends() {
     let next = h.agent().await;
     assert_eq!(next.spec.resume.as_deref(), Some("s1"));
     assert_eq!(releases.started_on(), ["2.1.0", "2.1.1"]);
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn a_chat_does_not_wait_for_a_winget_update() {
+    let (releases, mut updates) = FakeReleases::at(
+        r"C:\Users\me\AppData\Local\Microsoft\WinGet\Links\claude.exe",
+        "2.1.0",
+        "2.1.1",
+    );
+    let mut h = Harness::with(|config| releases.install_in(config)).await;
+    let _finish = update_asked(&mut updates).await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    a.send(&thread_id, "Hello").await;
+    let mut agent = h.agent().await;
+    assert_eq!(agent.message().await.1, "Hello");
+    assert_eq!(releases.started_on(), ["2.1.0"]);
     h.stop().await;
 }

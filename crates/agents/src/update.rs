@@ -1,11 +1,15 @@
 //! Running Claude Code's own updater for the installed program.
 
 use std::ffi::OsString;
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::Read;
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::Duration;
 
+use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
+use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 use crate::alone::spawn_alone;
@@ -14,6 +18,8 @@ use crate::locate::Install;
 
 /// The most of the updater's output a failure quotes.
 const QUOTE_CHARS: usize = 200;
+/// How often an updater an earlier core started is looked at to see whether it has ended.
+const EARLIER_POLL: Duration = Duration::from_secs(2);
 
 /// Whether winget put the program there; winget then updates it, as Claude Code itself does.
 pub fn installed_by_winget(exe: &Path) -> bool {
@@ -49,7 +55,7 @@ pub fn updater(install: &Install, local_app_data: Option<&Path>) -> (PathBuf, Ve
 pub async fn update_claude(install: &Install, log: &Path) -> Result<(), String> {
     let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
     let (exe, args) = updater(install, local_app_data.as_deref());
-    let out = File::create(log).map_err(|err| format!("cannot create {}: {err}", log.display()))?;
+    let out = take_log(log).await?;
     let err_out = out.try_clone().map_err(|err| err.to_string())?;
     let mut command = tokio::process::Command::new(&exe);
     command
@@ -73,6 +79,26 @@ pub async fn update_claude(install: &Install, log: &Path) -> Result<(), String> 
         status.code(),
         last_line(log)
     ))
+}
+
+/// The log, opened so no other writer can open it while an updater writes to it: one an
+/// earlier core started carries on past that core, and this waits for it to end first.
+async fn take_log(log: &Path) -> Result<File, String> {
+    loop {
+        let opened = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(log);
+        match opened {
+            Ok(file) => return Ok(file),
+            Err(err) if err.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => {
+                tokio::time::sleep(EARLIER_POLL).await;
+            }
+            Err(err) => return Err(format!("cannot create {}: {err}", log.display())),
+        }
+    }
 }
 
 fn last_line(log: &Path) -> String {

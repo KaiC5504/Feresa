@@ -24,6 +24,8 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 
 use crate::instance::{INSTANCE_FILE, InstanceFile};
 
+/// How this server names itself to the core.
+pub(crate) const HELLO_CLIENT: &str = "feresa-mcp";
 const INSTRUCTIONS: &str = "When the owner asks for GitHub issues to be written, draft each one with draft_issue; it shows as a card they can edit. Post with post_issue only when they ask. Never use gh to create issues. When the owner asks which issues can be worked on together, call propose_issue_batch once per batch; each shows as a card they start one session and worktree from.";
 const BATCH_SHOWN: &str = "Shown to the owner as a card in this chat. They can untick issues and start one session and worktree for the rest, or a session each. Nothing has started yet.";
 /// Answered when a client's `initialize` names no version of its own.
@@ -330,7 +332,7 @@ async fn call_core<M: Method>(data_dir: &Path, params: M::Params) -> Result<M::R
 
     let hello = HelloParams {
         protocol_version: PROTOCOL_VERSION,
-        client: "feresa-mcp".into(),
+        client: HELLO_CLIENT.into(),
     };
     let calls = [
         (1, Hello::NAME, serde_json::to_value(hello)),

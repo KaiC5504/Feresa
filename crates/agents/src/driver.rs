@@ -127,6 +127,8 @@ pub enum Output {
     /// Always the last output. When the program died mid-turn it comes right after the
     /// `TurnEnded` the driver closed that turn with.
     Exited(Exit),
+    /// The version of the program running.
+    Program(String),
 }
 
 /// Dropping `input` ends the agent politely (end of input, then a kill after 3 s). When the

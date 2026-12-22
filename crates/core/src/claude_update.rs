@@ -3,7 +3,7 @@
 //! While an update runs, chats starting their Claude wait for it, up to `HOLD_MAX`.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -108,9 +108,6 @@ pub(crate) enum Hold {
 pub struct ClaudeUpdates {
     releases: Option<Arc<dyn ClaudeReleases>>,
     hold: watch::Sender<Hold>,
-    /// Goes up each time the installed program changes, so an agent started before knows it
-    /// runs the old one.
-    generation: AtomicU64,
     flight: Arc<tokio::sync::Mutex<Tried>>,
     last_check: Mutex<Option<Instant>>,
     /// Why the last update that held chats failed, until the next one.
@@ -137,17 +134,12 @@ impl ClaudeUpdates {
         ClaudeUpdates {
             releases,
             hold: watch::Sender::new(Hold::Open),
-            generation: AtomicU64::new(0),
             flight: Arc::default(),
             last_check: Mutex::new(None),
             failure: Mutex::new(None),
             hourly: Mutex::new(None),
             stopped: AtomicBool::new(false),
         }
-    }
-
-    pub(crate) fn generation(&self) -> u64 {
-        self.generation.load(Ordering::SeqCst)
     }
 
     pub(crate) fn watch(&self) -> watch::Receiver<Hold> {
@@ -164,14 +156,14 @@ impl ClaudeUpdates {
         if core.claude_updates.releases.is_none() {
             return;
         }
-        check_soon(core, Duration::ZERO);
+        check_soon(core, Duration::ZERO, true);
         let hourly_core = core.clone();
         let hourly = tokio::spawn(async move {
             let mut every = tokio::time::interval_at(Instant::now() + EVERY, EVERY);
             every.set_missed_tick_behavior(MissedTickBehavior::Delay);
             loop {
                 every.tick().await;
-                check_soon(&hourly_core, Duration::ZERO);
+                check_soon(&hourly_core, Duration::ZERO, false);
             }
         });
         *lock(&core.claude_updates.hourly) = Some(hourly);
@@ -185,14 +177,19 @@ impl ClaudeUpdates {
         self.hold.send_replace(Hold::Open);
     }
 
+    /// Read under the watch's lock, which `stop` takes after it marks the core stopping.
     fn hold(&self, hold: Hold) {
-        if hold == Hold::Open || !self.stopped.load(Ordering::SeqCst) {
-            self.hold.send_replace(hold);
-        }
+        self.hold.send_if_modified(|now| {
+            if hold != Hold::Open && self.stopped.load(Ordering::SeqCst) {
+                return false;
+            }
+            *now = hold;
+            true
+        });
     }
 
     pub(crate) fn window_connected(core: &Arc<Core>) {
-        check_soon(core, WINDOW_GAP);
+        check_soon(core, WINDOW_GAP, true);
     }
 }
 
@@ -210,7 +207,9 @@ pub async fn check_claude_code(core: &Arc<Core>) {
 }
 
 /// Starts a check in the background, unless one is under way or the last began within `gap`.
-fn check_soon(core: &Arc<Core>, gap: Duration) {
+/// With `hold`, chats starting meanwhile wait for it: as Feresa opens, a new model is the likely
+/// reason, and the check takes a moment. A winget install is never held for, since winget lags.
+fn check_soon(core: &Arc<Core>, gap: Duration, hold: bool) {
     let updates = &core.claude_updates;
     if updates.releases.is_none() {
         return;
@@ -225,9 +224,20 @@ fn check_soon(core: &Arc<Core>, gap: Duration) {
         }
         *last = Some(Instant::now());
     }
-    updates.hold(Hold::Checking {
-        since: Instant::now(),
-    });
+    let ours = core
+        .config
+        .drivers
+        .get(AgentKind::Claude)
+        .and_then(|driver| {
+            driver
+                .install()
+                .map(|install| !installed_by_winget(&install.exe))
+        });
+    if hold && ours != Some(false) {
+        updates.hold(Hold::Checking {
+            since: Instant::now(),
+        });
+    }
     let core = core.clone();
     tokio::spawn(async move { check(&core, flight).await });
 }
@@ -267,12 +277,12 @@ async fn check(core: &Arc<Core>, mut tried: OwnedMutexGuard<Tried>) {
             return;
         }
     };
-    if !newer(&latest, &found.version) {
+    if !newer(&latest, &found.version) || tried.lately(&latest) {
         return;
     }
     // It may have been updated outside Feresa since it was found.
     let (driver, installed) = find_again(drivers, driver, found.clone()).await;
-    if !newer(&latest, &installed.version) || tried.lately(&latest) {
+    if !newer(&latest, &installed.version) {
         if installed.version != found.version {
             program_changed(core);
         }
@@ -334,14 +344,11 @@ async fn find_again(
 
 /// Agents already running carry on with the old program; each starts again once quiet.
 fn program_changed(core: &Arc<Core>) {
-    core.claude_updates
-        .generation
-        .fetch_add(1, Ordering::SeqCst);
     core.threads.program_changed();
 }
 
 /// Whether `latest` is a later version than `installed`; false when either cannot be read.
-fn newer(latest: &str, installed: &str) -> bool {
+pub(crate) fn newer(latest: &str, installed: &str) -> bool {
     match (numbers(latest), numbers(installed)) {
         (Some(latest), Some(installed)) => latest > installed,
         _ => false,

@@ -1,6 +1,7 @@
-use feresa_protocol::{HelloParams, HelloResult, MCP_SERVER, PROTOCOL_VERSION, RpcError};
+use feresa_protocol::{HelloParams, HelloResult, PROTOCOL_VERSION, RpcError};
 
 use crate::claude_update::ClaudeUpdates;
+use crate::mcp::HELLO_CLIENT;
 use crate::router::{Ctx, bad_request};
 
 pub(super) async fn hello(ctx: Ctx, params: HelloParams) -> Result<HelloResult, RpcError> {
@@ -12,7 +13,7 @@ pub(super) async fn hello(ctx: Ctx, params: HelloParams) -> Result<HelloResult, 
     }
     tracing::info!(conn = ctx.conn.id().0, client = %params.client, "client said hello");
     // The app opening is when a new model is most wanted. Each chat's MCP server says hello too.
-    if params.client != MCP_SERVER {
+    if params.client != HELLO_CLIENT {
         ClaudeUpdates::window_connected(&ctx.core);
     }
     Ok(HelloResult {
