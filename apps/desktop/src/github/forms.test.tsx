@@ -381,7 +381,15 @@ describe("new pull request", () => {
   it("new_pull_from_page_asks_for_the_session", async () => {
     const pr59 = { kind: "pull" as const, number: 59, title: "Keep scrollback", url: "https://github.com/KaiC5504/Feresa/pull/59" };
     const withPull = { ...githubFixtures.sessions[1]!, id: "pr-59", title: "Review 59", branch: "pr-59", pull: pr59 };
-    const page = renderPage({ seed: { ...githubFixtures, sessions: [...githubFixtures.sessions, withPull] }, view: { kind: "pull" } });
+    const away = {
+      ...githubFixtures.sessions[1]!,
+      id: "away",
+      title: "On the laptop",
+      branch: "away",
+      place: { type: "moved" as const, device_id: "d1", device: "Laptop" },
+    };
+    const all = [...githubFixtures.sessions, withPull, away];
+    const page = renderPage({ seed: { ...githubFixtures, sessions: all }, view: { kind: "pull" } });
     fireEvent.click(await page.findByRole("button", { name: "New pull request" }));
     page.getByRole("heading", { name: "New pull request" });
     const sessions = within(page.getByRole("list", { name: "Sessions" }));
