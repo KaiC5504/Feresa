@@ -6,7 +6,7 @@ use std::time::Duration;
 use super::*;
 
 /// Lands with something happening between the plan and the first change.
-async fn land_while(
+pub(super) async fn land_while(
     devices: &Devices,
     work: &Work,
     repo: &Path,
@@ -24,16 +24,16 @@ async fn land_while(
     install_recording(&devices.bundle(), work, to, record).await
 }
 
-fn git_dir(folder: &Path) -> PathBuf {
+pub(super) fn git_dir(folder: &Path) -> PathBuf {
     git(folder, &["rev-parse", "--absolute-git-dir"]).into()
 }
 
-fn id(undo: &WorkUndo) -> String {
+pub(super) fn id(undo: &WorkUndo) -> String {
     let undo = serde_json::to_value(undo).unwrap();
     undo["id"].as_str().unwrap().to_owned()
 }
 
-fn said(undone: &Undone) -> String {
+pub(super) fn said(undone: &Undone) -> String {
     undone.left.join("; ")
 }
 
@@ -318,7 +318,7 @@ fn tablet(devices: &Devices) -> PathBuf {
     tablet
 }
 
-fn on(folder: &Path) -> String {
+pub(super) fn on(folder: &Path) -> String {
     git(folder, &["symbolic-ref", "--short", "HEAD"])
 }
 
@@ -442,14 +442,10 @@ async fn an_index_lock_is_removed_only_when_the_landing_left_it() {
         let (landed, record) =
             land_recorded(&devices, &work, &devices.pc, back(&session, &last)).await;
         let git_dir = git_dir(&session);
-        let index = std::fs::read(git_dir.join("index")).unwrap();
-        write(&git_dir, "index.lock", &index);
+        let theirs = b"theirs";
         if ours {
-            write(
-                &git_dir,
-                &format!("feresa-index-{}", id(&landed.undo)),
-                &index,
-            );
+            let ours = format!("feresa {}\n", id(&landed.undo));
+            write(&git_dir, "index.lock", ours);
             assert_eq!(undo(&record).await.unwrap(), Undone::default());
             assert_eq!((files(&session), status(&session)), before);
             let left: Vec<_> = std::fs::read_dir(&git_dir)
@@ -459,9 +455,10 @@ async fn an_index_lock_is_removed_only_when_the_landing_left_it() {
                 .collect();
             assert_eq!(left, [""; 0]);
         } else {
+            write(&git_dir, "index.lock", theirs);
             let after = files(&session);
             assert!(undo(&record).await.is_err());
-            assert_eq!(std::fs::read(git_dir.join("index.lock")).unwrap(), index);
+            assert_eq!(std::fs::read(git_dir.join("index.lock")).unwrap(), theirs);
             assert_eq!(files(&session), after);
         }
     }

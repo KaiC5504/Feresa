@@ -45,11 +45,7 @@ pub(super) async fn upstream_of(folder: &Path, branch: &str) -> anyhow::Result<O
     let Some(name) = there.strip_prefix("refs/heads/") else {
         return Ok(None);
     };
-    let tip = if worktrees::commit_exists(folder, here).await? {
-        Some(worktrees::rev(folder, here).await?)
-    } else {
-        None
-    };
+    let tip = value_of(folder, here).await?;
     let Some(origin) = origin_of(folder).await? else {
         return Ok(None);
     };
@@ -61,10 +57,13 @@ pub(super) async fn upstream_of(folder: &Path, branch: &str) -> anyhow::Result<O
 }
 
 async fn origin_of(repo: &Path) -> anyhow::Result<Option<String>> {
-    let said = git::output(repo, &["remote", "get-url", "origin"]).await?;
-    if !said.status.success() {
+    let args = ["remote", "get-url", "origin"];
+    let said = git::output(repo, &args).await?;
+    // Exits 2 when there is none.
+    if said.status.code() == Some(2) {
         return Ok(None);
     }
+    git::succeeded(repo, &args, said.status, &said.stderr)?;
     let address = trimmed(&said.stdout);
     let place = without_login(&address);
     let hashed = run(repo, &["hash-object", "--stdin"], place.as_bytes(), &[]).await?;
@@ -151,11 +150,22 @@ pub(super) async fn fetch(repo: &Path, fetched: &Fetched, id: &str) -> anyhow::R
 
 pub(super) async fn unfetch(repo: &Path, fetched: &Fetched, id: &str) -> anyhow::Result<()> {
     let Fetched { reference, to, was } = fetched;
-    if value_of(repo, reference).await?.as_ref() == Some(to) && moved_by(repo, reference, id).await
-    {
+    if still_fetched(repo, fetched, id).await?.is_some() {
         move_back(repo, reference, was.as_deref(), to).await?;
     }
     Ok(())
+}
+
+/// The remote branch, when it is still where this landing moved it, such as `origin/topic`.
+pub(super) async fn still_fetched(
+    repo: &Path,
+    fetched: &Fetched,
+    id: &str,
+) -> anyhow::Result<Option<String>> {
+    let Fetched { reference, to, .. } = fetched;
+    let ours = value_of(repo, reference).await?.as_ref() == Some(to)
+        && moved_by(repo, reference, id).await;
+    Ok(ours.then(|| reference.trim_start_matches("refs/remotes/").to_owned()))
 }
 
 /// The branch on `origin` that settings make a branch follow, such as `origin/topic`.

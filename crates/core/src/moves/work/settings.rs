@@ -46,6 +46,20 @@ pub(super) async fn apply(repo: &Path, branch: &str, settings: &[Setting]) -> an
     Ok(())
 }
 
+/// Whether anything is still as `apply` left it.
+pub(super) async fn any_ours(
+    repo: &Path,
+    branch: &str,
+    settings: &[Setting],
+) -> anyhow::Result<bool> {
+    for Setting { key, to, was } in settings {
+        if was.as_ref() != Some(to) && read(repo, branch, key).await?.as_ref() == Some(to) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Only those still as `apply` left them.
 pub(super) async fn put_back(
     repo: &Path,
@@ -62,16 +76,25 @@ pub(super) async fn put_back(
 
 pub(super) async fn read(repo: &Path, branch: &str, key: &str) -> anyhow::Result<Option<String>> {
     let key = format!("branch.{branch}.{key}");
-    let args = ["config", "--local", "--get-all", &key];
+    let value = get(repo, &["--local", "--get-all", &key]).await?;
+    anyhow::ensure!(
+        value
+            .as_ref()
+            .is_none_or(|value| value.lines().count() == 1),
+        "{key} is set more than once"
+    );
+    Ok(value)
+}
+
+/// What `git config` answers, or `None` when it is not set.
+pub(super) async fn get(repo: &Path, args: &[&str]) -> anyhow::Result<Option<String>> {
+    let args = [&["config"], args].concat();
     let said = git::output(repo, &args).await?;
-    // Exits 1 when it is not set.
     if said.status.code() == Some(1) {
         return Ok(None);
     }
     git::succeeded(repo, &args, said.status, &said.stderr)?;
-    let value = trimmed(&said.stdout);
-    anyhow::ensure!(value.lines().count() == 1, "{key} is set more than once");
-    Ok(Some(value))
+    Ok(Some(trimmed(&said.stdout)))
 }
 
 async fn set(repo: &Path, branch: &str, key: &str, to: Option<&str>) -> anyhow::Result<()> {

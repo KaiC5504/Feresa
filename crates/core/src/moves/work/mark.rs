@@ -15,6 +15,9 @@ pub(super) enum Step {
     /// The place gets on another branch, or its branch another name.
     Head,
     Settings,
+    Index,
+    /// Everything is in place.
+    Landed,
     /// An undo that found everything in order has begun to change files.
     Undoing,
     /// Nothing is left of a new worktree but git's own folder for it.
@@ -27,6 +30,8 @@ impl Step {
             Step::LongPaths => "long paths",
             Step::Head => "head",
             Step::Settings => "settings",
+            Step::Index => "index",
+            Step::Landed => "landed",
             Step::Undoing => "undoing",
             Step::Removing => "removing",
         }

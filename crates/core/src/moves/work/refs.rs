@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{common_dir, settled, trimmed};
+use super::{HEADS, common_dir, settled, trimmed};
 use crate::git;
 use crate::worktrees;
 
@@ -62,11 +62,53 @@ pub(super) async fn move_back(
     Ok(())
 }
 
+/// By its exact name: where files go by any spelling, git finds `Topic` for `topic` too.
 pub(super) async fn value_of(repo: &Path, reference: &str) -> anyhow::Result<Option<String>> {
-    if !worktrees::commit_exists(repo, reference).await? {
-        return Ok(None);
+    let args = [
+        "for-each-ref",
+        "--format=%(objectname) %(refname)",
+        reference,
+    ];
+    let listed = git::run(repo, &args).await?;
+    Ok(String::from_utf8_lossy(&listed)
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .find(|(_, name)| *name == reference)
+        .map(|(id, _)| id.to_owned()))
+}
+
+/// Whether the repository has this commit. Git failing is not a no.
+pub(super) async fn has_commit(repo: &Path, name: &str) -> anyhow::Result<bool> {
+    let commit = format!("{name}^{{commit}}");
+    let args = ["rev-parse", "--verify", "--quiet", &commit];
+    let said = git::output(repo, &args).await?;
+    if said.status.code() == Some(1) {
+        return Ok(false);
     }
-    Ok(Some(worktrees::rev(repo, reference).await?))
+    git::succeeded(repo, &args, said.status, &said.stderr)?;
+    Ok(true)
+}
+
+/// The branch a folder is on; `None` when it is on none. Git failing is neither.
+pub(super) async fn on_branch(folder: &Path) -> anyhow::Result<Option<String>> {
+    match git::head(folder).await {
+        git::Head::Branch(branch) => Ok(Some(branch)),
+        git::Head::Detached => Ok(None),
+        git::Head::Unknown => anyhow::bail!("git cannot say what {} is on", folder.display()),
+    }
+}
+
+/// Fails when there is another branch called `to`.
+pub(super) async fn rename(repo: &Path, from: &str, to: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        value_of(repo, &format!("{HEADS}{to}")).await?.is_none(),
+        "there is a branch {to} already"
+    );
+    // A new spelling of the same name is the one case where git finds the branch itself there.
+    let respelled = from.to_lowercase() == to.to_lowercase();
+    let how = if respelled { "-M" } else { "-m" };
+    git::run(repo, &["branch", how, from, to]).await?;
+    Ok(())
 }
 
 /// What `HEAD` holds in a worktree's own git folder: `refs/heads/…`, or a commit.
@@ -110,14 +152,19 @@ pub(super) async fn used_elsewhere(
     besides: Option<&Path>,
 ) -> anyhow::Result<bool> {
     let besides = besides.map(worktrees::path_key);
+    let same = worktrees::spelling(repo).await?;
+    let short = branch.trim_start_matches(HEADS);
     for dir in git_dirs(repo).await? {
         if Some(worktrees::path_key(&dir)) == besides {
             continue;
         }
-        if head_of(&dir).await.as_deref() == Some(branch) {
-            return Ok(true);
+        match head_of(&dir).await {
+            Some(head) if same(&head, branch) => return Ok(true),
+            None if dir.join("HEAD").exists() => {
+                anyhow::bail!("git cannot say what {} is on", dir.display())
+            }
+            _ => {}
         }
-        let short = branch.trim_start_matches("refs/heads/");
         let held = [
             "rebase-merge/head-name",
             "rebase-merge/update-refs",
@@ -126,7 +173,10 @@ pub(super) async fn used_elsewhere(
         ]
         .iter()
         .filter_map(|file| std::fs::read_to_string(dir.join(file)).ok())
-        .any(|text| text.lines().any(|line| line == branch || line == short));
+        .any(|text| {
+            text.lines()
+                .any(|line| same(line, branch) || same(line, short))
+        });
         if held {
             return Ok(true);
         }

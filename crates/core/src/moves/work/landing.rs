@@ -7,17 +7,19 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::arriving::{ignored_with, tree_here};
+use super::index::IndexLock;
 use super::lineage::{self, Lineage};
 use super::mark::{self, Step};
 use super::packing::{Bench, Trees, notes_of, saved_as};
-use super::refs::{self, git_dirs, move_ref, used_elsewhere};
+use super::refs::{self, git_dirs, has_commit, move_back, move_ref, used_elsewhere, value_of};
+use super::refusals::unfinished;
 use super::settings::{self, Setting};
-use super::swap::{Stamps, replace_index, swap};
+use super::swap::{Stamps, Swap};
 use super::undoing::undo;
 use super::upstream::{self, Fetched, fetch};
 use super::{
-    FETCH, HEADS, MOVE_REFS, Work, common_dir, differences, files_of, is_object_id, on_disk,
-    settled, text, tree_of, trimmed,
+    FETCH, HEADS, LONG, MOVE_REFS, Work, common_dir, differences, files_of, is_object_id, on_disk,
+    settled, text, tree_of,
 };
 use crate::git;
 use crate::worktrees;
@@ -118,6 +120,15 @@ pub async fn install_recording(
     to: Landing,
     record: impl FnOnce(&WorkUndo) -> anyhow::Result<()>,
 ) -> anyhow::Result<Landed> {
+    git::with_limit(LONG, install_it(bundle, work, to, record)).await
+}
+
+async fn install_it(
+    bundle: &Path,
+    work: &Work,
+    to: Landing,
+    record: impl FnOnce(&WorkUndo) -> anyhow::Result<()>,
+) -> anyhow::Result<Landed> {
     receive(&to.repo, bundle, work).await?;
     let mut way_back = plan(work, to).await?;
     record(&way_back)?;
@@ -184,25 +195,25 @@ async fn plan(work: &Work, to: Landing) -> anyhow::Result<WorkUndo> {
         "{:?} is not a branch's line",
         lineage.line
     );
+    let mut upstream = notes.upstream;
     let (name, place) = match to.place {
         LandingPlace::New { branch } => (branch, None),
         LandingPlace::Back { folder, last } => {
-            let place = match reusable(&repo, &folder, &last, &lands.work).await {
-                Ok(place) => place,
-                Err(err) => {
-                    tracing::warn!("not moving back into {}: {err:#}", folder.display());
-                    None
-                }
-            };
+            let place = reusable(&repo, &folder, &last, &lands.work)
+                .await
+                .with_context(|| format!("looking at {}", folder.display()))?;
             // The project folder's branch, such as `main`, is not for a worktree to take, nor
             // to be called otherwise.
             let in_project = worktrees::path_key(&folder) == worktrees::path_key(&repo);
             let its_own = work.line == last.line;
+            if in_project && its_own && place.is_some() {
+                // It lands under a made-up name elsewhere, which is not for `main` to follow.
+                upstream = None;
+            }
             let renamed = !in_project
                 && its_own
-                && notes_of(&repo, &last.work)
-                    .await
-                    .is_ok_and(|was| was.name != notes.name);
+                && has_commit(&repo, &last.work).await?
+                && notes_of(&repo, &last.work).await?.name != notes.name;
             let name = if renamed {
                 notes.name.clone()
             } else if its_own && (place.is_some() || !in_project) {
@@ -227,7 +238,7 @@ async fn plan(work: &Work, to: Landing) -> anyhow::Result<WorkUndo> {
             let head = place.was.head.clone();
             place.rewritten = !worktrees::is_ancestor(&repo, &head, &work.head).await?;
             let name = if place.renamed {
-                worktrees::free_name(&repo, &name).await?
+                worktrees::free_name(&repo, &name, Some(&place.was.branch)).await?
             } else {
                 name
             };
@@ -238,7 +249,7 @@ async fn plan(work: &Work, to: Landing) -> anyhow::Result<WorkUndo> {
             match (place, &was) {
                 (Some((folder, place, _)), Some(_)) => (name, was, folder, Some(place)),
                 (Some((folder, place, _)), None) => {
-                    let name = worktrees::free_name(&repo, &name).await?;
+                    let name = worktrees::free_name(&repo, &name, None).await?;
                     (name, None, folder, Some(place))
                 }
                 (None, Some(_)) => {
@@ -257,7 +268,7 @@ async fn plan(work: &Work, to: Landing) -> anyhow::Result<WorkUndo> {
         Some(place) if place.renamed => &place.was.branch,
         _ => &branch,
     };
-    let (mut settings, fetched) = upstream::plan(&repo, now, notes.upstream).await?;
+    let (mut settings, fetched) = upstream::plan(&repo, now, upstream).await?;
     settings.extend(lineage::settings(&repo, now, &branch, &lineage).await?);
     let new_parents = match place {
         Some(_) => Vec::new(),
@@ -333,6 +344,7 @@ async fn reusable(
     tree: &str,
 ) -> anyhow::Result<Option<Place>> {
     if !git::is_repo(folder)
+        || cut_from_its_repository(folder)
         || worktrees::path_key(&common_dir(folder).await?)
             != worktrees::path_key(&common_dir(repo).await?)
         || !saved_as(folder, last).await?
@@ -370,6 +382,15 @@ async fn reusable(
     Ok((!blocked).then_some(place))
 }
 
+/// Whether git's own folder for the worktree is gone, as after `git worktree prune`.
+fn cut_from_its_repository(folder: &Path) -> bool {
+    std::fs::read_to_string(folder.join(".git")).is_ok_and(|link| {
+        link.trim()
+            .strip_prefix("gitdir: ")
+            .is_some_and(|git_dir| !folder.join(git_dir).exists())
+    })
+}
+
 /// Whether something on the disk is where a new file would go.
 fn in_the_way(folder: &Path, path: &str) -> bool {
     let above = path.match_indices('/').any(|(end, _)| {
@@ -387,8 +408,8 @@ async fn long_paths(repo: &Path, folder: &Path, tree: &str) -> anyhow::Result<Op
     if !cfg!(windows) || !any_too_long(folder, &files_of(repo, tree).await?) {
         return Ok(None);
     }
-    let set = git::output(repo, &["config", "--type=bool", "core.longpaths"]).await?;
-    if trimmed(&set.stdout) == "true" {
+    let set = settings::get(repo, &["--type=bool", "core.longpaths"]).await?;
+    if set.as_deref() == Some("true") {
         return Ok(None);
     }
     Ok(Some(LongPaths {
@@ -404,8 +425,7 @@ pub(super) fn any_too_long(folder: &Path, files: &[String]) -> bool {
 
 /// The setting in the repository itself, whatever the owner's other settings say.
 pub(super) async fn own_long_paths(repo: &Path) -> anyhow::Result<Option<String>> {
-    let set = git::output(repo, &["config", "--local", "core.longpaths"]).await?;
-    Ok(set.status.success().then(|| trimmed(&set.stdout)))
+    settings::get(repo, &["--local", "core.longpaths"]).await
 }
 
 /// Carries out the plan. Each step fails rather than writes over what it does not expect.
@@ -416,14 +436,12 @@ async fn land(plan: &WorkUndo, work: &Work) -> anyhow::Result<()> {
         add_worktree(plan).await?;
     }
     let bench = Bench::new(folder).await?;
-    // An index still to come says nothing.
-    let mut listing = Vec::new();
+    let lock = IndexLock::take(&bench.git_dir, &plan.id)?;
     let mut stamps = None;
     if let Some(place) = &plan.place {
         // Before the mark, so that undo has nothing to say about a place never touched.
         stamps = Some(Stamps::take(folder, place.touched()));
-        listing = bench.listing().await?;
-        still_as_planned(&bench, folder, place).await?;
+        still_as_planned(&bench, repo, place).await?;
     }
     mark::write(&bench.git_dir, &plan.id)?;
     if let Some(setting) = &plan.long_paths {
@@ -435,20 +453,20 @@ async fn land(plan: &WorkUndo, work: &Work) -> anyhow::Result<()> {
         git::run(repo, &["config", "--local", "core.longpaths", "true"]).await?;
     }
     if let (Some(place), Some(stamps)) = (&plan.place, &stamps) {
-        if place.rewritten {
-            move_ref(repo, &plan.kept_ref(), &place.was.head, None, &plan.id).await?;
-        }
+        // Until everything is in place, what is put aside must not hang on the session's own
+        // ref, which its next packing moves on.
+        move_ref(repo, &plan.kept_ref(), &place.was.work, None, &plan.id).await?;
         let write = [&place.changed[..], &place.added].concat();
-        swap(
-            &bench,
+        let swap = Swap {
             folder,
-            &plan.id,
+            id: &plan.id,
             stamps,
-            &plan.lands.work,
-            &write,
-            &place.removed,
-        )
-        .await?;
+            tree: &plan.lands.work,
+            write: &write,
+            delete: &place.removed,
+        };
+        let unmoved = async || on_its_branch(repo, place, &bench.git_dir).await;
+        swap.run(&bench, unmoved).await?;
     } else {
         git::run(repo, &["worktree", "unlock", text(folder)?]).await?;
         let files = files_of(repo, &plan.lands.work).await?;
@@ -464,7 +482,17 @@ async fn land(plan: &WorkUndo, work: &Work) -> anyhow::Result<()> {
         anyhow::bail!("{path} did not arrive as it was sent");
     }
     let index = bench.index_of(&plan.lands.staged, &notes).await?;
-    replace_index(&bench, &plan.id, &index, &listing).await
+    mark::step(&bench.git_dir, &plan.id, Step::Index)?;
+    lock.replace_index(&index).await?;
+    mark::step(&bench.git_dir, &plan.id, Step::Landed)?;
+    match &plan.place {
+        Some(place) if place.rewritten => {
+            let was = Some(place.was.work.as_str());
+            move_ref(repo, &plan.kept_ref(), &place.was.head, was, &plan.id).await
+        }
+        Some(place) => move_back(repo, &plan.kept_ref(), None, &place.was.work).await,
+        None => Ok(()),
+    }
 }
 
 async fn add_worktree(plan: &WorkUndo) -> anyhow::Result<()> {
@@ -488,7 +516,9 @@ async fn add_worktree(plan: &WorkUndo) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn still_as_planned(bench: &Bench<'_>, folder: &Path, place: &Place) -> anyhow::Result<()> {
+async fn still_as_planned(bench: &Bench<'_>, repo: &Path, place: &Place) -> anyhow::Result<()> {
+    let folder = bench.folder;
+    on_its_branch(repo, place, &bench.git_dir).await?;
     anyhow::ensure!(
         bench.staged().await? == tree_of(folder, &place.was.staged).await?,
         "something was staged at the same moment"
@@ -504,15 +534,31 @@ async fn still_as_planned(bench: &Bench<'_>, folder: &Path, place: &Place) -> an
     Ok(())
 }
 
+/// Fails unless the place is on the branch it was packed on, at the same commit.
+async fn on_its_branch(repo: &Path, place: &Place, git_dir: &Path) -> anyhow::Result<()> {
+    let branch = format!("{HEADS}{}", place.was.branch);
+    let unmoved = unfinished(git_dir).is_none()
+        && refs::head_of(git_dir).await.as_ref() == Some(&branch)
+        && value_of(repo, &branch).await?.as_ref() == Some(&place.was.head);
+    anyhow::ensure!(
+        unmoved,
+        "the branch {} was changed at the same moment",
+        place.was.branch
+    );
+    Ok(())
+}
+
 async fn move_branch(plan: &WorkUndo, git_dir: &Path) -> anyhow::Result<()> {
     let (repo, branch) = (plan.repo.as_path(), plan.reference());
+    if let Some(place) = &plan.place {
+        on_its_branch(repo, place, git_dir).await?;
+    }
     let old = plan.place.as_ref().map(|place| &place.was.branch);
     if old.is_some_and(|old| *old != plan.branch) {
         mark::step(git_dir, &plan.id, Step::Head)?;
     }
     if let Some(place) = plan.place.as_ref().filter(|place| place.renamed) {
-        let args = ["branch", "-m", &place.was.branch, &plan.branch];
-        git::run(repo, &args).await?;
+        refs::rename(repo, &place.was.branch, &plan.branch).await?;
     }
     // Moved under a worktree that is on it, the branch would make its files look changed.
     anyhow::ensure!(
@@ -523,14 +569,16 @@ async fn move_branch(plan: &WorkUndo, git_dir: &Path) -> anyhow::Result<()> {
     let was = plan.branch_was.as_deref();
     if was != Some(&plan.head) {
         move_ref(repo, &branch, &plan.head, was, &plan.id).await?;
+    } else {
+        anyhow::ensure!(
+            value_of(repo, &branch).await?.as_deref() == was,
+            "the branch {} was changed at the same moment",
+            plan.branch
+        );
     }
     if refs::head_of(git_dir).await.as_ref() != Some(&branch) {
-        if let Some(old) = old {
-            anyhow::ensure!(
-                refs::head_of(git_dir).await == Some(format!("{HEADS}{old}")),
-                "{} was switched to another branch at the same moment",
-                plan.folder.display()
-            );
+        if let Some(place) = &plan.place {
+            on_its_branch(repo, place, git_dir).await?;
         }
         let args = ["symbolic-ref", "-m", "feresa: move", "HEAD", &branch];
         git::run(&plan.folder, &args).await?;
