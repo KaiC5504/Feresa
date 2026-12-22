@@ -2276,7 +2276,7 @@ fn command_line_is_the_recorded_one() {
         mode: Some("default".into()),
         ..ThreadStart::default()
     };
-    assert_eq!(os(args(&spec)), strings(&fresh["args"]));
+    assert_eq!(os(args(&spec).unwrap()), strings(&fresh["args"]));
 
     // The resume recording has no `--thinking-display`; the rest of its command line must match.
     let resumed = spawn_record("resume.jsonl", 2);
@@ -2291,10 +2291,10 @@ fn command_line_is_the_recorded_one() {
         continue_interrupted: true,
         ..ThreadStart::default()
     };
-    assert_eq!(os(args(&spec)), expected);
+    assert_eq!(os(args(&spec).unwrap()), expected);
 
     // No mode given is still an explicit one.
-    let plain = os(args(&ThreadStart::default()));
+    let plain = os(args(&ThreadStart::default()).unwrap());
     let at = plain.iter().position(|a| a == "--permission-mode").unwrap();
     assert_eq!(plain[at + 1], "auto");
     assert!(!plain.iter().any(|a| a == "--bare" || a == "-p"));

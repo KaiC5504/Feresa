@@ -2,6 +2,7 @@
 
 pub mod backup;
 mod changes;
+pub mod claude_home;
 pub mod claude_update;
 pub mod devices;
 pub mod drafts;
@@ -46,6 +47,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::backup::Restored;
+use crate::claude_home::{ClaudeHome, NoClaudeHome};
 use crate::claude_update::{ClaudeReleases, ClaudeUpdates};
 use crate::devices::Devices;
 use crate::events::{EventBus, Outbox};
@@ -95,6 +97,8 @@ pub struct CoreConfig {
     pub links: Option<Arc<dyn Links>>,
     /// What `links` binds to, which says which addresses it can reach.
     pub link_bind: Bind,
+    /// Whether Claude Code is signed in here, and where it keeps its conversations.
+    pub claude_home: Arc<dyn ClaudeHome>,
 }
 
 impl CoreConfig {
@@ -123,6 +127,7 @@ impl CoreConfig {
             claude_releases: None,
             links: None,
             link_bind: Bind::Lan,
+            claude_home: Arc::new(NoClaudeHome),
         }
     }
 

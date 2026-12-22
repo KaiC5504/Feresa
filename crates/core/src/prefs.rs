@@ -99,6 +99,10 @@ pub fn choose_remote(db: &Connection, id: &ThreadId, on: bool) -> anyhow::Result
     prefs::set(db, &remote_key(id), &on)
 }
 
+pub fn forget_remote(db: &Connection, id: &ThreadId) -> anyhow::Result<()> {
+    prefs::remove(db, &remote_key(id))
+}
+
 pub fn remember_catalog(db: &Connection, catalog: &Catalog) -> anyhow::Result<()> {
     prefs::set(db, CATALOG, catalog)
 }

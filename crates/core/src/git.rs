@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::io;
 use std::path::Path;
 use std::process::{ExitStatus, Output, Stdio};
@@ -6,7 +7,7 @@ use std::time::Duration;
 use anyhow::Context;
 use feresa_agents::spawn_alone;
 use feresa_protocol::GithubRepo;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Child;
 
 #[cfg(windows)]
@@ -38,6 +39,20 @@ pub(crate) async fn current_branch(folder: &Path) -> Option<String> {
         return Some(branch);
     }
     answer(output(folder, &["rev-parse", "--short", "HEAD"]).await)
+}
+
+/// Whether git would take this as the name of a branch or other ref, by the rules of `git
+/// check-ref-format --allow-onelevel`; a commit's id is one too. It can be no option of git's.
+pub(crate) fn is_ref_name(name: &str) -> bool {
+    let bad = |c: char| c <= ' ' || c == '\u{7f}' || r"~^:?*[\".contains(c);
+    let part = |part: &str| !part.is_empty() && !part.starts_with('.') && !part.ends_with(".lock");
+    name.split('/').all(part)
+        && !name.contains(bad)
+        && !name.contains("..")
+        && !name.contains("@{")
+        && !name.starts_with('-')
+        && !name.ends_with('.')
+        && name != "@"
 }
 
 /// The branch checked out in `folder`; `None` when HEAD is detached or outside a repository.
@@ -90,10 +105,23 @@ fn answer(output: anyhow::Result<Output>) -> Option<String> {
     }
 }
 
+tokio::task_local! {
+    static LIMIT: Duration;
+}
+
+/// Gives every git that `work` runs another time limit than the usual one.
+pub(crate) async fn with_limit<T>(limit: Duration, work: impl Future<Output = T>) -> T {
+    LIMIT.scope(limit, work).await
+}
+
+fn usual_limit() -> Duration {
+    LIMIT.try_with(|limit| *limit).unwrap_or(GIT_TIMEOUT)
+}
+
 /// Runs git in `folder` with a time limit and no console window. Fails when git cannot start
 /// or runs too long; whether git itself succeeded is in the output's status.
 pub(crate) async fn output(folder: &Path, args: &[&str]) -> anyhow::Result<Output> {
-    output_within(folder, args, GIT_TIMEOUT).await
+    output_within(folder, args, usual_limit()).await
 }
 
 /// `output` with its own time limit, for git that talks to a remote.
@@ -102,14 +130,60 @@ pub(crate) async fn output_within(
     args: &[&str],
     limit: Duration,
 ) -> anyhow::Result<Output> {
-    let git = start(folder, args)?;
-    match tokio::time::timeout(limit, git.wait_with_output()).await {
+    let extra = Extra {
+        limit,
+        ..Extra::default()
+    };
+    output_with(folder, args, &extra).await
+}
+
+/// What a git command can be given besides its arguments.
+pub(crate) struct Extra<'a> {
+    pub limit: Duration,
+    pub stdin: &'a [u8],
+    pub env: &'a [(&'a str, &'a OsStr)],
+}
+
+impl Default for Extra<'_> {
+    fn default() -> Self {
+        Self {
+            limit: usual_limit(),
+            stdin: &[],
+            env: &[],
+        }
+    }
+}
+
+pub(crate) async fn output_with(
+    folder: &Path,
+    args: &[&str],
+    extra: &Extra<'_>,
+) -> anyhow::Result<Output> {
+    let mut command = command(folder, args);
+    command.envs(extra.env.iter().copied());
+    if !extra.stdin.is_empty() {
+        command.stdin(Stdio::piped());
+    }
+    let mut git = spawn_alone(&mut command).context("cannot run git")?;
+    let stdin = git.stdin.take();
+    let feed = async {
+        if let Some(mut stdin) = stdin {
+            // A git that fails stops reading; its exit status and what it said tell why.
+            let _ = stdin.write_all(extra.stdin).await;
+        }
+    };
+    let both = async { tokio::join!(feed, git.wait_with_output()).1 };
+    match tokio::time::timeout(extra.limit, both).await {
         Ok(output) => output.context("cannot run git"),
-        Err(_) => Err(too_slow(args, limit)),
+        Err(_) => Err(too_slow(args, extra.limit)),
     }
 }
 
 fn start(folder: &Path, args: &[&str]) -> anyhow::Result<Child> {
+    spawn_alone(&mut command(folder, args)).context("cannot run git")
+}
+
+fn command(folder: &Path, args: &[&str]) -> tokio::process::Command {
     let mut git = tokio::process::Command::new("git");
     git.arg("-C")
         .arg(folder)
@@ -126,11 +200,26 @@ fn start(folder: &Path, args: &[&str]) -> anyhow::Result<Child> {
         .kill_on_drop(true);
     #[cfg(windows)]
     git.creation_flags(CREATE_NO_WINDOW);
-    spawn_alone(&mut git).context("cannot run git")
+    git
 }
 
 fn too_slow(args: &[&str], limit: Duration) -> anyhow::Error {
-    anyhow::anyhow!("git {} took longer than {limit:?}", args.join(" "))
+    anyhow::anyhow!("git {} took longer than {limit:?}", subcommand(args))
+}
+
+/// Of a command that may hold a password, as an `origin` address can, only what is safe to log.
+fn subcommand<'a>(args: &[&'a str]) -> &'a str {
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match *arg {
+            "-c" => {
+                args.next();
+            }
+            option if option.starts_with('-') => {}
+            name => return name,
+        }
+    }
+    ""
 }
 
 /// What git printed; fails when git does.
@@ -167,9 +256,10 @@ pub(crate) async fn run_up_to(
         let status = git.wait().await?;
         io::Result::Ok((printed, more, status, said))
     };
-    let (mut printed, more, status, said) = tokio::time::timeout(GIT_TIMEOUT, read)
+    let limit = usual_limit();
+    let (mut printed, more, status, said) = tokio::time::timeout(limit, read)
         .await
-        .map_err(|_| too_slow(args, GIT_TIMEOUT))?
+        .map_err(|_| too_slow(args, limit))?
         .context("cannot run git")?;
     if more {
         printed.truncate(max);
@@ -179,7 +269,7 @@ pub(crate) async fn run_up_to(
     Ok((printed, more))
 }
 
-fn succeeded(
+pub(crate) fn succeeded(
     folder: &Path,
     args: &[&str],
     status: ExitStatus,
@@ -188,7 +278,7 @@ fn succeeded(
     anyhow::ensure!(
         status.success(),
         "git {} failed in {}: {}",
-        args.join(" "),
+        subcommand(args),
         folder.display(),
         String::from_utf8_lossy(stderr).trim()
     );
@@ -218,6 +308,88 @@ fn parse_github_url(url: &str) -> Option<GithubRepo> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_ref_name_is_what_git_takes_for_one() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, is) in [
+            ("main", true),
+            ("origin/main", true),
+            ("feature/a-b_c.d", true),
+            ("0123456789abcdef0123456789abcdef01234567", true),
+            ("ünïcode", true),
+            ("a@b", true),
+            ("", false),
+            ("-x", false),
+            ("--fork-point", false),
+            ("a b", false),
+            ("a..b", false),
+            ("a~1", false),
+            ("a^", false),
+            ("a:b", false),
+            ("a?", false),
+            ("a*", false),
+            ("a[b", false),
+            ("a\\b", false),
+            ("a\tb", false),
+            ("a\u{7f}", false),
+            ("@", false),
+            ("a@{1}", false),
+            ("/a", false),
+            ("a/", false),
+            ("a//b", false),
+            (".a", false),
+            ("a/.b", false),
+            ("a.lock", false),
+            ("a.lock/b", false),
+            ("a.", false),
+        ] {
+            assert_eq!(is_ref_name(name), is, "{name:?}");
+            let args = ["check-ref-format", "--allow-onelevel", name];
+            let said = output(dir.path(), &args).await.unwrap();
+            assert_eq!(said.status.success(), is, "git and {name:?}");
+        }
+    }
+
+    #[test]
+    fn a_slow_git_does_not_repeat_its_arguments() {
+        let url = "https://me:secret@example.com/app.git";
+        let args = [
+            "-c",
+            "a.b=c",
+            "--attr-source=x",
+            "config",
+            "remote.origin.url",
+            url,
+        ];
+        let said = too_slow(&args, GIT_TIMEOUT).to_string();
+        assert_eq!(said, "git config took longer than 10s");
+    }
+
+    #[tokio::test]
+    async fn a_limit_reaches_every_git_run_within_it() {
+        let here = std::env::temp_dir();
+        let run = async || run(&here, &["--version"]).await;
+        let slow = with_limit(Duration::ZERO, run()).await.unwrap_err();
+        assert!(slow.to_string().contains("took longer than"), "{slow}");
+        assert!(run().await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_failing_git_says_why_without_its_arguments() {
+        let here = std::env::temp_dir();
+        let args = [
+            "config",
+            "--file",
+            "none",
+            "--bad",
+            "https://me:secret@example.com",
+        ];
+        let said = run(&here, &args).await.unwrap_err().to_string();
+        assert!(said.starts_with("git config failed in "), "{said}");
+        assert!(said.contains("unknown option"), "{said}");
+        assert!(!said.contains("secret"), "{said}");
+    }
 
     #[test]
     fn github_remote_urls_parse() {

@@ -134,6 +134,12 @@ pub(crate) fn new_id() -> String {
     uuid::Uuid::now_v7().to_string()
 }
 
+/// Whether `new_id` could have made this. In upper case it would name the same file on Windows
+/// while being another id to the database.
+pub(crate) fn is_id(id: &str) -> bool {
+    uuid::Uuid::try_parse(id).is_ok_and(|uuid| uuid.hyphenated().to_string() == id)
+}
+
 /// The lists the sidebar orders, each by a position column of its own.
 #[derive(Clone, Copy)]
 pub(crate) enum Ordered {

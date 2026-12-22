@@ -69,7 +69,7 @@ async fn a_kill_loses_what_waited_and_the_resumed_turn_takes_messages() {
     input.send(Input::Kill).await.unwrap();
     while output.recv().await.is_some() {}
 
-    start.resume = Some("conversation".into());
+    start.resume = Some("0197f3c2-5f0e-7d11-9c1a-3b6f0d2e4a55".into());
     start.continue_interrupted = true;
     let Running {
         input, mut output, ..

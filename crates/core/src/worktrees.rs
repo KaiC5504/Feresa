@@ -280,7 +280,7 @@ async fn catch_up(repo: &Path, branch: &str) -> anyhow::Result<bool> {
     Ok(true)
 }
 
-async fn is_ancestor(repo: &Path, ancestor: &str, of: &str) -> anyhow::Result<bool> {
+pub(crate) async fn is_ancestor(repo: &Path, ancestor: &str, of: &str) -> anyhow::Result<bool> {
     let output = git::output(repo, &["merge-base", "--is-ancestor", ancestor, of]).await?;
     match output.status.code() {
         Some(0) => Ok(true),
@@ -292,12 +292,12 @@ async fn is_ancestor(repo: &Path, ancestor: &str, of: &str) -> anyhow::Result<bo
     }
 }
 
-async fn rev(repo: &Path, name: &str) -> anyhow::Result<String> {
+pub(crate) async fn rev(repo: &Path, name: &str) -> anyhow::Result<String> {
     let out = git::run(repo, &["rev-parse", "--verify", name]).await?;
     Ok(String::from_utf8_lossy(&out).trim().to_owned())
 }
 
-fn worktrees_root(repo: &Path) -> anyhow::Result<PathBuf> {
+pub(crate) fn worktrees_root(repo: &Path) -> anyhow::Result<PathBuf> {
     let name = repo.file_name().context("the project folder has no name")?;
     Ok(repo
         .parent()
@@ -306,17 +306,22 @@ fn worktrees_root(repo: &Path) -> anyhow::Result<PathBuf> {
         .join(name))
 }
 
-fn path_text(path: &Path) -> anyhow::Result<&str> {
+pub(crate) fn path_text(path: &Path) -> anyhow::Result<&str> {
     path.to_str()
         .context("the worktree folder is not valid text")
 }
 
 /// `name`, or `name-2` and on, whichever is neither a branch nor a folder yet.
-async fn free_branch(repo: &Path, root: &Path, name: &str) -> anyhow::Result<(String, PathBuf)> {
+pub(crate) async fn free_branch(
+    repo: &Path,
+    root: &Path,
+    name: &str,
+) -> anyhow::Result<(String, PathBuf)> {
+    let name = outside_others(&branches(repo).await?, name);
     for n in 1.. {
-        let branch = numbered(name, n);
+        let branch = numbered(&name, n);
         let path = root.join(branch.replace('/', "-"));
-        if path.exists() || branch_exists(repo, &branch).await? {
+        if path.exists() || name_taken(repo, &branch).await? {
             continue;
         }
         return Ok((branch, path));
@@ -324,7 +329,82 @@ async fn free_branch(repo: &Path, root: &Path, name: &str) -> anyhow::Result<(St
     unreachable!("the numbered names never run out")
 }
 
-fn free_folder(root: &Path, branch: &str) -> PathBuf {
+/// `free_branch` for a folder that is there already. `besides` is the branch that gets the name,
+/// which is not in its own way.
+pub(crate) async fn free_name(
+    repo: &Path,
+    name: &str,
+    besides: Option<&str>,
+) -> anyhow::Result<String> {
+    let mut others = branches(repo).await?;
+    others.retain(|branch| Some(branch.as_str()) != besides);
+    let name = outside_others(&others, name);
+    for n in 1.. {
+        let branch = numbered(&name, n);
+        if !taken(&others, &branch) {
+            return Ok(branch);
+        }
+    }
+    unreachable!("the numbered names never run out")
+}
+
+/// `topic-a` for `topic/a` where there is a branch `topic`, which leaves no room for branches
+/// under it.
+fn outside_others(branches: &[String], name: &str) -> String {
+    let mut name = name.to_owned();
+    while let Some((slash, _)) = name.match_indices('/').find(|(slash, _)| {
+        let above = name[..*slash].to_lowercase();
+        branches.iter().any(|branch| branch.to_lowercase() == above)
+    }) {
+        name.replace_range(slash..=slash, "-");
+    }
+    name
+}
+
+/// Whether a new branch of this name would meet one already there. Windows keeps a branch in a
+/// file of its name, so `fix` and `Fix` are one branch there, and `fix` cannot sit beside
+/// `fix/a`.
+async fn name_taken(repo: &Path, name: &str) -> anyhow::Result<bool> {
+    Ok(taken(&branches(repo).await?, name))
+}
+
+fn taken(branches: &[String], name: &str) -> bool {
+    let name = name.to_lowercase();
+    let under = format!("{name}/");
+    branches.iter().any(|branch| {
+        let branch = branch.to_lowercase();
+        branch == name || branch.starts_with(&under)
+    })
+}
+
+/// Where files go by any spelling, `git switch TOPIC` is on the branch `topic` and says `TOPIC`.
+pub(crate) async fn spelling(repo: &Path) -> anyhow::Result<fn(&str, &str) -> bool> {
+    let args = ["config", "--type=bool", "core.ignorecase"];
+    let said = git::output(repo, &args).await?;
+    // Exits 1 when it is not set.
+    if said.status.code() != Some(1) {
+        git::succeeded(repo, &args, said.status, &said.stderr)?;
+    }
+    Ok(if said.stdout.trim_ascii() == b"true" {
+        |a, b| a.to_lowercase() == b.to_lowercase()
+    } else {
+        |a, b| a == b
+    })
+}
+
+pub(crate) async fn branches(repo: &Path) -> anyhow::Result<Vec<String>> {
+    let names = git::run(
+        repo,
+        &["for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads"],
+    )
+    .await?;
+    Ok(String::from_utf8_lossy(&names)
+        .lines()
+        .map(str::to_owned)
+        .collect())
+}
+
+pub(crate) fn free_folder(root: &Path, branch: &str) -> PathBuf {
     let name = branch.replace('/', "-");
     (1..)
         .map(|n| root.join(numbered(&name, n)))
@@ -332,12 +412,13 @@ fn free_folder(root: &Path, branch: &str) -> PathBuf {
         .expect("the numbered names never run out")
 }
 
-async fn checked_out(repo: &Path, branch: &str) -> anyhow::Result<bool> {
+pub(crate) async fn checked_out(repo: &Path, branch: &str) -> anyhow::Result<bool> {
     let list = git::run(repo, &["worktree", "list", "--porcelain"]).await?;
-    let wanted = format!("branch refs/heads/{branch}");
+    let same = spelling(repo).await?;
     Ok(String::from_utf8_lossy(&list)
         .lines()
-        .any(|line| line.trim_end() == wanted))
+        .filter_map(|line| line.trim_end().strip_prefix("branch refs/heads/"))
+        .any(|used| same(used, branch)))
 }
 
 async fn fetch(repo: &Path, specs: &[String]) -> anyhow::Result<()> {
@@ -392,30 +473,37 @@ async fn remote_branch_missing(repo: &Path, branch: &str) -> Option<bool> {
 /// `origin`'s default branch, fetched first; the current branch when there is no `origin`.
 async fn base(repo: &Path) -> anyhow::Result<String> {
     let origin = git::output(repo, &["remote", "get-url", "origin"]).await?;
-    if origin.status.success() {
-        let head = git::output(
-            repo,
-            &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
-        )
-        .await?;
-        if head.status.success() {
-            let remote_head = String::from_utf8_lossy(&head.stdout).trim().to_owned();
-            let branch = remote_head.strip_prefix("origin/").unwrap_or(&remote_head);
-            // A failed fetch leaves the local copy of the remote branch, which is still a base.
-            match git::output_within(repo, &["fetch", "origin", branch], FETCH_TIMEOUT).await {
-                Ok(fetch) if fetch.status.success() => {}
-                Ok(fetch) => tracing::info!(
-                    "fetching {branch} failed: {}",
-                    String::from_utf8_lossy(&fetch.stderr).trim()
-                ),
-                Err(err) => tracing::info!("{err:#}"),
-            }
-            return Ok(remote_head);
+    if origin.status.success()
+        && let Some(remote_head) = origin_head(repo).await?
+    {
+        let branch = remote_head.strip_prefix("origin/").unwrap_or(&remote_head);
+        // A failed fetch leaves the local copy of the remote branch, which is still a base.
+        match git::output_within(repo, &["fetch", "origin", branch], FETCH_TIMEOUT).await {
+            Ok(fetch) if fetch.status.success() => {}
+            Ok(fetch) => tracing::info!(
+                "fetching {branch} failed: {}",
+                String::from_utf8_lossy(&fetch.stderr).trim()
+            ),
+            Err(err) => tracing::info!("{err:#}"),
         }
+        return Ok(remote_head);
     }
     git::current_branch(repo)
         .await
         .context("the project folder has no current branch")
+}
+
+/// `origin`'s default branch as last fetched, such as `origin/main`.
+pub(crate) async fn origin_head(repo: &Path) -> anyhow::Result<Option<String>> {
+    let head = git::output(
+        repo,
+        &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+    )
+    .await?;
+    Ok(head
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&head.stdout).trim().to_owned()))
 }
 
 /// The standard library cannot read the machine's time zone; SQLite's `localtime` asks the C
@@ -627,7 +715,7 @@ fn project_of(folder: &Path) -> Option<PathBuf> {
     Some(worktrees.parent()?.join(name))
 }
 
-async fn listed(repo: &Path, folder: &Path) -> anyhow::Result<bool> {
+pub(crate) async fn listed(repo: &Path, folder: &Path) -> anyhow::Result<bool> {
     let list = git::run(repo, &["worktree", "list", "--porcelain"]).await?;
     let wanted = path_key(folder);
     Ok(String::from_utf8_lossy(&list)
@@ -638,7 +726,7 @@ async fn listed(repo: &Path, folder: &Path) -> anyhow::Result<bool> {
 
 /// Git writes `/` and may spell a folder otherwise than it was given; Windows paths ignore
 /// case.
-fn path_key(path: &Path) -> String {
+pub(crate) fn path_key(path: &Path) -> String {
     let path = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     path.to_string_lossy()
         .replace('\\', "/")
@@ -646,7 +734,7 @@ fn path_key(path: &Path) -> String {
         .to_lowercase()
 }
 
-async fn commit_exists(repo: &Path, name: &str) -> anyhow::Result<bool> {
+pub(crate) async fn commit_exists(repo: &Path, name: &str) -> anyhow::Result<bool> {
     let commit = format!("{name}^{{commit}}");
     let output = git::output(repo, &["rev-parse", "--verify", "--quiet", &commit]).await?;
     Ok(output.status.success())
@@ -656,7 +744,7 @@ async fn commit_exists(repo: &Path, name: &str) -> anyhow::Result<bool> {
 /// working in. A process that ended a moment ago can still hold the folder, so removal is
 /// tried again for a short while; once git has let go of the worktree but not the folder,
 /// only the folder is left to delete.
-async fn remove_worktree(repo: &Path, folder: &Path, force: bool) -> anyhow::Result<()> {
+pub(crate) async fn remove_worktree(repo: &Path, folder: &Path, force: bool) -> anyhow::Result<()> {
     const ATTEMPTS: u32 = 10;
     let path = folder.to_string_lossy();
     let mut args = vec!["worktree", "remove"];
@@ -681,7 +769,7 @@ async fn remove_worktree(repo: &Path, folder: &Path, force: bool) -> anyhow::Res
 
 /// Deletes what is left of a worktree folder git has already let go of; only ever a folder
 /// under `.feresa-worktrees`.
-async fn delete_leftover(folder: &Path) -> anyhow::Result<()> {
+pub(crate) async fn delete_leftover(folder: &Path) -> anyhow::Result<()> {
     const ATTEMPTS: u32 = 10;
     anyhow::ensure!(
         project_of(folder).is_some(),

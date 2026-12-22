@@ -124,6 +124,28 @@ pub fn create(
     finish(tx, thread, &before, false).map(Some)
 }
 
+/// Adds a thread that has its id already.
+pub(crate) fn insert(db: &Connection, thread: &Thread, resumable: bool) -> anyhow::Result<()> {
+    db.execute(
+        "INSERT INTO threads (id, session_id, agent, title, status, unread, agent_session_id,
+             created_ms, updated_ms, resumable)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![
+            thread.id.0,
+            thread.session_id.0,
+            sql_name(&thread.agent)?,
+            thread.title,
+            sql_name(&thread.status)?,
+            thread.unread,
+            thread.agent_session_id,
+            thread.created_ms,
+            thread.updated_ms,
+            resumable
+        ],
+    )?;
+    Ok(())
+}
+
 /// `None` when there is no such thread.
 pub fn rename(
     db: &mut Connection,
@@ -225,6 +247,18 @@ pub fn set_unread(
     )?;
     let thread = get(&tx, id)?.context("a thread vanished while its unread mark changed")?;
     finish(tx, thread, &before, false).map(Some)
+}
+
+/// The chats that go on from this conversation of their agent.
+pub(crate) fn of_conversation(
+    db: &Connection,
+    agent_session_id: &str,
+) -> anyhow::Result<Vec<Thread>> {
+    let mut statement = db.prepare_cached(&format!("{SELECT} WHERE agent_session_id = ?1"))?;
+    let threads = statement
+        .query_map([agent_session_id], from_row)?
+        .collect::<Result<_, _>>()?;
+    Ok(threads)
 }
 
 pub fn set_agent_session(

@@ -322,7 +322,7 @@ async fn save_all(terms: Vec<Arc<Term>>) {
 }
 
 /// `pwsh.exe` from PATH, else Windows PowerShell.
-fn shell_program() -> String {
+pub(crate) fn shell_program() -> String {
     ["pwsh.exe", "powershell.exe"]
         .into_iter()
         .find_map(on_path)

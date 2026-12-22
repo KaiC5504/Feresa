@@ -88,36 +88,47 @@ pub fn save(
     rows: &[Row],
     agent: Option<(&str, Position)>,
 ) -> anyhow::Result<()> {
+    let tx = db.transaction()?;
+    save_in(&tx, thread_id, seq, meta_json, rows, agent)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// `save` as part of a caller's transaction.
+pub fn save_in(
+    db: &Connection,
+    thread_id: &ThreadId,
+    seq: u64,
+    meta_json: &str,
+    rows: &[Row],
+    agent: Option<(&str, Position)>,
+) -> anyhow::Result<()> {
     let (key, position) = agent.unzip();
     let position = position.unwrap_or_default();
-    let tx = db.transaction()?;
-    {
-        let mut upsert = tx.prepare_cached(
-            "INSERT INTO items (thread_id, item_id, pos, json) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT (thread_id, item_id) DO UPDATE SET pos = excluded.pos, json = excluded.json",
-        )?;
-        for row in rows {
-            upsert.execute(params![thread_id.0, row.item_id, row.pos, row.json])?;
-        }
-        tx.execute(
-            "INSERT INTO thread_state
-                (thread_id, seq, meta_json, agent_key, tape_seq, tape_out, tape_writes)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-             ON CONFLICT (thread_id) DO UPDATE SET seq = excluded.seq,
-                meta_json = excluded.meta_json, agent_key = excluded.agent_key,
-                tape_seq = excluded.tape_seq, tape_out = excluded.tape_out,
-                tape_writes = excluded.tape_writes",
-            params![
-                thread_id.0,
-                i64::try_from(seq)?,
-                meta_json,
-                key,
-                i64::try_from(position.seq)?,
-                i64::try_from(position.out_bytes)?,
-                i64::try_from(position.writes)?,
-            ],
-        )?;
+    let mut upsert = db.prepare_cached(
+        "INSERT INTO items (thread_id, item_id, pos, json) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (thread_id, item_id) DO UPDATE SET pos = excluded.pos, json = excluded.json",
+    )?;
+    for row in rows {
+        upsert.execute(params![thread_id.0, row.item_id, row.pos, row.json])?;
     }
-    tx.commit()?;
+    db.execute(
+        "INSERT INTO thread_state
+            (thread_id, seq, meta_json, agent_key, tape_seq, tape_out, tape_writes)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT (thread_id) DO UPDATE SET seq = excluded.seq,
+            meta_json = excluded.meta_json, agent_key = excluded.agent_key,
+            tape_seq = excluded.tape_seq, tape_out = excluded.tape_out,
+            tape_writes = excluded.tape_writes",
+        params![
+            thread_id.0,
+            i64::try_from(seq)?,
+            meta_json,
+            key,
+            i64::try_from(position.seq)?,
+            i64::try_from(position.out_bytes)?,
+            i64::try_from(position.writes)?,
+        ],
+    )?;
     Ok(())
 }
