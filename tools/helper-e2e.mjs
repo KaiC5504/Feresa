@@ -23,7 +23,7 @@
 // It only ever stops processes it started, by pid.
 
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -33,6 +33,7 @@ import {
   childrenOf,
   cleanUp,
   clickUpdate,
+  Core,
   coreFile,
   freePort,
   helperFile,
@@ -57,8 +58,6 @@ const FIRST_WORD_NOISE_MS = 5;
 const COUNT_TO = 300;
 const FAKE = join(BUILT, "feresa-fake-claude.exe");
 const GAP_MESSAGE = "sent in the gap";
-const METHODS = join(repo, "apps", "desktop", "src", "protocol", "methods.ts");
-const PROTOCOL_VERSION = Number(readFileSync(METHODS, "utf8").match(/PROTOCOL_VERSION = (\d+);/)[1]);
 const LOOP = "for ($i=0;;$i++){ $i; Start-Sleep -m 50 }";
 
 const option = (name) => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : undefined);
@@ -83,59 +82,6 @@ const median = (values) => {
   const mid = sorted.length >> 1;
   return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 };
-
-/** A connection to the core as a native client: requests, and the events it is sent. */
-class Core {
-  static async open(layout) {
-    const { port, token } = coreFile(layout);
-    const core = new Core(new WebSocket(`ws://127.0.0.1:${port}`, ["feresa.v1", `feresa.token.${token}`]));
-    await new Promise((done, failed) => {
-      core.ws.addEventListener("open", done, { once: true });
-      core.ws.addEventListener("error", () => failed(new Error("the core refused the connection")), { once: true });
-    });
-    await core.request("hello", { protocol_version: PROTOCOL_VERSION, client: "helper-e2e" });
-    return core;
-  }
-
-  constructor(ws) {
-    this.ws = ws;
-    this.next = 1;
-    this.pending = new Map();
-    this.handlers = new Map();
-    ws.addEventListener("message", (event) => {
-      const frame = JSON.parse(String(event.data));
-      if ("event" in frame) {
-        for (const handler of this.handlers.get(frame.event) ?? []) handler(frame.data);
-        return;
-      }
-      const waiting = this.pending.get(frame.id);
-      this.pending.delete(frame.id);
-      if ("error" in frame) waiting?.failed(new Error(`${frame.error.code}: ${frame.error.message}`));
-      else waiting?.done(frame.result);
-    });
-    ws.addEventListener("close", () => {
-      for (const waiting of this.pending.values()) waiting.failed(new Error("the connection to the core closed"));
-      this.pending.clear();
-    });
-  }
-
-  request(method, params) {
-    const id = this.next++;
-    return new Promise((done, failed) => {
-      this.pending.set(id, { done, failed });
-      this.ws.send(JSON.stringify({ id, method, params }));
-    });
-  }
-
-  on(event, handler) {
-    if (!this.handlers.has(event)) this.handlers.set(event, new Set());
-    this.handlers.get(event).add(handler);
-  }
-
-  close() {
-    this.ws.close();
-  }
-}
 
 /** The core again after it changed, once its core.json names a running core other than `before`. */
 async function reopen(layout, before) {

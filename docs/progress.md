@@ -4,11 +4,12 @@ How to build, run, update and check Feresa, and what is next. What the owner dec
 
 ## Where it stands
 
-Everything is on `main`: stage 1 (Claude chat), stage 2 (sessions, worktrees, terminals, changes, right panel, in-app update), stage 3 (GitHub) and the agent helper, plus the work since: starting several issues at once, the fin icon, the stars, a session's pull request and Claude writing issues. Window protocol 4, database schema 9.
+Everything is on `main`: stage 1 (Claude chat), stage 2 (sessions, worktrees, terminals, changes, right panel, in-app update), stage 3 (GitHub) and the agent helper, plus the work since: starting several issues at once, the fin icon, the stars, a session's pull request, Claude writing issues, and moving a session to another device. Window protocol 5, database schema 10.
 
 - Every GitHub call goes through the installed `gh`; `FERESA_GH_EXE` names another program. Tests use a fake `gh` and never post to GitHub.
 - Each Claude chat starts `feresa-core mcp --data-dir <dir> --thread <id>` as its MCP server, which calls the core over its socket per call.
 - The fake claude answers `draft an issue` by drafting "Fake issue" through that server, and `propose a batch` by proposing issues 1 and 2 as a card.
+- Debug cores with `FERESA_LINK_LOOPBACK=1` pair and move sessions on 127.0.0.1 only. Without it the first Pair a device opens the network and Windows asks about the firewall, so every check sets it.
 - The New issue page's Write runs `claude -p` in the project's folder with tools that only read (decisions §12); the fake claude answers it with "Fake issue from a description", and a description with `bill an api key` shows the refusal of a run that is not on the subscription. A first message with `bill an api key` gets no title from the fake (the core's log says why) and keeps its cut first message.
 
 Not built yet: Codex, settings, app tabs, the iPhone app.
@@ -42,6 +43,19 @@ Good to know:
 - `FERESA_DATA_DIR` points the app at another data folder. `FERESA_NO_FOCUS=1` opens the window without taking focus (used by tests).
 - Debug builds talk to `feresa-fake-claude.exe` beside the core, not Claude Code: it answers from a script, with no account, no network and no tokens (`cargo build -p feresa-agents --bin feresa-fake-claude`). `FERESA_CLAUDE_EXE` names another program, or `real` for Claude Code itself. Release builds always use Claude Code.
 - The core backs up its database into `%LOCALAPPDATA%\Feresa Backups` (`Feresa Dev Backups` for the dev app), beside the data folder, and puts the newest good backup back when `feresa.db` is missing (`docs/decisions.md` §13). `FERESA_BACKUP_DIR` points the backups at another folder.
+
+## Moving between devices
+
+What moves and what does not is in `docs/decisions.md` §19. Both devices need the same build of Feresa, and Claude Code installed and signed in there.
+
+1. **Set the Wi-Fi to Private on both**: Windows Settings, Network & internet, Wi-Fi, the network's properties, Private network. On a Public one Windows hides the devices from each other.
+2. **Pair them once**: press the devices icon at the foot of the sidebar, then **Pair a device**, on both within two minutes. The first time, Windows asks whether Feresa may use the network: tick private networks and allow it. When it was refused, Windows Security, Firewall & network protection, "Allow an app through firewall" lists `feresa-core.exe`; tick Private there.
+3. Pick the other device on one of them, check that both show the same six digits, and confirm on both.
+4. When it does not show up, check steps 1 and 2 on both devices, then type the address the other one's Devices page shows. Some routers keep Wi-Fi devices apart ("AP isolation", "guest network"); then the two cannot talk.
+
+To move a session, tell its Claude "move to the laptop", or right-click it and pick **Move to…**. Leave this device on until the card says it can be shut down.
+
+A device's key is `device.key` in its data folder. Without that file the core opens nothing on the network; deleting it means pairing again. What a move sends or receives waits in `outgoing` and `incoming` in the data folder and goes when the move ends.
 
 ## Checks
 
@@ -96,6 +110,7 @@ Each running program is renamed to `.old.exe` and the new one moved into its pla
 ## What is next
 
 1. **The owner's hand checks**, where not done yet.
+   - The PC and the laptop on the home Wi-Fi (§19): pair them, with the firewall question; move a scratch project with real Claude Code; shut the PC down once the card says so, and see the laptop carry on; move it back. While connected, look at the core's UDP traffic (Resource Monitor, Network): every remote address must be on the local network. If the Wi-Fi keeps the two apart, the relay on the VPS is next.
    - `npm run smoke` with the Feresa window closed (it refuses while one is open).
    - A message from the phone through Remote Control.
    - The real tray icon and Windows notifications, and the tray and taskbar fin turning white and back when the taskbar is switched to dark and light in Settings, Personalization, Colors (decisions §7), with Feresa pinned to the taskbar and not pinned.
