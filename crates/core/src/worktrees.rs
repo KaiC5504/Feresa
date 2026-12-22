@@ -317,8 +317,9 @@ pub(crate) async fn free_branch(
     root: &Path,
     name: &str,
 ) -> anyhow::Result<(String, PathBuf)> {
+    let name = outside_others(&branches(repo).await?, name);
     for n in 1.. {
-        let branch = numbered(name, n);
+        let branch = numbered(&name, n);
         let path = root.join(branch.replace('/', "-"));
         if path.exists() || name_taken(repo, &branch).await? {
             continue;
@@ -326,6 +327,19 @@ pub(crate) async fn free_branch(
         return Ok((branch, path));
     }
     unreachable!("the numbered names never run out")
+}
+
+/// `topic-a` for `topic/a` where there is a branch `topic`, which leaves no room for branches
+/// under it.
+fn outside_others(branches: &[String], name: &str) -> String {
+    let mut name = name.to_owned();
+    while let Some((slash, _)) = name.match_indices('/').find(|(slash, _)| {
+        let above = name[..*slash].to_lowercase();
+        branches.iter().any(|branch| branch.to_lowercase() == above)
+    }) {
+        name.replace_range(slash..=slash, "-");
+    }
+    name
 }
 
 /// Whether a new branch of this name would meet one already there. Windows keeps a branch in a

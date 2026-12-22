@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use feresa_core::moves::work::{
-    Landed, Landing, LandingPlace, Work, WorkUndo, install, install_recording, pack, refuse_reason,
-    saved_as, set_up_project, tips, undo,
+    Landed, Landing, LandingPlace, Undone, Work, WorkUndo, install, install_recording, pack,
+    refuse_reason, saved_as, set_up_project, tips, undo,
 };
 use feresa_protocol::SessionId;
 
@@ -1128,7 +1128,8 @@ async fn undo_leaves_a_folder_the_owner_worked_in() {
     let (last, work, landed) = there_and_worked(&devices, &session, "topic").await;
     write(&landed.folder, "owner.txt", "the owner's\n");
     let before = files(&landed.folder);
-    undo(&landed.undo).await.unwrap();
+    let undone = undo(&landed.undo).await.unwrap();
+    assert_eq!(undone.left, [the_folder(&landed.folder)]);
     assert_eq!(files(&landed.folder), before);
     git(&devices.laptop, &["rev-parse", "--verify", "topic"]);
 
@@ -1138,9 +1139,14 @@ async fn undo_leaves_a_folder_the_owner_worked_in() {
         .unwrap();
     write(&session, "owner.txt", "the owner's\n");
     let before = files(&session);
-    undo(&home.undo).await.unwrap();
+    let undone = undo(&home.undo).await.unwrap();
+    assert_eq!(undone.left, [the_folder(&session)]);
     assert_eq!(files(&session), before);
     assert_eq!(git(&session, &["rev-parse", "HEAD"]), work.head);
+}
+
+fn the_folder(folder: &Path) -> String {
+    format!("the folder {}", folder.display())
 }
 
 /// The record written before the first change is enough to put everything back, however far the
@@ -1179,38 +1185,95 @@ async fn the_first_record_undoes_a_landing_cut_off_at_any_point() {
     let refused = install_recording(&bundle, &work, to, |_| anyhow::bail!("disk full"));
     assert!(refused.await.is_err());
     assert!(before == snapshot(&devices.laptop));
+}
 
-    // An old place, stopped with some files new, some old and one half written.
-    let landed = devices
-        .land(&work, &devices.laptop, new("topic"))
+/// A landing and an undo change the same things in turn, so cut off anywhere they leave the same
+/// mixtures of new and old.
+#[tokio::test]
+async fn a_landing_or_undo_cut_off_in_an_old_place_is_undone() {
+    for cut in ["one file", "the files", "the files and the branch"] {
+        let devices = Devices::new();
+        let session = devices.worktree("topic");
+        write(&session, "here.txt", "here\n");
+        write(&session, "staged.txt", "staged\n");
+        git(&session, &["add", "staged.txt"]);
+        let (last, work, _) = there_and_worked(&devices, &session, "topic").await;
+        let index =
+            PathBuf::from(git(&session, &["rev-parse", "--absolute-git-dir"])).join("index");
+        let before = (files(&session), status(&session));
+        let staged = std::fs::read(&index).unwrap();
+        let (landed, record) =
+            land_recorded(&devices, &work, &devices.pc, back(&session, &last)).await;
+        let there = files(&session);
+        for way_back in [&record, &landed.undo] {
+            for (path, bytes) in &there {
+                write(&session, path, bytes);
+            }
+            let _ = std::fs::remove_file(session.join("here.txt"));
+            let head = if cut == "the files and the branch" {
+                &work.head
+            } else {
+                &last.head
+            };
+            git(&devices.pc, &["update-ref", "refs/heads/topic", head]);
+            std::fs::write(&index, &staged).unwrap();
+            if cut == "one file" {
+                write(&session, "readme.md", "hello\n");
+                write(&session, "here.txt", "here\n");
+                std::fs::remove_file(session.join("there.txt")).unwrap();
+            }
+            let git_dir = index.parent().unwrap();
+            write(git_dir, "feresa-landing", marked(&landed.undo));
+            assert_eq!(undo(way_back).await.unwrap(), Undone::default(), "{cut}");
+            assert_eq!((files(&session), status(&session)), before, "{cut}");
+            assert_eq!(git(&session, &["rev-parse", "topic"]), last.head);
+        }
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_file_another_program_holds_is_never_left_half_way() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 1;
+    let devices = Devices::new();
+    let session = devices.worktree("topic");
+    write(&session, "here.txt", "here\n");
+    let (last, work, _) = there_and_worked(&devices, &session, "topic").await;
+    let before = (files(&session), status(&session));
+    let hold = || {
+        std::fs::File::options()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(session.join("readme.md"))
+            .unwrap()
+    };
+    let held = hold();
+    let refused = devices
+        .land(&work, &devices.pc, back(&session, &last))
+        .await;
+    let said = format!("{:#}", refused.err().unwrap());
+    assert!(said.contains("readme.md"), "{said}");
+    drop(held);
+    assert_eq!((files(&session), status(&session)), before);
+
+    let home = devices
+        .land(&work, &devices.pc, back(&session, &last))
         .await
         .unwrap();
-    write(&landed.folder, "readme.md", "changed there\n");
-    write(&landed.folder, "new-there.txt", "new there\n");
-    std::fs::remove_file(landed.folder.join("loose.txt")).unwrap();
-    commit_all(&landed.folder, "there");
-    let home = devices.send(&landed.folder, &devices.pc).await;
-    let before = (
-        files(&session),
-        status(&session),
-        git(&devices.pc, &["for-each-ref"]),
-    );
-    let mut record = None;
-    let to = Landing {
-        repo: devices.pc.clone(),
-        place: back(&session, &work),
-    };
-    let stopped = install_recording(&bundle, &home, to, |undo| {
-        record = Some(undo.clone());
-        anyhow::bail!("stopped")
-    });
-    assert!(stopped.await.is_err());
-    write(&session, "readme.md", "changed th");
-    write(&session, "new-there.txt", "new there\n");
-    undo(&record.unwrap()).await.unwrap();
-    let after = (files(&session), status(&session));
-    assert_eq!((before.0, before.1), after);
-    assert_eq!(git(&devices.pc, &["rev-parse", "topic"]), work.head);
+    assert_eq!(home.folder, session);
+    let held = hold();
+    assert!(undo(&home.undo).await.is_err());
+    drop(held);
+    assert_eq!(undo(&home.undo).await.unwrap(), Undone::default());
+    assert_eq!((files(&session), status(&session)), before);
+}
+
+/// The mark a landing leaves, which its undo takes away.
+fn marked(undo: &WorkUndo) -> String {
+    let undo = serde_json::to_value(undo).unwrap();
+    let part = |key: &str| undo[key].as_str().unwrap().to_owned();
+    format!("{}\n{}\n", part("id"), part("branch"))
 }
 
 /// The owner can be at work in the old place when the session comes back to it.
@@ -1626,4 +1689,372 @@ async fn a_link_to_a_folder_elsewhere_is_refused() {
     })
     .await;
     names(&reason, &["linked", "link"]);
+}
+
+/// Lands and also hands back the record made before the first change, which is all there is
+/// after a core that died half-way.
+async fn land_recorded(
+    devices: &Devices,
+    work: &Work,
+    repo: &Path,
+    place: LandingPlace,
+) -> (Landed, WorkUndo) {
+    let mut record = None;
+    let to = Landing {
+        repo: repo.to_path_buf(),
+        place,
+    };
+    let landed = install_recording(&devices.bundle(), work, to, |undo| {
+        record = Some(undo.clone());
+        Ok(())
+    })
+    .await
+    .unwrap();
+    (landed, record.unwrap())
+}
+
+#[tokio::test]
+async fn undo_leaves_a_folder_made_where_a_landing_never_began() {
+    let devices = Devices::new();
+    let bundle = devices.bundle();
+    let session = devices.worktree("topic");
+    let work = devices.send(&session, &devices.laptop).await;
+    let mut record = None;
+    let to = Landing {
+        repo: devices.laptop.clone(),
+        place: new("topic"),
+    };
+    let stop = |undo: &WorkUndo| {
+        record = Some(undo.clone());
+        anyhow::bail!("stopped")
+    };
+    assert!(install_recording(&bundle, &work, to, stop).await.is_err());
+    let folder = devices
+        .laptop
+        .parent()
+        .unwrap()
+        .join(".feresa-worktrees/app/topic");
+    write(&folder, "mine.txt", "mine\n");
+    undo(&record.unwrap()).await.unwrap();
+    assert_eq!(files(&folder)["mine.txt"], b"mine\n");
+}
+
+#[tokio::test]
+async fn a_folder_that_appears_while_landing_is_left_alone() {
+    let devices = Devices::new();
+    let bundle = devices.bundle();
+    let session = devices.worktree("topic");
+    let work = devices.send(&session, &devices.laptop).await;
+    let folder = devices
+        .laptop
+        .parent()
+        .unwrap()
+        .join(".feresa-worktrees/app/topic");
+    let to = Landing {
+        repo: devices.laptop.clone(),
+        place: new("topic"),
+    };
+    let appear = |_: &WorkUndo| {
+        write(&folder, "mine.txt", "mine\n");
+        Ok(())
+    };
+    let refused = install_recording(&bundle, &work, to, appear).await;
+    let said = format!("{:#}", refused.err().unwrap());
+    assert!(said.contains("except for the folder"), "{said}");
+    assert_eq!(files(&folder)["mine.txt"], b"mine\n");
+    assert_eq!(git(&devices.laptop, &["branch", "--list", "topic"]), "");
+}
+
+#[tokio::test]
+async fn undo_of_a_cut_off_landing_keeps_what_was_done_in_the_new_worktree() {
+    for (path, text) in [("mine.txt", "a new file\n"), ("readme.md", "an edit\n")] {
+        let devices = Devices::new();
+        let session = devices.worktree("topic");
+        let work = devices.send(&session, &devices.laptop).await;
+        let (landed, record) = land_recorded(&devices, &work, &devices.laptop, new("topic")).await;
+        write(&landed.folder, path, text);
+        undo(&record).await.unwrap();
+        assert_eq!(files(&landed.folder)[path], text.as_bytes());
+        assert_eq!(
+            git(&landed.folder, &["symbolic-ref", "--short", "HEAD"]),
+            "topic"
+        );
+    }
+}
+
+fn with_env_ignored(repo: &Path) {
+    write(repo, "readme.md", "hello\n");
+    write(repo, "other.md", "other\n");
+    write(repo, ".gitignore", "*.env\n");
+}
+
+#[tokio::test]
+async fn undo_keeps_an_ignored_file_made_in_the_new_worktree() {
+    let devices = Devices::with(with_env_ignored, "false", "false");
+    let session = devices.worktree("topic");
+    let (_, landed) = devices.move_new(&session, "topic").await;
+    write(&landed.folder, "my.env", "the owner's\n");
+    undo(&landed.undo).await.unwrap();
+    assert_eq!(files(&landed.folder)["my.env"], b"the owner's\n");
+}
+
+#[tokio::test]
+async fn undo_of_a_cut_off_landing_touches_only_the_landings_files() {
+    let devices = Devices::with(with_env_ignored, "false", "false");
+    let session = devices.worktree("topic");
+    write(&session, "here.txt", "here\n");
+    let (last, work, _) = there_and_worked(&devices, &session, "topic").await;
+    let (_, record) = land_recorded(&devices, &work, &devices.pc, back(&session, &last)).await;
+    write(&session, "other.md", "the owner's\n");
+    write(&session, "mine.txt", "mine\n");
+    write(&session, "there-unsaved.txt", "edited since\n");
+    let undone = undo(&record).await.unwrap();
+    assert_eq!(undone.left.len(), 1);
+    assert!(undone.left[0].ends_with("there-unsaved.txt"));
+    let now = files(&session);
+    assert_eq!(now["other.md"], b"the owner's\n");
+    assert_eq!(now["mine.txt"], b"mine\n");
+    assert_eq!(now["there-unsaved.txt"], b"edited since\n");
+    assert_eq!(now["readme.md"], b"hello\n");
+    assert_eq!(now["here.txt"], b"here\n");
+    assert!(!now.contains_key("there.txt"));
+    assert_eq!(git(&session, &["rev-parse", "HEAD"]), last.head);
+}
+
+#[tokio::test]
+async fn a_second_undo_keeps_what_was_made_since_the_first() {
+    let devices = Devices::with(with_env_ignored, "false", "false");
+    let session = devices.worktree("topic");
+    let (last, landed) = devices.move_new(&session, "topic").await;
+    write(&landed.folder, "my.env", "theirs\n");
+    git(&landed.folder, &["add", "-f", "my.env"]);
+    let work = devices.send(&landed.folder, &devices.pc).await;
+    let home = devices
+        .land(&work, &devices.pc, back(&session, &last))
+        .await
+        .unwrap();
+    assert_eq!(home.folder, session);
+    undo(&home.undo).await.unwrap();
+    assert!(!session.join("my.env").exists());
+    write(&session, "my.env", "the owner's\n");
+    undo(&home.undo).await.unwrap();
+    assert_eq!(files(&session)["my.env"], b"the owner's\n");
+}
+
+#[tokio::test]
+async fn a_second_undo_keeps_a_branch_made_at_the_same_commit() {
+    let devices = Devices::new();
+    let session = devices.worktree("topic");
+    let (last, landed) = devices.move_new(&session, "fresh").await;
+    assert_eq!(undo(&landed.undo).await.unwrap(), Undone::default());
+    git(&devices.laptop, &["branch", "fresh", &last.head]);
+    undo(&landed.undo).await.unwrap();
+    assert_eq!(git(&devices.laptop, &["rev-parse", "fresh"]), last.head);
+}
+
+#[tokio::test]
+async fn undo_keeps_a_new_worktree_the_owner_committed_in() {
+    let devices = Devices::new();
+    let session = devices.worktree("topic");
+    let (_, landed) = devices.move_new(&session, "topic").await;
+    git(
+        &landed.folder,
+        &["commit", "-q", "--allow-empty", "-m", "the owner's"],
+    );
+    let theirs = git(&landed.folder, &["rev-parse", "HEAD"]);
+    undo(&landed.undo).await.unwrap();
+    assert!(landed.folder.join("readme.md").exists());
+    assert_eq!(git(&landed.folder, &["rev-parse", "HEAD"]), theirs);
+}
+
+#[tokio::test]
+async fn moving_back_on_another_branch_leaves_the_old_one() {
+    let devices = Devices::new();
+    let pc = &devices.pc;
+    write(pc, "loose.txt", "loose\n");
+    let (last, there) = devices.move_new(pc, "main-from-pc").await;
+    git(&there.folder, &["switch", "-q", "-c", "feature"]);
+    write(&there.folder, "feature.txt", "feature\n");
+    git(&there.folder, &["add", "feature.txt"]);
+    git(&there.folder, &["commit", "-q", "-m", "feature"]);
+    // Gone, so its absence must not pass for a rename.
+    git(&there.folder, &["branch", "-q", "-D", "main-from-pc"]);
+    let work = devices.send(&there.folder, pc).await;
+    let before = (snapshot(pc), git(pc, &["symbolic-ref", "HEAD"]));
+    let home = devices.land(&work, pc, back(pc, &last)).await.unwrap();
+    assert_eq!(home.folder, *pc);
+    assert_eq!((home.branch.as_str(), home.made_branch), ("feature", true));
+    assert_eq!(git(pc, &["symbolic-ref", "--short", "HEAD"]), "feature");
+    assert_eq!(git(pc, &["rev-parse", "main"]), last.head);
+    same_state(&there.folder, pc);
+    undo(&home.undo).await.unwrap();
+    assert_eq!(git(pc, &["symbolic-ref", "HEAD"]), before.1);
+    let after = snapshot(pc);
+    assert_eq!(
+        (&after.0, &after.1, &after.2),
+        (&before.0.0, &before.0.1, &before.0.2)
+    );
+    assert_eq!(status(pc), ["", "?? loose.txt"]);
+}
+
+#[tokio::test]
+async fn a_branch_renamed_or_rewritten_there_is_still_the_sessions() {
+    let devices = Devices::new();
+    let session = devices.worktree("topic");
+    write(&session, "a.txt", "a\n");
+    commit_all(&session, "a");
+    let (last, there) = devices.move_new(&session, "topic").await;
+    git(&there.folder, &["branch", "-m", "topic", "better-name"]);
+    git(
+        &there.folder,
+        &["commit", "-q", "--amend", "-m", "rewritten"],
+    );
+    let work = devices.send(&there.folder, &devices.pc).await;
+    assert_ne!(work.head, last.head);
+    let before = git(&devices.pc, &["for-each-ref"]);
+    let home = devices
+        .land(&work, &devices.pc, back(&session, &last))
+        .await
+        .unwrap();
+    assert_eq!(
+        (home.folder.as_path(), home.branch.as_str()),
+        (session.as_path(), "topic")
+    );
+    assert_eq!(git(&devices.pc, &["rev-parse", "topic"]), work.head);
+    let kept = ["for-each-ref", "--format=%(objectname)", "refs/feresa/kept"];
+    assert_eq!(git(&devices.pc, &kept), last.head);
+    let edited = files(&session)["a.txt"].clone();
+    write(&session, "a.txt", "the owner's\n");
+    let undone = undo(&home.undo).await.unwrap();
+    assert_eq!(undone.left, [the_folder(&session)]);
+    let names = ["for-each-ref", "--format=%(refname)", "refs/feresa/kept"];
+    assert_eq!(undone.kept, [git(&devices.pc, &names)]);
+    write(&session, "a.txt", edited);
+    assert_eq!(undo(&home.undo).await.unwrap(), Undone::default());
+    assert_eq!(git(&devices.pc, &["for-each-ref"]), before);
+}
+
+/// The mark says which branch a session landed on, so an undone landing must not take the mark
+/// of the one before it along.
+#[tokio::test]
+async fn an_undone_landing_leaves_the_mark_of_the_one_before() {
+    let devices = Devices::new();
+    let (pc, laptop) = (&devices.pc, &devices.laptop);
+    let (first, there) = devices.move_new(pc, "main-from-pc").await;
+    let on_laptop = devices.send(&there.folder, pc).await;
+    let home = devices
+        .land(&on_laptop, pc, back(pc, &first))
+        .await
+        .unwrap();
+    write(pc, "more.txt", "more\n");
+    let on_pc = devices.send(pc, laptop).await;
+    let again = devices
+        .land(&on_pc, laptop, back(&there.folder, &on_laptop))
+        .await
+        .unwrap();
+    assert_eq!(
+        (home.folder, again.folder),
+        (pc.clone(), there.folder.clone())
+    );
+    assert_eq!(undo(&again.undo).await.unwrap(), Undone::default());
+
+    let on_laptop = devices.send(&there.folder, pc).await;
+    let home = devices
+        .land(&on_laptop, pc, back(pc, &on_pc))
+        .await
+        .unwrap();
+    assert_eq!(
+        (home.folder.as_path(), home.branch.as_str()),
+        (pc.as_path(), "main")
+    );
+}
+
+#[tokio::test]
+async fn a_filter_only_one_device_has_costs_no_content() {
+    let devices = Devices::with(
+        |repo| {
+            write(repo, ".gitattributes", "*.nb filter=strip\n");
+            write(repo, "a.nb", "code\n");
+        },
+        "false",
+        "false",
+    );
+    git(
+        &devices.pc,
+        &["config", "filter.strip.clean", "sed /OUTPUT/d"],
+    );
+    write(&devices.pc, "a.nb", "code\nOUTPUT 42\n");
+    assert_eq!(git(&devices.pc, &["diff"]), "");
+    let (_, landed) = devices.move_new(&devices.pc, "main-from-pc").await;
+    assert_eq!(files(&landed.folder)["a.nb"], b"code\nOUTPUT 42\n");
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn undo_puts_the_long_paths_setting_back_only_when_nobody_needs_it() {
+    let devices = Devices::new();
+    let laptop = &devices.laptop;
+    let deep = format!("{}/end.txt", ["a-folder-with-a-long-name"; 12].join("/"));
+    let (one, two) = (devices.worktree("one"), devices.worktree("two"));
+    write(&one, &deep, "one\n");
+    write(&two, &deep, "two\n");
+    let setting = || {
+        let said = git_output(laptop, &["config", "--local", "core.longpaths"]);
+        String::from_utf8(said.stdout).unwrap().trim().to_owned()
+    };
+    git(laptop, &["config", "core.longpaths", "false"]);
+    let (_, first) = devices.move_new(&one, "one").await;
+    assert_eq!(setting(), "true");
+    let (_, second) = devices.move_new(&two, "two").await;
+    undo(&first.undo).await.unwrap();
+    assert_eq!(
+        setting(),
+        "true",
+        "the second worktree's long file needs it"
+    );
+    undo(&second.undo).await.unwrap();
+
+    git(laptop, &["config", "core.longpaths", "false"]);
+    let (_, landed) = devices.move_new(&one, "one").await;
+    undo(&landed.undo).await.unwrap();
+    assert_eq!(setting(), "false");
+}
+
+#[tokio::test]
+async fn a_branch_inside_the_name_of_another_lands_beside_it() {
+    let devices = Devices::new();
+    git(&devices.laptop, &["branch", "topic"]);
+    let session = devices.pc.parent().unwrap().join("nested");
+    git(
+        &devices.pc,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "topic/a",
+            session.to_str().unwrap(),
+        ],
+    );
+    let (_, landed) = devices.move_new(&session, "topic/a").await;
+    assert_eq!(
+        (landed.branch.as_str(), landed.made_branch),
+        ("topic-a", true)
+    );
+}
+
+#[tokio::test]
+async fn a_committed_signing_key_with_changes_is_refused() {
+    for stage in [false, true] {
+        let devices = Devices::with(|repo| write(repo, "test.pem", "public\n"), "true", "false");
+        write(&devices.pc, "test.pem", "public\r\n");
+        assert_eq!(refuse_reason(&devices.pc).await.unwrap(), None);
+        write(&devices.pc, "test.pem", "secret\n");
+        if stage {
+            git(&devices.pc, &["add", "test.pem"]);
+            write(&devices.pc, "test.pem", "public\n");
+        }
+        let reason = refuse_reason(&devices.pc).await.unwrap().unwrap();
+        names(&reason, &["test.pem", "signing key"]);
+    }
 }

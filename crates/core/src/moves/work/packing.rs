@@ -11,11 +11,12 @@ use feresa_protocol::SessionId;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::mark;
 use super::refusals::{is_partial, is_shallow, refuse_reason};
 use super::upstream::{Upstream, upstream_of};
 use super::{
-    LITERALLY, MOVE_REFS, REFRESH, Work, entries, is_object_id, line, nul_list, on_disk, output,
-    paths, refreshed, run, settled, text, trimmed,
+    LITERALLY, MOVE_REFS, REFRESH, Work, entries, files_of, is_object_id, line, nul_list, on_disk,
+    output, paths, refreshed, run, settled, text, tree_of, trimmed,
 };
 use crate::git;
 use crate::worktrees;
@@ -39,6 +40,8 @@ pub(super) struct Notes {
     pub(super) assume_unchanged: Vec<String>,
     pub(super) skip_worktree: Vec<String>,
     pub(super) upstream: Option<Upstream>,
+    /// Whether the session is still on the branch it had landed on; `None` when it never landed.
+    pub(super) same_branch: Option<bool>,
 }
 
 /// The commits a repository has, so a bundle for it can leave them out. None for a shallow or
@@ -79,6 +82,7 @@ pub async fn pack(
     let bench = Bench::new(folder).await?;
     let (trees, mut notes) = bench.trees_and_notes().await?;
     notes.upstream = upstream_of(folder, &branch).await?;
+    notes.same_branch = mark::on_landed_branch(folder, &branch).await?;
     let staged = commit(folder, &trees.staged, &[&head], "What was staged").await?;
     let message = format!(
         "Every file as it was on the disk\n\n{}",
@@ -168,8 +172,8 @@ pub async fn saved_as(folder: &Path, work: &Work) -> anyhow::Result<bool> {
         return Ok(false);
     }
     let was = Trees {
-        staged: worktrees::rev(folder, &format!("{}^{{tree}}", work.staged)).await?,
-        work: worktrees::rev(folder, &format!("{}^{{tree}}", work.work)).await?,
+        staged: tree_of(folder, &work.staged).await?,
+        work: tree_of(folder, &work.work).await?,
     };
     Ok(Bench::new(folder).await?.trees().await? == was)
 }
@@ -181,16 +185,11 @@ pub(super) async fn notes_of(repo: &Path, work: &str) -> anyhow::Result<Notes> {
     serde_json::from_str(notes).context("the work's notes cannot be read")
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum Bytes {
-    AsTheyAre,
-    ByTheOwnersRules,
-}
-
 /// Throwaway indexes over a folder. Each starts from a tree, without the times and sizes a used
 /// index remembers, so git reads every file instead of trusting that nothing changed.
 pub(super) struct Bench<'a> {
-    pub(super) folder: &'a Path,
+    folder: &'a Path,
+    pub(super) git_dir: PathBuf,
     dir: PathBuf,
     /// The empty tree, read in place of every `.gitattributes` so none of them converts a file.
     no_attributes: String,
@@ -202,26 +201,47 @@ impl Drop for Bench<'_> {
     }
 }
 
+/// `raw` runs git so that it takes and gives files byte for byte, `own` by the owner's rules.
+/// With `_in` it works on another folder than the repository's.
 impl<'a> Bench<'a> {
     pub(super) async fn new(folder: &'a Path) -> anyhow::Result<Self> {
         let no_attributes = line(folder, &["hash-object", "-t", "tree", "--stdin"]).await?;
+        let git_dir = line(folder, &["rev-parse", "--absolute-git-dir"]).await?;
         let dir = std::env::temp_dir().join(format!("feresa-move-{}", Uuid::now_v7()));
         std::fs::create_dir(&dir).with_context(|| format!("making {}", dir.display()))?;
         Ok(Self {
             folder,
+            git_dir: git_dir.into(),
             dir,
             no_attributes,
         })
     }
 
-    async fn output(
+    pub(super) async fn own_output(
         &self,
+        folder: &Path,
         index: &str,
-        bytes: Bytes,
         args: &[&str],
         stdin: &[u8],
     ) -> anyhow::Result<Output> {
         let index = self.dir.join(index);
+        let env = [
+            ("GIT_INDEX_FILE", index.as_os_str()),
+            ("GIT_DIR", self.git_dir.as_os_str()),
+            ("GIT_WORK_TREE", folder.as_os_str()),
+            // One warning is recognised by its words.
+            ("LC_ALL", OsStr::new("C")),
+        ];
+        output(folder, args, stdin, &env).await
+    }
+
+    async fn raw_output(
+        &self,
+        folder: &Path,
+        index: &str,
+        args: &[&str],
+        stdin: &[u8],
+    ) -> anyhow::Result<Output> {
         let attributes = format!("--attr-source={}", self.no_attributes);
         let as_they_are = [
             attributes.as_str(),
@@ -232,26 +252,19 @@ impl<'a> Bench<'a> {
             "-c",
             "core.safecrlf=false",
         ];
-        let args = match bytes {
-            Bytes::AsTheyAre => [&as_they_are[..], args].concat(),
-            Bytes::ByTheOwnersRules => args.to_vec(),
-        };
-        let env = [
-            ("GIT_INDEX_FILE", index.as_os_str()),
-            // One warning is recognised by its words.
-            ("LC_ALL", OsStr::new("C")),
-        ];
-        output(self.folder, &args, stdin, &env).await
+        let args = [&as_they_are[..], args].concat();
+        self.own_output(folder, index, &args, stdin).await
     }
 
-    pub(super) async fn raw(
+    pub(super) async fn raw_in(
         &self,
+        folder: &Path,
         index: &str,
         args: &[&str],
         stdin: &[u8],
     ) -> anyhow::Result<Vec<u8>> {
-        let said = self.output(index, Bytes::AsTheyAre, args, stdin).await?;
-        git::succeeded(self.folder, args, said.status, &said.stderr)?;
+        let said = self.raw_output(folder, index, args, stdin).await?;
+        git::succeeded(folder, args, said.status, &said.stderr)?;
         // Git skips a folder it cannot open and still succeeds, which would drop its files.
         let warned = String::from_utf8_lossy(&said.stderr);
         if let Some(line) = warned
@@ -263,9 +276,115 @@ impl<'a> Bench<'a> {
         Ok(said.stdout)
     }
 
-    pub(super) async fn refresh(&self, index: &str, bytes: Bytes) -> anyhow::Result<()> {
-        let said = self.output(index, bytes, REFRESH, &[]).await?;
-        refreshed(self.folder, &said)
+    pub(super) async fn raw(
+        &self,
+        index: &str,
+        args: &[&str],
+        stdin: &[u8],
+    ) -> anyhow::Result<Vec<u8>> {
+        self.raw_in(self.folder, index, args, stdin).await
+    }
+
+    pub(super) async fn own_in(
+        &self,
+        folder: &Path,
+        index: &str,
+        args: &[&str],
+        stdin: &[u8],
+    ) -> anyhow::Result<Vec<u8>> {
+        let said = self.own_output(folder, index, args, stdin).await?;
+        git::succeeded(folder, args, said.status, &said.stderr)?;
+        Ok(said.stdout)
+    }
+
+    /// The files in a folder that differ from an index, by the owner's rules.
+    pub(super) async fn changed_in(
+        &self,
+        folder: &Path,
+        index: &str,
+    ) -> anyhow::Result<Vec<String>> {
+        refreshed(folder, &self.own_output(folder, index, REFRESH, &[]).await?)?;
+        let args = ["diff-files", "--name-only", "-z"];
+        Ok(paths(&self.own_in(folder, index, &args, &[]).await?))
+    }
+
+    pub(super) async fn write_tree(&self, index: &str) -> anyhow::Result<String> {
+        Ok(trimmed(&self.raw(index, &["write-tree"], &[]).await?))
+    }
+
+    /// Writes files of a tree into an empty folder.
+    pub(super) async fn write_into(
+        &self,
+        folder: &Path,
+        tree: &str,
+        files: &[String],
+    ) -> anyhow::Result<()> {
+        if files.is_empty() {
+            return Ok(());
+        }
+        self.raw_in(folder, "out", &["read-tree", tree], &[])
+            .await?;
+        let args = ["checkout-index", "-z", "--stdin"];
+        self.raw_in(folder, "out", &args, &nul_list(files)).await?;
+        Ok(())
+    }
+
+    /// A throwaway folder with these files of a tree.
+    pub(super) async fn folder_of(&self, tree: &str, files: &[String]) -> anyhow::Result<PathBuf> {
+        let folder = self.dir.join(Uuid::now_v7().to_string());
+        std::fs::create_dir(&folder)?;
+        self.write_into(&folder, tree, files).await?;
+        Ok(folder)
+    }
+
+    /// An index file with everything the notes say besides the tree, stamped with this folder's
+    /// files.
+    pub(super) async fn index_of(&self, staged: &str, notes: &Notes) -> anyhow::Result<PathBuf> {
+        const INDEX: &str = "next";
+        self.own_in(self.folder, INDEX, &["read-tree", staged], &[])
+            .await?;
+        refreshed(
+            self.folder,
+            &self.own_output(self.folder, INDEX, REFRESH, &[]).await?,
+        )?;
+        let add = [
+            LITERALLY,
+            "add",
+            "-N",
+            "-f",
+            "--pathspec-from-file=-",
+            "--pathspec-file-nul",
+        ];
+        let marks: [(&[&str], &[String]); 3] = [
+            (&add, &notes.intent_to_add),
+            (
+                &["update-index", "--assume-unchanged", "-z", "--stdin"],
+                &notes.assume_unchanged,
+            ),
+            (
+                &["update-index", "--skip-worktree", "-z", "--stdin"],
+                &notes.skip_worktree,
+            ),
+        ];
+        for (args, files) in marks {
+            if !files.is_empty() {
+                self.own_in(self.folder, INDEX, args, &nul_list(files))
+                    .await?;
+            }
+        }
+        Ok(self.dir.join(INDEX))
+    }
+
+    /// The tree of what is staged.
+    pub(super) async fn staged(&self) -> anyhow::Result<String> {
+        let index = self.git_dir.join("index");
+        match std::fs::copy(&index, self.dir.join("copy")) {
+            Err(err) if err.kind() != ErrorKind::NotFound => {
+                return Err(err).with_context(|| format!("copying {}", index.display()));
+            }
+            _ => {}
+        }
+        self.write_tree("copy").await
     }
 
     pub(super) async fn trees(&self) -> anyhow::Result<Trees> {
@@ -276,13 +395,7 @@ impl<'a> Bench<'a> {
         let (trees, mut notes, absent) = self.read_folder().await?;
         self.raw("owner", &["read-tree", &trees.staged], &[])
             .await?;
-        self.refresh("owner", Bytes::ByTheOwnersRules).await?;
-        let args = ["diff-files", "--name-only", "-z"];
-        let said = self
-            .output("owner", Bytes::ByTheOwnersRules, &args, &[])
-            .await?;
-        git::succeeded(self.folder, &args, said.status, &said.stderr)?;
-        notes.changed = paths(&said.stdout);
+        notes.changed = self.changed_in(self.folder, "owner").await?;
         notes.changed.retain(|path| !absent.contains(path));
         notes.id = Uuid::now_v7().to_string();
         Ok((trees, notes))
@@ -291,22 +404,11 @@ impl<'a> Bench<'a> {
     /// The folder's two trees, what its index says besides them, and the files its index says are
     /// left out of the folder on purpose, as a sparse checkout does.
     async fn read_folder(&self) -> anyhow::Result<(Trees, Notes, HashSet<String>)> {
-        let args = ["rev-parse", "--path-format=absolute", "--git-path", "index"];
-        let index = line(self.folder, &args).await?;
-        match std::fs::copy(&index, self.dir.join("copy")) {
-            Err(err) if err.kind() != ErrorKind::NotFound => {
-                return Err(err).with_context(|| format!("copying {index}"));
-            }
-            _ => {}
-        }
-        let staged = trimmed(&self.raw("copy", &["write-tree"], &[]).await?);
+        let staged = self.staged().await?;
         let listed = self
             .raw("copy", &["ls-files", "-v", "-s", "-z"], &[])
             .await?;
-        let in_tree = ["ls-tree", "-r", "--name-only", "-z", &staged];
-        let in_tree: HashSet<_> = paths(&self.raw("copy", &in_tree, &[]).await?)
-            .into_iter()
-            .collect();
+        let in_tree: HashSet<_> = files_of(self.folder, &staged).await?.into_iter().collect();
 
         let mut notes = Notes::default();
         let mut absent = HashMap::new();
@@ -356,41 +458,18 @@ impl<'a> Bench<'a> {
             )
             .await?;
         }
-        let work = trimmed(&self.raw("work", &["write-tree"], &[]).await?);
+        let work = self.write_tree("work").await?;
         Ok((Trees { staged, work }, notes, absent.into_keys().collect()))
     }
 
-    /// The files of a commit that are not on the disk byte for byte.
-    pub(super) async fn unlike(&self, commit: &str) -> anyhow::Result<Vec<String>> {
-        self.raw("check", &["read-tree", commit], &[]).await?;
-        self.refresh("check", Bytes::AsTheyAre).await?;
-        let said = self
-            .raw("check", &["diff-files", "--name-only", "-z"], &[])
-            .await?;
-        Ok(paths(&said))
-    }
-
-    /// Writes files as a commit has them; one already there only with `over`.
-    pub(super) async fn write_out(
-        &self,
-        commit: &str,
-        files: &[String],
-        over: bool,
-    ) -> anyhow::Result<()> {
-        let files: Vec<_> = files
-            .iter()
-            .filter(|path| over || !on_disk(self.folder, path))
-            .cloned()
-            .collect();
-        if files.is_empty() {
-            return Ok(());
-        }
-        self.raw("out", &["read-tree", commit], &[]).await?;
-        let mut args = vec!["checkout-index", "-z", "--stdin"];
-        if over {
-            args.push("-f");
-        }
-        self.raw("out", &args, &nul_list(&files)).await?;
-        Ok(())
+    /// The files of a tree that are not on the disk byte for byte.
+    pub(super) async fn unlike(&self, tree: &str) -> anyhow::Result<HashSet<String>> {
+        self.raw("check", &["read-tree", tree], &[]).await?;
+        let said = self.raw_output(self.folder, "check", REFRESH, &[]).await?;
+        refreshed(self.folder, &said)?;
+        let args = ["diff-files", "--name-only", "-z"];
+        Ok(paths(&self.raw("check", &args, &[]).await?)
+            .into_iter()
+            .collect())
     }
 }

@@ -1,10 +1,10 @@
 //! What a move cannot carry, told before anything is stopped.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use super::{entries, line, paths, settled};
+use super::{entries, line, on_disk, paths, run, settled};
 use crate::git;
 use crate::moves::is_signing_key;
 use crate::worktrees;
@@ -79,23 +79,57 @@ pub async fn refuse_reason(folder: &Path) -> anyhow::Result<Option<String>> {
             "This project uses Git LFS, and projects with Git LFS cannot be moved.".into(),
         ));
     }
-    let keys: Vec<_> = all
-        .into_iter()
-        .filter(|path| is_signing_key(Path::new(path)))
-        .collect();
-    if !keys.is_empty() {
-        let args = ["ls-tree", "-r", "--name-only", "-z", "HEAD"];
-        let committed: HashSet<_> = paths(&settled(folder, &args).await?).into_iter().collect();
-        if let Some(key) = keys.iter().find(|key| !committed.contains(*key)) {
-            return Ok(Some(format!(
-                "{key} looks like a signing key, which Feresa never sends, and git does not ignore it. Add it to .gitignore, then move."
-            )));
-        }
-    }
-    Ok(None)
+    unsent_key(folder, &all).await
 }
 
-fn unfinished(git_dir: &Path) -> Option<&'static str> {
+/// A signing key that would travel with the work in progress: one git does not ignore, and that
+/// is not as the last commit has it.
+async fn unsent_key(folder: &Path, files: &[String]) -> anyhow::Result<Option<String>> {
+    let mut keys: Vec<_> = files.to_vec();
+    keys.retain(|path| is_signing_key(Path::new(path)));
+    if keys.is_empty() {
+        return Ok(None);
+    }
+    let committed = settled(folder, &["ls-tree", "-r", "-z", "HEAD"]).await?;
+    let committed: HashMap<_, _> = paths(&committed)
+        .into_iter()
+        .filter_map(|entry| {
+            let (about, path) = entry.split_once('\t')?;
+            Some((path.to_owned(), about.rsplit(' ').next()?.to_owned()))
+        })
+        .collect();
+    if let Some(key) = keys.iter().find(|key| !committed.contains_key(*key)) {
+        return Ok(Some(format!(
+            "{key} looks like a signing key, which Feresa never sends, and git does not ignore it. Add it to .gitignore, then move."
+        )));
+    }
+    let same = |path: &String, id: &str| committed.get(path).is_some_and(|it| it == id);
+    let listed = settled(folder, &["ls-files", "-v", "-s", "-z"]).await?;
+    let staged = entries(&listed)
+        .into_iter()
+        .find(|entry| keys.contains(&entry.path) && !same(&entry.path, &entry.id));
+    let mut changed = staged.map(|entry| entry.path);
+    keys.retain(|key| on_disk(folder, key));
+    if changed.is_none() && !keys.is_empty() {
+        // Hashed from the files, since git's own comparison trusts times and sizes.
+        let list: String = keys.iter().map(|key| format!("{key}\n")).collect();
+        let args = ["hash-object", "--stdin-paths"];
+        let ids = run(folder, &args, list.as_bytes(), &[]).await?;
+        let ids = String::from_utf8_lossy(&ids).into_owned();
+        changed = keys
+            .iter()
+            .zip(ids.lines())
+            .find(|(key, id)| !same(key, id))
+            .map(|(key, _)| key.clone());
+    }
+    Ok(changed.map(|key| {
+        format!(
+            "{key} looks like a signing key, which Feresa never sends, and it has changes that are not committed. Take them back or commit them, then move."
+        )
+    }))
+}
+
+pub(super) fn unfinished(git_dir: &Path) -> Option<&'static str> {
     [
         ("MERGE_HEAD", "merge"),
         ("rebase-merge", "rebase"),

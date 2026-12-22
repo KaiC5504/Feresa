@@ -2,27 +2,31 @@
 //! branches hold it: what is staged, and on top of that every file git does not ignore, byte for
 //! byte.
 
+mod arriving;
 mod landing;
+mod mark;
 mod packing;
 mod project;
 mod refusals;
+mod swap;
+mod undoing;
 mod upstream;
 
 use std::ffi::OsStr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::time::Duration;
 
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
-pub use self::landing::{
-    Landed, Landing, LandingPlace, WorkUndo, install, install_recording, undo,
-};
+pub use self::landing::{Landed, Landing, LandingPlace, WorkUndo, install, install_recording};
 pub use self::packing::{pack, saved_as, tips};
 pub use self::project::set_up_project;
 pub use self::refusals::refuse_reason;
+pub use self::undoing::{Undone, undo};
 use crate::git::{self, Extra};
+use crate::worktrees;
 
 /// Hashing, bundling or writing out a large project takes minutes.
 const LONG: Duration = Duration::from_secs(20 * 60);
@@ -131,6 +135,40 @@ async fn run(folder: &Path, args: &[&str], stdin: &[u8], env: Env<'_>) -> anyhow
 
 async fn settled(folder: &Path, args: &[&str]) -> anyhow::Result<Vec<u8>> {
     run(folder, args, &[], &[]).await
+}
+
+async fn common_dir(folder: &Path) -> anyhow::Result<PathBuf> {
+    let args = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+    Ok(line(folder, &args).await?.into())
+}
+
+async fn tree_of(repo: &Path, commit: &str) -> anyhow::Result<String> {
+    worktrees::rev(repo, &format!("{commit}^{{tree}}")).await
+}
+
+async fn files_of(repo: &Path, tree: &str) -> anyhow::Result<Vec<String>> {
+    let args = ["ls-tree", "-r", "--name-only", "-z", tree];
+    Ok(paths(&settled(repo, &args).await?))
+}
+
+/// The files that differ between two trees, each with git's letter for how.
+async fn differences(repo: &Path, from: &str, to: &str) -> anyhow::Result<Vec<(char, String)>> {
+    let args = [
+        "diff-tree",
+        "-r",
+        "-z",
+        "--no-renames",
+        "--name-status",
+        from,
+        to,
+    ];
+    let said = paths(&settled(repo, &args).await?);
+    Ok(said
+        .as_chunks()
+        .0
+        .iter()
+        .map(|[kind, path]| (kind.chars().next().unwrap_or('M'), path.clone()))
+        .collect())
 }
 
 async fn line(folder: &Path, args: &[&str]) -> anyhow::Result<String> {
