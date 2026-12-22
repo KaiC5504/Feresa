@@ -41,6 +41,20 @@ pub(crate) async fn current_branch(folder: &Path) -> Option<String> {
     answer(output(folder, &["rev-parse", "--short", "HEAD"]).await)
 }
 
+/// Whether git would take this as the name of a branch or other ref, by the rules of `git
+/// check-ref-format --allow-onelevel`; a commit's id is one too. It can be no option of git's.
+pub(crate) fn is_ref_name(name: &str) -> bool {
+    let bad = |c: char| c <= ' ' || c == '\u{7f}' || r"~^:?*[\".contains(c);
+    let part = |part: &str| !part.is_empty() && !part.starts_with('.') && !part.ends_with(".lock");
+    name.split('/').all(part)
+        && !name.contains(bad)
+        && !name.contains("..")
+        && !name.contains("@{")
+        && !name.starts_with('-')
+        && !name.ends_with('.')
+        && name != "@"
+}
+
 /// The branch checked out in `folder`; `None` when HEAD is detached or outside a repository.
 pub(crate) async fn branch(folder: &Path) -> Option<String> {
     answer(output(folder, &["symbolic-ref", "--short", "-q", "HEAD"]).await)
@@ -280,6 +294,48 @@ fn parse_github_url(url: &str) -> Option<GithubRepo> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_ref_name_is_what_git_takes_for_one() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, is) in [
+            ("main", true),
+            ("origin/main", true),
+            ("feature/a-b_c.d", true),
+            ("0123456789abcdef0123456789abcdef01234567", true),
+            ("ünïcode", true),
+            ("a@b", true),
+            ("", false),
+            ("-x", false),
+            ("--fork-point", false),
+            ("a b", false),
+            ("a..b", false),
+            ("a~1", false),
+            ("a^", false),
+            ("a:b", false),
+            ("a?", false),
+            ("a*", false),
+            ("a[b", false),
+            ("a\\b", false),
+            ("a\tb", false),
+            ("a\u{7f}", false),
+            ("@", false),
+            ("a@{1}", false),
+            ("/a", false),
+            ("a/", false),
+            ("a//b", false),
+            (".a", false),
+            ("a/.b", false),
+            ("a.lock", false),
+            ("a.lock/b", false),
+            ("a.", false),
+        ] {
+            assert_eq!(is_ref_name(name), is, "{name:?}");
+            let args = ["check-ref-format", "--allow-onelevel", name];
+            let said = output(dir.path(), &args).await.unwrap();
+            assert_eq!(said.status.success(), is, "git and {name:?}");
+        }
+    }
 
     #[test]
     fn a_slow_git_does_not_repeat_its_arguments() {

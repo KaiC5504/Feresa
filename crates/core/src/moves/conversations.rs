@@ -8,6 +8,7 @@ pub use feresa_agents::claude::folder_name;
 use feresa_agents::claude::is_conversation_id;
 
 use super::carried::{self, FilesUndo, Install, Limits, Replaces, is_real_folder};
+use super::records::Cleared;
 
 const NAME: &str = "conversations";
 const TRANSCRIPT: &str = ".jsonl";
@@ -102,8 +103,8 @@ pub fn packed(from: &Path) -> anyhow::Result<Vec<String>> {
 }
 
 /// Puts packed conversations where Claude Code looks for them when it works in `cwd`. Only those
-/// with these ids may land, and what they replace is kept under `aside`. `record` gets the way
-/// back before the first change. Blocks.
+/// of the records' chats may land, and what they replace is kept under `aside`. `record` gets
+/// the way back before the first change. Blocks.
 ///
 /// Claude Code can write to a conversation it only opens, so after starting it to prove that
 /// they resume, take `FilesUndo::as_they_are_now` as the way back.
@@ -111,7 +112,7 @@ pub fn install(
     from: &Path,
     projects_dir: &Path,
     cwd: &Path,
-    ids: &[String],
+    records: &Cleared,
     aside: &Path,
     record: impl FnOnce(&FilesUndo) -> anyhow::Result<()>,
 ) -> anyhow::Result<FilesUndo> {
@@ -129,8 +130,9 @@ pub fn install(
             Some((id, _)) => Some(id),
             None => path.strip_suffix(TRANSCRIPT),
         };
+        let mut chats = records.threads.iter();
         anyhow::ensure!(
-            id.is_some_and(|id| is_conversation_id(id) && ids.iter().any(|known| known == id)),
+            id.is_some() && chats.any(|record| record.thread.agent_session_id.as_deref() == id),
             "{path:?} does not belong to this session"
         );
         Ok(())

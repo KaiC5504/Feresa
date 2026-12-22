@@ -2,6 +2,7 @@
 //! issue drafts, under the ids they have.
 
 use std::collections::HashSet;
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, ensure};
@@ -16,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use super::carried::{self, FilesUndo, Install, Limits, Replaces, is_real_folder, read_list};
 use super::conversations::files_in;
 use super::work::Landed;
+use crate::git::is_ref_name;
 use crate::handlers::images::{self, IMAGES_DIR};
 use crate::store::{drafts, is_id, items, projects, sessions, terminals, threads};
 use crate::worktrees::path_key;
@@ -61,12 +63,31 @@ pub struct TerminalRecord {
     pub created_ms: i64,
 }
 
+/// Records that no other session here lays claim to, which only `clash` can say.
+#[derive(Debug, Clone)]
+pub struct Cleared(Records);
+
+impl Deref for Cleared {
+    type Target = Records;
+
+    fn deref(&self) -> &Records {
+        &self.0
+    }
+}
+
 pub fn read(db: &Connection, id: &SessionId) -> anyhow::Result<Records> {
     let session = sessions::get(db, id)?.context("the session is gone")?;
+    let drafts = drafts::of_session(db, id)?;
     let threads = threads::list(db, id)?
         .into_iter()
         .map(|thread| {
-            let stored = items::load(db, &thread.id)?;
+            let mut stored = items::load(db, &thread.id)?;
+            for item in &mut stored.items {
+                // Claude can change a draft that a chat of another session made. That one stays.
+                if let ItemBody::IssueDraft { draft_id, .. } = &mut item.body {
+                    draft_id.take_if(|id| !drafts.iter().any(|draft| draft.id == *id));
+                }
+            }
             let cut_off = threads::UNDER_WAY.contains(&thread.status)
                 || (thread.status == ThreadStatus::Failed && threads::resumable(db, &thread.id)?);
             Ok(ThreadRecord {
@@ -93,14 +114,22 @@ pub fn read(db: &Connection, id: &SessionId) -> anyhow::Result<Records> {
         base: None,
         threads,
         terminals,
-        drafts: drafts::of_session(db, id)?,
+        drafts,
         session,
     })
 }
 
-/// Says which of the ids is already used by another session, in words for the owner of the
-/// device that is sending.
-pub fn clash(db: &Connection, records: &Records) -> anyhow::Result<Option<String>> {
+/// The records as ones that can be installed, or which of their ids another session uses
+/// already, in words for the owner of the device that is sending.
+pub fn clash(db: &Connection, records: Records) -> anyhow::Result<Result<Cleared, String>> {
+    check(&records)?;
+    Ok(match taken_id(db, &records)? {
+        Some(why) => Err(why),
+        None => Ok(Cleared(records)),
+    })
+}
+
+fn taken_id(db: &Connection, records: &Records) -> anyhow::Result<Option<String>> {
     let id = &records.session.id;
     for ThreadRecord { thread, .. } in &records.threads {
         if threads::get(db, &thread.id)?.is_some_and(|there| there.session_id != *id) {
@@ -163,16 +192,10 @@ pub fn write(
     }
     let project_folder = projects::path(tx, project)?.context("the project is gone")?;
     let in_project = path_key(&at.folder) == path_key(Path::new(&project_folder));
-    let worktree = (!in_project).then(|| {
-        let base = match &sent.worktree {
-            Some(worktree) => Some(&worktree.base),
-            None => records.base.as_ref().or(sent.branch.as_ref()),
-        };
-        Worktree {
-            branch: at.branch.clone(),
-            base: base.unwrap_or(&at.branch).clone(),
-            made_by_feresa: true,
-        }
+    let worktree = (!in_project).then(|| Worktree {
+        branch: at.branch.clone(),
+        base: base(records).unwrap_or(&at.branch).to_owned(),
+        made_by_feresa: true,
     });
     // On its own old branch, this device knows best whose that was.
     let same_branch = older
@@ -256,8 +279,17 @@ fn write_thread(db: &Connection, record: &ThreadRecord) -> anyhow::Result<()> {
     }
 }
 
+/// What the session's work is compared with there.
+fn base(records: &Records) -> Option<&str> {
+    match &records.session.worktree {
+        Some(worktree) => Some(&worktree.base),
+        None => records.base.as_ref().or(records.session.branch.as_ref()),
+    }
+    .map(String::as_str)
+}
+
 /// Refuses records that would reach beyond their own session. The ids become file names, a
-/// program argument and the name of a git ref.
+/// program argument and the name of a git ref, and the base an argument of git's.
 fn check(records: &Records) -> anyhow::Result<()> {
     let id = &records.session.id;
     ensure!(is_id(&id.0), "the session's id is not one Feresa made");
@@ -265,6 +297,11 @@ fn check(records: &Records) -> anyhow::Result<()> {
         records.threads.len() + records.terminals.len() + records.drafts.len() <= MOST_RECORDS,
         "the session has too many chats, terminals and drafts"
     );
+    ensure!(
+        base(records).is_none_or(is_ref_name),
+        "the branch the session is compared with has a name git does not allow"
+    );
+    let drafts: HashSet<_> = records.drafts.iter().map(|draft| &draft.id).collect();
     let mut chats = HashSet::new();
     for ThreadRecord { thread, items, .. } in &records.threads {
         ensure!(thread.session_id == *id, "a chat names another session");
@@ -277,13 +314,20 @@ fn check(records: &Records) -> anyhow::Result<()> {
             "a conversation's id is not one its agent made"
         );
         for item in items {
-            if let ItemBody::UserMessage { images, .. } = &item.body {
-                ensure!(
+            match &item.body {
+                ItemBody::UserMessage { images, .. } => ensure!(
                     images
                         .iter()
                         .all(|image| images::media_type(&image.id).is_some()),
                     "an image's id is not one Feresa made"
-                );
+                ),
+                ItemBody::IssueDraft {
+                    draft_id: Some(id), ..
+                } => ensure!(
+                    drafts.contains(id),
+                    "a chat shows an issue draft of another session"
+                ),
+                _ => {}
             }
         }
         chats.insert(&thread.id);
@@ -359,12 +403,11 @@ pub fn unpack(from: &Path) -> anyhow::Result<Records> {
 /// before the first change. Blocks.
 pub fn install_files(
     from: &Path,
-    records: &Records,
+    records: &Cleared,
     data_dir: &Path,
     aside: &Path,
     record: impl FnOnce(&FilesUndo) -> anyhow::Result<()>,
 ) -> anyhow::Result<FilesUndo> {
-    check(records)?;
     let logs: HashSet<_> = records.terminals.iter().map(|t| log_of(&t.id)).collect();
     let images: HashSet<_> = records
         .threads

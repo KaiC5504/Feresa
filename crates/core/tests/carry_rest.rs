@@ -15,15 +15,15 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime};
 
 use feresa_core::claude_home::{ClaudeHome, HomeStatus, NoClaudeHome, SystemClaudeHome};
-use feresa_core::moves::records::{self, Records};
+use feresa_core::moves::records::{self, Cleared, Records};
 use feresa_core::moves::work::{self, Landed, Landing, LandingPlace, Work};
 use feresa_core::moves::{FilesUndo, FilesUndone, Hashes, conversations, ignored};
 use feresa_core::store::sessions::Place;
 use feresa_core::store::{Store, drafts, items, prefs, projects, sessions, terminals, threads};
 use feresa_protocol::{
     AgentKind, DeviceId, DraftCreateParams, GithubKind, GithubLink, ImageRef, Item, ItemBody,
-    ItemId, MoveId, ProjectId, Session, SessionId, SessionPlace, TerminalId, ThreadId, ThreadMeta,
-    ThreadStatus,
+    ItemId, MoveId, ProjectId, Session, SessionId, SessionPlace, StepStatus, TerminalId, ThreadId,
+    ThreadMeta, ThreadStatus, Worktree,
 };
 use sha2::{Digest, Sha256};
 
@@ -208,12 +208,33 @@ impl Devices {
         write(&self.path("sent"), &format!("{name}.data"), data);
     }
 
-    fn install_conversations(&self, cwd: &Path, id: &str) -> anyhow::Result<FilesUndo> {
+    async fn install_conversations(&self, cwd: &Path, id: &str) -> anyhow::Result<FilesUndo> {
+        let device = (0..)
+            .map(|n| format!("chats-{n}"))
+            .find(|device| !self.path(device).exists())
+            .unwrap();
+        fs::create_dir(self.path(&device)).unwrap();
+        let (store, project) = self.store(&device).await;
+        let conversation = id.to_owned();
+        let session = store
+            .call(move |db| {
+                let session = sessions::create(db, &project, None, Place::Folder { branch: None })?
+                    .unwrap()
+                    .id;
+                let thread = threads::create(db, &session, AgentKind::Claude)?
+                    .unwrap()
+                    .thread
+                    .id;
+                threads::set_agent_session(db, &thread, Some(&conversation))?;
+                Ok(session)
+            })
+            .await?;
+        let records = clear(&store, read_records(&store, &session).await).await?;
         conversations::install(
             &self.path("sent"),
             &self.path("projects"),
             cwd,
-            &[id.to_owned()],
+            &records.unwrap(),
             &self.path("aside"),
             |_| Ok(()),
         )
@@ -454,8 +475,8 @@ async fn an_ignored_file_changed_here_since_it_was_sent_stays() {
 const C1: &str = "3f1c2b7e-0000-4000-8000-000000000001";
 const C2: &str = "3f1c2b7e-0000-4000-8000-000000000002";
 
-#[test]
-fn a_conversation_lands_under_the_new_folder_with_its_side_files() {
+#[tokio::test]
+async fn a_conversation_lands_under_the_new_folder_with_its_side_files() {
     let devices = Devices::new();
     let projects = devices.path("projects");
     let old = projects.join("C--old");
@@ -474,7 +495,7 @@ fn a_conversation_lands_under_the_new_folder_with_its_side_files() {
     assert_eq!(conversations::packed(&sent).unwrap(), [C1]);
 
     let cwd = Path::new(r"D:\Work\.feresa-worktrees\app\topic_1");
-    let undo = devices.install_conversations(cwd, C1).unwrap();
+    let undo = devices.install_conversations(cwd, C1).await.unwrap();
     let new = projects.join("D--Work--feresa-worktrees-app-topic-1");
     assert_eq!(read(&new, &format!("{C1}.jsonl")), "{\"n\":1}\n");
     assert_eq!(read(&new, &format!("{C1}/subagents/agent-1.jsonl")), "{}\n");
@@ -527,8 +548,8 @@ fn the_last_written_copy_of_a_conversation_is_found() {
 
 /// A session that moved back finds its older conversation there, which the arriving one only
 /// makes needless when it goes on from it.
-#[test]
-fn an_older_conversation_goes_only_when_the_arriving_one_has_it_all() {
+#[tokio::test]
+async fn an_older_conversation_goes_only_when_the_arriving_one_has_it_all() {
     let devices = Devices::new();
     let (projects, data) = (devices.path("projects"), devices.path("data"));
     let cwd = Path::new(r"C:\app");
@@ -544,7 +565,7 @@ fn an_older_conversation_goes_only_when_the_arriving_one_has_it_all() {
         write(&from.join("p"), path, "one\ntwo\n");
     }
     conversations::pack(&from, &[C1.into()], &devices.path("sent")).unwrap();
-    let undo = devices.install_conversations(cwd, C1).unwrap();
+    let undo = devices.install_conversations(cwd, C1).await.unwrap();
     // Claude Code has gone on by the time the older ones go.
     write(&here, &paths[0], "one\ntwo\nthree\n");
 
@@ -603,8 +624,8 @@ fn a_conversation_behind_a_link_is_not_sent() {
     }
 }
 
-#[test]
-fn a_chat_without_a_conversation_is_no_error() {
+#[tokio::test]
+async fn a_chat_without_a_conversation_is_no_error() {
     let devices = Devices::new();
     let (projects, sent) = (devices.path("projects"), devices.path("sent"));
     assert_eq!(conversations::find(&projects, C1), None);
@@ -613,13 +634,14 @@ fn a_chat_without_a_conversation_is_no_error() {
     assert!(conversations::packed(&sent).unwrap().is_empty());
     let undo = devices
         .install_conversations(Path::new(r"C:\new"), C1)
+        .await
         .unwrap();
     assert!(snapshot(&projects).is_empty());
     undo.undo().unwrap();
 }
 
-#[test]
-fn only_the_sessions_own_conversations_land() {
+#[tokio::test]
+async fn only_the_sessions_own_conversations_land() {
     let devices = Devices::new();
     let projects = devices.path("projects");
     write(&projects, &format!("C--old/{C2}.jsonl"), "sent");
@@ -632,12 +654,15 @@ fn only_the_sessions_own_conversations_land() {
     let before = snapshot(&projects);
     let err = devices
         .install_conversations(Path::new(r"C:\app"), C1)
+        .await
         .unwrap_err();
     assert!(err.to_string().contains("does not belong"), "{err:#}");
     assert_eq!(snapshot(&projects), before);
 
     devices.arrive("conversations", &[("memory/MEMORY.md", b"x")]);
-    let err = devices.install_conversations(Path::new(r"C:\app"), "memory");
+    let err = devices
+        .install_conversations(Path::new(r"C:\app"), "memory")
+        .await;
     assert!(err.is_err(), "an id Claude Code never makes");
     assert_eq!(snapshot(&projects), before);
 }
@@ -659,7 +684,7 @@ async fn undo_puts_back_an_older_conversation_and_env() {
     write(&devices.pc(), ".env", "KEY=newer");
     devices.pack_ignored().await;
 
-    let conversation = devices.install_conversations(&laptop, C1).unwrap();
+    let conversation = devices.install_conversations(&laptop, C1).await.unwrap();
     let last_sent = Hashes::from([(".env".into(), sha256(b"KEY=older"))]);
     let env = devices.install_ignored(&laptop, &last_sent);
     assert_eq!(read(&folder, &format!("{C1}.jsonl")), "older\nnewer");
@@ -842,6 +867,11 @@ async fn full_session(store: &Store, project: &ProjectId, data_dir: &Path) -> Ch
     chats
 }
 
+/// Looks for ids of another session, as every install needs.
+async fn clear(store: &Store, records: Records) -> anyhow::Result<Result<Cleared, String>> {
+    store.call(move |db| records::clash(db, records)).await
+}
+
 async fn read_records(store: &Store, session: &SessionId) -> Records {
     let session = session.clone();
     store
@@ -898,6 +928,7 @@ async fn records_round_trip() {
     let arrived = records::unpack(&folder).unwrap();
     assert_eq!(arrived, sent);
     let aside = devices.path("aside");
+    let arrived = clear(&laptop, arrived).await.unwrap().unwrap();
     records::install_files(&folder, &arrived, &laptop_data, &aside, |_| Ok(())).unwrap();
     let image = format!("images/{}/{PICTURE}", chats.first.0);
     assert_eq!(read(&laptop_data, &image), "an image");
@@ -1147,16 +1178,16 @@ async fn an_id_of_another_session_is_a_clash() {
     let (pc, project) = devices.store("pc").await;
     let chats = full_session(&pc, &project, &devices.path("pc")).await;
     let sent = read_records(&pc, &chats.session).await;
-    let clash = async |records: &Records| {
-        let records = records.clone();
-        pc.call(move |db| records::clash(db, &records))
-            .await
-            .unwrap()
-    };
+    let clash = async |records: &Records| clear(&pc, records.clone()).await.unwrap().err();
     assert_eq!(clash(&sent).await, None, "its own older copy is none");
 
     let mut another = sent.clone();
-    another.session.id = SessionId(ANOTHER.into());
+    let id = SessionId(ANOTHER.into());
+    another.session.id = id.clone();
+    for record in &mut another.threads {
+        record.thread.session_id = id.clone();
+    }
+    another.terminals[0].session_id = id;
     let chat = clash(&another).await.unwrap();
     assert!(
         chat.contains("The chat \u{201C}Fix the login\u{201D}"),
@@ -1165,12 +1196,15 @@ async fn an_id_of_another_session_is_a_clash() {
     // A chat of its own that goes on from the same conversation.
     another.threads.truncate(1);
     another.threads[0].thread.id = ThreadId(ANOTHER.into());
+    for draft in &mut another.drafts {
+        draft.thread_id = Some(ThreadId(ANOTHER.into()));
+    }
     let conversation = clash(&another).await.unwrap();
     assert_eq!(
         conversation,
         "The conversation of \u{201C}Fix the login\u{201D} is already part of another session there."
     );
-    another.threads.clear();
+    another.threads[0].thread.agent_session_id = None;
     let terminal = clash(&another).await.unwrap();
     assert!(terminal.contains("The terminal"), "{terminal}");
     another.terminals.clear();
@@ -1200,7 +1234,29 @@ async fn records_that_name_another_session_are_refused() {
         };
         images[0].id = id.into();
     };
-    let changes: [&dyn Fn(&mut Records); 18] = [
+    let base = |records: &mut Records, name: &str| records.base = Some(name.into());
+    let changes: [&dyn Fn(&mut Records); 27] = [
+        &|records| {
+            records.threads[0].items[1].body = ItemBody::IssueDraft {
+                draft_id: Some("d-aaaaaa".into()),
+                title: "Another session's".into(),
+                status: StepStatus::Done,
+            };
+        },
+        &|records| base(records, "--fork-point"),
+        &|records| base(records, "-x"),
+        &|records| base(records, "main..other"),
+        &|records| base(records, "main other"),
+        &|records| base(records, "main@{1}"),
+        &|records| base(records, ""),
+        &|records| {
+            records.session.worktree = Some(Worktree {
+                branch: "topic".into(),
+                base: "--fork-point".into(),
+                made_by_feresa: true,
+            });
+        },
+        &|records| records.session.branch = Some("--fork-point".into()),
         &|records| {
             let id = &mut records.terminals[0].id;
             *id = TerminalId(id.0.to_uppercase());
@@ -1237,16 +1293,19 @@ async fn records_that_name_another_session_are_refused() {
     let (_, landed) = devices
         .land(&devices.pc(), &devices.laptop(), from_pc())
         .await;
-    for change in changes {
+    let mut accepted = Vec::new();
+    for (n, change) in changes.iter().enumerate() {
         let mut records = sent.clone();
         change(&mut records);
         let landed = same(&landed);
         let written = write_records(&laptop, &records, landed, &project, 1).await;
-        assert!(written.is_err(), "{records:?}");
         let list = serde_json::to_vec(&records).unwrap();
         write(&devices.path("sent"), "records.json", list);
-        assert!(records::unpack(&devices.path("sent")).is_err());
+        if written.is_ok() || records::unpack(&devices.path("sent")).is_ok() {
+            accepted.push(n);
+        }
     }
+    assert!(accepted.is_empty(), "accepted: {accepted:?}");
     let left = laptop
         .call(|db| Ok((sessions::list(db, None)?, terminals::all(db)?)))
         .await
@@ -1257,6 +1316,41 @@ async fn records_that_name_another_session_are_refused() {
     list.set_len(1024 * MB).unwrap();
     let err = records::unpack(&devices.path("sent")).unwrap_err();
     assert!(format!("{err:#}").contains("too long"), "{err:#}");
+}
+
+/// Claude can have changed a draft that another chat made, whose card then stands here too.
+#[tokio::test]
+async fn a_card_of_another_sessions_draft_goes_without_the_draft() {
+    let devices = Devices::new();
+    let (pc, project) = devices.store("pc").await;
+    let chats = full_session(&pc, &project, &devices.path("pc")).await;
+    let own = read_records(&pc, &chats.session).await.drafts[0].id.clone();
+    let card = |id: &str, draft: &str| {
+        let body = ItemBody::IssueDraft {
+            draft_id: Some(draft.into()),
+            title: "Tick".into(),
+            status: StepStatus::Done,
+        };
+        item(id, body)
+    };
+    let cards = [card("a", &own), card("b", "d-aaaaaa")];
+    let first = chats.first.clone();
+    pc.call(move |db| save_items(db, &first, 50, &cards))
+        .await
+        .unwrap();
+    let sent = read_records(&pc, &chats.session).await;
+    let drafts: Vec<_> = sent.threads[0]
+        .items
+        .iter()
+        .map(|item| match &item.body {
+            ItemBody::IssueDraft {
+                draft_id, title, ..
+            } => (draft_id.clone(), title.as_str()),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(drafts, [(Some(own), "Tick"), (None, "Tick")]);
+    records::pack(&sent, &devices.path("pc"), &devices.path("sent")).unwrap();
 }
 
 #[tokio::test]
@@ -1281,6 +1375,7 @@ async fn nothing_but_the_sessions_files_lands_in_the_data_folder() {
     let sent = read_records(&pc, &chats.session).await;
     let folder = devices.path("sent");
     records::pack(&sent, &devices.path("pc"), &folder).unwrap();
+    let sent = clear(&pc, sent).await.unwrap().unwrap();
     let (data_dir, aside) = (devices.path("data"), devices.path("aside"));
     write(&data_dir, "feresa.db", "the database");
     let before = snapshot(&data_dir);
