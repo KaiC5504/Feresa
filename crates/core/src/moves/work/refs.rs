@@ -1,7 +1,10 @@
 //! Moving refs so that each move can be told from everybody else's: git writes the landing's id
 //! into the ref's log together with the new value.
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+
+use anyhow::Context;
 
 use super::{HEADS, common_dir, settled, trimmed};
 use crate::git;
@@ -138,8 +141,24 @@ pub(super) async fn head_of(git_dir: &Path) -> Option<String> {
 pub(super) async fn git_dirs(repo: &Path) -> anyhow::Result<Vec<PathBuf>> {
     let common = common_dir(repo).await?;
     let mut dirs = vec![common.clone()];
-    if let Ok(linked) = std::fs::read_dir(common.join("worktrees")) {
-        dirs.extend(linked.flatten().map(|entry| entry.path()));
+    dirs.extend(linked(&common)?);
+    Ok(dirs)
+}
+
+/// Git's own folder for each worktree besides the project folder.
+pub(super) fn linked(common_dir: &Path) -> anyhow::Result<Vec<PathBuf>> {
+    let all = common_dir.join("worktrees");
+    let looking = || format!("looking into {}", all.display());
+    let entries = match std::fs::read_dir(&all) {
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries.with_context(looking)?,
+    };
+    let mut dirs = Vec::new();
+    for entry in entries {
+        let entry = entry.with_context(looking)?;
+        if !entry.file_type().with_context(looking)?.is_file() {
+            dirs.push(entry.path());
+        }
     }
     Ok(dirs)
 }
@@ -160,26 +179,46 @@ pub(super) async fn used_elsewhere(
         }
         match head_of(&dir).await {
             Some(head) if same(&head, branch) => return Ok(true),
-            None if dir.join("HEAD").exists() => {
+            None if dir.join("HEAD").try_exists().unwrap_or(true) => {
                 anyhow::bail!("git cannot say what {} is on", dir.display())
             }
             _ => {}
         }
-        let held = [
+        for file in [
             "rebase-merge/head-name",
             "rebase-merge/update-refs",
             "rebase-apply/head-name",
             "BISECT_START",
-        ]
-        .iter()
-        .filter_map(|file| std::fs::read_to_string(dir.join(file)).ok())
-        .any(|text| {
-            text.lines()
+        ] {
+            let file = dir.join(file);
+            let held = match std::fs::read(&file) {
+                Err(err) if err.kind() == ErrorKind::NotFound => continue,
+                held => held.with_context(|| format!("reading {}", file.display()))?,
+            };
+            let held = String::from_utf8_lossy(&held);
+            if held
+                .lines()
                 .any(|line| same(line, branch) || same(line, short))
-        });
-        if held {
-            return Ok(true);
+            {
+                return Ok(true);
+            }
         }
     }
     Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn worktrees_that_cannot_be_listed_are_not_none() {
+        let repo = tempfile::tempdir().unwrap();
+        let repo = repo.path();
+        git::run(repo, &["init", "-q"]).await.unwrap();
+        assert_eq!(git_dirs(repo).await.unwrap().len(), 1);
+        std::fs::write(repo.join(".git/worktrees"), "").unwrap();
+        assert!(git_dirs(repo).await.is_err());
+        assert!(used_elsewhere(repo, "refs/heads/a", None).await.is_err());
+    }
 }

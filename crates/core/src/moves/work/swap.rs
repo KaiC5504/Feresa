@@ -9,6 +9,7 @@ use anyhow::Context;
 
 use super::folders::remove_empty_parents;
 use super::packing::Bench;
+use super::undoing::the_folder;
 use super::{line, text};
 use crate::git;
 use crate::moves::exchange::{has_links, hold, patiently, put, there};
@@ -63,25 +64,24 @@ impl Swap<'_> {
         bench: &Bench<'_>,
         ready: impl AsyncFnOnce() -> anyhow::Result<()>,
     ) -> anyhow::Result<()> {
-        let mut scratch = Scratch::new(&bench.git_dir, self.folder, self.id).await?;
+        let scratch = Scratch::new(&bench.git_dir, self.folder, self.id).await?;
         let new = scratch.dir.join("new");
         std::fs::create_dir(&new)?;
         bench.write_into(&new, self.tree, self.write).await?;
         ready().await?;
         for path in self.delete {
-            self.exchange(&mut scratch, path, None).await?;
+            self.exchange(&scratch, path, None).await?;
             remove_empty_parents(self.folder, path);
         }
         for path in self.write {
-            self.exchange(&mut scratch, path, Some(&new.join(path)))
-                .await?;
+            self.exchange(&scratch, path, Some(&new.join(path))).await?;
         }
         Ok(())
     }
 
     async fn exchange(
         &self,
-        scratch: &mut Scratch,
+        scratch: &Scratch,
         path: &str,
         new: Option<&Path>,
     ) -> anyhow::Result<()> {
@@ -133,8 +133,6 @@ const OLD: &str = "old";
 struct Scratch {
     dir: PathBuf,
     links: bool,
-    /// It holds the only copy of something.
-    keep: bool,
 }
 
 impl Scratch {
@@ -149,11 +147,7 @@ impl Scratch {
                 continue;
             };
             std::fs::create_dir(&dir).with_context(|| format!("making {}", dir.display()))?;
-            let mut scratch = Self {
-                dir,
-                links: false,
-                keep: false,
-            };
+            let mut scratch = Self { dir, links: false };
             scratch.links = has_links(&scratch.dir)?;
             let probe = scratch.dir.join("near");
             let link = || std::fs::hard_link(&dot_git, &probe);
@@ -165,23 +159,29 @@ impl Scratch {
         anyhow::bail!("there is no room beside {} to work in", folder.display())
     }
 
-    async fn give_back(&mut self, file: &Path) -> anyhow::Result<()> {
+    async fn give_back(&self, file: &Path) -> anyhow::Result<()> {
         let old = self.dir.join(OLD);
-        let back = patiently(|| Ok(()), || put(&old, file, self.links)).await;
-        self.keep = back.is_err();
-        back.with_context(|| {
-            format!(
-                "{} was changed twice at the same moment; what it held first is in {}",
-                file.display(),
-                old.display()
-            )
-        })
+        patiently(|| Ok(()), || put(&old, file, self.links))
+            .await
+            .with_context(|| {
+                format!(
+                    "{} was changed twice at the same moment; what it held first is in {}",
+                    file.display(),
+                    old.display()
+                )
+            })?;
+        // Linked back, it has this name as well.
+        if self.links {
+            let _ = patiently(|| Ok(()), || std::fs::remove_file(&old)).await;
+        }
+        Ok(())
     }
 }
 
+/// What was set aside may be the only copy, also when a landing is dropped half-way.
 impl Drop for Scratch {
     fn drop(&mut self) {
-        if !self.keep {
+        if !there(&self.dir.join(OLD)) {
             let _ = std::fs::remove_dir_all(&self.dir);
         }
     }
@@ -195,8 +195,8 @@ fn places<'p>(git_dir: &'p Path, folder: &'p Path) -> impl Iterator<Item = &'p P
     [Some(git_dir), folder.parent()].into_iter().flatten()
 }
 
-/// Deletes what a landing or undo that was cut off left of its scratch folders, and names a file
-/// that is nowhere else.
+/// Deletes what is left of a landing's or undo's scratch folders. Names a file that is nowhere
+/// else, and a folder that will not go.
 pub(super) async fn clean_up(git_dir: &Path, folder: &Path, id: &str) -> Vec<String> {
     let mut kept = Vec::new();
     for place in places(git_dir, folder) {
@@ -205,10 +205,13 @@ pub(super) async fn clean_up(git_dir: &Path, folder: &Path, id: &str) -> Vec<Str
                 continue;
             }
             let old = entry.path().join(OLD);
-            if !there(&old) || known(folder, &old).await.unwrap_or(false) {
-                let _ = std::fs::remove_dir_all(entry.path());
-            } else {
+            if there(&old) && !known(folder, &old).await.unwrap_or(false) {
                 kept.push(format!("the file {}", old.display()));
+                continue;
+            }
+            let remove = || std::fs::remove_dir_all(entry.path());
+            if patiently(|| Ok(()), remove).await.is_err() {
+                kept.push(the_folder(&entry.path()));
             }
         }
     }
@@ -242,6 +245,33 @@ mod tests {
         assert!(stamps.check(folder.path(), "edited").is_err());
         assert!(stamps.check(folder.path(), "made").is_err());
         assert!(stamps.check(folder.path(), "same").is_ok());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_file_on_its_way_back_outlives_a_cancel() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const SHARE_READ_AND_WRITE: u32 = 3;
+        let folder = tempfile::tempdir().unwrap();
+        let scratch = Scratch {
+            dir: folder.path().join("scratch"),
+            links: false,
+        };
+        let old = scratch.dir.join(OLD);
+        std::fs::create_dir(&scratch.dir).unwrap();
+        std::fs::write(&old, "the owner's").unwrap();
+        let held = std::fs::File::options()
+            .read(true)
+            .share_mode(SHARE_READ_AND_WRITE)
+            .open(&old)
+            .unwrap();
+        let file = folder.path().join("file");
+        let back = scratch.give_back(&file);
+        let limit = std::time::Duration::from_millis(50);
+        assert!(tokio::time::timeout(limit, back).await.is_err());
+        drop(held);
+        drop(scratch);
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "the owner's");
     }
 
     #[tokio::test]

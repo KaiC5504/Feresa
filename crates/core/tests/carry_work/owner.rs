@@ -42,14 +42,15 @@ async fn a_file_saved_while_a_new_worktree_is_undone_is_never_lost() {
     let mut rounds = tokio::task::JoinSet::new();
     for round in 0..10u64 {
         rounds.spawn(async move {
+            let autocrlf = LINE_ENDS[round as usize % 2];
             let devices = Devices::with(
                 |repo| {
                     for n in 0..150 {
                         write(repo, &format!("many/{n}.txt"), format!("{n}\n"));
                     }
                 },
-                "false",
-                "false",
+                autocrlf,
+                autocrlf,
             );
             let session = devices.worktree("topic");
             let (_, landed) = devices.move_new(&session, "topic").await;
@@ -466,19 +467,22 @@ async fn an_index_lock_is_removed_only_when_the_landing_left_it() {
 
 #[tokio::test]
 async fn staging_done_while_landing_is_kept() {
-    let devices = Devices::new();
-    let session = devices.worktree("topic");
-    write(&session, "loose.txt", "loose\n");
-    let (last, landed) = devices.move_new(&session, "topic").await;
-    write(&landed.folder, "readme.md", "there\n");
-    let work = devices.send(&landed.folder, &devices.pc).await;
-    let refused = land_while(&devices, &work, &devices.pc, back(&session, &last), |_| {
-        git(&session, &["add", "loose.txt"]);
-    })
-    .await;
-    assert!(refused.is_err());
-    assert_eq!(status(&session), ["", "A  loose.txt"]);
-    assert_eq!(files(&session)["readme.md"], b"hello\n");
+    for autocrlf in LINE_ENDS {
+        let devices = Devices::set(autocrlf);
+        let session = devices.worktree("topic");
+        write(&session, "loose.txt", "loose\n");
+        let (last, landed) = devices.move_new(&session, "topic").await;
+        write(&landed.folder, "readme.md", "there\n");
+        let work = devices.send(&landed.folder, &devices.pc).await;
+        let before = files(&session);
+        let refused = land_while(&devices, &work, &devices.pc, back(&session, &last), |_| {
+            git(&session, &["add", "loose.txt"]);
+        })
+        .await;
+        assert!(refused.is_err());
+        assert_eq!(status(&session), ["", "A  loose.txt"]);
+        assert_eq!(files(&session), before);
+    }
 }
 
 #[tokio::test]
