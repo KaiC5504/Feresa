@@ -1,12 +1,15 @@
 //! Every open page, and the browser they share. All of it lives on the main thread, which alone may
 //! touch a page, and none of it exists until the first page opens.
 
+pub mod asking;
+pub mod downloading;
 mod layout;
 mod saving;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -23,7 +26,10 @@ use windows::core::Interface;
 use wry::{WebView, WebViewExtWindows};
 
 use super::area::Rounded;
+use super::asks::Asks;
 use super::cookies::{self, Kept};
+use super::downloads::Downloads;
+use super::downloads::kept::{Known, Record};
 use super::files::Servers;
 use super::find::Finder;
 use super::main_thread::{Last, Reply, after, aside, soon};
@@ -86,8 +92,9 @@ pub fn window_in_front() {
     here(|pages| pages.give_keyboard(true));
 }
 
-/// Asked before Feresa exits: true while the sign-ins are being saved, and then it exits by itself.
-pub fn waits_for_sign_ins(code: i32) -> bool {
+/// Asked before Feresa exits: true while sign-ins are being saved and downloads come to rest, and
+/// then it exits by itself.
+pub fn waits_before_exit(code: i32) -> bool {
     PAGES.with(|pages| {
         let Ok(mut pages) = pages.try_borrow_mut() else {
             return false;
@@ -137,15 +144,25 @@ pub struct Pages {
     idle_since: Instant,
     said_sign_in_again: bool,
     exiting: bool,
+    asks: Asks,
+    noticed: Option<Instant>,
+    downloads: Downloads,
+    record: Arc<Record>,
+    /// Cancelled downloads whose files are still being removed.
+    going: Vec<PathBuf>,
+    /// The windows of closed pages that WebView2 still downloads for.
+    windows: Vec<(String, WebView)>,
 }
 
 impl Pages {
     fn new(app: AppHandle) -> Self {
         let data_dir = crate::data_dir();
         let kept = Kept::new(&data_dir, &crate::backup_dir(&data_dir));
+        let folder = data_dir.join("browser");
         Self {
             app,
-            folder: data_dir.join("browser"),
+            record: Arc::new(Record::new(folder.join("downloads.json"))),
+            folder,
             browser: Browser::Off,
             pages: HashMap::new(),
             front: None,
@@ -161,6 +178,11 @@ impl Pages {
             idle_since: Instant::now(),
             said_sign_in_again: false,
             exiting: false,
+            asks: Asks::default(),
+            noticed: None,
+            downloads: Downloads::default(),
+            going: Vec::new(),
+            windows: Vec::new(),
         }
     }
 
@@ -402,6 +424,7 @@ impl Pages {
             return;
         };
         page.source_changed();
+        page.downloading = self.downloads.holds(id);
         let state = page.state(id, opener_is_open);
         if page.told.as_ref() != Some(&state) {
             page.told = Some(state.clone());
@@ -416,7 +439,14 @@ impl Pages {
         self.refresh(id);
     }
 
+    pub fn went(&mut self, id: &str, navigation: u64, address: &str, posted: bool) {
+        if let Some(page) = self.pages.get_mut(id) {
+            page.went(navigation, address, posted);
+        }
+    }
+
     pub fn content_loading(&mut self, id: &str, is_error_page: bool) {
+        self.end_asks(id);
         if let Some(page) = self.pages.get_mut(id) {
             page.content_loading(is_error_page);
         }
@@ -466,6 +496,9 @@ impl Pages {
     }
 
     pub fn page_failed(&mut self, id: &str, hung: bool) {
+        if !hung {
+            self.end_asks(id);
+        }
         if let Some(page) = self.pages.get_mut(id) {
             page.gone = true;
             page.hung = hung;
@@ -482,14 +515,18 @@ impl Pages {
         }
         let ids: Vec<String> = self.pages.keys().cloned().collect();
         for id in ids {
+            self.end_asks(&id);
             if let Some(page) = self.pages.get_mut(&id) {
                 page.lose_view();
             }
             self.refresh(&id);
         }
+        self.with_downloads(Downloads::browser_died);
     }
 
     pub fn close(&mut self, id: &str) {
+        self.end_asks(id);
+        self.keep_window(id);
         if self.pages.remove(id).is_none() {
             return;
         }
@@ -566,12 +603,17 @@ impl Pages {
     /// Reload where WebView2's own has nothing to load: a page that died with the browser or hangs,
     /// and one left blank instead of opening its address.
     fn reopen(&mut self, id: &str) -> bool {
+        if self.pages.get(id).is_some_and(|page| page.hung) {
+            self.end_asks(id);
+            let asked = self.pages.get(id).map(Page::url);
+            self.keep_window(id);
+            if let Some(page) = self.pages.get_mut(id) {
+                page.lose_view_of(asked.unwrap_or_default());
+            }
+        }
         let Some(page) = self.pages.get_mut(id) else {
             return false;
         };
-        if page.hung {
-            page.lose_view();
-        }
         let address = if page.view.is_none() {
             Url::parse(&page.url()).ok()
         } else {

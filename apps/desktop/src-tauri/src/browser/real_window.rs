@@ -27,12 +27,14 @@ use super::pages::{self, Pages};
 use super::view::text;
 use super::*;
 
+mod asks_and_downloads;
+
 const GREEN: [u8; 3] = [10, 200, 30];
 const RED: [u8; 3] = [200, 20, 20];
 
 /// A command that is never answered fails the test where it was asked.
 #[track_caller]
-fn block_on<T: Send + 'static>(command: impl Future<Output = T> + Send + 'static) -> T {
+pub fn block_on<T: Send + 'static>(command: impl Future<Output = T> + Send + 'static) -> T {
     let (answer, answered) = mpsc::channel();
     async_runtime::spawn(async move {
         let _ = answer.send(command.await);
@@ -42,8 +44,8 @@ fn block_on<T: Send + 'static>(command: impl Future<Output = T> + Send + 'static
         .expect("the command was not answered")
 }
 
-struct Real {
-    app: AppHandle,
+pub struct Real {
+    pub app: AppHandle,
     told: Arc<Mutex<Vec<(&'static str, Value)>>>,
     site: PathBuf,
     port: u16,
@@ -72,13 +74,16 @@ impl Real {
     }
 
     #[track_caller]
-    fn on_main<T: Send + 'static>(&self, f: impl FnOnce(&mut Pages) -> T + Send + 'static) -> T {
+    pub fn on_main<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut Pages) -> T + Send + 'static,
+    ) -> T {
         let app = self.app.clone();
         block_on(async move { ask(&app, move |pages, reply| reply.send(f(pages))).await }).unwrap()
     }
 
     #[track_caller]
-    fn cdp(
+    pub fn cdp(
         &self,
         page: Option<&str>,
         method: &'static str,
@@ -102,7 +107,7 @@ impl Real {
     }
 
     /// What dies of it never answers.
-    fn crash(&self, page: Option<&'static str>, method: &'static str) {
+    pub fn crash(&self, page: Option<&'static str>, method: &'static str) {
         self.on_main(move |pages| {
             let core = page.map_or_else(|| pages.keeper(), |id| pages.core(id));
             cdp::call(&core.unwrap(), method, json!({}), |_| ());
@@ -110,14 +115,14 @@ impl Real {
     }
 
     #[track_caller]
-    fn run(&self, page: &str, script: &str, clicked: bool) -> Value {
+    pub fn run(&self, page: &str, script: &str, clicked: bool) -> Value {
         let ask = json!({ "expression": script, "returnByValue": true, "awaitPromise": true, "userGesture": clicked });
         let answer = self.cdp(Some(page), "Runtime.evaluate", ask).unwrap();
         assert!(answer["exceptionDetails"].is_null(), "{script}: {answer}");
         answer["result"]["value"].clone()
     }
 
-    fn told(&self, event: &str) -> Vec<Value> {
+    pub fn told(&self, event: &str) -> Vec<Value> {
         let told = self.told.lock().unwrap();
         let of = told.iter().filter(|(name, _)| *name == event);
         of.map(|(_, payload)| payload.clone()).collect()
@@ -136,7 +141,7 @@ impl Real {
     }
 
     #[track_caller]
-    fn open(&self, page: &str, address: &str) -> Value {
+    pub fn open(&self, page: &str, address: &str) -> Value {
         block_on(browser_open(
             self.app.clone(),
             page.into(),
@@ -156,7 +161,7 @@ impl Real {
         });
     }
 
-    fn place(&self, page: Option<&str>, area: Rounded) {
+    pub fn place(&self, page: Option<&str>, area: Rounded) {
         block_on(browser_place(
             self.app.clone(),
             page.map(Into::into),
@@ -165,11 +170,11 @@ impl Real {
         self.on_main(|_| ());
     }
 
-    fn file(&self, name: &str) -> String {
+    pub fn file(&self, name: &str) -> String {
         Url::from_file_path(self.site.join(name)).unwrap().into()
     }
 
-    fn web(&self, host: &str, path: &str) -> String {
+    pub fn web(&self, host: &str, path: &str) -> String {
         format!("http://{host}:{}{path}", self.port)
     }
 
@@ -251,7 +256,7 @@ impl Real {
     }
 }
 
-fn step(name: &str) {
+pub fn step(name: &str) {
     println!("- {name}");
 }
 
@@ -346,6 +351,16 @@ fn write_site(site: &Path) {
 #[test]
 #[ignore = "opens a real window; run by hand with FERESA_NO_FOCUS=1"]
 fn pages_in_a_real_window() {
+    let (_scratch, kept) = in_a_real_window(every_step);
+    step("a cookie set just before the exit is on the disk");
+    let names = cookies::load(&kept.sessions).unwrap();
+    assert_eq!(names.len(), 1);
+}
+
+/// Runs `steps` beside the window's own thread, on scratch folders.
+pub fn in_a_real_window(
+    steps: impl FnOnce(&Real, &Path, &Kept) + Send + 'static,
+) -> (tempfile::TempDir, Kept) {
     assert!(crate::no_focus(), "set FERESA_NO_FOCUS=1");
     let scratch = tempfile::tempdir().unwrap();
     let (data, backups) = (scratch.path().join("data"), scratch.path().join("backups"));
@@ -388,6 +403,9 @@ fn pages_in_a_real_window() {
         KEY_EVENT,
         PRESSED_EVENT,
         NOTICE_EVENT,
+        ASK_EVENT,
+        ASK_GONE_EVENT,
+        DOWNLOAD_EVENT,
     ] {
         let told = told.clone();
         app.listen_any(event, move |payload| {
@@ -405,13 +423,13 @@ fn pages_in_a_real_window() {
     let steps = thread::spawn(move || {
         let app = real.app.clone();
         let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            every_step(&real, &folder, &kept)
+            steps(&real, &folder, &kept)
         }));
         app.exit(0);
         done
     });
     app.run_return(|_, event| match event {
-        RunEvent::ExitRequested { api, code, .. } if waits_for_sign_ins(code.unwrap_or(0)) => {
+        RunEvent::ExitRequested { api, code, .. } if waits_before_exit(code.unwrap_or(0)) => {
             api.prevent_exit();
         }
         RunEvent::Exit => shut(),
@@ -420,10 +438,7 @@ fn pages_in_a_real_window() {
     if let Err(panic) = steps.join().unwrap() {
         std::panic::resume_unwind(panic);
     }
-    step("a cookie set just before the exit is on the disk");
-    let kept = Kept::new(&data, &backups);
-    let names = cookies::load(&kept.sessions).unwrap();
-    assert_eq!(names.len(), 1);
+    (scratch, Kept::new(&data, &backups))
 }
 
 fn every_step(real: &Real, folder: &Path, kept: &Kept) {
@@ -588,18 +603,6 @@ fn local_files(real: &Real) {
     for page in ["hostile", "remembered"] {
         block_on(browser_close(real.app.clone(), page.into()));
     }
-
-    step("nothing is granted by default");
-    real.open("asks", &real.web("localhost", "/asks"));
-    assert_eq!(
-        real.run("asks", "Notification.requestPermission()", true),
-        "denied"
-    );
-    let clipboard = "navigator.clipboard.readText().then(() => 'read', (error) => error.name)";
-    assert_eq!(real.run("asks", clipboard, true), "NotAllowedError");
-    let camera = "navigator.mediaDevices.getUserMedia({ video: true }).then(() => 'seen', (error) => error.name)";
-    assert_ne!(real.run("asks", camera, true), "seen");
-    block_on(browser_close(real.app.clone(), "asks".into()));
 }
 
 fn in_the_window(real: &Real) {

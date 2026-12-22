@@ -2,9 +2,10 @@
 
 mod address;
 mod area;
+mod asks;
 mod cdp;
 mod cookies;
-#[cfg_attr(not(test), expect(dead_code))]
+mod downloads;
 mod fetch;
 mod files;
 mod find;
@@ -14,6 +15,7 @@ mod page;
 mod pages;
 #[cfg(test)]
 mod real_window;
+mod shell;
 mod sign_ins;
 mod view;
 mod watch;
@@ -27,8 +29,10 @@ use tauri::async_runtime;
 use tauri::{AppHandle, Emitter, Url};
 
 use area::Rounded;
+use asks::Permission;
+use downloads::{Download, DownloadAction};
 use main_thread::Reply;
-pub use pages::{shut, waits_for_sign_ins, window_changed, window_in_front};
+pub use pages::{shut, waits_before_exit, window_changed, window_in_front};
 
 const STATE_EVENT: &str = "feresa://browser/state";
 const OPENED_EVENT: &str = "feresa://browser/opened";
@@ -36,6 +40,9 @@ const CLOSED_EVENT: &str = "feresa://browser/closed";
 const KEY_EVENT: &str = "feresa://browser/key";
 const PRESSED_EVENT: &str = "feresa://browser/pressed";
 const NOTICE_EVENT: &str = "feresa://browser/notice";
+const ASK_EVENT: &str = "feresa://browser/ask";
+const ASK_GONE_EVENT: &str = "feresa://browser/ask_gone";
+const DOWNLOAD_EVENT: &str = "feresa://browser/download";
 
 const CLOSED: &str = "The page is closed.";
 
@@ -97,6 +104,12 @@ pub enum PageAction {
     ZoomIn,
     ZoomOut,
     ZoomReset,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct SitePermission {
+    permission: Permission,
+    allowed: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
@@ -246,6 +259,64 @@ pub async fn browser_clear_cookies(app: AppHandle, site: Option<String>) -> Resu
 #[tauri::command]
 pub async fn browser_settle(app: AppHandle) -> Result<HashMap<String, f64>, String> {
     ask(&app, |pages, reply| pages.settle(reply)).await
+}
+
+/// Does nothing for an ask that has ended.
+#[tauri::command]
+pub async fn browser_answer(app: AppHandle, ask: u64, allow: bool) {
+    pages::with(&app, move |pages| pages.answer(ask, allow));
+}
+
+/// Another way to write the same site is one to WebView2 too.
+fn web_site(site: &str) -> Result<String, String> {
+    asks::site(site)
+        .filter(|site| site.starts_with("http"))
+        .ok_or_else(|| format!("{site} is not a site."))
+}
+
+#[tauri::command]
+pub async fn browser_permissions(
+    app: AppHandle,
+    site: String,
+) -> Result<Vec<SitePermission>, String> {
+    let site = web_site(&site)?;
+    ask(&app, move |pages, reply| pages.permissions(site, reply)).await
+}
+
+#[tauri::command]
+pub async fn browser_set_permission(
+    app: AppHandle,
+    site: String,
+    permission: Permission,
+    allowed: Option<bool>,
+) -> Result<(), String> {
+    let site = web_site(&site)?;
+    ask(&app, move |pages, reply| {
+        pages.set_permission(site, permission, allowed, reply);
+    })
+    .await?
+}
+
+#[tauri::command]
+pub async fn browser_downloads(app: AppHandle) -> Result<Vec<Download>, String> {
+    ask(&app, |pages, reply| pages.list_downloads(reply)).await
+}
+
+#[tauri::command]
+pub async fn browser_download_act(
+    app: AppHandle,
+    id: String,
+    action: DownloadAction,
+) -> Result<(), String> {
+    ask(&app, move |pages, reply| {
+        pages.act_on_download(id, action, reply);
+    })
+    .await?
+}
+
+/// Once the window this one replaced has ended, its paused downloads are this one's.
+pub fn predecessor_gone(app: &AppHandle) {
+    pages::with(app, pages::Pages::tell_left);
 }
 
 #[cfg(test)]

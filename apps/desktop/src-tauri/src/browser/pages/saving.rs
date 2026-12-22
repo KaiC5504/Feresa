@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2;
@@ -65,11 +65,17 @@ impl Pages {
                 page.suspend_if_forgotten();
             }
         }
+        self.look_for_held();
+        self.forget_gone();
+        if self.downloads.needs_browser() {
+            self.idle_since = Instant::now();
+        }
         if self.pages.is_empty() && self.idle_since.elapsed() >= KEEP_IDLE {
             // What signs in without an end date ends with the browser, so it is saved first.
             self.save_sign_ins(false, |saved| {
                 here(move |pages| {
-                    if saved && pages.pages.is_empty() && pages.is_on() {
+                    let is_idle = pages.pages.is_empty() && !pages.downloads.needs_browser();
+                    if saved && is_idle && pages.is_on() {
                         pages.browser = Browser::Off;
                     }
                 });
@@ -194,13 +200,16 @@ impl Pages {
     }
 
     pub(super) fn finish(&mut self, code: i32) -> bool {
-        if self.exiting || !self.is_on() {
+        if self.exiting || !(self.is_on() || self.is_downloading()) {
             return false;
         }
         self.exiting = true;
         self.save_zooms();
+        self.downloads.leave();
         let (app, late) = (self.app.clone(), self.app.clone());
-        self.save_sign_ins(false, move |_| app.exit(code));
+        let done = Last::new(move || app.exit(code));
+        self.rest(done.clone());
+        self.save_sign_ins(false, move |_| drop(done));
         after(&self.app, EXIT_WITHIN, move || late.exit(code));
         true
     }

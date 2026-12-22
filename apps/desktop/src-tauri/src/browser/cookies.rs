@@ -11,6 +11,7 @@ use std::{process, thread};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tauri::Url;
 use windows::Win32::Foundation::{HLOCAL, LocalFree};
 use windows::Win32::Security::Cryptography::{
     CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
@@ -73,6 +74,42 @@ pub fn is_sent_to(cookie: &Cookie, host: &str) -> bool {
             .is_some_and(|rest| rest.is_empty() || rest.ends_with('.')),
         None => host == domain,
     }
+}
+
+/// The cookies in an answer of `Network.getCookies` as one request's header. `from` is the page that
+/// started it: what a site keeps for its own pages goes only where that page may send it.
+pub fn header(answer: &Value, url: &Url, from: Option<&Url>) -> Option<String> {
+    let mut cookies = listed(answer).ok()?;
+    let is_own = from.is_some_and(|from| is_same_site(from, url));
+    cookies.retain(|Cookie(cookie)| {
+        // Kept apart for one site inside another, and the page has no way to name which.
+        cookie.get("partitionKey").is_none() && (is_own || cookie["sameSite"] != "Strict")
+    });
+    // The order a browser sends them in, which some sites count on.
+    let length = |Cookie(cookie): &Cookie| cookie["path"].as_str().map_or(0, str::len);
+    cookies.sort_by_key(|cookie| std::cmp::Reverse(length(cookie)));
+    let pairs = cookies.iter().filter_map(|Cookie(cookie)| {
+        let (name, value) = (cookie["name"].as_str()?, cookie["value"].as_str()?);
+        Some(if name.is_empty() {
+            value.to_string()
+        } else {
+            format!("{name}={value}")
+        })
+    });
+    let all = pairs.collect::<Vec<_>>().join("; ");
+    (!all.is_empty()).then_some(all)
+}
+
+/// Stricter than a browser, which also takes two names under one domain for the same site.
+fn is_same_site(one: &Url, other: &Url) -> bool {
+    let (Some(a), Some(b)) = (one.host_str(), other.host_str()) else {
+        return false;
+    };
+    let is_under = |name: &str, of: &str| {
+        name.strip_suffix(of)
+            .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+    };
+    one.scheme() == other.scheme() && (is_under(a, b) || is_under(b, a))
 }
 
 /// What `Network.deleteCookies` needs to delete this cookie and no other.
@@ -628,5 +665,42 @@ mod tests {
             params,
             json!({ "name": "made-up-name", "domain": "a.com", "path": "/in", "partitionKey": key })
         );
+    }
+
+    #[test]
+    fn a_download_sends_what_a_browser_would() {
+        let answer = json!({ "cookies": [
+            { "name": "a", "value": "1", "path": "/" },
+            { "name": "b", "value": "2", "path": "/deep", "sameSite": "Lax" },
+            { "name": "c", "value": "3", "path": "/", "sameSite": "Strict" },
+            { "name": "d", "value": "4", "path": "/", "partitionKey": { "topLevelSite": "https://a.com" } },
+            { "name": "e", "value": "5", "path": "/", "partitionKeyOpaque": true },
+            { "name": "", "value": "6", "path": "/" },
+        ] });
+        let url = |text: &str| Url::parse(text).unwrap();
+        let sent = |from: Option<&str>| {
+            header(
+                &answer,
+                &url("https://a.com/deep/x.zip"),
+                from.map(url).as_ref(),
+            )
+            .unwrap()
+        };
+        for own in ["https://a.com/", "https://www.a.com/x"] {
+            assert_eq!(sent(Some(own)), "b=2; a=1; c=3; 6", "{own}");
+        }
+        for other in [
+            Some("https://b.com/"),
+            Some("http://a.com/"),
+            Some("https://ba.com/"),
+            None,
+        ] {
+            assert_eq!(sent(other), "b=2; a=1; 6", "{other:?}");
+        }
+        assert_eq!(
+            header(&json!({ "cookies": [] }), &url("https://a.com/"), None),
+            None
+        );
+        assert_eq!(header(&json!({}), &url("https://a.com/"), None), None);
     }
 }

@@ -27,7 +27,7 @@ use wry::{
 
 use super::files::{self, Servers};
 use super::main_thread::soon;
-use super::pages::{Pages, here};
+use super::pages::{Pages, asking, downloading, here};
 use super::{PageAction, PageKey, cdp, keys, tell_notice, tell_pressed, watch};
 
 /// Left to itself wry turns SmartScreen off. The two others hide Edge's own floating menus.
@@ -148,7 +148,8 @@ fn attach(
             .cast::<ICoreWebView2Settings9>()?
             .SetIsNonClientRegionSupportEnabled(false)?;
         files::guard(app, &page, &view.environment(), id, servers)?;
-        grant_nothing(&page)?;
+        asking::listen(&page, id)?;
+        downloading::listen(&page, id)?;
 
         refreshes!(page, id;
             add_SourceChanged with SourceChangedEventHandler,
@@ -161,17 +162,31 @@ fn attach(
             add_IsDocumentPlayingAudioChanged with IsDocumentPlayingAudioChangedEventHandler,
         );
 
-        let own = id.to_string();
-        let starting = NavigationStartingEventHandler::create(Box::new(move |_, args| {
-            let mut navigation = 0;
-            if let Some(args) = args {
+        for is_frame in [false, true] {
+            let own = id.to_string();
+            let starting = NavigationStartingEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut navigation = 0;
                 args.NavigationId(&mut navigation)?;
+                let address = text(|to| args.Uri(to));
+                let headers = args.RequestHeaders()?;
+                // Only a form that is sent has one.
+                let posted = flag(|to| headers.Contains(&HSTRING::from("Content-Type"), to));
+                let id = own.clone();
+                here(move |pages| {
+                    pages.went(&id, navigation, &address, posted);
+                    if !is_frame {
+                        pages.navigation_started(&id, navigation);
+                    }
+                });
+                Ok(())
+            }));
+            if is_frame {
+                page.add_FrameNavigationStarting(&starting, &mut 0)?;
+            } else {
+                page.add_NavigationStarting(&starting, &mut 0)?;
             }
-            let id = own.clone();
-            here(move |pages| pages.navigation_started(&id, navigation));
-            Ok(())
-        }));
-        page.add_NavigationStarting(&starting, &mut 0)?;
+        }
         let own = id.to_string();
         let completed = NavigationCompletedEventHandler::create(Box::new(move |_, args| {
             let mut navigation = 0;
@@ -251,12 +266,15 @@ fn attach(
         controller.add_AcceleratorKeyPressed(&pressed_keys(id), &mut 0)?;
 
         let window = NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
-            let by_owner = args.is_some_and(|args| flag(|to| args.IsUserInitiated(to)));
+            let by_owner = args
+                .as_ref()
+                .is_some_and(|args| flag(|to| args.IsUserInitiated(to)));
             let middle = press.get().is_some_and(|press| {
                 press.button == WM_MBUTTONDOWN && press.at.elapsed() < CLICK_OPENS_WITHIN
             });
             asked.borrow_mut().push_back(NewWindow {
                 by_owner,
+                from: args.and_then(|args| source_of(&args)).unwrap_or_default(),
                 behind: middle || (is_down(VK_CONTROL) && !is_down(VK_SHIFT)),
             });
             Ok(())
@@ -264,39 +282,6 @@ fn attach(
         page.add_NewWindowRequested(&window, &mut 0)?;
     }
     watch_frames(&page, id)
-}
-
-/// WebView2 would ask in a window of its own, or allow without asking.
-///
-/// # Safety
-/// `page` must be live, and this the main thread.
-unsafe fn grant_nothing(page: &ICoreWebView2) -> Result<()> {
-    unsafe {
-        let permission = PermissionRequestedEventHandler::create(Box::new(|_, args| {
-            let Some(args) = args else { return Ok(()) };
-            args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY)?;
-            args.cast::<ICoreWebView2PermissionRequestedEventArgs3>()?
-                .SetSavesInProfile(false)
-        }));
-        page.add_PermissionRequested(&permission, &mut 0)?;
-        let screen = ScreenCaptureStartingEventHandler::create(Box::new(|_, args| {
-            args.map_or(Ok(()), |args| args.SetCancel(true))
-        }));
-        page.cast::<ICoreWebView2_27>()?
-            .add_ScreenCaptureStarting(&screen, &mut 0)?;
-        let program = LaunchingExternalUriSchemeEventHandler::create(Box::new(|_, args| {
-            args.map_or(Ok(()), |args| args.SetCancel(true))
-        }));
-        page.cast::<ICoreWebView2_18>()?
-            .add_LaunchingExternalUriScheme(&program, &mut 0)?;
-        let download = DownloadStartingEventHandler::create(Box::new(|_, args| {
-            let Some(args) = args else { return Ok(()) };
-            args.SetCancel(true)?;
-            args.SetHandled(true)
-        }));
-        page.cast::<ICoreWebView2_4>()?
-            .add_DownloadStarting(&download, &mut 0)
-    }
 }
 
 fn is_down(key: VIRTUAL_KEY) -> bool {
@@ -348,7 +333,16 @@ fn pressed_keys(id: &str) -> ICoreWebView2AcceleratorKeyPressedEventHandler {
 /// A page asked for a new window. wry tells its address but not these.
 struct NewWindow {
     by_owner: bool,
+    /// The address of the frame that asked.
+    from: String,
     behind: bool,
+}
+
+fn source_of(args: &ICoreWebView2NewWindowRequestedEventArgs) -> Option<String> {
+    let args: ICoreWebView2NewWindowRequestedEventArgs3 = args.cast().ok()?;
+    // SAFETY: the arguments of a running event.
+    let frame = unsafe { args.OriginalSourceFrameInfo() }.ok()?;
+    Some(text(|to| unsafe { frame.Source(to) }))
 }
 
 /// The answer to each new window: a page of its own that keeps its link to this one.
@@ -376,6 +370,8 @@ fn new_windows(
             return NewWindowResponse::Deny;
         }
         if !is_a_page(&url) {
+            let opener = opener.clone();
+            here(move |pages| pages.asks_program(&opener, &url, &ask.from, true));
             return NewWindowResponse::Deny;
         }
         let id = uuid::Uuid::now_v7().to_string();

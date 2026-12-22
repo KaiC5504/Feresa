@@ -175,6 +175,7 @@ fn take_over(window: &WebviewWindow, from: Predecessor) {
                 tray::set_update_ready(&handle, updates.offered());
             }
         });
+        browser::predecessor_gone(&app);
         // Last, as the cleanup may wait for a file another program holds.
         if let Some(updates) = app.try_state::<updater::Updates>() {
             updates.predecessor_gone();
@@ -308,6 +309,16 @@ fn backup_dir(data_dir: &Path) -> PathBuf {
     data_dir.with_file_name(name)
 }
 
+/// A run with a data folder of its own keeps out of the owner's downloads too.
+fn downloads_dir() -> PathBuf {
+    use windows_sys::Win32::UI::Shell::FOLDERID_Downloads;
+
+    let usual = || picker::known_folder(&FOLDERID_Downloads);
+    let own = env_var("FERESA_DATA_DIR").is_some();
+    let usual = if own { None } else { usual() };
+    usual.unwrap_or_else(|| data_dir().join("downloads"))
+}
+
 fn core_exe() -> PathBuf {
     let beside_app = std::env::current_exe()
         .ok()
@@ -394,7 +405,12 @@ fn main() {
             browser::browser_close,
             browser::browser_local_pages,
             browser::browser_clear_cookies,
-            browser::browser_settle
+            browser::browser_settle,
+            browser::browser_answer,
+            browser::browser_permissions,
+            browser::browser_set_permission,
+            browser::browser_downloads,
+            browser::browser_download_act
         ])
         // The shell lives on in the tray so it can show notifications; Quit is in the tray menu.
         .on_window_event(|window, event| match event {
@@ -484,7 +500,7 @@ fn main() {
         .expect("Feresa could not start")
         .run(|_, event| match event {
             RunEvent::ExitRequested { api, code, .. }
-                if browser::waits_for_sign_ins(code.unwrap_or(0)) =>
+                if browser::waits_before_exit(code.unwrap_or(0)) =>
             {
                 api.prevent_exit();
             }

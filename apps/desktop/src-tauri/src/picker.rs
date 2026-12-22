@@ -440,7 +440,7 @@ fn still_there(places: Vec<Place>, limit: Duration, there: fn(&Path) -> bool) ->
 }
 
 /// Where Windows keeps a folder now, which can be OneDrive or another drive.
-fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
+pub fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
     use windows_sys::Win32::System::Com::CoTaskMemFree;
     use windows_sys::Win32::UI::Shell::{KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath};
 

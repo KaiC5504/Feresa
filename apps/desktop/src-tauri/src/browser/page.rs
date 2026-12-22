@@ -1,5 +1,6 @@
 //! One page: its window, what the interface was told of it, and what it would lose.
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use tauri::Url;
@@ -29,6 +30,18 @@ const ANSWERS_WITHIN: Duration = Duration::from_secs(10);
 /// Waiting for the page's `NavigationStarting`, which names the real one.
 const ASKED: u64 = 0;
 
+/// Enough to know the one that became a download, among those of its frames.
+const TRIPS: usize = 8;
+
+/// The way of a navigation, of the page or a frame.
+struct Trip {
+    id: u64,
+    first: Url,
+    last: Url,
+    /// Asking again would send its form again.
+    posted: bool,
+}
+
 #[derive(Default)]
 pub struct Page {
     /// None once the browser's process has died, until the page is made again.
@@ -49,6 +62,9 @@ pub struct Page {
     /// The last file that was refused to this load, for the page itself or a frame.
     refused_file: Option<Url>,
     pub downloading: bool,
+    /// Whether it ever had a document.
+    has_shown: bool,
+    trips: VecDeque<Trip>,
     pub watched: Watched,
     looking: Option<Instant>,
     /// The sessions of its frames that run in processes of their own.
@@ -153,6 +169,7 @@ impl Page {
                 shown == *refused
             })
         });
+        self.has_shown |= !self.is_blank();
         self.failed = if self.is_blank() {
             self.left_blank
         } else {
@@ -163,6 +180,50 @@ impl Page {
             // Nothing more comes, and the word that it ended can stay away on a busy computer.
             self.navigation = None;
         }
+    }
+
+    /// It was opened for an address and has shown nothing yet. One that a script fills instead has no
+    /// address.
+    pub fn is_for_a_file(&self) -> bool {
+        !self.has_shown && self.is_blank() && !matches!(self.url().as_str(), "" | BLANK)
+    }
+
+    /// Told of every navigation, and again for each address it is sent on to.
+    pub fn went(&mut self, id: u64, address: &str, posted: bool) {
+        let Ok(mut url) = Url::parse(address) else {
+            return;
+        };
+        url.set_fragment(None);
+        if let Some(trip) = self.trips.iter_mut().find(|trip| trip.id == id) {
+            trip.last = url;
+            trip.posted |= posted;
+            return;
+        }
+        if self.trips.len() == TRIPS {
+            self.trips.pop_front();
+        }
+        self.trips.push_back(Trip {
+            id,
+            first: url.clone(),
+            last: url,
+            posted,
+        });
+    }
+
+    /// Where a download that ended up at `address` can be asked for again. The first address comes
+    /// first: the last can be signed for a short time.
+    pub fn addresses_of(&self, address: &str) -> Vec<Url> {
+        let Ok(mut url) = Url::parse(address) else {
+            return Vec::new();
+        };
+        url.set_fragment(None);
+        let mut all = match self.trips.iter().rfind(|trip| trip.last == url) {
+            Some(trip) if trip.posted => Vec::new(),
+            Some(trip) if trip.first != url => vec![trip.first.clone(), url],
+            _ => vec![url],
+        };
+        all.retain(|url| matches!(url.scheme(), "http" | "https"));
+        all
     }
 
     pub fn file_refused(&mut self, mut url: Url) {
@@ -187,7 +248,12 @@ impl Page {
 
     /// Its window is no use any more; what the interface sees stays.
     pub fn lose_view(&mut self) {
-        self.asked = Some(self.url());
+        self.lose_view_of(self.url());
+    }
+
+    /// The same when its window has already gone elsewhere.
+    pub fn lose_view_of(&mut self, address: String) {
+        self.asked = Some(address);
         self.view = None;
         self.finder = None;
         self.frames.clear();
@@ -372,6 +438,31 @@ mod tests {
         assert_eq!(first_reason(false, false, true, true), Some(Holds::Typed));
         assert_eq!(first_reason(false, false, false, true), Some(Holds::Popup));
         assert_eq!(first_reason(false, false, false, false), None);
+    }
+
+    #[test]
+    fn a_download_is_asked_for_where_its_link_led_and_never_with_a_form() {
+        let mut page = Page::default();
+        page.went(1, "https://a.com/get#x", false);
+        page.went(1, "https://cdn.com/f?signed", false);
+        page.went(2, "https://a.com/form", true);
+        page.went(2, "https://a.com/made.zip", false);
+        let addresses = |page: &Page, last: &str| -> Vec<String> {
+            let all = page.addresses_of(last).into_iter();
+            all.map(String::from).collect()
+        };
+        assert_eq!(
+            addresses(&page, "https://cdn.com/f?signed"),
+            ["https://a.com/get", "https://cdn.com/f?signed"]
+        );
+        assert_eq!(addresses(&page, "https://a.com/made.zip"), [""; 0]);
+        let unknown = "https://a.com/other";
+        assert_eq!(addresses(&page, unknown), [unknown]);
+        assert_eq!(addresses(&page, "blob:https://a.com/x"), [""; 0]);
+        for id in 3..100 {
+            page.went(id, "https://a.com/", false);
+        }
+        assert_eq!(page.trips.len(), TRIPS);
     }
 
     #[test]
