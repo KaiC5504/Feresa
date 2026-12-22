@@ -2,7 +2,7 @@
 //! run two cores in one process over `memory` with nothing on the network.
 
 use std::fmt;
-use std::io;
+use std::io::{self, ErrorKind};
 use std::net::SocketAddr;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -13,6 +13,8 @@ use tokio::sync::mpsc;
 
 pub mod frame;
 pub mod memory;
+pub mod net;
+pub mod pairing;
 
 /// The version of what devices say to each other over a link.
 pub const LINK_VERSION: u32 = 1;
@@ -134,3 +136,10 @@ pub trait Links: Send + Sync {
 }
 
 pub type Started = (Arc<dyn Link>, mpsc::Receiver<LinkEvent>);
+
+fn refused() -> io::Error {
+    io::Error::new(
+        ErrorKind::ConnectionRefused,
+        "the device refused the connection",
+    )
+}

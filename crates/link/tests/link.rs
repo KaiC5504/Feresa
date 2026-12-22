@@ -1,69 +1,17 @@
+mod common;
+
 use std::io::ErrorKind;
 use std::sync::Arc;
 use std::time::Duration;
 
 use feresa_link::memory::Network;
-use feresa_link::{Incoming, Link, LinkEvent, Links, PeerId, PeerTarget, Started, Stream, frame};
+use feresa_link::{Incoming, Link, LinkEvent, PeerId, PeerTarget, Stream, frame};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::mpsc::Receiver;
 use tokio::time::timeout;
 
-type Events = Receiver<LinkEvent>;
-
-async fn device(network: &Network, key: u8, name: &str) -> Started {
-    network.start([key; 32], name.into()).await.unwrap()
-}
-
-fn pair(a: &Arc<dyn Link>, b: &Arc<dyn Link>) {
-    a.set_paired(vec![(b.id(), b.addresses())]);
-    b.set_paired(vec![(a.id(), a.addresses())]);
-}
-
-/// Two paired devices, with their `Online` events already taken.
-async fn paired(network: &Network) -> [(Arc<dyn Link>, Events); 2] {
-    let (pc, mut pc_events) = device(network, 1, "PC").await;
-    let (laptop, mut laptop_events) = device(network, 2, "Laptop").await;
-    pair(&pc, &laptop);
-    assert_online(&mut pc_events, laptop.id()).await;
-    assert_online(&mut laptop_events, pc.id()).await;
-    [(pc, pc_events), (laptop, laptop_events)]
-}
-
-async fn next(events: &mut Events) -> LinkEvent {
-    timeout(Duration::from_secs(1), events.recv())
-        .await
-        .expect("no event came")
-        .expect("the link closed")
-}
-
-async fn assert_online(events: &mut Events, peer: PeerId) {
-    let event = next(events).await;
-    assert!(
-        matches!(event, LinkEvent::Online(id) if id == peer),
-        "{event:?}"
-    );
-}
-
-async fn assert_offline(events: &mut Events, peer: PeerId) {
-    let event = next(events).await;
-    assert!(
-        matches!(event, LinkEvent::Offline(id) if id == peer),
-        "{event:?}"
-    );
-}
-
-async fn incoming(events: &mut Events) -> (PeerId, Stream) {
-    match next(events).await {
-        LinkEvent::Incoming(Incoming::Stream { from, stream }) => (from, stream),
-        other => panic!("{other:?}"),
-    }
-}
-
-fn assert_quiet(events: &mut Events) {
-    if let Ok(event) = events.try_recv() {
-        panic!("{event:?}");
-    }
-}
+use common::{
+    Events, assert_offline, assert_online, assert_quiet, device, incoming, next, pair, paired,
+};
 
 async fn assert_read_fails(stream: &mut Stream) {
     let read = timeout(Duration::from_secs(1), stream.recv.read_u8())
@@ -75,7 +23,7 @@ async fn assert_read_fails(stream: &mut Stream) {
 #[tokio::test]
 async fn a_paired_device_gets_its_stream() {
     let network = Network::new();
-    let [(pc, _pc_events), (laptop, mut laptop_events)] = paired(&network).await;
+    let [(pc, _pc_events), (laptop, mut laptop_events)] = paired(&*network).await;
 
     let mut ours = pc.open(laptop.id()).await.unwrap();
     let (from, mut theirs) = incoming(&mut laptop_events).await;
@@ -95,8 +43,8 @@ async fn a_paired_device_gets_its_stream() {
 #[tokio::test]
 async fn a_stranger_gets_an_error_and_no_stream() {
     let network = Network::new();
-    let (stranger, mut stranger_events) = device(&network, 1, "Stranger").await;
-    let (laptop, mut laptop_events) = device(&network, 2, "Laptop").await;
+    let (stranger, mut stranger_events) = device(&*network, 1, "Stranger").await;
+    let (laptop, mut laptop_events) = device(&*network, 2, "Laptop").await;
     stranger.set_paired(vec![(laptop.id(), laptop.addresses())]);
 
     let refused = stranger.open(laptop.id()).await.unwrap_err();
@@ -111,8 +59,8 @@ async fn a_stranger_gets_an_error_and_no_stream() {
 #[tokio::test]
 async fn a_stranger_can_pair_only_while_pairing_is_open() {
     let network = Network::new();
-    let (pc, _pc_events) = device(&network, 1, "PC").await;
-    let (laptop, mut laptop_events) = device(&network, 2, "Laptop").await;
+    let (pc, _pc_events) = device(&*network, 1, "PC").await;
+    let (laptop, mut laptop_events) = device(&*network, 2, "Laptop").await;
     let by_id = PeerTarget::Id(laptop.id());
     let by_address = PeerTarget::Address(laptop.addresses()[0]);
 
@@ -146,8 +94,8 @@ async fn a_stranger_can_pair_only_while_pairing_is_open() {
 #[tokio::test]
 async fn devices_with_pairing_open_find_each_other() {
     let network = Network::new();
-    let (pc, mut pc_events) = device(&network, 1, "PC").await;
-    let (laptop, mut laptop_events) = device(&network, 2, "Laptop").await;
+    let (pc, mut pc_events) = device(&*network, 1, "PC").await;
+    let (laptop, mut laptop_events) = device(&*network, 2, "Laptop").await;
 
     pc.set_pairing(true);
     assert_quiet(&mut pc_events);
@@ -177,7 +125,7 @@ async fn devices_with_pairing_open_find_each_other() {
 #[tokio::test]
 async fn unpairing_closes_open_streams() {
     let network = Network::new();
-    let [(pc, mut pc_events), (laptop, mut laptop_events)] = paired(&network).await;
+    let [(pc, mut pc_events), (laptop, mut laptop_events)] = paired(&*network).await;
     let mut ours = pc.open(laptop.id()).await.unwrap();
     let (_, mut theirs) = incoming(&mut laptop_events).await;
 
@@ -201,7 +149,7 @@ async fn unpairing_closes_open_streams() {
 #[tokio::test(start_paused = true)]
 async fn a_cut_network_fails_reads_within_a_second() {
     let network = Network::new();
-    let [(pc, mut pc_events), (laptop, mut laptop_events)] = paired(&network).await;
+    let [(pc, mut pc_events), (laptop, mut laptop_events)] = paired(&*network).await;
     let mut ours = pc.open(laptop.id()).await.unwrap();
     let (_, mut theirs) = incoming(&mut laptop_events).await;
 
@@ -226,7 +174,7 @@ async fn a_cut_network_fails_reads_within_a_second() {
 #[tokio::test]
 async fn a_closed_link_goes_offline_and_comes_back_with_the_same_id() {
     let network = Network::new();
-    let [(pc, mut pc_events), (laptop, mut laptop_events)] = paired(&network).await;
+    let [(pc, mut pc_events), (laptop, mut laptop_events)] = paired(&*network).await;
     let id = laptop.id();
     let mut ours = pc.open(id).await.unwrap();
 
@@ -237,7 +185,7 @@ async fn a_closed_link_goes_offline_and_comes_back_with_the_same_id() {
     incoming(&mut laptop_events).await;
     assert!(laptop_events.recv().await.is_none());
 
-    let (again, _again_events) = device(&network, 2, "Laptop").await;
+    let (again, _again_events) = device(&*network, 2, "Laptop").await;
     assert_eq!(again.id(), id);
     drop(laptop);
     again.set_paired(vec![(pc.id(), Vec::new())]);
@@ -250,11 +198,11 @@ async fn a_closed_link_goes_offline_and_comes_back_with_the_same_id() {
 #[tokio::test]
 async fn starting_again_without_closing_ends_the_old_link() {
     let network = Network::new();
-    let [(pc, mut pc_events), (old, mut old_events)] = paired(&network).await;
+    let [(pc, mut pc_events), (old, mut old_events)] = paired(&*network).await;
     let mut ours = pc.open(old.id()).await.unwrap();
     incoming(&mut old_events).await;
 
-    let (new, _new_events) = device(&network, 2, "Laptop").await;
+    let (new, _new_events) = device(&*network, 2, "Laptop").await;
     assert_eq!(new.id(), old.id());
     assert_read_fails(&mut ours).await;
     assert_offline(&mut pc_events, old.id()).await;
@@ -272,7 +220,7 @@ async fn starting_again_without_closing_ends_the_old_link() {
 #[tokio::test]
 async fn a_pairing_stream_outlives_set_paired_and_ends_on_a_cut_or_close() {
     let network = Network::new();
-    let [(pc, _pc_events), (laptop, mut laptop_events)] = paired(&network).await;
+    let [(pc, _pc_events), (laptop, mut laptop_events)] = paired(&*network).await;
     laptop.set_pairing(true);
 
     for ends in ["cut", "close"] {
@@ -305,7 +253,7 @@ async fn a_pairing_stream_outlives_set_paired_and_ends_on_a_cut_or_close() {
 #[tokio::test(start_paused = true)]
 async fn a_stalled_network_hangs_without_an_error_until_healed() {
     let network = Network::new();
-    let [(pc, mut pc_events), (laptop, mut laptop_events)] = paired(&network).await;
+    let [(pc, mut pc_events), (laptop, mut laptop_events)] = paired(&*network).await;
     let mut ours = pc.open(laptop.id()).await.unwrap();
     let (_, mut theirs) = incoming(&mut laptop_events).await;
     let mut dropped_there = pc.open(laptop.id()).await.unwrap();
@@ -341,7 +289,7 @@ async fn a_stalled_network_hangs_without_an_error_until_healed() {
 #[tokio::test(start_paused = true)]
 async fn a_healed_stall_wakes_a_waiting_read_and_a_cut_breaks_it() {
     let network = Network::new();
-    let [(pc, mut pc_events), (laptop, mut laptop_events)] = paired(&network).await;
+    let [(pc, mut pc_events), (laptop, mut laptop_events)] = paired(&*network).await;
     let mut ours = pc.open(laptop.id()).await.unwrap();
     let (_, mut theirs) = incoming(&mut laptop_events).await;
 
@@ -370,8 +318,8 @@ async fn a_healed_stall_wakes_a_waiting_read_and_a_cut_breaks_it() {
 #[tokio::test(start_paused = true)]
 async fn devices_that_pair_over_a_stalled_network_come_online_when_it_heals() {
     let network = Network::new();
-    let (pc, mut pc_events) = device(&network, 1, "PC").await;
-    let (laptop, _laptop_events) = device(&network, 2, "Laptop").await;
+    let (pc, mut pc_events) = device(&*network, 1, "PC").await;
+    let (laptop, _laptop_events) = device(&*network, 2, "Laptop").await;
     network.stall(pc.id(), laptop.id());
     pair(&pc, &laptop);
     assert_quiet(&mut pc_events);
@@ -400,7 +348,7 @@ async fn ask(pc: &Arc<dyn Link>, laptop: &Arc<dyn Link>, events: &mut Events) ->
 #[tokio::test]
 async fn chosen_replies_are_lost_after_their_requests_arrived() {
     let network = Network::new();
-    let [(pc, _pc_events), (laptop, mut laptop_events)] = paired(&network).await;
+    let [(pc, _pc_events), (laptop, mut laptop_events)] = paired(&*network).await;
     network.drop_replies(laptop.id(), 2, 2);
 
     for arrives in [true, true, false, false, true] {
@@ -412,7 +360,7 @@ async fn chosen_replies_are_lost_after_their_requests_arrived() {
 #[tokio::test(start_paused = true)]
 async fn a_reply_lost_on_a_stalled_network_shows_only_when_it_heals() {
     let network = Network::new();
-    let [(pc, _pc_events), (laptop, mut laptop_events)] = paired(&network).await;
+    let [(pc, _pc_events), (laptop, mut laptop_events)] = paired(&*network).await;
     let mut ours = pc.open(laptop.id()).await.unwrap();
     let (_, mut theirs) = incoming(&mut laptop_events).await;
     network.drop_replies(laptop.id(), 0, 1);
@@ -428,7 +376,7 @@ async fn a_reply_lost_on_a_stalled_network_shows_only_when_it_heals() {
 #[tokio::test]
 async fn unread_events_do_not_hide_the_first_failure() {
     let network = Network::new();
-    let [(pc, _pc_events), (laptop, _laptop_events)] = paired(&network).await;
+    let [(pc, _pc_events), (laptop, _laptop_events)] = paired(&*network).await;
     let failed = std::thread::spawn(move || {
         pc.set_pairing(true);
         // Each round is a `Lost` and a `Found`; one more event is over the limit.

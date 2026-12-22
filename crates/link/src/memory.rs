@@ -14,7 +14,7 @@ use tokio::io::{AsyncRead, AsyncWrite, DuplexStream, ReadBuf, duplex};
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, watch};
 
-use crate::{Incoming, Link, LinkEvent, Links, PeerId, PeerTarget, Started, Stream};
+use crate::{Incoming, Link, LinkEvent, Links, PeerId, PeerTarget, Started, Stream, refused};
 
 /// What one direction of a stream holds before its writer has to wait.
 const BUFFER: usize = 64 << 10;
@@ -442,13 +442,6 @@ impl Drop for MemoryLink {
     fn drop(&mut self) {
         self.stop();
     }
-}
-
-fn refused() -> io::Error {
-    io::Error::new(
-        ErrorKind::ConnectionRefused,
-        "the device refused the connection",
-    )
 }
 
 /// One end's view of its connection.
