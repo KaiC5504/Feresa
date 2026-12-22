@@ -5,7 +5,9 @@ use feresa_protocol::{
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::de::DeserializeOwned;
 
-use super::{Ordered, first_position, from_sql_name, new_id, now_ms, projects};
+use super::{
+    Ordered, drafts, first_position, from_sql_json, from_sql_name, new_id, now_ms, projects,
+};
 
 pub const DEFAULT_TITLE: &str = "New session";
 
@@ -16,7 +18,8 @@ const SELECT: &str =
             LEFT JOIN temp.thread_background tb ON tb.thread_id = t.id WHERE t.session_id = s.id),
         b.branch,
         EXISTS (SELECT 1 FROM threads t WHERE t.session_id = s.id AND t.unread),
-        s.position, s.issue_json, s.pull_json, s.pinned_position, s.more_issues_json
+        s.position, s.issue_json, s.pull_json, s.pinned_position, s.more_issues_json,
+        s.place_json
     FROM sessions s LEFT JOIN temp.session_branches b ON b.session_id = s.id";
 
 /// A folder session's branch is git's to know, so it lives only as long as the connection: every
@@ -220,6 +223,51 @@ pub fn set_more_issues(
     get(db, id)
 }
 
+/// Which device the session runs on, and its epoch: the number that goes up each time that
+/// changes hands, so of two devices that both claim it the higher one keeps it.
+pub fn place(db: &Connection, id: &SessionId) -> anyhow::Result<Option<(SessionPlace, u64)>> {
+    let mut statement =
+        db.prepare_cached("SELECT place_json, epoch FROM sessions WHERE id = ?1")?;
+    let stored = statement
+        .query_row([&id.0], |row| {
+            Ok((from_json(row, 0)?, row.get::<_, i64>(1)?))
+        })
+        .optional()?;
+    let Some((place, epoch)) = stored else {
+        return Ok(None);
+    };
+    let epoch = u64::try_from(epoch).context("a stored epoch is negative")?;
+    Ok(Some((place.unwrap_or_default(), epoch)))
+}
+
+/// `None` when there is no such session.
+pub fn set_place(
+    db: &Connection,
+    id: &SessionId,
+    place: &SessionPlace,
+    epoch: u64,
+) -> anyhow::Result<Option<Session>> {
+    // Here is always stored as null, which queries for the sessions that run here rely on.
+    let json = if place.is_here() {
+        None
+    } else {
+        Some(serde_json::to_string(place)?)
+    };
+    let changed = db.execute(
+        "UPDATE sessions SET place_json = ?2, epoch = ?3 WHERE id = ?1",
+        params![id.0, json, i64::try_from(epoch)?],
+    )?;
+    if changed == 0 {
+        return Ok(None);
+    }
+    get(db, id)
+}
+
+/// Whether the session may run on this device; `false` when there is no such session.
+pub fn runs_here(db: &Connection, id: &SessionId) -> anyhow::Result<bool> {
+    Ok(place(db, id)?.is_some_and(|(place, _)| place.is_here()))
+}
+
 /// Changes the fields that are `Some`. `None` when there is no such session.
 pub fn update(
     db: &Connection,
@@ -303,8 +351,13 @@ pub fn reorder(db: &mut Connection, ids: &[SessionId]) -> anyhow::Result<Option<
 }
 
 /// `false` when there is no such session. Its threads go with it.
-pub fn delete(db: &Connection, id: &SessionId) -> anyhow::Result<bool> {
-    Ok(db.execute("DELETE FROM sessions WHERE id = ?1", [&id.0])? == 1)
+pub fn delete(db: &mut Connection, id: &SessionId) -> anyhow::Result<bool> {
+    let tx = db.transaction()?;
+    // Without their thread, drafts another device owns would be listed here again.
+    drafts::remove_elsewhere(&tx, id)?;
+    let deleted = tx.execute("DELETE FROM sessions WHERE id = ?1", [&id.0])? == 1;
+    tx.commit()?;
+    Ok(deleted)
 }
 
 /// A session's status is never stored; it follows from its threads: each one's status and how
@@ -378,19 +431,15 @@ fn from_row(row: &Row) -> rusqlite::Result<Session> {
         issue: from_json(row, 15)?,
         more_issues: from_json(row, 18)?.unwrap_or_default(),
         pull: from_json(row, 16)?,
-        place: SessionPlace::Here,
+        place: from_json(row, 19)?.unwrap_or_default(),
         created_ms: row.get(9)?,
         updated_ms: row.get(10)?,
     })
 }
 
 fn from_json<T: DeserializeOwned>(row: &Row, index: usize) -> rusqlite::Result<Option<T>> {
-    let Some(json) = row.get::<_, Option<String>>(index)? else {
-        return Ok(None);
-    };
-    serde_json::from_str(&json).map(Some).map_err(|err| {
-        rusqlite::Error::FromSqlConversionFailure(index, rusqlite::types::Type::Text, err.into())
-    })
+    let json: Option<String> = row.get(index)?;
+    json.map(|json| from_sql_json(index, &json)).transpose()
 }
 
 #[cfg(test)]

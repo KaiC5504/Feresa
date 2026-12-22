@@ -139,6 +139,7 @@ fn refusal(refused: Refused) -> RpcError {
         Refused::Missing => gone(),
         Refused::Closed(DraftState::Posted) => conflict("That draft was posted already."),
         Refused::Closed(_) => conflict("That draft was discarded."),
+        Refused::Elsewhere => conflict("That draft is on your other device, with its session."),
     }
 }
 
