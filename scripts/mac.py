@@ -4,6 +4,7 @@
     mac.py sim [screen ...]   pictures of the debug app's made-up screens, into ios/build/ (all of them by default)
     mac.py sim --pair CODE    the debug app paired with a PC by the text of its code, for a check of the two together
     mac.py phone              the development app, installed on the iPhone
+    mac.py build              the same without installing it
     mac.py stop               shut the simulator down
 
 The working tree goes as it is, uncommitted files included. The Mac's side is the global mac-mini skill's.
@@ -94,6 +95,10 @@ seal live "$app/PlugIns/FeresaLive.appex"
 seal notify "$app/PlugIns/FeresaNotify.appex"
 seal app "$app"
 codesign --verify --deep --strict "$app" >> "$LOGS/sign.log" 2>&1 || { tail -5 "$LOGS/sign.log"; exit 1; }
+echo "signed build $build"
+"""
+
+INSTALL = r"""
 if ! xcrun devicectl device install app --device "$PHONE_UDID" "$app" > "$LOGS/install.log" 2>&1; then
   tail -5 "$LOGS/install.log" | sed "s/$PHONE_UDID/<iPhone>/g"
   echo "install failed: is the iPhone unlocked and on the Mac's Wi-Fi?"
@@ -162,15 +167,17 @@ def main() -> None:
     sim.add_argument("--pair", metavar="CODE")
     sim.add_argument("--wait", type=int, default=20, help="seconds before the picture of a paired app")
     commands.add_parser("phone")
+    commands.add_parser("build")
     commands.add_parser("stop")
     args = parser.parse_args()
 
     if args.command == "stop":
         on_mac("sim", STOP)
         return
-    if args.command == "phone":
+    if args.command in ("phone", "build"):
         push()
-        on_mac("build", "RUST_TARGET=aarch64-apple-ios\n" + BUILD + PHONE)
+        install = INSTALL if args.command == "phone" else ""
+        on_mac("build", "RUST_TARGET=aarch64-apple-ios\n" + BUILD + PHONE + install)
         return
     unknown = set(args.screens) - set(SCREENS)
     if unknown:

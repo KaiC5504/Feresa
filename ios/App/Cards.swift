@@ -16,14 +16,32 @@ import UserNotifications
     /// What the owner chose in iOS, which the switches cannot change.
     private(set) var notificationsAllowed = true
 
-    @ObservationIgnored private var deviceToken: String?
-    @ObservationIgnored private var startToken: String?
-    @ObservationIgnored private var cardToken: CardToken?
+    // Kept over a restart: iOS hands tokens over some seconds after a launch, and telling the PC there are none
+    // until then would make it start a second card.
+    @ObservationIgnored private var deviceToken = UserDefaults.standard.string(forKey: "deviceToken") {
+        didSet { UserDefaults.standard.set(deviceToken, forKey: "deviceToken") }
+    }
+    @ObservationIgnored private var startToken = UserDefaults.standard.string(forKey: "startToken") {
+        didSet { UserDefaults.standard.set(startToken, forKey: "startToken") }
+    }
+    @ObservationIgnored private var cardToken = Cards.savedCard() {
+        didSet {
+            let card = cardToken.map { ["id": $0.cardId, "token": $0.token, "started": $0.startedMs] as [String: Any] }
+            UserDefaults.standard.set(card, forKey: "card")
+        }
+    }
     @ObservationIgnored private var watched = Set<String>()
     @ObservationIgnored private var shown: Card?
 
     private static func read(_ name: String, _ fallback: Bool) -> Bool {
         UserDefaults.standard.object(forKey: name) as? Bool ?? fallback
+    }
+
+    private static func savedCard() -> CardToken? {
+        guard let card = UserDefaults.standard.dictionary(forKey: "card"), let id = card["id"] as? String,
+              let token = card["token"] as? String, let started = card["started"] as? Int64,
+              Activity<FeresaCard>.activities.contains(where: { $0.attributes.id == id && $0.isLive }) else { return nil }
+        return CardToken(cardId: id, token: token, startedMs: started)
     }
 
     private func save(_ name: String, _ on: Bool) {
@@ -49,10 +67,10 @@ import UserNotifications
     private func watch(_ activity: Activity<FeresaCard>) {
         guard watched.insert(activity.id).inserted else { return }
         let card = activity.attributes.id
-        let started = Int64(Date().timeIntervalSince1970 * 1000)
+        let started = cardToken?.cardId == card ? cardToken!.startedMs : Int64(Date().timeIntervalSince1970 * 1000)
         Task {
             for await token in activity.pushTokenUpdates {
-                cardToken = CardToken(cardId: card, token: token.hex, startedMs: startedAt(card, started))
+                cardToken = CardToken(cardId: card, token: token.hex, startedMs: started)
                 await Model.shared.sendPush()
             }
         }
@@ -64,14 +82,6 @@ import UserNotifications
                 await Model.shared.sendPush()
             }
         }
-    }
-
-    /// The app may see a card again after a restart, and its 8 hours run from the first time.
-    private func startedAt(_ card: String, _ now: Int64) -> Int64 {
-        let known = UserDefaults.standard.dictionary(forKey: "cardStarted") as? [String: Int64] ?? [:]
-        let at = known[card] ?? now
-        UserDefaults.standard.set([card: at], forKey: "cardStarted")
-        return at
     }
 
     func registered(_ token: Data) {
@@ -107,7 +117,7 @@ import UserNotifications
     func show(_ card: Card) {
         guard ActivityAuthorizationInfo().areActivitiesEnabled, let state = card.state else { return }
         let content = ActivityContent(state: state, staleDate: nil)
-        let live = Activity<FeresaCard>.activities.contains { $0.activityState == .active || $0.activityState == .stale }
+        let live = Activity<FeresaCard>.activities.contains { $0.isLive }
         if !live {
             // iOS lets only an app in front start one.
             guard Model.shared.isInFront else { return }
@@ -148,6 +158,10 @@ func answerFromCard(thread: String, item: String, allow: Bool) async {
     await cards.say(allow ? .allowing : .denying, about: item)
     let answered = await Model.shared.answer(thread: thread, item: item, allow ? .allow : .deny)
     await cards.say(CardAnswer(answered, allow: allow), about: item)
+}
+
+private extension Activity {
+    var isLive: Bool { activityState == .active || activityState == .stale }
 }
 
 private extension CardAnswer {
