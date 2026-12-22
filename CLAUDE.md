@@ -22,6 +22,18 @@ Open work lives in GitHub issues, not in the docs. Sample pages (`docs/ui/`), sp
 
 Judge each change yourself. A big or risky one (a feature, core or protocol changes, many files) goes through a pull request: push its branch, open the PR (`Fixes #n` for an issue), have fresh agents review it (subagents that did not write it, given the diff rather than your conclusions), fix what they find, then merge. A small, simple one (a few lines, a doc, a style tweak) goes straight to `main` with no PR. The `ship` skill (`.claude/skills/ship`) walks through every step from here to the staged build.
 
+## Passing CI
+
+**CI stays fast (the owner's rule).** When it fails, make the change pass; never slow CI down to get there: no going back to one plain `cargo test` job, no dropped shards or caches. Never skip a test to pass either.
+
+CI runs the Rust tests through `tools/ci/rust-tests.mjs`, which splits them into shards and fails when a program it expects was not built or run. A plain `cargo test` passing here does not prove that, so when you add or rename a crate, a program or a test file, also run its shard: `node tools/ci/rust-tests.mjs crates` (`core` for `crates/core`; the names are in `SHARDS`).
+
+- A new test file or crate is picked up by itself. One that starts the fake claude belongs in a shard with `fakeClaude: true`: add it to that shard's `claims`, or CI builds the fake a second time.
+- A renamed or deleted test file that a shard names must be changed there too. A new shard must also go into `rust-shards` in `.github/workflows/ci.yml`.
+- A program (`[[bin]]`) with `required-features` needs `test = false`: cargo skips it without a word, and the script then fails with "cargo built nothing for ...".
+- Commit `Cargo.lock` with every dependency change: CI builds with `--locked`.
+- New dependencies make a pull request's CI slower (minutes, not 45 seconds) until it is merged, since only `main` writes the caches. That is no fault to fix.
+
 ## Build every finished change for the owner
 
 Once a change is merged into `main`, fast-forward the main checkout (`D:\Repos\Apps\Feresa`) to `origin/main` and run `tools\update.ps1` there. It only stages the release in `%LOCALAPPDATA%\Feresa\update` and must not touch the owner's current work: never press Update for them, quit Feresa or stop its programs. The owner clicks Update. Say in the report that it is staged and whether it will go in by itself or wait for that click (`docs/progress.md`, "Updating": window-only and handed-over updates stop nothing and go in by themselves; a restart waits for Update).
