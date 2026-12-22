@@ -4,7 +4,7 @@ use std::fs::{self, Metadata};
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf, Prefix};
-use std::sync::{Mutex, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -40,6 +40,20 @@ struct Shown {
     open: bool,
     kind: PickKind,
     folders: HashMap<PathBuf, HashSet<PathBuf>>,
+    spellings: Spellings,
+}
+
+/// How this picker writes the names the disk cannot be asked for: a network share, and a folder whose
+/// parent may not be listed. The first spelling seen stands for all.
+#[derive(Clone, Default)]
+struct Spellings(Arc<Mutex<HashMap<String, PathBuf>>>);
+
+impl Spellings {
+    fn settle(&self, path: PathBuf) -> PathBuf {
+        let mut known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let key = path.to_string_lossy().to_lowercase();
+        known.entry(key).or_insert(path).clone()
+    }
 }
 
 impl Picker {
@@ -49,33 +63,15 @@ impl Picker {
             id: shown.id + 1,
             open: true,
             kind,
-            folders: HashMap::new(),
+            ..Shown::default()
         };
         shown.id
     }
 
-    fn is_open(&self, id: u64) -> bool {
+    /// The spellings of the picker `id`, while it is open.
+    fn spellings(&self, id: u64) -> Option<Spellings> {
         let shown = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        shown.open && shown.id == id
-    }
-
-    /// A network share has no spelling of its own to look up, so the first one shown stands for all.
-    fn spelled(&self, path: PathBuf) -> PathBuf {
-        let shown = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(share) = share_of(&path) else {
-            return path;
-        };
-        let known = shown
-            .folders
-            .keys()
-            .filter_map(|folder| share_of(folder))
-            .find(|known| same_name(&known.to_string_lossy(), &share.to_string_lossy()));
-        match known {
-            Some(known) => std::iter::once(Path::new(known).as_os_str())
-                .chain(path.components().skip(1).map(|part| part.as_os_str()))
-                .collect(),
-            None => path,
-        }
+        (shown.open && shown.id == id).then(|| shown.spellings.clone())
     }
 
     /// Adds to what a folder showed before: a file ticked then may be missing now, and still holds.
@@ -170,11 +166,8 @@ pub async fn picker_list(
     id: u64,
     path: String,
 ) -> Result<Listing, String> {
-    if !picker.is_open(id) {
-        return Err(CLOSED.to_string());
-    }
-    let path = picker.spelled(typed(&path)?);
-    let listing = spawn_blocking(move || list(path))
+    let spellings = picker.spellings(id).ok_or(CLOSED)?;
+    let listing = spawn_blocking(move || list(&path, &spellings))
         .await
         .map_err(|err| format!("The folder could not be read: {err}"))??;
     picker.remember(id, &listing);
@@ -248,31 +241,24 @@ fn without_error_boxes<T>(work: impl FnOnce() -> T) -> T {
     done
 }
 
-/// `\\nas\share` of a path on a network share.
-fn share_of(path: &Path) -> Option<&OsStr> {
-    match path.components().next()? {
-        Component::Prefix(prefix) if matches!(prefix.kind(), Prefix::UNC(..)) => {
-            Some(prefix.as_os_str())
-        }
-        _ => None,
-    }
-}
-
 /// `path` with the capitals and the long names the disk itself uses. The page tells files apart by
 /// their path, so one file must not come to it under two.
-fn as_on_disk(path: &Path) -> PathBuf {
+fn as_on_disk(path: &Path, spellings: &Spellings) -> PathBuf {
     let mut whole = PathBuf::new();
     for part in path.components() {
         match part {
             Component::Normal(name) => {
-                let own = name_on_disk(&whole.join(name), name);
-                whole.push(own.as_deref().unwrap_or(name));
+                let asked = whole.join(name);
+                whole = match name_on_disk(&asked, name) {
+                    Some(own) => whole.join(own),
+                    None => spellings.settle(asked),
+                };
             }
             Component::Prefix(prefix) => match prefix.kind() {
                 Prefix::Disk(letter) => {
                     whole.push(format!("{}:", char::from(letter.to_ascii_uppercase())));
                 }
-                _ => whole.push(part),
+                _ => whole = spellings.settle(PathBuf::from(prefix.as_os_str())),
             },
             _ => whole.push(part),
         }
@@ -316,17 +302,18 @@ fn name_on_disk(path: &Path, asked: &OsStr) -> Option<OsString> {
     }
     // SAFETY: opened above, and closed once.
     unsafe { FindClose(search) };
-    first
+    // Windows drops a dot or space at the end when it opens a path; a short name still works.
+    first.filter(|name| !name.to_string_lossy().ends_with(['.', ' ']))
 }
 
-fn list(path: PathBuf) -> Result<Listing, String> {
-    without_error_boxes(|| list_folder_of(path))
+fn list(text: &str, spellings: &Spellings) -> Result<Listing, String> {
+    without_error_boxes(|| list_folder_of(typed(text)?, spellings))
 }
 
-fn list_folder_of(path: PathBuf) -> Result<Listing, String> {
+fn list_folder_of(path: PathBuf, spellings: &Spellings) -> Result<Listing, String> {
     let failed = |err: std::io::Error| format!("{} could not be opened: {err}", path.display());
     let meta = fs::metadata(&path).map_err(failed)?;
-    let path = as_on_disk(&path);
+    let path = as_on_disk(&path, spellings);
     let failed = |err: std::io::Error| format!("{} could not be opened: {err}", path.display());
     if meta.is_dir() {
         let entries = entries(&path, None).map_err(failed)?;
@@ -500,11 +487,11 @@ mod tests {
 
     /// Windows can give the temp folder by its short name, which no listing answers with.
     fn temp() -> tempfile::TempDir {
-        tempfile::tempdir_in(as_on_disk(&std::env::temp_dir())).unwrap()
+        tempfile::tempdir_in(as_on_disk(&std::env::temp_dir(), &Spellings::default())).unwrap()
     }
 
     fn list(text: &str) -> Result<Listing, String> {
-        super::list(typed(text)?)
+        super::list(text, &Spellings::default())
     }
 
     fn text(path: &Path) -> &str {
@@ -621,21 +608,38 @@ mod tests {
     }
 
     #[test]
-    fn a_share_keeps_the_spelling_it_was_first_shown_with() {
+    fn a_name_that_cannot_be_looked_up_keeps_its_first_spelling() {
         let picker = Picker::default();
         let id = picker.open(PickKind::Files);
-        let spelled = |path: &str| picker.spelled(PathBuf::from(path)).into_os_string();
-        assert_eq!(spelled(r"\\nas\media\Films"), r"\\nas\media\Films");
-        let shown = Listing {
-            path: PathBuf::from(r"\\NAS\Media\Films"),
-            entries: Vec::new(),
-            file: None,
+        let spelled = |path: &str| {
+            let spellings = picker.spellings(id).unwrap();
+            as_on_disk(Path::new(path), &spellings).into_os_string()
         };
-        picker.remember(id, &shown);
-        assert_eq!(spelled(r"\\nas\media\Films"), r"\\NAS\Media\Films");
-        assert_eq!(spelled(r"\\nas\media\"), r"\\NAS\Media\");
-        assert_eq!(spelled(r"\\nas\other\Films"), r"\\nas\other\Films");
-        assert_eq!(spelled(r"d:\Films"), r"d:\Films");
+        // Nothing answers at these, so no name in them can be looked up.
+        assert_eq!(
+            spelled(r"\\127.0.0.1\No-Share\Films"),
+            r"\\127.0.0.1\No-Share\Films"
+        );
+        assert_eq!(
+            spelled(r"\\127.0.0.1\no-share\films\New"),
+            r"\\127.0.0.1\No-Share\Films\New"
+        );
+        assert_eq!(
+            spelled(r"\\127.0.0.1\other\Films"),
+            r"\\127.0.0.1\other\Films"
+        );
+    }
+
+    #[test]
+    fn a_name_windows_cannot_open_whole_is_not_put_in_its_place() {
+        let dir = temp();
+        let whole = format!(r"\\?\{}\Dotted folder name.", text(dir.path()));
+        fs::create_dir(&whole).unwrap();
+        assert_eq!(
+            name_on_disk(&dir.path().join("Dotted folder name."), OsStr::new("x")),
+            None
+        );
+        fs::remove_dir(&whole).unwrap();
     }
 
     #[test]
@@ -782,7 +786,10 @@ mod tests {
         );
 
         picker.close(first);
-        assert!(picker.is_open(second), "an old picker closes only itself");
+        assert!(
+            picker.spellings(second).is_some(),
+            "an old picker closes only itself"
+        );
         picker.close(second);
         picker.remember(second, &listing);
         assert!(picker.finish(second, &file).is_err());

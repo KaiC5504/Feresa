@@ -1,4 +1,4 @@
-import { type JSX, onCleanup, onMount } from "solid-js";
+import { createEffect, type JSX, onCleanup, onMount } from "solid-js";
 import "./flows.css";
 
 const FOCUSABLE = "button:not(:disabled), input:not(:disabled)";
@@ -27,6 +27,10 @@ export function Modal(props: {
     (box.querySelector<HTMLElement>("[data-autofocus]") ?? box.querySelector<HTMLElement>(FOCUSABLE))?.focus(),
   );
   onCleanup(() => opener?.focus());
+  // A button that turns itself off drops the focus, and the keyboard would then miss the outcome.
+  createEffect(() => {
+    if (props.busy && document.activeElement?.matches(":disabled")) box.focus();
+  });
 
   function onKeyDown(event: KeyboardEvent) {
     if (event.key === "Escape") {
@@ -40,6 +44,11 @@ export function Modal(props: {
     const all = [...box.querySelectorAll<HTMLElement>(FOCUSABLE)];
     const first = all[0];
     const last = all[all.length - 1];
+    if (first === undefined) {
+      event.preventDefault();
+      box.focus();
+      return;
+    }
     if (event.shiftKey && (document.activeElement === first || document.activeElement === box)) {
       event.preventDefault();
       last?.focus();

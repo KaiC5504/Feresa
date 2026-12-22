@@ -336,8 +336,13 @@ describe("flows", () => {
     fireEvent.contextMenu(view.getByRole("option", { name: /Lock again after sleep/ }));
     fireEvent.click(view.getByRole("menuitem", { name: "Delete session" }));
     const dialog = view.getByRole("dialog", { name: /Lock again after sleep/ });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Delete session" }));
+    const remove = within(dialog).getByRole("button", { name: "Delete session" });
+    remove.focus();
+    fireEvent.click(remove);
     await settle();
+    expect(document.activeElement).toBe(dialog);
+    expect(fireEvent.keyDown(dialog, { key: "Tab" })).toBe(false);
+    expect(document.activeElement).toBe(dialog);
 
     // While the request runs, the question stays: its answer, or its failure, is shown in it.
     fireEvent.keyDown(dialog, { key: "Escape" });
