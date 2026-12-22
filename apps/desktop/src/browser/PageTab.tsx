@@ -6,6 +6,7 @@ import { Icon, type IconName } from "../ui/Icon";
 import { AddressBox } from "./AddressBox";
 import type { Browsing } from "./browsing";
 import { Cards } from "./Cards";
+import type { ClaudePages } from "./claude";
 import { BookmarkList, DownloadList, HistoryList } from "./Lists";
 import { NewPage } from "./NewPage";
 import { PageMenu } from "./PageMenu";
@@ -26,6 +27,7 @@ export function PageTab(props: {
   id: string;
   pages: Pages;
   browsing: Browsing;
+  claude: ClaudePages;
   /** A side panel is easing open or shut, and the area with it. */
   moving: boolean;
   attempt: Attempt;
@@ -131,7 +133,7 @@ export function PageTab(props: {
         </div>
       </div>
       <div class="page-area" ref={area}>
-        <Cards page={props.id} browsing={props.browsing} />
+        <Cards page={props.id} browsing={props.browsing} claude={props.claude} />
         <Switch>
           <Match when={props.pages.problem(props.id)}>
             {(problem) => (

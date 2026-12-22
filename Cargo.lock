@@ -1515,6 +1515,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tauri-winrt-notification",
  "tempfile",
+ "tokio",
  "ureq",
  "uuid",
  "webview2-com",

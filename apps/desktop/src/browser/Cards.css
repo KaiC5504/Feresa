@@ -68,6 +68,14 @@
   word-break: break-all;
 }
 
+.page-note-what {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .page-note .download-name {
   font-weight: 600;
 }

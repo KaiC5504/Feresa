@@ -547,7 +547,7 @@ describe("an update with pages open", () => {
 
   it("an_update_waits_for_a_page_with_typed_text_behind_a_chat", async () => {
     const { steps, browser } = await showPages("Chat", windowOnly);
-    for (const holds of ["typed", "playing", "downloading", "popup"] as const) {
+    for (const holds of ["claude", "typed", "playing", "downloading", "popup"] as const) {
       browser.emit.state(pageState("b", { holds }));
       await vi.advanceTimersByTimeAsync(MINUTE);
       expect(steps, holds).toEqual(["settled"]);

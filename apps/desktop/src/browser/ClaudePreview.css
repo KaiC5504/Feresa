@@ -1,0 +1,69 @@
+.claude-preview {
+  padding: 0 12px 12px;
+}
+
+.claude-preview-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0 8px 4px;
+  font-size: 13px;
+}
+
+.claude-preview-line .claude-mark {
+  flex: none;
+}
+
+.claude-preview-what {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.claude-preview-host {
+  max-width: 40%;
+  overflow: hidden;
+  color: var(--text-3);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.claude-preview-stop {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--r-pill);
+  color: var(--text-2);
+}
+
+.claude-preview-stop:hover {
+  background: var(--tone);
+  color: var(--text);
+}
+
+.claude-preview-shot {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--raised);
+}
+
+.claude-preview-shot:hover {
+  border-color: var(--line-2);
+}
+
+.claude-preview-shot > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top;
+}

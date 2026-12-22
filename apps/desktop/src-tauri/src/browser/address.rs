@@ -26,6 +26,26 @@ pub fn read(typed: &str) -> Url {
         .unwrap_or_else(|| search(typed))
 }
 
+/// The address Claude means, never one on a server's files and never a search. The path of a file
+/// is looked at as `local_page` does.
+pub fn written(workdir: &Path, address: &str) -> Option<Url> {
+    let address = address.trim();
+    let url = whole_address(address).filter(|url| url.scheme() != "file" || stays_on_this_pc(url));
+    url.or_else(|| local_page(workdir, address))
+        .or_else(|| site(address).filter(|_| !is_page_file(address)))
+}
+
+fn is_page_file(name: &str) -> bool {
+    let end = Path::new(name).extension();
+    end.is_some_and(|end| end.eq_ignore_ascii_case("html") || end.eq_ignore_ascii_case("htm"))
+        && !name.contains('/')
+}
+
+/// Whether a full path is of a file on a drive of this computer, looked at like `local_page`.
+pub fn is_file_here(path: &Path) -> bool {
+    path.is_absolute() && file(path).is_some_and(|url| stays_on_this_pc(&url)) && path.is_file()
+}
+
 fn file(path: &Path) -> Option<Url> {
     Url::from_file_path(on_a_drive(path)?).ok()
 }

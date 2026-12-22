@@ -23,6 +23,7 @@ tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-opener = "2"
 tauri-plugin-single-instance = "2"
 tauri-winrt-notification = "0.8"
+tokio.workspace = true
 ureq.workspace = true
 uuid.workspace = true
 webview2-com = "0.39"

@@ -1,6 +1,8 @@
 import { batch, createEffect, createMemo, createSignal, lazy, Match, on, onCleanup, Show, Switch } from "solid-js";
 import "./App.css";
 import { createBrowsing } from "./browser/browsing";
+import { createClaudePages } from "./browser/claude";
+import { ClaudePreview } from "./browser/ClaudePreview";
 import { editAddress, PagePicture, PageTab } from "./browser/PageTab";
 import { createPages, pageKey } from "./browser/pages";
 import { BrowserQuestions } from "./browser/Questions";
@@ -152,6 +154,7 @@ export function App(props: {
   const [rollbackDismissed, setRollbackDismissed] = createSignal(false);
   const notice = createNotice();
   const browsing = props.browser && createBrowsing(props.browser, conn, pages, notice);
+  const claudePages = props.browser && createClaudePages(props.browser, conn, state, pages, notice.attempt);
   const restored = createRestoredNotice(() => hello?.());
   const newChat = createNewChat(state, notice.attempt);
   const newTerminal = createNewTerminal(state, notice.attempt);
@@ -540,7 +543,7 @@ export function App(props: {
         label: tabLabel(tab),
         status: thread === undefined ? undefined : threadTabStatus(thread),
         unread: thread !== undefined && state.unreadChat(thread.id),
-        claude: thread?.agent === "claude",
+        claude: thread?.agent === "claude" || (tab.kind === "page" && claudePages?.workIn(tab.id) !== undefined),
         ...(thread === undefined ? {} : { device }),
         page: tab.kind === "page" ? { icon: pages.of(tab.id)?.icon } : undefined,
       };
@@ -985,6 +988,7 @@ export function App(props: {
                           id={id}
                           pages={pages}
                           browsing={browsing!}
+                          claude={claudePages!}
                           moving={sidebarMotion.moving() || panelMotion.moving()}
                           attempt={notice.attempt}
                         />
@@ -1051,6 +1055,11 @@ export function App(props: {
                   const turns = createPanelTurns(sessionId, () => sessionNamed(sessionId));
                   return (
                     <>
+                      <Show when={claudePages}>
+                        {(claude) => (
+                          <ClaudePreview claude={claude()} pages={pages} onOpen={(id) => state.selectTab({ kind: "page", id })} />
+                        )}
+                      </Show>
                       <Show when={chatStore()} keyed>
                         {(store) => (
                           <PanelCards

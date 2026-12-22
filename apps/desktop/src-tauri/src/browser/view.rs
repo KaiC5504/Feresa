@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use serde_json::{Value, json};
+use serde_json::json;
 use tauri::{AppHandle, Manager, Url};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::*;
@@ -567,26 +567,15 @@ fn watch_frames(page: &ICoreWebView2, name: &Name) -> Result<()> {
         ("Target.detachedFromTarget", false),
     ] {
         let (own, view) = (name.clone(), page.clone());
-        let handler =
-            DevToolsProtocolEventReceivedEventHandler::create(Box::new(move |_, args| {
-                let Some(args) = args else { return Ok(()) };
-                // SAFETY: the arguments of a running event.
-                let told = text(|to| unsafe { args.ParameterObjectAsJson(to) });
-                let told: Value = serde_json::from_str(&told).unwrap_or_default();
-                if let Some(session) = told["sessionId"].as_str() {
-                    if there {
-                        attach_frames(&view, session);
-                    }
-                    let (id, session) = (own.now(), session.to_string());
-                    here(move |pages| pages.frame_moved(&id, session, there));
+        cdp::hear(page, event, move |told| {
+            if let Some(session) = told["sessionId"].as_str() {
+                if there {
+                    attach_frames(&view, session);
                 }
-                Ok(())
-            }));
-        // SAFETY: a live page, called on the main thread.
-        unsafe {
-            page.GetDevToolsProtocolEventReceiver(&HSTRING::from(event))?
-                .add_DevToolsProtocolEventReceived(&handler, &mut 0)?;
-        }
+                let (id, session) = (own.now(), session.to_string());
+                here(move |pages| pages.frame_moved(&id, session, there));
+            }
+        })?;
     }
     attach_frames(page, "");
     Ok(())

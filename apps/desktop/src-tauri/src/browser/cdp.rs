@@ -4,9 +4,13 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use serde_json::Value;
-use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
 use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2, ICoreWebView2_11};
-use windows::core::{HSTRING, Interface};
+use webview2_com::{
+    CallDevToolsProtocolMethodCompletedHandler, DevToolsProtocolEventReceivedEventHandler,
+};
+use windows::core::{HSTRING, Interface, Result as WindowsResult};
+
+use super::view::text;
 
 /// Asks a page and gives `then` its answer. An error names the method and nothing more: the
 /// protocol's own words can quote a cookie.
@@ -59,5 +63,25 @@ pub fn call_in(
         && let Some(then) = then.take()
     {
         then(Err(failed));
+    }
+}
+
+/// Gives `then` every event of this name, for as long as the page's window lives.
+pub fn hear(
+    view: &ICoreWebView2,
+    event: &str,
+    then: impl Fn(Value) + 'static,
+) -> WindowsResult<()> {
+    let handler = DevToolsProtocolEventReceivedEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else { return Ok(()) };
+        // SAFETY: the arguments of a running event.
+        let told = text(|to| unsafe { args.ParameterObjectAsJson(to) });
+        then(serde_json::from_str(&told).unwrap_or_default());
+        Ok(())
+    }));
+    // SAFETY: a live page, called on the main thread.
+    unsafe {
+        view.GetDevToolsProtocolEventReceiver(&HSTRING::from(event))?
+            .add_DevToolsProtocolEventReceived(&handler, &mut 0)
     }
 }

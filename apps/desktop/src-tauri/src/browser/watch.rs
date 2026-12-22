@@ -35,7 +35,7 @@ const LOOK: &str = r#"(() => {
   };
 })()"#;
 
-const WORLD: &str = "feresa";
+pub const WORLD: &str = "feresa";
 
 #[derive(Clone, Copy, Debug, Default, Deserialize)]
 pub struct Watched {
