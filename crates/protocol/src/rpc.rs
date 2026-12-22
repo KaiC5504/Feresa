@@ -218,6 +218,14 @@ pub struct SessionDeleteParams {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct SessionDeleted {
+    /// Tells the owner why the branch that was to go is still there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub branch_stays: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct SessionDeleteCheckParams {
     pub session_id: SessionId,
 }
@@ -487,7 +495,7 @@ methods! {
     /// held, the pinned in the `pinned_position`s they held; those that changed come back as
     /// `session.changed`. A list that mixes pinned and unpinned sessions answers `bad_request`.
     SessionReorder = "session.reorder": SessionReorderParams => Empty;
-    SessionDelete = "session.delete": SessionDeleteParams => Empty;
+    SessionDelete = "session.delete": SessionDeleteParams => SessionDeleted;
     SessionDeleteCheck = "session.delete_check": SessionDeleteCheckParams => DeleteCheck;
     ThreadList = "thread.list": ThreadListParams => Vec<Thread>;
     ThreadCreate = "thread.create": ThreadCreateParams => Thread;
