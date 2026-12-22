@@ -96,11 +96,7 @@ final class Delegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterD
     ) async -> UNNotificationPresentationOptions {
         let thread = notification.request.content.userInfo["thread"] as? String
         // Home and the chat itself already show what it says.
-        let shown = switch Model.shared.path.last {
-        case nil: true
-        case .chat(let open), .ask(let open, _): open == thread
-        case .settings: false
-        }
+        let shown = Model.shared.path.last.map { page in thread.map(page.isAbout) ?? false } ?? true
         return shown ? [] : [.banner, .sound]
     }
 }

@@ -9,6 +9,13 @@ enum Page: Hashable {
     /// A question or a plan on a page of its own.
     case ask(thread: String, item: String)
     case settings
+
+    func isAbout(_ thread: String) -> Bool {
+        switch self {
+        case .chat(let shown), .ask(let shown, _): shown == thread
+        case .settings: false
+        }
+    }
 }
 
 @Observable final class Model {
@@ -135,17 +142,13 @@ enum Page: Hashable {
     }
 
     func close(_ thread: String) {
-        // The question page and the chat under it are the same chat.
-        let stillShown = path.contains { page in
-            switch page {
-            case .chat(let open), .ask(let open, _): open == thread
-            case .settings: false
-            }
-        }
-        if stillShown { return }
+        // The question page and the chat over it are the same chat.
+        if shows(thread) { return }
         phone?.closeChat(threadId: thread)
         chats[thread] = nil
     }
+
+    private func shows(_ thread: String) -> Bool { path.contains { $0.isAbout(thread) } }
 
     func show(thread: String, item: String) {
         let ask = home.sessions.flatMap(\.asks).first { $0.itemId == item }
@@ -211,17 +214,12 @@ enum Page: Hashable {
     }
 
     fileprivate func chatChanged(_ page: ChatPage) {
-        if chats[page.threadId] != nil { chats[page.threadId] = page }
+        if shows(page.threadId) { chats[page.threadId] = page }
     }
 
     fileprivate func chatGone(_ thread: String) {
         chats[thread] = nil
-        path.removeAll { page in
-            switch page {
-            case .chat(let open), .ask(let open, _): open == thread
-            case .settings: false
-            }
-        }
+        path.removeAll { $0.isAbout(thread) }
     }
 
     fileprivate func linkChanged(_ link: LinkState) {
