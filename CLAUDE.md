@@ -20,7 +20,7 @@ Open work lives in GitHub issues, not in the docs. Sample pages (`docs/ui/`), sp
 
 ## Getting a change into main
 
-Judge each change yourself. A big or risky one (a feature, core or protocol changes, many files) goes through a pull request: push its branch, open the PR (`Fixes #n` for an issue), have fresh agents review it (subagents that did not write it, given the diff rather than your conclusions), fix what they find, then merge. A small, simple one (a few lines, a doc, a style tweak) goes straight to `main` with no PR. The `ship` skill (`.claude/skills/ship`) walks through every step from here to the staged build.
+Judge each change yourself. A big or risky one (a feature, core or protocol changes, many files) goes through a pull request: before pushing, have a fresh agent review it (a subagent that did not write it, given the diff rather than your conclusions) and fix what holds up, then push once, open the PR (`Fixes #n` for an issue) and merge when CI passes. A small, simple one (a few lines, a doc, a style tweak) goes straight to `main` with no PR. The `ship` skill (`.claude/skills/ship`) walks through every step from here to the staged build.
 
 ## Passing CI
 

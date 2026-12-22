@@ -1,6 +1,6 @@
 ---
 name: ship
-description: Get a finished Feresa change into main and staged for the owner - judge PR or straight to main, run the checks, have fresh agents review a PR, merge, fast-forward the main checkout, run tools\update.ps1, and report whether the update goes in by itself. Use when a change is done, or when the owner says ship, merge or build it.
+description: Get a finished Feresa change into main and staged for the owner - judge PR or straight to main, run the checks, have a fresh agent review a big change before it is pushed, merge, fast-forward the main checkout, run tools\update.ps1, and report whether the update goes in by itself. Use when a change is done, or when the owner says ship, merge or build it.
 ---
 
 # Ship a Feresa change
@@ -30,7 +30,11 @@ For a change to the window's speed or motion, also `npx vite build` then `npm ru
 
 Judge it (`docs/decisions.md` §2):
 
-- **Big or risky** (a feature, core or protocol changes, many files): push the branch, `gh pr create` with `Fixes #n` and a short body, no attribution lines. Wait for CI to pass. Then have at least one fresh Opus agent review it: give it the PR number, the issue, and the `docs/decisions.md` sections that apply, not your own conclusions, and ask for bugs, broken owner decisions, and missing tests, verified against the code. Fix what holds up, push, and get the fixes reviewed again if they are large. Merge with `gh pr merge --merge --subject "Merge: <what it does> (#n)" --body "<one or two lines>"` (a hook refuses a merge without its own message).
+- **Big or risky** (a feature, core or protocol changes, many files): review first and push once, so CI runs once.
+  1. Commit on the branch without pushing. Have one fresh Opus agent review it: give it the worktree path, `git diff origin/main...HEAD`, the issue, and the `docs/decisions.md` sections that apply, not your own conclusions, and ask for bugs, broken owner decisions, and missing tests, verified against the code.
+  2. Fix what holds up in normal use, and anything that could lose data, open a security hole or not be undone. List other rare cases in the report. Rerun only the checks the fixes touch. Get the fixes reviewed again only if they are large.
+  3. Push the branch and `gh pr create` with `Fixes #n` and a short body, no attribution lines. Watch CI once, in the background (`gh pr checks --watch`); it stops at once with "no checks reported" until GitHub has started them, so begin when they show. If CI fails, read the log, fix the cause, run the failed job's checks locally (a Rust shard: `node tools/ci/rust-tests.mjs <shard>`), and push all the fixes together. Get a large CI fix reviewed before the merge.
+  4. When CI passes, merge with `gh pr merge --merge --subject "Merge: <what it does> (#n)" --body "<one or two lines>"` (a hook refuses a merge without its own message).
 - **Small** (a few lines, a doc, a style tweak): merge into `main` and push.
 
 ## 4. Stage it for the owner
