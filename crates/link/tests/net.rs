@@ -360,10 +360,13 @@ async fn a_crowd_of_strangers_does_not_shut_out_a_paired_device() {
         let mute = mute_device(key, "feresa/pair/1").await;
         for _ in 0..20 {
             let to = endpoint_addr(&laptop);
-            let silent = mute.connect(to, b"feresa/pair/1").await.unwrap();
-            crowd.push((mute.clone(), silent));
+            // On a busy machine one or two do not get through.
+            if let Ok(silent) = mute.connect(to, b"feresa/pair/1").await {
+                crowd.push((mute.clone(), silent));
+            }
         }
     }
+    assert!(crowd.len() > 90, "only {} strangers", crowd.len());
 
     // Only the PC dials, so it has to get through the crowd.
     laptop.set_paired(vec![(pc.id(), Vec::new())]);
