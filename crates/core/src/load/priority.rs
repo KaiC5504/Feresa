@@ -248,12 +248,17 @@ mod tests {
         priority.lower(std::slice::from_ref(&family));
         agent.go_on();
         wait_until("the orphan is born low, and its parent has ended", || {
-            let members = family.members(&Tree::read().unwrap());
-            // Read after the members: in a tree from before the orphan, its parent alone would pass
-            // for the last command.
-            members.len() == 3
-                && members.iter().all(|(p, _)| p.priority() == LOW)
-                && Tree::read().unwrap().under(family.agent()).len() == 2
+            let tree = Tree::read().unwrap();
+            let members = family.members(&tree);
+            let from_shell = |p: &Process| tree.parent(p.id).map(|id| id == agent.id());
+            // The shell starts its last command once the orphan's parent has ended, so only a
+            // command of its own that is newer than the orphan is that one.
+            let orphan = members.iter().find(|(p, _)| from_shell(p) == Some(false));
+            let last_runs = orphan.is_some_and(|(orphan, _)| {
+                let newer = |p: &Process| from_shell(p) == Some(true) && p.started > orphan.started;
+                members.iter().any(|(p, _)| newer(p))
+            });
+            last_runs && members.len() == 3 && members.iter().all(|(p, _)| p.priority() == LOW)
         });
         priority.restore();
         assert_eq!(under(&family), [NORMAL; 3]);

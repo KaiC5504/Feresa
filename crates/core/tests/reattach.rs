@@ -903,16 +903,14 @@ async fn the_save_point_and_items_commit_together() {
     a.send(&lab.thread, "hello").await;
     a.until(&mut chat, |s| idle(s) && oks(s) == 1).await;
     let key = lab.chat_child().unwrap().key;
-    until("the answer was not saved", || {
-        let (saved_key, _, items) = lab.saved();
-        saved_key.as_deref() == Some(key.as_str()) && items == chat.items.len()
+    until("all is saved, and the host has let go of it", || {
+        let (saved_key, position, items) = lab.saved();
+        let child = lab.chat_child().unwrap();
+        saved_key.as_deref() == Some(key.as_str())
+            && items == chat.items.len()
+            && position.seq == child.last_seq
+            && child.first_kept > child.last_seq
     })
-    .await;
-    // Let every save the turn scheduled land.
-    feresa_testing::pause(
-        Duration::from_millis(1500),
-        "every save the turn scheduled lands, which nothing shows",
-    )
     .await;
     let before = lab.saved();
     let kept = lab.chat_child().unwrap().first_kept;
@@ -927,7 +925,7 @@ async fn the_save_point_and_items_commit_together() {
     a.until(&mut chat, |s| idle(s) && oks(s) == 2).await;
     feresa_testing::pause(
         Duration::from_millis(1500),
-        "every save the turn scheduled lands, which nothing shows",
+        "nothing may be saved in this time",
     )
     .await;
     assert_eq!(
