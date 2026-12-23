@@ -73,6 +73,12 @@ pub fn is_same_site(one: String, other: String) -> bool {
     zoom::site(&one) == zoom::site(&other)
 }
 
+/// Whether the strictest cookies of one page's site go along from the other.
+#[napi]
+pub fn are_one_site(one: String, other: String) -> bool {
+    address::are_one_site(&one, &other)
+}
+
 /// Asks a frame what an update would take from it.
 #[napi]
 pub fn watch_script() -> &'static str {

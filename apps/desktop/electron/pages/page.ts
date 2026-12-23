@@ -64,6 +64,8 @@ export class OpenPage implements Page {
   private claudeAt = 0;
   private answers: NodeJS.Timeout | undefined;
   private failed = false;
+  /** It stands still until the print dialog is closed. */
+  prints = false;
   private fullScreen = false;
   private hasShown = false;
   private icon: string | undefined;
@@ -140,9 +142,9 @@ export class OpenPage implements Page {
    * along; from the blank document here it is one from another site. Only the page's own site may have it the first way.
    */
   loadFrom(url: string, from: Electron.Referrer | undefined) {
-    const { origin, protocol } = new URL(url);
+    const { protocol } = new URL(url);
     if (!protocol.startsWith("http")) return this.load(url);
-    if (from !== undefined && URL.parse(from.url)?.origin === origin) return this.load(url, { httpReferrer: from });
+    if (from !== undefined && rust.areOneSite(from.url, url)) return this.load(url, { httpReferrer: from });
     void this.contents.executeJavaScript(`location.replace(${JSON.stringify(url)})`).catch(() => {});
   }
 
@@ -206,6 +208,7 @@ export class OpenPage implements Page {
     this.failed = blank ? this.leftBlank : failed;
     this.icon = undefined;
     this.leaves = false;
+    this.prints = false;
     this.watched = { typed: false, playing: false, scroll: 0, took: false };
     this.trips.newDocument();
     this.files.arrive();
@@ -225,7 +228,7 @@ export class OpenPage implements Page {
     if (this.answers !== undefined || this.gone || this.claude) return;
     const timer = setTimeout(() => {
       this.answers = undefined;
-      if (this.alive && !this.gone && !this.claude && !hasQuestion() && !this.contents.isDevToolsOpened()) this.failedToRun(true);
+      if (this.alive && !this.gone && !this.claude && !this.prints && !hasQuestion() && !this.contents.isDevToolsOpened()) this.failedToRun(true);
     }, HANGS_AFTER);
     this.answers = timer;
     const over = () => {

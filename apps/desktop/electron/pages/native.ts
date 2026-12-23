@@ -60,6 +60,7 @@ interface PagesNative {
   outsideProgram(address: string): { scheme: string; address: string };
   isFeresasKey(code: string, ctrl: boolean, shift: boolean, alt: boolean): boolean;
   isSameSite(one: string, other: string): boolean;
+  areOneSite(one: string, other: string): boolean;
   staysHere(url: string): Promise<boolean>;
   watchScript(): string;
   PageFiles: new () => PageFiles;
