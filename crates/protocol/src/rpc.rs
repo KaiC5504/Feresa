@@ -5,9 +5,10 @@ use crate::{
     AgentKind, Bookmark, BrowserAnswerParams, BrowserAsked, BrowserForgetParams,
     BrowserHistoryParams, BrowserSetBookmarkParams, BrowserSuggestParams, BrowserUseParams,
     BrowserVisitParams, Changes, ContextReport, Decision, DeleteCheck, DevicePairAddressParams,
-    DevicePairConfirmParams, DevicePairPickParams, DeviceRenameParams, DeviceUnpairParams, Devices,
-    DownloadRecord, DraftCreateParams, DraftIdParams, DraftUpdateParams, FileAttachment, FileDiff,
-    FolderChecks, GithubComment, GithubCommentParams, GithubCounts, GithubCreateIssueParams,
+    DevicePairConfirmParams, DevicePairPickParams, DeviceRenameParams, DeviceRunEnded,
+    DeviceRunOutput, DeviceRunParams, DeviceUnpairParams, Devices, DownloadRecord,
+    DraftCreateParams, DraftIdParams, DraftUpdateParams, FileAttachment, FileDiff, FolderChecks,
+    GithubComment, GithubCommentParams, GithubCounts, GithubCreateIssueParams,
     GithubCreatePrParams, GithubImageParams, GithubIssue, GithubItemParams, GithubLink,
     GithubListParams, GithubMeta, GithubPage, GithubPrPreviewParams, GithubProjectParams,
     GithubPull, GithubSetStateParams, GithubStatus, GithubSummary, GithubSummaryParams,
@@ -785,6 +786,9 @@ methods! {
     DeviceRename = "device.rename": DeviceRenameParams => Empty;
     /// Refused while a session moves to or from the device.
     DeviceUnpair = "device.unpair": DeviceUnpairParams => Empty;
+    /// Runs a command on a paired device with the files of a folder here as they are now, and
+    /// answers once it has ended. Closing the connection stops it.
+    DeviceRun = "device.run": DeviceRunParams => DeviceRunEnded;
     /// Stops nothing.
     SessionMoveCheck = "session.move_check": SessionMoveCheckParams => MoveCheck;
     /// Answers before the move has run; `move.changed` follows it. While the check still has
@@ -876,6 +880,8 @@ events! {
     OnThreadAlert = "thread.alert": ThreadAlert;
     OnDraftChanged = "draft.changed": IssueDraft;
     OnDevicesChanged = "devices.changed": Devices;
+    /// Only to the connection whose `device.run` it belongs to.
+    OnDeviceRunOutput = "device.run_output": DeviceRunOutput;
     OnMoveChanged = "move.changed": Move;
     OnPhoneChanged = "phone.changed": PhoneStatus;
     /// Only to the connections that asked with `load.watch`.

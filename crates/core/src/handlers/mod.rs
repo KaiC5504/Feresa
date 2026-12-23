@@ -22,8 +22,8 @@ use feresa_protocol::{
     BrowserDownloads, BrowserForget, BrowserHistory, BrowserServe, BrowserSetBookmark,
     BrowserSuggest, BrowserUse, BrowserVisit, ChangesDiff, ChangesDiscard, ChangesList,
     CoreHandover, CoreShutdown, DeviceList, DevicePairAddress, DevicePairConfirm, DevicePairPick,
-    DevicePairStart, DevicePairStop, DeviceRename, DeviceUnpair, DraftCreate, DraftDiscard,
-    DraftGet, DraftList, DraftPost, DraftUpdate, FileSearch, FilesExist, FolderAsk,
+    DevicePairStart, DevicePairStop, DeviceRename, DeviceRun, DeviceUnpair, DraftCreate,
+    DraftDiscard, DraftGet, DraftList, DraftPost, DraftUpdate, FileSearch, FilesExist, FolderAsk,
     FolderChecksGet, FolderDelete, FolderSizes, GithubCommentAdd, GithubCountsGet,
     GithubCreateIssue, GithubCreatePr, GithubImage, GithubIssueGet, GithubList, GithubMetaGet,
     GithubPrPreview, GithubPullFiles, GithubPullGet, GithubSetState, GithubStatusGet,
@@ -129,6 +129,7 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<DevicePairConfirm, _, _>(devices::pair_confirm);
     router.on::<DeviceRename, _, _>(devices::rename);
     router.on::<DeviceUnpair, _, _>(devices::unpair);
+    router.on::<DeviceRun, _, _>(devices::run);
     router.on::<SessionMoveCheck, _, _>(moves::check);
     router.on::<SessionMove, _, _>(moves::start);
     router.on::<SessionMoveCancel, _, _>(moves::cancel);

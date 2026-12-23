@@ -12,7 +12,9 @@ use feresa_core::moves::work::Work;
 use feresa_core::store::moves::{self, MoveRow, MoveState};
 use feresa_link::memory::Network;
 use feresa_link::pairing::{Side, confirm, exchange};
-use feresa_link::{Incoming, Link, LinkEvent, Links, PeerId, PeerTarget, Started, Stream, frame};
+use feresa_link::{
+    Incoming, LINK_VERSION, Link, LinkEvent, Links, PeerId, PeerTarget, Started, Stream, frame,
+};
 use feresa_protocol::*;
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
@@ -130,10 +132,15 @@ impl Played {
         played.link.set_paired(vec![(id, played.link.addresses())]);
         let (asked, mut stream) = played.asked().await;
         assert_eq!(asked["said"]["ask"]["hello"]["name"], "PC", "{asked}");
-        reply(&mut stream, 1, json!({"answer": {"hello": hello}})).await;
+        reply(
+            &mut stream,
+            LINK_VERSION,
+            json!({"answer": {"hello": hello}}),
+        )
+        .await;
         let (asked, mut stream) = played.asked().await;
         assert!(asked["said"]["ask"]["epochs"].is_array(), "{asked}");
-        reply(&mut stream, 1, json!({"answer": {"epochs": []}})).await;
+        reply(&mut stream, LINK_VERSION, json!({"answer": {"epochs": []}})).await;
         core.client.until_online(true).await;
         played
     }
@@ -198,7 +205,7 @@ pub async fn reply(stream: &mut Stream, version: u32, said: Value) {
 }
 
 pub fn hello(name: &str) -> Value {
-    json!({"version": 1, "name": name, "kind": "laptop", "addresses": ["127.0.0.1:9"]})
+    json!({"version": LINK_VERSION, "name": name, "kind": "laptop", "addresses": ["127.0.0.1:9"]})
 }
 
 /// A move on its way to `core` from `from`, with its staging folder.

@@ -51,7 +51,7 @@ pub(crate) async fn answer(core: Arc<Core>, from: DeviceId, ask: Ask) -> Answer 
         Ask::Cancel { move_id } => undo::cancel(&core, &from, &move_id).await,
         Ask::WhatOf { move_id } => what_of(&core, &from, move_id).await,
         Ask::Epochs(theirs) => recover::compare(&core, &from, theirs).await,
-        Ask::Hello(_) => Answer::Refused("The other device cannot answer that.".into()),
+        Ask::Hello(_) | Ask::Room => Answer::Refused("The other device cannot answer that.".into()),
     }
 }
 
@@ -221,7 +221,7 @@ fn broke(why: impl Into<String>) -> impl FnOnce(anyhow::Error) -> Stopped {
 }
 
 /// Deletes a folder that a program such as a virus scanner may still look into.
-async fn delete_folder(folder: &Path) {
+pub(crate) async fn delete_folder(folder: &Path) {
     let folder = folder.to_owned();
     let deleted = tokio::task::spawn_blocking(move || {
         for _ in 0..10 {

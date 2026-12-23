@@ -960,7 +960,15 @@ impl ThreadTask {
             return None;
         }
         let turn = self.turn.as_ref()?;
-        self.told.take(now_ms(), &turn.0, subagent).then_some(text)
+        if !self.told.take(now_ms(), &turn.0, subagent) {
+            return None;
+        }
+        // Only the main agent can ask the owner.
+        let offer = subagent
+            .is_none()
+            .then(|| self.core.runs.offer(&self.core.config.data_dir))
+            .flatten();
+        Some(text + &offer.unwrap_or_default())
     }
 
     async fn driver_event(&mut self, mut event: ThreadEvent) {

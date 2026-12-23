@@ -1,0 +1,164 @@
+//! Running one heavy command of a session on another of the owner's devices while the session
+//! stays here: the files as they are now go there, and its output and exit code come back.
+//!
+//! One stream carries one run. What the two say on it, in order: `Opening::Run`, `Said::Ready`,
+//! `Load` with a bundle and then the ignored files behind it, and `Said` until one ends the run.
+//! Hanging up on either side stops the command.
+
+pub mod cli;
+mod here;
+mod room;
+mod shell;
+mod there;
+
+use std::collections::HashMap;
+use std::io::{self, ErrorKind};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use feresa_link::{Stream, frame};
+use serde::{Deserialize, Serialize};
+use tokio::io::AsyncWriteExt;
+use tokio::time::{Instant, timeout};
+
+pub(crate) use here::serve;
+pub(crate) use room::{keep_small, spare};
+pub(crate) use there::{look_for_room, run};
+
+use crate::moves::wire::STANDSTILL;
+
+const GB: u64 = 1 << 30;
+
+/// How much of this device's disk the commands of other devices may take, and how long.
+#[derive(Debug, Clone)]
+pub struct RunLimits {
+    /// No command starts with less than this free.
+    pub free_to_start: u64,
+    /// One that runs is stopped, and its files deleted, once less than this is free.
+    pub free_always: u64,
+    /// What may stay on the disk between commands, of all projects together.
+    pub kept: u64,
+    /// How long a project's files stay without another command.
+    pub kept_for: Duration,
+    pub look_every: Duration,
+}
+
+impl Default for RunLimits {
+    fn default() -> Self {
+        RunLimits {
+            free_to_start: 12 * GB,
+            free_always: 5 * GB,
+            kept: 6 * GB,
+            kept_for: Duration::from_secs(60 * 60),
+            look_every: Duration::from_secs(60),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Runs {
+    /// One lock for each project's folder here, held while a command uses it.
+    folders: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// The devices with room for a heavy command, and when they said so.
+    spare: Mutex<Option<(Instant, Vec<String>)>>,
+}
+
+impl Runs {
+    fn folder(&self, key: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut folders = self.folders.lock().unwrap_or_else(PoisonError::into_inner);
+        folders.entry(key.to_owned()).or_default().clone()
+    }
+}
+
+/// Asks for a run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Run {
+    /// Tells the project's repository apart from others of the same device.
+    pub project: String,
+}
+
+/// What is to run. The bytes of the bundle follow it.
+#[derive(Debug, Serialize, Deserialize)]
+struct Load {
+    command: String,
+    /// Where in the project to run it, with `/`.
+    folder: String,
+    commit: String,
+    reference: String,
+    bundle: u64,
+    files: Vec<SmallFile>,
+}
+
+/// One that git ignores, such as `.env`.
+#[derive(Debug, Serialize, Deserialize)]
+struct SmallFile {
+    path: String,
+    #[serde(with = "as_base64")]
+    content: Vec<u8>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Said {
+    /// Nothing new, but still at it.
+    Working,
+    /// Another command uses the project's files there.
+    Waiting,
+    /// Send the files; `have` is the commit that is there from the last time.
+    Ready {
+        have: Option<String>,
+    },
+    Output {
+        err: bool,
+        #[serde(with = "as_base64")]
+        data: Vec<u8>,
+    },
+    Ended {
+        code: i32,
+    },
+    /// Why it did not run or was stopped, in a sentence.
+    Failed(String),
+}
+
+mod as_base64 {
+    use serde::{Deserializer, Serializer, de::Error};
+
+    use super::*;
+
+    pub fn serialize<S: Serializer>(bytes: &[u8], to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(&STANDARD.encode(bytes))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<u8>, D::Error> {
+        let text = String::deserialize(from)?;
+        STANDARD.decode(text).map_err(D::Error::custom)
+    }
+}
+
+async fn say<T: Serialize>(stream: &mut Stream, said: &T) -> io::Result<()> {
+    timeout(STANDSTILL, frame::write(&mut stream.send, said)).await?
+}
+
+/// Copies exactly `bytes`, and fails once nothing has moved for a while.
+async fn copy(
+    from: &mut (impl tokio::io::AsyncRead + Unpin),
+    to: &mut (impl tokio::io::AsyncWrite + Unpin),
+    bytes: u64,
+) -> io::Result<()> {
+    use tokio::io::AsyncReadExt;
+
+    let mut left = bytes;
+    let mut chunk = vec![0; 256 << 10];
+    while left > 0 {
+        let want = left.min(chunk.len() as u64) as usize;
+        let read = timeout(STANDSTILL, from.read(&mut chunk[..want])).await??;
+        if read == 0 {
+            return Err(ErrorKind::UnexpectedEof.into());
+        }
+        timeout(STANDSTILL, to.write_all(&chunk[..read])).await??;
+        left -= read as u64;
+    }
+    timeout(STANDSTILL, to.flush()).await?
+}

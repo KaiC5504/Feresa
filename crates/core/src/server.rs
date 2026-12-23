@@ -127,6 +127,7 @@ async fn connection(stream: TcpStream, shared: Arc<Shared>, mut stop: watch::Rec
         _ = stopped(&mut stop) => End::Close(close_frame(CloseCode::Away, "Feresa is stopping.")),
     };
 
+    conn.end();
     // Requests already running finish even when their client is gone, so their changes are
     // made whole and broadcast to everyone else.
     while requests.join_next().await.is_some() {}

@@ -13,13 +13,14 @@ use feresa_core::load::SystemLoad;
 use feresa_core::titles::ClaudeTitler;
 use feresa_core::{
     CoreConfig, DB_FILE, PhoneNet, StartError, Stop, backup, base_router, lock_data_dir, mcp,
-    open_host, paths, start,
+    open_host, paths, runs, start,
 };
 use feresa_link::net::{Bind, IrohLinks};
 use feresa_protocol::{AgentKind, PROTOCOL_VERSION, ThreadId};
 
 const USAGE: &str = "usage: feresa-core [--dev] [--data-dir <path>] [--backup] [--version]
-       feresa-core mcp --data-dir <path> --thread <id>";
+       feresa-core mcp --data-dir <path> --thread <id>
+       feresa-core on <device> [--data-dir <path>] -- <command>";
 
 enum Run {
     Core(Args),
@@ -27,6 +28,12 @@ enum Run {
     Mcp {
         data_dir: PathBuf,
         thread: String,
+    },
+    /// One command for another of the owner's devices, started by a session's Claude.
+    Elsewhere {
+        device: String,
+        data_dir: Option<PathBuf>,
+        words: Vec<String>,
     },
 }
 
@@ -56,6 +63,26 @@ fn parse_args() -> Result<Run, String> {
         return Ok(Run::Mcp {
             data_dir: data_dir.ok_or("mcp needs --data-dir")?,
             thread: thread.ok_or("mcp needs --thread")?,
+        });
+    }
+    if given.next_if(|arg| arg == "on").is_some() {
+        let text = |arg: std::ffi::OsString| arg.into_string().map_err(|_| "not text");
+        let device = text(given.next().ok_or("on needs a device's name")?)?;
+        let mut data_dir = None;
+        if given.next_if(|arg| arg == "--data-dir").is_some() {
+            data_dir = Some(given.next().ok_or("--data-dir needs a path")?.into());
+        }
+        if given.next().is_none_or(|arg| arg != "--") {
+            return Err("the command goes behind --".into());
+        }
+        let words = given.map(text).collect::<Result<Vec<_>, _>>()?;
+        if words.is_empty() {
+            return Err("there is no command behind --".into());
+        }
+        return Ok(Run::Elsewhere {
+            device,
+            data_dir,
+            words,
         });
     }
     let mut args = Args {
@@ -90,6 +117,11 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Ok(Run::Elsewhere {
+            device,
+            data_dir,
+            words,
+        }) => std::process::exit(runs::cli::run(device, data_dir, &words)),
         Err(err) => {
             eprintln!("{err}\n{USAGE}");
             ExitCode::from(2)

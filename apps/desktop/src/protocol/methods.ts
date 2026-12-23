@@ -19,6 +19,9 @@ import type { DevicePairAddressParams } from "./DevicePairAddressParams";
 import type { DevicePairConfirmParams } from "./DevicePairConfirmParams";
 import type { DevicePairPickParams } from "./DevicePairPickParams";
 import type { DeviceRenameParams } from "./DeviceRenameParams";
+import type { DeviceRunEnded } from "./DeviceRunEnded";
+import type { DeviceRunOutput } from "./DeviceRunOutput";
+import type { DeviceRunParams } from "./DeviceRunParams";
 import type { DeviceUnpairParams } from "./DeviceUnpairParams";
 import type { Devices } from "./Devices";
 import type { DownloadRecord } from "./DownloadRecord";
@@ -225,6 +228,7 @@ export interface Methods {
   "device.pair_confirm": { params: DevicePairConfirmParams; result: Empty };
   "device.rename": { params: DeviceRenameParams; result: Empty };
   "device.unpair": { params: DeviceUnpairParams; result: Empty };
+  "device.run": { params: DeviceRunParams; result: DeviceRunEnded };
   "session.move_check": { params: SessionMoveCheckParams; result: MoveCheck };
   "session.move": { params: SessionMoveParams; result: Move };
   "session.move_cancel": { params: SessionMoveCancelParams; result: Empty };
@@ -262,6 +266,7 @@ export interface Events {
   "thread.alert": ThreadAlert;
   "draft.changed": IssueDraft;
   "devices.changed": Devices;
+  "device.run_output": DeviceRunOutput;
   "move.changed": Move;
   "phone.changed": PhoneStatus;
   "load.changed": Load;

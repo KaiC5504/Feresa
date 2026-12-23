@@ -28,6 +28,7 @@ pub mod paths;
 mod phone;
 mod prefs;
 pub mod router;
+pub mod runs;
 mod server;
 mod session_work;
 pub mod store;
@@ -73,6 +74,8 @@ use crate::load::{LoadMonitor, LoadSource};
 use crate::moves::Moving;
 use crate::phone::Phones;
 use crate::router::{Router, internal, not_found};
+pub use crate::runs::RunLimits;
+use crate::runs::Runs;
 use crate::session_work::SessionWork;
 use crate::store::{Store, sessions};
 use crate::terminals::Terminals;
@@ -118,6 +121,8 @@ pub struct CoreConfig {
     pub claude_home: Arc<dyn ClaudeHome>,
     /// The bytes that are free for Feresa on a folder's drive.
     pub free_space: fn(&Path) -> io::Result<u64>,
+    /// What the commands of other devices may take of this one's disk.
+    pub run_limits: RunLimits,
     /// Where paired phones reach this core from.
     pub phone_net: PhoneNet,
     /// How long a code to pair a phone with may be used.
@@ -165,6 +170,7 @@ impl CoreConfig {
             link_bind: Bind::Lan,
             claude_home: Arc::new(NoClaudeHome),
             free_space: paths::free_space,
+            run_limits: RunLimits::default(),
             phone_net: PhoneNet::Off,
             phone_code_life: PHONE_CODE_LIFE,
             phone_waits: PhoneWaits::default(),
@@ -224,6 +230,7 @@ pub struct Core {
     pub(crate) claude_updates: ClaudeUpdates,
     pub devices: Devices,
     pub(crate) moving: Moving,
+    pub(crate) runs: Runs,
     pub(crate) phones: Phones,
     pub(crate) load: Arc<LoadMonitor>,
     pub(crate) browser: BrowserUse,
@@ -287,6 +294,7 @@ pub struct RunningCore {
     backups: Option<JoinHandle<()>>,
     leftovers: JoinHandle<()>,
     build_files: JoinHandle<()>,
+    run_files: JoinHandle<()>,
     load: JoinHandle<()>,
     lock: InstanceLock,
 }
@@ -313,6 +321,7 @@ impl RunningCore {
             backups,
             leftovers,
             build_files,
+            run_files,
             load,
             lock,
             ..
@@ -361,6 +370,8 @@ impl RunningCore {
         let _ = leftovers.await;
         build_files.abort();
         let _ = build_files.await;
+        run_files.abort();
+        let _ = run_files.await;
         if let Some(backups) = backups {
             backups.abort();
             let _ = backups.await;
@@ -494,6 +505,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         claude_updates,
         devices,
         moving: Moving::default(),
+        runs: Runs::default(),
         phones,
         load,
         browser: BrowserUse::default(),
@@ -542,6 +554,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         .then(|| tokio::spawn(keep_backing_up(core.clone())));
     let leftovers = tokio::spawn(leftovers::keep_sweeping(core.clone()));
     let build_files = tokio::spawn(build_files::keep_small(core.clone()));
+    let run_files = tokio::spawn(runs::keep_small(core.clone()));
     let load = core.load.start(&core);
     let of_browser = Arc::downgrade(&core);
     core.events.on_disconnect(move |conn| {
@@ -564,6 +577,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         backups,
         leftovers,
         build_files,
+        run_files,
         load,
         lock,
     })
