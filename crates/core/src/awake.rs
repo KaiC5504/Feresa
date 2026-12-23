@@ -1,4 +1,4 @@
-//! Keeps the PC from going to sleep by itself while a phone may want to reach it.
+//! Keeps the PC from going to sleep by itself.
 
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -12,12 +12,11 @@ use windows_sys::Win32::System::Threading::{
     POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT, REASON_CONTEXT_0,
 };
 
-/// What `powercfg /requests` shows.
-const REASON: &str = "Feresa keeps this PC awake so your iPhone can reach it.";
+const FOR_PHONES: &str = "Feresa keeps this PC awake so your iPhone can reach it.";
 /// `POWER_REQUEST_CONTEXT_VERSION`, which windows-sys leaves out.
 const CONTEXT_VERSION: u32 = 0;
 
-/// The screen may still turn off, and Sleep picked by hand still works.
+/// On while a phone may want to reach the PC.
 #[derive(Default)]
 pub(crate) struct StayAwake {
     /// Closing it ends the request.
@@ -30,7 +29,7 @@ impl StayAwake {
         if !on {
             *request = None;
         } else if request.is_none() {
-            match ask() {
+            match ask(FOR_PHONES) {
                 Ok(handle) => *request = Some(handle),
                 Err(err) => tracing::warn!("cannot keep the PC awake for phones: {err}"),
             }
@@ -43,8 +42,10 @@ impl StayAwake {
     }
 }
 
-fn ask() -> io::Result<OwnedHandle> {
-    let mut reason: Vec<u16> = REASON.encode_utf16().chain([0]).collect();
+/// Awake until the handle is dropped. The screen may still turn off, and Sleep picked by hand still
+/// works. `powercfg /requests` shows the reason.
+pub(crate) fn ask(reason: &str) -> io::Result<OwnedHandle> {
+    let mut reason: Vec<u16> = reason.encode_utf16().chain([0]).collect();
     let context = REASON_CONTEXT {
         Version: CONTEXT_VERSION,
         Flags: POWER_REQUEST_CONTEXT_SIMPLE_STRING,

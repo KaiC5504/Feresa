@@ -255,6 +255,28 @@ pub struct DeviceUnpairParams {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct DeviceRunParams {
+    /// The name the owner gave it.
+    pub device: String,
+    /// A full path in a git repository here.
+    pub folder: String,
+    /// A line for Bash.
+    pub command: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct DeviceRunEnded {
+    pub code: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct DeviceRunOutput {
+    pub err: bool,
+    /// In base64: a chunk can end inside a character.
+    pub data: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct SessionMoveCheckParams {
     pub session_id: SessionId,
     pub device_id: DeviceId,

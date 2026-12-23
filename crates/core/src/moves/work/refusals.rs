@@ -198,7 +198,11 @@ pub(super) fn is_shallow(common: &Path) -> anyhow::Result<bool> {
 }
 
 /// What `git add` would fail on, or would silently take or leave behind.
-fn trouble_on_disk(folder: &Path, tracked: &[String], untracked: &[String]) -> Option<String> {
+pub(super) fn trouble_on_disk(
+    folder: &Path,
+    tracked: &[String],
+    untracked: &[String],
+) -> Option<String> {
     let nested = |path: &str| {
         format!(
             "There is another repository inside this one, at {path}. Move it out or add it to .gitignore, then move."
@@ -244,7 +248,7 @@ fn trouble_on_disk(folder: &Path, tracked: &[String], untracked: &[String]) -> O
     None
 }
 
-async fn uses_lfs(
+pub(super) async fn uses_lfs(
     folder: &Path,
     common: &Path,
     tracked: &[Entry],

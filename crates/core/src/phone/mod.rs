@@ -1,7 +1,6 @@
 //! The iPhones paired with this PC: the link they reach it over, and what they are told.
 
 mod answers;
-mod awake;
 mod cards;
 mod chat;
 mod home;
@@ -38,10 +37,10 @@ use tokio::task::{AbortHandle, JoinSet};
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::Core;
+use crate::awake::StayAwake;
 use crate::events::Conn;
 use crate::router::{Ctx, Router, internal, unavailable};
 use crate::store::{now_ms, phones as store};
-use awake::StayAwake;
 use home::Home;
 use pairing::Code;
 use push::Apple;

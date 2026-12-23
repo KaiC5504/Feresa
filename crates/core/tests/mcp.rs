@@ -81,7 +81,13 @@ async fn initialize_lists_the_tools_with_instructions() {
     let result = &reply["result"];
     assert_eq!(result["protocolVersion"], "2025-06-18");
     assert_eq!(result["serverInfo"]["name"], "feresa");
-    assert_eq!(result["instructions"], INSTRUCTIONS);
+    let instructions = result["instructions"].as_str().unwrap();
+    let elsewhere = instructions.strip_prefix(INSTRUCTIONS).unwrap();
+    assert!(elsewhere.starts_with(" When the owner names another device for heavy builds"));
+    assert!(
+        elsewhere.contains("feresa-core.exe on <device> --data-dir "),
+        "{elsewhere}"
+    );
     assert!(INSTRUCTIONS.contains(MOVE_LINE));
     assert!(result["capabilities"]["tools"].is_object(), "{reply}");
 

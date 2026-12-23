@@ -878,6 +878,9 @@ export function createFakeConnection(seed: {
       saveDevices({ ...devices, devices: devices.devices.filter((d) => d.id !== device_id) });
       return {};
     },
+    "device.run": ({ device }) => {
+      throw new RpcFailure("unavailable", `${device} is not online.`);
+    },
     "session.move_check": ({ session_id, device_id }) => checkMove(session_id, device_id),
     "session.move": ({ session_id, device_id, thread_id, running, project_folder }) => {
       const check = checkMove(session_id, device_id);

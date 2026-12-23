@@ -14,7 +14,7 @@ use feresa_core::Stop;
 use feresa_core::moves::wire::{self, Answer, Ask, Part};
 use feresa_core::store::moves::{self, MoveRow, MoveState};
 use feresa_link::memory::Network;
-use feresa_link::{Stream, frame};
+use feresa_link::{LINK_VERSION, Stream, frame};
 use feresa_protocol::*;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -41,8 +41,8 @@ async fn an_older_link_version_is_named() {
     let id = pc.paired_with().await.id;
 
     for (theirs, sentence) in [
-        (0, "Update Feresa on Laptop first."),
-        (2, "Update Feresa on this device first."),
+        (LINK_VERSION - 1, "Update Feresa on Laptop first."),
+        (LINK_VERSION + 1, "Update Feresa on this device first."),
     ] {
         let core = pc.core().clone();
         let to = id.clone();
@@ -68,13 +68,16 @@ async fn an_older_link_version_is_named() {
     }
 
     // The other way round, only a Hello is answered.
-    let answer = laptop.ask(&pc, 2, json!({"ask": {"epochs": []}})).await;
-    assert_eq!(answer["version"], 1);
+    let answer = laptop
+        .ask(&pc, LINK_VERSION + 1, json!({"ask": {"epochs": []}}))
+        .await;
+    assert_eq!(answer["version"], LINK_VERSION);
     assert!(answer["said"]["answer"]["refused"].is_string(), "{answer}");
-    let greeting = json!({"ask": {"hello": {"version": 2, "name": "Laptop", "kind": "watch"}}});
-    let answer = laptop.ask(&pc, 2, greeting).await;
+    let greeting =
+        json!({"ask": {"hello": {"version": LINK_VERSION + 1, "name": "Laptop", "kind": "watch"}}});
+    let answer = laptop.ask(&pc, LINK_VERSION + 1, greeting).await;
     let answer = &answer["said"]["answer"]["hello"];
-    assert_eq!(answer["version"], 1);
+    assert_eq!(answer["version"], LINK_VERSION);
     assert_eq!(answer["name"], "PC");
 }
 
@@ -125,7 +128,9 @@ async fn a_part_named_with_dots_and_slashes_is_refused() {
         "con.txt", "Lpt1", "naïve", &long,
     ] {
         announce(&pc, &part(name)).await;
-        let answer = laptop.ask(&pc, 1, json!({"part": part(name)})).await;
+        let answer = laptop
+            .ask(&pc, LINK_VERSION, json!({"part": part(name)}))
+            .await;
         let refused = &answer["said"]["answer"]["refused"];
         assert!(refused.is_string(), "{name}: {answer}");
     }
@@ -134,7 +139,7 @@ async fn a_part_named_with_dots_and_slashes_is_refused() {
 
     let plain = part("work-1.a_B");
     announce(&pc, &plain).await;
-    let answer = laptop.ask(&pc, 1, json!({"part": plain})).await;
+    let answer = laptop.ask(&pc, LINK_VERSION, json!({"part": plain})).await;
     assert_eq!(answer["said"], "received");
     assert_eq!(files_in(&staging), ["work-1.a_B"]);
 }
@@ -265,14 +270,14 @@ async fn a_part_cut_short_leaves_nothing_behind() {
     };
     announce(&pc, &part(100)).await;
     let half = json!({"part": part(100)});
-    let mut stream = laptop.say(&pc, 1, half.clone()).await;
+    let mut stream = laptop.say(&pc, LINK_VERSION, half.clone()).await;
     stream.send.write_all(&[1; 40]).await.unwrap();
     drop(stream.send);
     let answer: Value = frame::read(&mut stream.recv).await.unwrap();
     assert!(answer["said"]["answer"]["refused"].is_string(), "{answer}");
     assert!(files_in(&staging).is_empty());
 
-    let mut stream = laptop.say(&pc, 1, half).await;
+    let mut stream = laptop.say(&pc, LINK_VERSION, half).await;
     stream.send.write_all(&[1; 40]).await.unwrap();
     until(|| !files_in(&staging).is_empty()).await;
     network.cut(peer(&from), laptop.id_at(&pc));
@@ -281,7 +286,9 @@ async fn a_part_cut_short_leaves_nothing_behind() {
     network.heal(peer(&from), laptop.id_at(&pc));
     pc.client.until_online(true).await;
     announce(&pc, &part(1 << 60)).await;
-    let answer = laptop.ask(&pc, 1, json!({"part": part(1 << 60)})).await;
+    let answer = laptop
+        .ask(&pc, LINK_VERSION, json!({"part": part(1 << 60)}))
+        .await;
     assert!(answer["said"]["answer"]["refused"].is_string(), "{answer}");
     assert!(files_in(&staging).is_empty());
 }
@@ -344,7 +351,7 @@ async fn what_a_device_sent_before_it_was_unpaired_is_dropped() {
         .unwrap();
     let taken_later = links.slip_in(&id).await;
     for mut stream in [read_later, taken_later] {
-        let said = json!({"version": 1, "said": {"ask": {"hello": hello("Laptop")}}});
+        let said = json!({"version": LINK_VERSION, "said": {"ask": {"hello": hello("Laptop")}}});
         // Fails when the stream is dropped already.
         let _ = frame::write(&mut stream.send, &said).await;
         let mut answer = Vec::new();
@@ -367,7 +374,7 @@ async fn half_a_part() -> (Arc<Tapped>, Device, Stream, PathBuf) {
     let part = Part::of(move_id, "work", &path).unwrap();
     announce(&pc, &part).await;
     let mut stream = links.slip_in(&id).await;
-    let said = json!({"version": 1, "said": {"part": part}});
+    let said = json!({"version": LINK_VERSION, "said": {"part": part}});
     frame::write(&mut stream.send, &said).await.unwrap();
     stream.send.write_all(&content[..50]).await.unwrap();
     until(|| !files_in(&staging).is_empty()).await;
@@ -409,7 +416,7 @@ async fn garbage_from_a_paired_device_changes_nothing() {
     let mut pc = Device::start(network.clone(), "PC").await;
     let laptop = Played::paired(&network, &mut pc, hello("Laptop")).await;
     for said in [json!(null), json!({"ask": "what"}), json!({"part": {}})] {
-        let mut stream = laptop.say(&pc, 1, said).await;
+        let mut stream = laptop.say(&pc, LINK_VERSION, said).await;
         let mut rest = Vec::new();
         timeout(TIMEOUT, stream.recv.read_to_end(&mut rest))
             .await
@@ -430,7 +437,9 @@ async fn garbage_from_a_paired_device_changes_nothing() {
     assert!(since.elapsed() <= Duration::from_secs(11));
     resume();
 
-    let answer = laptop.ask(&pc, 1, json!({"ask": {"epochs": []}})).await;
+    let answer = laptop
+        .ask(&pc, LINK_VERSION, json!({"ask": {"epochs": []}}))
+        .await;
     assert_eq!(answer["said"]["answer"]["epochs"], json!([]), "{answer}");
 }
 
@@ -483,10 +492,10 @@ async fn a_device_that_says_it_is_working_is_waited_for() {
     let (_, mut stream) = laptop.asked().await;
     for _ in 0..8 {
         tokio::time::sleep(Duration::from_secs(8)).await;
-        reply(&mut stream, 1, json!("working")).await;
+        reply(&mut stream, LINK_VERSION, json!("working")).await;
     }
     let installed = json!({"answer": {"installed": {"left_out": ["a.p8"]}}});
-    reply(&mut stream, 1, installed).await;
+    reply(&mut stream, LINK_VERSION, installed).await;
     let answer = asking.await.unwrap().unwrap();
     assert!(
         matches!(&answer, Answer::Installed { left_out } if left_out == &["a.p8"]),
@@ -502,9 +511,9 @@ async fn a_device_that_says_it_is_working_is_waited_for() {
     let (_, mut stream) = laptop.asked().await;
     for _ in 0..3 {
         tokio::time::sleep(Duration::from_secs(25)).await;
-        reply(&mut stream, 1, json!("working")).await;
+        reply(&mut stream, LINK_VERSION, json!("working")).await;
     }
-    reply(&mut stream, 1, json!("received")).await;
+    reply(&mut stream, LINK_VERSION, json!("received")).await;
     sending.await.unwrap().unwrap();
 }
 
@@ -519,7 +528,7 @@ async fn a_slow_part_is_said_to_be_coming() {
     let part = Part::of(MoveId("m1".into()), "work", &path).unwrap();
     announce(&pc, &part).await;
     pause();
-    let mut stream = laptop.say(&pc, 1, json!({"part": part})).await;
+    let mut stream = laptop.say(&pc, LINK_VERSION, json!({"part": part})).await;
     for chunk in content.chunks(100 << 10) {
         tokio::time::sleep(Duration::from_secs(20)).await;
         stream.send.write_all(chunk).await.unwrap();

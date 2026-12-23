@@ -21,7 +21,7 @@ use tokio::time::Instant;
 
 use crate::events::{Conn, ConnId};
 use crate::threads::Policy;
-use crate::{Core, made};
+use crate::{Core, made, runs};
 pub use family::Family;
 pub use limits::{High, Limits};
 use priority::Lowered;
@@ -31,6 +31,8 @@ pub use shares::Use;
 pub(crate) use tree::open as open_process;
 use warn::{Cause, Full};
 
+/// How often the other devices are asked for their room while this one is overloaded.
+const DEVICES_EVERY: Duration = Duration::from_secs(60);
 const DRIVES_EVERY: Duration = Duration::from_secs(30);
 /// Counting the size of a session's folders reads every one of them.
 const FOLDERS_EVERY: Duration = Duration::from_secs(10 * 60);
@@ -252,6 +254,8 @@ impl LoadMonitor {
         let mut drives: Option<(Instant, Vec<Space>)> = None;
         let mut failing = false;
         let mut counting = JoinSet::new();
+        let mut asking = JoinSet::new();
+        let mut asked: Option<Instant> = None;
         loop {
             if !self.state().wanted() {
                 limits = Limits::new(self.hold);
@@ -275,6 +279,13 @@ impl LoadMonitor {
                     limits.take(Instant::now(), &sample);
                     let high = limits.high();
                     self.weigh(&source, &sample).await;
+                    // Before a limit is passed too, so the answer is there by then.
+                    let over = sample.cpu >= limits::OVER || sample.ram() >= limits::OVER;
+                    if over && asked.is_none_or(|at| at.elapsed() >= DEVICES_EVERY) {
+                        asked = Some(Instant::now());
+                        asking.abort_all();
+                        asking.spawn(runs::look_for_room(core.clone()));
+                    }
                     if let Some(read) = &sample.drives {
                         drives = Some((Instant::now(), read.clone()));
                     }

@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use feresa_protocol::{EventKind, RpcError, ServerFrame};
 use serde_json::Value;
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::{Notify, mpsc, watch};
 use tokio_tungstenite::tungstenite::{Message, Utf8Bytes};
 
 /// Frames that may wait for one connection. A client this far behind is not reading, and it is
@@ -25,6 +25,7 @@ struct ConnInner {
     frames: mpsc::Sender<Message>,
     stalled: AtomicBool,
     stall: Notify,
+    ending: watch::Sender<bool>,
 }
 
 impl Conn {
@@ -74,6 +75,17 @@ impl Conn {
     /// Completes once the connection is gone.
     pub(crate) async fn gone(&self) {
         self.inner.frames.closed().await;
+    }
+
+    /// From now on nothing more is asked on the connection; requests still running go on.
+    pub(crate) fn end(&self) {
+        self.inner.ending.send_replace(true);
+    }
+
+    /// Completes with `end`, for a request that is of no use to anyone else.
+    pub(crate) async fn ended(&self) {
+        let mut ending = self.inner.ending.subscribe();
+        let _ = ending.wait_for(|ending| *ending).await;
     }
 
     /// Completes once the connection's queue has overflowed.
@@ -138,6 +150,7 @@ impl EventBus {
                 frames,
                 stalled: AtomicBool::new(false),
                 stall: Notify::new(),
+                ending: watch::Sender::default(),
             }),
         }
     }

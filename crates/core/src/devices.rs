@@ -25,6 +25,7 @@ use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATU
 
 use crate::moves::wire::{self, Answer, Ask, Hello, NotSent, Opening, Part, Reply};
 use crate::router::{bad_request, conflict, internal, not_found};
+use crate::runs::{self, Run};
 use crate::store::devices::{self as store, PairedDevice};
 use crate::store::moves;
 use crate::store::{now_ms, prefs};
@@ -43,7 +44,7 @@ const MAX_NAME: usize = 60;
 const MAX_ADDRESSES: usize = 8;
 
 /// How long a device may say nothing before it counts as out of reach.
-const SILENCE: Duration = Duration::from_secs(10);
+pub(crate) const SILENCE: Duration = Duration::from_secs(10);
 /// The longest wait for an answer from a device that keeps saying it is working on it.
 const LONGEST_ANSWER: Duration = Duration::from_secs(15 * 60);
 const OPENING_THE_LINK: Duration = Duration::from_secs(10);
@@ -303,6 +304,11 @@ impl Devices {
             Ok(stream)
         })
         .await?
+    }
+
+    /// A stream for one command that the device is to run.
+    pub(crate) async fn open_run(&self, to: &DeviceId, run: Run) -> io::Result<Stream> {
+        self.open(to, &Opening::Run(run)).await
     }
 
     /// What the owner calls the device.
@@ -674,6 +680,13 @@ async fn serve(core: &Arc<Core>, from: DeviceId, mut stream: Stream) {
             Ok(()) => Reply::Received,
             Err(why) => Reply::Answer(Answer::Refused(why)),
         },
+        Some(Opening::Run(run)) => {
+            tokio::select! {
+                () = runs::serve(core, from, run, stream) => {}
+                () = core.devices.closing() => {}
+            }
+            return;
+        }
         Some(Opening::Ask(ask)) => Reply::Answer(work_out(core, from, ask, &mut stream).await),
     };
     // The device that asked may be gone, and then it asks again.
@@ -687,6 +700,10 @@ async fn work_out(core: &Arc<Core>, from: DeviceId, ask: Ask, stream: &mut Strea
         Ask::Hello(hello) => {
             hear(core, from, hello).await;
             return Answer::Hello(core.devices.hello());
+        }
+        Ask::Room => {
+            let spare = runs::spare(core).await;
+            return Answer::Room { spare };
         }
         ask => ask,
     };

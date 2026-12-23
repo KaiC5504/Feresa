@@ -18,7 +18,7 @@ use feresa_core::store::{devices, moves};
 use feresa_link::memory::Network;
 use feresa_link::net::{Bind, IrohLinks};
 use feresa_link::pairing::{Side, confirm, exchange};
-use feresa_link::{Link, Links, PeerId, PeerTarget, Started, Stream, frame};
+use feresa_link::{LINK_VERSION, Link, Links, PeerId, PeerTarget, Started, Stream, frame};
 use feresa_protocol::*;
 use futures_util::future::BoxFuture;
 use serde_json::json;
@@ -307,8 +307,9 @@ async fn what_a_hello_says_is_cleaned_before_it_is_kept() {
     let known = store.call(move |db| devices::get(db, &id)).await.unwrap();
     assert_eq!(known.unwrap().addresses, ["127.0.0.1:9".parse().unwrap()]);
 
-    let nameless = json!({"ask": {"hello": {"version": 1, "name": " \n", "kind": "laptop"}}});
-    laptop.ask(&pc, 1, nameless).await;
+    let nameless =
+        json!({"ask": {"hello": {"version": LINK_VERSION, "name": " \n", "kind": "laptop"}}});
+    laptop.ask(&pc, LINK_VERSION, nameless).await;
     assert_eq!(pc.paired_with().await.name, seen.name);
 }
 

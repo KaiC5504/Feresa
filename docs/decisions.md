@@ -95,6 +95,7 @@ What Feresa adds to what Claude is sent (not a rule against it, the owner said: 
 - **When the PC is overloaded** (CPU or RAM at 95 % for 30 s, until it is under 85 %), without the owner stepping in:
   - The Claudes causing it are told after their next command, also one that failed, to run heavy things one at a time and with fewer jobs. Only those: "others that isnt using much maybe shouldnt be informed since its not their business". What each chat's commands use is averaged over some seconds, so a build that just ended still counts, however it was started (a job per chat inside the helper's, since Git Bash leaves its scripts without a parent); told are the chat using most and any using at least half as much, never one under 5 % of the PC, and nobody when something else causes it. A main Claude and its subagents run in one process, so between those it is whoever's command just ended.
   - The commands of every working chat run at below-normal Windows priority while the CPU is overloaded ("yes can put commands behind if I need the PC"), and go back after. Claude Code itself, and commands already lower, stay as they are. That holds for one Claude starts low because it was told to. Two cases cannot be told apart from what Feresa lowered and go to normal with it: one started low from a shell that was already lowered, and one that a low Git Bash script starts through a step that has ended.
+  - When another device has room, the main Claude is told to ask the owner whether its heavy commands may run there (§21).
   - The owner is shown nothing but the readout (§9): "Dont need tell me just make sure it does tell the claude". Each warning is in the core's log with its chat.
   - A disk under 5 % free, until over 7 %, is told the same way to the working sessions whose own folders are large on it (at least half the largest, and 1 % of the drive), with those folders and their sizes.
   - The load is read every 2 s, and only while a chat works or a window shows it.
@@ -393,3 +394,21 @@ What a move leaves in git and on the disk, so nobody takes it for a stray:
 | `branch.<name>.feresa-name` | the branch's own name, where it landed under another such as `topic-2` | keeps the numbered name from travelling back as a rename |
 | `core.longpaths` | turned on in a repository whose arriving paths are too long for Windows without it | git would show those files as deleted; undoing the landing puts it back |
 | `<data>\kept\<move id>\` | an older conversation here that the arriving one does not contain | the owner may have gone on with it in a terminal; the chat names it |
+
+## 21. Running a heavy command on another device (#71)
+
+The session stays here; one build or test runs on another paired device, and its output and exit code come back. It uses the link of §20, so the same network and pairing rules hold, and both devices need the same build.
+
+- **Who decides**: when this PC is overloaded and another device has room (online, plugged in, under half busy, enough free disk), Feresa's warning (§5) says so, and Claude asks the owner once a session. The yes, for a named device, covers that session's heavy commands. The owner can also just say it. Feresa and Claude never pick a device.
+- **Pairing is enough**: the owner wants no extra switch. A paired device can run any command on the others.
+- **How Claude runs it**: `feresa-core on <device> -- '<command>'` in Bash, so it shows, streams, runs in the background, asks for permission and is stopped like any other command, with no screen of its own. When the other device cannot run it or goes away, it ends with 125 and says why, and Claude runs it here. An update of this PC's core cuts it off too.
+- **Only the output comes back.** Built files stay there: a test or a check needs nothing more.
+- **Little space on the other device**: "laptop doesnt have this much space. So if possible just make it only send the most minimal only just to run the stuff".
+  - Sent are the files as they are now, uncommitted ones included, without the project's history, and after the first time only what changed. Of the files git ignores only small ones such as `.env` go along (1 MB each, 5 MB in all). Keys and sign-in files stay behind as in §20 and are named; one that is exactly as committed goes along.
+  - One folder for each project, in `runs` in the data folder, so the next build goes on from the last. Commands of one project take turns.
+  - Cargo builds there without debug info and incremental files: the core's tests take 4.4 GB that way instead of about 10.
+  - No command starts with less than 12 GB free, counting what the project itself left there, and one that leaves less than 5 GB is stopped and its files deleted. Between commands at most 6 GB stay in all, and a project unused for an hour goes. A project over 6 GB therefore builds from nothing each time.
+  - What a tool keeps outside the project, such as Cargo's downloads, is that device's own and not counted.
+- **It runs below normal priority** there, keeps that device awake while it runs, in Git Bash, with a temp folder of its own that goes with it. Whatever it leaves running ends with it.
+- **Refused**: a folder that is not in a git repository, submodules, Git LFS and a repository nested inside.
+- **Measured on this PC**: the whole project is 5.7 MB to send, five commits of changes 0.2 MB. Between two cores on this PC a first build of the core and one of its tests took 125 s, and one after a change 43 s. The laptop itself is not measured yet.
