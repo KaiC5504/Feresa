@@ -256,6 +256,18 @@ async fn an_act_connects_by_itself_and_says_when_the_pc_is_gone() {
 }
 
 #[tokio::test]
+async fn acts_one_after_the_other_never_meet_a_connection_being_let_go() {
+    let (dir, pc, key) = (tempdir().unwrap(), Pc::new().await, new_key());
+    drop(TestPhone::paired(dir.path(), &key, &pc).await);
+    let phone = TestPhone::new(dir.path(), &key);
+    for act in 1..=40 {
+        let stopped = soon(phone.stop("chat".into())).await;
+        assert_eq!(stopped, Ok(()), "act {act}");
+    }
+    assert_eq!(pc.count(|r| matches!(r, Request::Stop { .. })), 40);
+}
+
+#[tokio::test]
 async fn an_act_cut_off_is_not_done_again() {
     let (dir, pc) = (tempdir().unwrap(), Pc::new().await);
     let phone = TestPhone::connected(dir.path(), &new_key(), &pc).await;
