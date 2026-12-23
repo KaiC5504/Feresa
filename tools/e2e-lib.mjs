@@ -298,9 +298,10 @@ export async function clickUpdate(page) {
  */
 export async function cleanUp(layout) {
   const kill = (pid) => spawnSync("taskkill", ["/PID", String(pid), "/F"]);
-  for (let round = 0; round < 20; round++) {
-    const left = [HELPER, DESKTOP, CORE].flatMap((file) => runsFromInstall(layout, file));
-    if (left.length === 0) break;
+  // An update that is cut short starts the window from before, so one empty look is not the end.
+  for (let round = 0, empty = 0; round < 20 && empty < 3; round++) {
+    const left = [HELPER, DESKTOP, CORE].flatMap((file) => processes(file).filter(({ path }) => path.startsWith(layout.scratch)));
+    empty = left.length === 0 ? empty + 1 : 0;
     for (const { pid } of left) kill(pid);
     await sleep(500);
   }

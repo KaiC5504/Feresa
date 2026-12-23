@@ -42,7 +42,7 @@ export class Window {
     window.removeMenu();
     window.once("ready-to-show", () => this.appear());
     setTimeout(() => this.appear(), SHOW_ANYWAY_AFTER);
-    if (shell.noFocus) window.showInactive();
+    if (shell.noFocus && this.takeOver === undefined) window.showInactive();
     const told = () => shell.emit("window", window.isMaximized());
     window.on("maximize", told);
     window.on("unmaximize", told);

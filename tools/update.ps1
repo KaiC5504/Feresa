@@ -5,9 +5,10 @@ Builds Feresa and stages it for the running app to swap in.
 
 .DESCRIPTION
 Builds the release app into target\next, so a build in target\release is never
-touched, then copies feresa.exe, feresa-core.exe, feresa-helper.exe (when the workspace
-has the helper) and manifest.json into <data dir>\update. The running app sees the staged build
-within a minute and offers "Update". Nothing is stopped here.
+touched, then copies feresa.exe, feresa-core.exe, feresa-helper.exe and manifest.json into
+<data dir>\update, and the window that feresa.exe starts into a folder of its own in
+<data dir>\window. The running app sees the staged build within a minute and offers "Update".
+Nothing is stopped here.
 
 .PARAMETER DataDir
 The app's data folder; %LOCALAPPDATA%\Feresa by default, %LOCALAPPDATA%\Feresa Dev with -Dev.
@@ -32,23 +33,35 @@ if ($AfterCI) {
     if (git -C $repo status --porcelain) { throw 'The checkout has changes CI has not seen, so nothing was built.' }
 }
 
-$withHelper = Test-Path (Join-Path $repo 'crates\helper\Cargo.toml')
-$cargoArgs = @('build', '-p', 'feresa-core', '--target-dir', $target, '--manifest-path', (Join-Path $repo 'Cargo.toml'))
-if ($withHelper) { $cargoArgs += @('-p', 'feresa-helper') }
+$cargoArgs = @('--target-dir', $target, '--manifest-path', (Join-Path $repo 'Cargo.toml'))
 if (-not $Dev) { $cargoArgs += '--release' }
-cargo @cargoArgs
-if ($LASTEXITCODE -ne 0) { throw 'Building feresa-core failed.' }
+cargo build -p feresa-core -p feresa-helper -p feresa-shell-node @cargoArgs
+if ($LASTEXITCODE -ne 0) { throw 'Building the programs failed.' }
 
-$before = $env:CARGO_TARGET_DIR
-$env:CARGO_TARGET_DIR = $target
-Push-Location (Join-Path $repo 'apps\desktop')
+$desktopDir = Join-Path $repo 'apps\desktop'
+$window = Join-Path $target 'window'
+# Electron does not come with npm's packages; this fetches it once for each version.
+Push-Location $desktopDir
 try {
-    if ($Dev) { npm run tauri build -- --debug --no-bundle } else { npm run tauri build -- --no-bundle }
-    if ($LASTEXITCODE -ne 0) { throw 'Building the window, feresa.exe, failed.' }
+    node node_modules\electron\install.js
+    if ($LASTEXITCODE -ne 0) { throw 'Fetching Electron failed. Run npm ci in apps\desktop first.' }
 } finally {
     Pop-Location
-    $env:CARGO_TARGET_DIR = $before
 }
+$packArgs = @((Join-Path $built 'feresa_shell_node.dll'), $window)
+if ($Dev) { $packArgs += '--dev' }
+$name = node (Join-Path $PSScriptRoot 'electron\pack.mjs') @packArgs
+if ($LASTEXITCODE -ne 0) { throw 'Putting the window together failed.' }
+
+$before = $env:FERESA_WINDOW
+$env:FERESA_WINDOW = $name
+try {
+    cargo build -p feresa-launcher @cargoArgs
+    if ($LASTEXITCODE -ne 0) { throw 'Building feresa.exe failed.' }
+} finally {
+    $env:FERESA_WINDOW = $before
+}
+Copy-Item (Join-Path $built 'feresa-launcher.exe') (Join-Path $built 'feresa.exe')
 
 $core = Join-Path $built 'feresa-core.exe'
 $desktop = Join-Path $built 'feresa.exe'
@@ -71,8 +84,9 @@ $manifest = [ordered]@{
     built_ms         = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     desktop          = Get-Stamp $desktop
     core             = Get-Stamp $core
+    helper           = Get-Stamp $helper
+    window           = $name
 }
-if ($withHelper) { $manifest.helper = Get-Stamp $helper }
 if ($line[4]) { $manifest.helper_protocol = @([int]$line[4], [int]$line[5]) }
 
 if ($AfterCI) {
@@ -83,14 +97,14 @@ if ($AfterCI) {
     if ($LASTEXITCODE -ne 0) { throw 'Nothing was staged: the code here changed while CI ran. The newer change stages itself.' }
 }
 
+node (Join-Path $PSScriptRoot 'electron\place.mjs') $window $name $DataDir | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'Nothing was staged: the window could not be copied.' }
 $update = Join-Path $DataDir 'update'
 New-Item -ItemType Directory -Force $update | Out-Null
 # The manifest goes last, so the app never sees one whose programs are still being copied.
 $manifestPath = Join-Path $update 'manifest.json'
 if (Test-Path $manifestPath) { Remove-Item $manifestPath }
-$programs = @($desktop, $core)
-if ($withHelper) { $programs += $helper } else { Remove-Item (Join-Path $update 'feresa-helper.exe') -ErrorAction Ignore }
-Copy-Item $programs -Destination $update
+Copy-Item $desktop, $core, $helper -Destination $update
 $manifest | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8NoBOM $manifestPath
 
 Write-Host "Staged Feresa $($manifest.app_version) (protocol $($manifest.protocol_version)) in $update"

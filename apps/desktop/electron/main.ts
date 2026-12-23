@@ -44,6 +44,8 @@ app.setAppUserModelId(program.appId);
 app.setPath("userData", join(program.data, "electron"));
 // Windows calls a window off the screen covered, and Chromium then stops drawing it.
 if (shell.noFocus) app.commandLine.appendSwitch("disable-features", "CalculateNativeWinOcclusion");
+// For the checks, also of a window that an update starts; the owner's Feresa opens no port.
+if (program.dev && process.env.FERESA_DEBUG_PORT) app.commandLine.appendSwitch("remote-debugging-port", process.env.FERESA_DEBUG_PORT);
 protocol.registerSchemesAsPrivileged([
   { scheme: "feresa", privileges: { standard: true, secure: true, supportFetchAPI: true, codeCache: true } },
 ]);
@@ -76,7 +78,7 @@ ipcMain.handle("command", async (event, name: string, args: unknown) => {
 
 async function serve(request: Request): Promise<Response> {
   const { host, pathname } = new URL(request.url);
-  if (host === "app" && pathname === EMPTY) return new Response("", { headers: { "content-type": TYPES[".html"]! } });
+  if (host === "app" && pathname === EMPTY) return new Response("<!doctype html>", { headers: { "content-type": TYPES[".html"]! } });
   const path = normalize(join(PAGE, pathname === "/" ? "index.html" : decodeURIComponent(pathname)));
   if (host !== "app" || !path.startsWith(PAGE + sep)) return new Response(null, { status: 404 });
   try {
@@ -103,7 +105,10 @@ if (app.requestSingleInstanceLock()) {
   app.on("second-instance", () => window.reveal());
   // Starts the core while the window and page load; the page's first ask waits for it.
   core().catch((error: Error) => console.error(error.message));
-  app.on("window-all-closed", () => app.quit());
+  app.on("window-all-closed", () => {
+    // `moveIn` closes windows of its own before Feresa's is there.
+    if (shell.window !== undefined) app.quit();
+  });
   void app.whenReady().then(async () => {
     protocol.handle("feresa", serve);
     // Without it the window opens as new, which is better than not at all.

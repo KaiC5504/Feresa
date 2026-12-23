@@ -8,11 +8,13 @@ use std::time::{Duration, SystemTime};
 
 use serde::Deserialize;
 
+use crate::places::DEV;
 use crate::takeover::{Handoff, Outcome};
 use crate::update::{self, Installed, Ready, Swap, Verdict};
 use crate::window_files;
 
 const CHECK_EVERY: Duration = Duration::from_secs(60);
+const DEV_CHECK_EVERY: Duration = Duration::from_secs(3);
 /// How long the first look waits for the page to reach its core, whose files say what an update
 /// would stop. An update is offered without it too, as it may be what mends the core.
 const CORE_WAIT: Duration = Duration::from_secs(15);
@@ -156,7 +158,7 @@ impl Updates {
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
-            wait = CHECK_EVERY;
+            wait = if DEV { DEV_CHECK_EVERY } else { CHECK_EVERY };
             let stamp = std::fs::metadata(update::manifest_path(&self.update_dir()))
                 .and_then(|m| m.modified())
                 .ok();

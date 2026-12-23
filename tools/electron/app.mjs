@@ -12,7 +12,7 @@ import { packWindow } from "./pack.mjs";
 const desktop = join(repo, "apps", "desktop");
 export const target = join(repo, "target", "trial");
 /** Where the core, the helper and the fake claude are; another checkout's do as well. */
-const release = process.env.FERESA_PROGRAMS || join(target, "release");
+export const release = process.env.FERESA_PROGRAMS || join(target, "release");
 export const packed = join(target, "electron");
 export const APPS = {
   tauri: { exe: join(release, "feresa.exe"), page: "http://tauri.localhost" },
@@ -41,6 +41,14 @@ export async function pack() {
   run("cargo build --locked -p feresa-shell-node", repo);
   await packWindow(join(repo, "target", "debug", "feresa_shell_node.dll"), packed, true);
   for (const name of PROGRAMS) copyFileSync(join(release, name), join(packed, name));
+}
+
+/** The installed `feresa.exe` of a build, which starts the window placed under `name`; gives a copy of its own. */
+export function launcher(name) {
+  run("cargo build --locked -p feresa-launcher", repo, { FERESA_WINDOW: name });
+  const made = join(target, `launcher-${name}.exe`);
+  copyFileSync(join(repo, "target", "debug", "feresa-launcher.exe"), made);
+  return made;
 }
 
 /** The processes under `pid`, itself first. */
