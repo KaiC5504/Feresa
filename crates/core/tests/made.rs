@@ -1062,7 +1062,7 @@ async fn what_a_session_writes_to_tmp_stays_when_another_goes() {
     let (lab, mut client, [(a, first), (_, second)]) = two_with_git_bash().await;
     let usual = lab.folders.path().join("usual");
     std::fs::write(temp(&first).join("notes.txt"), "x").unwrap();
-    let _runs = KeptRunning::start(bash_of(&lab, &first, &usual, WAITS));
+    let runs = KeptRunning::start(bash_of(&lab, &first, &usual, WAITS));
     let file = writes_to_tmp(&lab, &second, &usual);
     assert!(!file.starts_with(temp(&first)), "{}", file.display());
 
@@ -1072,6 +1072,8 @@ async fn what_a_session_writes_to_tmp_stays_when_another_goes() {
     delete(&mut client, &a, None).await.unwrap();
     gone(&temp(&first)).await;
     assert!(file.exists());
+    // Its files are in the folder that goes with the lab.
+    drop(runs);
     lab.stop().await;
 }
 
