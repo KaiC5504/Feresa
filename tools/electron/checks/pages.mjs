@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { freePort, sleep, until } from "../../e2e-lib.mjs";
+import { freePort, ps, sleep, until } from "../../e2e-lib.mjs";
 import { fail, target, withApp } from "../app.mjs";
 import { inPage, key, press, reachMain } from "../main-process.mjs";
 
@@ -16,29 +16,52 @@ const HOME = `<!doctype html><title>Home</title><style>button,a,input{display:bl
 <a id=mail href="mailto:a@example.com">Mail</a>
 <button id=full onclick="document.documentElement.requestFullscreen()">Full</button>
 <input id=name>
+<button id=moves onclick="window.open('/moves','moves','width=400,height=300')">Moves</button>
 <p>kite kite kite</p><div style="height:4000px"></div>
 <script>heard=[]; said=''; addEventListener('message', e => heard.push(e.data)); before = Notification.permission</script>`;
 
 async function site() {
   let ticks = 0;
+  let port;
+  const told = [];
+  const icon = { asked: 0, sent: 0, open: 0 };
   const server = createServer((request, response) => {
     const { pathname } = new URL(request.url, "http://x");
     if (pathname === "/tick") ticks++;
+    if (pathname === "/icon") {
+      icon.asked++;
+      icon.open++;
+      response.writeHead(200, { "content-type": "image/png" });
+      const more = setInterval(() => (response.write(Buffer.alloc(50_000)), (icon.sent += 50_000)), 5);
+      return response.on("close", () => (clearInterval(more), icon.open--));
+    }
+    if (pathname === "/told") {
+      const names = (request.headers.cookie ?? "").split("; ").map((one) => one.split("=")[0]);
+      told.push(`${request.method} ${names.sort().join(" ")}`.trim());
+    }
+    if (pathname === "/cookies") response.setHeader("set-cookie", ["strict=1; SameSite=Strict", "lax=1; SameSite=Lax"]);
     if (pathname === "/locked" && !request.headers.authorization) return response.writeHead(401, { "www-authenticate": 'Basic realm="Kites"' }).end();
     const pages = {
       "/": HOME,
       "/popup": "<!doctype html><title>Popup</title><button id=x onclick=\"document.title='Tapped'\">Tap</button><script>opener.postMessage('from '+(opener!==null),'*')</script>",
       "/linked": "<!doctype html><title>Linked</title><script>kept = String(window.opener)</script>",
-      "/clock": "<!doctype html><title>Clock</title><script>setInterval(() => fetch('/tick'), 200)</script>",
+      "/cookies": `<!doctype html><title>Cookies</title><a id=own target=_blank href="/told">own</a>`,
+      "/told": "<!doctype html><title>Told</title>",
+      "/hostile": `<!doctype html><title>Hostile</title><a id=a target=_blank href="http://127.0.0.1:${port}/told">a</a>
+        <button id=w onclick="window.open('http://127.0.0.1:${port}/told','_blank','noopener')">w</button>
+        <form method=post target=_blank action="http://127.0.0.1:${port}/told"><button id=p name=q value=1>p</button></form>`,
+      "/icons": "<!doctype html><title>Icons</title><link rel=icon href=/icon><script>let n = 0; setInterval(() => document.querySelector('link').href = '/icon?' + ++n, 30)</script>",
+      "/moves": "<!doctype html><title>Moves</title><style>html,body{height:100%;-webkit-app-region:drag}</style>",
+      "/clock": "<!doctype html><title>Clock</title><button onclick=\"document.title='Tapped'\">Tap</button><script>setInterval(() => fetch('/tick'), 200)</script>",
       "/locked": `<!doctype html><title>Unlocked ${Buffer.from((request.headers.authorization ?? "").slice(6), "base64")}</title>`,
       "/unsaved": "<!doctype html><title>Unsaved</title><input id=t><script>onbeforeunload = e => e.preventDefault()</script>",
       "/grabs": "<!doctype html><title>Grabs</title><input id=t autofocus><script>setTimeout(()=>{window.focus();t.focus()},200)</script>",
     };
     response.writeHead(pages[pathname] ? 200 : 404, { "content-type": "text/html" }).end(pages[pathname] ?? "");
   });
-  const port = await freePort();
+  port = await freePort();
   await new Promise((done) => server.listen(port, "127.0.0.1", done));
-  return { address: `http://127.0.0.1:${port}`, ticks: () => ticks, close: () => (server.closeAllConnections(), server.close()) };
+  return { address: `http://127.0.0.1:${port}`, ticks: () => ticks, told, icon, close: () => (server.closeAllConnections(), server.close()) };
 }
 
 export default async function check(says) {
@@ -63,8 +86,28 @@ export default async function check(says) {
       };
       const box = page.locator(".web-page.is-front .page-box");
       const notes = page.locator(".page-notes");
+      /** What Windows is told of points of the window: 1 is a part to click, 2 one that moves the window. */
+      const hits = async (points) => {
+        const [window, scale] = await main((electron) => {
+          const [window] = electron.BrowserWindow.getAllWindows();
+          return [window.getNativeWindowHandle().readUInt32LE(), electron.screen.getDisplayMatching(window.getBounds()).scaleFactor];
+        });
+        const own = `[DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr w, uint m, IntPtr a, IntPtr b);
+          [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr w, int[] r);
+          [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);`;
+        const places = points.map(([x, y]) => `@(${Math.round(x * scale)}, ${Math.round(y * scale)})`).join(", ");
+        return ps(`Add-Type -Name W -Namespace U -MemberDefinition '${own}'
+          [void][U.W]::SetThreadDpiAwarenessContext([IntPtr](-4)); $r = [int[]]::new(4); [void][U.W]::GetWindowRect([IntPtr]${window}, $r)
+          foreach ($p in @(${places}, $null)) { if ($p) { [U.W]::SendMessage([IntPtr]${window}, 0x84, [IntPtr]0, [IntPtr][int64]((($r[1] + $p[1]) -band 0xffff) * 65536 + (($r[0] + $p[0]) -band 0xffff))) } }`)
+          .split(/\s+/)
+          .map(Number);
+      };
+      const middle = ({ x, y, width, height }) => [x + width / 2, y + height / 2];
+      const loaded = (part) => when(`${part} loaded`, () => inPage(main, part, "document.readyState === 'complete'").catch(() => false));
       await page.evaluate(() => {
         window.told = {};
+        window.presses = 0;
+        window.feresaShell.listen("feresa://browser/pressed", () => window.presses++);
         window.keys = [];
         window.feresaShell.listen("feresa://browser/state", (one) => (window.told[one.id] = one));
         window.feresaShell.listen("feresa://browser/closed", (id) => delete window.told[id]);
@@ -108,13 +151,29 @@ export default async function check(says) {
       await page.getByRole("tab").first().click();
       const { id: popup } = await state("/popup");
       const { text } = await call("browser_use", { id: popup, task: { tool: "open", url: "" } });
+      await page.evaluate(() => (window.presses = 0));
       await call("browser_use", { id: popup, task: { tool: "act", action: "click", at: /\[(e\d+) button "Tap"/.exec(text)?.[1] ?? fail(`no button in ${text}`) } });
       await tab("Tapped", false).waitFor();
-      says("Claude clicks in a sign-in window that is out of view");
+      is("the owner's presses in Claude's click", await page.evaluate(() => window.presses), 0);
+      await page.evaluate(() => (window.presses = 0));
+      await press(main, "/popup", "#x");
+      await when("a press of the owner's own", () => page.evaluate(() => window.presses === 1));
+      says("Claude clicks in a sign-in window that is out of view, and that is no press of the owner's");
       await inPage(main, "/popup", "setTimeout(() => window.close(), 50); 0");
       await tab("Tapped").waitFor({ state: "detached" });
       await when("its opener to see it closed", () => inPage(main, home, "popup.closed"));
       says("a sign-in window keeps its opener, gives way to a menu, and closes itself with its tab");
+
+      await tab("Home").click();
+      await press(main, home, "#moves");
+      await tab("Moves", true).waitFor();
+      await loaded("/moves");
+      await sleep(500);
+      const moves = (await views())[0];
+      is("a pop-up that says it moves the window", await hits([middle(moves)]), [1]);
+      await inPage(main, "/moves", "setTimeout(() => window.close(), 50); 0");
+      await tab("Moves").waitFor({ state: "detached" });
+      says("no page moves Feresa's window");
 
       await sleep(1_100);
       await inPage(main, home, "window.open('/popup'); 0");
@@ -191,8 +250,12 @@ export default async function check(says) {
       await key(main, home, "l", ["control"]);
       await when("Feresa's keys", () => page.evaluate(() => window.keys.join() === "F12,KeyL"));
       await page.keyboard.press("Escape");
+      const top = Array.from({ length: 24 }, (_, i) => [(i + 0.5) * 60, 14]);
+      if (!(await hits(top)).includes(2)) fail("nothing at the top moves the window, so this proves nothing");
       await press(main, home, "#full");
       await when("full screen", async () => (await state(home)).full_screen);
+      await when("the page over all of the window", async () => ((area) => area.y === 0 && area.x === 0)(await page.locator(".web-page.is-front").boundingBox()));
+      is("the top of a page in full screen", (await hits(top)).filter((one) => one === 2), []);
       is("the window's size", await main((electron) => electron.BrowserWindow.getAllWindows()[0].isFullScreen()), false);
       await key(main, home, "Escape");
       await when("the end of full screen", async () => !(await state(home)).full_screen);
@@ -237,6 +300,36 @@ export default async function check(says) {
       await when("the tab of a middle click", async () => (await tab("Linked").count()) === before + 1);
       await tab("Home", true).waitFor();
       says("the mouse's back and forward go through the page's history, and its middle button opens a tab behind");
+
+      const hostile = `${web.address.replace("127.0.0.1", "localhost")}/hostile`;
+      await go(`${web.address}/cookies`);
+      await loaded("/cookies");
+      const opens = async (part, selector, modifiers) => {
+        web.told.length = 0;
+        await press(main, part, selector, { modifiers });
+        const until = Date.now() + 4_000;
+        while (web.told.length === 0 && Date.now() < until) await sleep(100);
+        // A second one would be as wrong.
+        await sleep(700);
+        return web.told.join();
+      };
+      is("a link of the site itself", await opens("/cookies", "#own"), "GET lax strict");
+      await page.getByRole("tab", { name: "Cookies" }).click();
+      await go(hostile);
+      await loaded("/hostile");
+      for (const [selector, modifiers, wanted] of [["#a", [], "GET lax"], ["#a", ["control"], "GET lax"], ["#w", [], "GET lax"], ["#p", [], "POST"], ["#p", ["control"], "POST"], ["#p", ["shift"], "POST"]]) {
+        is(`what goes along from another site with ${selector} ${modifiers}`, await opens("/hostile", selector, modifiers), wanted);
+        await tab("Hostile").click();
+      }
+      says("a tab that another site opens takes only the cookies that site may use along");
+
+      await go(`${web.address}/icons`);
+      await loaded("/icons");
+      await sleep(2_500);
+      if (web.icon.asked === 0 || web.icon.open > 1 || web.icon.sent / web.icon.asked > 5_000_000) fail(`icons without an end: ${JSON.stringify(web.icon)}`);
+      says("an icon without an end is given up, and one is fetched at a time");
+      await go(home);
+      await loaded(home);
 
       const folder = join(app.root, "site");
       mkdirSync(folder);
@@ -297,6 +390,27 @@ export default async function check(says) {
       }, clock);
       await when("the page awake", async () => (await ticksIn(500)) > 0);
       says("a page nobody saw for ten minutes sleeps, and wakes when it is in front");
+
+      const asks = (name, args) =>
+        main(
+          (electron, name, args) => {
+            const face = electron.BrowserWindow.getAllWindows()[0].webContents;
+            return face.executeJavaScript(`window.feresaShell.invoke(${JSON.stringify(name)}, ${JSON.stringify(args)})`);
+          },
+          name,
+          args,
+        );
+      await asks("browser_place", { id: null });
+      await main(() => {
+        const now = Date.now;
+        Date.now = () => now() + 11 * 60_000;
+      });
+      await sleep(5_000);
+      is("the ticks of the page asleep again", await ticksIn(3_000), 0);
+      const { text: slept } = await asks("browser_use", { id: clock, task: { tool: "open", url: "" } });
+      await asks("browser_use", { id: clock, task: { tool: "act", action: "click", at: /\[(e\d+) button "Tap"/.exec(slept)?.[1] ?? fail(`no button in ${slept}`) } });
+      await when("Claude's click in it", () => main(() => pageAt("/clock").getTitle() === "Tapped"));
+      says("Claude wakes a page that sleeps");
     });
   } finally {
     web.close();

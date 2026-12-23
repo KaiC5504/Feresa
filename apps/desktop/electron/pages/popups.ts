@@ -9,8 +9,8 @@ import { rust } from "./native";
 const TOLD_JUST_BEFORE = 1_000;
 
 type Told = { url: string; userGesture: boolean; windowFeatures: string[]; at: number };
-/** A page that was asked for and has no contents of its own yet. */
-export type Coming = { opener: OpenPage; url: string; options: Electron.LoadURLOptions };
+/** A page that was asked for and has no contents of its own yet. `from`: the page that led to it. */
+export type Coming = { opener: OpenPage; url: string; from: Electron.Referrer | undefined };
 
 export type Drives = {
   /** What a page may be made with. */
@@ -56,7 +56,7 @@ export class Popups {
       this.openTab(page, url, page.opensBehind());
       return { action: "deny" };
     }
-    if (!(script?.userGesture ?? page.byOwner())) {
+    if (!(script?.userGesture ?? page.wasPressed())) {
       this.drives.refused(page);
       return { action: "deny" };
     }
@@ -67,9 +67,9 @@ export class Popups {
     const behind = disposition === "background-tab" || page.opensBehind();
     // A link keeps its page only when it names the window; to `_blank` it does not.
     const cuts = script?.windowFeatures.some((feature) => /^no(opener|referrer)/.test(feature)) ?? (frameName === "" || frameName === "_blank");
-    if (cuts || (behind && script === undefined)) {
-      const type = postBody && `content-type: ${postBody.contentType}${postBody.boundary ? `; boundary=${postBody.boundary}` : ""}`;
-      this.openTab(page, url, behind, { httpReferrer: referrer, ...(postBody ? { postData: postBody.data as Electron.LoadURLOptions["postData"], extraHeaders: type } : {}) });
+    // What a form sends goes out only from Chromium's own window: sent by Feresa it would have the owner's cookies along.
+    if (!postBody && (cuts || (behind && script === undefined))) {
+      this.openTab(page, url, behind, referrer);
       return { action: "deny" };
     }
     return {
@@ -78,6 +78,11 @@ export class Popups {
       overrideBrowserWindowOptions: { webPreferences: this.drives.preferences() },
       createWindow: (options) => {
         const { webContents } = options as { webContents?: WebContents };
+        // Without a window of Chromium's own the form could only be sent by Feresa.
+        if (webContents === undefined && postBody) {
+          this.drives.refused(page);
+          return page.contents;
+        }
         const view = new WebContentsView({ ...options, webContents } as Electron.WebContentsViewConstructorOptions);
         this.adopt(page, view, url, behind);
         return view.webContents;
@@ -85,9 +90,9 @@ export class Popups {
     };
   }
 
-  openTab(opener: OpenPage, url: string, behind: boolean, options: Electron.LoadURLOptions = {}) {
+  openTab(opener: OpenPage, url: string, behind: boolean, from?: Electron.Referrer) {
     const id = randomUUID();
-    this.coming.set(id, { opener, url, options });
+    this.coming.set(id, { opener, url, from });
     this.drives.opened({ id, opener, url, behind });
   }
 
@@ -100,6 +105,8 @@ export class Popups {
     const page = this.drives.setUp(view.webContents, id, opener);
     if (url !== "" && url !== "about:blank") page.asked = url;
     this.views.set(page, { clip, view });
+    // A page could make its own area move Feresa's window.
+    view.webContents.on("did-navigate", () => void view.webContents.insertCSS("* { -webkit-app-region: no-drag !important }", { cssOrigin: "user" }).catch(() => {}));
     view.webContents.once("destroyed", () => {
       this.views.delete(page);
       if (this.shell.window?.isDestroyed() === false) this.shell.window.contentView.removeChildView(clip);

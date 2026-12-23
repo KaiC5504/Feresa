@@ -1,3 +1,4 @@
+import { BlockList } from "node:net";
 import { app, type Certificate } from "electron";
 import type { Commands, Shell } from "../shell";
 import type { OpenPage } from "./page";
@@ -19,6 +20,17 @@ const REASONS: Record<number, string> = {
 };
 /** Chromium's numbers for what is wrong with a certificate. */
 const isCertificates = (code: number) => code <= -200 && code > -300;
+
+const HOME = new BlockList();
+for (const [net, bits] of [["10.0.0.0", 8], ["127.0.0.0", 8], ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.168.0.0", 16]] as const) HOME.addSubnet(net, bits);
+for (const [net, bits] of [["::1", 128], ["fc00::", 7], ["fe80::", 10]] as const) HOME.addSubnet(net, bits, "ipv6");
+
+/** This computer or one at home. No other name can have a rule of its own that forbids a bad certificate, which Electron does not tell. */
+function isAtHome(host: string): boolean {
+  if (host.startsWith("[")) return HOME.check(host.slice(1, -1), "ipv6");
+  if (/^[\d.]+$/.test(host)) return HOME.check(host);
+  return !host.includes(".") || /\.(localhost|local|internal|home\.arpa)$/.test(host);
+}
 
 type Open = { page: OpenPage; box: PageBox; answered: (answer: BoxAnswer | undefined) => void };
 
@@ -49,7 +61,7 @@ export class Boxes {
       if (this.trusted.has(name)) {
         event.preventDefault();
         answer(true);
-      } else if (isMainFrame) page.untrusted = name;
+      } else if (isMainFrame) page.untrusted = isAtHome(new URL(url).hostname) ? name : undefined;
     });
   }
 

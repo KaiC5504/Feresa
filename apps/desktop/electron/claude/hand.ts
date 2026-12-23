@@ -360,6 +360,7 @@ export class Hand {
     const isPress = type !== "mouseMoved";
     // A phone's page can be drawn smaller, and the browser takes the place on the drawing.
     const scale = this.around.tools.scaleOf(this.page.id);
+    this.page.work.clicks = type === "mousePressed";
     await this.cdp("Input.dispatchMouseEvent", {
       type,
       x: x * scale,
@@ -367,7 +368,7 @@ export class Hand {
       button: isPress ? "left" : "none",
       buttons,
       clickCount: isPress ? 1 : 0,
-    });
+    }).finally(() => (this.page.work.clicks = false));
   }
 
   private async click(spot: Spot) {

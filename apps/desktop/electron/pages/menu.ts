@@ -4,21 +4,22 @@ import { rust } from "./native";
 import type { Shell } from "../shell";
 
 /** The page's own right-click menu, with what a browser has there. */
-export function contextMenu(page: OpenPage, at: ContextMenuParams, shell: Shell, openTab: (url: string) => void) {
+export function contextMenu(page: OpenPage, at: ContextMenuParams, shell: Shell, openTab: (url: string, from: Electron.Referrer) => void) {
   const { contents } = page;
   const { navigationHistory: history } = contents;
   const { linkURL, srcURL, mediaType, editFlags, isEditable, selectionText } = at;
   const saves = rust.maySave(contents.getURL(), [at.frameURL, linkURL, srcURL]);
+  const from = { url: at.frameURL || at.pageURL, policy: at.referrerPolicy.policy };
   const groups: MenuItemConstructorOptions[][] = [];
   if (linkURL !== "")
     groups.push([
-      { label: "Open link in new tab", click: () => openTab(linkURL) },
+      { label: "Open link in new tab", click: () => openTab(linkURL, from) },
       { label: "Copy link address", click: () => clipboard.writeText(linkURL) },
       { label: "Save link", visible: saves && /^https?:/.test(linkURL), click: () => contents.downloadURL(linkURL) },
     ]);
   if (mediaType === "image")
     groups.push([
-      { label: "Open image in new tab", visible: /^https?:/.test(srcURL), click: () => openTab(srcURL) },
+      { label: "Open image in new tab", visible: /^https?:/.test(srcURL), click: () => openTab(srcURL, from) },
       { label: "Save image", visible: saves && srcURL !== "", click: () => contents.downloadURL(srcURL) },
       { label: "Copy image", click: () => contents.copyImageAt(at.x, at.y) },
       { label: "Copy image address", visible: srcURL !== "", click: () => clipboard.writeText(srcURL) },
