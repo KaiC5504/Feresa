@@ -143,9 +143,8 @@ impl Tasks {
             if task.kind == TaskKind::Agent {
                 task.detail = live.subagent_type;
             }
-            match started {
-                Some(started) => started.fill(task),
-                None => drop_repeated_detail(task),
+            if let Some(started) = started {
+                started.fill(task);
             }
         }
         list.retain(|t| t.ended.is_none_or(|end| at_ms - end.at_ms < KEEP_ENDED_MS));
@@ -165,14 +164,6 @@ impl Started {
         }
         task.by_subagent |= self.by_subagent;
         task.started_ms = task.started_ms.min(self.at_ms);
-        drop_repeated_detail(task);
-    }
-}
-
-/// A command given no description is named by its command line already.
-fn drop_repeated_detail(task: &mut BackgroundTask) {
-    if task.detail.as_deref() == Some(task.name.as_str()) {
-        task.detail = None;
     }
 }
 

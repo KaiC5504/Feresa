@@ -120,9 +120,12 @@ impl Agent {
 
     /// Asks for a command as Claude Code does before it runs; `ran` ends it.
     pub async fn begin(&mut self, command: &str) -> (String, HookAnswer) {
+        self.begin_as(json!({ "command": command })).await
+    }
+
+    pub async fn begin_as(&mut self, input: Value) -> (String, HookAnswer) {
         self.calls += 1;
         let call = format!("call-{}", self.calls);
-        let input = json!({ "command": command });
         let answer = self
             .ask(HookPoint::BeforeShell, &call, input, Value::Null)
             .await;

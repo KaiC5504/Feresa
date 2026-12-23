@@ -13,8 +13,9 @@ import { RpcFailure, useConnection } from "../client/connection";
 import { shownSize } from "../picker/listing";
 import { messageOf } from "../state/app";
 import { STAR } from "../ui/PlanMark";
+import { Pulsar } from "../ui/Pulsar";
 import { createPrograms } from "./programsStore";
-import { backgroundPrograms, ENDED_SHOWN_MS, elapsed, runningGroups } from "./running";
+import { backgroundPrograms, codeOf, ENDED_SHOWN_MS, elapsed, helperName, NO_NAME, programName, runningTasks } from "./running";
 import "./panel.css";
 
 /** The cards for one chat, in the owner's order: Progress, Running. */
@@ -159,7 +160,7 @@ function RunningCard(props: { store: ThreadStore }) {
     props.store
       .meta()
       .background_tasks?.map((task) => (stoppingTasks().has(task.id) ? { ...task, ended: undefined } : task));
-  const groups = createMemo(() => runningGroups(tasks(), now()));
+  const listed = createMemo(() => runningTasks(tasks(), now()));
   const leftOf = ({ pid }: Program) => (pid === undefined ? undefined : left().get(pid));
   const seen = new Set<string>();
   const stopped = new Set<string>();
@@ -171,8 +172,11 @@ function RunningCard(props: { store: ThreadStore }) {
     for (const program of list) seen.add(program.id);
     return [...list, ...kept];
   });
+  const helpers = createMemo(() => background().filter((program) => helperName(program) !== undefined));
+  const liveHelpers = () => helpers().filter((program) => program.ended === undefined);
+  const others = createMemo(() => background().filter((program) => helperName(program) === undefined));
   const unsure = () => programs()?.unsure ?? [];
-  const shown = createMemo(() => groups().length > 0 || background().length > 0 || unsure().length > 0);
+  const shown = createMemo(() => listed().length > 0 || background().length > 0 || unsure().length > 0);
   // The clock ticks only while the card is up; it is set again the moment the card comes back.
   createEffect(() => {
     if (!shown()) return;
@@ -181,10 +185,11 @@ function RunningCard(props: { store: ThreadStore }) {
     onCleanup(() => clearInterval(timer));
   });
   // Rows are keyed by id, not by the task objects each report replaces, so a fading row lives on.
-  const byId = createMemo(() => new Map(groups().flatMap((group) => group.tasks.map((task) => [task.id, task]))));
-  const backgroundById = createMemo(() => new Map(background().map((program) => [program.id, program])));
-  const running = () =>
-    [...byId().values(), ...background()].filter((row) => row.ended === undefined).length;
+  const byId = createMemo(() => new Map(listed().map((task) => [task.id, task])));
+  const backgroundById = createMemo(() => new Map(others().map((program) => [program.id, program])));
+  const running = () => [...listed(), ...others()].filter((row) => row.ended === undefined).length;
+  // Leftovers alone are no work under way, so then there is no count.
+  const count = () => (running() === 0 && liveHelpers().length > 0 ? undefined : running());
 
   const programOf = (task: BackgroundTask) =>
     task.item_id === undefined || (task.kind !== "command" && task.kind !== "monitor")
@@ -240,63 +245,85 @@ function RunningCard(props: { store: ThreadStore }) {
     return { outcome: code === 0 ? "done" : "failed", at_ms };
   }
 
+  async function stopHelpers(): Promise<ProgramLeft[]> {
+    const went = await Promise.allSettled(liveHelpers().map((program) => stopProgram(program.id)));
+    const left = went.flatMap((it) => (it.status === "fulfilled" ? it.value : []));
+    const failed = went.find((it) => it.status === "rejected");
+    if (left.length === 0 && failed !== undefined) throw failed.reason;
+    return left;
+  }
+
+  const helpersEnd = (): RowEnd | undefined => {
+    if (liveHelpers().length > 0) return undefined;
+    const ends = helpers().map((program) => program.ended!.at_ms);
+    return { outcome: helpers().some(({ id }) => stopped.has(id)) ? "stopped" : "ended", at_ms: Math.max(...ends) };
+  };
+  const helpersName = () => {
+    const n = liveHelpers().length;
+    return `${n === 0 ? "Leftovers" : n === 1 ? "1 leftover" : `${n} leftovers`} from building`;
+  };
+  /** Its program, where the name does not say which one it is. */
+  const hintOf = (program: Program) =>
+    program.title === undefined || others().some((it) => it.id !== program.id && it.title === program.title)
+      ? program.name
+      : undefined;
+
   return (
     <Show when={shown()}>
-      <PanelCard title="Running" count={running()}>
-        <For each={groups().map((group) => group.title)}>
-          {(title) => (
-            <>
-              <h3 class="panel-group">{title}</h3>
-              <ul class="panel-tasks">
-                <For each={groups().find((group) => group.title === title)?.tasks.map((task) => task.id) ?? []}>
-                  {(id) => (
-                    <Show when={byId().get(id)}>
-                      {(task) => (
-                        <RunRow
-                          icon={taskIcons[task().kind]}
-                          name={task().name}
-                          detail={task().detail}
-                          started_ms={task().started_ms}
-                          ended={task().ended}
-                          now={now()}
-                          program={programOf(task())}
-                          runs={runs}
-                          onReveal={revealOf(props.store, task())}
-                          stop={() => stopTask(task())}
-                        />
-                      )}
-                    </Show>
-                  )}
-                </For>
-              </ul>
-            </>
-          )}
-        </For>
-        <Show when={background().length > 0}>
-          <h3 class="panel-group">Background</h3>
-          <ul class="panel-tasks">
-            <For each={background().map((program) => program.id)}>
-              {(id) => (
-                <Show when={backgroundById().get(id)}>
-                  {(program) => (
-                    <RunRow
-                      icon="terminal"
-                      name={program().name}
-                      detail={program().from === undefined ? undefined : `from "${program().from}"`}
-                      started_ms={program().started_ms}
-                      ended={endOf(program())}
-                      now={now()}
-                      program={program()}
-                      left={leftOf(program())}
-                      runs={runs}
-                      stop={() => stopProgram(id)}
-                    />
-                  )}
-                </Show>
-              )}
-            </For>
-          </ul>
-        </Show>
+      <PanelCard title="Running" count={count()}>
+        <ul class="panel-tasks">
+          <For each={listed().map((task) => task.id)}>
+            {(id) => (
+              <Show when={byId().get(id)}>
+                {(task) => (
+                  <RunRow
+                    icon={taskIcons[task().kind]}
+                    name={codeOf(task()) === undefined ? task().name : NO_NAME}
+                    hint={codeOf(task())}
+                    started_ms={task().started_ms}
+                    ended={task().ended}
+                    now={now()}
+                    uses={usesOf(programOf(task()))}
+                    runs={runs}
+                    onReveal={revealOf(props.store, task())}
+                    stop={() => stopTask(task())}
+                  />
+                )}
+              </Show>
+            )}
+          </For>
+          <For each={others().map((program) => program.id)}>
+            {(id) => (
+              <Show when={backgroundById().get(id)}>
+                {(program) => (
+                  <RunRow
+                    icon="terminal"
+                    name={programName(program())}
+                    hint={hintOf(program())}
+                    started_ms={program().started_ms}
+                    ended={endOf(program())}
+                    now={now()}
+                    uses={usesOf(program())}
+                    left={leftOf(program())}
+                    runs={runs}
+                    stop={() => stopProgram(id)}
+                  />
+                )}
+              </Show>
+            )}
+          </For>
+          <Show when={helpers().length > 0}>
+            <RunRow
+              icon="archive"
+              name={helpersName()}
+              ended={helpersEnd()}
+              now={now()}
+              uses={liveHelpers().map((program) => ({ name: helperName(program)!, cpu: program.cpu, ram: program.ram }))}
+              runs={runs}
+              stop={stopHelpers}
+            />
+          </Show>
+        </ul>
         <Show when={unsure().length > 0}>
           <p class="panel-unsure">{unsure().join(" ")}</p>
         </Show>
@@ -312,16 +339,24 @@ function revealOf(store: ThreadStore, task: BackgroundTask): (() => void) | unde
 
 const cpuText = (cpu: number | undefined) => (cpu === undefined ? "" : `${Math.round(cpu)}%`);
 
+type Uses = { name: string; cpu?: number; ram: number };
+
+const usesOf = (program: Program | undefined): Uses[] =>
+  program === undefined ? [] : [{ name: "CPU and RAM", cpu: program.cpu, ram: program.ram }];
+
 type RowEnd = { outcome: TaskOutcome | "ended"; at_ms: number };
 
 function RunRow(props: {
   icon: ChatIconName;
   name: string;
-  detail: string | undefined;
-  started_ms: number;
+  /** Shown in place of the name on hover. */
+  hint?: string;
+  /** Absent for what build tools leave behind, which is no work of anyone's. */
+  started_ms?: number;
   ended: RowEnd | undefined;
   now: number;
-  program: Program | undefined;
+  /** What it uses, shown once the row is opened. */
+  uses: Uses[];
   /** What an earlier stop left of it. */
   left?: ProgramLeft;
   runs: (it: ProgramLeft) => boolean;
@@ -342,7 +377,7 @@ function RunRow(props: {
   // With something of it left it has not ended, whatever the task says.
   const ended = () => (survivors().length > 0 ? undefined : props.ended);
   const state = () => ended()?.outcome ?? "running";
-  const inside = () => (ended() === undefined ? (props.program?.inside ?? []) : []);
+  const inside = () => (ended() === undefined ? props.uses : []);
 
   async function stop() {
     setProblem();
@@ -361,34 +396,27 @@ function RunRow(props: {
       <span class="panel-task-icon">
         <ChatIcon name={props.icon} />
       </span>
-      <span class="panel-task-name" data-truncate title={props.name}>
+      <span class="panel-task-name" data-truncate title={props.hint ?? props.name}>
         {props.name}
       </span>
       <span class="panel-task-time">
-        <span class={`panel-dot panel-dot-${state()}`} role="img" aria-label={stateLabels[state()]} />
-        {ended()?.outcome ?? (stopping() ? "stopping" : elapsed(props.now - props.started_ms))}
-      </span>
-      <Show when={props.detail !== undefined || (props.program !== undefined && ended() === undefined)}>
-        <span class="panel-task-detail">
-          <span class="panel-task-what" data-truncate title={props.detail}>
-            {props.detail}
-          </span>
-          <Show when={ended() === undefined && props.program}>
-            {(program) => (
-              <>
-                <span>{cpuText(program().cpu)}</span>
-                <span>{shownSize(program().ram)}</span>
-              </>
-            )}
+        <Show when={props.started_ms !== undefined || ended() !== undefined || stopping()}>
+          <Show
+            when={state() === "running"}
+            fallback={<span class={`panel-dot panel-dot-${state()}`} role="img" aria-label={stateLabels[state()]} />}
+          >
+            <Pulsar label={stateLabels.running} />
           </Show>
-        </span>
-      </Show>
+          {ended()?.outcome ?? (stopping() ? "stopping" : elapsed(props.now - props.started_ms!))}
+        </Show>
+      </span>
     </>
   );
   return (
     <li
       class="panel-task"
       classList={{
+        "panel-task-quiet": props.started_ms === undefined,
         "panel-task-ended": ended() !== undefined || stopping(),
         "panel-task-gone": ended() !== undefined && props.now - ended()!.at_ms >= ENDED_SHOWN_MS,
       }}
@@ -417,13 +445,11 @@ function RunRow(props: {
         <div class="panel-inside" classList={{ "panel-inside-open": open() }} inert={!open()}>
           <ul>
             <Index each={inside()}>
-              {(program) => (
+              {(it) => (
                 <li>
-                  <span class="panel-task-what" data-truncate title={program().name}>
-                    {program().name}
-                  </span>
-                  <span>{cpuText(program().cpu)}</span>
-                  <span>{shownSize(program().ram)}</span>
+                  <span class="panel-task-what">{it().name}</span>
+                  <span>{cpuText(it().cpu)}</span>
+                  <span>{shownSize(it().ram)}</span>
                 </li>
               )}
             </Index>

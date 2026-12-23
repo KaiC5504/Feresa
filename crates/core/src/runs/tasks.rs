@@ -249,6 +249,7 @@ impl Tasks {
                 kind: ProgramKind::Command,
                 name: task.command.clone(),
                 command: None,
+                title: None,
                 from: None,
                 item_id: None,
                 started_ms: task.started_ms,

@@ -26,6 +26,10 @@ name: string,
  */
 command?: string, 
 /**
+ * What Claude said the command it is or comes from is for; absent when it said nothing.
+ */
+title?: string, 
+/**
  * For `background`, the command that started it.
  */
 from?: string, 

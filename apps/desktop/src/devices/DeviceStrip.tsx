@@ -9,6 +9,7 @@ import type { SessionId } from "../protocol/SessionId";
 import type { TaskProgress } from "../protocol/TaskProgress";
 import { messageOf } from "../state/app";
 import { Icon } from "../ui/Icon";
+import { Pulsar } from "../ui/Pulsar";
 import { type DeviceTasksEnv, useDeviceTasks } from "./tasksStore";
 import "../panel/panel.css";
 import "./DeviceStrip.css";
@@ -125,7 +126,9 @@ function TaskRow(props: { task: DeviceTask; from: string | undefined; env: Devic
             {props.task.command}
           </span>
           <span class="strip-time">
-            <span class={`panel-dot panel-dot-${dot()}`} />
+            <Show when={dot() === "running"} fallback={<span class={`panel-dot panel-dot-${dot()}`} />}>
+              <Pulsar />
+            </Show>
             {timeOrEnd(props.task, props.env.now())}
           </span>
         </span>

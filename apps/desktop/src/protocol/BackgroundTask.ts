@@ -8,7 +8,7 @@ import type { TaskKind } from "./TaskKind";
  */
 export type BackgroundTask = { id: string, kind: TaskKind, 
 /**
- * What the agent called it.
+ * What the agent called it, or its command line when the agent gave no name.
  */
 name: string, 
 /**
