@@ -180,7 +180,13 @@ async fn an_answer_given_twice_is_sent_once() {
     let (dir, pc) = (tempdir().unwrap(), Pc::new().await);
     let phone = TestPhone::connected(dir.path(), &new_key(), &pc).await;
     let (one, two) = tokio::join!(phone.allow(10_000), phone.allow(10_000));
-    assert_eq!(one, two);
+    let (one, two) = (one.unwrap(), two.unwrap());
+    assert_eq!(
+        (one.state, two.state),
+        (AskState::Allowed, AskState::Allowed)
+    );
+    // The second may come once the first is settled, and then decides nothing.
+    assert!(one.yours || two.yours);
     assert_eq!(pc.count(is_answer), 1);
 }
 
