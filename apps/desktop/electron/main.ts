@@ -64,6 +64,8 @@ const commands: Commands = {
   ...claude.commands,
   ...signIns,
   ...updates.commands,
+  // The checks cannot click the tray.
+  ...(program.dev ? { dev_tell: ({ event }: { event: string }) => shell.emit(event, null) } : {}),
 };
 
 ipcMain.handle("command", async (event, name: string, args: unknown) => {

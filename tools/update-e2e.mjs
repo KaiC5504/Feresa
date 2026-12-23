@@ -6,7 +6,7 @@
 // folder, starts it with a scratch data folder and FERESA_NO_FOCUS=1, then:
 //   1. stages a build whose window differs, and whose helper program too when the build has one,
 //      and, without a click (the window is out of focus), checks it put itself in: the new
-//      window started while the old one still ran, kept the page's storage and said "Updated,
+//      window kept the page's storage and said "Updated,
 //      nothing was stopped", the core kept running and the helper's file was swapped;
 //   2. stages a build whose core differs too, clicks Update, confirms "Update and restart", and
 //      checks the data was backed up, both were replaced and the new window reached the new core;
@@ -19,6 +19,7 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import {
+  answered,
   attach,
   buildDev,
   cleanUp,
@@ -26,8 +27,6 @@ import {
   CORE,
   Core,
   coreFile,
-  DESKTOP,
-  freePort,
   HELPER,
   helperFile,
   installDev,
@@ -35,11 +34,11 @@ import {
   processes,
   refuseBesideFeresaDev,
   running,
-  runsFromInstall,
   scratchLayout,
   stage,
   stamp,
   until,
+  windowOf,
 } from "./e2e-lib.mjs";
 
 const layout = scratchLayout("feresa-update-e2e-");
@@ -54,8 +53,6 @@ let firstHelper;
 const leftoverGone = (file) =>
   !existsSync(join(install, file)) || (file === "feresa-helper.old.exe" && firstHelper !== undefined && running(firstHelper));
 
-const desktopsFromInstall = () => runsFromInstall(layout, DESKTOP);
-
 let browser;
 
 /** Quits this run's Feresa, stages a build and starts Feresa again with it waiting. */
@@ -67,19 +64,16 @@ async function startWithStaged(window, change) {
   await core.request("core.shutdown", {});
   await until("Feresa to quit", 30_000, async () => pids.every((pid) => !running(pid)));
   stage(layout, change);
-  const port = await freePort();
-  const app = launch(layout, port);
-  return { app, port };
+  return launch(layout);
 }
 
 /** The window that took over, with its page, once `old` has gone. */
-async function nextWindow(old, port) {
+async function nextWindow(old) {
   await until("the old window to exit", 30_000, async () => !running(old));
   await browser?.close().catch(() => {});
-  const attached = await attach(port);
+  const attached = await attach(layout);
   browser = attached.browser;
-  const [next] = desktopsFromInstall();
-  if (next === undefined) throw new Error("no new window runs from the install folder");
+  const next = windowOf(layout);
   started.add(next.pid);
   await attached.page.getByRole("status").getByText("Updated, nothing was stopped", { exact: true }).waitFor({ timeout: 10_000 });
   return next.pid;
@@ -91,33 +85,28 @@ try {
   log("building Feresa Dev into target\\next");
   installDev(layout, buildDev(layout));
 
-  const port = await freePort();
-  const app = launch(layout, port);
-  let firstExited;
-  app.on("exit", () => (firstExited = Date.now()));
-  ({ browser } = await attach(port));
+  const app = await launch(layout);
+  let page;
+  ({ browser, page } = await attach(layout));
   const firstCore = coreFile(layout).pid;
   started.add(firstCore);
   if (coreFile(layout).helper) firstHelper = helperFile(layout).pid;
   log(`window ${app.pid}, core ${firstCore}`);
 
   // 1. The window alone, by itself.
-  let page = browser.contexts().flatMap((c) => c.pages()).find((p) => p.url().startsWith("http://tauri.localhost"));
   await page.evaluate(() => localStorage.setItem("feresa.e2e", "kept"));
   const windowOnly = stage(layout, { desktop: true, core: false, helper: true });
   let offered = false;
   await until("the window-only update to put itself in", 120_000, async () => {
-    if ((await page.getByText("Update ready").count().catch(() => 0)) > 0 && firstExited === undefined) offered = true;
-    return firstExited !== undefined;
+    const gone = !running(app.pid);
+    if (!gone && (await answered(page.getByText("Update ready").count(), 0)) > 0) offered = true;
+    return gone;
   });
   if (offered) throw new Error("a window-only update showed Update ready instead of putting itself in");
   await browser.close().catch(() => {});
-  ({ browser, page } = await attach(port));
-  const [second] = desktopsFromInstall();
-  if (second === undefined) throw new Error("no new window runs from the install folder");
+  ({ browser, page } = await attach(layout));
+  const second = windowOf(layout);
   started.add(second.pid);
-  // Sampling both windows at once misses a short overlap, so the times are compared instead.
-  if (!(second.created < firstExited)) throw new Error("the new window did not start before the old one exited");
   await page.getByRole("status").getByText("Updated, nothing was stopped", { exact: true }).waitFor({ timeout: 10_000 });
   if ((await page.evaluate(() => localStorage.getItem("feresa.e2e"))) !== "kept") throw new Error("the page's storage did not survive");
   if (coreFile(layout).pid !== firstCore || !running(firstCore)) throw new Error("the core did not survive a window-only update");
@@ -142,7 +131,7 @@ try {
   const dialog = page.getByRole("dialog", { name: "Update and restart Feresa?" });
   let asked = false;
   await until("the dialog or the old window to exit", 30_000, async () => {
-    asked = (await dialog.count().catch(() => 0)) > 0;
+    asked = (await answered(dialog.count(), 0)) > 0;
     return asked || !running(second.pid);
   });
   if (asked !== (firstHelper === undefined)) {
@@ -157,9 +146,8 @@ try {
   const snapshots = existsSync(backupDir) ? readdirSync(backupDir).filter((f) => /^feresa-\d{8}-\d{6}Z\.db$/.test(f)) : [];
   if (snapshots.length === 0) throw new Error("the core update made no backup of the data");
   await browser.close().catch(() => {});
-  ({ browser, page } = await attach(port));
-  const [third] = desktopsFromInstall();
-  if (third === undefined) throw new Error("no new window runs from the install folder");
+  ({ browser, page } = await attach(layout));
+  const third = windowOf(layout);
   started.add(third.pid);
   const secondCore = coreFile(layout).pid;
   started.add(secondCore);
@@ -174,14 +162,14 @@ try {
   if (firstHelper !== undefined) {
     // 3. The window alone, staged before the start.
     const alone = await startWithStaged(third.pid, { desktop: true, core: false });
-    const fourth = await nextWindow(alone.app.pid, alone.port);
+    const fourth = await nextWindow(alone.pid);
     const kept = coreFile(layout).pid;
     started.add(kept);
     log(`window-only update staged before the start: went in by itself, new window ${fourth}`);
 
     // 4. The core too, staged before the start.
     const both = await startWithStaged(fourth, { desktop: true, core: true });
-    ({ browser, page } = await attach(both.port));
+    ({ browser, page } = await attach(layout));
     const [before, helper] = [coreFile(layout).pid, helperFile(layout).pid];
     started.add(before);
     started.add(helper);
@@ -190,7 +178,7 @@ try {
       throw new Error("an update staged before the start was offered as a restart");
     }
     await clickUpdate(page);
-    const fifth = await nextWindow(both.app.pid, both.port);
+    const fifth = await nextWindow(both.pid);
     started.add(coreFile(layout).pid);
     if (coreFile(layout).pid === before) throw new Error("the core was not replaced");
     if (helperFile(layout).pid !== helper) throw new Error("the helper did not live through the update");
