@@ -548,6 +548,15 @@ fn running(now: i64) -> Vec<Row> {
 
 fn finished(now: i64) -> Vec<Row> {
     let mut rows = before_the_ask(now);
+    let mut asked = question(now);
+    asked.state = AskState::Allowed;
+    if let AskKind::Question { answers, .. } = &mut asked.kind {
+        let given = |label: &str| vec![label.to_owned()];
+        *answers = Some(vec![given("Three times"), given("In the list")]);
+    }
+    let title = "How often should a failed upload be tried again?";
+    let body = RowBody::Ask { ask: asked };
+    rows.push(row("answered", now - 2 * MINUTE, title, body));
     rows.push(row(
         "limit",
         now - 2 * MINUTE,

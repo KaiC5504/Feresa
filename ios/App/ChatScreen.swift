@@ -141,15 +141,55 @@ private struct RowView: View {
                 files: files, queued: queued, sendNow: { sendNow() })
         case .reply(let text, _): MarkdownText(text: text)
         case .steps(let steps): StepsRow(title: row.title, steps: steps)
-        case .ask(let ask): AskCard(ask: ask)
+        case .ask(let ask):
+            if let answers = ask.answerLine { AnsweredRow(ask: ask, answers: answers) } else { AskCard(ask: ask) }
         case .notice(let text, let error):
             Text(text).type(15).foregroundStyle(error ? Color.failed : .text3)
-        case .unknown: Text(row.title).type(15).foregroundStyle(Color.text3)
+        case .card, .unknown: Text(row.title).type(15).foregroundStyle(Color.text3)
         }
     }
 
     private func sendNow() {
         Task { await model.act(thread) { try await $0.sendNow(threadId: thread, itemId: row.id) } }
+    }
+}
+
+/// A question that has its answer, as one line that opens to the whole of it.
+private struct AnsweredRow: View {
+    let ask: Ask
+    let answers: String
+    @State private var open = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Button { withAnimation(.glide) { open.toggle() } } label: {
+                HStack(spacing: 9) {
+                    Image(systemName: "questionmark.bubble").type(13).frame(width: 17)
+                    Text(answers).lineLimit(1)
+                    Image(systemName: "chevron.right").type(11, .semibold)
+                        .rotationEffect(.degrees(open ? 90 : 0))
+                }
+                .frame(minHeight: 28)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(open ? "Open" : "Closed")
+            if open { AskCard(ask: ask).foregroundStyle(Color.text1).transition(.opacity) }
+        }
+        .type(15)
+        .foregroundStyle(Color.text3)
+    }
+}
+
+private extension Ask {
+    /// Each question's topic and what was answered, once it is.
+    var answerLine: String? {
+        guard case .question(let prompts, let answers?) = kind, state != .pending, state != .expired else { return nil }
+        return zip(prompts, answers).map { prompt, given in
+            let topic = prompt.header.isEmpty ? prompt.question : prompt.header
+            return "\(topic): \(given.joined(separator: ", "))"
+        }
+        .joined(separator: " · ")
     }
 }
 
