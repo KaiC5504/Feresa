@@ -57,6 +57,25 @@ fn drawing(drawings: &Drawings, size: u32, ink: Ink) -> &'static [u8] {
 
 const PERSONALIZE: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
 const TASKBAR_LIGHT: &str = "SystemUsesLightTheme";
+const APPS_LIGHT: &str = "AppsUseLightTheme";
+
+/// For the toolbar of a program that follows Windows, such as Chrome.
+pub fn apps_ink() -> Ink {
+    match read_dword(PERSONALIZE, APPS_LIGHT) {
+        Some(0) => Ink::White,
+        _ => Ink::Black,
+    }
+}
+
+/// The fin as a PNG, in a size that there is.
+pub fn fin(size: u32, ink: Ink) -> &'static [u8] {
+    let drawings = if SMALL.iter().any(|(drawn, _, _)| *drawn == size) {
+        SMALL
+    } else {
+        TASKBAR
+    };
+    drawing(drawings, size, ink)
+}
 
 pub fn taskbar_ink() -> Ink {
     ink_for(read_dword(PERSONALIZE, TASKBAR_LIGHT))
