@@ -318,6 +318,12 @@
   text-align: left;
 }
 
+/* Inside, as the folding cuts off what is around them. */
+.strip-line:focus-visible,
+.strip-row:focus-visible {
+  outline-offset: -2px;
+}
+
 .strip-line .strip-command {
   flex: 0 1 auto;
 }

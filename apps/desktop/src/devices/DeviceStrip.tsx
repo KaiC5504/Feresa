@@ -24,7 +24,10 @@ const share = ({ done, total }: TaskProgress) => Math.min(100, (100 * done) / Ma
 function counted(progress: TaskProgress): string {
   const { done, total, unit } = progress;
   if (unit === "percent") return `${Math.round(share(progress))}%`;
-  if (unit === "bytes") return `${shownSize(done)} of ${shownSize(total)}`;
+  if (unit === "bytes") {
+    const [sent, all] = [shownSize(done).split(" "), shownSize(total).split(" ")];
+    return `${sent[1] === all[1] ? sent[0] : sent.join(" ")} of ${all.join(" ")}`;
+  }
   return `${done} of ${total} ${unit}`;
 }
 
@@ -82,7 +85,7 @@ function TinyRing(props: { name: string; percent: number | undefined; value: str
 
 function TinyRings(props: { device: string; load: Load | undefined }) {
   const ram = () => props.load && Math.round((100 * props.load.ram_used) / props.load.ram_total);
-  // The files sent there go to the drive of its temporary files.
+  // Its data folder, where the files go, is on the drive of its temporary files unless one was moved.
   const disk = () => props.load?.drives.find((d) => d.letter === props.load?.temp_drive) ?? props.load?.drives[0];
   const used = () => {
     const drive = disk();
