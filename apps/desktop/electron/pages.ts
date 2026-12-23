@@ -42,6 +42,8 @@ export type Page = {
   /** Tells the interface how it is now. */
   tell(): void;
   wake(): void;
+  /** It stands still in its print dialog. */
+  readonly prints: boolean;
   /** It does not answer any more. */
   hangs(): void;
   reload(): void;
@@ -134,7 +136,7 @@ export class Pages {
     app.on("before-quit", () => {
       this.isEnding = true;
     });
-    shell.beforeExit(() => Promise.all([this.zooms.save(), this.stores.save(), this.downloads.rest()]));
+    shell.beforeExit(() => Promise.all([this.stores.save(), this.zooms.save(), this.downloads.rest()]));
   }
 
   private get zooms() {
@@ -374,8 +376,15 @@ export class Pages {
   /** One that hangs takes in nothing new until its process has ended. */
   private afresh(page: OpenPage, work: () => void) {
     if (!page.hung) return work();
+    const { scrollDown } = page;
     // The word that it ended would come after the new load began, and count against it.
-    page.contents.once("render-process-gone", () => setTimeout(() => page.alive && work()));
+    page.contents.once("render-process-gone", () =>
+      setTimeout(() => {
+        if (!page.alive) return;
+        page.scrollDown = scrollDown;
+        work();
+      }),
+    );
     page.contents.forcefullyCrashRenderer();
   }
 

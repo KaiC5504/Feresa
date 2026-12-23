@@ -26,13 +26,13 @@ type Kept = Map<string, string>;
  */
 const PASSES_ON = `(() => {
   if (location.protocol !== "file:" || globalThis.feresaPasses) return;
-  globalThis.feresaPasses = true;
   try {
     void localStorage;
     return;
   } catch ({ message }) {
     if (message.includes("sandboxed")) return;
   }
+  globalThis.feresaPasses = true;
   addEventListener("feresa-load", ({ detail }) => dispatchEvent(new CustomEvent("feresa-loaded", { detail: prompt("${LOAD}", detail) })));
   addEventListener("feresa-store", ({ detail }) => (globalThis.${BINDING} ? ${BINDING}(detail) : prompt("${STORE}", detail)));
 })()`;
@@ -51,6 +51,8 @@ const STORAGE = `(() => {
   const { CustomEvent, DOMException, JSON, Map, Proxy, Reflect, Storage, StorageEvent, String } = globalThis;
   const from = String(Math.random());
   const made = {};
+  // This document's own changes that it has not heard of again: until then its value is the newer one.
+  let owed = [];
   const make = (which) => {
     let given = null;
     const hear = (event) => (given = event.detail);
@@ -59,7 +61,10 @@ const STORAGE = `(() => {
     forget("feresa-loaded", hear);
     if (given === null) return undefined;
     const kept = new Map(JSON.parse(given));
-    const change = (key, value) => send(new CustomEvent("feresa-store", { detail: JSON.stringify({ which, key, value, from }) }));
+    const change = (key, value) => {
+      owed.push({ which, key });
+      send(new CustomEvent("feresa-store", { detail: JSON.stringify({ which, key, value, from }) }));
+    };
     const own = {
       getItem: (key) => kept.get(String(key)) ?? null,
       setItem(key, value) {
@@ -99,12 +104,17 @@ const STORAGE = `(() => {
   }
   listen("feresa-changed", ({ detail }) => {
     for (const { which, key, value, from: by } of JSON.parse(detail)) {
-      if (by === from) continue;
+      if (by === from) {
+        owed = owed.slice(owed.findIndex((one) => one.which === which && one.key === key) + 1);
+        continue;
+      }
       const { kept, store } = made[which] ?? {};
+      const isOwed = (name) => owed.some((one) => one.which === which && (one.key === name || one.key === null));
       const oldValue = kept?.get(key) ?? null;
       // It was loaded with the change in it.
       if (kept !== undefined && (key === null ? kept.size === 0 : oldValue === value)) continue;
-      if (key === null) kept?.clear();
+      if (key !== null && isOwed(key)) continue;
+      if (key === null) for (const name of [...(kept?.keys() ?? [])]) isOwed(name) || kept.delete(name);
       else if (value === null) kept?.delete(key);
       else kept?.set(key, value);
       const event = new StorageEvent("storage", { key, oldValue, newValue: value, url: location.href });
@@ -127,7 +137,7 @@ const changeOf = (text: string): Change | undefined => {
 
 export const isOfStores = (question: string) => question === LOAD || question === STORE;
 
-/** What local pages keep in \`localStorage\` and \`sessionStorage\`. */
+/** What local pages keep in `localStorage` and `sessionStorage`. */
 export class Stores {
   private kept: Kept | undefined;
   private readonly tabs = new WeakMap<OpenPage, Kept>();
@@ -178,18 +188,26 @@ export class Stores {
   }
 
   private of(page: OpenPage, which: Which): Kept {
-    if (which === "localStorage") return (this.kept ??= this.read());
+    if (which === "localStorage") return (this.kept ??= this.read()) ?? new Map();
     const kept = this.tabs.get(page) ?? new Map();
     this.tabs.set(page, kept);
     return kept;
   }
 
-  private read(): Kept {
+  /** Nothing when it cannot be read now: what is there must not be written over. */
+  private read(): Kept | undefined {
     try {
-      return new Map(JSON.parse(readFileSync(this.file, "utf8")) as [string, string][]);
+      const text = readFileSync(this.file, "utf8");
+      try {
+        return new Map(JSON.parse(text) as [string, string][]);
+      } catch {
+        renameSync(this.file, `${this.file}.broken`);
+        return new Map();
+      }
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.error(`what local pages stored could not be read: ${(error as Error).message}`);
-      return new Map();
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return new Map();
+      console.error(`what local pages stored could not be read: ${(error as Error).message}`);
+      return undefined;
     }
   }
 
@@ -199,9 +217,14 @@ export class Stores {
     const kept = this.of(page, change.which);
     if (change.key === null) kept.clear();
     else if (change.value === null) kept.delete(change.key);
-    else kept.set(change.key, change.value);
+    else {
+      let size = change.key.length + change.value.length;
+      for (const [key, value] of kept) if (key !== change.key) size += key.length + value.length;
+      if (size > MOST) return;
+      kept.set(change.key, change.value);
+    }
     if (this.news.push({ page, change }) === 1) setTimeout(() => this.tell(), TELL_AFTER);
-    if (change.which === "localStorage") void this.saveSoon();
+    if (kept === this.kept) void this.saveSoon();
   }
 
   /** The other documents that share it hear of it, as they would from Chromium. */
@@ -213,7 +236,7 @@ export class Stores {
       const changes = news.filter((one) => one.page === page || one.change.which === "localStorage").map(({ change }) => change);
       if (changes.length === 0) continue;
       const detail = JSON.stringify(JSON.stringify(changes));
-      void inFrames(page.cdp, undefined, `void dispatchEvent(new CustomEvent("feresa-changed", { detail: ${detail} }))`).catch(() => {});
+      void inFrames(page.cdp, undefined, `globalThis.feresaPasses && void dispatchEvent(new CustomEvent("feresa-changed", { detail: ${detail} }))`).catch(() => {});
     }
   }
 

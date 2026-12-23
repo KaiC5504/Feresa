@@ -104,7 +104,8 @@ export class Hand {
     if (this.page.state().gone) {
       if (!comesBack) throw new Error(HAS_STOPPED);
       if (task.tool === "act" && task.action === "reload") await this.revive();
-    } else if (task.tool === "act" && task.action === "reload" && !(await this.isAnswering())) {
+    } else if (task.tool === "act" && task.action === "reload" && !this.page.prints && !(await this.isAnswering())) {
+      this.check();
       this.page.hangs();
       await this.revive();
     }
