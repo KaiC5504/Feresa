@@ -22,6 +22,9 @@ import type { DeviceRenameParams } from "./DeviceRenameParams";
 import type { DeviceRunEnded } from "./DeviceRunEnded";
 import type { DeviceRunOutput } from "./DeviceRunOutput";
 import type { DeviceRunParams } from "./DeviceRunParams";
+import type { DeviceTaskStopParams } from "./DeviceTaskStopParams";
+import type { DeviceTasks } from "./DeviceTasks";
+import type { DeviceTasksWatchParams } from "./DeviceTasksWatchParams";
 import type { DeviceUnpairParams } from "./DeviceUnpairParams";
 import type { Devices } from "./Devices";
 import type { DownloadRecord } from "./DownloadRecord";
@@ -241,6 +244,8 @@ export interface Methods {
   "device.rename": { params: DeviceRenameParams; result: Empty };
   "device.unpair": { params: DeviceUnpairParams; result: Empty };
   "device.run": { params: DeviceRunParams; result: DeviceRunEnded };
+  "device.watch_tasks": { params: DeviceTasksWatchParams; result: DeviceTasks };
+  "device.stop_task": { params: DeviceTaskStopParams; result: Empty };
   "session.move_check": { params: SessionMoveCheckParams; result: MoveCheck };
   "session.move": { params: SessionMoveParams; result: Move };
   "session.move_cancel": { params: SessionMoveCancelParams; result: Empty };
@@ -279,6 +284,7 @@ export interface Events {
   "draft.changed": IssueDraft;
   "devices.changed": Devices;
   "device.run_output": DeviceRunOutput;
+  "device.tasks_changed": DeviceTasks;
   "move.changed": Move;
   "phone.changed": PhoneStatus;
   "load.changed": Load;

@@ -1,6 +1,9 @@
+use std::future::{Future, ready};
+
 use feresa_protocol::{
     DevicePairAddressParams, DevicePairConfirmParams, DevicePairPickParams, DeviceRenameParams,
-    DeviceRunEnded, DeviceRunParams, DeviceUnpairParams, Devices, Empty, RpcError,
+    DeviceRunEnded, DeviceRunParams, DeviceTaskStopParams, DeviceTasks, DeviceTasksWatchParams,
+    DeviceUnpairParams, Devices, Empty, RpcError,
 };
 
 use crate::devices;
@@ -47,6 +50,19 @@ pub(super) async fn rename(ctx: Ctx, params: DeviceRenameParams) -> Result<Empty
 
 pub(super) async fn unpair(ctx: Ctx, params: DeviceUnpairParams) -> Result<Empty, RpcError> {
     devices::unpair(&ctx.core, params.device_id).await?;
+    Ok(Empty {})
+}
+
+/// Not async, so an off and an on that follow each other are taken in that order.
+pub(super) fn watch_tasks(
+    ctx: Ctx,
+    params: DeviceTasksWatchParams,
+) -> impl Future<Output = Result<DeviceTasks, RpcError>> + Send {
+    ready(Ok(ctx.core.runs.tasks.watch(ctx.conn, params.on)))
+}
+
+pub(super) async fn stop_task(ctx: Ctx, params: DeviceTaskStopParams) -> Result<Empty, RpcError> {
+    ctx.core.runs.tasks.stop(&params.task_id)?;
     Ok(Empty {})
 }
 

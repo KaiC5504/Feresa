@@ -18,7 +18,7 @@ use feresa_agents::claude::map::{Effect, Mapper};
 use feresa_agents::driver::Output;
 use feresa_agents::{AgentDriver, Exit, Input, Install, Running, ThreadStart};
 use feresa_core::claude_update::{ClaudeReleases, check_claude_code};
-use feresa_core::store::sessions;
+use feresa_core::store::{prefs, sessions};
 use feresa_core::titles::Titler;
 use feresa_core::{CoreConfig, Drivers, RunningCore, StartError, Stop, base_router, start};
 use feresa_protocol::*;
@@ -4263,24 +4263,31 @@ async fn a_restarted_agent_has_remote_control_off() {
 }
 
 #[tokio::test]
-async fn remote_control_starts_only_in_a_chat_it_was_turned_on_in() {
+async fn an_agent_starts_without_remote_control_whatever_was_chosen_before() {
     let mut h = harness().await;
     let mut a = h.client().await;
     let thread_id = h.thread.id.clone();
     a.open(&thread_id).await;
-    a.send(&thread_id, "Hello").await;
-    let mut agent = h.agent().await;
-    assert!(matches!(agent.input().await, Input::Send { text, .. } if text == "Hello"));
-
-    let other = h.new_thread(&mut a, AgentKind::Claude).await;
-    a.open(&other.id).await;
-    let agent = turn_remote_control_on(&mut h, &mut a, &other.id).await;
+    let agent = turn_remote_control_on(&mut h, &mut a, &thread_id).await;
     agent.exit_with(0, "").await;
     a.sync().await;
-    a.send(&other.id, "Again").await;
+    a.send(&thread_id, "Again").await;
     let mut agent = h.agent().await;
-    assert_eq!(agent.input().await, Input::RemoteControl { enabled: true });
     assert!(matches!(agent.input().await, Input::Send { text, .. } if text == "Again"));
+
+    // The choice as earlier cores kept it.
+    let other = h.new_thread(&mut a, AgentKind::Claude).await;
+    let key = format!("remote.{}", other.id.0);
+    h.running()
+        .core
+        .store
+        .call(move |db| prefs::set(db, &key, &true))
+        .await
+        .unwrap();
+    a.open(&other.id).await;
+    a.send(&other.id, "Hello").await;
+    let mut agent = h.agent().await;
+    assert!(matches!(agent.input().await, Input::Send { text, .. } if text == "Hello"));
     h.stop().await;
 }
 

@@ -184,7 +184,6 @@ export function createStandInStore(
       setMeta((now) => ({ ...now, mode }));
       return later("thread.set_mode", (threadId) => ({ thread_id: threadId, mode }));
     },
-    setRemoteControl: (enabled) => later("thread.remote_control", (threadId) => ({ thread_id: threadId, enabled })),
     reveal: (itemId) => setRevealed({ itemId }),
     revealed,
     dispose: () => options.onGone(),

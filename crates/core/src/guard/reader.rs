@@ -47,10 +47,12 @@ enum Place {
     At(Vec<String>),
     /// In a folder the command does not tell.
     Somewhere(Vec<String>),
-    /// All of Git Bash's `/tmp`, which it shares between the programs that run.
-    SharedTemp,
+    /// In Git Bash's `/tmp`, which it shares between the programs that run.
+    InTmp(Vec<String>),
 }
 
+const ALL_OF_TMP: &str =
+    "Feresa stopped this: /tmp can hold other sessions' files. Name what to remove in it.";
 const REMOVE: [&str; 11] = [
     "rm",
     "rmdir",
@@ -613,7 +615,8 @@ impl<'a> Reader<'a> {
             return values.clone();
         }
         let value = match name.as_str() {
-            "temp" | "tmp" | "claude_code_tmpdir" if self.protected.temp.is_some() => self
+            "tmp" => Some(self.protected.tmp.to_string_lossy().into_owned()),
+            "temp" | "claude_code_tmpdir" if self.protected.temp.is_some() => self
                 .protected
                 .temp
                 .as_ref()
@@ -884,11 +887,18 @@ impl<'a> Reader<'a> {
         let target = match self.place(path) {
             Place::At(target) => target,
             Place::Somewhere(target) => return self.check_name(target.first()?),
-            Place::SharedTemp => {
-                return Some(
-                    "Feresa stopped this: /tmp can hold other sessions' files. Name what to remove in it."
-                        .into(),
-                );
+            Place::InTmp(target) => {
+                let named = target.first();
+                let Some(name) = named.filter(|name| !name.chars().all(|c| c == '*')) else {
+                    return Some(ALL_OF_TMP.into());
+                };
+                // A program started otherwise can have made it another folder than the usual one.
+                if let Some(refusal) = self.check_name(name) {
+                    return Some(refusal);
+                }
+                let mut path = parts(&path_key(&self.protected.tmp));
+                path.extend(target);
+                as_on_disk(path)
             }
         };
         if reach == Reach::Itself {
@@ -983,7 +993,7 @@ impl<'a> Reader<'a> {
         let path = path.strip_prefix("//?/").unwrap_or(&path);
         let path = patterned(path);
         let mut known = !path.starts_with(UNKNOWN);
-        let mut shared_temp = false;
+        let mut in_tmp = false;
         let path = match path.strip_prefix('/') {
             Some(rest) if self.shell == Shell::Bash => {
                 let (first, below) = rest.split_once('/').unwrap_or((rest, ""));
@@ -991,7 +1001,7 @@ impl<'a> Reader<'a> {
                 if drive {
                     format!("{first}:/{below}")
                 } else if first == "tmp" {
-                    (known, shared_temp) = (false, true);
+                    (known, in_tmp) = (false, true);
                     below.to_owned()
                 } else {
                     rest.to_owned()
@@ -1015,14 +1025,9 @@ impl<'a> Reader<'a> {
                 _ => target.push(part.replace(UNKNOWN, "*")),
             }
         }
-        if shared_temp
-            && target
-                .first()
-                .is_none_or(|part| part.chars().all(|c| c == '*'))
-        {
-            return Place::SharedTemp;
-        }
-        if known {
+        if in_tmp {
+            Place::InTmp(target)
+        } else if known {
             Place::At(as_on_disk(target))
         } else {
             Place::Somewhere(target)

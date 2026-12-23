@@ -166,7 +166,7 @@ describe("composer", () => {
     ]);
   });
 
-  it("the_box_holds_attach_model_and_send_and_the_line_under_it_mode_and_remote", async () => {
+  it("the_box_holds_attach_model_and_send_and_the_line_under_it_context_and_mode", async () => {
     const view = renderChat();
     await settle();
     const box = view.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement;
@@ -177,7 +177,7 @@ describe("composer", () => {
     expect(names).toEqual(["Attach", "Model: Opus High", "Stop"]);
     const under = view.container.querySelector<HTMLElement>(".composer-under")!;
     const how = [...under.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"));
-    expect(how).toEqual(["Mode: Ask before edits", "Remote Control"]);
+    expect(how).toEqual(["Context: 84k / 200k", "Mode: Ask before edits"]);
   });
 
   it("the_model_chip_shows_model_and_effort", async () => {
@@ -218,46 +218,6 @@ describe("composer", () => {
     expect(sends(view)).toEqual([
       { thread_id: "chat-thread", text: "", images: [{ media_type: "image/png", data_base64: "iVBORw==" }], mentions: [] },
     ]);
-  });
-
-  it("the_remote_button_toggles_remote_control", async () => {
-    const view = renderChat();
-    await settle();
-    const remote = () => view.conn.calls.filter((c) => c.method === "thread.remote_control").map((c) => c.params);
-    const button = view.getByRole("button", { name: "Remote Control" });
-    expect(button.getAttribute("aria-pressed")).toBe("false");
-    expect(button.hasAttribute("data-live")).toBe(false);
-    expect(button.getAttribute("title")).toBe("Remote Control");
-
-    const meta = view.seed.snapshots["chat-thread"]!.meta;
-    const link = "https://claude.ai/code/session_x";
-    view.emit({ type: "meta", meta: { ...meta, remote_control: { url: link } } });
-    await settle();
-    expect(button.hasAttribute("data-live")).toBe(true);
-    // Live without a choice made here, so a click turns it off.
-    expect(button.getAttribute("aria-pressed")).toBe("true");
-    fireEvent.contextMenu(button);
-    expect(document.activeElement).toBe(view.getByRole("menuitem", { name: "Open link" }));
-    fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
-    expect(document.activeElement).toBe(view.getByRole("menuitem", { name: "Turn off" }));
-    fireEvent.click(view.getByRole("menuitem", { name: "Turn off" }));
-    await settle();
-    expect(remote()).toEqual([{ thread_id: "chat-thread", enabled: false }]);
-    expect(button.getAttribute("aria-pressed")).toBe("false");
-
-    fireEvent.click(button);
-    await settle();
-    expect(remote()).toEqual([
-      { thread_id: "chat-thread", enabled: false },
-      { thread_id: "chat-thread", enabled: true },
-    ]);
-    expect(button.getAttribute("aria-pressed")).toBe("true");
-
-    // No slash command stands in for it.
-    const box = view.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement;
-    type(box, "/remote");
-    await settle();
-    expect(view.queryAllByRole("option").some((o) => o.textContent?.includes("/remote-control"))).toBe(false);
   });
 
   it("model_and_mode_pickers_show_the_choices_and_set_them", async () => {

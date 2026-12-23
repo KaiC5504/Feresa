@@ -17,11 +17,11 @@ use serde::{Deserialize, Serialize};
 use super::carried::{self, FilesUndo, Install, Limits, Replaces, is_real_folder, read_list};
 use super::conversations::files_in;
 use super::work::Landed;
+use crate::TERMINALS_DIR;
 use crate::git::is_ref_name;
 use crate::handlers::images::{self, IMAGES_DIR};
 use crate::store::{drafts, is_id, items, projects, sessions, terminals, threads};
 use crate::worktrees::path_key;
-use crate::{TERMINALS_DIR, prefs};
 
 const NAME: &str = "files";
 const LIST: &str = "records.json";
@@ -47,8 +47,6 @@ pub struct ThreadRecord {
     pub seq: u64,
     pub meta: ThreadMeta,
     pub items: Vec<Item>,
-    /// The owner's own choice of Remote Control for this chat, once made.
-    pub remote: Option<bool>,
     /// Its turn was cut off and can be carried on: by itself, or for a chat that failed, by
     /// Retry.
     pub cut_off: bool,
@@ -94,7 +92,6 @@ pub fn read(db: &Connection, id: &SessionId) -> anyhow::Result<Records> {
                 seq: stored.seq,
                 meta: stored.meta,
                 items: stored.items,
-                remote: prefs::remote_choice(db, &thread.id)?,
                 cut_off,
                 thread,
             })
@@ -272,11 +269,7 @@ fn write_thread(db: &Connection, record: &ThreadRecord) -> anyhow::Result<()> {
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
     let meta = serde_json::to_string(&record.meta)?;
-    items::save_in(db, &thread.id, record.seq, &meta, &rows, None)?;
-    match record.remote {
-        Some(on) => prefs::choose_remote(db, &thread.id, on),
-        None => prefs::forget_remote(db, &thread.id),
-    }
+    items::save_in(db, &thread.id, record.seq, &meta, &rows, None)
 }
 
 /// What the session's work is compared with there.

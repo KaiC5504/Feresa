@@ -237,6 +237,23 @@ impl Client {
         }
     }
 
+    /// The next event of the kind that is as `wanted`.
+    pub async fn until_event<E: EventKind>(
+        &mut self,
+        wanted: impl Fn(&E::Data) -> bool,
+    ) -> E::Data {
+        loop {
+            if let ServerFrame::Event { event, data } = self.read_frame().await
+                && event == E::NAME
+            {
+                let data = serde_json::from_value(data).unwrap();
+                if wanted(&data) {
+                    return data;
+                }
+            }
+        }
+    }
+
     pub async fn until_online(&mut self, online: bool) -> feresa_protocol::Device {
         let is = |it: &Devices| it.devices.iter().any(|device| device.online == online);
         self.until(is).await.devices.remove(0)

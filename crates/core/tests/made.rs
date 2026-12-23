@@ -4,8 +4,9 @@
 mod lab;
 
 use std::collections::HashMap;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -975,5 +976,131 @@ async fn temp_folders_stay_when_the_database_may_have_lost_their_sessions() {
     let lab = lab.restart().await;
     is_gone(&forgotten).await;
     assert!(lost.join("notes.txt").exists());
+    lab.stop().await;
+}
+
+/// The core's `git_bash`: a copy, as the PC's own Git Bash has its `/tmp` from whatever else runs.
+fn copied_bash(data_dir: &Path) -> PathBuf {
+    data_dir.join("git/usr/bin/bash.exe")
+}
+
+/// Two sessions, with a Git Bash of their own that no other program uses.
+async fn two_with_git_bash() -> (Lab, Client, [(Session, Agent); 2]) {
+    let mut lab = Lab::with(|config| config.git_bash = Some(copied_bash(&config.data_dir))).await;
+    let bash = copied_bash(lab.dir.path());
+    let programs = PathBuf::from(git(&lab.repo(), &["--exec-path"]).trim());
+    let mut above = programs.ancestors();
+    let real = above
+        .find(|folder| folder.join("usr/bin/bash.exe").is_file())
+        .expect("Git Bash");
+    std::fs::create_dir_all(bash.parent().unwrap()).unwrap();
+    std::fs::create_dir(lab.dir.path().join("git/etc")).unwrap();
+    for file in [
+        "usr/bin/bash.exe",
+        "usr/bin/cygpath.exe",
+        "usr/bin/msys-2.0.dll",
+        "etc/fstab",
+    ] {
+        std::fs::copy(real.join(file), lab.dir.path().join("git").join(file)).unwrap();
+    }
+    std::fs::create_dir(lab.folders.path().join("usual")).unwrap();
+    let (client, sessions) = two(&mut lab).await;
+    (lab, client, sessions)
+}
+
+/// The Git Bash of a session's Claude, with `TMP` as given in the core's own environment.
+fn bash_of(lab: &Lab, agent: &Agent, tmp: &Path, command: &str) -> std::process::Command {
+    let mut parent: Vec<_> = std::env::vars_os().collect();
+    parent.retain(|(name, _)| !name.eq_ignore_ascii_case("TMP"));
+    parent.push(("TMP".into(), tmp.into()));
+    let mut bash = std::process::Command::new(copied_bash(lab.dir.path()));
+    bash.args(["-c", command])
+        .env_clear()
+        .envs(feresa_agents::claude::args::env(parent, &agent.spec));
+    bash
+}
+
+/// Runs until it is dropped, and has `/tmp` stay where it is.
+struct KeptRunning(std::process::Child);
+
+impl KeptRunning {
+    fn start(mut bash: std::process::Command) -> KeptRunning {
+        bash.stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut bash = KeptRunning(feresa_agents::spawn_alone_std(&mut bash).unwrap());
+        let mut said = [0; 2];
+        let out = bash.0.stdout.as_mut().unwrap();
+        out.read_exact(&mut said).unwrap();
+        assert_eq!(&said, b"up");
+        bash
+    }
+}
+
+impl Drop for KeptRunning {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+const WAITS: &str = "printf up; read -r _";
+
+/// Writes a file to `/tmp`, and says where it is.
+fn writes_to_tmp(lab: &Lab, agent: &Agent, tmp: &Path) -> PathBuf {
+    let command = "echo mine > /tmp/out.log && /usr/bin/cygpath -w /tmp/out.log";
+    let mut bash = bash_of(lab, agent, tmp, command);
+    let said = feresa_agents::spawn_alone_std(bash.stdin(Stdio::null()).stdout(Stdio::piped()))
+        .unwrap()
+        .wait_with_output()
+        .unwrap();
+    let file = PathBuf::from(String::from_utf8(said.stdout).unwrap().trim());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine\n");
+    file
+}
+
+#[tokio::test]
+async fn what_a_session_writes_to_tmp_stays_when_another_goes() {
+    let (lab, mut client, [(a, first), (_, second)]) = two_with_git_bash().await;
+    let usual = lab.folders.path().join("usual");
+    std::fs::write(temp(&first).join("notes.txt"), "x").unwrap();
+    let runs = KeptRunning::start(bash_of(&lab, &first, &usual, WAITS));
+    let file = writes_to_tmp(&lab, &second, &usual);
+    assert!(!file.starts_with(temp(&first)), "{}", file.display());
+
+    finish(&lab, &a).await;
+    assert!(!temp(&first).join("notes.txt").exists());
+    assert!(file.exists());
+    delete(&mut client, &a, None).await.unwrap();
+    gone(&temp(&first)).await;
+    assert!(file.exists());
+    // Its files are in the folder that goes with the lab.
+    drop(runs);
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_temp_folder_that_tmp_leads_to_stays_while_it_does() {
+    let (lab, mut client, [(a, first), (_, second)]) = two_with_git_bash().await;
+    let inside = temp(&first).join("inside");
+    std::fs::create_dir(&inside).unwrap();
+    // As a program can set it, and as Claudes had it that an older Feresa started.
+    let runs = KeptRunning::start(bash_of(&lab, &first, &inside, WAITS));
+    let usual = lab.folders.path().join("usual");
+    let file = writes_to_tmp(&lab, &second, &usual);
+    assert!(file.starts_with(&inside), "{}", file.display());
+
+    let outcomes = finish(&lab, &a).await;
+    assert_eq!(outcomes[0].kept, Some(Why::Shared));
+    assert!(file.exists());
+    delete(&mut client, &a, None).await.unwrap();
+    // Sorted after the other, so it is gone only once that one was looked at.
+    let forgotten = temp(&first).with_file_name("ffffffffffff");
+    std::fs::create_dir(&forgotten).unwrap();
+    let lab = lab.restart().await;
+    is_gone(&forgotten).await;
+    assert!(file.exists());
+
+    drop(runs);
+    let lab = lab.restart().await;
+    is_gone(&temp(&first)).await;
     lab.stop().await;
 }

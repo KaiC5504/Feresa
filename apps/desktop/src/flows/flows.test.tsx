@@ -749,8 +749,8 @@ describe("new session", () => {
     const { conn, view } = show();
     await settle();
     const page = await open(view, "Feresa");
-    // Remote Control belongs to a chat, and there is none yet.
-    expect(page.queryByRole("button", { name: "Remote Control" })).toBeNull();
+    // Context and limits belong to a chat, and there is none yet.
+    expect(document.querySelector(".composer-under .meters")).toBeNull();
     fireEvent.click(page.getByRole("button", { name: "Model: Opus High" }));
     fireEvent.click(page.getByRole("menuitemradio", { name: "Sonnet" }));
     page.getByRole("button", { name: "Model: Sonnet High" });

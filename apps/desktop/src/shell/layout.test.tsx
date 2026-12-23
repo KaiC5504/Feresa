@@ -16,8 +16,10 @@ import { Sidebar } from "./Sidebar";
 import { TabStrip } from "./TabStrip";
 
 // The chat has its own tests; here it only has to show that a chat is open and hand out a store.
+let chatLimits: (() => unknown) | undefined;
 vi.mock("../chat/ChatView", () => ({
-  ChatView(props: { threadId: string; onStore?(store: unknown): () => void }) {
+  ChatView(props: { threadId: string; limits?: unknown; onStore?(store: unknown): () => void }) {
+    chatLimits = () => props.limits;
     props.onStore?.({
       thread: () => undefined,
       ids: () => [],
@@ -385,12 +387,17 @@ describe("frame", () => {
     expect(view.getByRole("navigation", { name: "Sessions" })).toBeTruthy();
   });
 
+  it("the_chat_gets_the_account_limits_a_chat_reported", async () => {
+    const view = renderApp();
+    await view.findByRole("region", { name: "Chat" });
+    expect(chatLimits?.()).toEqual([{ label: "Weekly limit", used_percent: 18 }]);
+  });
+
   it("the_right_panel_shows_for_a_chat_and_hides_with_its_button", async () => {
     window.innerWidth = 1440;
     const view = renderApp();
     await view.findByRole("region", { name: "Chat" });
     const panel = view.getByRole("complementary", { name: "Session details" });
-    within(panel).getByRole("region", { name: "Usage" });
 
     fireEvent.click(within(panel).getByRole("button", { name: "Hide right panel" }));
     expect(localStorage.getItem("feresa.panel")).toBe("hidden");
@@ -596,7 +603,7 @@ describe("frame", () => {
     await view.findByRole("region", { name: "Chat" });
     const panel = view.getByRole("complementary", { name: "Session details" });
     const own = within(panel).getByRole("button", { name: "Hide right panel" });
-    expect(own.compareDocumentPosition(within(panel).getByRole("region", { name: "Usage" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(own.compareDocumentPosition(panel.querySelector(".right-panel")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect([own.title, own.getAttribute("aria-keyshortcuts")]).toEqual(["Hide right panel", "Control+Shift+B"]);
     expect(view.getAllByRole("button", { name: /right panel/ })).toEqual([own]);
 

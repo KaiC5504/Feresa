@@ -1,4 +1,5 @@
 import type { JSX } from "solid-js";
+import type { CheckState } from "../protocol/CheckState";
 import type { GithubState } from "../protocol/GithubState";
 import "../ui/Icon.css";
 import "./drafts.css";
@@ -51,8 +52,27 @@ export function IssueMark(props: { state: GithubState; muted?: boolean; label?: 
   );
 }
 
-export function PullMark(props: { state: GithubState; draft?: boolean; muted?: boolean; label?: string }) {
-  const tone = () => (props.muted || (props.draft && props.state === "open") ? "draft" : props.state);
+export const checkWords: Record<CheckState, string> = {
+  pending: "Checks running",
+  success: "Checks passed",
+  failure: "Checks failed",
+  neutral: "Checks done",
+};
+
+/** With `checks`, its colour and lines say how they go: a light runs along it, it is white, or its end is a cross. */
+export function PullMark(props: {
+  state: GithubState;
+  draft?: boolean;
+  muted?: boolean;
+  checks?: Exclude<CheckState, "neutral">;
+  label?: string;
+}) {
+  const tone = () =>
+    props.checks !== undefined
+      ? `checks-${props.checks}`
+      : props.muted || (props.draft && props.state === "open")
+        ? "draft"
+        : props.state;
   return (
     <Mark class={`issue-mark issue-mark-${tone()}`} label={props.label}>
       {props.state === "merged" ? (
@@ -62,6 +82,14 @@ export function PullMark(props: { state: GithubState; draft?: boolean; muted?: b
           <circle cx="18" cy="12" r="2.2" />
           <path d="M6 8.2v7.6M8 7.5c1.5 3 4.5 4.5 7.8 4.5" />
         </>
+      ) : props.checks === "failure" ? (
+        <>
+          <circle cx="6" cy="6" r="2.4" />
+          <circle cx="6" cy="18" r="2.4" />
+          <path d="M6 8.4v7.2M18 10.4V10a3 3 0 0 0-3-3h-4" />
+          <path d="m13 4.5-2.5 2.5L13 9.5" />
+          <path class="issue-mark-cross" d="m15 15 6 6M21 15l-6 6" />
+        </>
       ) : (
         <>
           <circle cx="6" cy="6" r="2.2" />
@@ -69,6 +97,9 @@ export function PullMark(props: { state: GithubState; draft?: boolean; muted?: b
           <circle cx="18" cy="18" r="2.2" />
           <path d="M6 8.2v7.6M18 15.8V10a3 3 0 0 0-3-3h-4" />
           <path d="m13 4.5-2.5 2.5L13 9.5" />
+          {props.checks === "pending" && (
+            <path class="issue-mark-light" pathLength="10" d="M18 20.4V10a3 3 0 0 0-3-3H6v13.4" />
+          )}
         </>
       )}
     </Mark>

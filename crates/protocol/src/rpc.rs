@@ -6,18 +6,19 @@ use crate::{
     BrowserHistoryParams, BrowserSetBookmarkParams, BrowserSuggestParams, BrowserUseParams,
     BrowserVisitParams, Changes, ContextReport, Decision, DeleteCheck, DevicePairAddressParams,
     DevicePairConfirmParams, DevicePairPickParams, DeviceRenameParams, DeviceRunEnded,
-    DeviceRunOutput, DeviceRunParams, DeviceUnpairParams, Devices, DownloadRecord,
-    DraftCreateParams, DraftIdParams, DraftUpdateParams, FileAttachment, FileDiff, FolderChecks,
-    GithubComment, GithubCommentParams, GithubCounts, GithubCreateIssueParams,
-    GithubCreatePrParams, GithubImageParams, GithubIssue, GithubItemParams, GithubLink,
-    GithubListParams, GithubMeta, GithubPage, GithubPrPreviewParams, GithubProjectParams,
-    GithubPull, GithubPullChecks, GithubSetStateParams, GithubStatus, GithubSummary,
-    GithubSummaryParams, GithubWriteIssueParams, GithubWriteIssueStopParams, IssueDraft, Item,
-    ItemId, Load, MadeSize, Move, MoveCheck, PageAnswer, PageSuggestion, PageVisit,
-    PhoneRemoveParams, PhoneSetPushKeyParams, PhoneStatus, PrPreview, Project, ProjectId, Session,
-    SessionId, SessionMoveCancelParams, SessionMoveCheckParams, SessionMoveParams,
-    SessionTakeParams, SlashCommand, Terminal, TerminalAttach, TerminalId, TerminalOutput,
-    TerminalRemoved, Thread, ThreadAlert, ThreadEvent, ThreadId, ThreadMeta, WrittenIssue,
+    DeviceRunOutput, DeviceRunParams, DeviceTaskStopParams, DeviceTasks, DeviceTasksWatchParams,
+    DeviceUnpairParams, Devices, DownloadRecord, DraftCreateParams, DraftIdParams,
+    DraftUpdateParams, FileAttachment, FileDiff, FolderChecks, GithubComment, GithubCommentParams,
+    GithubCounts, GithubCreateIssueParams, GithubCreatePrParams, GithubImageParams, GithubIssue,
+    GithubItemParams, GithubLink, GithubListParams, GithubMeta, GithubPage, GithubPrPreviewParams,
+    GithubProjectParams, GithubPull, GithubPullChecks, GithubSetStateParams, GithubStatus,
+    GithubSummary, GithubSummaryParams, GithubWriteIssueParams, GithubWriteIssueStopParams,
+    IssueDraft, Item, ItemId, Load, MadeSize, Move, MoveCheck, PageAnswer, PageSuggestion,
+    PageVisit, PhoneRemoveParams, PhoneSetPushKeyParams, PhoneStatus, PrPreview, Project,
+    ProjectId, Session, SessionId, SessionMoveCancelParams, SessionMoveCheckParams,
+    SessionMoveParams, SessionTakeParams, SlashCommand, Terminal, TerminalAttach, TerminalId,
+    TerminalOutput, TerminalRemoved, Thread, ThreadAlert, ThreadEvent, ThreadId, ThreadMeta,
+    WrittenIssue,
 };
 
 pub trait Method {
@@ -843,6 +844,10 @@ methods! {
     /// Runs a command on a paired device with the files of a folder here as they are now, and
     /// answers once it has ended. Closing the connection stops it.
     DeviceRun = "device.run": DeviceRunParams => DeviceRunEnded;
+    /// Turns `device.tasks_changed` on or off for this connection, and answers with what there is.
+    DeviceTasksWatch = "device.watch_tasks": DeviceTasksWatchParams => DeviceTasks;
+    /// One that has ended answers `conflict`.
+    DeviceTaskStop = "device.stop_task": DeviceTaskStopParams => Empty;
     /// Stops nothing.
     SessionMoveCheck = "session.move_check": SessionMoveCheckParams => MoveCheck;
     /// Answers before the move has run; `move.changed` follows it. While the check still has
@@ -936,6 +941,8 @@ events! {
     OnDevicesChanged = "devices.changed": Devices;
     /// Only to the connection whose `device.run` it belongs to.
     OnDeviceRunOutput = "device.run_output": DeviceRunOutput;
+    /// Only to the connections that asked with `device.watch_tasks`.
+    OnDeviceTasks = "device.tasks_changed": DeviceTasks;
     OnMoveChanged = "move.changed": Move;
     OnPhoneChanged = "phone.changed": PhoneStatus;
     /// Only to the connections that asked with `load.watch`.

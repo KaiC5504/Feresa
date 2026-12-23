@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createSignal, For, type JSX, on, onCleanup, onMount, Show, untrack } from "solid-js";
 import { useConnection } from "../client/connection";
 import { useIsHere, useMoves } from "../devices/context";
+import { DeviceStrip } from "../devices/DeviceStrip";
 import { MovedBar } from "../devices/MovedBar";
 import { Button } from "../ui/Button";
 import "./ChatView.css";
@@ -8,10 +9,12 @@ import { Composer, chatDraftKey } from "./Composer";
 import { ChatIcon } from "./icons";
 import { ChatFolderContext } from "./linksContext";
 import { MessageList } from "./MessageList";
+import { Meters } from "./Meters";
 import { firstToSend, sendQueuedNow } from "./Queue";
 import { cancelEdit, editDraftKey, editIn, holdEdit, overtaken, saveEdit } from "./queueEdit";
 import { QuestionCard } from "./QuestionCard";
 import { questionState } from "./questionState";
+import type { RateLimit } from "../protocol/RateLimit";
 import type { ThreadStatus } from "../protocol/ThreadStatus";
 import { createThreadStore, type ThreadStore } from "./threadStore";
 
@@ -36,6 +39,8 @@ export function ChatView(props: {
   branch?: string;
   /** The chat's status as the session list last saw it, so Send or Stop is right from the first frame. */
   status?: ThreadStatus;
+  /** The account's usage windows as last reported by any chat, since they are not per chat. */
+  limits?: RateLimit[];
   onStore?(store: ThreadStore): () => void;
   /** The store of a chat the window holds itself, such as one the core is still making. */
   storeOf?(threadId: string): ThreadStore | undefined;
@@ -82,6 +87,7 @@ export function ChatView(props: {
             asked={() => props.threadId === threadId}
             status={props.status}
             place={() => placeOf(threadId)}
+            limits={props.limits}
             onReady={() => arrived(threadId)}
             onStore={props.onStore}
             storeOf={props.storeOf}
@@ -102,6 +108,7 @@ function OneChat(props: {
   asked: () => boolean;
   status?: ThreadStatus;
   place: () => Place;
+  limits?: RateLimit[];
   onReady(): void;
   onStore?(store: ThreadStore): () => void;
   storeOf?(threadId: string): ThreadStore | undefined;
@@ -265,6 +272,7 @@ function OneChat(props: {
               <Show when={asked()} keyed>
                 {(id) => <QuestionCard store={store} id={id} />}
               </Show>
+              <DeviceStrip session={store.thread()?.session_id} />
               <div hidden={boxHidden()}>
                 <Show
                   when={edit()}
@@ -276,6 +284,7 @@ function OneChat(props: {
                       locked={locked()}
                       onSent={() => moves.wroteIn(props.threadId)}
                       where={<Where />}
+                      meters={<Meters store={store} limits={props.limits} />}
                     />
                   }
                 >
@@ -290,6 +299,7 @@ function OneChat(props: {
                         onCancel: () => cancelEdit(store, props.threadId, open),
                       }}
                       where={<Where />}
+                      meters={<Meters store={store} limits={props.limits} />}
                     />
                   )}
                 </Show>
@@ -298,13 +308,16 @@ function OneChat(props: {
           }
         >
           {(place) => (
-            <MovedBar
-              device={place().device}
-              kind={moves.kindOf(place().device_id)}
-              at={moves.movedAt(props.threadId)}
-              where={<Where />}
-              onUseHere={() => moves.useHere(props.threadId)}
-            />
+            <>
+              <DeviceStrip session={store.thread()?.session_id} />
+              <MovedBar
+                device={place().device}
+                kind={moves.kindOf(place().device_id)}
+                at={moves.movedAt(props.threadId)}
+                where={<Where />}
+                onUseHere={() => moves.useHere(props.threadId)}
+              />
+            </>
           )}
         </Show>
       </div>

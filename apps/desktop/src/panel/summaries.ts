@@ -29,7 +29,7 @@ const byConnection = new WeakMap<Connection, Summaries>();
 
 /**
  * The last summary seen of each issue and pull request, kept across sessions, tabs and window
- * restarts, so the panel's rows show their state at once instead of grey until GitHub answers.
+ * restarts, so their marks show their state at once instead of grey until GitHub answers.
  */
 export function summariesFor(conn: Connection): Summaries {
   const known = byConnection.get(conn);
@@ -48,7 +48,7 @@ export function summariesFor(conn: Connection): Summaries {
       try {
         localStorage.setItem(STORED, JSON.stringify([...kept]));
       } catch {
-        // A full storage only costs the next window its first look at these rows.
+        // A full storage only costs the next window its first look at them.
       }
     },
   };

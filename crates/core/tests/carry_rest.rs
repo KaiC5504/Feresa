@@ -19,7 +19,7 @@ use feresa_core::moves::records::{self, Cleared, Records};
 use feresa_core::moves::work::{self, Landed, Landing, LandingPlace, Work};
 use feresa_core::moves::{FilesUndo, FilesUndone, Hashes, conversations, ignored};
 use feresa_core::store::sessions::Place;
-use feresa_core::store::{Store, drafts, items, prefs, projects, sessions, terminals, threads};
+use feresa_core::store::{Store, drafts, items, projects, sessions, terminals, threads};
 use feresa_protocol::{
     AgentKind, DeviceId, DraftCreateParams, GithubKind, GithubLink, ImageRef, Item, ItemBody,
     ItemId, MoveId, ProjectId, Session, SessionId, SessionPlace, StepStatus, TerminalId, ThreadId,
@@ -907,7 +907,6 @@ async fn full_session(store: &Store, project: &ProjectId, data_dir: &Path) -> Ch
                 held_back: false,
             };
             save_items(db, &first, 42, &[item("b", asked), says("a", "Looking")])?;
-            prefs::set(db, &format!("remote.{}", first.0), &false)?;
             let failed = threads::create(db, &session, AgentKind::Claude)?
                 .unwrap()
                 .thread
@@ -1053,8 +1052,6 @@ async fn records_round_trip() {
             assert_eq!(threads::under_way(db)?, std::slice::from_ref(&chats.first));
             assert!(threads::resumable(db, &chats.failed)?);
             assert_eq!(drafts::list(db, &project)?.len(), 1);
-            let remote: Option<bool> = prefs::get(db, &format!("remote.{}", chats.first.0))?;
-            assert_eq!(remote, Some(false));
             let shell = &terminals::all(db)?[0].shell;
             assert_ne!(shell, "pwsh.exe", "the shell is this device's own");
             Ok(())
@@ -1148,7 +1145,6 @@ async fn records_replace_the_older_copy_on_the_way_back() {
             sessions::update(db, &id, Some("Login, again"), None, None)?;
             save_items(db, &first, 50, &[says("a", "Done"), says("c", "And more")])?;
             threads::set_status(db, &first, ThreadStatus::Idle)?;
-            prefs::remove(db, &format!("remote.{}", first.0))?;
             threads::create(db, &id, AgentKind::Claude)?;
             Ok(())
         })
@@ -1174,7 +1170,6 @@ async fn records_replace_the_older_copy_on_the_way_back() {
     let now = read_records(&pc, &chats.session).await;
     assert_eq!(now.threads, back.threads);
     assert_eq!(now.threads.len(), 3);
-    assert_eq!(now.threads[0].remote, None);
     let project = pc_project.clone();
     pc.call(move |db| {
         assert_eq!(sessions::list(db, None)?.len(), 2);

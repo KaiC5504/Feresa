@@ -1,16 +1,19 @@
 import { describe, expect, it } from "vitest";
 import { createFakeConnection } from "../client/fake";
 import { CHAT_THREAD_ID, chatFixtures } from "../dev/chatFixtures";
-import { createContextStore, headline, rows, shortTokens } from "./contextStore";
+import { contextUse, createContextStore, rows, shortTokens } from "./contextStore";
 
 describe("context", () => {
   it("context_shows_used_over_compact_point", () => {
-    expect(headline({ context: { used_tokens: 100_000, max_tokens: 1_000_000 }, compact_at: 400_000 })).toBe(
-      "100k / 400k",
-    );
+    expect(contextUse({ context: { used_tokens: 100_000, max_tokens: 1_000_000 }, compact_at: 400_000 })).toEqual({
+      used: "100k",
+      limit: "400k",
+      percent: 25,
+    });
     // Without a compact point the window is the limit.
-    expect(headline({ context: { used_tokens: 44_293, max_tokens: 1_000_000 } })).toBe("44k / 1M");
-    expect(headline({})).toBeUndefined();
+    expect(contextUse({ context: { used_tokens: 44_293, max_tokens: 1_000_000 } })).toMatchObject({ used: "44k", limit: "1M" });
+    expect(contextUse({ context: { used_tokens: 500_000, max_tokens: 1_000_000 }, compact_at: 400_000 })?.percent).toBe(100);
+    expect(contextUse({})).toBeUndefined();
     expect([950, 12_400, 1_200_000].map(shortTokens)).toEqual(["950", "12k", "1.2M"]);
   });
 

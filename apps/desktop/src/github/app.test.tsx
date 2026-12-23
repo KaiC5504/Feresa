@@ -130,18 +130,22 @@ describe("GitHub in the app", () => {
     expect((start.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement).value).toContain("Work on issue #57:");
   });
 
-  it("changes_card_shows_the_sessions_pull_request_and_opens_it_in_feresa", async () => {
+  it("the_tab_row_shows_the_sessions_pull_request_and_opens_it_in_feresa", async () => {
     window.innerWidth = 1440;
     const app = renderApp({ sessions: withPull(githubFixtures.sessions) });
     const nav = within(await app.findByRole("navigation", { name: "Sessions" }));
     fireEvent.click(await nav.findByRole("option", { name: /Scrollback after update/ }));
     await app.findByRole("region", { name: "Chat" });
-    const card = within(await app.findByRole("region", { name: "Pull request" }));
-    expect(app.queryByRole("region", { name: "Changes" })).toBeNull();
-    expect(app.queryByRole("button", { name: "Create pull request" })).toBeNull();
-    fireEvent.click(card.getByRole("button", { name: /keep terminal scrollback/ }));
+    const mark = await app.findByRole("button", { name: /^Pull request #59: .*keep terminal scrollback/ });
+    // In the tab row, and nowhere in the right panel.
+    expect(mark.closest(".app-top")).not.toBeNull();
+    expect(within(app.getByRole("complementary", { name: "Session details" })).queryByText("#59")).toBeNull();
+    expect(app.queryByRole("button", { name: /^Review changes/ })).toBeNull();
+    fireEvent.click(mark);
     await app.findByRole("region", { name: "GitHub" });
     await waitFor(() => expect(callsOf(app.conn, "github.pull").some((p) => (p as { number: number }).number === 59)).toBe(true));
+    // The marks belong to the session's tabs, which the GitHub page covers.
+    expect(app.container.querySelector(".session-marks")).toBeNull();
   });
 
   it("sidebar_row_shows_issue_number", () => {

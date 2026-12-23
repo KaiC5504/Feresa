@@ -14,7 +14,7 @@ use super::{
 use crate::store::{made as store, projects, sessions};
 pub use crate::worktrees::Agreed;
 use crate::worktrees::{self, Survey, path_key};
-use crate::{Core, leftovers};
+use crate::{Core, git_bash, leftovers};
 
 pub enum Scope {
     /// The session stays, with its Claude still running. Nothing with unsaved work goes, and as
@@ -78,7 +78,7 @@ struct Workdir {
 }
 
 /// Whether the inner folder is the outer one or in it, both as `path_key` spells them.
-pub(super) fn holds(outer: &str, inner: &str) -> bool {
+pub(crate) fn holds(outer: &str, inner: &str) -> bool {
     inner
         .strip_prefix(outer)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
@@ -261,7 +261,11 @@ async fn objection(
         .call(move |db| Belongings::read(db, &own))
         .await?;
     let objection = belongings.objection(kind, path, &temp_dir(core, id));
-    Ok(objection.or_else(|| is_link(path).then_some(Why::NotOurs)))
+    if objection.is_some() || is_link(path) {
+        return Ok(objection.or(Some(Why::NotOurs)));
+    }
+    let shared = kind == Kind::Temp && git_bash::has_as_tmp(core, path).await;
+    Ok(shared.then_some(Why::Shared))
 }
 
 /// Whether the folder is reached through a link, so that it is really another one. Links above
@@ -336,7 +340,7 @@ pub(crate) async fn drop_temp(core: &Core, path: &Path, agreed: Agreed) -> anyho
         .call(move |db| Belongings::read(db, &nobody))
         .await?;
     let objection = belongings.objection(Kind::Temp, path, path);
-    if objection.is_some() || is_link(path) {
+    if objection.is_some() || is_link(path) || git_bash::has_as_tmp(core, path).await {
         tracing::info!(path = %path.display(), ?objection, "a temp folder left behind stays");
         return Ok(());
     }

@@ -12,4 +12,8 @@ folder: string,
 /**
  * A line for Bash.
  */
-command: string, };
+command: string, 
+/**
+ * The folder for temporary files it was given, which tells its session.
+ */
+temp?: string, };
