@@ -23,6 +23,7 @@ use crate::commands::Shell;
 use crate::events::{Conn, ConnId};
 use crate::load::{Family, Lent};
 use crate::router::{conflict, internal, not_found};
+use crate::runs::By;
 use crate::store::threads;
 pub(crate) use follow::Follower;
 
@@ -190,7 +191,10 @@ async fn session_of(core: &Core, chat: &ThreadId) -> Result<SessionId, RpcError>
 pub(crate) async fn of_session(core: &Core, chat: &ThreadId) -> Result<Listed, RpcError> {
     let session = session_of(core, chat).await?;
     let (followers, some_missing) = core.programs.of_session(&session);
-    let mut all = list(followers).await;
+    let there = core.runs.tasks.programs(&session);
+    let (mut all, there) = tokio::join!(list(followers), there);
+    all.programs.extend(there.programs);
+    all.unsure.extend(there.unsure);
     if some_missing {
         all.unsure.extend(cannot_follow().unsure);
     }
@@ -202,8 +206,17 @@ pub(crate) async fn stop(
     core: &Core,
     chat: &ThreadId,
     program: ProgramId,
+    by: By,
 ) -> Result<ProgramStopped, RpcError> {
     let session = session_of(core, chat).await?;
+    if let Some(stopped) = core
+        .runs
+        .tasks
+        .stop_program(&session, program.0.trim(), by)
+        .await
+    {
+        return stopped;
+    }
     let (followers, _) = core.programs.of_session(&session);
     let unknown = || {
         not_found(format!(

@@ -625,6 +625,9 @@ fn method_names_are_unique_and_match_the_table() {
         "changes.diff",
         "changes.discard",
         "load.watch",
+        "programs.list",
+        "programs.watch",
+        "programs.stop",
         "github.status",
         "github.counts",
         "github.meta",
@@ -711,6 +714,7 @@ fn event_names_are_unique_and_match_the_table() {
         "move.changed",
         "phone.changed",
         "load.changed",
+        "programs.changed",
         "browser.asked",
     ]);
     assert_eq!(unique, table);

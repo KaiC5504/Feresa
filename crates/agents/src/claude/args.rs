@@ -7,7 +7,7 @@ use std::io;
 
 use feresa_protocol::{
     ASK_DELETE_TOOL, BATCH_TOOL, DRAFT_TOOL, FINISH_TOOL, GUIDE_TOOL, MCP_SERVER, PAGE_LOG_TOOL,
-    PAGE_LOOK_TOOL, PAGE_OPEN_TOOL, PAGE_READ_TOOL, UPDATE_TOOL,
+    PAGE_LOOK_TOOL, PAGE_OPEN_TOOL, PAGE_READ_TOOL, PROGRAMS_TOOL, STOP_PROGRAM_TOOL, UPDATE_TOOL,
 };
 use serde_json::json;
 
@@ -64,8 +64,9 @@ pub fn args(spec: &ThreadStart) -> io::Result<Vec<OsString>> {
         args.push("--mcp-config".into());
         args.push(mcp_config(mcp).into());
         // A draft or a proposed batch reaches nobody, finishing takes no paths and removes only
-        // what the session made, asking to delete only shows the owner a card, and reading a
-        // guide or looking at a web page changes nothing, so these never wait for a permission; posting, moving, and
+        // what the session made, asking to delete only shows the owner a card, a program is stopped
+        // only when this session started it, and reading a guide or looking at a web page changes
+        // nothing, so these never wait for a permission; posting, moving, and
         // clicking, typing or running a script in a page go through the chat's permission mode like
         // any other tool. Last, because the flag takes every value up to the next flag.
         args.push("--allowedTools".into());
@@ -75,6 +76,8 @@ pub fn args(spec: &ThreadStart) -> io::Result<Vec<OsString>> {
         args.push(FINISH_TOOL.into());
         args.push(ASK_DELETE_TOOL.into());
         args.push(GUIDE_TOOL.into());
+        args.push(PROGRAMS_TOOL.into());
+        args.push(STOP_PROGRAM_TOOL.into());
         for tool in [
             PAGE_OPEN_TOOL,
             PAGE_READ_TOOL,
@@ -192,6 +195,8 @@ mod tests {
                 "mcp__feresa__finish_session",
                 "mcp__feresa__ask_to_delete",
                 "mcp__feresa__guide",
+                "mcp__feresa__list_programs",
+                "mcp__feresa__stop_program",
                 "mcp__feresa__browser_open",
                 "mcp__feresa__browser_read",
                 "mcp__feresa__browser_screenshot",
@@ -202,7 +207,7 @@ mod tests {
 
         let plain = strings(&ThreadStart::default());
         assert_eq!(args[..plain.len()], plain[..]);
-        assert_eq!(args.len(), plain.len() + 13);
+        assert_eq!(args.len(), plain.len() + 15);
     }
 
     #[test]

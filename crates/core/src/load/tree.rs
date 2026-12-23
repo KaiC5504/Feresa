@@ -178,8 +178,10 @@ impl Process {
         let bytes = buffer[HEAD..].iter().flat_map(|part| part.to_le_bytes());
         let bytes: Vec<u8> = bytes.take(length * 2).collect();
         let text: Vec<u16> = bytes
-            .chunks_exact(2)
-            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .as_chunks()
+            .0
+            .iter()
+            .map(|pair| u16::from_le_bytes(*pair))
             .collect();
         Some(String::from_utf16_lossy(&text))
     }

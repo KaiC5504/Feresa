@@ -3,7 +3,8 @@
 //!
 //! One stream carries one run. What the two say on it, in order: `Opening::Run`, `Said::Ready`,
 //! `Load` with a bundle and then the ignored files behind it, and `Said` until one ends the run.
-//! Hanging up on either side stops the command.
+//! After `Said::Started` the asking side may say `Wanted` at any time. Hanging up on either side
+//! stops the command.
 
 pub mod cli;
 mod here;
@@ -27,7 +28,7 @@ use tokio::time::{Instant, timeout};
 
 pub(crate) use here::serve;
 pub(crate) use room::{keep_small, spare};
-pub(crate) use tasks::show as show_tasks;
+pub(crate) use tasks::{By, show as show_tasks};
 pub(crate) use there::{look_for_room, run};
 
 use crate::moves::wire::STANDSTILL;
@@ -115,6 +116,18 @@ enum Said {
     Busy(Box<feresa_protocol::Load>),
     /// Another command uses the project's files there.
     Waiting,
+    /// The command runs, and what is `Wanted` is heard.
+    Started,
+    Listed {
+        ask: u32,
+        now: feresa_protocol::Programs,
+    },
+    /// `None` when the command has no such program. After one for the whole command nothing more
+    /// is said.
+    Stopped {
+        ask: u32,
+        went: Option<feresa_protocol::ProgramStopped>,
+    },
     /// Send the files; `have` is the commit that is there from the last time.
     Ready {
         have: Option<String>,
@@ -129,6 +142,23 @@ enum Said {
     },
     /// Why it did not run or was stopped, in a sentence.
     Failed(String),
+}
+
+/// About the programs of a command that runs. Each answer carries its `ask`.
+#[derive(Debug, Serialize, Deserialize)]
+struct Wanted {
+    ask: u32,
+    what: What,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum What {
+    List,
+    /// All of the command ends.
+    StopAll,
+    /// The one with this process id, and what it started.
+    Stop(u32),
 }
 
 mod as_base64 {

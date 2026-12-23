@@ -654,6 +654,7 @@ async fn the_owner_stops_a_command_from_a_window() {
     let ended = |it: &DeviceTasks| only(it).is_some_and(|it| it.ended_ms.is_some());
     let seen = tasks(&mut pc.client, ended).await;
     assert_eq!(only(&seen).unwrap().state, DeviceTaskState::Stopped);
+    assert!(!why.contains("may still run"), "{why}");
     until("the command ends there", || {
         !kept(&laptop).iter().any(|it| it.ends_with(".temp"))
     })
@@ -749,4 +750,121 @@ async fn a_command_is_shown_with_the_session_that_sent_it() {
     assert_eq!(second.session_id, None);
     let why = "Exit code 1".into();
     assert_eq!(second.state, DeviceTaskState::Failed { why });
+}
+
+#[tokio::test]
+async fn a_sessions_programs_there_are_listed_and_stopped() {
+    let (mut pc, _laptop, _reads, _network) = watched(Duration::from_secs(600)).await;
+    let (_dir, repo) = project();
+    let project = ProjectAddParams {
+        path: repo.to_str().unwrap().into(),
+    };
+    let project = pc.client.call::<ProjectAdd>(project).await.unwrap();
+    let mut chats = Vec::new();
+    let mut temps = Vec::new();
+    for _ in 0..2 {
+        let session = SessionCreateParams {
+            project_id: project.id.clone(),
+            title: None,
+            worktree: false,
+            from: None,
+            more_issues: Vec::new(),
+        };
+        let session = pc.client.call::<SessionCreate>(session).await.unwrap();
+        let temp = feresa_core::made::temp_dir(pc.core(), &session.id);
+        temps.push(temp.to_str().unwrap().to_owned());
+        let thread = ThreadCreateParams {
+            session_id: session.id,
+            agent: AgentKind::Claude,
+        };
+        chats.push(pc.client.call::<ThreadCreate>(thread).await.unwrap().id);
+    }
+    let command = "echo begun; ping -n 600 127.0.0.1 >/dev/null & cmd //d //c 'ping -n 601 127.0.0.1' >/dev/null; echo on; sleep 1000";
+    let running = in_background(&pc, &repo, command, Some(temps[0].clone())).await;
+    let list = async |client: &mut Client, chat: &ThreadId| {
+        let thread_id = chat.clone();
+        client
+            .call::<ProgramsList>(ProgramsListParams { thread_id })
+            .await
+            .unwrap()
+    };
+    let named = |it: &Program, name: &str| {
+        let mut inside = it.inside.iter();
+        // The line of the cmd that starts a ping has the ping's in it.
+        inside
+            .find(|it| it.name.contains(name) && it.name.contains("cmd") == (name == "cmd"))
+            .map(|it| it.id.clone())
+    };
+    let whole = loop {
+        let now = list(&mut pc.client, &chats[0]).await;
+        let all = now.programs.first().filter(|it| {
+            ["-n 600", "-n 601", "cmd"]
+                .iter()
+                .all(|name| named(it, name).is_some())
+        });
+        if let Some(all) = all {
+            assert_eq!(now.unsure, [] as [&str; 0]);
+            break all.clone();
+        }
+        feresa_testing::look_again().await;
+    };
+    assert_eq!(whole.device.as_deref(), Some("Laptop"));
+    assert_eq!(whole.name, command);
+    assert!(whole.ram > 0);
+    assert_eq!(list(&mut pc.client, &chats[1]).await, Programs::default());
+
+    let stop = async |client: &mut Client, chat: &ThreadId, program: &ProgramId| {
+        let (thread_id, program) = (chat.clone(), program.clone());
+        client
+            .call::<ProgramStop>(ProgramStopParams { thread_id, program })
+            .await
+    };
+    let theirs = stop(&mut pc.client, &chats[1], &whole.id)
+        .await
+        .unwrap_err();
+    assert_eq!(theirs.code, ErrorCode::NotFound);
+
+    let nested = named(&whole, "cmd").unwrap();
+    let went = stop(&mut pc.client, &chats[0], &nested).await.unwrap();
+    assert_eq!(went.left, []);
+    assert!(went.ended >= 2, "{went:?}");
+    let goes_on = |it: &DeviceTasks| only(it).is_some_and(|it| printed(it) == ["begun", "on"]);
+    tasks(&mut pc.client, goes_on).await;
+    let now = list(&mut pc.client, &chats[0]).await;
+    assert_eq!(named(&now.programs[0], "-n 601"), None);
+    assert!(named(&now.programs[0], "-n 600").is_some());
+
+    let went = stop(&mut pc.client, &chats[0], &whole.id).await.unwrap();
+    assert_eq!(went.left, []);
+    assert!(went.ended >= 3, "{went:?}");
+    let why = running.await.unwrap().unwrap_err().message;
+    assert_eq!(why, "This command was stopped with stop_program.");
+    let now = list(&mut pc.client, &chats[0]).await;
+    assert!(now.programs[0].ended.is_some());
+    assert_eq!(now.programs[0].inside, []);
+}
+
+#[tokio::test]
+async fn a_stop_the_other_device_does_not_answer_is_not_called_one() {
+    let (mut pc, mut laptop, _reads, network) = watched(Duration::from_secs(600)).await;
+    let (_dir, repo) = project();
+    let running = in_background(&pc, &repo, "echo begun; sleep 1000", None).await;
+    let begun = |it: &DeviceTasks| only(it).is_some_and(|it| printed(it) == ["begun"]);
+    let task_id = only(&tasks(&mut pc.client, begun).await)
+        .unwrap()
+        .id
+        .clone();
+    let peer = |id: DeviceId| id.0.parse::<feresa_link::PeerId>().unwrap();
+    let there = peer(pc.paired_with().await.id);
+    let here = peer(laptop.paired_with().await.id);
+    network.stall(here, there);
+    pc.client
+        .call::<DeviceTaskStop>(DeviceTaskStopParams { task_id })
+        .await
+        .unwrap();
+    running.await.unwrap().unwrap_err();
+    let ended = |it: &DeviceTasks| only(it).is_some_and(|it| it.ended_ms.is_some());
+    let seen = tasks(&mut pc.client, ended).await;
+    let state = &only(&seen).unwrap().state;
+    assert!(matches!(state, DeviceTaskState::Failed { .. }), "{state:?}");
 }

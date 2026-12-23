@@ -272,6 +272,18 @@ impl Client {
     }
 
     /// The lab's one session, as the core lists it.
+    /// Another session of the same project.
+    async fn session_of_its_own(&mut self) -> SessionId {
+        let params = SessionCreateParams {
+            project_id: self.session().await.project_id,
+            title: None,
+            worktree: false,
+            from: None,
+            more_issues: Vec::new(),
+        };
+        self.call::<SessionCreate>(params).await.unwrap().id
+    }
+
     async fn session(&mut self) -> Session {
         self.call::<SessionList>(SessionListParams { project_id: None })
             .await
@@ -1103,4 +1115,105 @@ async fn quit_ends_every_child_through_the_host() {
         .filter(|info| info.alive)
         .collect();
     assert!(running.is_empty(), "still running after Quit: {running:?}");
+}
+
+/// A program in it that is running, by the start of its name.
+fn running<'a>(now: &'a Programs, name: &str) -> Option<&'a Program> {
+    let mut programs = now.programs.iter().filter(|it| it.ended.is_none());
+    programs.find(|it| it.name.to_lowercase().starts_with(name))
+}
+
+impl Client {
+    async fn programs(&mut self, thread: &ThreadId, done: impl Fn(&Programs) -> bool) -> Programs {
+        loop {
+            let thread_id = thread.clone();
+            let params = ProgramsListParams { thread_id };
+            let now = self.call::<ProgramsList>(params).await.unwrap();
+            if done(&now) {
+                return now;
+            }
+            feresa_testing::look_again().await;
+        }
+    }
+
+    async fn stop_program(
+        &mut self,
+        thread: &ThreadId,
+        id: &ProgramId,
+    ) -> Result<ProgramStopped, RpcError> {
+        let params = ProgramStopParams {
+            thread_id: thread.clone(),
+            program: id.clone(),
+        };
+        self.call::<ProgramStop>(params).await
+    }
+}
+
+#[tokio::test]
+async fn a_chats_programs_are_listed_and_stopped_also_after_an_update() {
+    let (lab, first, mut a) = Lab::new().await;
+    let mut chat = a.open(&lab.thread).await;
+    let other = ThreadCreateParams {
+        session_id: a.session_of_its_own().await,
+        agent: AgentKind::Claude,
+    };
+    let other = a.call::<ThreadCreate>(other).await.unwrap().id;
+    let command = "start start /b ping -n 600 127.0.0.1 & cmd /d /c ping -n 601 127.0.0.1";
+    a.send(&lab.thread, command).await;
+    a.until(&mut chat, |s| {
+        idle(s) && !s.meta.background_tasks.is_empty()
+    })
+    .await;
+    let now = a.programs(&lab.thread, |now| {
+        running(now, "start it").is_some_and(|it| it.inside.len() == 4)
+    });
+    let now = now.await;
+    assert_eq!(now.unsure, [] as [&str; 0]);
+    let whole = running(&now, "start it").unwrap();
+    assert_eq!(whole.item_id, chat.meta.background_tasks[0].item_id);
+
+    // Its shell alone, so that what it started is left without it.
+    let shell = whole.pid.unwrap().to_string();
+    let mut kill = std::process::Command::new("taskkill");
+    kill.args(["/f", "/pid", &shell]);
+    let killed = feresa_agents::spawn_alone_std(&mut kill).unwrap().wait();
+    assert!(killed.unwrap().success());
+    a.programs(&lab.thread, |now| {
+        running(now, "ping").is_some_and(|it| it.from.as_deref() == Some("Start it"))
+    })
+    .await;
+    lab.hand_over(first).await;
+
+    let second = lab.start().await;
+    let mut b = Client::connect(&second).await;
+    let now = b
+        .programs(&lab.thread, |now| running(now, "cmd").is_some())
+        .await;
+    let (ping, nested) = (
+        running(&now, "ping").unwrap(),
+        running(&now, "cmd").unwrap(),
+    );
+    assert_eq!(
+        (ping.kind, nested.kind),
+        (ProgramKind::Background, ProgramKind::Background)
+    );
+    assert_eq!(nested.inside.len(), 2);
+
+    let theirs = b.stop_program(&other, &ping.id).await.unwrap_err();
+    assert_eq!(theirs.code, ErrorCode::NotFound);
+    let itself = ProgramId(std::process::id().to_string());
+    let not_its = b.stop_program(&lab.thread, &itself).await.unwrap_err();
+    assert_eq!(not_its.code, ErrorCode::NotFound);
+
+    let stopped = b.stop_program(&lab.thread, &nested.id).await.unwrap();
+    assert_eq!(stopped.left, []);
+    assert!(stopped.ended >= 2, "{stopped:?}");
+    let now = b.programs(&lab.thread, |_| true).await;
+    assert!(running(&now, "cmd").is_none(), "{now:?}");
+    assert_eq!(running(&now, "ping").unwrap().pid, ping.pid);
+    let stopped = b.stop_program(&lab.thread, &ping.id).await.unwrap();
+    assert_eq!((stopped.ended, stopped.left), (1, vec![]));
+    let now = b.programs(&lab.thread, |_| true).await;
+    assert!(now.programs.iter().all(|it| it.ended.is_some()), "{now:?}");
+    lab.finish(second).await;
 }

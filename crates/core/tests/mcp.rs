@@ -110,6 +110,8 @@ async fn initialize_lists_the_tools_with_instructions() {
             "propose_issue_batch",
             "finish_session",
             "ask_to_delete",
+            "list_programs",
+            "stop_program",
             "move_session",
             "browser_open",
             "browser_read",
@@ -140,8 +142,8 @@ async fn initialize_lists_the_tools_with_instructions() {
         assert_eq!(tool["inputSchema"]["type"], "object");
     }
     let line = INSTRUCTIONS.len();
-    let whole: usize = tools[7..].iter().map(|tool| tool.to_string().len()).sum();
-    let deferred: usize = names[7..].iter().map(|name| name.len() + 13).sum();
+    let whole: usize = tools[9..].iter().map(|tool| tool.to_string().len()).sum();
+    let deferred: usize = names[9..].iter().map(|name| name.len() + 13).sum();
     println!(
         "tokens of the instructions, the browser's tools and the guide: {} whole, {} deferred",
         (whole + line).div_ceil(4),
@@ -170,7 +172,7 @@ async fn initialize_lists_the_tools_with_instructions() {
     assert_eq!(garbled["id"], Value::Null);
     // Still answering after the bad line.
     let again = server.request("tools/list", json!({})).await;
-    assert_eq!(again["result"]["tools"].as_array().unwrap().len(), 14);
+    assert_eq!(again["result"]["tools"].as_array().unwrap().len(), 16);
 }
 
 #[tokio::test]

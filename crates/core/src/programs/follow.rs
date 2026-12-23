@@ -35,6 +35,8 @@ pub(crate) struct Follower {
     state: Mutex<State>,
     /// Whether Windows tells of new and ended programs.
     heard: bool,
+    /// What all of it is called, when none of it is for the process itself.
+    all: Option<Arc<Label>>,
 }
 
 #[derive(Default)]
@@ -168,6 +170,20 @@ impl State {
 impl Follower {
     /// `None` when the process has ended.
     pub fn of(id: u32) -> Option<Arc<Follower>> {
+        Follower::new(id, None)
+    }
+
+    /// For a shell that runs one command and nothing else.
+    pub fn of_all(id: u32, command: &str) -> Option<Arc<Follower>> {
+        let label = Label {
+            name: words::one_line(command),
+            command: None,
+            item: None,
+        };
+        Follower::new(id, Some(Arc::new(label)))
+    }
+
+    fn new(id: u32, all: Option<Arc<Label>>) -> Option<Arc<Follower>> {
         let family = Arc::new(Family::of(id)?);
         let follower = Arc::new_cyclic(|follower| {
             let heard = match family.job() {
@@ -178,6 +194,7 @@ impl Follower {
                 heard: heard
                     .inspect_err(|err| tracing::warn!("Windows tells of no programs: {err}"))
                     .is_ok(),
+                all,
                 family,
                 state: Mutex::default(),
             }
@@ -287,7 +304,11 @@ impl Follower {
                 above.extend(&parent.above);
                 (above, parent.of.clone(), parent.lost)
             }
-            None if from_agent => (Vec::new(), state.label(&process, &line), false),
+            None if from_agent => {
+                let label = self.all.clone();
+                let label = label.or_else(|| state.label(&process, &line));
+                (Vec::new(), label, false)
+            }
             None => {
                 let label = Label {
                     name: words::short(&line),
@@ -400,22 +421,17 @@ impl Follower {
             };
             (it.process.key(), name)
         };
-        Some(self.end(name, |it| it.from(target)))
+        Some(self.end(name, target))
     }
 
-    /// Ends all of it but the process it follows.
-    pub fn stop_all(&self, name: String) -> ProgramStopped {
-        self.end(name, |_| true)
-    }
-
-    fn end(&self, name: String, wanted: impl Fn(&Seen) -> bool) -> ProgramStopped {
+    fn end(&self, name: String, target: Key) -> ProgramStopped {
         let begun = Instant::now();
         let mut told: HashMap<Key, io::Result<()>> = HashMap::new();
         loop {
             // Also finds what they started meanwhile.
             let unsure = self.look();
             let state = self.state();
-            let mut left: Vec<&Seen> = state.running().filter(|it| wanted(it)).collect();
+            let mut left: Vec<&Seen> = state.running().filter(|it| it.from(target)).collect();
             // The outer ones first, as they may start an inner one again.
             left.sort_by_key(|it| (it.above.len(), it.process.started));
             // One Windows refuses to end is asked for a while, as it may be ending already.

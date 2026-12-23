@@ -8,7 +8,7 @@ use feresa_protocol::{
 
 use crate::devices;
 use crate::router::{Ctx, unavailable};
-use crate::runs;
+use crate::runs::{self, By};
 
 pub(super) async fn list(ctx: Ctx, _: Empty) -> Result<Devices, RpcError> {
     Ok(ctx.core.devices.list())
@@ -62,7 +62,7 @@ pub(super) fn watch_tasks(
 }
 
 pub(super) async fn stop_task(ctx: Ctx, params: DeviceTaskStopParams) -> Result<Empty, RpcError> {
-    ctx.core.runs.tasks.stop(&params.task_id)?;
+    ctx.core.runs.tasks.stop(&params.task_id, By::Owner).await?;
     Ok(Empty {})
 }
 

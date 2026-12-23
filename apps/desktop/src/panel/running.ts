@@ -1,4 +1,5 @@
 import type { BackgroundTask } from "../protocol/BackgroundTask";
+import type { Program } from "../protocol/Program";
 import type { TaskKind } from "../protocol/TaskKind";
 
 /** How long an ended task shows how it ended before it fades. */
@@ -15,16 +16,30 @@ const GROUPS: { kind: TaskKind; title: string }[] = [
   { kind: "workflow", title: "Workflows" },
 ];
 
+/** Whether a row that ended, if it did, still shows how. */
+const lingers = (ended_ms: number | undefined, now: number) =>
+  ended_ms === undefined || now - ended_ms < ENDED_SHOWN_MS + FADE_MS;
+
 /** Agents whoever started them; commands, monitors and workflows only the main agent's. */
 function shown(task: BackgroundTask, now: number): boolean {
   if (task.kind === "other" || (task.by_subagent === true && task.kind !== "agent")) return false;
-  return task.ended === undefined || now - task.ended.at_ms < ENDED_SHOWN_MS + FADE_MS;
+  return lingers(task.ended?.at_ms, now);
 }
 
 export function runningGroups(tasks: BackgroundTask[] | undefined, now: number): TaskGroup[] {
   const list = (tasks ?? []).filter((task) => shown(task, now));
   return GROUPS.map((group) => ({ ...group, tasks: list.filter((task) => task.kind === group.kind) })).filter(
     (group) => group.tasks.length > 0,
+  );
+}
+
+/** What runs on after its command. `seen` has the ids shown before: what ended unseen is no news. */
+export function backgroundPrograms(programs: Program[] | undefined, seen: ReadonlySet<string>, now: number): Program[] {
+  return (programs ?? []).filter(
+    (program) =>
+      program.kind === "background" &&
+      (program.ended === undefined || seen.has(program.id)) &&
+      lingers(program.ended?.at_ms, now),
   );
 }
 

@@ -1,4 +1,6 @@
 import type { Load } from "../protocol/Load";
+import type { ProgramLeft } from "../protocol/ProgramLeft";
+import type { Programs } from "../protocol/Programs";
 import type { Project } from "../protocol/Project";
 import type { Session } from "../protocol/Session";
 import type { SessionStatus } from "../protocol/SessionStatus";
@@ -118,6 +120,76 @@ const snapshots: Record<string, ThreadSnapshot> = Object.fromEntries(
   ]),
 );
 
+const RUNNING_CHAT = "snooze-claude";
+const MB = 1024 ** 2;
+const SECOND = 1_000;
+
+snapshots[RUNNING_CHAT]!.meta.background_tasks = [
+  { id: "t1", kind: "agent", name: "Review the change", detail: "code-reviewer", started_ms: now - 130 * SECOND },
+  { id: "t2", kind: "command", name: "Start the dev server", detail: "npm run dev", item_id: "call-dev", started_ms: now - 14 * MINUTE },
+  { id: "t3", kind: "command", name: "cargo test -p feresa-core", item_id: "call-test", started_ms: now - 48 * SECOND },
+];
+
+const inside = (pid: number, name: string, cpu: number, mb: number) => ({ id: String(pid), pid, name, cpu, ram: mb * MB });
+
+const programs: Record<string, Programs> = {
+  [RUNNING_CHAT]: {
+    programs: [
+      {
+        id: "8120",
+        pid: 8120,
+        kind: "command",
+        name: "Start the dev server",
+        command: "npm run dev",
+        item_id: "call-dev",
+        started_ms: now - 14 * MINUTE,
+        cpu: 3,
+        ram: 412 * MB,
+        inside: [inside(8133, "node vite", 2, 301), inside(8140, "esbuild --service=0.28.1 --ping", 1, 84), inside(8121, "node npm-cli.js run dev", 0, 27)],
+      },
+      {
+        id: "9004",
+        pid: 9004,
+        kind: "background",
+        name: "python -m http.server 8080",
+        from: "Check the page",
+        item_id: "call-page",
+        started_ms: now - 31 * MINUTE,
+        cpu: 0,
+        ram: 22 * MB,
+        inside: [inside(9004, "python -m http.server 8080", 0, 22)],
+      },
+      {
+        id: "9310",
+        pid: 9310,
+        kind: "background",
+        name: "adb logcat",
+        from: "Watch the logs",
+        started_ms: now - 64 * MINUTE,
+        cpu: 1.2,
+        ram: 38 * MB,
+        inside: [inside(9310, "adb logcat", 1.2, 38)],
+      },
+      {
+        id: "9500",
+        pid: 9500,
+        kind: "command",
+        name: "cargo test -p feresa-core",
+        item_id: "call-test",
+        started_ms: now - 48 * SECOND,
+        cpu: 61.4,
+        ram: 2150 * MB,
+        inside: [inside(9533, "rustc --crate-name feresa_core --edition=2024", 44, 1430), inside(9540, "rustc --crate-name feresa_core --test", 17.4, 640), inside(9501, "cargo test -p feresa-core", 0, 62)],
+      },
+    ],
+    unsure: [],
+  },
+};
+
+const programsLeft: Record<string, ProgramLeft[]> = {
+  "9310": [{ name: "adb logcat", pid: 9310, why: "Windows did not let Feresa end it: Access is denied." }],
+};
+
 const visit = (minutes: number, title: string, url: string) => ({ title, url, visited_ms: now - minutes * MINUTE });
 
 const browser = {
@@ -166,4 +238,4 @@ const load: Load = {
   ram_high: false,
 };
 
-export const fixtures = { projects: [feresa, canvasalert, lockbox], sessions, threads, snapshots, browser, load };
+export const fixtures = { projects: [feresa, canvasalert, lockbox], sessions, threads, snapshots, browser, load, programs, programsLeft };

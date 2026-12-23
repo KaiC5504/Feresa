@@ -7,15 +7,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use feresa_link::{Stream, frame};
-use feresa_protocol::DeviceId;
+use feresa_protocol::{DeviceId, Programs};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::sync::mpsc;
 use tokio::time::{MissedTickBehavior, interval, timeout};
 
 use super::shell::Shell;
-use super::{Load, Run, Said, SmallFile, copy, room, say};
-use crate::moves::wire::STILL_WORKING;
+use super::{Load, Run, Said, SmallFile, Wanted, What, copy, room, say};
+use crate::moves::wire::{STANDSTILL, STILL_WORKING};
 use crate::moves::{never_sent, work};
+use crate::programs::Follower;
 use crate::{Core, awake, git, worktrees};
 
 /// Reading a large project into a bundle takes minutes.
@@ -29,6 +31,8 @@ enum Stop {
     Why(String),
     /// As `Why`, and the project's files here go.
     Clear(String),
+    /// The other device wants all of it to end, and to hear that it did.
+    Wanted(u32),
 }
 
 impl From<io::Error> for Stop {
@@ -76,7 +80,7 @@ pub(crate) async fn serve(core: &Arc<Core>, from: DeviceId, run: Run, mut stream
     let ended = match ended {
         Ok(code) => Some(Said::Ended { code }),
         Err(Stop::Why(sentence) | Stop::Clear(sentence)) => Some(Said::Failed(sentence)),
-        Err(Stop::Gone) => None,
+        Err(Stop::Gone | Stop::Wanted(_)) => None,
     };
     // Before the tidying, which can take longer than the other device waits for a word.
     if let Some(ended) = ended {
@@ -154,30 +158,79 @@ async fn work_off(core: &Arc<Core>, key: &str, stream: &mut Stream) -> Result<i3
     };
     let shell = Shell::start(&load.command, &folder, &place.temp).await;
     let mut shell = shell.map_err(broke("The command could not be started there."))?;
-    let ended = watch(core, stream, &mut shell).await;
-    let _ = meanwhile(stream, || at_it(core), shell.end()).await;
+    let ended = match say(stream, &Said::Started).await {
+        Ok(()) => watch(core, stream, &mut shell).await,
+        Err(gone) => Err(gone.into()),
+    };
+    let went = meanwhile(stream, || at_it(core), shell.end(&load.command)).await;
+    if let (Err(Stop::Wanted(ask)), Ok(went)) = (&ended, went) {
+        let went = Some(went);
+        say(stream, &Said::Stopped { ask: *ask, went }).await?;
+    }
     ended
 }
 
-/// Passes the output on until the command ends, the other device hangs up or the disk fills.
+/// Passes the output on until the command ends, the other device hangs up or wants it stopped, or
+/// the disk fills. Answers what is asked of the command's programs meanwhile.
 async fn watch(core: &Core, stream: &mut Stream, shell: &mut Shell) -> Result<i32, Stop> {
     let mut working = interval(STILL_WORKING);
     working.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut look = interval(LOOK_AT_ROOM.min(core.config.run_limits.look_every));
     look.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let Stream { send, recv } = stream;
+    let mut say = async |said: &Said| -> io::Result<()> {
+        timeout(STANDSTILL, frame::write(send, said)).await?
+    };
+    let mut wanted = Box::pin(next_wanted(recv));
+    let (tell, mut answers) = mpsc::channel(4);
     loop {
         tokio::select! {
             output = shell.next() => match output {
-                Some((err, data)) => say(stream, &Said::Output { err, data }).await?,
+                Some((err, data)) => say(&Said::Output { err, data }).await?,
                 None => return shell.code().await.map_err(|err| {
                     broke("The command's result could not be read there.")(err.into())
                 }),
             },
-            () = hung_up(&mut stream.recv) => return Err(Stop::Gone),
-            _ = working.tick() => say(stream, &at_it(core)).await?,
+            (heard, recv) = &mut wanted => {
+                let Wanted { ask, what } = heard?;
+                if what == What::StopAll {
+                    return Err(Stop::Wanted(ask));
+                }
+                wanted = Box::pin(next_wanted(recv));
+                let (tell, follower) = (tell.clone(), shell.follower().cloned());
+                tokio::task::spawn_blocking(move || {
+                    let _ = tell.blocking_send(answer(ask, what, follower.as_deref()));
+                });
+            }
+            Some(answer) = answers.recv() => say(&answer).await?,
+            _ = working.tick() => say(&at_it(core)).await?,
             _ = look.tick() => if let Err(sentence) = room::still_enough(core) {
                 return Err(Stop::Clear(sentence));
             },
+        }
+    }
+}
+
+/// Gives the stream back for the one after. Not cancel-safe.
+async fn next_wanted<R: AsyncRead + Unpin>(from: &mut R) -> (io::Result<Wanted>, &mut R) {
+    (frame::read(from).await, from)
+}
+
+fn answer(ask: u32, what: What, follower: Option<&Follower>) -> Said {
+    match what {
+        What::Stop(id) => Said::Stopped {
+            ask,
+            went: follower.and_then(|it| it.stop(id)),
+        },
+        What::List | What::StopAll => {
+            let unknown = || Programs {
+                programs: Vec::new(),
+                unsure: vec!["Feresa cannot follow this command's programs there.".into()],
+            };
+            Said::Listed {
+                ask,
+                now: follower.map_or_else(unknown, Follower::list),
+            }
         }
     }
 }

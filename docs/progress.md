@@ -8,7 +8,7 @@ What is built is in `docs/brief.md`, "What it is"; what is not is in GitHub issu
 
 - Every GitHub call goes through the installed `gh`; `FERESA_GH_EXE` names another program. Tests use a fake `gh` and never post to GitHub.
 - Each Claude chat starts `feresa-core mcp --data-dir <dir> --thread <id>` as its MCP server, which calls the core over its socket per call.
-- The fake claude answers `draft an issue` by drafting "Fake issue" through that server, `propose a batch` by proposing issues 1 and 2 as a card, `ask to delete <folder>` by asking about that folder, and `use <tool> <JSON>` by calling that tool.
+- The fake claude answers `draft an issue` by drafting "Fake issue" through that server, `propose a batch` by proposing issues 1 and 2 as a card, `ask to delete <folder>` by asking about that folder, and `use <tool> <JSON>` by calling that tool. `start <command>` really runs that command in the background, for checks of the programs a chat starts.
 - Debug cores with `FERESA_LINK_LOOPBACK=1` pair and move sessions on 127.0.0.1 only. Without it the first Pair a device opens the network and Windows asks about the firewall, so every check sets it.
 - The New issue page's Write runs `claude -p` in the project's folder with tools that only read (decisions §12); the fake claude answers it with "Fake issue from a description", and a description with `bill an api key` shows the refusal of a run that is not on the subscription. A first message with `bill an api key` gets no title from the fake (the core's log says why) and keeps its cut first message.
 

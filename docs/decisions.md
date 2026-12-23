@@ -184,6 +184,8 @@ What Feresa adds to what Claude is sent (not a rule against it, the owner said: 
   - **Claude's page**, only while Claude works in one (§19): one line with the Claude logo, what it is doing, the site and a square stop, over a framed live picture of the page. A click on the picture opens the page's tab.
   - **Progress**: Claude's list of steps as a constellation, the owner's pick from samples: each step is a star, a finished one lights up and joins the ones before it, and the one it works on is Frost. Feresa's instructions ask Claude to keep a list for any work of several steps.
   - **Running**: "Running things include commands and agents ... do not display commands run by sub agents". Follows Claude Code's live background list (`background_tasks_changed`), grouped as Agents, Commands, Monitors and Workflows: every agent, but commands, monitors and workflows only from the main session. Each row shows its time; a square stop takes the time's place on hover and stops that task alone. An ended row says done, failed or stopped for 4 s, then fades. Clicking an agent scrolls the chat to it.
+    - **What the commands started** (§22), the owner's pick from samples: "B Running card opens up, but left running can change to background?". A command's row has its CPU and RAM and opens to the programs inside it, each with its own. What goes on after its command ended stands last, as **Background**, with the command it is from.
+    - **Stop there ends every program of the row**, and the row goes only once Feresa saw them end. One that is left keeps the row, by name, with the reason. When Feresa cannot tell what runs, the card says so.
 - **CPU, RAM and disk** stand at the very bottom of the right panel, not a card, and stay while the cards scroll: three small rings, with the disk as the space left on the drive of the session's folder ("535 GB"). All grey; the one past its limit (§5; for a disk under 5 % free, until over 7 %) turns yellow. Resting on it lists the threads, the sizes and the drive temporary files go to.
 
 ## 10. The message box and the start page
@@ -430,6 +432,18 @@ The session stays here; one build or test runs on another paired device, and its
   - The bar shows only what was counted: bytes sent, or what the command printed (Cargo's and nextest's tests, `[3/10]`, `[ 42%]`). Cargo tells no total for all its test programs, so the count starts again with each.
   - An ended command stays for a minute. The load comes along with the output of a running command, every 3 seconds, so nothing is asked of a device that runs nothing.
   - Not answering is shown after 5 seconds without a word, with dashes for the load and never old numbers; after 10 the command ends with 125. While the files are packed and sent the device says nothing, so its load is dashes then too.
-  - Stop ends the command there and tells Claude that the owner stopped it and not to run it again unless asked.
+  - Stop ends the command there and tells Claude that the owner stopped it and not to run it again unless asked. It counts as stopped only once the other device saw all of it end; without that word it is shown as failed.
+- **Its programs there** are in the session's list like those here, with the device's name, and are stopped the same way, all of it or one program inside (§22). The other device is asked over the stream the command already has.
   - The device that does the work says "Running a command for Desk PC" over its own load.
 - **Measured on this PC**: the whole project is 5.7 MB to send, five commits of changes 0.2 MB. Between two cores on this PC a first build of the core and one of its tests took 125 s, and one after a change 43 s. On the laptop, sent from the PC over the home Wi-Fi, the same took 240 s and 107 s with 27 s of tests in each, and 2 GB of disk.
+
+## 22. The programs a session starts (#91)
+
+Feresa knows every program a session's commands start, here and on another device, shows them (§9) and stops them. The owner's picks: "Only watch", so Claude starts commands as it always did, and stopping by name is blocked.
+
+- **How it knows**: every Claude runs in a Windows job of its own, which everything it starts belongs to, and Windows tells the core of each program that starts or ends. Nothing is scanned all the time: the job is read again only when someone asks or looks, every CPU figure comes from the time between two looks, and the window asks only while the panel shows it. The job outlives an update of the core, so the list and Stop hold after one.
+- **Whose**: only this session's. Other sessions, the owner's own programs and terminals, and Feresa itself are never in the list and cannot be stopped through it.
+- **What is not followed**: a program that leaves the group, such as a service or an app opened through Windows. The list says so every time, and never claims that nothing else runs.
+- **Stopped means seen to end**: Stop ends the program with all it started, looks again for what they started meanwhile, and answers with what ended. One that Windows does not let Feresa end is named with the reason, never called stopped. When Feresa cannot read something, it says that instead of showing an empty list.
+- **Claude has two tools**: `list_programs` (what runs, for how long, with CPU and RAM, and the last ones that ended with their exit code) and `stop_program`. Both run without asking. Feresa's instructions tell Claude to use them before it searches Windows' processes.
+- **Stopping by name is refused** (`taskkill /IM`, `Stop-Process -Name`, `pkill`, a search piped into a kill), as it also ends what other sessions and the owner run. The answer names the two tools. By process id still works.

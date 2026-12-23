@@ -17,7 +17,8 @@
 //! always, or the last call's answer is repeated when there is no rest. `run a long command` waits
 //! on a command for `FAKE_CLAUDE_TASK_MS`, or until the host moves it to the background, and then
 //! answers together with whatever was sent meanwhile. `ask me something` asks three questions, with
-//! previews in the first and several answers allowed in the second. `say` and a text is answered with that text. Any other message is answered
+//! previews in the first and several answers allowed in the second. `say` and a text is answered with that text.
+//! `start <command>` really runs the command in `cmd`, in the background, and leaves it to end by itself. Any other message is answered
 //! `ok`, as is the turn a resumed process carries on by itself, which starts before the answer to
 //! `initialize`. Messages sent during a turn wait for it, and are lost when the process is killed.
 //!
@@ -39,6 +40,7 @@
 use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitCode, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -56,6 +58,8 @@ const TITLE: &str = "Counting test";
 const ASK_AFTER: u64 = 10;
 const TASK: &str = "Nap then report";
 const LONG_COMMAND: &str = "Build everything";
+const START_PROMPT: &str = "start ";
+const STARTED: &str = "Start it";
 const CONTEXT_WINDOW: u64 = 200_000;
 const IN_CONTEXT: u64 = 12_000;
 const COMPACTED: u64 = 3_000;
@@ -434,6 +438,7 @@ struct Fake {
     compact: Option<(Turn, Instant)>,
     long: Option<Long>,
     asking: Option<Asking>,
+    starting: Option<Starting>,
     queued: VecDeque<Message>,
     /// Background tasks still running, with when each ends.
     tasks: Vec<Task>,
@@ -456,8 +461,9 @@ struct Turn {
 struct Task {
     id: String,
     ends: Instant,
-    /// Otherwise a command the turn waited on.
+    /// Otherwise a command.
     agent: bool,
+    description: &'static str,
 }
 
 /// A command the turn waits on.
@@ -466,6 +472,14 @@ struct Long {
     tool_use_id: String,
     task_id: String,
     ends: Instant,
+}
+
+/// A command that waits for the hook before it.
+struct Starting {
+    turn: Turn,
+    request_id: String,
+    tool_use_id: String,
+    command: String,
 }
 
 struct Asking {
@@ -541,6 +555,7 @@ impl Fake {
             compact: None,
             long: None,
             asking: None,
+            starting: None,
             queued: VecDeque::new(),
             tasks: Vec::new(),
             mcp: feresa_server(args),
@@ -641,6 +656,7 @@ impl Fake {
             || self.compact.is_some()
             || self.long.is_some()
             || self.asking.is_some()
+            || self.starting.is_some()
     }
 
     /// Every request gets a success.
@@ -727,6 +743,7 @@ impl Fake {
                         id: long.task_id,
                         ends: long.ends,
                         agent: false,
+                        description: LONG_COMMAND,
                     });
                     self.tasks_changed();
                     self.command_result(&long.tool_use_id, Ok("Moved to the background."));
@@ -850,6 +867,27 @@ impl Fake {
                     task_id,
                     ends: Instant::now() + self.task_after,
                 });
+            }
+            None if message.text.starts_with(START_PROMPT) => {
+                let command = message.text[START_PROMPT.len()..].trim().to_string();
+                let tool_use_id = self.id("toolu");
+                let input = json!({
+                    "command": command,
+                    "description": STARTED,
+                    "run_in_background": true,
+                });
+                self.calls(&tool_use_id, "Bash", input.clone());
+                match self.run_hook("PreToolUse", &tool_use_id, &input) {
+                    Some((request_id, _)) => {
+                        self.starting = Some(Starting {
+                            turn,
+                            request_id,
+                            tool_use_id,
+                            command,
+                        });
+                    }
+                    None => self.start(&turn, tool_use_id, &command),
+                }
             }
             None if message.text.trim().eq_ignore_ascii_case(ASK_PROMPT) => {
                 let tool_use_id = self.id("toolu");
@@ -1100,6 +1138,18 @@ impl Fake {
             self.end_turn(&asking.turn, "Thanks.", false);
             return;
         }
+        let of_starting = |it: &mut Starting| response["request_id"] == it.request_id.as_str();
+        if let Some(starting) = self.starting.take_if(of_starting) {
+            let output = &response["response"]["hookSpecificOutput"];
+            if output["permissionDecision"] == "deny" {
+                let why = output["permissionDecisionReason"].as_str();
+                self.command_result(&starting.tool_use_id, Err(why.unwrap_or("Denied.")));
+                self.end_turn(&starting.turn, "Refused.", false);
+            } else {
+                self.start(&starting.turn, starting.tool_use_id, &starting.command);
+            }
+            return;
+        }
         let Some(ask) = self.count.as_ref().map(|c| &c.ask) else {
             return;
         };
@@ -1112,6 +1162,41 @@ impl Fake {
         } else {
             self.hook_answered(Some(answer));
         }
+    }
+
+    fn start(&mut self, turn: &Turn, tool_use_id: String, command: &str) {
+        let started = Command::new("cmd")
+            .raw_arg(format!("/d /s /c \"{command}\""))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        if let Err(err) = started {
+            self.command_result(&tool_use_id, Err(&err.to_string()));
+            self.end_turn(turn, "Failed.", false);
+            return;
+        }
+        let task_id = self.id("task");
+        emit(&json!({
+            "type": "system",
+            "subtype": "task_started",
+            "task_id": task_id,
+            "tool_use_id": tool_use_id,
+            "description": STARTED,
+            "task_type": "local_bash",
+            "is_backgrounded": true,
+            "session_id": self.session,
+        }));
+        self.tasks.push(Task {
+            id: task_id,
+            ends: Instant::now() + self.task_after,
+            agent: false,
+            description: STARTED,
+        });
+        self.tasks_changed();
+        self.command_result(&tool_use_id, Ok("Command running in background."));
+        self.delta("Started.");
+        self.end_turn(turn, "Started.", false);
     }
 
     /// The host's answer to the permission request: the command goes on to its hooks, or is
@@ -1281,6 +1366,7 @@ impl Fake {
             id: task_id,
             ends: Instant::now() + self.task_after,
             agent: true,
+            description: TASK,
         });
         self.tasks_changed();
         self.finish_if_done();
@@ -1296,13 +1382,13 @@ impl Fake {
                         "task_id": task.id,
                         "task_type": "local_agent",
                         "subagent_type": "general-purpose",
-                        "description": TASK,
+                        "description": task.description,
                     })
                 } else {
                     json!({
                         "task_id": task.id,
                         "task_type": "local_bash",
-                        "description": LONG_COMMAND,
+                        "description": task.description,
                     })
                 }
             })

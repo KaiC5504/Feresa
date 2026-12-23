@@ -1,9 +1,11 @@
 //! Feresa's MCP server, which each Claude chat starts as `feresa-core mcp --data-dir <dir>
 //! --thread <id>`: MCP's stdio transport (one JSON-RPC 2.0 message per line) spoken by hand, with
 //! three tools for draft issues, one that proposes issues to work on together, one that finishes
-//! the session, one that moves it to another device, six for the window's web pages and one that
+//! the session, two for the programs the session started, one that moves it to another device, six for the window's web pages and one that
 //! reads a longer guide. Each call to the core reads `core.json` and opens a connection of its own,
 //! so the server outlives a core restart. Stdout carries nothing but JSON-RPC.
+
+mod programs;
 
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -13,9 +15,10 @@ use feresa_protocol::{
     BrowserUse, BrowserUseParams, ClientFrame, Device, DeviceList, DraftCreate, DraftCreateParams,
     DraftGet, DraftIdParams, DraftPost, DraftUpdate, DraftUpdateParams, Empty, FolderAsk,
     FoldersParams, Hello, HelloParams, MCP_SERVER, Method, MoveCheck, MoveRunning,
-    PROTOCOL_VERSION, PageAnswer, RunningKind, RunningThing, ServerFrame, SessionFinish,
-    SessionFinishParams, SessionMove, SessionMoveCheck, SessionMoveCheckParams, SessionMoveParams,
-    ThreadGet, ThreadGetParams, ThreadId, draft_result_text,
+    PROTOCOL_VERSION, PageAnswer, ProgramId, ProgramStop, ProgramStopParams, ProgramsList,
+    ProgramsListParams, RunningKind, RunningThing, ServerFrame, SessionFinish, SessionFinishParams,
+    SessionMove, SessionMoveCheck, SessionMoveCheckParams, SessionMoveParams, ThreadGet,
+    ThreadGetParams, ThreadId, draft_result_text,
 };
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
@@ -28,6 +31,7 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 
 use crate::instance::{INSTANCE_FILE, InstanceFile};
 use crate::runs::cli::spelled;
+use crate::store::now_ms;
 
 /// How this server names itself to the core.
 pub(crate) const HELLO_CLIENT: &str = "feresa-mcp";
@@ -138,6 +142,8 @@ impl Server {
             "finish_session" => self.finish(arguments),
             "ask_to_delete" => self.ask_to_delete(arguments),
             "move_session" => self.move_session(arguments),
+            "list_programs" => self.list_programs(),
+            "stop_program" => self.stop_program(arguments),
             "guide" => guide(arguments),
             _ => return Err((INVALID_PARAMS, format!("Unknown tool {name}."))),
         };
@@ -297,6 +303,25 @@ impl Server {
         ))
     }
 
+    fn list_programs(&self) -> Result<String, String> {
+        let thread_id = self.thread_id.clone();
+        let now = self.call::<ProgramsList>(ProgramsListParams { thread_id })?;
+        Ok(programs::listed(&now, now_ms()))
+    }
+
+    fn stop_program(&self, arguments: Value) -> Result<String, String> {
+        let args: StopProgramArgs = parse("stop_program", arguments)?;
+        let program = match args.program {
+            Value::String(id) => id,
+            id => id.to_string(),
+        };
+        let went = self.call::<ProgramStop>(ProgramStopParams {
+            thread_id: self.thread_id.clone(),
+            program: ProgramId(program),
+        })?;
+        programs::stopped(&went)
+    }
+
     /// The core takes any chat's draft id, so this keeps Claude to its own chat's drafts.
     fn ensure_ours(&self, draft_id: &str) -> Result<(), String> {
         let draft = self.call::<DraftGet>(DraftIdParams {
@@ -381,6 +406,12 @@ struct AskDeleteArgs {
 #[derive(Deserialize)]
 struct FinishArgs {
     summary: String,
+}
+
+#[derive(Deserialize)]
+struct StopProgramArgs {
+    /// A process id alone may come as a number.
+    program: Value,
 }
 
 #[derive(Deserialize)]
@@ -607,6 +638,23 @@ fn tools() -> Value {
                     },
                 },
                 "required": ["folders"],
+                "additionalProperties": false,
+            },
+        },
+        {
+            "name": "list_programs",
+            "description": "The programs this session's commands started, here and on other devices: what runs and what ended, since when, exit code, CPU and RAM. Use it instead of searching Windows' processes to tell whether something still runs or has stopped.",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
+        },
+        {
+            "name": "stop_program",
+            "description": "Stop one program of this session with everything it started. Answers once Feresa has seen all of it end, or names what is left. Use it instead of taskkill, Stop-Process or kill.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "program": {"type": "string", "description": "Its id, as list_programs gives it."},
+                },
+                "required": ["program"],
                 "additionalProperties": false,
             },
         },

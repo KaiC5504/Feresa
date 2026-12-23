@@ -2,8 +2,12 @@ import { cleanup, fireEvent, render, within } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ThreadStore } from "../chat/threadStore";
+import { type Connection, ConnectionContext, RpcFailure } from "../client/connection";
+import { createFakeConnection } from "../client/fake";
 import type { BackgroundTask } from "../protocol/BackgroundTask";
 import type { Item } from "../protocol/Item";
+import type { Program } from "../protocol/Program";
+import type { ProgramLeft } from "../protocol/ProgramLeft";
 import type { ThreadMeta } from "../protocol/ThreadMeta";
 import { PanelCards } from "./PanelCards";
 import { elapsed, ENDED_SHOWN_MS, FADE_MS, runningGroups } from "./running";
@@ -193,5 +197,165 @@ describe("the running card", () => {
     fireEvent.click(card.getByRole("button", { name: "Stop cargo build" }));
     await vi.advanceTimersByTimeAsync(0);
     within(card.getAllByRole("listitem")[0]!).getByText("Claude is busy; try again in a moment.");
+  });
+});
+
+const MB = 1024 ** 2;
+
+const program = (pid: number, over: Partial<Program> = {}): Program => ({
+  id: String(pid),
+  pid,
+  kind: "command",
+  name: `Program ${pid}`,
+  started_ms: NOW - 12_000,
+  cpu: 3.2,
+  ram: 412 * MB,
+  inside: [
+    { id: String(pid + 1), pid: pid + 1, name: "node vite", cpu: 2.4, ram: 301 * MB },
+    { id: String(pid), pid, name: "npm run dev", ram: 27 * MB },
+  ],
+  ...over,
+});
+
+describe("the programs of the running card", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+  });
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+  });
+
+  const settle = () => vi.advanceTimersByTimeAsync(0);
+
+  async function show(tasks: BackgroundTask[], programs: Program[], programsLeft?: Record<string, ProgramLeft[]>, over?: Partial<Connection>) {
+    const conn = createFakeConnection({
+      projects: [],
+      sessions: [],
+      threads: [],
+      snapshots: {},
+      programs: { t: { programs, unsure: [] } },
+      programsLeft,
+    });
+    const made = stubStore(tasks);
+    const view = render(() => (
+      <ConnectionContext.Provider value={{ ...conn, ...over }}>
+        <PanelCards store={made.store} />
+      </ConnectionContext.Provider>
+    ));
+    await settle();
+    const card = () => within(view.getByRole("region", { name: "Running" }));
+    const row = (name: string) => card().getAllByRole("listitem").find((li) => li.textContent!.startsWith(name))!;
+    const stops = () => conn.calls.filter((c) => c.method === "programs.stop").map((c) => c.params);
+    return { ...made, conn, view, card, row, stops };
+  }
+
+  const build = task("c1", { name: "Serve", detail: "npm run dev", item_id: "call" });
+
+  it("a_command_shows_what_it_uses_and_opens_to_the_programs_inside_it", async () => {
+    const { card, row, conn } = await show(
+      [build, task("c2", { name: "Nap", item_id: "other" }), task("a1", { kind: "agent", name: "Look", item_id: "call" })],
+      [program(10, { item_id: "call" })],
+    );
+    expect(conn.calls.filter((c) => c.method === "programs.watch").map((c) => c.params)).toEqual([{ thread_id: "t" }]);
+    expect(row("Serve").querySelector(".panel-task-detail")!.textContent).toBe("npm run dev3%412 MB");
+    expect(row("Nap").textContent).toBe("Nap12s");
+    expect(row("Look").textContent).toBe("Look12s");
+    const button = card().getByRole("button", { name: /^Serve/ });
+    const inside = row("Serve").querySelector<HTMLElement>(".panel-inside")!;
+    expect([button.getAttribute("aria-expanded"), inside.inert]).toEqual(["false", true]);
+    fireEvent.click(button);
+    expect([button.getAttribute("aria-expanded"), inside.inert]).toEqual(["true", false]);
+    expect([...inside.querySelectorAll("li")].map((li) => li.textContent)).toEqual(["node vite2%301 MB", "npm run dev27 MB"]);
+  });
+
+  it("a_command_without_a_detail_line_still_shows_what_it_uses", async () => {
+    const { row } = await show([task("c1", { name: "npm run dev", item_id: "call" })], [program(10, { item_id: "call" })]);
+    expect(row("npm run dev").querySelector(".panel-task-detail")!.textContent).toBe("3%412 MB");
+  });
+
+  it("what_outlives_its_command_makes_the_card_and_is_stopped_there", async () => {
+    const { card, row, stops, view } = await show([], [program(20, { kind: "background", name: "python -m http.server", from: "Check the page" })]);
+    expect(card().getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual(["Background"]);
+    expect(card().getByText("1", { selector: ".panel-count" })).toBeTruthy();
+    expect(row("python").textContent).toContain('12sfrom "Check the page"3%412 MB');
+    fireEvent.click(card().getByRole("button", { name: "Stop python -m http.server" }));
+    expect(row("python").textContent).toContain("stopping");
+    await settle();
+    expect(stops()).toEqual([{ thread_id: "t", program: "20" }]);
+    expect(row("python").textContent).toContain("stopped");
+    await vi.advanceTimersByTimeAsync(ENDED_SHOWN_MS + FADE_MS + 1_000);
+    expect(view.queryByRole("region", { name: "Running" })).toBeNull();
+  });
+
+  it("one_that_ended_by_itself_says_how_and_one_never_shown_running_is_left_out", async () => {
+    const ended = (code: number) => ({ at_ms: NOW, code });
+    const { card, row, conn } = await show([], [program(20, { kind: "background", name: "good" }), program(30, { kind: "background", name: "bad" })]);
+    conn.emit("programs.changed", {
+      thread_id: "t",
+      programs: [
+        program(20, { kind: "background", name: "good", ended: ended(0), inside: [] }),
+        program(30, { kind: "background", name: "bad", ended: ended(3), inside: [] }),
+        program(40, { kind: "background", name: "unseen", ended: ended(0), inside: [] }),
+      ],
+      unsure: [],
+    });
+    await settle();
+    expect(card().getAllByRole("listitem")).toHaveLength(2);
+    expect(row("good").textContent).toContain("done");
+    expect(row("bad").textContent).toContain("failed");
+  });
+
+  it("a_stop_that_leaves_something_names_it_and_never_says_stopped", async () => {
+    const left = { name: "adb logcat", pid: 20, why: "Access is denied." };
+    const { card, row } = await show([], [program(20, { kind: "background", name: "adb logcat" })], { "20": [left] });
+    fireEvent.click(card().getByRole("button", { name: "Stop adb logcat" }));
+    await settle();
+    expect(card().getAllByText("Still running: adb logcat (20). Access is denied.")).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(ENDED_SHOWN_MS + FADE_MS + 1_000);
+    expect(row("adb").textContent).not.toContain("stopped");
+    expect(row("adb").classList.contains("panel-task-ended")).toBe(false);
+  });
+
+  it("a_stopped_task_ends_its_program_too_and_is_not_stopped_while_that_runs_on", async () => {
+    const left = { name: "npm run dev", pid: 10, why: "It did not end in time." };
+    const { store, setTasks, card, row, stops } = await show([build], [program(10, { item_id: "call" })], { "10": [left] });
+    fireEvent.click(card().getByRole("button", { name: "Stop Serve" }));
+    await settle();
+    expect(store.stopTask).toHaveBeenCalledWith("c1");
+    expect(stops()).toEqual([{ thread_id: "t", program: "10" }]);
+    setTasks([{ ...build, ended: { outcome: "stopped", at_ms: NOW } }]);
+    expect(row("Serve").textContent).not.toContain("stopped");
+    setTasks([]);
+    expect(card().getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual(["Background"]);
+    card().getByText("Still running: npm run dev (10). It did not end in time.");
+  });
+
+  it("a_program_claude_code_ended_itself_is_no_problem", async () => {
+    const { store, conn, card, row } = await show([build], [program(10, { item_id: "call" })]);
+    vi.mocked(store.stopTask).mockImplementation(async () => {
+      conn.request = () => Promise.reject(new RpcFailure("not_found", "gone"));
+    });
+    fireEvent.click(card().getByRole("button", { name: "Stop Serve" }));
+    await settle();
+    expect(row("Serve").querySelector(".panel-reset")).toBeNull();
+  });
+
+  it("what_feresa_cannot_tell_is_said_once_at_the_end", async () => {
+    const { conn, view } = await show([build], []);
+    conn.emit("programs.changed", { thread_id: "t", programs: [], unsure: ["Windows hides one."] });
+    await settle();
+    expect(view.container.querySelector(".panel-unsure")!.textContent).toBe("Windows hides one.");
+  });
+
+  it("a_core_without_programs_leaves_the_card_as_it_was", async () => {
+    const request = vi.fn(() => Promise.reject(new RpcFailure("bad_request", "Unknown method.")));
+    const { store, card, row } = await show([build], [], undefined, { request });
+    expect(row("Serve").textContent).toBe("Serve12snpm run dev");
+    fireEvent.click(card().getByRole("button", { name: "Stop Serve" }));
+    await settle();
+    expect(store.stopTask).toHaveBeenCalledWith("c1");
+    expect(request).toHaveBeenCalledTimes(1);
   });
 });
