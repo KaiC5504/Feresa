@@ -337,8 +337,8 @@ The owner checks dev servers, local pages and some everyday sites without leavin
 
 - **Elements**: the page as a tree. What is pointed at lights up in the page, and what is selected shows its CSS rules, with what is overridden struck through. Text, attributes and CSS values can be changed to try something out; nothing is written to a file.
 - **Console**: messages and errors with file and line, a filter, values that open, and a line that runs JavaScript.
-- **Network**: every request since the tools were opened or the page was loaded, with status, type, size and time; one that is picked shows its headers and response. A cookie's value is hidden there too.
-- **Who is listened to**: a page's console is followed without the tools only on the owner's own pages (this PC's servers and local files), as another site can notice it. Elsewhere it starts with the tools, or with the first picked element or console errors.
+- **Network**: every request since the tools were opened or the page was loaded, with status, type, size and time; one that is picked shows its headers and response. The value of a cookie is hidden in the headers; a response, and JavaScript the owner runs, show what they hold.
+- **Who is listened to**: a page's console is followed without the tools only on the owner's own pages (this PC's servers and local files), as another site can notice it. Elsewhere it starts with the tools, or with the first picked element or console errors, and ends when the tab goes to another site.
 
 **Screen size, one button** with Fit, Phone (390 × 844), Tablet (820 × 1180) and Turn, picked from samples. The page gets touch and the device's pixel density, and is scaled down to fit. It holds for that tab until Feresa closes.
 
@@ -346,7 +346,7 @@ The owner checks dev servers, local pages and some everyday sites without leavin
 
 **Local files reload by themselves** within about a second of a change to the page or to a file it loaded (CSS, scripts, pictures), and stay where they were scrolled to. A page with typed text in it, or one Claude is working in, is left alone.
 
-**Sign-ins**: every cookie lasts through restarts and updates, also those a site means to end with the browser. Feresa keeps these in `browser\sign-ins.bin`, encrypted for the owner's Windows account, within 5 seconds of a change. When that file cannot be read, Feresa says once that some sites may ask to sign in again and goes on. The second copy is in §13. No cookie's value is logged, shown or given to the interface. **Clear cookies** asks first, for this site or all sites, and clears cookies only: a site that keeps its sign-in in its own storage stays signed in.
+**Sign-ins**: every cookie lasts through restarts and updates, also those a site means to end with the browser. Feresa keeps these in `browser\sign-ins.bin`, encrypted for the owner's Windows account, within 5 seconds of a change. When that file cannot be read, Feresa says once that some sites may ask to sign in again and goes on. The second copy is in §13. No cookie's value is logged or shown, nor given to the interface but in a response or by a script the owner looks at in the developer tools. **Clear cookies** asks first, for this site or all sites, and clears cookies only: a site that keeps its sign-in in its own storage stays signed in.
 
 **Downloads**: "make sure to use the good speed", like the downloaders "where they speed up downloads". They go to the Downloads folder without a question and never over another file; the card and the list have the progress, the speed, Pause, Resume, Cancel, Open and Show in folder.
 

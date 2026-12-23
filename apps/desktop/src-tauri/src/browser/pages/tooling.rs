@@ -9,7 +9,7 @@ use super::{Pages, here};
 use crate::browser::changes::{self, Stamp};
 use crate::browser::main_thread::{after, aside};
 use crate::browser::tools::{self, AGAIN, HEARD, Level, Screen, ToolEvent};
-use crate::browser::{TOOL_EVENT, cdp, tell};
+use crate::browser::{TOOL_EVENT, cdp, tell, watch};
 
 const LOOK_AT_FILES_EVERY: Duration = Duration::from_millis(400);
 
@@ -131,13 +131,19 @@ impl Pages {
         let Some(page) = self.pages.get_mut(id) else {
             return;
         };
-        // What the owner typed is lost with the document, and Claude reloads what it works on itself.
-        let waits = page.watched.typed || page.work.is_on || page.is_loading();
-        if page.files.have_changed(found, waits)
+        if page.files.have_changed(found)
+            && page.takes_reload()
             && let Some(core) = page.core()
         {
-            // SAFETY: a live page, called on the main thread.
-            let _ = unsafe { core.Reload() };
+            // The last look for typed text is up to a tick old, and what came since would be lost.
+            let id = id.to_string();
+            watch::look(&core, &page.frames, move |watched| {
+                here(move |pages| {
+                    if let Some(page) = pages.pages.get_mut(&id) {
+                        page.reload_changed(watched);
+                    }
+                });
+            });
         }
     }
 }

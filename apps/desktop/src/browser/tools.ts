@@ -2,7 +2,7 @@ import { batch, createEffect, createRoot, createSignal, getOwner, on, onCleanup,
 import type { AppState } from "../state/app";
 import type { Pages } from "./pages";
 import type { BrowserShell, Screen, ToolLevel } from "./shell";
-import { isLocal } from "./site";
+import { isLocal, siteOf } from "./site";
 import { type Ask, createConsole } from "./tools/console";
 import { createElements, HIGHLIGHT } from "./tools/elements";
 import { createNetwork } from "./tools/network";
@@ -30,16 +30,18 @@ function createPageTools(shell: BrowserShell, id: string) {
   };
   const [open, setOpen] = createSignal(false);
   const [tab, setTab] = createSignal<ToolTab>("elements");
-  /** The owner sent this page's errors or an element of it once, so it is listened to. */
-  const [heeded, setHeeded] = createSignal(false);
+  /** The site whose errors or element the owner asked for here, which is listened to from then on. */
+  const [heeded, setHeeded] = createSignal<string>();
   const [device, setDevice] = createSignal<Device>();
   const [turned, setTurned] = createSignal(false);
   const [picking, setPicking] = createSignal<Picked>();
+  const elements = createElements(ask);
   return {
     ask,
     /** What is asked next waits for this, or the browser would not know the page's nodes yet. */
     listen(level: ToolLevel) {
       listening = shell.tools(id, level).catch(() => {});
+      if (level === "all") elements.retry();
     },
     open,
     setOpen,
@@ -56,7 +58,7 @@ function createPageTools(shell: BrowserShell, id: string) {
     level: "off" as ToolLevel,
     console: createConsole(ask),
     network: createNetwork(ask),
-    elements: createElements(ask),
+    elements,
   };
 }
 
@@ -87,12 +89,13 @@ export function createTools(shell: BrowserShell, state: AppState, pages: Pages) 
   function levelOf(id: string, url: string): ToolLevel {
     const tools = of(id);
     if (tools.open()) return "all";
-    return isLocal(url) || tools.heeded() ? "errors" : "off";
+    return isLocal(url) || (tools.heeded() !== undefined && tools.heeded() === siteOf(url)) ? "errors" : "off";
   }
 
   createEffect(() => {
     const id = pages.front();
-    const page = id === undefined ? undefined : pages.of(id);
+    // The shell knows nothing of a page it has not made yet, and would not listen to it.
+    const page = id === undefined || !pages.isOpen(id) ? undefined : pages.of(id);
     if (id !== undefined && page !== undefined) listen(id, levelOf(id, page.url));
   });
   createEffect(
@@ -131,8 +134,7 @@ export function createTools(shell: BrowserShell, state: AppState, pages: Pages) 
   async function heed(id: string) {
     const tools = of(id);
     if (tools.level !== "off") return;
-    tools.setHeeded(true);
-    listen(id, "errors");
+    tools.setHeeded(siteOf(pages.of(id)?.url ?? ""));
     await new Promise((resolve) => setTimeout(resolve, KEPT_MS));
   }
 
@@ -176,17 +178,14 @@ export function createTools(shell: BrowserShell, state: AppState, pages: Pages) 
     },
     toggle(id: string) {
       const tools = of(id);
-      const page = pages.of(id);
-      if (page === undefined) return;
+      if (pages.of(id) === undefined) return;
       if (tools.open()) {
         stopPicking(id);
         tools.elements.light(undefined);
         tools.elements.drop();
+        tools.network.clear();
       }
-      batch(() => {
-        tools.setOpen((open) => !open);
-        listen(id, levelOf(id, page.url));
-      });
+      tools.setOpen((open) => !open);
     },
     heed,
     /** The owner's next click on the page picks what is under it. */

@@ -414,6 +414,25 @@ impl Page {
         )
     }
 
+    /// Typed text would be lost with the document, and Claude reloads what it works on itself.
+    pub fn takes_reload(&self) -> bool {
+        !self.watched.typed && !self.work.is_on && !self.hung && !self.is_loading()
+    }
+
+    /// Shows the files that changed, unless `watched`, looked for just now, has typed text.
+    pub fn reload_changed(&mut self, watched: Option<Watched>) {
+        let Some(watched) = watched else { return };
+        self.looked(Some(watched));
+        if !watched.typed
+            && self.takes_reload()
+            && let Some(core) = self.core()
+            && self.files.take_changes()
+        {
+            // SAFETY: a live page, called on the main thread.
+            let _ = unsafe { core.Reload() };
+        }
+    }
+
     pub fn is_loading(&self) -> bool {
         self.navigation.is_some()
     }
@@ -518,6 +537,16 @@ impl Page {
         {
             tools::draw(&core, wanted);
             self.tools.drawn = wanted;
+            self.set_mouse();
+        }
+    }
+
+    /// The owner's mouse touches a phone's page. Not while Claude works there, whose clicks the
+    /// browser would never answer, nor to pick an element, which a touch does not.
+    pub fn set_mouse(&self) {
+        if let Some(core) = self.core() {
+            let touches = self.tools.drawn.is_some() && !self.work.is_on && !self.tools.picks;
+            tools::mouse_is_touch(&core, touches);
         }
     }
 

@@ -73,6 +73,7 @@ export function createPages(shell: BrowserShell | undefined, state: AppState, ha
   const [made, setMade] = createSignal<ReadonlyMap<string, Life>>(new Map());
   const [drafts, setDrafts] = createSignal<ReadonlyMap<string, Draft>>(new Map());
   let downloads: () => Iterable<Download> = () => [];
+  let worded: () => string[] = () => [];
   const [area, setArea] = createSignal<Area | undefined>(undefined, { equals: sameArea });
   const [screen, setScreen] = createSignal(wholeWindow(), { equals: sameArea });
   const opening = new Map<string, Promise<void>>();
@@ -175,6 +176,7 @@ export function createPages(shell: BrowserShell | undefined, state: AppState, ha
       const holds = states()[id]?.holds ?? (unsent(id) ? "typed" : undefined);
       if (holds !== undefined) why.set(id, holds);
     }
+    for (const id of worded()) if (state.hasPage(id)) why.set(id, "typed");
     return [
       ...[...why].map(([id, why]) => ({ title: nameOf(id), why })),
       ...[...downloads()]
@@ -352,6 +354,8 @@ export function createPages(shell: BrowserShell | undefined, state: AppState, ha
     front,
     /** A tab that has had no address yet. */
     isNew: (id: string) => states()[id] === undefined && !state.page(id)?.url,
+    /** The shell has made it, and takes what is asked of it. */
+    isOpen: (id: string) => made().get(id) === "open",
     /** Why the page could not be opened, until it is asked for again. */
     problem,
     /** What stands in the address box in place of the page's address. */
@@ -363,6 +367,10 @@ export function createPages(shell: BrowserShell | undefined, state: AppState, ha
     /** Takes the downloads from the list the owner sees, so that Quit and an update name the same ones. */
     followDownloads(of: () => Iterable<Download>) {
       downloads = of;
+    },
+    /** Takes the pages where the owner has typed something for a chat that is not sent. */
+    followWords(of: () => string[]) {
+      worded = of;
     },
     /** Has the shell save the sign-ins and say how far down each page is, for `scroll`. */
     async settle() {

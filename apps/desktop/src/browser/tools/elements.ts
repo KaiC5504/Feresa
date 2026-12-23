@@ -102,6 +102,8 @@ export function createElements(ask: Ask) {
   const [rules, setRules] = createSignal<Rule[]>([]);
   let wanted = false;
   let reading: Promise<void> | undefined;
+  /** Goes up with each document, as an answer about the one before can come late. */
+  let documents = 0;
   let waiting = false;
 
   const changed = () => {
@@ -127,7 +129,9 @@ export function createElements(ask: Ask) {
   }
 
   async function read() {
+    const asked = documents;
     const { root: found } = await ask<{ root: DomNode }>("DOM.getDocument", { depth: 4 });
+    if (asked !== documents) return;
     nodes.clear();
     know(found);
     const html = found.children?.find((node) => node.localName === "html");
@@ -143,10 +147,14 @@ export function createElements(ask: Ask) {
   function load(): Promise<void> {
     wanted = true;
     if (root() !== undefined) return Promise.resolve();
-    reading ??= read()
+    if (reading !== undefined) return reading;
+    const now: Promise<void> = read()
       .catch(() => {})
-      .finally(() => (reading = undefined));
-    return reading;
+      .finally(() => {
+        if (reading === now) reading = undefined;
+      });
+    reading = now;
+    return now;
   }
 
   async function readStyles() {
@@ -208,6 +216,8 @@ export function createElements(ask: Ask) {
   });
 
   function empty() {
+    documents += 1;
+    reading = undefined;
     nodes.clear();
     revisions.clear();
     setRoot();
@@ -282,6 +292,10 @@ export function createElements(ask: Ask) {
     selected,
     rules,
     load,
+    /** Reads it if somebody looks and there was nothing to read yet. */
+    retry() {
+      if (wanted) void load();
+    },
     /** Nobody looks any more, and what changes from here on is not told. */
     drop() {
       wanted = false;

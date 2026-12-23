@@ -13,6 +13,9 @@ import type { RemoteObject } from "./tools/protocol";
 const MOST_HTML = 2_000;
 const MOST_ERRORS = 20;
 const MOST_ERROR = 1_500;
+const MOST_ADDRESS = 200;
+/** Of a picture's longer side, in its own pixels. */
+const MOST_PIXELS = 2_000;
 /** Shown around an element's picture, so that its edges are in it. */
 const AROUND = 8;
 
@@ -36,7 +39,26 @@ type Described = {
   height: number;
   x: number;
   y: number;
+  /** In a frame, whose places are not the page's. */
+  framed: boolean;
 };
+
+/** The page can put anything in the answer, also where a number belongs. */
+function checked(found: Record<keyof Described, unknown>): Described {
+  const number = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? Math.round(value) : 0);
+  const { name, text, html, styles, width, height, x, y, framed } = found;
+  return {
+    name: String(name),
+    text: String(text),
+    html: String(html),
+    styles: String(styles),
+    width: number(width),
+    height: number(height),
+    x: number(x),
+    y: number(y),
+    framed: framed !== false,
+  };
+}
 
 /** Runs in the page with the element as `this`. */
 const DESCRIBE = `function () {
@@ -52,6 +74,7 @@ const DESCRIBE = `function () {
     styles: styles.map(([name, value]) => name + ": " + value).join("; "),
     width: Math.round(box.width), height: Math.round(box.height),
     x: box.x + (visualViewport?.pageLeft ?? scrollX), y: box.y + (visualViewport?.pageTop ?? scrollY),
+    framed: at.ownerDocument.defaultView !== at.ownerDocument.defaultView?.top,
   };
 }`;
 
@@ -84,27 +107,38 @@ export function createSending(
     if (session !== undefined) lastChats.set(session, tab.id);
   });
 
-  /** Where it goes: the chat the owner was in last, or the session's first. */
+  pages.followWords(() =>
+    Object.entries(words())
+      .filter(([, text]) => text.trim() !== "")
+      .map(([page]) => page),
+  );
+
+  /** Where it goes: the open chat the owner was in last, or the session's first. */
   function chatOf(page: string) {
     const session = state.page(page)?.sessionId;
     if (session === undefined) return undefined;
-    const last = state.thread(lastChats.get(session) ?? "");
-    if (last !== undefined) return last;
-    const first = state.tabs().find((tab) => tab.kind === "chat");
-    return first?.kind === "chat" ? state.thread(first.id) : undefined;
+    const chats = state.tabs().flatMap((tab) => (tab.kind === "chat" ? [tab.id] : []));
+    const id = chats.find((chat) => chat === lastChats.get(session)) ?? chats[0];
+    return id === undefined ? undefined : state.thread(id);
   }
 
   const hold = (page: string, thing?: Thing) => {
     if (thing !== undefined) pages.takeKeyboard();
     setThings((all) => ({ ...all, [page]: thing }));
   };
-  const addressOf = (page: string) => shownAddress(pages.of(page)?.url ?? "");
+  /** Stands outside what is marked as the page's, so without the parts a page can write at will. */
+  const addressOf = (page: string) => cut(shownAddress((pages.of(page)?.url ?? "").split(/[?#]/, 1)[0]!), MOST_ADDRESS);
+
+  function scaleOf(page: string, { width, height }: { width: number; height: number }) {
+    const density = tools.screenOf(page)?.density ?? devicePixelRatio;
+    return Math.min(1, MOST_PIXELS / (Math.max(width, height) * density));
+  }
 
   async function shoot(page: string, clip?: { x: number; y: number; width: number; height: number }) {
     const shot = (await shell.tool(page, "Page.captureScreenshot", {
       format: "jpeg",
       quality: 85,
-      ...(clip === undefined ? { optimizeForSpeed: true } : { clip: { ...clip, scale: 1 } }),
+      ...(clip === undefined ? { optimizeForSpeed: true } : { clip: { ...clip, scale: scaleOf(page, clip) } }),
     })) as { data?: string };
     if (!shot.data) throw new Error("The page gave no picture.");
     return shot.data;
@@ -117,15 +151,15 @@ export function createSending(
       functionDeclaration: DESCRIBE,
       returnByValue: true,
     })) as { result: RemoteObject };
-    const found = result.value as Described;
+    const found = checked(result.value as Record<keyof Described, unknown>);
     const { x, y, width, height } = found;
     const around = {
       x: Math.max(0, x - AROUND),
       y: Math.max(0, y - AROUND),
-      width: width + 2 * AROUND,
-      height: height + 2 * AROUND,
+      width: Math.min(width + 2 * AROUND, MOST_PIXELS),
+      height: Math.min(height + 2 * AROUND, MOST_PIXELS),
     };
-    const picture = width > 0 && height > 0 ? await shoot(page, around).catch(() => undefined) : undefined;
+    const picture = width > 0 && height > 0 && !found.framed ? await shoot(page, around).catch(() => undefined) : undefined;
     hold(page, {
       icon: "pick",
       title: plain(found.name),
@@ -192,7 +226,8 @@ export function createSending(
         const chat = chatOf(page);
         if (thing === undefined || sending()) return;
         if (chat === undefined) throw new Error("This session has no open chat.");
-        const own = (words()[page] ?? "").trim();
+        const typed = words()[page] ?? "";
+        const own = typed.trim();
         const images: ImageInput[] = thing.picture === undefined ? [] : [{ media_type: "image/jpeg", data_base64: thing.picture }];
         setSending(true);
         try {
@@ -205,7 +240,7 @@ export function createSending(
         } finally {
           setSending(false);
         }
-        setWords(({ [page]: _, ...rest }) => rest);
+        if (words()[page] === typed) setWords(({ [page]: _, ...rest }) => rest);
         if (things()[page] === thing) hold(page);
         if (pages.front() === page) pages.focusFront();
       }),

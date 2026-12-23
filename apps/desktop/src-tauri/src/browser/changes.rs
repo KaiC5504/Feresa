@@ -21,6 +21,8 @@ pub struct Files {
     read: HashMap<PathBuf, Option<Stamp>>,
     /// What had changed when last looked, which may still be half written.
     before: Vec<(PathBuf, Option<Stamp>)>,
+    /// Of the document that is being left, until the next one is there.
+    left: Option<HashMap<PathBuf, Option<Stamp>>>,
 }
 
 impl Files {
@@ -38,13 +40,25 @@ impl Files {
         self.read.keys().cloned().collect()
     }
 
-    pub fn forget(&mut self) {
-        *self = Self::default();
+    pub fn leave(&mut self) {
+        let read = std::mem::take(&mut self.read);
+        self.before.clear();
+        self.left.get_or_insert(read);
     }
 
-    /// Once for each change, when the file stood still between two looks. While the page `waits`
-    /// the change is kept for later.
-    pub fn have_changed(&mut self, found: &[(PathBuf, Option<Stamp>)], waits: bool) -> bool {
+    pub fn arrive(&mut self) {
+        self.left = None;
+    }
+
+    /// The way elsewhere ended, and when nothing took the page over, as with a download, it stayed.
+    pub fn stay(&mut self) {
+        if let Some(left) = self.left.take() {
+            self.read = left;
+        }
+    }
+
+    /// Whether a file changed and stood still between two looks: until `take_changes`.
+    pub fn have_changed(&mut self, found: &[(PathBuf, Option<Stamp>)]) -> bool {
         let changed: Vec<_> = found
             .iter()
             .filter(|(path, stamp)| self.read.get(path).is_some_and(|read| read != stamp))
@@ -56,11 +70,15 @@ impl Files {
             .all(|(path, stamp)| stamp.is_some() || self.read[path].is_none());
         let stands = !changed.is_empty() && is_whole && changed == self.before;
         self.before = changed;
-        if !stands || waits {
-            return false;
-        }
-        self.read.extend(std::mem::take(&mut self.before));
-        true
+        stands
+    }
+
+    /// The page is about to show them. False when it did already.
+    pub fn take_changes(&mut self) -> bool {
+        let changes = std::mem::take(&mut self.before);
+        let is_new = !changes.is_empty();
+        self.read.extend(changes);
+        is_new
     }
 }
 
@@ -78,20 +96,35 @@ mod tests {
         let look = |stamp| [(PathBuf::from("a.css"), stamp)];
         let mut files = Files::default();
         files.read("a.css".into(), at(1, 10));
-        assert!(!files.have_changed(&look(at(1, 10)), false));
+        assert!(!files.have_changed(&look(at(1, 10))));
 
-        assert!(!files.have_changed(&look(at(2, 0)), false), "half written");
-        assert!(!files.have_changed(&look(at(2, 12)), false));
-        assert!(
-            !files.have_changed(&look(at(2, 12)), true),
-            "the page waits"
-        );
-        assert!(files.have_changed(&look(at(2, 12)), false));
-        assert!(!files.have_changed(&look(at(2, 12)), false), "only once");
+        assert!(!files.have_changed(&look(at(2, 0))), "half written");
+        assert!(!files.have_changed(&look(at(2, 12))));
+        assert!(files.have_changed(&look(at(2, 12))));
+        assert!(files.have_changed(&look(at(2, 12))), "the page waits");
+        assert!(files.take_changes() && !files.take_changes(), "only once");
+        assert!(!files.have_changed(&look(at(2, 12))));
 
-        assert!(!files.have_changed(&look(None), false));
-        assert!(!files.have_changed(&look(None), false), "taken away");
-        assert!(!files.have_changed(&look(at(3, 12)), false));
-        assert!(files.have_changed(&look(at(3, 12)), false));
+        assert!(!files.have_changed(&look(None)));
+        assert!(!files.have_changed(&look(None)), "taken away");
+        assert!(!files.have_changed(&look(at(3, 12))));
+        assert!(files.have_changed(&look(at(3, 12))));
+    }
+
+    #[test]
+    fn a_way_elsewhere_that_ends_in_a_download_keeps_the_pages_files() {
+        let mut files = Files::default();
+        files.read("a.html".into(), None);
+        files.leave();
+        files.leave();
+        assert!(files.is_empty());
+        files.stay();
+        assert_eq!(files.paths(), [PathBuf::from("a.html")]);
+
+        files.leave();
+        files.read("b.html".into(), None);
+        files.arrive();
+        files.stay();
+        assert_eq!(files.paths(), [PathBuf::from("b.html")]);
     }
 }

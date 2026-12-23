@@ -90,12 +90,15 @@ pub struct Tools {
     pub screen: Option<Screen>,
     /// The screen the window has now, and how much smaller it is drawn.
     pub drawn: Option<(Screen, f64)>,
+    /// The owner's next click there picks an element.
+    pub picks: bool,
 }
 
 impl Tools {
     pub fn lose_view(&mut self) {
         self.is_heard = false;
         self.drawn = None;
+        self.picks = false;
     }
 }
 
@@ -117,6 +120,12 @@ pub fn browser_tool(app: AppHandle, id: String, method: String, params: Value) -
         return Answer::new(async move { Err(format!("{method} is not one of the tools.")) });
     }
     let asked = ask(&app, move |pages, reply| {
+        if method == "Overlay.setInspectMode"
+            && let Some(page) = pages.page(&id)
+        {
+            page.tools.picks = params["mode"] != "none";
+            page.set_mouse();
+        }
         if let Some(core) = pages.core(&id) {
             cdp::call(&core, &method, params, move |answer| reply.send(answer));
         }
@@ -223,9 +232,15 @@ pub fn draw(core: &ICoreWebView2, screen: Option<(Screen, f64)>) {
         "Emulation.setTouchEmulationEnabled",
         json!({ "enabled": touch }),
     );
-    call(
+}
+
+pub fn mouse_is_touch(core: &ICoreWebView2, on: bool) {
+    let configuration = if on { "mobile" } else { "desktop" };
+    cdp::call(
+        core,
         "Emulation.setEmitTouchEventsForMouse",
-        json!({ "enabled": touch, "configuration": if touch { "mobile" } else { "desktop" } }),
+        json!({ "enabled": on, "configuration": configuration }),
+        |_| (),
     );
 }
 

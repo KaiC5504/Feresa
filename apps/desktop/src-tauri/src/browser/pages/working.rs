@@ -40,6 +40,7 @@ impl Pages {
         if !std::mem::replace(&mut page.work.is_heard, true) {
             hear(&core, &page.name);
         }
+        page.set_mouse();
         // The owner's tools have it on already, and keep what comes.
         let is_told = page.tools.level == Level::All;
         for (method, params) in [
@@ -74,6 +75,7 @@ impl Pages {
         let is_told = page.tools.level == Level::All;
         if let Some(core) = page.core() {
             call_hand(&core, page.work.next_ref, "rest()", |_| ());
+            page.set_mouse();
             for (method, params) in [
                 ("Page.stopScreencast", json!({})),
                 (

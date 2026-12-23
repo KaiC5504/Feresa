@@ -27,6 +27,16 @@ fn set_level(real: &Real, level: Level) {
     browser_tools(real.app.clone(), "tools".into(), level);
 }
 
+fn click(real: &Real, x: f64, y: f64) {
+    for kind in ["mouseMoved", "mousePressed", "mouseReleased"] {
+        let button = if kind == "mouseMoved" { "none" } else { "left" };
+        let at = json!({ "type": kind, "x": x, "y": y, "button": button, "clickCount": 1 });
+        real.cdp(Some("tools"), "Input.dispatchMouseEvent", at)
+            .unwrap();
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
 pub fn beside_a_page(real: &Real) {
     let area = Rounded {
         x: 0.0,
@@ -110,13 +120,7 @@ pub fn beside_a_page(real: &Real) {
     step("an element is picked by a click");
     let mode = json!({ "mode": "searchForNode", "highlightConfig": { "showInfo": true } });
     ask_page(real, "Overlay.setInspectMode", mode).unwrap();
-    for kind in ["mouseMoved", "mousePressed", "mouseReleased"] {
-        let button = if kind == "mouseMoved" { "none" } else { "left" };
-        let at = json!({ "type": kind, "x": 60, "y": 40, "button": button, "clickCount": 1 });
-        real.cdp(Some("tools"), "Input.dispatchMouseEvent", at)
-            .unwrap();
-        thread::sleep(Duration::from_millis(100));
-    }
+    click(real, 60.0, 40.0);
     let picked = real.wait("the element", || {
         heard(real, "Overlay.inspectNodeRequested").pop()
     });
@@ -144,6 +148,41 @@ pub fn beside_a_page(real: &Real) {
             .starts_with("390,844,3,true,")
             .then_some(())
     });
+
+    step("Claude clicks what it means to on a page that is drawn smaller");
+    let button = "document.body.innerHTML = '<button style=\"position:fixed;left:330px;top:760px;width:30px;height:30px\">Far</button>'; \
+        document.querySelector('button').onclick = () => document.body.append('hit'); 1";
+    real.run("tools", button, false);
+    let claude = |task: Value| {
+        let task = serde_json::from_value(task).unwrap();
+        let used = super::super::claude::browser_use(real.app.clone(), "tools".into(), task);
+        serde_json::to_value(block_on(used).unwrap()).unwrap()["text"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let read = claude(json!({ "tool": "read" }));
+    let end = read.find(" button \"Far\"").expect(&read);
+    let at = &read[read[..end].rfind('[').unwrap() + 1..end];
+    claude(json!({ "tool": "act", "action": "click", "at": at }));
+    let body = real.run("tools", "document.body.textContent", false);
+    assert_eq!(body, "Farhit");
+    super::super::claude::browser_rest(real.app.clone(), "tools".into());
+
+    step("an element is picked there too");
+    let known = heard(real, "Overlay.inspectNodeRequested").len();
+    let mode = json!({ "mode": "searchForNode", "highlightConfig": {} });
+    ask_page(real, "Overlay.setInspectMode", mode).unwrap();
+    click(real, 345.0 * 0.75, 775.0 * 0.75);
+    let picked = real.wait("the element on the phone's page", || {
+        let mut all = heard(real, "Overlay.inspectNodeRequested");
+        (all.len() > known).then(|| all.pop()).flatten()
+    });
+    let node = json!({ "backendNodeId": picked["backendNodeId"] });
+    let node = ask_page(real, "DOM.resolveNode", node).unwrap();
+    assert_eq!(node["object"]["description"], "button");
+    let off = json!({ "mode": "none", "highlightConfig": {} });
+    ask_page(real, "Overlay.setInspectMode", off).unwrap();
     real.open("tools", &real.web("feresa-test.localhost", "/long"));
     assert_eq!(real.run("tools", screen, false), "390,844,3,true,true");
     browser_screen(real.app.clone(), "tools".into(), None);
@@ -186,9 +225,7 @@ pub fn beside_a_page(real: &Real) {
     real.run("tools", "globalThis.before = true; field.focus()", false);
     let typed = json!({ "text": "kept" });
     real.cdp(Some("tools"), "Input.insertText", typed).unwrap();
-    real.until("tools", "holds what was typed", |state| {
-        state["holds"] == "typed"
-    });
+    // At once, before the page is known to hold it.
     fs::write(&page, "<!doctype html><title>Three</title>").unwrap();
     thread::sleep(Duration::from_millis(1500));
     assert_eq!(real.run("tools", "field.value", false), "kept");

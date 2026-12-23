@@ -396,7 +396,7 @@ impl Pages {
     ) {
         if let Some(page) = self.pages.get_mut(id) {
             if !is_frames && !page.is_at(address) {
-                page.files.forget();
+                page.files.leave();
             }
             page.went(navigation, address, posted, is_frames);
         }
@@ -406,6 +406,7 @@ impl Pages {
         self.end_asks(id);
         if let Some(page) = self.pages.get_mut(id) {
             page.content_loading(is_error_page);
+            page.files.arrive();
         }
         self.zoom_for_site(id);
     }
@@ -419,11 +420,15 @@ impl Pages {
     pub fn navigation_ended(&mut self, id: &str, navigation: u64) {
         if let Some(page) = self.pages.get_mut(id)
             && page.navigation_ended(navigation)
-            && !page.is_blank()
-            && let (Some(down), Some(core)) = (page.scroll_to.take(), page.core())
         {
-            watch::scroll_to(&core, down);
+            page.files.stay();
+            if !page.is_blank()
+                && let (Some(down), Some(core)) = (page.scroll_to.take(), page.core())
+            {
+                watch::scroll_to(&core, down);
+            }
         }
+        self.watch_files();
         self.refresh(id);
     }
 

@@ -123,7 +123,7 @@ export interface BrowserShell {
   picture(id: string | null): Promise<void>;
   /** Lasts until it is changed, through every page the tab shows. */
   tools(id: string, level: ToolLevel): Promise<void>;
-  /** Asks the page by the DevTools protocol. Only what the tools need gets through, and no cookie's value comes back. */
+  /** Asks the page by the DevTools protocol. Only what the tools need gets through. */
   tool(id: string, method: string, params: Record<string, unknown>): Promise<unknown>;
   /** Shows the page as on this screen, drawn as large as its area; null is the window's own. */
   screen(id: string, screen: Screen | null): Promise<void>;

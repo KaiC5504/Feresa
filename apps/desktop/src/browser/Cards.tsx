@@ -324,6 +324,7 @@ function SendCard(props: { thing: Thing; page: string; hold: Hold; browsing: Bro
           rows="1"
           aria-label="Message to Claude"
           placeholder="What should Claude do with it?"
+          readOnly={sending().sending()}
           value={sending().words(props.page)}
           onInput={() => {
             sending().setWords(props.page, box.value);

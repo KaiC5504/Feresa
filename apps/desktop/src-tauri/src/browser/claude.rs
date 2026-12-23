@@ -611,10 +611,14 @@ impl Hand {
 
     async fn mouse(&self, kind: &str, spot: &Spot, buttons: u32) -> Result<(), String> {
         let is_press = kind != "mouseMoved";
+        // A phone's page can be drawn smaller, and the browser takes the place on the drawing.
+        let scale = self
+            .with(|page| page.tools.drawn.map_or(1.0, |(_, scale)| scale))
+            .await?;
         let event = json!({
             "type": kind,
-            "x": spot.x,
-            "y": spot.y,
+            "x": spot.x * scale,
+            "y": spot.y * scale,
             "button": if is_press { "left" } else { "none" },
             "buttons": buttons,
             "clickCount": u32::from(is_press),
