@@ -13,6 +13,7 @@ pub mod drafts;
 pub mod events;
 mod finish;
 mod git;
+mod git_bash;
 pub mod github;
 mod guard;
 mod handlers;
@@ -139,6 +140,8 @@ pub struct CoreConfig {
     pub load_source: Option<Arc<dyn LoadSource>>,
     /// Holds a folder for each session's temporary files.
     pub session_temps: PathBuf,
+    /// Asked where `/tmp` is; `None` is the installed Git's.
+    pub git_bash: Option<PathBuf>,
 }
 
 impl CoreConfig {
@@ -184,6 +187,7 @@ impl CoreConfig {
             apple_push: None,
             load_source: None,
             session_temps,
+            git_bash: None,
         }
     }
 

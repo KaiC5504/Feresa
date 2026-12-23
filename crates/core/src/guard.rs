@@ -90,6 +90,9 @@ struct Protected {
     branches: Vec<String>,
     /// What `$TEMP` is for the session's commands.
     temp: Option<PathBuf>,
+    /// What `$TMP` is for them, and `/tmp` in Git Bash: the usual folder, which holds the
+    /// sessions' own ones.
+    tmp: PathBuf,
     /// The folders the command would have deleted whole, each by its name.
     wanted: RefCell<Vec<PathBuf>>,
     instead: Instead,
@@ -171,6 +174,7 @@ impl Protected {
             own,
             branches,
             temp,
+            tmp: std::env::temp_dir(),
             wanted: RefCell::default(),
             instead,
         })
@@ -235,6 +239,7 @@ pub(crate) fn worktrees_added(
     }
     let nothing = Protected {
         temp,
+        tmp: std::env::temp_dir(),
         ..Protected::default()
     };
     Reader::new(shell, cwd, &nothing).adds(&split(command, shell))
@@ -276,6 +281,7 @@ mod tests {
             ],
             branches: vec!["issue-8".into(), "feat/x".into()],
             temp: Some(r"Q:\temps\aaa".into()),
+            tmp: r"Q:\".into(),
             ..Protected::default()
         }
     }
@@ -328,6 +334,12 @@ mod tests {
             "rm -rf /tmp",
             "rm -rf /tmp/*",
             "cd /tmp && rm -rf *",
+            "rm -rf /tmp/temps",
+            "rm -rf /tmp/temps/*",
+            "rm -rf /tmp/temps/bbb/x",
+            "cd /tmp/temps && rm -rf bbb",
+            "rm -rf \"$TMP\"/*",
+            "rm -rf \"$TMP/temps\"",
             "rm -rf /q/temps/*",
             "rm -f ../../../app/README.md",
             "rm -rf /q/Repos/app/.git/worktrees/issue-8",
@@ -445,8 +457,9 @@ mod tests {
             "grep -rn 'rm -rf' ../issue-8",
             "git commit -m \"rm -rf ../issue-8\"",
             "cat > a.md <<'EOF'\nrm -rf ../issue-8\nEOF",
-            "rm -rf \"$TEMP/x\" \"$TMP\"/claude/one/scratchpad",
-            "rm -rf /tmp/x /tmp/x/*",
+            "rm -rf \"$TEMP/x\" \"$TEMP\"/claude/one/scratchpad",
+            "rm -rf /tmp/x /tmp/x/* \"$TMP/x\"",
+            "rm -rf /tmp/temps/aaa/x",
             "cd /tmp && rm -rf x",
             "rm -rf \"$UNKNOWN\"",
             "rm -rf \"$UNKNOWN/target\"",
