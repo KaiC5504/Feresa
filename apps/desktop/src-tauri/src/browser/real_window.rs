@@ -8,6 +8,7 @@ mod listener;
 mod saves;
 mod started;
 mod strain;
+mod tools;
 
 use std::fs;
 use std::io::{Read, Write};
@@ -162,7 +163,7 @@ impl Real {
     }
 
     pub fn place(&self, page: Option<&str>, area: Rounded) {
-        browser_place(self.app.clone(), page.map(Into::into), Some(area));
+        browser_place(self.app.clone(), page.map(Into::into), Some(area.into()));
         self.on_main(|_| ());
     }
 
@@ -434,6 +435,7 @@ pub fn in_a_real_window(
         ASK_GONE_EVENT,
         DOWNLOAD_EVENT,
         PICTURE_EVENT,
+        TOOL_EVENT,
     ] {
         let told = told.clone();
         app.listen_any(event, move |payload| {
@@ -493,6 +495,7 @@ fn every_step(real: &Real, folder: &Path) {
             ("holds", what_an_update_waits_for),
             ("zoom", zoom_find_and_scroll),
             ("claude", claude::works_in_pages),
+            ("tools", tools::beside_a_page),
         ],
         &strain::STEPS,
         &[("sign-ins", sign_ins_last), ("dies", pages_that_die)],

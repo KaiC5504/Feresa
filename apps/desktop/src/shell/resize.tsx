@@ -5,7 +5,7 @@ const KEY_STEP = 16;
 
 /**
  * A width the owner drags from one edge, kept in localStorage: the sidebar's right edge, the
- * right panel's left edge. Double-click puts it back; the arrow keys move the edge in steps.
+ * right panel's left edge. From a top edge it is a height. Double-click puts it back; the arrow keys move the edge in steps.
  */
 export function createResizable(options: {
   key: string;
@@ -13,10 +13,12 @@ export function createResizable(options: {
   max: number;
   initial: number;
   /** The side the edge sits on, so dragging or pressing toward the outside makes it wider. */
-  edge: "right" | "left";
+  edge: "right" | "left" | "top";
 }) {
   const clamp = (width: number) => Math.min(options.max, Math.max(options.min, Math.round(width)));
   const outward = options.edge === "right" ? 1 : -1;
+  const upright = options.edge !== "top";
+  const along = (event: PointerEvent) => (upright ? event.clientX : event.clientY);
 
   function stored() {
     let value = 0;
@@ -29,7 +31,7 @@ export function createResizable(options: {
   }
 
   const [width, setWidth] = createSignal(stored());
-  const [drag, setDrag] = createSignal<{ fromX: number; fromWidth: number }>();
+  const [drag, setDrag] = createSignal<{ from: number; fromWidth: number }>();
 
   function remember() {
     try {
@@ -40,7 +42,8 @@ export function createResizable(options: {
   }
 
   function onKeyDown(event: KeyboardEvent) {
-    const step = event.key === "ArrowRight" ? KEY_STEP : event.key === "ArrowLeft" ? -KEY_STEP : 0;
+    const [back, on] = upright ? ["ArrowLeft", "ArrowRight"] : ["ArrowUp", "ArrowDown"];
+    const step = event.key === on ? KEY_STEP : event.key === back ? -KEY_STEP : 0;
     if (step === 0) return;
     event.preventDefault();
     setWidth((now) => clamp(now + step * outward));
@@ -54,7 +57,7 @@ export function createResizable(options: {
         role="separator"
         tabindex="0"
         aria-label={props.label}
-        aria-orientation="vertical"
+        aria-orientation={upright ? "vertical" : "horizontal"}
         aria-valuemin={options.min}
         aria-valuemax={options.max}
         aria-valuenow={width()}
@@ -64,11 +67,11 @@ export function createResizable(options: {
           // Keeps the drag from selecting text beside the edge.
           event.preventDefault();
           event.currentTarget.setPointerCapture(event.pointerId);
-          setDrag({ fromX: event.clientX, fromWidth: width() });
+          setDrag({ from: along(event), fromWidth: width() });
         }}
         onPointerMove={(event) => {
-          const from = drag();
-          if (from !== undefined) setWidth(clamp(from.fromWidth + (event.clientX - from.fromX) * outward));
+          const start = drag();
+          if (start !== undefined) setWidth(clamp(start.fromWidth + (along(event) - start.from) * outward));
         }}
         onLostPointerCapture={() => {
           if (drag() === undefined) return;

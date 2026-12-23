@@ -436,7 +436,10 @@ fn main() {
             browser::claude::browser_address,
             browser::claude::browser_use,
             browser::claude::browser_rest,
-            browser::claude::browser_picture
+            browser::claude::browser_picture,
+            browser::tools::browser_tools,
+            browser::tools::browser_tool,
+            browser::tools::browser_screen
         ])
         // The shell lives on in the tray so it can show notifications; Quit is in the tray menu.
         .on_window_event(|window, event| match event {

@@ -305,12 +305,13 @@ describe("page tabs", () => {
     app.press("ArrowLeft", { ctrl: false, alt: true });
     app.press("F12", { ctrl: false });
     await settle();
-    expect(app.calls("act").map((call) => call[2])).toEqual(["reload", "reload", "back", "devtools"]);
+    expect(app.calls("act").map((call) => call[2])).toEqual(["reload", "reload", "back"]);
+    expect(app.getByRole("region", { name: "Developer tools" })).toBeTruthy();
 
     fireEvent.click(app.getByRole("tab", { name: "Codex" }));
     app.press("F5", { ctrl: false });
     await settle();
-    expect(app.calls("act")).toHaveLength(4);
+    expect(app.calls("act")).toHaveLength(3);
   });
 
   it("typing_an_address_is_not_overwritten_while_the_page_loads", async () => {

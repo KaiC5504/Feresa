@@ -37,7 +37,16 @@ export type IconName =
   | "clipboard"
   | "program"
   | "phone"
-  | "key";
+  | "key"
+  | "tablet"
+  | "turn"
+  | "send"
+  | "picture"
+  | "pick"
+  | "alert"
+  | "clear"
+  | "dock-right"
+  | "dock-bottom";
 
 const paths: Record<IconName, string> = {
   plus: "M12 5v14M5 12h14",
@@ -76,6 +85,15 @@ const paths: Record<IconName, string> = {
   program: "M11 5H5v14h14v-6M14 4h6v6M20 4l-9 9",
   globe: "M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM4 12h16M12 4c5 5 5 11 0 16M12 4c-5 5-5 11 0 16",
   phone: "M8 3h8a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM11 18h2",
+  tablet: "M6 3h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM11 18h2",
+  turn: "M4 9a8 8 0 0 1 14-3l2 2M20 4v4h-4M20 15a8 8 0 0 1-14 3l-2-2M4 20v-4h4",
+  send: "M5 5h14v10H11l-4 4v-4H5z",
+  picture: "M4 6h16v12H4zM4 15l4-4 4 4 3-3 5 5",
+  pick: "M5 5l5 14 2.5-6.5L19 10z",
+  alert: "M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM12 8v5M12 16v.1",
+  clear: "M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM6.5 6.5l11 11",
+  "dock-right": "M4 5h16v14H4zM14 5v14",
+  "dock-bottom": "M4 5h16v14H4zM4 14h16",
   key: "M13 8.5a4.5 4.5 0 1 0-9 0 4.5 4.5 0 0 0 9 0zM11.7 11.7 20 20M16.5 16.5 14 19",
 };
 

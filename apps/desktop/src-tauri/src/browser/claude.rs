@@ -15,6 +15,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2;
 
 use super::answer::Answer;
 use super::page::Page;
+use super::tools::Level;
 use super::{CLOSED, PageAction, address, ask, cdp, pages, watch};
 pub use work::{Work, short};
 
@@ -610,10 +611,14 @@ impl Hand {
 
     async fn mouse(&self, kind: &str, spot: &Spot, buttons: u32) -> Result<(), String> {
         let is_press = kind != "mouseMoved";
+        // A phone's page can be drawn smaller, and the browser takes the place on the drawing.
+        let scale = self
+            .with(|page| page.tools.drawn.map_or(1.0, |(_, scale)| scale))
+            .await?;
         let event = json!({
             "type": kind,
-            "x": spot.x,
-            "y": spot.y,
+            "x": spot.x * scale,
+            "y": spot.y * scale,
             "button": if is_press { "left" } else { "none" },
             "buttons": buttons,
             "clickCount": u32::from(is_press),
@@ -805,14 +810,31 @@ impl Hand {
     async fn log(&self) -> Result<Used, String> {
         self.with(|page| page.work.forget_words()).await?;
         // The browser keeps the messages and tells them all again to who starts to listen. A page
-        // can notice a listener, so nobody listens for longer than this.
-        for method in ["Runtime.enable", "Log.enable"] {
+        // can notice a listener, so nobody listens for longer than this unless the owner does.
+        let id = self.id.clone();
+        let is_open = ask(&self.app, move |pages, reply| {
+            let page = pages.page(&id);
+            let is_open = page.is_some_and(|page| page.tools.level != Level::Off);
+            if is_open {
+                pages.console_again(&id);
+            }
+            reply.send(is_open);
+        });
+        let is_open = is_open.await?;
+        for method in [
+            "Runtime.disable",
+            "Log.disable",
+            "Runtime.enable",
+            "Log.enable",
+        ] {
             self.cdp(method, json!({})).await?;
         }
         let earlier = self.hand("requests()".into()).await.unwrap_or_default();
         let log = self.with(move |page| page.work.log(&earlier)).await?;
-        for method in ["Runtime.disable", "Log.disable"] {
-            let _ = self.cdp(method, json!({})).await;
+        if !is_open {
+            for method in ["Runtime.disable", "Log.disable"] {
+                let _ = self.cdp(method, json!({})).await;
+            }
         }
         Ok(format!("{}\n{}", self.head().await?, short(&log, READS as usize)).into())
     }

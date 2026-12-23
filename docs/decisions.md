@@ -298,19 +298,16 @@ Attach, Add project folder and the browser's Open file (§19) open Feresa's own 
 
 The owner checks dev servers, local pages and some everyday sites without leaving Feresa: "Dev browser, but sometimes because I do uses it for some stuff so need to make sure cookies are saved and imported", and "importantly need to be able to display local HTML file". It does not replace Chrome: no extensions, no password manager, no sync. It is built in four pieces.
 
-**In the app: browser tabs and Claude's use of them**, as below. **Not in the app yet**, each its own later piece of #37:
-
-- **Cookies from Chrome.** Cookies "are saved and imported": saving is built, importing is not. It will be Feresa's own small Chrome extension.
-- **Developer tools inside Feresa.** `F12` opens WebView2's own window until then.
+**In the app: browser tabs, Claude's use of them, and developer tools**, as below. **Not in the app yet**, its own later piece of #37: **cookies from Chrome**. Cookies "are saved and imported": saving is built, importing is not. It will be Feresa's own small Chrome extension.
 
 **What it is made of**: "A. dont use outsiders stuff. We make ours and only ours because that is the most matches for my whole system." Pages are WebView2, the engine Feresa's window already runs on, made by Feresa itself (`src-tauri/src/browser`), with no ready-made browser tool and no debugging port. A page gets no script bridge and no host objects, so it cannot reach Feresa's commands. Its data is in `browser` in the data folder, apart from the interface's own and shared by every session and project.
 
 **The look**, picked from two rounds of samples:
 
-- **The tab**: the page fills the island under one row with Back, Forward, Reload (Stop while loading), the address, the bookmark star and a menu: Find, Zoom, History, Bookmarks, Downloads, Open file, Clear cookies, Developer tools. Its bottom corners follow the island's.
+- **The tab**: the page fills the island under one row with Back, Forward, Reload (Stop while loading), the address, the bookmark star, Send to chat, Screen size, Developer tools and a menu: Find, Zoom, History, Bookmarks, Downloads, Open file, Clear cookies, Developer tools. Its bottom corners follow the island's.
 - **New page, "Your work first"**: "On this PC" on top, up to three cards of the owner's own pages (this PC's servers and HTML files), each with a picture of the page; under them Bookmarks and Recent sites, up to eight each. The address row has the focus, and there is no second box.
 - **History, Bookmarks and Downloads, a small pop-up** at the menu button, over the page, with a search and the newest first.
-- **Questions, downloads and Find, a card in the top right corner**. The page does not move. Find is on top, then questions, then downloads, three of each at most. A card takes no press for half a second after it comes or moves, so a click meant for something else answers nothing. A finished download's card goes after 6 s.
+- **Questions, downloads and Find, a card in the top right corner**. The page does not move. What is sent to the chat is on top, then Find, then questions, then downloads, three of each at most. A card takes no press for half a second after it comes or moves, so a click meant for something else answers nothing. A finished download's card goes after 6 s.
 
 **Behaviour**:
 
@@ -337,7 +334,20 @@ The owner checks dev servers, local pages and some everyday sites without leavin
 - **Limits**: a script sees the page's elements but not the page's own variables, and what is inside a frame from another site can only be clicked by its place in a picture.
 - An update waits while Claude uses a page (§14).
 
-**Sign-ins**: every cookie lasts through restarts and updates, also those a site means to end with the browser. Feresa keeps these in `browser\sign-ins.bin`, encrypted for the owner's Windows account, within 5 seconds of a change. When that file cannot be read, Feresa says once that some sites may ask to sign in again and goes on. The second copy is in §13. No cookie's value is logged, shown or given to the interface. **Clear cookies** asks first, for this site or all sites, and clears cookies only: a site that keeps its sign-in in its own storage stays signed in.
+**Developer tools, "Feresa's own, simpler"**: picked from samples, over Edge's own tools docked in Feresa. `F12`, the `<>` button or the menu opens them at the page's right; a button moves them under it, and their edge can be dragged. The side and both sizes are remembered. "Open Edge's tools" in their corner opens WebView2's own window, for breakpoints, performance and storage.
+
+- **Elements**: the page as a tree. What is pointed at lights up in the page, and what is selected shows its CSS rules, with what is overridden struck through. Text, attributes and CSS values can be changed to try something out; nothing is written to a file.
+- **Console**: messages and errors with file and line, a filter, values that open, and a line that runs JavaScript.
+- **Network**: every request since the tools were opened or the page was loaded, with status, type, size and time; one that is picked shows its headers and response. The value of a cookie is hidden in the headers; a response, and JavaScript the owner runs, show what they hold.
+- **Who is listened to**: a page's console is followed without the tools only on the owner's own pages (this PC's servers and local files), as another site can notice it. Elsewhere it starts with the tools, or with the first picked element or console errors, and ends when the tab goes to another site.
+
+**Screen size, one button** with Fit, Phone (390 × 844), Tablet (820 × 1180) and Turn, picked from samples. The page gets touch and the device's pixel density, and is scaled down to fit. It holds for that tab until Feresa closes.
+
+**Send to chat, one button** with Picture of the page, Pick an element and Console errors, and a red count of the errors. "Write on the page": a card on the page takes the owner's words and sends them to the chat of the session they were in last, and they stay on the page. An element goes with its HTML, its main styles and a picture. What comes from the page is marked as the page's words, not the owner's.
+
+**Local files reload by themselves** within about a second of a change to the page or to a file it loaded (CSS, scripts, pictures), and stay where they were scrolled to. A page with typed text in it, or one Claude is working in, is left alone.
+
+**Sign-ins**: every cookie lasts through restarts and updates, also those a site means to end with the browser. Feresa keeps these in `browser\sign-ins.bin`, encrypted for the owner's Windows account, within 5 seconds of a change. When that file cannot be read, Feresa says once that some sites may ask to sign in again and goes on. The second copy is in §13. No cookie's value is logged or shown, nor given to the interface but in a response or by a script the owner looks at in the developer tools. **Clear cookies** asks first, for this site or all sites, and clears cookies only: a site that keeps its sign-in in its own storage stays signed in.
 
 **Downloads**: "make sure to use the good speed", like the downloaders "where they speed up downloads". They go to the Downloads folder without a question and never over another file; the card and the list have the progress, the speed, Pause, Resume, Cancel, Open and Show in folder.
 
