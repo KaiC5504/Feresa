@@ -34,7 +34,7 @@ export function themeTooltips(): () => void {
   };
 
   const show = () => {
-    if (owner === undefined || !owner.isConnected) return;
+    if (owner === undefined || !owner.isConnected || lifted.trim() === "") return;
     tip.textContent = lifted;
     const keys = owner.getAttribute("aria-keyshortcuts");
     if (keys !== null) {
@@ -47,8 +47,20 @@ export function themeTooltips(): () => void {
     place(owner);
   };
 
+  // A row that redraws sets its title again under the pointer, which would open the system box too.
+  const again = new MutationObserver(() => {
+    const title = owner?.getAttribute("title") ?? null;
+    if (owner === undefined || title === null) return;
+    owner.removeAttribute("title");
+    if (title === lifted) return;
+    lifted = title;
+    if (title.trim() === "") tip.hidden = true;
+    else if (!tip.hidden) show();
+  });
+
   const release = () => {
     clearTimeout(timer);
+    again.disconnect();
     if (owner !== undefined && !owner.hasAttribute("title")) owner.setAttribute("title", lifted);
     if (!tip.hidden) hiddenAt = performance.now();
     tip.hidden = true;
@@ -64,6 +76,7 @@ export function themeTooltips(): () => void {
     owner = target;
     lifted = title;
     target.removeAttribute("title");
+    again.observe(target, { attributeFilter: ["title"] });
     if (performance.now() - hiddenAt < WARM_MS) show();
     else timer = window.setTimeout(show, SHOW_MS);
   };
