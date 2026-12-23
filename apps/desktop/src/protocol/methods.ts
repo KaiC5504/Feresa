@@ -14,6 +14,7 @@ import type { Changes } from "./Changes";
 import type { ChangesDiffParams } from "./ChangesDiffParams";
 import type { ChangesDiscardParams } from "./ChangesDiscardParams";
 import type { ChangesListParams } from "./ChangesListParams";
+import type { ChatPrograms } from "./ChatPrograms";
 import type { ContextReport } from "./ContextReport";
 import type { DeleteCheck } from "./DeleteCheck";
 import type { DevicePairAddressParams } from "./DevicePairAddressParams";
@@ -84,6 +85,11 @@ import type { PhoneSetPushKeyParams } from "./PhoneSetPushKeyParams";
 import type { PhoneStatus } from "./PhoneStatus";
 import type { PlanAnswerParams } from "./PlanAnswerParams";
 import type { PrPreview } from "./PrPreview";
+import type { ProgramStopParams } from "./ProgramStopParams";
+import type { ProgramStopped } from "./ProgramStopped";
+import type { Programs } from "./Programs";
+import type { ProgramsListParams } from "./ProgramsListParams";
+import type { ProgramsWatchParams } from "./ProgramsWatchParams";
 import type { Project } from "./Project";
 import type { ProjectAddParams } from "./ProjectAddParams";
 import type { ProjectCommandsParams } from "./ProjectCommandsParams";
@@ -218,6 +224,9 @@ export interface Methods {
   "changes.diff": { params: ChangesDiffParams; result: FileDiff };
   "changes.discard": { params: ChangesDiscardParams; result: Empty };
   "load.watch": { params: LoadWatchParams; result: Load | null };
+  "programs.list": { params: ProgramsListParams; result: Programs };
+  "programs.watch": { params: ProgramsWatchParams; result: Empty };
+  "programs.stop": { params: ProgramStopParams; result: ProgramStopped };
   "core.shutdown": { params: Empty; result: Empty };
   "core.handover": { params: Empty; result: Empty };
   "core.taken_back": { params: Empty; result: TakenBack };
@@ -306,5 +315,6 @@ export interface Events {
   "move.changed": Move;
   "phone.changed": PhoneStatus;
   "load.changed": Load;
+  "programs.changed": ChatPrograms;
   "browser.asked": BrowserAsked;
 }

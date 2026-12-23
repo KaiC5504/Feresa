@@ -17,7 +17,7 @@ pub mod net;
 pub mod pairing;
 
 /// The version of what devices say to each other over a link.
-pub const LINK_VERSION: u32 = 3;
+pub const LINK_VERSION: u32 = 4;
 
 /// A device, by its public key. Written as 64 hex digits.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

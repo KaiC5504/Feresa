@@ -64,6 +64,7 @@ pub fn spec_from_args(args: &[String]) -> ThreadStart {
         continue_interrupted: false,
         mcp: None,
         temp: None,
+        sets_progress: false,
     }
 }
 

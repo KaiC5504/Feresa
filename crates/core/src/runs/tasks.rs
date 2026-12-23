@@ -7,17 +7,24 @@ use std::time::Duration;
 
 use feresa_protocol::{
     BusyDevice, Device, DeviceId, DeviceTask, DeviceTaskId, DeviceTaskState, DeviceTasks, Load,
-    OnDeviceTasks, ProgressUnit, RpcError, SessionId, TaskProgress,
+    OnDeviceTasks, Program, ProgramEnd, ProgramId, ProgramKind, ProgramLeft, ProgramStopped,
+    Programs, ProgressUnit, RpcError, SessionId, TaskProgress,
 };
-use tokio::sync::Notify;
-use tokio::time::{Instant, sleep, sleep_until};
+use futures_util::future::join_all;
+use tokio::runtime::Handle;
+use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use super::printed::Printed;
+use super::{Said, What};
 use crate::Core;
 use crate::events::{Conn, ConnId};
-use crate::router::conflict;
+use crate::router::{conflict, unavailable};
 use crate::store::now_ms;
 
+/// The other device waits up to ten seconds for a program to end.
+const STOPPING: Duration = Duration::from_secs(15);
+const LISTING: Duration = Duration::from_secs(5);
 /// A command can print thousands of lines a second.
 const EVERY: Duration = Duration::from_millis(500);
 
@@ -45,7 +52,52 @@ struct Entry {
     ended: Option<Instant>,
     /// The windows were told that it ended.
     end_told: bool,
-    stop: Arc<Notify>,
+    code: Option<i32>,
+    hold: Arc<Hold>,
+}
+
+/// Who ends a command before its own end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum By {
+    Owner,
+    Claude,
+    /// Nobody waits for it any more.
+    Left,
+}
+
+/// What reaches a command from outside while it is under way.
+#[derive(Default)]
+struct Hold {
+    by: Mutex<Option<By>>,
+    /// Hang up, without a word from the other device.
+    hang_up: Notify,
+    /// There once the command runs and answers.
+    asks: Mutex<Option<mpsc::Sender<Asked>>>,
+}
+
+impl Hold {
+    /// Only the first who ends it counts.
+    fn first(&self, by: By) {
+        let mut first = self.by.lock().unwrap_or_else(PoisonError::into_inner);
+        first.get_or_insert(by);
+    }
+
+    fn asks(&self) -> Option<mpsc::Sender<Asked>> {
+        let asks = self.asks.lock().unwrap_or_else(PoisonError::into_inner);
+        asks.clone()
+    }
+}
+
+/// Something for the other device to answer.
+pub(super) struct Asked {
+    pub what: What,
+    pub answer: oneshot::Sender<Said>,
+}
+
+async fn ask(asks: Option<mpsc::Sender<Asked>>, what: What, patience: Duration) -> Option<Said> {
+    let (answer, said) = oneshot::channel();
+    asks?.send(Asked { what, answer }).await.ok()?;
+    timeout(patience, said).await.ok()?.ok()
 }
 
 impl State {
@@ -109,14 +161,14 @@ impl Tasks {
         self.state().watchers.remove(&conn);
     }
 
-    pub fn begin(
+    pub(super) fn begin(
         self: &Arc<Self>,
         device: &Device,
         session_id: Option<SessionId>,
         command: &str,
     ) -> Shown {
         let id = DeviceTaskId(uuid::Uuid::now_v7().to_string());
-        let stop = Arc::new(Notify::new());
+        let hold = Arc::new(Hold::default());
         self.state().tasks.push(Entry {
             device: device.clone(),
             task: DeviceTask {
@@ -133,22 +185,148 @@ impl Tasks {
             printed: Printed::default(),
             ended: None,
             end_told: false,
-            stop: stop.clone(),
+            code: None,
+            hold: hold.clone(),
         });
         self.changed.notify_one();
         Shown {
             tasks: self.clone(),
             id,
-            stop,
+            hold,
         }
     }
 
-    pub fn stop(&self, id: &DeviceTaskId) -> Result<(), RpcError> {
-        let mut state = self.state();
-        let entry = state.entry(id).filter(|it| it.ended.is_none());
-        let entry = entry.ok_or_else(|| conflict("That command has ended already."))?;
-        entry.stop.notify_one();
-        Ok(())
+    /// Ends the command there with all it started, and says what the other device saw end. Without
+    /// a word from it the link is cut, which ends the command too as soon as the device notices.
+    pub async fn stop(&self, id: &DeviceTaskId, by: By) -> Result<ProgramStopped, RpcError> {
+        let (hold, name, device, ran) = {
+            let mut state = self.state();
+            let entry = state.entry(id).filter(|it| it.ended.is_none());
+            let entry = entry.ok_or_else(|| conflict("That command has ended already."))?;
+            let ran = entry.task.state == DeviceTaskState::Running;
+            let (name, device) = (entry.task.command.clone(), entry.device.name.clone());
+            (entry.hold.clone(), name, device, ran)
+        };
+        hold.first(by);
+        if let Some(Said::Stopped {
+            went: Some(went), ..
+        }) = ask(hold.asks(), What::StopAll, STOPPING).await
+        {
+            return Ok(went);
+        }
+        hold.hang_up.notify_one();
+        let left = ran.then(|| ProgramLeft {
+            name: name.clone(),
+            pid: None,
+            why: format!("{device} was told to end it, but did not say that it did."),
+        });
+        Ok(ProgramStopped {
+            name,
+            ended: 0,
+            left: left.into_iter().collect(),
+        })
+    }
+
+    /// The commands the session's Claude runs on other devices, as those devices tell it.
+    pub async fn programs(&self, session: &SessionId) -> Programs {
+        let entries: Vec<_> = {
+            let state = self.state();
+            let its = |it: &&Entry| it.task.session_id.as_ref() == Some(session);
+            let its = state.tasks.iter().filter(its);
+            its.map(|it| {
+                let asks = it.ended.is_none().then(|| it.hold.asks()).flatten();
+                (it.task.clone(), it.device.name.clone(), it.code, asks)
+            })
+            .collect()
+        };
+        let read = entries.into_iter().map(async |(task, device, code, asks)| {
+            let id = program_id(&device, &task.id);
+            let mut unsure = Vec::new();
+            let mut program = Program {
+                id: ProgramId(id.clone()),
+                pid: None,
+                device: Some(device.clone()),
+                kind: ProgramKind::Command,
+                name: task.command.clone(),
+                command: None,
+                from: None,
+                item_id: None,
+                started_ms: task.started_ms,
+                ended: task.ended_ms.map(|at_ms| ProgramEnd { at_ms, code }),
+                cpu: None,
+                ram: 0,
+                inside: Vec::new(),
+            };
+            match (&task.state, asks) {
+                (DeviceTaskState::Failed { why }, _) if code.is_none() => {
+                    unsure.push(format!("{} on {device}: {why}", task.command));
+                    return (None, unsure);
+                }
+                (_, Some(asks)) => match ask(Some(asks), What::List, LISTING).await {
+                    Some(Said::Listed { now, .. }) => {
+                        let there = now.programs.into_iter();
+                        for it in there.filter(|it| it.ended.is_none()) {
+                            program.cpu = match (program.cpu, it.cpu) {
+                                (Some(a), Some(b)) => Some(a + b),
+                                (a, b) => a.or(b),
+                            };
+                            program.ram += it.ram;
+                            program.inside.extend(it.inside.into_iter().map(|mut it| {
+                                it.id = ProgramId(format!("{id}/{}", it.id.0));
+                                it
+                            }));
+                        }
+                        let about = |why: String| format!("On {device}: {why}");
+                        unsure.extend(now.unsure.into_iter().map(about));
+                    }
+                    _ => unsure.push(format!(
+                        "{device} did not say which programs {} has running.",
+                        task.command
+                    )),
+                },
+                _ => {}
+            }
+            (Some(program), unsure)
+        });
+        let mut all = Programs::default();
+        for (program, unsure) in join_all(read).await {
+            all.programs.extend(program);
+            all.unsure.extend(unsure);
+        }
+        all
+    }
+
+    /// Ends a command `programs` named, or one program in it. `None` when the session has no such
+    /// one.
+    pub async fn stop_program(
+        &self,
+        session: &SessionId,
+        program: &str,
+        by: By,
+    ) -> Option<Result<ProgramStopped, RpcError>> {
+        let (whole, inside) = match program.split_once('/') {
+            Some((whole, inside)) => (whole, Some(inside)),
+            None => (program, None),
+        };
+        let (id, name, asks) = {
+            let state = self.state();
+            let entry = state.tasks.iter().find(|it| {
+                it.task.session_id.as_ref() == Some(session)
+                    && program_id(&it.device.name, &it.task.id) == whole
+            })?;
+            let asks = entry.hold.asks();
+            (entry.task.id.clone(), entry.device.name.clone(), asks)
+        };
+        let Some(inside) = inside else {
+            return Some(self.stop(&id, by).await);
+        };
+        let what = What::Stop(inside.to_owned());
+        match ask(asks, what, STOPPING).await {
+            Some(Said::Stopped { went, .. }) => went.map(Ok),
+            _ => Some(Err(unavailable(format!(
+                "{name} did not answer, so Feresa cannot tell whether it still runs."
+            )))),
+        }
     }
 
     /// Shows that a command of the device called `name` runs here, until the guard is dropped.
@@ -186,6 +364,12 @@ impl Tasks {
     }
 }
 
+/// The end of a uuid of version 7 is its random part.
+fn program_id(device: &str, id: &DeviceTaskId) -> String {
+    let from = id.0.len().saturating_sub(8);
+    format!("{device}-{}", id.0.get(from..).unwrap_or(&id.0))
+}
+
 /// Keeps the windows up to date; never returns.
 pub(crate) async fn show(core: Arc<Core>) {
     let of_tasks = Arc::downgrade(&core.runs.tasks);
@@ -208,16 +392,65 @@ pub(crate) async fn show(core: Arc<Core>) {
 }
 
 /// One command, until it has ended. Dropped before that, it counts as stopped.
-pub(crate) struct Shown {
+pub(super) struct Shown {
     tasks: Arc<Tasks>,
     id: DeviceTaskId,
-    stop: Arc<Notify>,
+    hold: Arc<Hold>,
+}
+
+/// Ends the command when nobody waits for it any more.
+pub(super) struct Waited {
+    tasks: Arc<Tasks>,
+    id: DeviceTaskId,
+}
+
+impl Drop for Waited {
+    fn drop(&mut self) {
+        let (tasks, id) = (self.tasks.clone(), self.id.clone());
+        if let Ok(runtime) = Handle::try_current() {
+            runtime.spawn(async move { tasks.stop(&id, By::Left).await });
+        }
+    }
 }
 
 impl Shown {
-    /// Completes once the owner stops it.
-    pub async fn stopped(&self) {
-        self.stop.notified().await;
+    pub fn waited(&self) -> Waited {
+        Waited {
+            tasks: self.tasks.clone(),
+            id: self.id.clone(),
+        }
+    }
+
+    /// Completes once the link is to be cut.
+    pub async fn hung_up(&self) {
+        self.hold.hang_up.notified().await;
+    }
+
+    pub fn stopped_by(&self) -> Option<By> {
+        let by = self.hold.by.lock().unwrap_or_else(PoisonError::into_inner);
+        *by
+    }
+
+    /// From here on the other device is asked what others want to know of the command.
+    pub fn answers(&self) -> mpsc::Receiver<Asked> {
+        let (asks, asked) = mpsc::channel(4);
+        let mut to = self
+            .hold
+            .asks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *to = Some(asks);
+        asked
+    }
+
+    pub fn runs(&self) -> bool {
+        let mut state = self.tasks.state();
+        let entry = state.entry(&self.id);
+        entry.is_some_and(|it| it.task.state == DeviceTaskState::Running)
+    }
+
+    pub fn code(&self, code: i32) {
+        self.change(|entry| entry.code = Some(code));
     }
 
     pub fn state(&self, now: DeviceTaskState) {

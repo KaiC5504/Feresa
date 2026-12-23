@@ -23,6 +23,7 @@ vi.mock("../chat/ChatView", () => ({
     props.onStore?.({
       thread: () => undefined,
       ids: () => [],
+      stepsBefore: () => undefined,
       kindOf: () => undefined,
       meta: () => ({ rate_limits: [{ label: "Weekly limit", used_percent: 18 }], context: { used_tokens: 84_200, max_tokens: 200_000 } }),
     });

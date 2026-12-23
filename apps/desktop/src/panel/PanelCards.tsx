@@ -1,14 +1,20 @@
 import { createEffect, createMemo, createSignal, For, Index, type JSX, onCleanup, Show } from "solid-js";
 import type { BackgroundTask } from "../protocol/BackgroundTask";
 import type { ItemBody } from "../protocol/ItemBody";
+import type { Program } from "../protocol/Program";
+import type { ProgramLeft } from "../protocol/ProgramLeft";
+import type { ProgramStopped } from "../protocol/ProgramStopped";
 import type { TaskKind } from "../protocol/TaskKind";
 import type { TaskOutcome } from "../protocol/TaskOutcome";
 import type { TodoEntry } from "../protocol/TodoEntry";
 import { ChatIcon, type ChatIconName } from "../chat/icons";
 import type { ThreadStore } from "../chat/threadStore";
+import { RpcFailure, useConnection } from "../client/connection";
+import { shownSize } from "../picker/listing";
 import { messageOf } from "../state/app";
 import { STAR } from "../ui/PlanMark";
-import { ENDED_SHOWN_MS, elapsed, runningGroups } from "./running";
+import { createPrograms } from "./programsStore";
+import { backgroundPrograms, ENDED_SHOWN_MS, elapsed, runningGroups } from "./running";
 import "./panel.css";
 
 /** The cards for one chat, in the owner's order: Progress, Running. */
@@ -17,7 +23,7 @@ export function PanelCards(props: { store: ThreadStore }) {
   const latestTodo = createMemo(() => {
     const ids = store.ids();
     for (let i = ids.length - 1; i >= 0; i--) if (store.kindOf(ids[i]!) === "todo") return ids[i];
-    return undefined;
+    return store.stepsBefore();
   });
   return (
     <>
@@ -120,8 +126,9 @@ const taskIcons: Record<TaskKind, ChatIconName> = {
   other: "tool",
 };
 
-const stateLabels: Record<TaskOutcome | "running", string> = {
+const stateLabels: Record<TaskOutcome | "running" | "ended", string> = {
   running: "Running",
+  ended: "Ended",
   done: "Done",
   failed: "Failed",
   stopped: "Stopped",
@@ -138,11 +145,34 @@ function revealable(store: ThreadStore, task: BackgroundTask): string | undefine
   return id;
 }
 
-/** What runs in the background, from the agent's own list; hidden when nothing does. */
+/** What runs in the background, from the agent's own list and the PC's; hidden when nothing does. */
 function RunningCard(props: { store: ThreadStore }) {
+  const conn = useConnection();
+  const threadId = () => props.store.thread()?.id;
+  const programs = createPrograms(conn, threadId);
   const [now, setNow] = createSignal(Date.now());
-  const groups = createMemo(() => runningGroups(props.store.meta().background_tasks, now()));
-  const shown = createMemo(() => groups().length > 0);
+  /** What a stop did not end, by its process id. */
+  const [left, setLeft] = createSignal<ReadonlyMap<number, ProgramLeft>>(new Map());
+  /** Tasks whose programs are being ended, which still run whatever the agent says of the task. */
+  const [stoppingTasks, setStoppingTasks] = createSignal<ReadonlySet<string>>(new Set());
+  const tasks = () =>
+    props.store
+      .meta()
+      .background_tasks?.map((task) => (stoppingTasks().has(task.id) ? { ...task, ended: undefined } : task));
+  const groups = createMemo(() => runningGroups(tasks(), now()));
+  const leftOf = ({ pid }: Program) => (pid === undefined ? undefined : left().get(pid));
+  const seen = new Set<string>();
+  const stopped = new Set<string>();
+  const background = createMemo(() => {
+    const all = programs()?.programs;
+    const list = backgroundPrograms(all, seen, now());
+    // Its command outlived the task that was stopped, so no other row has it.
+    const kept = (all ?? []).filter((p) => p.kind === "command" && p.ended === undefined && leftOf(p) !== undefined);
+    for (const program of list) seen.add(program.id);
+    return [...list, ...kept];
+  });
+  const unsure = () => programs()?.unsure ?? [];
+  const shown = createMemo(() => groups().length > 0 || background().length > 0 || unsure().length > 0);
   // The clock ticks only while the card is up; it is set again the moment the card comes back.
   createEffect(() => {
     if (!shown()) return;
@@ -152,7 +182,64 @@ function RunningCard(props: { store: ThreadStore }) {
   });
   // Rows are keyed by id, not by the task objects each report replaces, so a fading row lives on.
   const byId = createMemo(() => new Map(groups().flatMap((group) => group.tasks.map((task) => [task.id, task]))));
-  const running = () => [...byId().values()].filter((task) => task.ended === undefined).length;
+  const backgroundById = createMemo(() => new Map(background().map((program) => [program.id, program])));
+  const running = () =>
+    [...byId().values(), ...background()].filter((row) => row.ended === undefined).length;
+
+  const programOf = (task: BackgroundTask) =>
+    task.item_id === undefined || (task.kind !== "command" && task.kind !== "monitor")
+      ? undefined
+      : programs()?.programs.find((p) => p.kind === "command" && p.ended === undefined && p.item_id === task.item_id);
+
+  /** Whether the PC still runs it, as far as Feresa has seen. */
+  const runs = (it: ProgramLeft) =>
+    it.pid === null ||
+    (programs()?.programs ?? []).some((p) => p.ended === undefined && (p.pid === it.pid || p.inside.some((i) => i.pid === it.pid)));
+
+  async function stopProgram(id: string): Promise<ProgramLeft[]> {
+    const thread_id = threadId();
+    if (thread_id === undefined) return [];
+    stopped.add(id);
+    let answer: ProgramStopped;
+    try {
+      answer = await conn.request("programs.stop", { thread_id, program: id });
+    } catch (error) {
+      stopped.delete(id);
+      throw error;
+    }
+    if (answer.left.length > 0) stopped.delete(id);
+    const named = answer.left.flatMap((it) => (it.pid === null ? [] : [[it.pid, it] as const]));
+    if (named.length > 0) setLeft((before) => new Map([...before, ...named]));
+    return answer.left;
+  }
+
+  async function stopTask(task: BackgroundTask): Promise<ProgramLeft[]> {
+    const program = programOf(task);
+    if (program === undefined) {
+      await props.store.stopTask(task.id);
+      return [];
+    }
+    setStoppingTasks((before) => new Set([...before, task.id]));
+    try {
+      await props.store.stopTask(task.id);
+      return await stopProgram(program.id);
+    } catch (error) {
+      // Claude Code has ended all of it already.
+      if (error instanceof RpcFailure && error.code === "not_found") return [];
+      throw error;
+    } finally {
+      setStoppingTasks((before) => new Set([...before].filter((id) => id !== task.id)));
+    }
+  }
+
+  function endOf({ id, ended }: Program): RowEnd | undefined {
+    if (ended === undefined) return undefined;
+    const { at_ms, code } = ended;
+    if (stopped.has(id)) return { outcome: "stopped", at_ms };
+    if (code === undefined) return { outcome: "ended", at_ms };
+    return { outcome: code === 0 ? "done" : "failed", at_ms };
+  }
+
   return (
     <Show when={shown()}>
       <PanelCard title="Running" count={running()}>
@@ -164,7 +251,20 @@ function RunningCard(props: { store: ThreadStore }) {
                 <For each={groups().find((group) => group.title === title)?.tasks.map((task) => task.id) ?? []}>
                   {(id) => (
                     <Show when={byId().get(id)}>
-                      {(task) => <TaskRow store={props.store} task={task()} now={now()} />}
+                      {(task) => (
+                        <RunRow
+                          icon={taskIcons[task().kind]}
+                          name={task().name}
+                          detail={task().detail}
+                          started_ms={task().started_ms}
+                          ended={task().ended}
+                          now={now()}
+                          program={programOf(task())}
+                          runs={runs}
+                          onReveal={revealOf(props.store, task())}
+                          stop={() => stopTask(task())}
+                        />
+                      )}
                     </Show>
                   )}
                 </For>
@@ -172,66 +272,172 @@ function RunningCard(props: { store: ThreadStore }) {
             </>
           )}
         </For>
+        <Show when={background().length > 0}>
+          <h3 class="panel-group">Background</h3>
+          <ul class="panel-tasks">
+            <For each={background().map((program) => program.id)}>
+              {(id) => (
+                <Show when={backgroundById().get(id)}>
+                  {(program) => (
+                    <RunRow
+                      icon="terminal"
+                      name={program().name}
+                      detail={program().from === undefined ? undefined : `from "${program().from}"`}
+                      started_ms={program().started_ms}
+                      ended={endOf(program())}
+                      now={now()}
+                      program={program()}
+                      left={leftOf(program())}
+                      runs={runs}
+                      stop={() => stopProgram(id)}
+                    />
+                  )}
+                </Show>
+              )}
+            </For>
+          </ul>
+        </Show>
+        <Show when={unsure().length > 0}>
+          <p class="panel-unsure">{unsure().join(" ")}</p>
+        </Show>
       </PanelCard>
     </Show>
   );
 }
 
-function TaskRow(props: { store: ThreadStore; task: BackgroundTask; now: number }) {
-  const state = () => props.task.ended?.outcome ?? "running";
+function revealOf(store: ThreadStore, task: BackgroundTask): (() => void) | undefined {
+  const id = revealable(store, task);
+  return id === undefined ? undefined : () => store.reveal(id);
+}
+
+const cpuText = (cpu: number | undefined) => (cpu === undefined ? "" : `${Math.round(cpu)}%`);
+
+type RowEnd = { outcome: TaskOutcome | "ended"; at_ms: number };
+
+function RunRow(props: {
+  icon: ChatIconName;
+  name: string;
+  detail: string | undefined;
+  started_ms: number;
+  ended: RowEnd | undefined;
+  now: number;
+  program: Program | undefined;
+  /** What an earlier stop left of it. */
+  left?: ProgramLeft;
+  runs: (it: ProgramLeft) => boolean;
+  onReveal?: () => void;
+  /** Resolves with what still runs. */
+  stop: () => Promise<ProgramLeft[]>;
+}) {
   const [problem, setProblem] = createSignal<string>();
-  function stop() {
+  const [stopping, setStopping] = createSignal(false);
+  const [still, setStill] = createSignal<ProgramLeft[]>([]);
+  const [open, setOpen] = createSignal(false);
+  const survivors = () => {
+    const own = still();
+    const { left } = props;
+    const all = left === undefined || own.some((it) => it.pid === left.pid) ? own : [...own, left];
+    return all.filter(props.runs);
+  };
+  // With something of it left it has not ended, whatever the task says.
+  const ended = () => (survivors().length > 0 ? undefined : props.ended);
+  const state = () => ended()?.outcome ?? "running";
+  const inside = () => (ended() === undefined ? (props.program?.inside ?? []) : []);
+
+  async function stop() {
     setProblem();
-    props.store.stopTask(props.task.id).catch((error: unknown) => setProblem(messageOf(error)));
+    setStopping(true);
+    try {
+      setStill(await props.stop());
+    } catch (error) {
+      setProblem(messageOf(error));
+    } finally {
+      setStopping(false);
+    }
   }
+
   const parts = () => (
     <>
       <span class="panel-task-icon">
-        <ChatIcon name={taskIcons[props.task.kind]} />
+        <ChatIcon name={props.icon} />
       </span>
-      <span class="panel-task-name" data-truncate title={props.task.name}>
-        {props.task.name}
+      <span class="panel-task-name" data-truncate title={props.name}>
+        {props.name}
       </span>
       <span class="panel-task-time">
         <span class={`panel-dot panel-dot-${state()}`} role="img" aria-label={stateLabels[state()]} />
-        {props.task.ended?.outcome ?? elapsed(props.now - props.task.started_ms)}
+        {ended()?.outcome ?? (stopping() ? "stopping" : elapsed(props.now - props.started_ms))}
       </span>
-      <Show when={props.task.detail}>
-        {(detail) => (
-          <span class="panel-task-detail" data-truncate title={detail()}>
-            {detail()}
+      <Show when={props.detail !== undefined || (props.program !== undefined && ended() === undefined)}>
+        <span class="panel-task-detail">
+          <span class="panel-task-what" data-truncate title={props.detail}>
+            {props.detail}
           </span>
-        )}
+          <Show when={ended() === undefined && props.program}>
+            {(program) => (
+              <>
+                <span>{cpuText(program().cpu)}</span>
+                <span>{shownSize(program().ram)}</span>
+              </>
+            )}
+          </Show>
+        </span>
       </Show>
     </>
   );
-  const target = () => revealable(props.store, props.task);
   return (
     <li
       class="panel-task"
       classList={{
-        "panel-task-ended": props.task.ended !== undefined,
-        "panel-task-gone": props.task.ended !== undefined && props.now - props.task.ended.at_ms >= ENDED_SHOWN_MS,
+        "panel-task-ended": ended() !== undefined || stopping(),
+        "panel-task-gone": ended() !== undefined && props.now - ended()!.at_ms >= ENDED_SHOWN_MS,
       }}
     >
-      <Show when={target()} fallback={<div class="panel-task-row">{parts()}</div>}>
-        {(id) => (
-          <button type="button" class="panel-task-row" onClick={() => props.store.reveal(id())}>
-            {parts()}
-          </button>
-        )}
+      <Show
+        when={props.onReveal === undefined && inside().length > 0}
+        fallback={
+          <Show when={props.onReveal} fallback={<div class="panel-task-row">{parts()}</div>}>
+            <button type="button" class="panel-task-row" onClick={() => props.onReveal?.()}>
+              {parts()}
+            </button>
+          </Show>
+        }
+      >
+        <button type="button" class="panel-task-row" aria-expanded={open()} onClick={() => setOpen(!open())}>
+          {parts()}
+        </button>
       </Show>
-      {/* Beside the row, not in it: an agent's row is itself a button. */}
-      <Show when={props.task.ended === undefined}>
-        <button
-          type="button"
-          class="panel-task-stop"
-          aria-label={`Stop ${props.task.name}`}
-          onClick={stop}
-        >
+      {/* Beside the row, not in it: a row can itself be a button. */}
+      <Show when={ended() === undefined}>
+        <button type="button" class="panel-task-stop" aria-label={`Stop ${props.name}`} disabled={stopping()} onClick={stop}>
           <ChatIcon name="square" />
         </button>
       </Show>
+      <Show when={inside().length > 0}>
+        <div class="panel-inside" classList={{ "panel-inside-open": open() }} inert={!open()}>
+          <ul>
+            <Index each={inside()}>
+              {(program) => (
+                <li>
+                  <span class="panel-task-what" data-truncate title={program().name}>
+                    {program().name}
+                  </span>
+                  <span>{cpuText(program().cpu)}</span>
+                  <span>{shownSize(program().ram)}</span>
+                </li>
+              )}
+            </Index>
+          </ul>
+        </div>
+      </Show>
+      <For each={survivors()}>
+        {(it) => (
+          <p class="panel-left">
+            Still running: {it.name}
+            {it.pid === null ? "" : ` (${it.pid})`}. {it.why}
+          </p>
+        )}
+      </For>
       <Show when={problem()}>{(text) => <p class="panel-reset">{text()}</p>}</Show>
     </li>
   );

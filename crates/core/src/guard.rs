@@ -2,6 +2,7 @@
 //! tool for. It reads the command's text, so one inside a script goes unseen; what Feresa itself
 //! removes is checked in `made::remove`.
 
+mod by_name;
 mod instead;
 mod reader;
 

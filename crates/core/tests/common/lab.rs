@@ -77,6 +77,17 @@ impl Agent {
         input: Value,
         output: Value,
     ) -> HookAnswer {
+        self.ask_as(None, point, call, input, output).await
+    }
+
+    async fn ask_as(
+        &mut self,
+        agent_id: Option<&str>,
+        point: HookPoint,
+        call: &str,
+        input: Value,
+        output: Value,
+    ) -> HookAnswer {
         let id = format!("{point:?} {call}");
         self.output
             .send(Output::Hook(HookAsk {
@@ -87,7 +98,7 @@ impl Agent {
                 input,
                 output,
                 cwd: self.spec.cwd.clone(),
-                agent_id: None,
+                agent_id: agent_id.map(str::to_owned),
             }))
             .await
             .unwrap();
@@ -116,6 +127,16 @@ impl Agent {
             .ask(HookPoint::BeforeShell, &call, input, Value::Null)
             .await;
         (call, answer)
+    }
+
+    /// Asks for an edit, as a subagent when it is one's.
+    #[allow(dead_code, reason = "each test file takes what it needs")]
+    pub async fn edits(&mut self, subagent: Option<&str>) -> HookAnswer {
+        self.calls += 1;
+        let call = format!("call-{}", self.calls);
+        let input = json!({ "file_path": "a.txt" });
+        self.ask_as(subagent, HookPoint::BeforeWork, &call, input, Value::Null)
+            .await
     }
 
     pub async fn ran(&mut self, call: &str, command: &str) -> HookAnswer {

@@ -76,6 +76,37 @@ async fn seed(core: &Core, folder: &Path) -> (ProjectId, ThreadId) {
 }
 
 #[tokio::test]
+async fn progress_takes_three_to_seven_steps() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = Server::start(dir.path(), &ThreadId("t-1".into()));
+    server.initialize().await;
+    for (steps, current, fine) in [
+        (2, 1, false),
+        (3, 3, true),
+        (7, 1, true),
+        (8, 1, false),
+        (3, 4, false),
+    ] {
+        let steps: Vec<String> = (1..=steps).map(|n| format!("Step {n}")).collect();
+        let call =
+            json!({"name": "set_progress", "arguments": {"steps": steps, "current": current}});
+        let reply = server.request("tools/call", call).await;
+        assert_eq!(reply["result"]["isError"] != true, fine, "{reply}");
+    }
+    let steps = ["One", "Two", "Three"];
+    let long = "x".repeat(121);
+    for arguments in [
+        json!({"steps": steps}),
+        json!({"steps": steps, "current": 1, "done": "true"}),
+        json!({"steps": ["One", "Two", long], "current": 1}),
+    ] {
+        let call = json!({"name": "set_progress", "arguments": arguments});
+        let reply = server.request("tools/call", call).await;
+        assert_eq!(reply["result"]["isError"], true, "{reply}");
+    }
+}
+
+#[tokio::test]
 async fn initialize_lists_the_tools_with_instructions() {
     let dir = tempfile::tempdir().unwrap();
     let mut server = Server::start(dir.path(), &ThreadId("t-1".into()));
@@ -110,6 +141,9 @@ async fn initialize_lists_the_tools_with_instructions() {
             "propose_issue_batch",
             "finish_session",
             "ask_to_delete",
+            "set_progress",
+            "list_programs",
+            "stop_program",
             "move_session",
             "browser_open",
             "browser_read",
@@ -140,8 +174,8 @@ async fn initialize_lists_the_tools_with_instructions() {
         assert_eq!(tool["inputSchema"]["type"], "object");
     }
     let line = INSTRUCTIONS.len();
-    let whole: usize = tools[7..].iter().map(|tool| tool.to_string().len()).sum();
-    let deferred: usize = names[7..].iter().map(|name| name.len() + 13).sum();
+    let whole: usize = tools[9..].iter().map(|tool| tool.to_string().len()).sum();
+    let deferred: usize = names[9..].iter().map(|name| name.len() + 13).sum();
     println!(
         "tokens of the instructions, the browser's tools and the guide: {} whole, {} deferred",
         (whole + line).div_ceil(4),
@@ -170,7 +204,7 @@ async fn initialize_lists_the_tools_with_instructions() {
     assert_eq!(garbled["id"], Value::Null);
     // Still answering after the bad line.
     let again = server.request("tools/list", json!({})).await;
-    assert_eq!(again["result"]["tools"].as_array().unwrap().len(), 14);
+    assert_eq!(again["result"]["tools"].as_array().unwrap().len(), 17);
 }
 
 #[tokio::test]

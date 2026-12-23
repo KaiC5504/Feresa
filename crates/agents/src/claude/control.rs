@@ -35,14 +35,17 @@ pub fn reply_error(request_id: &str, error: &str) -> String {
 }
 
 const BEFORE_SHELL: &str = "before-shell";
+const BEFORE_WORK: &str = "before-work";
 const AFTER_TOOL: &str = "after-tool";
 const AFTER_FAILURE: &str = "after-failure";
 /// The tools that can start something heavy.
 const HEAVY_TOOLS: &str = "Bash|PowerShell|Agent|Task";
+const WORK_TOOLS: &str = "Edit|MultiEdit|Write|NotebookEdit|Agent|Task";
 
 pub fn hook_point(callback_id: &str) -> Option<HookPoint> {
     match callback_id {
         BEFORE_SHELL => Some(HookPoint::BeforeShell),
+        BEFORE_WORK => Some(HookPoint::BeforeWork),
         AFTER_TOOL => Some(HookPoint::AfterTool),
         AFTER_FAILURE => Some(HookPoint::AfterFailure),
         _ => None,
@@ -52,7 +55,7 @@ pub fn hook_point(callback_id: &str) -> Option<HookPoint> {
 /// The response to a hook request. A call that has run can no longer be refused.
 pub fn hook_output(point: HookPoint, answer: &HookAnswer) -> Value {
     let event = match point {
-        HookPoint::BeforeShell => "PreToolUse",
+        HookPoint::BeforeShell | HookPoint::BeforeWork => "PreToolUse",
         HookPoint::AfterTool => "PostToolUse",
         HookPoint::AfterFailure => "PostToolUseFailure",
     };
@@ -61,11 +64,13 @@ pub fn hook_output(point: HookPoint, answer: &HookAnswer) -> Value {
             "hookEventName": event,
             "additionalContext": text,
         }}),
-        (HookAnswer::Refuse(reason), HookPoint::BeforeShell) => json!({"hookSpecificOutput": {
-            "hookEventName": event,
-            "permissionDecision": "deny",
-            "permissionDecisionReason": reason,
-        }}),
+        (HookAnswer::Refuse(reason), HookPoint::BeforeShell | HookPoint::BeforeWork) => {
+            json!({"hookSpecificOutput": {
+                "hookEventName": event,
+                "permissionDecision": "deny",
+                "permissionDecisionReason": reason,
+            }})
+        }
         (HookAnswer::Nothing | HookAnswer::Refuse(_), _) => json!({}),
     }
 }
@@ -123,6 +128,10 @@ pub fn initialize() -> Value {
             "PreToolUse": [{
                 "matcher": "Bash|PowerShell",
                 "hookCallbackIds": [BEFORE_SHELL],
+                "timeout": 30,
+            }, {
+                "matcher": WORK_TOOLS,
+                "hookCallbackIds": [BEFORE_WORK],
                 "timeout": 30,
             }],
             "PostToolUse": [{

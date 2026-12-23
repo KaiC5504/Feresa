@@ -7,6 +7,7 @@
 //! output.
 #![deny(clippy::iter_over_hash_type)]
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Mutex;
 
@@ -15,11 +16,11 @@ use feresa_protocol::{
     ContextReport, ContextUse, DRAFT_TOOL, Decision, DeltaField, DiffLine, FINISH_TOOL, FileChange,
     FileDiff, GUIDE_TOOL, Hunk, Item, ItemBody, ItemId, LineKind, MOVE_TOOL, McpServer,
     ModelEfforts, NoticeKind, PAGE_ACT_TOOL, PAGE_LOG_TOOL, PAGE_LOOK_TOOL, PAGE_OPEN_TOOL,
-    PAGE_READ_TOOL, PAGE_RUN_TOOL, PHONE_LOG_TOOL, POST_TOOL, Question, QuestionOption,
-    QuestionPrompt, RateLimit, RemoteControl, SKILL_TOOL, SlashCommand, StepStatus, TaskKind,
-    ThreadEvent, ThreadMeta, ThreadStatus, TodoEntry, TodoStatus, ToolKind, ToolResult, ToolStep,
-    TurnId, TurnOutcome, UPDATE_TOOL, Usage, asked_folders_in, draft_id_in, finish_facts_in,
-    finish_still_here_in, skill_id_in,
+    PAGE_READ_TOOL, PAGE_RUN_TOOL, PHONE_LOG_TOOL, POST_TOOL, PROGRAMS_TOOL, PROGRESS_TOOL,
+    Question, QuestionOption, QuestionPrompt, RateLimit, RemoteControl, SKILL_TOOL,
+    STOP_PROGRAM_TOOL, SlashCommand, StepStatus, TaskKind, ThreadEvent, ThreadMeta, ThreadStatus,
+    TodoEntry, TodoStatus, ToolKind, ToolResult, ToolStep, TurnId, TurnOutcome, UPDATE_TOOL, Usage,
+    asked_folders_in, draft_id_in, finish_facts_in, finish_still_here_in, skill_id_in,
 };
 use serde_json::{Map, Value};
 
@@ -239,6 +240,9 @@ pub fn modes() -> Vec<Choice> {
 struct Todo {
     id: ItemId,
     entries: Vec<(String, TodoEntry)>,
+    /// The turn it was set in with Feresa's own tool, which tells Claude that a turn that ends on
+    /// the last step finishes it. `None` once a later message began other work.
+    set_in: Option<TurnId>,
     shown: Option<(Option<TurnId>, i64)>,
 }
 
@@ -291,6 +295,7 @@ impl Mapper {
             todo: Todo {
                 id: ItemId(format!("{prefix}-todo")),
                 entries: Vec::new(),
+                set_in: None,
                 shown: None,
             },
         }
@@ -476,6 +481,9 @@ impl Mapper {
     fn taken(&mut self, at: usize, those: impl Fn(&Waiting) -> bool, out: &mut Vec<Effect>) {
         let last = &self.waiting[at].uuid;
         self.doubted.retain(|doubted| doubted != last);
+        if self.todo.set_in.as_ref() != self.turn.as_ref().map(|turn| &turn.id) {
+            self.todo.set_in = None;
+        }
         for message in self.waiting.extract_if(..=at, |m| those(m)) {
             out.push(if self.doubted.contains(&message.uuid) {
                 Effect::Dropped(message.item_id)
@@ -761,9 +769,8 @@ impl Mapper {
         let role = match name.as_str() {
             "AskUserQuestion" => Role::Question,
             "ExitPlanMode" => Role::Plan,
-            "TaskCreate" | "TaskUpdate" | "TaskGet" | "TaskList" | "TodoWrite" | "TodoRead" => {
-                Role::Todo
-            }
+            "TaskCreate" | "TaskUpdate" | "TaskGet" | "TaskList" | "TodoWrite" | "TodoRead"
+            | PROGRESS_TOOL => Role::Todo,
             "Agent" | "Task" => Role::Subagent,
             DRAFT_TOOL => Role::Draft,
             BATCH_TOOL => Role::Batch,
@@ -1150,7 +1157,28 @@ impl Mapper {
                 .or_else(|| tool.input.get(name))
                 .and_then(id_text)
         };
+        let turn = self.turn.as_ref().map(|turn| turn.id.clone());
+        self.todo.set_in = turn.filter(|_| tool.name == PROGRESS_TOOL);
         match tool.name.as_str() {
+            PROGRESS_TOOL => {
+                let Some(steps) = tool.input.get("steps").and_then(Value::as_array) else {
+                    return;
+                };
+                let done = tool.input.get("done").and_then(Value::as_bool) == Some(true);
+                let current = tool.input.get("current").and_then(Value::as_u64);
+                let current = current.map_or(1, |n| n as usize);
+                let entry = |(at, step): (usize, &Value)| {
+                    let status = match (at + 1).cmp(&current) {
+                        _ if done => TodoStatus::Done,
+                        Ordering::Less => TodoStatus::Done,
+                        Ordering::Equal => TodoStatus::InProgress,
+                        Ordering::Greater => TodoStatus::Pending,
+                    };
+                    let text = step.as_str()?.to_owned();
+                    Some((at.to_string(), TodoEntry { text, status }))
+                };
+                self.todo.entries = steps.iter().enumerate().filter_map(entry).collect();
+            }
             "TaskCreate" => {
                 let task = structured.and_then(|s| s.get("task"));
                 let Some(id) = task.and_then(|t| t.get("id")).and_then(id_text) else {
@@ -1193,6 +1221,22 @@ impl Mapper {
             _ => return,
         }
         self.show_todo(at_ms, out);
+    }
+
+    /// Nothing the last step waits for still runs.
+    fn finish_last_step(&mut self, at_ms: i64, out: &mut Vec<Effect>) {
+        let runs = self
+            .meta
+            .background_tasks
+            .iter()
+            .any(|task| task.ended.is_none());
+        let last = self.todo.entries.last_mut();
+        if let Some((_, last)) = last.filter(|_| self.todo.set_in.is_some() && !runs)
+            && last.status == TodoStatus::InProgress
+        {
+            last.status = TodoStatus::Done;
+            self.show_todo(at_ms, out);
+        }
     }
 
     fn show_todo(&mut self, at_ms: i64, out: &mut Vec<Effect>) {
@@ -1274,6 +1318,9 @@ impl Mapper {
         if !self.tells && !gone && !self.waiting.is_empty() {
             // Nothing will say when it starts on one, so the turn's end has to do.
             self.taken(self.waiting.len() - 1, |_| true, out);
+        }
+        if outcome == TurnOutcome::Completed {
+            self.finish_last_step(at_ms, out);
         }
         self.drop_doubted(out);
         // The turn's last word on context and limits goes out before the turn ends.
@@ -1669,7 +1716,9 @@ impl Mapper {
                 tracing::warn!(?point, %error, "a hook request without the expected fields");
                 let answer = match point {
                     HookPoint::BeforeShell => HookAnswer::Refuse(UNREADABLE_COMMAND.into()),
-                    HookPoint::AfterTool | HookPoint::AfterFailure => HookAnswer::Nothing,
+                    HookPoint::BeforeWork | HookPoint::AfterTool | HookPoint::AfterFailure => {
+                        HookAnswer::Nothing
+                    }
                 };
                 let output = control::hook_output(point, &answer);
                 out.push(Effect::Write(control::reply(&id, output)));
@@ -2246,6 +2295,8 @@ fn describe(name: &str, input: &Value) -> (ToolKind, String, Option<String>) {
         POST_TOOL => (ToolKind::Mcp, "Posted issue".into(), None),
         MOVE_TOOL => (ToolKind::Mcp, "Move this session".into(), field("device")),
         GUIDE_TOOL => (ToolKind::Mcp, "Read Feresa's guide".into(), field("topic")),
+        PROGRAMS_TOOL => (ToolKind::Mcp, "Looked at what runs".into(), None),
+        STOP_PROGRAM_TOOL => (ToolKind::Mcp, "Stop a program".into(), field("program")),
         PHONE_LOG_TOOL => (ToolKind::Mcp, "Read the iPhone's log".into(), field("text")),
         PAGE_OPEN_TOOL => (ToolKind::Mcp, PAGE_STEP.into(), field("url")),
         PAGE_READ_TOOL => (ToolKind::Mcp, PAGE_STEP.into(), Some("Read".into())),
@@ -3155,6 +3206,56 @@ mod tests {
                 _ => None,
             })
             .unwrap_or_else(|| panic!("no item {id} in {effects:?}"))
+    }
+
+    #[test]
+    fn the_steps_are_what_the_last_accepted_call_set_and_a_turn_ends_the_last_one() {
+        use TodoStatus::{Done, InProgress, Pending};
+        let set = |mapper: &mut Mapper, id: &str, input: Value, is_error: bool| {
+            mapper.line(&tool_use_line(id, PROGRESS_TOOL, input), 1);
+            mapper.line(&tool_result_line(id, "Shown.", is_error), 2)
+        };
+        let now = |effects: &[Effect]| match last_body(effects, "t-todo") {
+            ItemBody::Todo { entries } => entries.iter().map(|it| it.status).collect::<Vec<_>>(),
+            other => panic!("{other:?}"),
+        };
+        let at = |current: u32| serde_json::json!({"steps": ["Look", "Fix", "Test"], "current": current});
+        let mut mapper = in_a_turn(&[]);
+        assert_eq!(
+            now(&set(&mut mapper, "a", at(2), false)),
+            [Done, InProgress, Pending]
+        );
+        let refused = set(&mut mapper, "b", at(9), true);
+        let is_list = |it: &Effect| matches!(it, Effect::Event(ThreadEvent::Upsert { item }) if item.id.0 == "t-todo");
+        assert!(!refused.iter().any(is_list), "{refused:?}");
+        let ended = mapper.line(&result_line(), 3);
+        assert!(
+            !ended.iter().any(is_list),
+            "the last step was not begun: {ended:?}"
+        );
+
+        let mut mapper = in_a_turn(&[]);
+        set(&mut mapper, "a", at(3), false);
+        assert_eq!(now(&mapper.line(&result_line(), 3)), [Done, Done, Done]);
+
+        let mut mapper = in_a_turn(&[]);
+        let all = serde_json::json!({"steps": ["Look", "Fix", "Test"], "current": 1, "done": true});
+        assert_eq!(now(&set(&mut mapper, "a", all, false)), [Done, Done, Done]);
+
+        let mut mapper = in_a_turn(&[]);
+        set(&mut mapper, "a", at(3), false);
+        let failed = serde_json::json!({
+            "type": "result", "subtype": "error_during_execution", "is_error": true,
+        });
+        let failed = mapper.line(&failed.to_string(), 3);
+        assert!(!failed.iter().any(is_list), "{failed:?}");
+        mapper.input(message("question"));
+        mapper.line(&lifecycle("question", "started"), 4);
+        let answered = mapper.line(&result_line(), 4);
+        assert!(
+            !answered.iter().any(is_list),
+            "a turn about something else finished nothing: {answered:?}"
+        );
     }
 
     #[test]
