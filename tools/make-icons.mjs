@@ -13,6 +13,8 @@ import { finPaths } from "../apps/desktop/src/shell/fin.ts";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const masters = join(root, "docs", "icon");
 const out = join(root, "apps", "desktop", "src-tauri", "icons");
+/** The tray and window icons, which both windows take from the shell they share. */
+const shared = join(root, "crates", "shell", "icons");
 
 const INKS = { black: "#111", white: "#fff" };
 const SCALES = [1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 3, 3.5, 4];
@@ -123,7 +125,9 @@ try {
   if (done.error) throw new Error(`drawing failed at ${done.error}`);
   const png = (key) => Buffer.from(done[key], "base64");
 
-  for (const { key } of jobs.filter(({ key }) => key.endsWith(".png"))) writeFileSync(join(out, key), png(key));
+  for (const { key } of jobs.filter(({ key }) => key.endsWith(".png"))) {
+    writeFileSync(join(key.startsWith("fin-") ? shared : out, key), png(key));
+  }
   writeFileSync(join(out, "icon.ico"), ico(ICO_SIZES.map((size) => ({ size, data: png(`ico-${size}`) }))));
   for (const ink of Object.keys(INKS)) writeFileSync(join(masters, `feresa-fin-${POSTER}-${ink}.png`), png(`poster-${ink}`));
   writeFileSync(join(masters, "feresa-fin.svg"), `${svg(48, "black")}\n`);

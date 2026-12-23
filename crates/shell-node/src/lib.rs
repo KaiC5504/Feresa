@@ -6,7 +6,9 @@
 
 mod files;
 mod program;
+mod signins;
 mod updates;
+mod window;
 
 use std::sync::OnceLock;
 

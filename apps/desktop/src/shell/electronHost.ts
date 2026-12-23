@@ -5,7 +5,7 @@ import type { Host } from "./host";
 import { type Bridge, createShellBrowser, createShellHost } from "./shellHost";
 import "./electronHost.css";
 
-type Shell = Pick<Bridge, "invoke" | "listen">;
+type Shell = Pick<Bridge, "invoke" | "listen" | "onFileDrag">;
 
 /** What the preload script gives the page. */
 export const electronShell = () => (window as unknown as { feresaShell?: Shell }).feresaShell;
@@ -91,7 +91,7 @@ function createElectronBrowser(bridge: Bridge): BrowserShell {
   };
 }
 
-export function createElectronHost({ invoke, listen }: Shell): Host {
+export function createElectronHost({ invoke, listen, onFileDrag }: Shell): Host {
   const [isMaximized, setMaximized] = createSignal(false);
   void invoke<boolean>("window_is_maximized").then(setMaximized);
   listen<boolean>("window", setMaximized);
@@ -104,7 +104,7 @@ export function createElectronHost({ invoke, listen }: Shell): Host {
       close: () => void invoke("window_close"),
       isMaximized,
     },
-    onFileDrag: () => () => {},
+    onFileDrag,
   };
   return { ...createShellHost(bridge), browser: createElectronBrowser(bridge) };
 }

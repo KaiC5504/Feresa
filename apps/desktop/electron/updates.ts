@@ -1,5 +1,5 @@
 import { dirname, join } from "node:path";
-import { app } from "electron";
+import { app, type BrowserWindow } from "electron";
 import type { UpdateReady } from "../src/shell/host";
 import { nativeAs } from "./native";
 import type { Commands, Shell } from "./shell";
@@ -59,19 +59,13 @@ export class Updates {
   }
 
   /** In place of the window's first showing, when it takes over from another. */
-  readonly takeOver = started.takesOver === null ? undefined : () => this.show(started.takesOver!);
+  readonly takeOver = started.takesOver === null ? undefined : (window: BrowserWindow) => this.show(window, started.takesOver!);
 
-  private show(from: { pid: number; window: number }) {
-    const { window, noFocus } = this.shell;
-    const handle = this.handle();
-    if (window === undefined || handle === undefined) return;
-    if (noFocus) window.showInactive();
-    else if (native.showInPlace(handle, from.window)) window.focus();
+  private async show(window: BrowserWindow, from: { pid: number; window: number }) {
+    if (!this.shell.noFocus && native.showInPlace(this.handle()!, from.window)) window.focus();
     native.signalReady(from.pid);
-    void native
-      .waitForExit(from.pid, PREDECESSOR_GOES_WITHIN)
-      .then(() => native.updatesPredecessorGone())
-      .catch((error: Error) => console.error(error.message));
+    await native.waitForExit(from.pid, PREDECESSOR_GOES_WITHIN);
+    await native.updatesPredecessorGone();
   }
 
   private async relaunch(takeOver: boolean) {

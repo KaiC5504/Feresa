@@ -2,14 +2,16 @@ import { mkdirSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { basename, extname, join, normalize, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { app, ipcMain, protocol } from "electron";
+import { app, ipcMain, type IpcMainInvokeEvent, protocol } from "electron";
 import { Claude } from "./claude";
 import { files } from "./files";
 import { moveIn } from "./moved";
 import { native } from "./native";
 import { PARTITION, Pages } from "./pages";
 import { type Commands, Shell } from "./shell";
-import { signIns } from "./signIns";
+import { SignIns } from "./signIns";
+import { toasts } from "./toasts";
+import { FeresaTray } from "./tray";
 import { afterUpdate, coreExe, Updates } from "./updates";
 import { Window } from "./window";
 
@@ -52,6 +54,9 @@ protocol.registerSchemesAsPrivileged([
 
 const updates = new Updates(shell);
 const window = new Window(shell, updates.takeOver);
+const tray = new FeresaTray(shell, window);
+const signIns = new SignIns(shell);
+updates.onOffered = (ready) => tray.setUpdateReady(ready !== null);
 const pages = new Pages(shell);
 const claude = new Claude(shell, pages);
 const core = () => native.coreEndpoint(coreExe, afterUpdate);
@@ -60,22 +65,32 @@ const commands: Commands = {
   core_endpoint: core,
   ...files,
   ...window.commands,
+  ...toasts(shell, window),
   ...pages.commands,
   ...claude.commands,
-  ...signIns,
+  ...signIns.commands,
+  ...signIns.around(pages.commands),
   ...updates.commands,
   // The checks cannot click the tray.
   ...(program.dev ? { dev_tell: ({ event }: { event: string }) => shell.emit(event, null) } : {}),
 };
 
+const isInterface = ({ senderFrame }: IpcMainInvokeEvent) =>
+  senderFrame !== null && senderFrame === shell.window?.webContents.mainFrame && senderFrame.origin === ORIGIN;
+
 ipcMain.handle("command", async (event, name: string, args: unknown) => {
   try {
-    if (event.senderFrame !== shell.window?.webContents.mainFrame || event.senderFrame?.origin !== ORIGIN) throw new Error("Not for this page.");
+    if (!isInterface(event)) throw new Error("Not for this page.");
     if (!Object.hasOwn(commands, name)) throw new Error(`This window has no ${name}.`);
     return { value: await commands[name]!((args ?? {}) as never) };
   } catch (error) {
     return { refused: error instanceof Error ? error.message : String(error) };
   }
+});
+
+// Only the preload script can send this, so the page cannot name a file that was not dropped.
+ipcMain.handle("dropped", (event, paths: string[]) => {
+  if (isInterface(event)) native.dropped(paths);
 });
 
 async function serve(request: Request): Promise<Response> {
@@ -117,6 +132,8 @@ if (app.requestSingleInstanceLock()) {
     await moveIn(shell, `${ORIGIN}${EMPTY}`, PARTITION).catch((error: Error) => console.error(error.message));
     window.open(`${ORIGIN}/`);
     updates.prepare();
+    tray.build();
+    tray.followTaskbar();
   });
 } else {
   ended = true;

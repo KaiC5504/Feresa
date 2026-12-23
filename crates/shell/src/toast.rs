@@ -2,10 +2,7 @@
 //! list.
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager};
 use tauri_winrt_notification::Toast;
-
-pub const TOAST_EVENT: &str = "feresa://toast";
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Notification {
@@ -16,12 +13,13 @@ pub struct Notification {
     pub item_id: Option<String>,
 }
 
+/// What the owner did with one.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-struct Activated {
+pub struct Activated {
     thread_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     item_id: Option<String>,
-    action: &'static str,
+    pub action: &'static str,
 }
 
 /// Windows shows a toast under the name registered for its app id, and finds the id of a
@@ -67,7 +65,12 @@ fn action_of(arguments: Option<&str>) -> &'static str {
     }
 }
 
-pub fn show(app: &AppHandle, app_id: &str, notification: Notification) -> Result<(), String> {
+/// `then` hears on a thread of Windows'.
+pub fn show(
+    app_id: &str,
+    notification: Notification,
+    then: impl Fn(Activated) + Send + 'static,
+) -> Result<(), String> {
     let mut toast = Toast::new(app_id)
         .title(&notification.title)
         .text1(&notification.body);
@@ -76,29 +79,16 @@ pub fn show(app: &AppHandle, app_id: &str, notification: Notification) -> Result
             .add_button("Allow", "allow")
             .add_button("Deny", "deny");
     }
-    let app = app.clone();
     let Notification {
         thread_id, item_id, ..
     } = notification;
     toast
         .on_activated(move |arguments| {
-            let action = action_of(arguments.as_deref());
-            if action == "open" {
-                let handle = app.clone();
-                let _ = app.run_on_main_thread(move || {
-                    if let Some(window) = handle.get_webview_window("main") {
-                        crate::reveal(&window);
-                    }
-                });
-            }
-            let activated = Activated {
+            then(Activated {
                 thread_id: thread_id.clone(),
                 item_id: item_id.clone(),
-                action,
-            };
-            if let Err(err) = app.emit(TOAST_EVENT, activated) {
-                eprintln!("cannot tell the page about a toast: {err}");
-            }
+                action: action_of(arguments.as_deref()),
+            });
             Ok(())
         })
         .show()
