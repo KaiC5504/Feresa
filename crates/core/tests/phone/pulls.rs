@@ -28,7 +28,7 @@ fn answer(state: &str, checks: &[(&str, u32)]) -> String {
     answer.to_string()
 }
 
-fn link(kind: GithubKind, number: u32) -> GithubLink {
+fn link_to(kind: GithubKind, number: u32) -> GithubLink {
     GithubLink {
         kind,
         number,
@@ -69,8 +69,8 @@ async fn home_tells_how_the_checks_of_a_pull_request_go() {
         .core
         .store
         .call(move |db| {
-            let issue = link(GithubKind::Issue, 96);
-            let pull = link(GithubKind::Pull, 15381);
+            let issue = link_to(GithubKind::Issue, 96);
+            let pull = link_to(GithubKind::Pull, 15381);
             sessions::set_links(db, &session, Some(&issue), Some(&pull))
         })
         .await
@@ -97,5 +97,29 @@ async fn home_tells_how_the_checks_of_a_pull_request_go() {
     gh.reply("query Summary(", answer("OPEN", &[("FAILURE", 1)]));
     agent.ends("turn").await;
     link.home_until(&mut home, pull_is(PullState::Failed)).await;
+
+    // One opened in a turn is linked only after the turn has ended.
+    gh.reply("query Summary(", answer("OPEN", &[("SUCCESS", 1)]));
+    let session_id = thread.session_id.clone();
+    let id = session_id.clone();
+    let linking = lab.running.core.store.call(move |db| {
+        let pull = link_to(GithubKind::Pull, 7);
+        sessions::set_links(db, &id, None, Some(&pull))
+    });
+    linking.await.unwrap();
+    let title = "Queue 2".to_owned();
+    let renamed = SessionUpdateParams {
+        session_id,
+        title: Some(title),
+        pinned: None,
+        archived: None,
+    };
+    lab.window.call::<SessionUpdate>(renamed).await.unwrap();
+    let passed = PullMark {
+        number: 7,
+        state: PullState::Passed,
+    };
+    link.home_until(&mut home, |home| home[0].pull == Some(passed))
+        .await;
     lab.stop().await;
 }

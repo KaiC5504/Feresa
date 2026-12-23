@@ -10,7 +10,6 @@ struct ChatScreen: View {
     @State private var scrolledUp = false
 
     var body: some View {
-        @Bindable var model = model
         let page = model.chat(thread)
         ScrollView {
             if let page {
@@ -63,14 +62,8 @@ struct ChatScreen: View {
         .safeAreaInset(edge: .top, spacing: 0) { if let words = linkWords { LinkLine(words: words) } }
         .chatBar(title: page?.title ?? "", project: page?.project ?? "", mark: page?.mark.kind, open: page?.about == nil ? nil : { sheet = true })
         .sheet(isPresented: $sheet) { ChatSheet(thread: thread) }
-        .fullScreenCover(item: $model.shownPicture) { PictureViewer(link: $0) }
-        .onChange(of: model.lock.covers) { _, covers in
-            // Both would stand over the cover.
-            if covers {
-                sheet = false
-                model.shownPicture = nil
-            }
-        }
+        // It would stand over the cover.
+        .onChange(of: model.lock.covers) { _, covers in if covers { sheet = false } }
         #if DEBUG
         .onAppear { sheet = DemoScreen.asked == .sheet || DemoScreen.asked == .diff }
         #endif

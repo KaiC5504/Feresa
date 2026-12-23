@@ -7,6 +7,7 @@ struct MessageBox: View {
     let thread: String
     let canStop: Bool
     @Environment(Model.self) private var model
+    @State private var picking = false
     @State private var picked: [PhotosPickerItem] = []
     @State private var loading = 0
     @State private var stopping = false
@@ -23,11 +24,10 @@ struct MessageBox: View {
             VStack(spacing: 0) {
                 if !written.photos.isEmpty || loading > 0 { photos }
                 HStack(alignment: .bottom, spacing: 0) {
-                    PhotosPicker(selection: $picked, maxSelectionCount: max(room, 1), matching: .images) {
+                    Button { picking = true } label: {
                         Image(systemName: "plus").type(19, .medium).foregroundStyle(Color.text2)
-                            .frame(width: 46, height: 46)
-                            .contentShape(.rect)
                     }
+                    .buttonStyle(RoundPress())
                     .disabled(room < 1)
                     .accessibilityLabel("Add photos")
                     TextField("Message", text: text, prompt: Text("Message").foregroundStyle(Color.text3), axis: .vertical)
@@ -49,6 +49,9 @@ struct MessageBox: View {
             )
             .ignoresSafeArea()
         }
+        .photosPicker(isPresented: $picking, selection: $picked, maxSelectionCount: max(room, 1), matching: .images)
+        // It would stand over the cover.
+        .onChange(of: model.lock.covers) { _, covers in if covers { picking = false } }
         .onChange(of: picked) { _, items in
             guard !items.isEmpty else { return }
             picked = []
@@ -184,7 +187,7 @@ struct LineButton: ButtonStyle {
             .type(14.5, .medium)
             .foregroundStyle(Color.text1)
             .frame(minHeight: 32)
-            .contentShape(.rect.inset(by: -6))
+            .contentShape(Rectangle().inset(by: -6))
             .opacity(configuration.isPressed ? 0.6 : 1)
     }
 }

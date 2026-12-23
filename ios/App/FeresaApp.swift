@@ -151,6 +151,9 @@ struct Root: View {
                     }
                 }
                 .tint(Color.text1)
+                .fullScreenCover(item: $model.shownPicture) { PictureViewer(link: $0) }
+                // It would stand over the cover.
+                .onChange(of: lock.covers) { _, covers in if covers { model.shownPicture = nil } }
             } else {
                 #if DEBUG
                 PairPage(joined: DemoScreen.asked == .joined ? "PC" : nil)

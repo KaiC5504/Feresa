@@ -324,9 +324,21 @@ enum Page: Hashable {
         if !inFront { Task { await note("Your PC did not take your answer", why, thread: thread, item: item) } }
     }
 
-    fileprivate func messageRefused(_ thread: String, _ why: String) {
+    fileprivate func messageRefused(_ thread: String, _ error: PhoneError) {
         readWaiting(thread)
-        if !inFront { Task { await note("Your PC did not take your message", why, thread: thread, item: thread) } }
+        if error == .NotFound {
+            // With its chat gone, there is nowhere else to read it.
+            for message in waiting[thread] ?? [] where message.refused != nil {
+                discard(message, in: thread)
+                Task {
+                    await note(
+                        "That chat is gone, so this was not sent", message.text.isEmpty ? "Pictures" : message.text, thread: thread, item: message.sendId)
+                }
+            }
+        } else if !inFront || path.last?.isAbout(thread) != true {
+            let why = error.localizedDescription
+            Task { await note("Your PC did not take your message", why, thread: thread, item: thread) }
+        }
     }
 
     /// A notification of the app's own, about an answer or a message. One that is `final` stays when its item no longer waits.
@@ -379,7 +391,7 @@ private nonisolated final class Ears: Listener {
         Task { @MainActor in Model.shared.answerRefused(threadId, itemId, error.localizedDescription) }
     }
     func messageRefused(threadId: String, error: PhoneError) {
-        Task { @MainActor in Model.shared.messageRefused(threadId, error.localizedDescription) }
+        Task { @MainActor in Model.shared.messageRefused(threadId, error) }
     }
 }
 

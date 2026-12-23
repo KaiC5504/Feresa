@@ -166,7 +166,8 @@ impl State {
             }
         }
         for send_id in old {
-            let why = "It waited for more than a day, so it was not sent.".into();
+            let why =
+                "It waited for more than a day, and your PC never said that it has it.".into();
             self.refuse_message(&send_id, PhoneError::Failed { message: why });
         }
     }
@@ -254,10 +255,16 @@ impl State {
     }
 
     fn let_go(&mut self, which: impl FnMut(&mut Outgoing) -> bool) {
-        for message in self.messages.extract_if(.., which) {
-            tell(message.waiters, &Ok(()));
-            self.unsaved.messages = true;
+        let gone: Vec<Outgoing> = self.messages.extract_if(.., which).collect();
+        if gone.is_empty() {
+            return;
         }
+        for message in gone {
+            tell(message.waiters, &Ok(()));
+        }
+        self.unsaved.messages = true;
+        // The page can show one before its reply is here, and the next waited for it.
+        self.send_due();
     }
 
     fn messages_changed(&mut self, thread_id: &str) {

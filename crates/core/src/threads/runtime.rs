@@ -776,8 +776,19 @@ impl ThreadTask {
                     return;
                 }
                 self.stays_for_the_owner().await;
+                let given = id.clone();
                 let id = id.unwrap_or_else(|| ItemId(new_id()));
-                let _ = reply.send(self.send(id, text, images, mentions, attachments).await);
+                let sent = self.send(id, text, images, mentions, attachments).await;
+                if let Some(item_id) = given {
+                    if sent.is_ok() {
+                        // Whoever sent it lets go of it now, and may ask again after a crash.
+                        self.save().await;
+                    } else if self.state.items.iter().any(|item| item.id == item_id) {
+                        // It comes again under this id, which would then pass for sent.
+                        self.emit(ThreadEvent::Removed { item_id }).await;
+                    }
+                }
+                let _ = reply.send(sent);
             }
             Command::Prewarm { reply } => {
                 let _ = reply.send(self.prewarm().await);

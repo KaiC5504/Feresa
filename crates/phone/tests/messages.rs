@@ -80,6 +80,27 @@ async fn a_message_waits_in_the_chat_until_the_page_shows_it() {
 }
 
 #[tokio::test]
+async fn the_next_message_goes_once_the_page_shows_the_first() {
+    let (dir, pc) = (tempdir().unwrap(), Pc::new().await);
+    let phone = TestPhone::connected(dir.path(), &new_key(), &pc).await;
+    soon(phone.open_chat("chat".into())).await.unwrap();
+    pc.said().on_send = OnAnswer::Nothing;
+    for text in ["first", "second"] {
+        assert_eq!(send(&phone, text, 1).await, Err(PhoneError::OutOfReach));
+    }
+    until("the first is on its way", || sends(&pc) == 1).await;
+    let send_id = phone.waiting_messages("chat".into())[0].send_id.clone();
+    pc.said().on_send = OnAnswer::Confirm;
+    pc.tell(Event::Rows {
+        thread_id: "chat".into(),
+        after: Some("b".into()),
+        rows: vec![shown(&send_id, "first")],
+    });
+    until("the second went too", || texts(&pc) == ["second"]).await;
+    assert_eq!(pc.said().connections, 1);
+}
+
+#[tokio::test]
 async fn a_message_cut_short_goes_again_and_arrives_once() {
     let (dir, pc) = (tempdir().unwrap(), Pc::new().await);
     let phone = TestPhone::connected(dir.path(), &new_key(), &pc).await;
@@ -103,6 +124,7 @@ async fn messages_kept_when_the_app_ends_go_later_in_their_order() {
     pc.said().on_send = OnAnswer::Nothing;
     let first = phone.send("chat".into(), "first".into(), vec![picture(9)], 300);
     assert_eq!(soon(first).await, Err(PhoneError::OutOfReach));
+    until("the first is on its way", || sends(&pc) == 1).await;
     assert_eq!(
         send(&phone, "second", 300).await,
         Err(PhoneError::OutOfReach)
@@ -137,8 +159,8 @@ async fn a_refused_message_is_told_and_can_be_taken_back() {
     })
     .await;
     until("it is kept as refused", || {
-        let saved = std::fs::read_to_string(dir.path().join("messages.json")).unwrap();
-        saved.contains("\"refused\"")
+        let saved = std::fs::read_to_string(dir.path().join("messages.json"));
+        saved.is_ok_and(|saved| saved.contains("\"refused\""))
     })
     .await;
     drop(phone);

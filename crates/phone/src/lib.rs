@@ -42,6 +42,8 @@ pub use view::*;
 
 uniffi::setup_scaffolding!();
 
+/// A longer one would not fit one frame.
+const MOST_TEXT: usize = 1 << 20;
 /// How long a call waits for the PC when the caller does not say.
 const PATIENCE: Duration = Duration::from_secs(10);
 const GOODBYE: Duration = Duration::from_secs(3);
@@ -230,6 +232,10 @@ impl Phone {
             let size: usize = pictures.iter().map(|picture| picture.data.len()).sum();
             if pictures.len() > MOST_PICTURES || size > MOST_PICTURE_BYTES {
                 let message = "Those pictures are too big to send at once.".into();
+                return Err(PhoneError::Failed { message });
+            }
+            if text.len() > MOST_TEXT {
+                let message = "That message is too long to send.".into();
                 return Err(PhoneError::Failed { message });
             }
             let _need = shared.need();

@@ -23,15 +23,23 @@ struct Photo: Identifiable {
 
     /// As big as Claude reads a picture, and drawn anew, which leaves behind where it was taken.
     @concurrent nonisolated static func shrink(_ data: Data) async -> NewPicture? {
-        let options = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: 2048,
-        ] as [CFString: Any]
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let small = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
-              let jpeg = UIImage(cgImage: small).jpegData(compressionQuality: 0.8) else { return nil }
-        return NewPicture(mediaType: "image/jpeg", data: jpeg)
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        var smallest: Data?
+        for (side, quality) in [(2048, 0.8), (2048, 0.6), (1600, 0.6), (1200, 0.5)] as [(Int, CGFloat)] {
+            let options = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: side,
+            ] as [CFString: Any]
+            guard let small = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
+                  let jpeg = UIImage(cgImage: small).jpegData(compressionQuality: quality) else { return nil }
+            smallest = jpeg
+            if jpeg.count <= mostBytes { break }
+        }
+        return smallest.map { NewPicture(mediaType: "image/jpeg", data: $0) }
     }
+
+    /// Ten of them fit in one message.
+    private nonisolated static let mostBytes = 1_000_000
 }
 
 /// A picture in a chat, by where it is.

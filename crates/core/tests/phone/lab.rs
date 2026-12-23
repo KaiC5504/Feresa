@@ -118,6 +118,11 @@ impl Agent {
         while self.input.recv().await.is_some() {}
     }
 
+    /// Its input is closed, but the core has not heard of its end while the rest is held.
+    pub fn stops_listening(self) -> impl Sized {
+        self.output
+    }
+
     pub fn has_no_answer(&mut self) {
         if let Ok(input) = self.input.try_recv() {
             panic!("the agent got {input:?}");
