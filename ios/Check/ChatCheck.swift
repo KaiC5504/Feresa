@@ -16,6 +16,9 @@ final class ChatCheck: XCTestCase {
         app.launch()
         if chat != nil { return }
         XCTAssert(row("late-0").waitForExistence(timeout: 20), "Home did not show")
+        // Home shows only the first of its quiet sessions until asked for the rest.
+        app.buttons.matching(NSPredicate(format: "label MATCHES %@", "Show [0-9]+ more")).firstMatch.tap()
+        XCTAssert(row("short-0").waitForExistence(timeout: 5), "Home did not show every chat")
     }
 
     @MainActor

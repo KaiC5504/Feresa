@@ -57,7 +57,7 @@ struct ChatScreen: View {
             if changedAbove, now.height != was.height {
                 changedAbove = false
                 // Left alone, a page that got shorter would leave the reader past its end, where nothing is drawn.
-                let same = max(0, now.height - toEnd)
+                let same = max(now.top, now.height - toEnd)
                 if abs(now.offset - same) > 1 {
                     nearTop = false
                     return place.scrollTo(y: same)
@@ -138,6 +138,8 @@ struct ChatScreen: View {
     private struct Seen: Equatable {
         let offset: CGFloat
         let height: CGFloat
+        /// The offset at which the content begins.
+        let top: CGFloat
         /// The height of the page that nothing covers.
         let room: CGFloat
         /// How much of the content is still further down.
@@ -146,8 +148,10 @@ struct ChatScreen: View {
         init(_ page: ScrollGeometry) {
             offset = page.contentOffset.y
             height = page.contentSize.height
-            room = page.containerSize.height - page.contentInsets.top - page.contentInsets.bottom
-            below = height + page.contentInsets.bottom - page.containerSize.height - offset
+            top = -page.contentInsets.top
+            // Already without what the insets cover, unlike the offset, which starts above the content.
+            room = page.containerSize.height
+            below = height - room - (offset - top)
         }
     }
 
