@@ -228,7 +228,7 @@ export class OpenPage implements Page {
     if (this.answers !== undefined || this.gone || this.claude) return;
     const timer = setTimeout(() => {
       this.answers = undefined;
-      if (this.alive && !this.gone && !this.claude && !this.prints && !hasQuestion() && !this.contents.isDevToolsOpened()) this.failedToRun(true);
+      if (this.alive && !this.gone && !this.claude && !this.prints && !hasQuestion() && !this.contents.isDevToolsOpened()) this.hangs();
     }, HANGS_AFTER);
     this.answers = timer;
     const over = () => {
@@ -243,6 +243,10 @@ export class OpenPage implements Page {
   private stopWaiting() {
     clearTimeout(this.answers);
     this.answers = undefined;
+  }
+
+  hangs() {
+    this.failedToRun(true);
   }
 
   failedToRun(hung: boolean) {
