@@ -85,6 +85,7 @@ A device's key is `device.key` in its data folder. Without that file the core op
 SwiftUI in `ios/` (an XcodeGen project), over a Rust library, `crates/phone`, that holds the link and what is saved. What the phone and the PC say to each other is `crates/phone-protocol`: it only grows, so a phone and a PC of different ages still talk.
 
 - `python scripts/mac.py sim [screen ...]` builds it on the Mac and leaves pictures of its screens, with made-up content, in `ios/build/`. `phone` installs the development app on the iPhone, `build` does the same without installing, `stop` shuts the simulator down.
+- `mac.py sim --chats [N]` opens long made-up chats N times each (saved, late, streaming, from a notification) and fails when one does not stand at its end, or moves while older rows load.
 - The development app is `com.kaichuan.feresa.dev`, beside the daily one, with a pairing of its own. Its three profiles are on the Mac; no key, team or device id is in the repo.
 - A PC with no paired phone opens no link, looks nothing up and may sleep. `FERESA_PHONE_NET=local` keeps a debug core's link on this PC, and `off` closes it.
 - Notifications need the owner's Apple push key (`.p8`), chosen on the Phone page. It is kept in `phone.keys` in the data folder with the link's own keys, readable only by this Windows account.
