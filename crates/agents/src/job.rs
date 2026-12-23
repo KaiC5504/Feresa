@@ -25,7 +25,7 @@ const KILLED: u32 = 1;
 pub struct Job(OwnedHandle);
 
 impl Job {
-    pub(crate) fn new() -> io::Result<Job> {
+    pub fn new() -> io::Result<Job> {
         // SAFETY: both pointers may be null (default security, no name); the result is a fresh
         // handle or null, which `owned` checks.
         let job = Job(unsafe { owned(CreateJobObjectW(ptr::null(), ptr::null())) }?);
@@ -46,7 +46,7 @@ impl Job {
     /// Puts a child started with `CREATE_SUSPENDED` into the job, then lets it run. Assigning
     /// after a normal start would leave a gap in which the child could start a process that is
     /// never in the job.
-    pub(crate) fn adopt_suspended(&self, child: &Child) -> io::Result<()> {
+    pub fn adopt_suspended(&self, child: &Child) -> io::Result<()> {
         let (Some(process), Some(pid)) = (child.raw_handle(), child.id()) else {
             return Err(io::Error::other("the child has already exited"));
         };
@@ -55,12 +55,12 @@ impl Job {
         resume_threads(pid)
     }
 
-    pub(crate) fn terminate(&self) -> io::Result<()> {
+    pub fn terminate(&self) -> io::Result<()> {
         // SAFETY: the job handle is open for as long as `self` lives.
         check(unsafe { TerminateJobObject(self.raw(), KILLED) })
     }
 
-    pub(crate) fn active_processes(&self) -> io::Result<u32> {
+    pub fn active_processes(&self) -> io::Result<u32> {
         let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
         // SAFETY: `info` is the struct this information class expects, passed with its size;
         // the returned-length pointer may be null.

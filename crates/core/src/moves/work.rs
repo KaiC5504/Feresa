@@ -13,6 +13,7 @@ mod project;
 mod refs;
 mod refusals;
 mod settings;
+mod snapshot;
 mod swap;
 mod undo_place;
 mod undo_worktree;
@@ -33,6 +34,7 @@ pub use self::landing::{Landed, Landing, LandingPlace, WorkUndo, install, instal
 pub use self::packing::{pack, saved_as, tips};
 pub use self::project::set_up_project;
 pub use self::refusals::refuse_reason;
+pub use self::snapshot::{Snapshot, snapshot, unpack};
 pub use self::undoing::{Undone, undo};
 use crate::git::{self, Extra};
 use crate::worktrees;

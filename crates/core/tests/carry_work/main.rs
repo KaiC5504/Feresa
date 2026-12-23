@@ -20,6 +20,16 @@ use feresa_core::moves::work::{
 };
 use feresa_protocol::SessionId;
 
+/// For a thread that waits for a landing's next step, which one that went another way never takes.
+#[cfg(windows)]
+fn wait_until(what: &str, pause: std::time::Duration, mut done: impl FnMut() -> bool) {
+    let from = std::time::Instant::now();
+    while !done() {
+        assert!(from.elapsed().as_secs() < 60, "{what} never came");
+        std::thread::sleep(pause);
+    }
+}
+
 fn git_output(folder: &Path, args: &[&str]) -> Output {
     let mut command = Command::new("git");
     command

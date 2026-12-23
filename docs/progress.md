@@ -82,6 +82,8 @@ What moves and what does not is in `docs/decisions.md` §20. Both devices need t
 
 To move a session, tell its Claude "move to the laptop", or right-click it and pick **Move to…**. Leave this device on until the card says it can be shut down.
 
+To run only a session's heavy builds and tests there (`docs/decisions.md` §21), tell its Claude "run the tests on the laptop", or say yes when it asks because this PC is full. The build tools have to be installed on that device, and it needs 12 GB of free disk. By hand, in a project's folder: `D:\Apps\Dev\Feresa\feresa-core.exe on Laptop -- cargo test`.
+
 A device's key is `device.key` in its data folder. Without that file the core opens nothing on the network; deleting it means pairing again. What a move sends or receives waits in `outgoing` and `incoming` in the data folder and goes when the move ends.
 
 `node tools/move-e2e.mjs [--no-build]` checks it on one PC: two debug cores, each with its own data, backups, project and fake `claude` in scratch folders under `%TEMP%`, paired by address over 127.0.0.1. A worktree session moves there and back with a commit, staged, unstaged and new files, an ignored `.env` and its chat; after each move only one of the two runs it, and the chat goes on in the same conversation, at the end with the other core gone. It also checks that a core which never paired has no UDP socket, and that a paired one at rest reaches nothing outside 127.0.0.1 and stays under 0.2 % CPU over 20 s. It opens no window and ends only what it started. The last run took 46 s after the build, the two moves 5 and 7 s, each Quit about 0.1 s. Finding devices on the Wi-Fi and the firewall question are left to the owner's hand check below.
@@ -98,7 +100,7 @@ SwiftUI in `ios/` (an XcodeGen project), over a Rust library, `crates/phone`, th
 
 ## Checks
 
-Every pull request and push to `main` runs fmt, typecheck, `npm test`, clippy and `cargo test` on GitHub Actions (`.github/workflows/ci.yml`, Windows, 2 to 7 minutes; docs-only changes are skipped). Its 20 jobs run side by side, and `CI passed` is the one that says whether all of them did. They start from caches only `.github/workflows/ci-cache.yml` writes, after a push to `main`; cargo still rebuilds what a change touched, and every test runs every time. `tools/ci/rust-tests.mjs` holds which runner takes which Rust tests: a new test file or crate is taken by itself, and `--shuffle` runs them in random order. `node tools/ci-bench.mjs times` shows how long the runs take, and `tests <run> [run]` compares two runs test by test. The measured checks and the smoke test run only on this PC. The last full local run is below; for a change, run only the checks it touches and leave the rest to CI.
+Every pull request and push to `main` runs fmt, typecheck, `npm test`, clippy and `cargo test` on GitHub Actions (`.github/workflows/ci.yml`, Windows, 2 to 7 minutes; docs-only changes are skipped). Its 20 jobs run side by side, and `CI passed` is the one that says whether all of them did. They start from caches only `.github/workflows/ci-cache.yml` writes, after a push to `main`; cargo still rebuilds what a change touched, and every test runs every time. `tools/ci/rust-tests.mjs` holds which runner takes which Rust tests: a new test file or crate is taken by itself, and `--shuffle` runs them in random order. A test program still running after 6 minutes is stopped, and the log names the tests that hung. `node tools/ci-bench.mjs times` shows how long the runs take, and `tests <run> [run]` compares two runs test by test. The measured checks and the smoke test run only on this PC. The last full local run is below; for a change, run only the checks it touches and leave the rest to CI.
 
 | Check | Command | Result |
 |---|---|---|
@@ -151,6 +153,7 @@ Each running program is renamed to `.old.exe` and the new one moved into its pla
 
 1. **The owner's hand checks**, where not done yet.
    - The PC and the laptop on the home Wi-Fi (§20): pair them, with the firewall question; move a scratch project with real Claude Code; shut the PC down once the card says so, and see the laptop carry on; move it back. While connected, look at the core's UDP traffic (Resource Monitor, Network): every remote address must be on the local network. If the Wi-Fi keeps the two apart, the relay on the VPS is next.
+   - A heavy command on the laptop (§21): tell a session "run the tests on the laptop", watch the output come, stop one half-way and see it end in the laptop's Task Manager, and look at how long a first and a second build take there.
    - `npm run smoke` with the Feresa window closed (it refuses while one is open).
    - A message from the phone through Remote Control.
    - The real tray icon and Windows notifications, and the tray and taskbar fin turning white and back when the taskbar is switched to dark and light in Settings, Personalization, Colors (decisions §7), with Feresa pinned to the taskbar and not pinned.

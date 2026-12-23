@@ -1,10 +1,11 @@
 use feresa_protocol::{
     DevicePairAddressParams, DevicePairConfirmParams, DevicePairPickParams, DeviceRenameParams,
-    DeviceUnpairParams, Devices, Empty, RpcError,
+    DeviceRunEnded, DeviceRunParams, DeviceUnpairParams, Devices, Empty, RpcError,
 };
 
 use crate::devices;
-use crate::router::Ctx;
+use crate::router::{Ctx, unavailable};
+use crate::runs;
 
 pub(super) async fn list(ctx: Ctx, _: Empty) -> Result<Devices, RpcError> {
     Ok(ctx.core.devices.list())
@@ -47,4 +48,11 @@ pub(super) async fn rename(ctx: Ctx, params: DeviceRenameParams) -> Result<Empty
 pub(super) async fn unpair(ctx: Ctx, params: DeviceUnpairParams) -> Result<Empty, RpcError> {
     devices::unpair(&ctx.core, params.device_id).await?;
     Ok(Empty {})
+}
+
+pub(super) async fn run(ctx: Ctx, params: DeviceRunParams) -> Result<DeviceRunEnded, RpcError> {
+    tokio::select! {
+        ran = runs::run(&ctx.core, &ctx.conn, params) => ran,
+        () = ctx.conn.ended() => Err(unavailable("The command was stopped.")),
+    }
 }

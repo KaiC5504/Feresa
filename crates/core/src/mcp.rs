@@ -27,6 +27,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 
 use crate::instance::{INSTANCE_FILE, InstanceFile};
+use crate::runs::cli::spelled;
 
 /// How this server names itself to the core.
 pub(crate) const HELLO_CLIENT: &str = "feresa-mcp";
@@ -104,7 +105,7 @@ impl Server {
         let method = message.get("method")?.as_str()?;
         let params = &message["params"];
         let result = match method {
-            "initialize" => Ok(initialized(params)),
+            "initialize" => Ok(initialized(params, &self.data_dir)),
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({ "tools": tools() })),
             "tools/call" => self.call_tool(params),
@@ -485,13 +486,17 @@ fn error_reply(id: Value, (code, message): Failure) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
 
-fn initialized(params: &Value) -> Value {
+fn initialized(params: &Value, data_dir: &Path) -> Value {
+    let elsewhere = spelled(data_dir, "<device>").map(|run| {
+        format!(" When the owner names another device for heavy builds or tests of this session, run them in Bash as `{run} '<command>'`.")
+    });
+    let elsewhere = elsewhere.unwrap_or_default();
     let version = params["protocolVersion"].as_str().unwrap_or(LATEST_VERSION);
     json!({
         "protocolVersion": version,
         "capabilities": {"tools": {}},
         "serverInfo": {"name": MCP_SERVER, "version": env!("CARGO_PKG_VERSION")},
-        "instructions": INSTRUCTIONS,
+        "instructions": format!("{INSTRUCTIONS}{elsewhere}"),
     })
 }
 
@@ -694,8 +699,17 @@ fn tools() -> Value {
     ])
 }
 
-/// Reads `core.json`, connects with its token, says hello and makes the one call.
 async fn call_core<M: Method>(data_dir: &Path, params: M::Params) -> Result<M::Result, String> {
+    call_hearing::<M>(data_dir, params, |_, _| ()).await
+}
+
+/// Reads `core.json`, connects with its token, says hello and makes the one call, passing on the
+/// events that arrive meanwhile.
+pub(crate) async fn call_hearing<M: Method>(
+    data_dir: &Path,
+    params: M::Params,
+    mut hear: impl FnMut(&str, Value),
+) -> Result<M::Result, String> {
     const NOT_RUNNING: &str = "Feresa is not running. Open Feresa and try again.";
     let instance = std::fs::read(data_dir.join(INSTANCE_FILE)).map_err(|_| NOT_RUNNING)?;
     let instance: InstanceFile =
@@ -741,12 +755,12 @@ async fn call_core<M: Method>(data_dir: &Path, params: M::Params) -> Result<M::R
             let Message::Text(text) = message else {
                 continue;
             };
-            // Broadcasts arrive once hello is through; only the reply matters here.
             match serde_json::from_str::<ServerFrame>(&text) {
                 Ok(ServerFrame::Result { id: got, result }) if got == id => break result,
                 Ok(ServerFrame::Error { id: got, error }) if got == id => {
                     return Err(error.message);
                 }
+                Ok(ServerFrame::Event { event, data }) => hear(&event, data),
                 _ => {}
             }
         };

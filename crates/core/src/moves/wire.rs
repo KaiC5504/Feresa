@@ -1,5 +1,5 @@
-//! What two cores say to each other over a link. Each stream carries one thing: an ask, or a
-//! part of a move followed by its bytes. The other side answers on it, saying now and then that
+//! What two cores say to each other over a link. Each stream carries one thing: an ask, a
+//! part of a move followed by its bytes, or a command to run (`crate::runs`). The other side answers on it, saying now and then that
 //! it is still working on the answer.
 //!
 //! Every message goes with the version of the link it is written in. Of another version only a
@@ -23,6 +23,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
 
 use super::work::Work;
+use crate::runs::Run;
 use crate::store::moves::MoveState;
 
 /// The most JSON bytes of one message.
@@ -45,11 +46,21 @@ pub enum Ask {
     Hello(Hello),
     Check(Check),
     Prepare(Box<Prepare>),
-    Install { move_id: MoveId },
-    Go { move_id: MoveId },
-    Cancel { move_id: MoveId },
-    WhatOf { move_id: MoveId },
+    Install {
+        move_id: MoveId,
+    },
+    Go {
+        move_id: MoveId,
+    },
+    Cancel {
+        move_id: MoveId,
+    },
+    WhatOf {
+        move_id: MoveId,
+    },
     Epochs(Vec<(SessionId, u64)>),
+    /// Whether a heavy command of the asking device would do well there.
+    Room,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -68,6 +79,9 @@ pub enum Answer {
     },
     MoveIs(MoveState),
     Epochs(Vec<(SessionId, u64)>),
+    Room {
+        spare: bool,
+    },
     /// Why not, in words for the owner of the device that asked.
     Refused(String),
 }
@@ -236,6 +250,8 @@ pub(crate) fn is_plain_name(name: &str) -> bool {
 pub(crate) enum Opening {
     Ask(Ask),
     Part(Part),
+    /// The rest of the stream is the run's own.
+    Run(Run),
 }
 
 /// What comes back. Anything but `Working` is the last.

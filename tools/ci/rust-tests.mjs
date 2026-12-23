@@ -1,7 +1,7 @@
 // Builds and runs one share of the workspace's Rust tests: node tools/ci/rust-tests.mjs <shard>
 // Every test target belongs to exactly one shard, and one no shard names falls to its package's
 // `*` shard or to `*`, so a new test file or crate can't be left out.
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
 import { constants, getPriority, setPriority, tmpdir } from "node:os";
 import path from "node:path";
@@ -29,6 +29,9 @@ const SHARDS = {
 const SLOW = ["feresa-helper:server", "feresa-agents:claude_driver", "feresa-helper:engine", "feresa-agents:process"];
 // Fills every core by itself, and others have time limits, so it runs after them.
 const ALONE = ["feresa-agents:replay"];
+// Several times what the slowest program needs. A test that hangs would otherwise use up the job's
+// own limit, which ends it without the output that names the test.
+const LIMIT_MS = 6 * 60_000;
 // The program of feresa-agents some core tests start. Cargo builds a package's programs only for
 // its own integration tests, so a shard that needs it also builds this small one.
 const FAKE_CLAUDE = { pkg: "feresa-agents", bin: "feresa-fake-claude", via: "fake_claude_draft" };
@@ -220,7 +223,13 @@ function run(label, exe, args, cwd, childEnv, summaries = 1) {
   const child = spawn(exe, args, { cwd, env: childEnv, stdio: ["ignore", file, file] });
   closeSync(file);
   return new Promise((resolve) => {
+    let hung = false;
+    const limit = setTimeout(() => {
+      hung = true;
+      endTree(child);
+    }, LIMIT_MS);
     const done = (code) => {
+      clearTimeout(limit);
       const out = readFileSync(log, "utf8");
       const totals = [...out.matchAll(/^test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored/gm)];
       const count = (i) => totals.reduce((n, t) => n + Number(t[i]), 0);
@@ -230,12 +239,25 @@ function run(label, exe, args, cwd, childEnv, summaries = 1) {
       console.log(`::group::${ok ? "" : "FAILED "}${label}: ${result.passed} passed in ${seconds(from)}`);
       console.log(out.trimEnd());
       console.log("::endgroup::");
-      if (!ok) console.log(`::error::${label} failed (exit ${code})`);
+      if (hung) console.log(`::error::${label} was stopped after ${seconds(from)}, still running: ${unfinished(out).join(", ") || "unknown"}`);
+      else if (!ok) console.log(`::error::${label} failed (exit ${code})`);
       resolve(result);
     };
     child.on("error", done);
     child.on("exit", done);
   });
+}
+
+/** With the programs its tests started, which would keep the runner busy. */
+function endTree(child) {
+  if (process.platform !== "win32") return child.kill("SIGKILL");
+  spawnSync("taskkill", ["/T", "/F", "/PID", String(child.pid)], { stdio: "ignore" });
+}
+
+/** The tests libtest said were slow and never said how they ended. */
+function unfinished(out) {
+  const slow = [...out.matchAll(/^test (.+) has been running for over/gm)].map((m) => m[1]);
+  return slow.filter((test) => !out.includes(`test ${test} ... `));
 }
 
 async function pool(tasks, size) {

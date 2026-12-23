@@ -1,0 +1,242 @@
+//! The room other devices' commands take on this one's disk: little, and not for long.
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use tokio::time::MissedTickBehavior;
+use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+
+use super::GB;
+use crate::moves::delete_folder;
+use crate::{Core, made};
+
+const COUNTING: Duration = Duration::from_secs(5 * 60);
+/// In percent. Busier than that, a device has enough to do of its own.
+const BUSY_CPU: u8 = 50;
+const BUSY_RAM: u8 = 80;
+
+/// Where one project of another device is kept.
+pub(super) struct Place {
+    pub files: PathBuf,
+    pub bundle: PathBuf,
+    /// The command's temporary files.
+    pub temp: PathBuf,
+    /// Its time says when a command last used the project.
+    used: PathBuf,
+}
+
+impl Place {
+    pub fn of(core: &Core, key: &str) -> Place {
+        let root = root(core);
+        Place {
+            files: root.join(key),
+            bundle: root.join(format!("{key}.bundle")),
+            temp: root.join(format!("{key}.temp")),
+            used: root.join(format!("{key}.used")),
+        }
+    }
+}
+
+fn root(core: &Core) -> PathBuf {
+    core.config.data_dir.join("runs")
+}
+
+/// Every project kept here, the one unused longest first.
+fn kept(core: &Core) -> Vec<(SystemTime, String)> {
+    let Ok(entries) = std::fs::read_dir(root(core)) else {
+        return Vec::new();
+    };
+    let keys: BTreeSet<String> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            Some(name.split('.').next()?.to_owned())
+        })
+        .collect();
+    let used = |key: &str| std::fs::metadata(Place::of(core, key).used)?.modified();
+    let mut kept: Vec<_> = keys
+        .into_iter()
+        .map(|key| (used(&key).unwrap_or(SystemTime::UNIX_EPOCH), key))
+        .collect();
+    kept.sort();
+    kept
+}
+
+/// Only for a caller that holds the project's lock.
+pub(super) async fn remove(core: &Core, key: &str) {
+    let place = Place::of(core, key);
+    delete_folder(&place.files).await;
+    delete_folder(&place.temp).await;
+    let _ = std::fs::remove_file(place.bundle);
+    // Last, and only with the files gone, so that what could not be deleted is tried again.
+    if !place.files.exists() {
+        let _ = std::fs::remove_file(place.used);
+    }
+}
+
+/// Removes the project unless a command uses it.
+async fn remove_idle(core: &Core, key: &str) {
+    if let Ok(_held) = core.runs.folder(key).try_lock_owned() {
+        remove(core, key).await;
+    }
+}
+
+fn free(core: &Core) -> u64 {
+    // What cannot be told must not stop every command; one that fills the disk fails by itself.
+    (core.config.free_space)(&root(core)).unwrap_or(u64::MAX)
+}
+
+fn too_little(core: &Core, needs: u64) -> String {
+    let name = core.devices.list().name;
+    format!(
+        "{name} has only {} GB free, and a command from another device needs {} GB there.",
+        free(core) / GB,
+        needs.div_ceil(GB)
+    )
+}
+
+/// Makes sure of enough room to start, at the cost of what other commands left here.
+pub(super) async fn make(core: &Core, key: &str) -> Result<(), String> {
+    let place = Place::of(core, key);
+    let begun = std::fs::create_dir_all(root(core)).and_then(|()| std::fs::write(&place.used, ""));
+    if let Err(err) = begun {
+        tracing::error!("cannot keep the files of another device's command: {err}");
+        return Err("The files could not be saved there.".into());
+    }
+    let limits = &core.config.run_limits;
+    let needs = limits.free_to_start;
+    if free(core) >= needs {
+        return Ok(());
+    }
+    // The project's own files count as free: the command goes on from them.
+    let mut others = Vec::new();
+    let (mut own, mut all) = (0, 0_u64);
+    for (_, kept) in kept(core) {
+        let size = made::size(&Place::of(core, &kept).files, COUNTING).await;
+        let size = size.unwrap_or(0);
+        all = all.saturating_add(size);
+        if kept == key {
+            own = size;
+        } else {
+            others.push(kept);
+        }
+    }
+    if free(core).saturating_add(all) < needs {
+        return Err(too_little(core, needs));
+    }
+    let enough = || {
+        let free = free(core);
+        free.saturating_add(own) >= needs && free >= limits.free_always.saturating_add(GB)
+    };
+    for other in others {
+        if enough() {
+            return Ok(());
+        }
+        remove_idle(core, &other).await;
+    }
+    if enough() {
+        return Ok(());
+    }
+    remove(core, key).await;
+    let _ = std::fs::write(&place.used, "");
+    match free(core) >= needs {
+        true => Ok(()),
+        false => Err(too_little(core, needs)),
+    }
+}
+
+/// Whether files that arrive in `bytes` fit, which take that again once unpacked.
+pub(super) fn fits(core: &Core, bytes: u64) -> Result<(), String> {
+    let needs = core
+        .config
+        .run_limits
+        .free_always
+        .saturating_add(bytes.saturating_mul(3));
+    match free(core) >= needs {
+        true => Ok(()),
+        false => Err(too_little(core, needs)),
+    }
+}
+
+pub(super) fn still_enough(core: &Core) -> Result<(), String> {
+    if free(core) >= core.config.run_limits.free_always {
+        return Ok(());
+    }
+    let name = core.devices.list().name;
+    Err(format!(
+        "{name} ran low on disk space, so the command was stopped and its files there deleted."
+    ))
+}
+
+/// After a command: nothing temporary stays, and of the rest no more than the limit.
+pub(super) async fn tidy(core: &Core, key: &str) {
+    let place = Place::of(core, key);
+    delete_folder(&place.temp).await;
+    let _ = std::fs::remove_file(&place.bundle);
+    if place.files.exists() {
+        let _ = std::fs::write(&place.used, "");
+    }
+    let mut sizes = Vec::new();
+    for (_, kept) in kept(core) {
+        // A folder that cannot be counted in that time is far too large.
+        let size = made::size(&Place::of(core, &kept).files, COUNTING).await;
+        sizes.push((kept, size.unwrap_or(u64::MAX)));
+    }
+    let mut total = sizes
+        .iter()
+        .fold(0_u64, |sum, (_, size)| sum.saturating_add(*size));
+    // This one was used last, so it is the last to go.
+    for (kept, size) in sizes {
+        if total <= core.config.run_limits.kept {
+            return;
+        }
+        if kept == key {
+            remove(core, key).await;
+        } else {
+            remove_idle(core, &kept).await;
+        }
+        total = total.saturating_sub(size);
+    }
+}
+
+/// Deletes what no command has used for a while, also what an earlier core left.
+pub(crate) async fn keep_small(core: Arc<Core>) {
+    let limits = &core.config.run_limits;
+    let mut every = tokio::time::interval(limits.look_every);
+    every.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        every.tick().await;
+        for (used, key) in kept(&core) {
+            // A clock set back must not keep them for ever.
+            if used
+                .elapsed()
+                .map_or(true, |since| since >= limits.kept_for)
+            {
+                remove_idle(&core, &key).await;
+            }
+        }
+    }
+}
+
+/// Whether a heavy command of another device would do well here.
+pub(crate) async fn spare(core: &Core) -> bool {
+    let Some(source) = core.config.load_source.clone() else {
+        return false;
+    };
+    let _ = std::fs::create_dir_all(root(core));
+    if on_battery() || free(core) < core.config.run_limits.free_to_start {
+        return false;
+    }
+    let read = tokio::task::spawn_blocking(move || source.read(false)).await;
+    matches!(read, Ok(Ok(now)) if now.cpu < BUSY_CPU && now.ram() < BUSY_RAM)
+}
+
+fn on_battery() -> bool {
+    const OFFLINE: u8 = 0;
+    let mut power = SYSTEM_POWER_STATUS::default();
+    // SAFETY: `power` is the struct the call fills in.
+    let known = unsafe { GetSystemPowerStatus(&mut power) } != 0;
+    known && power.ACLineStatus == OFFLINE
+}
