@@ -41,6 +41,16 @@ button.page-menu-item:is(:hover, :focus-visible):enabled,
   font-size: 12px;
 }
 
+.page-menu-note {
+  color: var(--text-3);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.page-menu-item[aria-checked="true"] {
+  background: var(--tone);
+}
+
 .page-menu-zoom {
   gap: 0;
   padding-right: 0;

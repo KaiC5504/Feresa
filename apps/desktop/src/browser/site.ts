@@ -75,6 +75,8 @@ function size(bytes: number): [value: string, unit: string] {
   return [unit === 0 || value >= 99.95 ? `${Math.round(value)}` : value.toFixed(1), UNITS[unit]!];
 }
 
+export const shownBytes = (bytes: number) => (bytes < 1024 ? `${Math.max(0, Math.round(bytes))} B` : size(bytes).join(" "));
+
 /** "18.4 of 29.6 MB", with one decimal so a slow download is seen to move. */
 export function shownProgress({ received, total }: { received: number; total?: number }): string {
   const [done, unit] = size(received);

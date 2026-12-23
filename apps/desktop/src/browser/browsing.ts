@@ -2,16 +2,19 @@ import { createEffect, createSignal, on, onCleanup } from "solid-js";
 import type { Connection } from "../client/connection";
 import type { createNotice } from "../flows/Notice";
 import { pick } from "../picker/request";
+import type { AppState } from "../state/app";
 import { createDownloads } from "./downloads";
 import { createFind } from "./find";
 import type { Pages } from "./pages";
 import { createPictures } from "./pictures";
 import { createRecords } from "./records";
+import { createSending } from "./sending";
 import type { BrowserShell, PageAsk, SitePermission } from "./shell";
 import { pageOf, siteOf } from "./site";
+import { createTools } from "./tools";
 import { keepVisits } from "./visits";
 
-export type Popup = "menu" | "history" | "bookmarks" | "downloads" | "site";
+export type Popup = "menu" | "history" | "bookmarks" | "downloads" | "site" | "send" | "size";
 /** `site` is the one of the page in front, when it has one. */
 export type BrowserQuestion = { kind: "forget" } | { kind: "cookies"; site?: string };
 
@@ -19,6 +22,7 @@ export type BrowserQuestion = { kind: "forget" } | { kind: "cookies"; site?: str
 export function createBrowsing(
   shell: BrowserShell,
   conn: Connection,
+  state: AppState,
   pages: Pages,
   { attempt, tell }: Pick<ReturnType<typeof createNotice>, "attempt" | "tell">,
 ) {
@@ -27,6 +31,8 @@ export function createBrowsing(
   const downloads = createDownloads(shell, records);
   pages.followDownloads(downloads.told);
   const find = createFind(shell, pages);
+  const tools = createTools(shell, state, pages);
+  const sending = createSending(shell, conn, state, pages, tools, { attempt, tell });
   keepVisits(shell, pages, records, pictures);
 
   const [popup, setPopup] = createSignal<Popup>();
@@ -75,6 +81,8 @@ export function createBrowsing(
       },
     },
     attempt,
+    tools,
+    sending,
 
     popup,
     /** Opens it with the keyboard in it. */

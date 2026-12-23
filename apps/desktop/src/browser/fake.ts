@@ -1,8 +1,10 @@
-import type { BrowserShell, Download, OpenedPage, PageAsk, PageKey, PageState } from "./shell";
+import type { BrowserShell, Download, OpenedPage, PageAsk, PageKey, PageState, ToolEvent } from "./shell";
 
 export type FakeBrowser = BrowserShell & {
   /** Each call's method and arguments. */
   calls: [string, ...unknown[]][];
+  /** What a page answers the tools, by method; nothing it was not given. */
+  answers: Record<string, (params: Record<string, unknown>, page: string) => unknown>;
   emit: {
     state(state: PageState): void;
     opened(page: OpenedPage): void;
@@ -14,6 +16,7 @@ export type FakeBrowser = BrowserShell & {
     download(download: Download): void;
     notice(text: string): void;
     picture(picture: { id: string; data: string }): void;
+    tool(event: ToolEvent): void;
   };
 };
 
@@ -58,6 +61,8 @@ export function createFakeBrowser(files: Record<string, string> = {}): FakeBrows
   const download = channel<Download>();
   const notice = channel<string>();
   const picture = channel<{ id: string; data: string }>();
+  const tool = channel<ToolEvent>();
+  const answers: FakeBrowser["answers"] = {};
 
   const open = new Set<string>();
   const unfinished = new Map<string, Download>();
@@ -72,6 +77,7 @@ export function createFakeBrowser(files: Record<string, string> = {}): FakeBrows
 
   return {
     calls,
+    answers,
     emit: {
       state: state.emit,
       opened(page) {
@@ -90,6 +96,7 @@ export function createFakeBrowser(files: Record<string, string> = {}): FakeBrows
       },
       notice: notice.emit,
       picture: picture.emit,
+      tool: tool.emit,
     },
     async open(...args) {
       calls.push(["open", ...args]);
@@ -171,6 +178,18 @@ export function createFakeBrowser(files: Record<string, string> = {}): FakeBrows
     async picture(...args) {
       calls.push(["picture", ...args]);
     },
+    async tools(...args) {
+      calls.push(["tools", ...args]);
+    },
+    async tool(...args) {
+      calls.push(["tool", ...args]);
+      const [page, method, params] = args;
+      return answers[method]?.(params, page) ?? {};
+    },
+    async screen(...args) {
+      calls.push(["screen", ...args]);
+    },
+    onTool: tool.on,
     onState: state.on,
     onOpened: opened.on,
     onClosed: closed.on,

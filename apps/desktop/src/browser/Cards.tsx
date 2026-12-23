@@ -6,6 +6,7 @@ import type { Browsing } from "./browsing";
 import type { ClaudePages, ClaudeWork } from "./claude";
 import { DownloadRow } from "./DownloadRow";
 import { goesOn, type ListedDownload } from "./downloads";
+import type { Thing } from "./sending";
 import type { PageAsk, SitePermission } from "./shell";
 import { plain, shownOrigin } from "./site";
 import "./Cards.css";
@@ -104,7 +105,7 @@ function isIn(card: HTMLElement, { clientX, clientY }: PointerEvent): boolean {
   return clientX >= x && clientX < x + width && clientY >= y && clientY < y + height;
 }
 
-/** What floats over the page at its top right: Claude at work, then Find, then questions, then downloads. */
+/** What floats over the page at its top right: Claude at work, then what is sent to the chat, then Find, then questions, then downloads. */
 export function Cards(props: { page: string; browsing: Browsing; claude: ClaudePages }) {
   const asks = () => props.browsing.asksOf(props.page).slice(0, MOST_ASKS);
   const downloads = () => props.browsing.downloads;
@@ -132,6 +133,12 @@ export function Cards(props: { page: string; browsing: Browsing; claude: ClaudeP
     <div class="page-notes" ref={column}>
       <Show when={!covered() && props.claude.workIn(props.page)}>
         {(work) => <WorkCard work={work()} hold={hold} claude={props.claude} />}
+      </Show>
+      <Show when={!covered() && props.browsing.tools.of(props.page).picking()}>
+        <PickCard hold={hold} onStop={() => props.browsing.tools.stopPicking(props.page)} />
+      </Show>
+      <Show when={!covered() && props.browsing.sending.thing(props.page)} keyed>
+        {(thing) => <SendCard thing={thing} page={props.page} hold={hold} browsing={props.browsing} />}
       </Show>
       <Show when={props.browsing.find.shown()}>
         <FindCard hold={hold} browsing={props.browsing} />
@@ -255,6 +262,84 @@ function FindCard(props: { hold: Hold; browsing: Browsing }) {
       <IconButton icon="up" label="Previous" keys="Shift+Enter" onClick={() => find().previous()} />
       <IconButton icon="down" label="Next" keys="Enter" onClick={() => find().next()} />
       <IconButton icon="close" label="Close Find" keys="Escape" onClick={() => find().close()} />
+    </div>
+  );
+}
+
+function PickCard(props: { hold: Hold; onStop(): void }) {
+  return (
+    <div ref={(card) => props.hold(card)} class="popover page-note" role="group" aria-label="Picking an element">
+      <Icon name="pick" />
+      <span class="page-note-what">Click something on the page</span>
+      <Button size="sm" onClick={() => props.onStop()}>
+        Cancel
+      </Button>
+    </div>
+  );
+}
+
+/** What was taken from the page, and a line for the owner's words. */
+function SendCard(props: { thing: Thing; page: string; hold: Hold; browsing: Browsing }) {
+  let box!: HTMLTextAreaElement;
+  const sending = () => props.browsing.sending;
+  const chat = () => sending().chatOf(props.page);
+  const grow = () => {
+    box.style.height = "auto";
+    box.style.height = `${Math.min(box.scrollHeight, 120)}px`;
+  };
+  onMount(() => {
+    grow();
+    box.focus();
+  });
+  return (
+    <div
+      ref={(card) => props.hold(card)}
+      class="popover page-note page-send"
+      role="group"
+      aria-label="Send to chat"
+      onKeyDown={(event) => {
+        if (event.isComposing) return;
+        if (event.key === "Escape") sending().drop(props.page);
+        else if (event.key === "Enter" && !event.shiftKey && event.target === box) {
+          // A key still held from the menu that opened this sends nothing.
+          if (!event.repeat) void sending().send(props.page);
+        } else return;
+        event.preventDefault();
+        event.stopPropagation();
+      }}
+    >
+      <div class="page-send-thing">
+        <Show when={props.thing.picture} fallback={<Icon name={props.thing.icon} />}>
+          {(picture) => <img src={`data:image/jpeg;base64,${picture()}`} alt="" />}
+        </Show>
+        <div class="page-send-what">
+          <b>{props.thing.title}</b>
+          <span>{props.thing.detail}</span>
+        </div>
+        <IconButton icon="close" label="Do not send" keys="Escape" onClick={() => sending().drop(props.page)} />
+      </div>
+      <div class="page-send-say">
+        <textarea
+          ref={box}
+          rows="1"
+          aria-label="Message to Claude"
+          placeholder="What should Claude do with it?"
+          value={sending().words(props.page)}
+          onInput={() => {
+            sending().setWords(props.page, box.value);
+            grow();
+          }}
+        />
+        <Button
+          size="sm"
+          kind="primary"
+          disabled={chat() === undefined || sending().sending()}
+          onClick={() => void sending().send(props.page)}
+        >
+          Send
+        </Button>
+      </div>
+      <p class="page-send-to">{chat() === undefined ? "This session has no open chat." : `Goes to “${chat()!.title}”`}</p>
     </div>
   );
 }

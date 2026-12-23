@@ -16,6 +16,7 @@
 }
 
 .page-button {
+  position: relative;
   display: grid;
   flex: none;
   place-items: center;
@@ -26,7 +27,8 @@
 }
 
 .page-button:hover:enabled,
-.page-button[aria-expanded="true"] {
+.page-button[aria-expanded="true"],
+.page-button[aria-pressed="true"]:not(.page-star) {
   background: var(--tone);
   color: var(--text);
 }
@@ -43,11 +45,46 @@
   fill: currentColor;
 }
 
+/* The page, and the developer tools at its right or under it. */
+.page-work {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.page-work[data-side="bottom"] {
+  flex-direction: column;
+}
+
+.page-work[data-tools] {
+  border-top: 1px solid var(--line);
+}
+
+.page-work[data-tools][data-side="bottom"] > .page-area {
+  border-radius: 0;
+}
+
+/* Shows around a phone's page, which the shell lays over it. */
+.page-screen {
+  position: absolute;
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: 0 0 0 1px var(--line-2), var(--sh-focal);
+}
+
+.page-button > .page-count {
+  position: absolute;
+  top: 1px;
+  right: -1px;
+}
+
 /* The island's corners less its hairline; the shell cuts the page to them. */
 .page-area {
   position: relative;
   display: flex;
   flex: 1;
+  min-width: 0;
   min-height: 0;
   border-radius: 0 0 calc(var(--r-island) - 1px) calc(var(--r-island) - 1px);
 }

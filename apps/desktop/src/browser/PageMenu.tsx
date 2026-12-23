@@ -48,8 +48,8 @@ export function PageMenu(props: {
         keys="F12"
         disabled={none()}
         onClick={() => {
-          props.browsing.dismiss();
-          props.act("devtools");
+          props.browsing.close();
+          props.browsing.tools.toggle(props.id);
         }}
       />
     </Popup>
@@ -72,12 +72,14 @@ function ZoomButton(props: { label: string; disabled: boolean; onClick(): void; 
   );
 }
 
-function Item(props: { icon: IconName; label: string; keys?: string; disabled?: boolean; onClick(): void }) {
+/** One entry of a menu in the address row. */
+export function Item(props: { icon: IconName; label: string; keys?: string; note?: string; checked?: boolean; disabled?: boolean; onClick(): void }) {
   return (
     <button
       type="button"
       class="page-menu-item"
-      role="menuitem"
+      role={props.checked === undefined ? "menuitem" : "menuitemradio"}
+      aria-checked={props.checked}
       tabindex="-1"
       aria-keyshortcuts={props.keys}
       disabled={props.disabled}
@@ -87,6 +89,9 @@ function Item(props: { icon: IconName; label: string; keys?: string; disabled?: 
       <span class="page-menu-label">{props.label}</span>
       <Show when={props.keys}>
         <kbd aria-hidden="true">{props.keys?.replace("Control+", "Ctrl+")}</kbd>
+      </Show>
+      <Show when={props.note}>
+        <span class="page-menu-note">{props.note}</span>
       </Show>
     </button>
   );

@@ -2,8 +2,11 @@ import type { PageTask } from "../protocol/PageTask";
 
 /** CSS pixels from the window's top left. */
 export type Rect = { x: number; y: number; width: number; height: number };
-/** `radius` rounds the page's two bottom corners, which would cover the island's own. */
-export type Area = Rect & { radius: number };
+/**
+ * `radius` rounds the page's two bottom corners, which would cover the island's own; only the left one
+ * when it is `joined` to the tools at its right, and all four of a page on a phone's `screen`.
+ */
+export type Area = Rect & { radius: number; joined?: true; screen?: true };
 export type Hole = Rect & { radius: number };
 
 export type PageState = {
@@ -63,6 +66,13 @@ export type Download = {
   resumes?: true;
 };
 
+/** How much the shell tells of a page: only what went wrong, or everything the developer tools show. */
+export type ToolLevel = "off" | "errors" | "all";
+/** An event of the DevTools protocol, or `console.again` before every message is told once more. */
+export type ToolEvent = { page: string; event: string; told: unknown };
+/** A phone's or a tablet's, in CSS pixels, with `density` of its own to each. */
+export type Screen = { width: number; height: number; density: number };
+
 export type PageKey = { page: string; code: string; ctrl: boolean; shift: boolean; alt: boolean };
 
 export interface BrowserShell {
@@ -111,6 +121,13 @@ export interface BrowserShell {
   rest(id: string): Promise<void>;
   /** Sends pictures of this one page while Claude uses it, a few a second. */
   picture(id: string | null): Promise<void>;
+  /** Lasts until it is changed, through every page the tab shows. */
+  tools(id: string, level: ToolLevel): Promise<void>;
+  /** Asks the page by the DevTools protocol. Only what the tools need gets through, and no cookie's value comes back. */
+  tool(id: string, method: string, params: Record<string, unknown>): Promise<unknown>;
+  /** Shows the page as on this screen, drawn as large as its area; null is the window's own. */
+  screen(id: string, screen: Screen | null): Promise<void>;
+  onTool(handler: (event: ToolEvent) => void): () => void;
   onState(handler: (state: PageState) => void): () => void;
   /** The shell makes a pop-up's id, unique across restarts; the interface makes every other page's. */
   onOpened(handler: (page: OpenedPage) => void): () => void;

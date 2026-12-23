@@ -16,13 +16,13 @@ export function Popup(props: {
   children: JSX.Element;
 }) {
   let card!: HTMLDivElement;
-  const items = () => [...card.querySelectorAll<HTMLElement>(props.menu ? "[role=menuitem]:enabled" : "input, .entry-page")];
+  const items = () => [...card.querySelectorAll<HTMLElement>(props.menu ? "[role^=menuitem]:enabled" : "input, .entry-page")];
   const outside = (event: PointerEvent) => {
     if (!props.anchor().contains(event.target as Node)) props.browsing.dismiss();
   };
 
   onMount(() => {
-    (items()[0] ?? card).focus();
+    (items().find((item) => item.ariaChecked === "true") ?? items()[0] ?? card).focus();
     document.addEventListener("pointerdown", outside, true);
   });
   onCleanup(() => document.removeEventListener("pointerdown", outside, true));

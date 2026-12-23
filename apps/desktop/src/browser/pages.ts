@@ -7,7 +7,7 @@ import type { Area, BrowserShell, Download, PageAction, PageKey, PageState } fro
 import { fileName } from "./site";
 
 /** What a key asks of the page in front; the rest are Feresa's own shortcuts. */
-export function pageKey({ code, ctrl, shift, alt }: Omit<PageKey, "page">): PageAction | "address" | "find" | undefined {
+export function pageKey({ code, ctrl, shift, alt }: Omit<PageKey, "page">): PageAction | "address" | "find" | "tools" | undefined {
   if (alt) {
     if (ctrl || shift) return undefined;
     return code === "ArrowLeft" ? "back" : code === "ArrowRight" ? "forward" : undefined;
@@ -19,7 +19,7 @@ export function pageKey({ code, ctrl, shift, alt }: Omit<PageKey, "page">): Page
   if (ctrl && (code === "Equal" || code === "NumpadAdd")) return "zoom_in";
   if (ctrl && (code === "Minus" || code === "NumpadSubtract")) return "zoom_out";
   if (ctrl && !shift && (code === "Digit0" || code === "Numpad0")) return "zoom_reset";
-  if (code === "F12" && !ctrl && !shift) return "devtools";
+  if (code === "F12" && !ctrl && !shift) return "tools";
   return undefined;
 }
 
@@ -31,7 +31,9 @@ const sameArea = (a: Area | undefined, b: Area | undefined) =>
     a.y === b.y &&
     a.width === b.width &&
     a.height === b.height &&
-    a.radius === b.radius);
+    a.radius === b.radius &&
+    a.joined === b.joined &&
+    a.screen === b.screen);
 
 const wholeWindow = (): Area => ({ x: 0, y: 0, width: window.innerWidth, height: window.innerHeight, radius: 0 });
 
