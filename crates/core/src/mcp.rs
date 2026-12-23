@@ -1,7 +1,8 @@
 //! Feresa's MCP server, which each Claude chat starts as `feresa-core mcp --data-dir <dir>
 //! --thread <id>`: MCP's stdio transport (one JSON-RPC 2.0 message per line) spoken by hand, with
-//! three tools for draft issues, one that proposes issues to work on together, one that finishes
-//! the session, two for the programs the session started, one that moves it to another device, six for the window's web pages and one that
+//! three tools for draft issues, one that proposes issues to work on together, one that proposes a
+//! skill on a PC with a skill lock, one that finishes the session, two for the programs the session
+//! started, one that moves it to another device, six for the window's web pages and one that
 //! reads a longer guide. Each call to the core reads `core.json` and opens a connection of its own,
 //! so the server outlives a core restart. Stdout carries nothing but JSON-RPC.
 
@@ -17,8 +18,8 @@ use feresa_protocol::{
     FoldersParams, Hello, HelloParams, MCP_SERVER, Method, MoveCheck, MoveRunning,
     PROTOCOL_VERSION, PageAnswer, ProgramId, ProgramStop, ProgramStopParams, ProgramsList,
     ProgramsListParams, RunningKind, RunningThing, ServerFrame, SessionFinish, SessionFinishParams,
-    SessionMove, SessionMoveCheck, SessionMoveCheckParams, SessionMoveParams, ThreadGet,
-    ThreadGetParams, ThreadId, draft_result_text,
+    SessionMove, SessionMoveCheck, SessionMoveCheckParams, SessionMoveParams, SkillPropose,
+    SkillProposeParams, ThreadGet, ThreadGetParams, ThreadId, draft_result_text, skill_result_text,
 };
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
@@ -31,6 +32,7 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 
 use crate::instance::{INSTANCE_FILE, InstanceFile};
 use crate::runs::cli::spelled;
+use crate::skills::{SkillLock, SystemSkillLock};
 use crate::store::now_ms;
 
 /// How this server names itself to the core.
@@ -41,6 +43,9 @@ const GUIDES: [(&str, &str); 3] = [
     ("issues", include_str!("guides/issues.md")),
     ("finish", include_str!("guides/finish.md")),
 ];
+const SKILL_LINE: &str = "- Installing or updating a skill: propose_skill.\n";
+/// The line `SKILL_LINE` goes before.
+const MOVE_LINE: &str = "- Moving this session to another device";
 const BATCH_SHOWN: &str = "Shown to the owner as a card in this chat. They can untick issues and start one session and worktree for the rest, or a session each. Nothing has started yet.";
 const NO_ANSWER: &str = "Feresa did not answer in time.";
 const MOVE_ACCEPTED: &str = "The move starts when this turn ends. End your turn now.";
@@ -139,6 +144,7 @@ impl Server {
             "update_draft_issue" => self.update(arguments),
             "post_issue" => self.post(arguments),
             "propose_issue_batch" => propose_batch(arguments),
+            "propose_skill" => self.propose_skill(arguments),
             "finish_session" => self.finish(arguments),
             "ask_to_delete" => self.ask_to_delete(arguments),
             "move_session" => self.move_session(arguments),
@@ -228,6 +234,17 @@ impl Server {
             .answer_in_time::<SessionFinish>(params, FINISH_TIMEOUT)
             .unwrap_or_else(|| Err(NO_ANSWER.into()))?;
         Ok(report.text())
+    }
+
+    /// Installs nothing: the owner approves it, on the card.
+    fn propose_skill(&self, arguments: Value) -> Result<String, String> {
+        let args: SkillArgs = parse("propose_skill", arguments)?;
+        let proposal = self.call::<SkillPropose>(SkillProposeParams {
+            thread_id: self.thread_id.clone(),
+            name: args.name,
+            source: args.source,
+        })?;
+        Ok(skill_result_text(&proposal.id))
     }
 
     /// Deletes nothing: the owner does, on the card.
@@ -404,6 +421,12 @@ struct AskDeleteArgs {
 }
 
 #[derive(Deserialize)]
+struct SkillArgs {
+    name: String,
+    source: String,
+}
+
+#[derive(Deserialize)]
 struct FinishArgs {
     summary: String,
 }
@@ -517,6 +540,19 @@ fn error_reply(id: Value, (code, message): Failure) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
 
+/// Whether skills are approved in Feresa on this PC.
+fn has_skill_lock() -> bool {
+    SystemSkillLock::of_this_pc().is_some_and(|lock| lock.is_here())
+}
+
+fn instructions() -> String {
+    if has_skill_lock() {
+        INSTRUCTIONS.replacen(MOVE_LINE, &format!("{SKILL_LINE}{MOVE_LINE}"), 1)
+    } else {
+        INSTRUCTIONS.to_owned()
+    }
+}
+
 fn initialized(params: &Value, data_dir: &Path) -> Value {
     let elsewhere = spelled(data_dir, "<device>").map(|run| {
         format!("\nWhen the owner names another device for heavy builds or tests of this session, run them in Bash as `{run} '<command>'`.")
@@ -527,7 +563,7 @@ fn initialized(params: &Value, data_dir: &Path) -> Value {
         "protocolVersion": version,
         "capabilities": {"tools": {}},
         "serverInfo": {"name": MCP_SERVER, "version": env!("CARGO_PKG_VERSION")},
-        "instructions": format!("{INSTRUCTIONS}{elsewhere}"),
+        "instructions": format!("{}{elsewhere}", instructions()),
     })
 }
 
@@ -552,7 +588,7 @@ fn tools() -> Value {
             },
         })
     };
-    json!([
+    let mut tools = json!([
         {
             "name": "draft_issue",
             "description": "Draft a GitHub issue for this chat's project, instead of creating it with gh. It shows in the chat as a card the owner can edit, post or discard. Nothing reaches GitHub.",
@@ -744,7 +780,30 @@ fn tools() -> Value {
                 "additionalProperties": false,
             },
         },
-    ])
+    ]);
+    if let (true, Some(tools)) = (has_skill_lock(), tools.as_array_mut()) {
+        let at = tools
+            .iter()
+            .position(|tool| tool["name"] == "finish_session");
+        tools.insert(at.unwrap_or(tools.len()), propose_skill());
+    }
+    tools
+}
+
+fn propose_skill() -> Value {
+    json!({
+        "name": "propose_skill",
+        "description": "Ask the owner to approve a new or changed agent skill, when they asked for one. Put its files in ~/.claude/skill-quarantine/<name> first, without running any of them. It shows in the chat as a card with the files, Feresa's scan and the review of a separate Claude; only the owner's approval there installs it. Call it again after the files changed.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "The skill's folder name in the quarantine."},
+                "source": {"type": "string", "description": "Where it came from: the web address, or that it was written here."},
+            },
+            "required": ["name", "source"],
+            "additionalProperties": false,
+        },
+    })
 }
 
 async fn call_core<M: Method>(data_dir: &Path, params: M::Params) -> Result<M::Result, String> {
@@ -844,6 +903,7 @@ mod tests {
                 name: "PC".into(),
                 kind: DeviceKind::default(),
                 linked: true,
+                built_ms: None,
                 addresses: Vec::new(),
                 devices: vec![Device {
                     id: DeviceId("ab12".into()),
@@ -851,6 +911,8 @@ mod tests {
                     kind: DeviceKind::default(),
                     online: true,
                     last_seen_ms: None,
+                    built_ms: None,
+                    update: None,
                 }],
                 pairing: None,
             })

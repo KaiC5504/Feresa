@@ -33,6 +33,52 @@ pub struct Device {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub last_seen_ms: Option<i64>,
+    /// When the Feresa it runs was built, as far as it has said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub built_ms: Option<i64>,
+    /// A newer version from this device that is not in there yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub update: Option<DeviceUpdate>,
+}
+
+/// How far a version of this device's is on its way into another one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct DeviceUpdate {
+    /// When the version was built, which is what tells versions apart.
+    pub built_ms: i64,
+    pub state: DeviceUpdateState,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum DeviceUpdateState {
+    /// The device is off, and gets it once it is on.
+    Off,
+    /// In bytes.
+    Sending { sent: u64, total: u64 },
+    /// It is there, and goes in once that device is idle.
+    Waiting { work: AtWork },
+    /// Tried again later. Why, in a sentence.
+    Failed { why: String },
+}
+
+/// What a version that puts itself in waits for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct AtWork {
+    /// Sessions at work or waiting for the owner's answer.
+    #[serde(default)]
+    pub agents: u32,
+    /// Sessions on their way to or from another device.
+    #[serde(default)]
+    pub moves: u32,
+    /// Commands run for another device, or by one for this device.
+    #[serde(default)]
+    pub commands: u32,
+    /// A newer version is being taken in, which a new core would cut off.
+    #[serde(default)]
+    pub arriving: bool,
 }
 
 /// A device on the network that has Pair a device open too.
@@ -73,6 +119,10 @@ pub struct Devices {
     pub kind: DeviceKind,
     /// Whether the link is open on the network; it stays closed until the first pairing.
     pub linked: bool,
+    /// When the Feresa of this device was built.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub built_ms: Option<i64>,
     /// Where this device can be reached, to type on the other one.
     pub addresses: Vec<String>,
     pub devices: Vec<Device>,

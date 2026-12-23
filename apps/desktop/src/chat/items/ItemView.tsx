@@ -14,6 +14,7 @@ import { PlanProposal } from "./PlanProposal";
 import { Question } from "./Question";
 import { SafeToRemove } from "./SafeToRemove";
 import type { ItemProps } from "./shared";
+import { SkillProposed } from "./SkillProposed";
 import { Subagent } from "./Subagent";
 import { Thinking } from "./Thinking";
 import { Todo } from "./Todo";
@@ -33,6 +34,7 @@ const views: Record<ItemBody["type"], Component<ItemProps>> = {
   notice: Notice,
   issue_draft: IssueDraft,
   issue_batch: IssueBatch,
+  skill_card: SkillProposed,
   safe_to_remove: SafeToRemove,
   delete_ask: DeleteAsk,
   other: Other,

@@ -307,6 +307,29 @@ fn core_taken_back() {
 }
 
 #[test]
+fn core_at_work() {
+    let (Empty {}, work) = method::<CoreAtWork>("method_core_at_work.json");
+    assert_eq!((work.agents, work.commands), (2, 1));
+}
+
+#[test]
+fn a_device_with_an_update_on_its_way() {
+    for (state, wanted) in [
+        (json!({ "type": "off" }), DeviceUpdateState::Off),
+        (
+            json!({ "type": "sending", "sent": 1, "total": 2 }),
+            DeviceUpdateState::Sending { sent: 1, total: 2 },
+        ),
+    ] {
+        let device: Device = round_trip(&json!({
+            "id": "5f0c", "name": "Laptop", "kind": "laptop", "online": true, "built_ms": 1000,
+            "update": { "built_ms": 2000, "state": state },
+        }));
+        assert_eq!(device.update.unwrap().state, wanted);
+    }
+}
+
+#[test]
 fn session_create_in_a_worktree() {
     let (params, session) = method::<SessionCreate>("method_session_create.json");
     assert!(params.worktree);
@@ -608,6 +631,7 @@ fn method_names_are_unique_and_match_the_table() {
         "core.shutdown",
         "core.handover",
         "core.taken_back",
+        "core.at_work",
         "thread.mark_read",
         "thread.remote_control",
         "thread.context",
@@ -651,6 +675,12 @@ fn method_names_are_unique_and_match_the_table() {
         "draft.update",
         "draft.discard",
         "draft.post",
+        "skill.propose",
+        "skill.get",
+        "skill.file",
+        "skill.review",
+        "skill.approve",
+        "skill.reject",
         "device.list",
         "device.pair_start",
         "device.pair_stop",
@@ -708,6 +738,7 @@ fn event_names_are_unique_and_match_the_table() {
         "terminal.removed",
         "thread.alert",
         "draft.changed",
+        "skill.changed",
         "devices.changed",
         "device.run_output",
         "device.tasks_changed",
@@ -1051,4 +1082,24 @@ fn device_tasks_changed_event() {
     let why = "Exit code 101".to_owned();
     assert_eq!(busy.tasks[1].state, DeviceTaskState::Failed { why });
     assert_eq!(tasks.helping, ["PC"]);
+}
+
+#[test]
+fn item_skill_card() {
+    let item: Item = golden("item_skill_card.json");
+    let ItemBody::SkillCard { skill_id, .. } = item.body else {
+        panic!("not a skill's card");
+    };
+    assert_eq!(skill_id.as_deref(), Some("s-k3x9qa"));
+}
+
+#[test]
+fn skill_proposal() {
+    let proposal: SkillProposal = golden("skill_proposal.json");
+    assert_eq!(proposal.installed, Some(SkillPlace::AllProjects));
+    assert_eq!(proposal.files[1].change, Some(FileChange::Modified));
+    let SkillReview::Done { verdict, .. } = proposal.review else {
+        panic!("not reviewed");
+    };
+    assert_eq!(verdict, SkillVerdict::LookCloser);
 }

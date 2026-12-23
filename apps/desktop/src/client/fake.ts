@@ -38,6 +38,8 @@ import type { Programs } from "../protocol/Programs";
 import type { Project } from "../protocol/Project";
 import type { Session } from "../protocol/Session";
 import type { SessionPlace } from "../protocol/SessionPlace";
+import type { SkillFileShown } from "../protocol/SkillFileShown";
+import type { SkillProposal } from "../protocol/SkillProposal";
 import type { SlashCommand } from "../protocol/SlashCommand";
 import type { Terminal } from "../protocol/Terminal";
 import type { Thread } from "../protocol/Thread";
@@ -129,6 +131,9 @@ export function createFakeConnection(seed: {
   moves?: Move[];
   github?: FakeGithub;
   drafts?: IssueDraft[];
+  skills?: SkillProposal[];
+  /** What `skill.file` answers per path. */
+  skillFiles?: Record<string, SkillFileShown>;
   /** What the core kept of the browser's pages; `visits` counts as one unless given. */
   browser?: { history?: (PageVisit & { visits?: number })[]; bookmarks?: Bookmark[]; downloads?: DownloadRecord[] };
   phone?: Partial<PhoneStatus>;
@@ -158,6 +163,7 @@ export function createFakeConnection(seed: {
     pull: [...(github.pages?.pull ?? [])],
   };
   let drafts = [...(seed.drafts ?? [])];
+  let skills = [...(seed.skills ?? [])];
   let devices: Devices = seed.devices ?? {
     name: "PC",
     kind: "desktop",
@@ -307,6 +313,20 @@ export function createFakeConnection(seed: {
   const saveDraft = (draft: IssueDraft) => {
     drafts = drafts.map((d) => (d.id === draft.id ? draft : d));
     return changed("draft.changed", draft);
+  };
+
+  const skillNamed = (id: string) => {
+    const found = skills.find((s) => s.id === id);
+    if (found === undefined) throw new RpcFailure("not_found", "This skill's card is no longer kept here.");
+    return found;
+  };
+
+  const saveSkill = (id: string, change: Partial<SkillProposal>) => {
+    const skill = skillNamed(id);
+    if (skill.state !== "open") throw new RpcFailure("conflict", "That skill was decided already.");
+    const saved = { ...skill, ...change, revision: skill.revision + 1 };
+    skills = skills.map((s) => (s.id === id ? saved : s));
+    return changed("skill.changed", saved);
   };
 
   /** Whether the draft's session is on another device, which then has the draft. */
@@ -617,6 +637,12 @@ export function createFakeConnection(seed: {
     "core.shutdown": () => ({}),
     "core.handover": () => ({}),
     "core.taken_back": () => ({ all: true }),
+    "core.at_work": () => ({
+      agents: sessions.filter((s) => s.place === undefined && (s.status === "running" || s.status === "needs_you")).length,
+      moves: 0,
+      commands: deviceTasks.helping.length,
+      arriving: false,
+    }),
     "thread.mark_read": ({ thread_id }) => {
       const found = threads.find((t) => t.id === thread_id);
       if (found === undefined) throw new RpcFailure("not_found", "That chat does not exist.");
@@ -882,6 +908,21 @@ export function createFakeConnection(seed: {
       const posted = open(draft.project_id, "issue", draft.title, draft.labels, { body: draft.body, assignees: draft.assignees });
       return saveDraft({ ...draft, state: "posted", posted, updated_ms: Date.now() });
     },
+    "skill.propose": () => {
+      throw new RpcFailure("bad_request", "Only Claude proposes a skill.");
+    },
+    "skill.get": ({ skill_id }) => skillNamed(skill_id),
+    "skill.file": ({ path }) => {
+      const file = seed.skillFiles?.[path];
+      if (file === undefined) throw new RpcFailure("not_found", "That file is not in the skill.");
+      return file;
+    },
+    "skill.review": ({ skill_id }) => saveSkill(skill_id, { review: { type: "running", started_ms: Date.now() } }),
+    "skill.approve": ({ skill_id, typed_name, place }) => {
+      if (typed_name !== skillNamed(skill_id).name) throw new RpcFailure("bad_request", "Type its name to approve it.");
+      return saveSkill(skill_id, { state: "approved", place });
+    },
+    "skill.reject": ({ skill_id }) => saveSkill(skill_id, { state: "rejected" }),
     "device.list": () => devices,
     "device.pair_start": () => savePairing({ until_ms: Date.now() + 120_000, found: [FOUND] }),
     "device.pair_stop": () => savePairing(undefined),

@@ -14,6 +14,7 @@ mod phone;
 mod programs;
 mod projects;
 pub(crate) mod sessions;
+mod skills;
 mod terminals;
 mod thread_live;
 mod threads;
@@ -21,7 +22,7 @@ mod threads;
 use feresa_protocol::{
     ApprovalAnswer, AttachTerminal, BrowserAddDownload, BrowserAnswer, BrowserBookmarks,
     BrowserDownloads, BrowserForget, BrowserHistory, BrowserServe, BrowserSetBookmark,
-    BrowserSuggest, BrowserUse, BrowserVisit, ChangesDiff, ChangesDiscard, ChangesList,
+    BrowserSuggest, BrowserUse, BrowserVisit, ChangesDiff, ChangesDiscard, ChangesList, CoreAtWork,
     CoreHandover, CoreShutdown, CoreTakenBack, DeviceList, DevicePairAddress, DevicePairConfirm,
     DevicePairPick, DevicePairStart, DevicePairStop, DeviceRename, DeviceRun, DeviceTaskStop,
     DeviceTasksWatch, DeviceUnpair, DraftCreate, DraftDiscard, DraftGet, DraftList, DraftPost,
@@ -35,11 +36,12 @@ use feresa_protocol::{
     ProjectRemove, ProjectRemoveCheck, ProjectReorder, ProjectUpdate, QuestionAnswer, QueueEdit,
     QueueHold, QueueMove, QueueRemove, RpcError, SessionCreate, SessionDelete, SessionDeleteCheck,
     SessionFinish, SessionList, SessionMadeSizes, SessionMove, SessionMoveCancel, SessionMoveCheck,
-    SessionReorder, SessionTake, SessionUpdate, TerminalClose, TerminalCreate, TerminalDetach,
-    TerminalInput, TerminalList, TerminalResize, ThreadClose, ThreadContext, ThreadCreate,
-    ThreadGet, ThreadItems, ThreadList, ThreadMarkRead, ThreadOpen, ThreadPrewarm,
-    ThreadRemoteControl, ThreadRename, ThreadRetry, ThreadSend, ThreadSendNow, ThreadSetMode,
-    ThreadSetModel, ThreadStop, ThreadStopTask,
+    SessionReorder, SessionTake, SessionUpdate, SkillApprove, SkillFileGet, SkillGet, SkillPropose,
+    SkillReject, SkillReviewAgain, TerminalClose, TerminalCreate, TerminalDetach, TerminalInput,
+    TerminalList, TerminalResize, ThreadClose, ThreadContext, ThreadCreate, ThreadGet, ThreadItems,
+    ThreadList, ThreadMarkRead, ThreadOpen, ThreadPrewarm, ThreadRemoteControl, ThreadRename,
+    ThreadRetry, ThreadSend, ThreadSendNow, ThreadSetMode, ThreadSetModel, ThreadStop,
+    ThreadStopTask,
 };
 
 use crate::router::{Router, bad_request};
@@ -49,6 +51,7 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<CoreShutdown, _, _>(core::shutdown);
     router.on::<CoreHandover, _, _>(core::handover);
     router.on::<CoreTakenBack, _, _>(core::taken_back);
+    router.on::<CoreAtWork, _, _>(core::at_work);
     router.on::<LoadWatch, _, _>(load::watch);
     router.on::<ProgramsList, _, _>(programs::list);
     router.on::<ProgramsWatch, _, _>(programs::watch);
@@ -133,6 +136,12 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<DraftUpdate, _, _>(drafts::update);
     router.on::<DraftDiscard, _, _>(drafts::discard);
     router.on::<DraftPost, _, _>(drafts::post);
+    router.on::<SkillPropose, _, _>(skills::propose);
+    router.on::<SkillGet, _, _>(skills::get);
+    router.on::<SkillFileGet, _, _>(skills::file);
+    router.on::<SkillReviewAgain, _, _>(skills::review_again);
+    router.on::<SkillApprove, _, _>(skills::approve);
+    router.on::<SkillReject, _, _>(skills::reject);
     router.on::<DeviceList, _, _>(devices::list);
     router.on::<DevicePairStart, _, _>(devices::pair_start);
     router.on::<DevicePairStop, _, _>(devices::pair_stop);

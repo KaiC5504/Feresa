@@ -610,6 +610,10 @@ async fn a_window_sees_a_command_until_some_time_after_it_ended() {
     assert_eq!(task.progress.map(|it| (it.done, it.total)), Some((1, 3)));
     assert!(seen.helping.is_empty());
     let there = tasks(&mut laptop.client, |it| !it.helping.is_empty()).await;
+    for device in [&mut pc, &mut laptop] {
+        let work = device.client.call::<CoreAtWork>(Empty {}).await.unwrap();
+        assert_eq!(work.commands, 1);
+    }
     assert_eq!(
         (there.helping, there.devices),
         (vec!["PC".to_owned()], vec![])

@@ -212,6 +212,19 @@ pub(crate) fn reorder(
     Ok(changed)
 }
 
+const ID_ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
+
+/// `prefix` and six lowercase base32 characters, easy for Claude to repeat back.
+pub(crate) fn random_id(prefix: &str) -> anyhow::Result<String> {
+    let mut bytes = [0u8; 6];
+    getrandom::fill(&mut bytes)
+        .map_err(|err| anyhow::anyhow!("the system gave no random bytes: {err}"))?;
+    let chars = bytes
+        .iter()
+        .map(|byte| char::from(ID_ALPHABET[usize::from(byte % 32)]));
+    Ok(format!("{prefix}{}", chars.collect::<String>()))
+}
+
 pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

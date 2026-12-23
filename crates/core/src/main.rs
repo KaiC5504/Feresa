@@ -10,6 +10,7 @@ use feresa_core::claude_home::SystemClaudeHome;
 use feresa_core::claude_update::Releases;
 use feresa_core::issue_writer::ClaudeIssueWriter;
 use feresa_core::load::SystemLoad;
+use feresa_core::skills::{ClaudeSkillReviewer, SystemSkillLock};
 use feresa_core::titles::ClaudeTitler;
 use feresa_core::{
     CoreConfig, DB_FILE, PhoneNet, StartError, Stop, backup, base_router, lock_data_dir, mcp,
@@ -166,6 +167,9 @@ async fn run(args: Args) -> ExitCode {
     config.claude_home = Arc::new(SystemClaudeHome {
         exe: stand_in_claude(),
     });
+    if let Some(lock) = SystemSkillLock::of_this_pc() {
+        config.skill_lock = Arc::new(lock);
+    }
     config.phone_net = phone_net();
     config.load_source = Some(Arc::new(SystemLoad::default()));
     // Debug builds run the fake or a Claude Code picked for a check, and leave the install alone.
@@ -177,6 +181,9 @@ async fn run(args: Args) -> ExitCode {
     config.links = Some(Arc::new(IrohLinks {
         bind: config.link_bind,
     }));
+    config.install_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.to_owned()));
     let opened = match open_host(HelperOptions {
         data_dir: data_dir.clone(),
         helper_exe: helper_exe(),
@@ -203,6 +210,9 @@ async fn run(args: Args) -> ExitCode {
             host,
         }));
         config.issue_writer = Arc::new(ClaudeIssueWriter {
+            install: install.clone(),
+        });
+        config.skill_reviewer = Arc::new(ClaudeSkillReviewer {
             install: install.clone(),
         });
         match make_scratch(&data_dir) {

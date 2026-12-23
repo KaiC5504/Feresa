@@ -16,10 +16,10 @@ use feresa_protocol::{
     FileDiff, GUIDE_TOOL, Hunk, Item, ItemBody, ItemId, LineKind, MOVE_TOOL, McpServer,
     ModelEfforts, NoticeKind, PAGE_ACT_TOOL, PAGE_LOG_TOOL, PAGE_LOOK_TOOL, PAGE_OPEN_TOOL,
     PAGE_READ_TOOL, PAGE_RUN_TOOL, POST_TOOL, PROGRAMS_TOOL, Question, QuestionOption,
-    QuestionPrompt, RateLimit, RemoteControl, STOP_PROGRAM_TOOL, SlashCommand, StepStatus,
-    TaskKind, ThreadEvent, ThreadMeta, ThreadStatus, TodoEntry, TodoStatus, ToolKind, ToolResult,
-    ToolStep, TurnId, TurnOutcome, UPDATE_TOOL, Usage, asked_folders_in, draft_id_in,
-    finish_facts_in, finish_still_here_in,
+    QuestionPrompt, RateLimit, RemoteControl, SKILL_TOOL, STOP_PROGRAM_TOOL, SlashCommand,
+    StepStatus, TaskKind, ThreadEvent, ThreadMeta, ThreadStatus, TodoEntry, TodoStatus, ToolKind,
+    ToolResult, ToolStep, TurnId, TurnOutcome, UPDATE_TOOL, Usage, asked_folders_in, draft_id_in,
+    finish_facts_in, finish_still_here_in, skill_id_in,
 };
 use serde_json::{Map, Value};
 
@@ -163,6 +163,7 @@ enum Role {
     Batch,
     Finish,
     DeleteAsk,
+    Skill,
 }
 
 #[derive(Debug, Clone)]
@@ -768,6 +769,7 @@ impl Mapper {
             BATCH_TOOL => Role::Batch,
             FINISH_TOOL => Role::Finish,
             ASK_DELETE_TOOL => Role::DeleteAsk,
+            SKILL_TOOL => Role::Skill,
             _ => Role::Step,
         };
         match role {
@@ -837,6 +839,15 @@ impl Mapper {
             Role::DeleteAsk => {
                 let body = ItemBody::DeleteAsk {
                     folders: Vec::new(),
+                    status: StepStatus::Running,
+                };
+                let item = self.item(id.clone(), parent.as_deref(), at_ms, body);
+                self.upsert(item, out);
+            }
+            Role::Skill => {
+                let body = ItemBody::SkillCard {
+                    skill_id: None,
+                    name: text_field(&input, "name").unwrap_or_default(),
                     status: StepStatus::Running,
                 };
                 let item = self.item(id.clone(), parent.as_deref(), at_ms, body);
@@ -1074,6 +1085,26 @@ impl Mapper {
                             StepStatus::Done
                         };
                         *folders = asked;
+                    }
+                });
+            }
+            Role::Skill => {
+                let made = if is_error {
+                    None
+                } else {
+                    skill_id_in(&content_text(content)).map(String::from)
+                };
+                self.update(&item_id, out, |body| {
+                    if let ItemBody::SkillCard {
+                        skill_id, status, ..
+                    } = body
+                    {
+                        *status = if made.is_some() {
+                            StepStatus::Done
+                        } else {
+                            StepStatus::Failed
+                        };
+                        *skill_id = made;
                     }
                 });
             }
@@ -2047,6 +2078,7 @@ fn close_open(body: &mut ItemBody) {
         | ItemBody::IssueBatch { status, .. }
         | ItemBody::SafeToRemove { status, .. }
         | ItemBody::DeleteAsk { status, .. }
+        | ItemBody::SkillCard { status, .. }
             if is_open(*status) =>
         {
             *status = StepStatus::Stopped
@@ -3149,6 +3181,35 @@ mod tests {
             panic!("not a batch");
         };
         assert_eq!(status, StepStatus::Failed);
+    }
+
+    #[test]
+    fn propose_skill_becomes_a_card_that_finds_its_proposal() {
+        let mut mapper = Mapper::new(&ThreadStart::default(), "t");
+        let card = |skill_id: Option<&str>, status| ItemBody::SkillCard {
+            skill_id: skill_id.map(str::to_owned),
+            name: "pdf-tables".into(),
+            status,
+        };
+        let input = serde_json::json!({"name": "pdf-tables", "source": "github.com/acme/skills"});
+        let effects = mapper.line(&tool_use_line("toolu_1", SKILL_TOOL, input.clone()), 1);
+        assert_eq!(
+            last_body(&effects, "toolu_1"),
+            card(None, StepStatus::Running)
+        );
+        let answer = feresa_protocol::skill_result_text("s-k3x9qa");
+        let effects = mapper.line(&tool_result_line("toolu_1", &answer, false), 2);
+        assert_eq!(
+            last_body(&effects, "toolu_1"),
+            card(Some("s-k3x9qa"), StepStatus::Done)
+        );
+
+        mapper.line(&tool_use_line("toolu_2", SKILL_TOOL, input), 3);
+        let effects = mapper.line(&tool_result_line("toolu_2", &answer, true), 4);
+        assert_eq!(
+            last_body(&effects, "toolu_2"),
+            card(None, StepStatus::Failed)
+        );
     }
 
     #[test]
