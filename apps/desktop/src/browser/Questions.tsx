@@ -1,14 +1,19 @@
 import { Match, Switch } from "solid-js";
 import { ConfirmDialog } from "../flows/Dialog";
 import type { Browsing } from "./browsing";
+import { FromChrome } from "./FromChrome";
 import { shownOrigin } from "./site";
 
-/** What the browser asks before it clears anything. */
+/** What the browser asks before it clears anything, and how to bring Chrome's cookies over. */
 export function BrowserQuestions(props: { browsing: Browsing | undefined }) {
   const question = () => props.browsing?.question();
   const cookies = () => {
     const asked = question();
     return asked?.kind === "cookies" ? asked : undefined;
+  };
+  const folder = () => {
+    const asked = question();
+    return asked?.kind === "chrome" ? asked.folder : undefined;
   };
   const end = () => props.browsing?.endQuestion();
 
@@ -28,6 +33,7 @@ export function BrowserQuestions(props: { browsing: Browsing | undefined }) {
           onClose={() => end()}
         />
       </Match>
+      <Match when={folder()}>{(folder) => <FromChrome folder={folder()} onClose={() => end()} />}</Match>
       <Match when={cookies()} keyed>
         {({ site }) => (
           <ConfirmDialog

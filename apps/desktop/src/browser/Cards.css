@@ -59,6 +59,10 @@
   overflow-wrap: anywhere;
 }
 
+.page-note-lines {
+  flex-direction: column;
+}
+
 .page-note-text > b {
   min-width: 0;
   max-width: 100%;

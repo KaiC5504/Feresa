@@ -1,6 +1,6 @@
 //! `feresa.exe`: starts the window that belongs to this build. The window is a folder of files, and
 //! each build has its own beside the data, so an update swaps this one program and the window that
-//! runs keeps the files it was started from.
+//! runs keeps the files it was started from. Chrome starts it too, to bring its cookies over.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -14,6 +14,7 @@ use std::process::{Child, Command};
 use std::time::Duration;
 use std::{env, io, process, ptr};
 
+use feresa_shell::browser::from_chrome::hand_over;
 use feresa_shell::takeover::{Predecessor, ReadyEvent};
 use feresa_shell::{places, takeover, update, window_files};
 use windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
@@ -34,6 +35,13 @@ const GOES_WITHIN: Duration = Duration::from_secs(60);
 const SHOWS_WITHIN: Duration = Duration::from_secs(30);
 
 fn main() {
+    if let Some(extension) = hand_over::asked_by(env::args()) {
+        if let Err(why) = hand_over::run(&extension) {
+            eprintln!("{why}");
+            process::exit(1);
+        }
+        return;
+    }
     if let Err(err) = start() {
         say(&err);
         process::exit(1);

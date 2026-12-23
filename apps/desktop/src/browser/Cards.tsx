@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createSignal, For, type JSX, onCleanup, onMount, Show } from "solid-js";
 import { ClaudeMark } from "../chat/ClaudeMark";
 import { Button } from "../ui/Button";
 import { Icon, type IconName } from "../ui/Icon";
@@ -7,7 +7,7 @@ import type { ClaudePages, ClaudeWork } from "./claude";
 import { DownloadRow } from "./DownloadRow";
 import { goesOn, type ListedDownload } from "./downloads";
 import type { Thing } from "./sending";
-import type { PageAsk, SitePermission } from "./shell";
+import type { Copied, PageAsk, SitePermission } from "./shell";
 import { plain, shownOrigin } from "./site";
 import "./Cards.css";
 
@@ -105,7 +105,7 @@ function isIn(card: HTMLElement, { clientX, clientY }: PointerEvent): boolean {
   return clientX >= x && clientX < x + width && clientY >= y && clientY < y + height;
 }
 
-/** What floats over the page at its top right: Claude at work, then what is sent to the chat, then Find, then questions, then downloads. */
+/** What floats over the page at its top right: Claude at work, then what is sent to the chat, then Find, then what came from Chrome, then questions, then downloads. */
 export function Cards(props: { page: string; browsing: Browsing; claude: ClaudePages }) {
   const asks = () => props.browsing.asksOf(props.page).slice(0, MOST_ASKS);
   const downloads = () => props.browsing.downloads;
@@ -144,6 +144,9 @@ export function Cards(props: { page: string; browsing: Browsing; claude: ClaudeP
         <FindCard hold={hold} browsing={props.browsing} />
       </Show>
       <div class="page-notes-asks" role="status">
+        <Show when={!covered() && props.browsing.copied()} keyed>
+          {(copied) => <CopiedCard copied={copied} hold={hold} browsing={props.browsing} />}
+        </Show>
         <Show when={!covered()}>
           <For each={asks()}>{(ask) => <AskCard ask={ask} last={standsBelow(ask)} hold={hold} browsing={props.browsing} />}</For>
         </Show>
@@ -380,13 +383,13 @@ function AskCard(props: { ask: PageAsk; last: boolean; hold: Hold; browsing: Bro
   );
 }
 
-function DownloadCard(props: { download: ListedDownload; hold: Hold; browsing: Browsing }) {
+/** A card that goes by itself once it is `done`, unless the pointer or the keyboard is on it. */
+function PassingCard(props: { done: boolean; hold: Hold; onHide(): void; children: JSX.Element }) {
   const [pointed, setPointed] = createSignal(false);
   const [focused, setFocused] = createSignal(false);
-  const hide = () => props.browsing.downloads.hide(props.download.id);
   createEffect(() => {
-    if (props.download.state !== "done" || pointed() || focused()) return;
-    const timer = setTimeout(hide, DONE_MS);
+    if (!props.done || pointed() || focused()) return;
+    const timer = setTimeout(() => props.onHide(), DONE_MS);
     onCleanup(() => clearTimeout(timer));
   });
   return (
@@ -398,6 +401,39 @@ function DownloadCard(props: { download: ListedDownload; hold: Hold; browsing: B
       onFocusIn={() => setFocused(true)}
       onFocusOut={() => setFocused(false)}
     >
+      {props.children}
+    </div>
+  );
+}
+
+function CopiedCard(props: { copied: Copied; hold: Hold; browsing: Browsing }) {
+  const shown = (count: number) => count.toLocaleString("en-US");
+  const missed = () => (props.copied.missed === 0 ? "" : `${shown(props.copied.missed)} did not. `);
+  return (
+    <PassingCard done hold={props.hold} onHide={() => props.browsing.hideCopied()}>
+      <Icon name="cookie" />
+      <p class="page-note-text page-note-lines">
+        <b>
+          {shown(props.copied.came)} {props.copied.came === 1 ? "cookie" : "cookies"} came from Chrome
+        </b>
+        <span>{missed()}Reload a page to be signed in there.</span>
+      </p>
+      <IconButton
+        icon="close"
+        label="Close"
+        onClick={() => {
+          props.browsing.hideCopied();
+          props.browsing.giveBack();
+        }}
+      />
+    </PassingCard>
+  );
+}
+
+function DownloadCard(props: { download: ListedDownload; hold: Hold; browsing: Browsing }) {
+  const hide = () => props.browsing.downloads.hide(props.download.id);
+  return (
+    <PassingCard done={props.download.state === "done"} hold={props.hold} onHide={hide}>
       <DownloadRow download={props.download} browsing={props.browsing} />
       <IconButton
         icon="close"
@@ -407,6 +443,6 @@ function DownloadCard(props: { download: ListedDownload; hold: Hold; browsing: B
           props.browsing.giveBack();
         }}
       />
-    </div>
+    </PassingCard>
   );
 }
