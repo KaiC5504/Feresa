@@ -3,7 +3,7 @@ use std::fs;
 use std::net::Ipv4Addr;
 use std::path::{Component, Path, PathBuf, Prefix};
 
-use url::Url;
+use url::{Host, Url};
 
 use crate::picker::without_error_boxes;
 
@@ -379,6 +379,23 @@ pub fn may_save(page: &str, concerned: &[String]) -> bool {
         && concerned.iter().all(|address| {
             address.is_empty() || scheme(address).is_some_and(|scheme| scheme != "file")
         })
+}
+
+/// Whether Chromium takes both for one site, by the name that was registered: `mail.a.com` and
+/// `a.com` are, `one.github.io` and `two.github.io` are not.
+pub fn are_one_site(one: &str, other: &str) -> bool {
+    let site = |address: &str| {
+        let url = Url::parse(address)
+            .ok()
+            .filter(|url| matches!(url.scheme(), "http" | "https"))?;
+        let host = url.host_str()?;
+        let name = match url.host()? {
+            Host::Domain(name) => psl::domain_str(name).unwrap_or(name),
+            _ => host,
+        };
+        Some((url.scheme().to_string(), name.to_string()))
+    };
+    site(one).is_some_and(|one| site(other) == Some(one))
 }
 
 #[cfg(test)]
@@ -985,6 +1002,32 @@ mod tests {
         assert!(!may_save(web, &["".into(), "file://xn--a/a.png".into()]));
         for page in [file, "about:blank", "", "blob:file:///x"] {
             assert!(!may_save(page, &[]), "{page}");
+        }
+    }
+
+    #[test]
+    fn one_site_goes_by_the_name_that_was_registered() {
+        for (one, other) in [
+            ("https://mail.example.com/a", "https://docs.example.com/"),
+            ("https://example.co.uk", "https://a.b.example.co.uk:8443"),
+            ("http://a.site.localhost:1", "http://b.site.localhost:2"),
+            ("http://localhost:1", "http://localhost:2"),
+            ("http://127.0.0.1:1", "http://127.0.0.1:2"),
+        ] {
+            assert!(are_one_site(one, other), "{one} {other}");
+        }
+        for (one, other) in [
+            ("https://one.github.io", "https://two.github.io"),
+            ("https://one.co.uk", "https://two.co.uk"),
+            ("https://github.io", "https://one.github.io"),
+            ("http://a.example.com", "https://a.example.com"),
+            ("http://10.0.0.1", "http://11.0.0.1"),
+            ("http://127.0.0.1", "http://localhost"),
+            ("https://example.com", "https://example.com.evil.net"),
+            ("file:///C:/a.html", "file:///C:/a.html"),
+            ("", ""),
+        ] {
+            assert!(!are_one_site(one, other), "{one} {other}");
         }
     }
 }

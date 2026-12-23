@@ -7,6 +7,7 @@ import { WORLD } from "./claude/typing";
 import { workOf } from "./claude/work";
 import { native } from "./native";
 import type { Page, Pages } from "./pages";
+import { isOfPrinting } from "./pages/watch";
 import type { Commands, Shell } from "./shell";
 
 /** The browser sends up to three pictures ahead of this, so about four a second reach the interface. */
@@ -118,6 +119,7 @@ export class Claude {
   }
 
   private answer(page: Page, { type, message }: Dialog) {
+    if (isOfPrinting(message)) return;
     const { kept, saysYes } = workOf(page);
     const accept = type === "alert" || saysYes;
     // On one line and in its quotes, so that a page cannot write words that seem to be Feresa's.

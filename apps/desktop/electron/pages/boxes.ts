@@ -2,6 +2,7 @@ import { BlockList } from "node:net";
 import { app, type Certificate } from "electron";
 import type { Commands, Shell } from "../shell";
 import type { OpenPage } from "./page";
+import { isOfPrinting } from "./watch";
 import type { BoxAnswer, PageBox } from "../../src/shell/pageBox";
 
 const REASONS: Record<number, string> = {
@@ -94,10 +95,10 @@ export class Boxes {
     for (const one of this.open.filter((one) => one.page === page)) this.end(one, undefined);
   }
 
-  /** `alert`, `confirm`, and the question before it is left. */
+  /** `alert`, `confirm`, `prompt`, and the question before it is left. */
   listen(page: OpenPage) {
     const { contents } = page;
-    type Dialog = { frame?: { origin?: string } | null; dialogType: string; messageText: string };
+    type Dialog = { frame?: { origin?: string } | null; dialogType: string; messageText: string; defaultPromptText: string };
     const internal = contents as unknown as {
       removeAllListeners(event: string): void;
       on(event: "-run-dialog", handler: (dialog: Dialog, answer: (accept: boolean, text: string) => void) => void): void;
@@ -105,14 +106,18 @@ export class Boxes {
     };
     let dialogs: (() => void)[] = [];
     internal.removeAllListeners("-run-dialog");
-    internal.on("-run-dialog", ({ frame, dialogType, messageText }, answer) => {
+    internal.on("-run-dialog", ({ frame, dialogType, messageText, defaultPromptText }, answer) => {
+      if (isOfPrinting(messageText)) {
+        page.prints = defaultPromptText !== "";
+        return answer(true, "");
+      }
       // Claude's own tools answer it over the page's line.
       if (page.claude) return;
       const origin = frame?.origin;
       const site = origin?.startsWith("http") ? new URL(origin).host : "This page";
-      const kind = dialogType === "alert" ? "alert" : "confirm";
-      const no = kind === "confirm" ? { no: "Cancel" } : {};
-      dialogs.push(this.show(page, { kind, title: `${site} says`, text: messageText, yes: "OK", ...no }, (given) => given !== undefined && answer(given.accept, "")));
+      const kind = dialogType === "alert" || dialogType === "prompt" ? dialogType : "confirm";
+      const more = { ...(kind === "alert" ? {} : { no: "Cancel" }), ...(kind === "prompt" ? { value: defaultPromptText } : {}) };
+      dialogs.push(this.show(page, { kind, title: `${site} says`, text: messageText, yes: "OK", ...more }, (given) => given !== undefined && answer(given.accept, given.text ?? "")));
     });
     internal.removeAllListeners("-cancel-dialogs");
     const closeAll = () => {

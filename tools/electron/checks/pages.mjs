@@ -45,6 +45,26 @@ async function site() {
       "/": HOME,
       "/popup": "<!doctype html><title>Popup</title><button id=x onclick=\"document.title='Tapped'\">Tap</button><script>opener.postMessage('from '+(opener!==null),'*')</script>",
       "/linked": "<!doctype html><title>Linked</title><script>kept = String(window.opener)</script>",
+      "/asks": `<!doctype html><title>Asks</title><button id=ask onclick="said = prompt('Name?', 'kite')">Ask</button><script>said = 0; heard = []; onmessage = ({ data }) => heard.push(data)</script>
+        <iframe src="/asks-in"></iframe><iframe sandbox="allow-scripts" src="/asks-in"></iframe><iframe src="http://localhost:${port}/asks-in"></iframe>`,
+      "/asks-in": "<!doctype html><script>onmessage = () => { let said; try { said = prompt('Inner?') } catch (error) { said = String(error) } parent.postMessage(said, '*') }</script>",
+      "/prints": "<!doctype html><title>Prints</title><button id=b>b</button><script>onbeforeprint = () => { for (const end = Date.now() + 18000; Date.now() < end; ); }</script>",
+      "/sister": `<!doctype html><title>Sister</title><a id=tab target=_blank href="http://b.site.localhost:${port}/told">tab</a><br><a id=here href="http://b.site.localhost:${port}/told">here</a>`,
+      "/sounds": `<!doctype html><title>Sounds</title><canvas id=c></canvas><video id=v muted></video><script>
+        const tone = () => {
+          const length = 8000 * 60, all = new DataView(new ArrayBuffer(44 + length * 2));
+          const words = (at, text) => [...text].forEach((one, i) => all.setUint8(at + i, one.charCodeAt(0)));
+          words(0, "RIFF"), all.setUint32(4, 36 + length * 2, true), words(8, "WAVEfmt "), all.setUint32(16, 16, true), all.setUint16(20, 1, true), all.setUint16(22, 1, true);
+          all.setUint32(24, 8000, true), all.setUint32(28, 16000, true), all.setUint16(32, 2, true), all.setUint16(34, 16, true), words(36, "data"), all.setUint32(40, length * 2, true);
+          // At -60 dB nobody would hear it, and Chromium still counts it as sound.
+          for (let i = 0; i < length; i++) all.setInt16(44 + i * 2, 33 * Math.sin(i / 3), true);
+          return new Audio(URL.createObjectURL(new Blob([all], { type: "audio/wav" })));
+        };
+        const sound = tone();
+        const paint = c.getContext("2d");
+        setInterval(() => paint.fillRect(Math.random() * 99, 0, 9, 9), 50);
+        v.srcObject = c.captureStream();
+      </script>`,
       "/cookies": `<!doctype html><title>Cookies</title><a id=own target=_blank href="/told">own</a>`,
       "/told": "<!doctype html><title>Told</title>",
       "/hostile": `<!doctype html><title>Hostile</title><a id=a target=_blank href="http://127.0.0.1:${port}/told">a</a>
@@ -57,6 +77,7 @@ async function site() {
       "/unsaved": "<!doctype html><title>Unsaved</title><input id=t><script>onbeforeunload = e => e.preventDefault()</script>",
       "/grabs": "<!doctype html><title>Grabs</title><input id=t autofocus><script>setTimeout(()=>{window.focus();t.focus()},200)</script>",
     };
+    if (pathname === "/asks") response.setHeader("content-security-policy", "default-src 'none'; script-src 'unsafe-inline'; frame-src *");
     response.writeHead(pages[pathname] ? 200 : 404, { "content-type": "text/html" }).end(pages[pathname] ?? "");
   });
   port = await freePort();
@@ -323,6 +344,64 @@ export default async function check(says) {
       }
       says("a tab that another site opens takes only the cookies that site may use along");
 
+      const sister = web.address.replace("127.0.0.1", "a.site.localhost");
+      await go(`${sister.replace("//a.", "//b.")}/cookies`);
+      await loaded("b.site.localhost");
+      await go(`${sister}/sister`);
+      await loaded("/sister");
+      is("a new tab at another name of the site", await opens("/sister", "#tab"), "GET lax strict");
+      await page.getByRole("tab", { name: "Sister" }).click();
+      is("the same without a new tab, as Chromium decides it", await opens("/sister", "#here"), "GET lax strict");
+      says("a site's other names are the same site");
+      await go(`${web.address}/asks`);
+      await loaded("/asks");
+      const name = box.getByRole("textbox", { name: "Name?" });
+      for (const [how, wanted] of [
+        [() => name.press("Enter"), "kite"],
+        [() => name.fill("米 é").then(() => name.press("Enter")), "米 é"],
+        [() => name.fill("").then(() => box.getByRole("button", { name: "OK" }).click()), ""],
+        [() => name.press("Escape"), null],
+        [() => box.getByRole("button", { name: "Cancel" }).click(), null],
+      ]) {
+        await inPage(main, "/asks", "said = 0");
+        await press(main, "/asks", "#ask");
+        await name.waitFor();
+        is("the field at first", await name.evaluate((field) => [field.value, field === document.activeElement]), ["kite", true]);
+        if (wanted === null) await page.screenshot({ path: join(target, "prompt.png") });
+        await how();
+        is("what the page is told", await when("the answer", async () => ((said) => said !== 0 && [said])(await inPage(main, "/asks", "said"))), [wanted]);
+      }
+      const inner = async (frame, host) => {
+        await inPage(main, "/asks", `heard = []; frames[${frame}].postMessage(0, '*'); 0`);
+        if (host !== undefined) {
+          await box.getByText(`${host}:${new URL(web.address).port} says`).waitFor();
+          await box.getByRole("textbox", { name: "Inner?" }).fill("in it");
+          await box.getByRole("button", { name: "OK" }).click();
+        }
+        return when(`frame ${frame}`, async () => ((heard) => heard.length > 0 && heard)(await inPage(main, "/asks", "heard")));
+      };
+      is("a frame of the page", await inner(0, "127.0.0.1"), ["in it"]);
+      is("one that may open no boxes", await inner(1), [null]);
+      is("one of another site, under its own name", await inner(2, "localhost"), ["in it"]);
+      says("a page asks for a line of text and gets it, also under a strict policy and in its frames; Cancel and Esc give nothing");
+      await go(`${web.address}/prints`);
+      await loaded("/prints");
+      await main(() => {
+        pageAt("/prints").print = () => seen.printed++;
+      });
+      await key(main, "/prints", "p", ["control"]);
+      await when("the print step", () => main(() => seen.printed === 1));
+      // It fires the same events and stands as still as with the dialog, which would come up on the screen.
+      await main(() => void pageAt("/prints").printToPDF({}));
+      await sleep(500);
+      await main(() => {
+        for (const type of ["mouseDown", "mouseUp"]) pageAt("/prints").sendInputEvent({ type, x: 20, y: 20, button: "left", clickCount: 1 });
+      });
+      await sleep(16_500);
+      is("a page that prints for longer", [(await state("/prints")).gone, await main(() => Promise.race([pageAt("/prints").executeJavaScript("1"), new Promise((done) => setTimeout(done, 300, "stands still"))]))], [false, "stands still"]);
+      await when("its answer after that", () => inPage(main, "/prints", "true"));
+      says("Ctrl+P prints, and a page that stands still while it prints is not taken for one that hangs");
+
       await go(`${web.address}/icons`);
       await loaded("/icons");
       await sleep(2_500);
@@ -411,6 +490,33 @@ export default async function check(says) {
       await asks("browser_use", { id: clock, task: { tool: "act", action: "click", at: /\[(e\d+) button "Tap"/.exec(slept)?.[1] ?? fail(`no button in ${slept}`) } });
       await when("Claude's click in it", () => main(() => pageAt("/clock").getTitle() === "Tapped"));
       says("Claude wakes a page that sleeps");
+    });
+    await withApp("electron", async (app) => {
+      const main = await reachMain(app);
+      app.isMute = false;
+      await app.start();
+      await main((electron) => {
+        const mute = (one) => one.setAudioMuted(true);
+        electron.webContents.getAllWebContents().forEach(mute);
+        electron.app.on("web-contents-created", (_event, one) => mute(one));
+      });
+      await app.addProject();
+      await app.newSession();
+      await app.say("hello");
+      await app.page.locator(".chat-row").getByText("ok", { exact: true }).waitFor();
+      await app.page.evaluate(() => window.feresaShell.listen("feresa://browser/state", (one) => (window.told = one)));
+      await app.visit(`${web.address}/sounds`, "Sounds");
+      await until("the page with sounds", 8_000, () => inPage(main, "/sounds", "document.readyState === 'complete'").catch(() => false), 60);
+      if (!(await main(() => pageAt("/sounds").isAudioMuted()))) fail("the page is not muted");
+      const holds = (wanted) => until(`the hold ${wanted}`, 12_000, async () => ((await app.page.evaluate(() => window.told.holds)) ?? "none") === wanted, 60);
+      await holds("none");
+      for (const one of ["sound", "v"]) {
+        await inPage(main, "/sounds", `${one}.play().then(() => 0)`, true);
+        await holds("playing");
+        await inPage(main, "/sounds", `${one}.pause()`);
+        await holds("none");
+      }
+      says("a page that plays sound or a video holds an update back until it is paused");
     });
   } finally {
     web.close();

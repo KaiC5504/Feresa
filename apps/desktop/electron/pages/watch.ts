@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { Cdp } from "../cdp";
 import { rust } from "./native";
 
@@ -36,16 +37,65 @@ const SIDE_BUTTONS = `(() => {
   }, true);
 })()`;
 
+const PRINTS = `feresa-prints-${randomUUID()}`;
+
+/**
+ * Says when the page stands still for the print dialog, which only the page itself hears of. A question is the one word
+ * that gets out before it does; it is answered at once and never shown.
+ */
+const PRINTING = `(() => {
+  if (globalThis.feresaPrinting) return;
+  globalThis.feresaPrinting = true;
+  for (const name of ["beforeprint", "afterprint"])
+    addEventListener(name, (event) => event.isTrusted && prompt("${PRINTS}", name === "beforeprint" ? "1" : ""), true);
+})()`;
+
+/**
+ * Electron takes `prompt` away in the page's own world and leaves Chromium's in ours, which stops the page until it is
+ * answered and knows when a frame may not ask. Whoever sends these events by hand asks a question and gets its answer.
+ */
+const ASK = "feresa-ask";
+const ANSWER = "feresa-answer";
+const ANSWERS = `(() => {
+  if (globalThis.feresaAnswers) return;
+  globalThis.feresaAnswers = true;
+  addEventListener("${ASK}", ({ detail }) => {
+    const [text, value] = JSON.parse(detail);
+    dispatchEvent(new CustomEvent("${ANSWER}", { detail: prompt(text, value) }));
+  });
+})()`;
+const PROMPT = `(() => {
+  const { CustomEvent, JSON, String } = globalThis;
+  const [listen, forget, send] = [addEventListener, removeEventListener, dispatchEvent].map((own) => own.bind(globalThis));
+  const { value: own, ...as } = Object.getOwnPropertyDescriptor(globalThis, "prompt") ?? {};
+  if (own === undefined) return;
+  const { prompt } = {
+    prompt(message = "", value = "") {
+      let answer = null;
+      const hear = (event) => (answer = event.detail);
+      const asked = JSON.stringify([String(message), String(value)]);
+      listen("${ANSWER}", hear);
+      send(new CustomEvent("${ASK}", { detail: asked }));
+      forget("${ANSWER}", hear);
+      return answer;
+    },
+  };
+  Object.defineProperty(globalThis, "prompt", { ...as, value: prompt });
+})()`;
+
 /** Listens in every document from its start, of the page or of one frame by its session. */
 export function listen(cdp: Cdp, session?: string) {
   const look = rust.watchScript();
   cdp.tell("Page.enable", {}, session);
   cdp.tell("Page.addScriptToEvaluateOnNewDocument", { source: look, worldName: WORLD }, session);
-  cdp.tell("Page.addScriptToEvaluateOnNewDocument", { source: SIDE_BUTTONS, worldName: WORLD }, session);
-  cdp.tell("Page.addScriptToEvaluateOnNewDocument", { source: UNDECIDED }, session);
+  cdp.tell("Page.addScriptToEvaluateOnNewDocument", { source: `${SIDE_BUTTONS};${PRINTING};${ANSWERS}`, worldName: WORLD }, session);
+  cdp.tell("Page.addScriptToEvaluateOnNewDocument", { source: `${UNDECIDED};${PROMPT}` }, session);
   // The document that is there already may have started before this.
-  void inFrames(cdp, session, `${SIDE_BUTTONS};${look}`).catch(() => {});
+  void inFrames(cdp, session, `${SIDE_BUTTONS};${PRINTING};${ANSWERS};${look}`).catch(() => {});
 }
+
+/** Whether a question is Feresa's own word that the page begins to print, or has printed. */
+export const isOfPrinting = (question: string) => question === PRINTS;
 
 /** Nothing when the page itself did not answer. */
 export async function look(cdp: Cdp): Promise<Watched | undefined> {

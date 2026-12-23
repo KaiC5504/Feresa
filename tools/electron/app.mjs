@@ -66,6 +66,8 @@ export function tree(pid) {
 export class App {
   /** More flags for `start`. */
   flags = [];
+  /** Without it Chromium measures no sound either. Whoever turns it off mutes every page. */
+  isMute = true;
 
   constructor(kind, root) {
     this.kind = kind;
@@ -100,7 +102,7 @@ export class App {
   /** `more`: flags of its own for the Electron window. */
   async start(more = []) {
     const port = await freePort();
-    const flags = [`--remote-debugging-port=${port}`, "--mute-audio", "--disable-features=CalculateNativeWinOcclusion"];
+    const flags = [`--remote-debugging-port=${port}`, ...(this.isMute ? ["--mute-audio"] : []), "--disable-features=CalculateNativeWinOcclusion"];
     this.spawn(
       { FERESA_NO_FOCUS: "1", FERESA_OFF_SCREEN: "1", WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: flags.join(" ") },
       this.kind === "electron" ? [...flags, ...this.flags, ...more] : [],
