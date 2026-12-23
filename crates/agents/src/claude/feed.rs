@@ -340,9 +340,21 @@ impl Feed {
     pub fn input(&mut self, input: Input) -> (Vec<Effect>, Outgoing) {
         let tagged =
             TaggedInput::of(&input).expect("the driver carries out Kill and Detach itself");
+        let effects = self.mapper.input(input);
+        self.written(tagged, effects)
+    }
+
+    /// A Send now on the tape of a build that interrupted the turn for it.
+    pub(super) fn send_now_by_interrupt(&mut self, tagged: TaggedInput) -> (Vec<Effect>, Outgoing) {
+        let mut effects = Vec::new();
+        self.mapper.interrupt(&mut effects);
+        self.written(tagged, effects)
+    }
+
+    fn written(&mut self, tagged: TaggedInput, made: Vec<Effect>) -> (Vec<Effect>, Outgoing) {
         let mut lines = Vec::new();
         let mut effects = Vec::new();
-        for effect in self.mapper.input(input) {
+        for effect in made {
             match effect {
                 Effect::Write(line) => lines.push(line),
                 effect => effects.push(effect),

@@ -54,6 +54,7 @@ impl ThreadTask {
         read.watchers = std::mem::take(&mut self.watchers);
         read.remote_wanted = remote.unwrap_or(false);
         read.told = std::mem::take(&mut self.told);
+        read.editing = self.editing.take();
         *self = read;
         if moved {
             let meta = self.state.meta.clone();

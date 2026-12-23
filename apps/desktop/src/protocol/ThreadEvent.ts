@@ -8,4 +8,4 @@ import type { TurnId } from "./TurnId";
 import type { TurnOutcome } from "./TurnOutcome";
 import type { Usage } from "./Usage";
 
-export type ThreadEvent = { "type": "upsert", item: Item, } | { "type": "text_delta", item_id: ItemId, field: DeltaField, text: string, } | { "type": "turn_started", turn_id: TurnId, } | { "type": "turn_ended", turn_id: TurnId, outcome: TurnOutcome, usage?: Usage, } | { "type": "status", status: ThreadStatus, } | { "type": "meta", meta: ThreadMeta, };
+export type ThreadEvent = { "type": "upsert", item: Item, } | { "type": "removed", item_id: ItemId, } | { "type": "moved", item_id: ItemId, before?: ItemId, } | { "type": "text_delta", item_id: ItemId, field: DeltaField, text: string, } | { "type": "turn_started", turn_id: TurnId, } | { "type": "turn_ended", turn_id: TurnId, outcome: TurnOutcome, usage?: Usage, } | { "type": "status", status: ThreadStatus, } | { "type": "meta", meta: ThreadMeta, };

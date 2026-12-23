@@ -92,8 +92,9 @@ pub enum Input {
     },
     /// Ends the running turn and the tool call it is in; background tasks carry on.
     Stop,
-    /// Gets a message sent during a turn, which the agent has not taken in yet, to the agent at
-    /// once: the running turn is cut short, and the message is answered next.
+    /// For a message given during a turn that the agent has not taken in yet: the commands and
+    /// agents the turn waits on carry on in the background, so that it reads the message next.
+    /// Nothing is stopped.
     SendNow {
         item_id: ItemId,
     },

@@ -9,7 +9,7 @@ use feresa_helper_protocol::{Record, RecordBody};
 use feresa_protocol::ItemId;
 
 use super::control;
-use super::feed::{Feed, InTag, Outgoing, Position, SpawnTag};
+use super::feed::{Feed, InTag, Outgoing, Position, SpawnTag, TaggedInput};
 use super::map::Effect;
 use crate::driver::Input;
 use crate::process::Exit;
@@ -375,16 +375,22 @@ impl Walk<'_> {
             };
             self.at(*n <= self.saved.writes)?;
             let diverged = ReplayFailure::Diverged { seq: echo.seq() };
-            let input = input
-                .clone()
-                .into_input(&echo.bytes())
-                .ok_or(diverged.clone())?;
-            if self.live
-                && let Input::Send { item_id, .. } = &input
-            {
-                self.given.push(item_id.clone());
-            }
-            let (effects, outgoing) = self.feed.input(input);
+            let by_interrupt = matches!(input, TaggedInput::SendNow { .. })
+                && control::is_interrupt(&echo.bytes());
+            let (effects, outgoing) = if by_interrupt {
+                self.feed.send_now_by_interrupt(input.clone())
+            } else {
+                let input = input
+                    .clone()
+                    .into_input(&echo.bytes())
+                    .ok_or(diverged.clone())?;
+                if self.live
+                    && let Input::Send { item_id, .. } = &input
+                {
+                    self.given.push(item_id.clone());
+                }
+                self.feed.input(input)
+            };
             if outgoing.tag.n() != *n {
                 return Err(diverged);
             }

@@ -1,8 +1,6 @@
 import { createResource, For, Show } from "solid-js";
-import { useIsHere } from "../../devices/context";
 import type { ImageInput } from "../../protocol/ImageInput";
 import type { ImageRef } from "../../protocol/ImageRef";
-import { messageOf } from "../../state/app";
 import { fullPath, typedText } from "../attachments";
 import { FileChip } from "../FileChip";
 import { openImageViewer } from "../ImageViewer";
@@ -35,13 +33,18 @@ function UserImage(props: { image: ImageRef; store: ThreadStore; onOpen(): void 
 }
 
 export function UserMessage(props: ItemProps) {
+  return (
+    <div class="user">
+      <UserBubble item={props.item} store={props.store} />
+    </div>
+  );
+}
+
+export function UserBubble(props: ItemProps) {
   const body = bodyOf(props.item, "user_message");
-  const here = useIsHere(props.store);
   const attachments = () => body().attachments ?? [];
   // Claude got the attachments as references after the text; here they show as chips instead.
   const text = () => typedText(body().text, attachments());
-  const [sending, setSending] = props.store.local(props.item().id, "sendingNow", false);
-  const [problem, setProblem] = props.store.local<string | undefined>(props.item().id, "sendNowProblem", undefined);
   let thumbs: HTMLDivElement | undefined;
 
   function view(index: number) {
@@ -57,55 +60,26 @@ export function UserMessage(props: ItemProps) {
     });
   }
 
-  function sendNow() {
-    setSending(true);
-    setProblem(undefined);
-    props.store
-      .sendNow(props.item().id)
-      .catch((error: unknown) => setProblem(messageOf(error)))
-      .finally(() => setSending(false));
-  }
-
   return (
-    <div class="user">
-      <div class="user-bubble">
-        <Show when={body().images.length > 0}>
-          <div class="user-images" ref={thumbs}>
-            <For each={body().images}>
-              {(image, i) => <UserImage image={image} store={props.store} onOpen={() => view(i())} />}
-            </For>
-          </div>
-        </Show>
-        <Show when={text() !== ""}>
-          <p class="user-text">{text()}</p>
-        </Show>
-        <Show when={attachments().length > 0}>
-          <div class="user-files">
-            <For each={attachments()}>
-              {(file) => (
-                <FileChip path={file.path} folder={file.folder} title={fullPath(file.path, props.store.workdir())} />
-              )}
-            </For>
-          </div>
-        </Show>
-      </div>
-      {/* In a failed chat nothing runs that could take the message now; Retry sends it. */}
-      <Show when={body().queued && props.store.status() !== "failed"}>
-        <div class="user-queued">
-          <span>Queued</span>
-          <Show when={here()}>
-            <button type="button" class="user-send-now" disabled={sending()} onClick={sendNow}>
-              Send now
-            </button>
-          </Show>
+    <div class="user-bubble">
+      <Show when={body().images.length > 0}>
+        <div class="user-images" ref={thumbs}>
+          <For each={body().images}>
+            {(image, i) => <UserImage image={image} store={props.store} onOpen={() => view(i())} />}
+          </For>
         </div>
       </Show>
-      <Show when={problem()}>
-        {(text) => (
-          <span class="notice-error" role="alert">
-            {text()}
-          </span>
-        )}
+      <Show when={text() !== ""}>
+        <p class="user-text">{text()}</p>
+      </Show>
+      <Show when={attachments().length > 0}>
+        <div class="user-files">
+          <For each={attachments()}>
+            {(file) => (
+              <FileChip path={file.path} folder={file.folder} title={fullPath(file.path, props.store.workdir())} />
+            )}
+          </For>
+        </div>
       </Show>
     </div>
   );

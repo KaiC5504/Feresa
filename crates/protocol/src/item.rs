@@ -295,6 +295,10 @@ pub struct QuestionPrompt {
 pub struct QuestionOption {
     pub label: String,
     pub description: String,
+    /// What picking it would look like, in Markdown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub preview: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

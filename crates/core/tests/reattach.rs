@@ -764,11 +764,20 @@ async fn a_queued_message_stays_queued_and_send_now_works() {
     })
     .await
     .unwrap();
+    b.until(&mut chat, |s| approval(s).is_some()).await;
+    b.call::<ApprovalAnswer>(ApprovalAnswerParams {
+        thread_id: lab.thread.clone(),
+        item_id: approval(&chat).unwrap().0,
+        decision: Decision::Allowed,
+    })
+    .await
+    .unwrap();
     b.until(&mut chat, |s| {
         idle(s) && user_message(s, &waiting) == Some(false) && oks(s) == 1
     })
     .await;
     counts_once(&chat);
+    assert_eq!(counted(&chat).len(), 30, "the turn was cut short");
     lab.finish(second).await;
 }
 
@@ -984,7 +993,15 @@ async fn migration_8_adds_the_save_point() {
     };
     let stored = store
         .call(move |db| {
-            items::save(db, &thread, 4, &meta, &[], Some(("agent-key", position)))?;
+            items::save(
+                db,
+                &thread,
+                4,
+                &meta,
+                &[],
+                &[],
+                Some(("agent-key", position)),
+            )?;
             items::load(db, &thread)
         })
         .await

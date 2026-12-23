@@ -39,7 +39,7 @@ pub(super) async fn create(ctx: Ctx, params: ThreadCreateParams) -> Result<Threa
             };
             if params.agent == AgentKind::Claude {
                 let meta = serde_json::to_string(&prefs::seed_meta(db)?)?;
-                items::save(db, &change.thread.id, 0, &meta, &[], None)?;
+                items::save(db, &change.thread.id, 0, &meta, &[], &[], None)?;
             }
             Ok(Ok(change.announce(out)))
         })

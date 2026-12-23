@@ -141,6 +141,15 @@ impl Agent {
         messages
     }
 
+    /// These messages alone, each once the turn of the one before it is over.
+    async fn is_given_in_turn(&mut self, wanted: &[ItemId]) {
+        for id in wanted {
+            assert_eq!(self.messages().await, std::slice::from_ref(id));
+            self.say(Output::Taken(id.clone())).await;
+            self.turn_ends().await;
+        }
+    }
+
     async fn until_let_go(&mut self) {
         tokio::time::timeout(TIMEOUT, async {
             while self.input.recv().await.is_some() {}
@@ -843,6 +852,22 @@ async fn a_moved_session_refuses_every_method_that_works() {
             ThreadSendNow::NAME,
             json!({"thread_id": thread, "item_id": item}),
         ),
+        (
+            QueueHold::NAME,
+            json!({"thread_id": thread, "item_id": item, "hold": true}),
+        ),
+        (
+            QueueRemove::NAME,
+            json!({"thread_id": thread, "item_id": item}),
+        ),
+        (
+            QueueMove::NAME,
+            json!({"thread_id": thread, "item_id": item}),
+        ),
+        (
+            QueueEdit::NAME,
+            json!({"thread_id": thread, "item_id": item, "text": "hi", "images": [], "mentions": []}),
+        ),
         (ThreadStop::NAME, json!({"thread_id": thread})),
         (
             ThreadStopTask::NAME,
@@ -1404,6 +1429,7 @@ async fn queued_messages_stay_queued_through_a_freeze() {
     let mut agent = script.agent().await;
     assert!(agent.spec.continue_interrupted);
     agent.turn_starts().await;
+    agent.turn_ends().await;
     assert_eq!(agent.messages().await, std::slice::from_ref(&waiting));
     agent.say(Output::Taken(waiting.clone())).await;
     agent.turn_ends().await;
@@ -1442,7 +1468,9 @@ async fn messages_behind_a_cut_off_turn_are_sent_once_and_in_order_after_the_unl
         assert!(agent.spec.continue_interrupted);
         assert_eq!(agent.messages().await, [], "before the turn");
         agent.turn_starts().await;
-        assert_eq!(agent.messages().await, [first, second], "{restarted}");
+        assert_eq!(agent.messages().await, [], "in the turn");
+        agent.turn_ends().await;
+        agent.is_given_in_turn(&[first, second]).await;
         agent.obey();
         running.stop(Stop::Quit).await;
     }
@@ -1486,7 +1514,7 @@ async fn a_resumed_claude_answers_the_messages_behind_its_turn() {
 }
 
 #[tokio::test]
-async fn a_stop_takes_back_the_messages_a_resumed_agent_was_not_given_yet() {
+async fn a_stop_leaves_the_messages_behind_a_resumed_turn_queued() {
     let (lab, mut script, running, mut client) = Lab::scripted().await;
     client.send(&lab.thread, "Take your time").await;
     let mut agent = script.agent().await;
@@ -1503,7 +1531,7 @@ async fn a_stop_takes_back_the_messages_a_resumed_agent_was_not_given_yet() {
         .await
         .unwrap();
     let chat = client.open(&lab.thread).await;
-    assert_eq!(queued(&chat.items, &behind), Some(false));
+    assert_eq!(queued(&chat.items, &behind), Some(true));
     let mut agent = script.agent().await;
     agent.turn_starts().await;
     assert_eq!(agent.messages().await, []);
@@ -2248,33 +2276,17 @@ async fn a_stop_takes_back_a_message_a_lock_held() {
 /// The owner is told to try again and gets the text back, so it is not sent behind their back.
 #[tokio::test]
 async fn a_message_refused_as_the_agent_dies_is_not_sent_later() {
-    // The turn it was sent behind is carried on all the same.
     let (lab, mut script, running, mut client) = Lab::scripted().await;
     client.send(&lab.thread, "Take your time").await;
     let Agent { input, output, .. } = {
         let mut agent = script.agent().await;
         agent.turn_starts().await;
-        agent.turn_ends_as(TurnOutcome::Failed).await;
-        agent
-            .say(Output::Event(ThreadEvent::Upsert {
-                item: Item {
-                    id: ItemId("n1".into()),
-                    turn_id: None,
-                    parent_id: None,
-                    at_ms: 1,
-                    body: ItemBody::Notice {
-                        kind: NoticeKind::Info,
-                        text: "The turn is over".into(),
-                        compacted: None,
-                    },
-                },
-            }))
-            .await;
+        agent.turn_ends().await;
         agent
     };
     client
         .chat_until(&lab.thread, "the turn ends", |chat| {
-            !notices(&chat.items).is_empty()
+            chat.thread.status == ThreadStatus::Idle && chat.thread.agent_session_id.is_some()
         })
         .await;
     drop(input);
@@ -2292,10 +2304,10 @@ async fn a_message_refused_as_the_agent_dies_is_not_sent_later() {
             stderr_tail: String::new(),
         }))
         .await;
+    drop(output);
+    let sent = client.send(&lab.thread, "Go on").await;
     let mut next = script.agent().await;
-    assert!(next.spec.continue_interrupted);
-    next.turn_starts().await;
-    assert_eq!(next.messages().await, []);
+    assert_eq!(next.messages().await, [sent]);
     let chat = client.open(&lab.thread).await;
     assert!(none_queued(&chat.items), "{:#?}", chat.items);
     next.obey();
@@ -2303,7 +2315,7 @@ async fn a_message_refused_as_the_agent_dies_is_not_sent_later() {
 }
 
 #[tokio::test]
-async fn a_chat_stored_idle_with_a_queued_message_sends_nothing_by_itself() {
+async fn a_chat_stored_idle_with_a_queued_message_sends_it_only_when_told() {
     let (lab, mut script, running, mut client) = Lab::scripted().await;
     client.send(&lab.thread, "Take your time").await;
     let mut agent = script.agent().await;
@@ -2328,11 +2340,19 @@ async fn a_chat_stored_idle_with_a_queued_message_sends_nothing_by_itself() {
     )
     .await;
     script.no_new_agent();
+    client
+        .call::<ThreadSendNow>(ThreadSendNowParams {
+            thread_id: lab.thread.clone(),
+            item_id: behind.clone(),
+        })
+        .await
+        .unwrap();
+    agent_is_sent(&mut script, &behind).await;
     running.stop(Stop::Quit).await;
 }
 
-/// Stop, Send now or the turn's own end: the agent would go on with the message behind the turn,
-/// but is ended first.
+/// Stop or the turn's own end: the message behind the turn would go out next, but the agent is
+/// ended first.
 #[tokio::test]
 async fn a_message_behind_a_turn_that_ends_as_the_agent_is_ended_is_held_back() {
     for outcome in [TurnOutcome::Stopped, TurnOutcome::Completed] {
@@ -2577,7 +2597,7 @@ async fn messages_an_agent_had_not_started_on_are_held_through_a_freeze() {
         client.open(&lab.thread).await;
         let mut next = script.agent().await;
         assert!(!next.spec.continue_interrupted);
-        assert_eq!(next.messages().await, [first, second], "{idle}");
+        next.is_given_in_turn(&[first, second]).await;
         next.obey();
         running.stop(Stop::Quit).await;
     }

@@ -1,4 +1,5 @@
 import { createSignal, onCleanup } from "solid-js";
+import { holdsEdit } from "../chat/queueEdit";
 import type { FileDrag } from "../shell/host";
 
 /** How long the window must be left alone, while in front, before a window-only update swaps it. */
@@ -26,14 +27,14 @@ export function quiet(moment: Moment): boolean {
 }
 
 // The phone page's code counts too: the owner's hands are on the phone while it is up.
-const POPUPS = '[role="dialog"], [role="menu"], .popover, .phone-code';
+const POPUPS = '[role="dialog"], [role="menu"], .popover, .phone-code, .question-option[aria-checked="true"]';
 // The message box keeps its draft and xterm's input box only passes keys on; the rest keep
 // nothing across a relaunch.
 const KEPT_FIELDS = ".composer-input, .xterm-helper-textarea, [type=file], [type=checkbox], [type=radio], [type=hidden]";
 
-/** A popup or a code to scan is open, or a field nothing saves holds text, such as an answer typed on a question. */
+/** A popup or a code to scan is open, or something nothing saves is under way, such as an answer to a question. */
 export function somethingOpen(root: ParentNode = document): boolean {
-  if (root.querySelector(POPUPS) !== null) return true;
+  if (root.querySelector(POPUPS) !== null || holdsEdit()) return true;
   return [...root.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("textarea, input")].some(
     (field) => field.value !== "" && !field.matches(KEPT_FIELDS),
   );

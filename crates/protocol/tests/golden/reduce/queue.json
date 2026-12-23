@@ -1,0 +1,1696 @@
+[
+  {
+    "before": {
+      "seq": 0,
+      "items": [],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "seq": 1,
+    "event": {
+      "type": "upsert",
+      "item": {
+        "id": "now",
+        "turn_id": "u1",
+        "at_ms": 1766200000000,
+        "body": {
+          "type": "user_message",
+          "text": "now",
+          "images": [],
+          "mentions": [],
+          "queued": false
+        }
+      }
+    },
+    "after": {
+      "seq": 1,
+      "items": [
+        {
+          "id": "now",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "now",
+            "images": [],
+            "mentions": [],
+            "queued": false
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "verdict": "ok"
+  },
+  {
+    "before": {
+      "seq": 1,
+      "items": [
+        {
+          "id": "now",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "now",
+            "images": [],
+            "mentions": [],
+            "queued": false
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "seq": 2,
+    "event": {
+      "type": "upsert",
+      "item": {
+        "id": "a",
+        "turn_id": "u1",
+        "at_ms": 1766200000000,
+        "body": {
+          "type": "user_message",
+          "text": "a",
+          "images": [],
+          "mentions": [],
+          "queued": true
+        }
+      }
+    },
+    "after": {
+      "seq": 2,
+      "items": [
+        {
+          "id": "now",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "now",
+            "images": [],
+            "mentions": [],
+            "queued": false
+          }
+        },
+        {
+          "id": "a",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "a",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "verdict": "ok"
+  },
+  {
+    "before": {
+      "seq": 2,
+      "items": [
+        {
+          "id": "now",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "now",
+            "images": [],
+            "mentions": [],
+            "queued": false
+          }
+        },
+        {
+          "id": "a",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "a",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "seq": 3,
+    "event": {
+      "type": "upsert",
+      "item": {
+        "id": "b",
+        "turn_id": "u1",
+        "at_ms": 1766200000000,
+        "body": {
+          "type": "user_message",
+          "text": "b",
+          "images": [],
+          "mentions": [],
+          "queued": true
+        }
+      }
+    },
+    "after": {
+      "seq": 3,
+      "items": [
+        {
+          "id": "now",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "now",
+            "images": [],
+            "mentions": [],
+            "queued": false
+          }
+        },
+        {
+          "id": "a",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "a",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        },
+        {
+          "id": "b",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "b",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "verdict": "ok"
+  },
+  {
+    "before": {
+      "seq": 3,
+      "items": [
+        {
+          "id": "now",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "now",
+            "images": [],
+            "mentions": [],
+            "queued": false
+          }
+        },
+        {
+          "id": "a",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "a",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        },
+        {
+          "id": "b",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "b",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "seq": 4,
+    "event": {
+      "type": "upsert",
+      "item": {
+        "id": "c",
+        "turn_id": "u1",
+        "at_ms": 1766200000000,
+        "body": {
+          "type": "user_message",
+          "text": "c",
+          "images": [],
+          "mentions": [],
+          "queued": true
+        }
+      }
+    },
+    "after": {
+      "seq": 4,
+      "items": [
+        {
+          "id": "now",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "now",
+            "images": [],
+            "mentions": [],
+            "queued": false
+          }
+        },
+        {
+          "id": "a",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "a",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        },
+        {
+          "id": "b",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "b",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        },
+        {
+          "id": "c",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "c",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "verdict": "ok"
+  },
+  {
+    "before": {
+      "seq": 4,
+      "items": [
+        {
+          "id": "now",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "now",
+            "images": [],
+            "mentions": [],
+            "queued": false
+          }
+        },
+        {
+          "id": "a",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "a",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        },
+        {
+          "id": "b",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "b",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        },
+        {
+          "id": "c",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "c",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "seq": 5,
+    "event": {
+      "type": "upsert",
+      "item": {
+        "id": "answer",
+        "turn_id": "u1",
+        "at_ms": 1766200000000,
+        "body": {
+          "type": "assistant_text",
+          "text": "Yes",
+          "streaming": true
+        }
+      }
+    },
+    "after": {
+      "seq": 5,
+      "items": [
+        {
+          "id": "now",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "now",
+            "images": [],
+            "mentions": [],
+            "queued": false
+          }
+        },
+        {
+          "id": "answer",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "assistant_text",
+            "text": "Yes",
+            "streaming": true
+          }
+        },
+        {
+          "id": "a",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "a",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        },
+        {
+          "id": "b",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "b",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        },
+        {
+          "id": "c",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "c",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "verdict": "ok"
+  },
+  {
+    "before": {
+      "seq": 5,
+      "items": [
+        {
+          "id": "now",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "now",
+            "images": [],
+            "mentions": [],
+            "queued": false
+          }
+        },
+        {
+          "id": "answer",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "assistant_text",
+            "text": "Yes",
+            "streaming": true
+          }
+        },
+        {
+          "id": "a",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "a",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        },
+        {
+          "id": "b",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "b",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        },
+        {
+          "id": "c",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "c",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "seq": 6,
+    "event": {
+      "type": "moved",
+      "item_id": "c",
+      "before": "a"
+    },
+    "after": {
+      "seq": 6,
+      "items": [
+        {
+          "id": "now",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "now",
+            "images": [],
+            "mentions": [],
+            "queued": false
+          }
+        },
+        {
+          "id": "answer",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "assistant_text",
+            "text": "Yes",
+            "streaming": true
+          }
+        },
+        {
+          "id": "c",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "c",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        },
+        {
+          "id": "a",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "a",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        },
+        {
+          "id": "b",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "b",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "verdict": "ok"
+  },
+  {
+    "before": {
+      "seq": 6,
+      "items": [
+        {
+          "id": "now",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "now",
+            "images": [],
+            "mentions": [],
+            "queued": false
+          }
+        },
+        {
+          "id": "answer",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "assistant_text",
+            "text": "Yes",
+            "streaming": true
+          }
+        },
+        {
+          "id": "c",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "c",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        },
+        {
+          "id": "a",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "a",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        },
+        {
+          "id": "b",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "b",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "seq": 7,
+    "event": {
+      "type": "moved",
+      "item_id": "a"
+    },
+    "after": {
+      "seq": 7,
+      "items": [
+        {
+          "id": "now",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "now",
+            "images": [],
+            "mentions": [],
+            "queued": false
+          }
+        },
+        {
+          "id": "answer",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "assistant_text",
+            "text": "Yes",
+            "streaming": true
+          }
+        },
+        {
+          "id": "c",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "c",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        },
+        {
+          "id": "b",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "b",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        },
+        {
+          "id": "a",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "a",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "verdict": "ok"
+  },
+  {
+    "before": {
+      "seq": 7,
+      "items": [
+        {
+          "id": "now",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "now",
+            "images": [],
+            "mentions": [],
+            "queued": false
+          }
+        },
+        {
+          "id": "answer",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "assistant_text",
+            "text": "Yes",
+            "streaming": true
+          }
+        },
+        {
+          "id": "c",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "c",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        },
+        {
+          "id": "b",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "b",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        },
+        {
+          "id": "a",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "a",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "seq": 8,
+    "event": {
+      "type": "moved",
+      "item_id": "b",
+      "before": "b"
+    },
+    "after": {
+      "seq": 8,
+      "items": [
+        {
+          "id": "now",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "now",
+            "images": [],
+            "mentions": [],
+            "queued": false
+          }
+        },
+        {
+          "id": "answer",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "assistant_text",
+            "text": "Yes",
+            "streaming": true
+          }
+        },
+        {
+          "id": "c",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "c",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        },
+        {
+          "id": "b",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "b",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        },
+        {
+          "id": "a",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "a",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "verdict": "unknown_item"
+  },
+  {
+    "before": {
+      "seq": 8,
+      "items": [
+        {
+          "id": "now",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "now",
+            "images": [],
+            "mentions": [],
+            "queued": false
+          }
+        },
+        {
+          "id": "answer",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "assistant_text",
+            "text": "Yes",
+            "streaming": true
+          }
+        },
+        {
+          "id": "c",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "c",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        },
+        {
+          "id": "b",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "b",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        },
+        {
+          "id": "a",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "a",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "seq": 9,
+    "event": {
+      "type": "moved",
+      "item_id": "gone"
+    },
+    "after": {
+      "seq": 9,
+      "items": [
+        {
+          "id": "now",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "now",
+            "images": [],
+            "mentions": [],
+            "queued": false
+          }
+        },
+        {
+          "id": "answer",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "assistant_text",
+            "text": "Yes",
+            "streaming": true
+          }
+        },
+        {
+          "id": "c",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "c",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        },
+        {
+          "id": "b",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "b",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        },
+        {
+          "id": "a",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "a",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "verdict": "unknown_item"
+  },
+  {
+    "before": {
+      "seq": 9,
+      "items": [
+        {
+          "id": "now",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "now",
+            "images": [],
+            "mentions": [],
+            "queued": false
+          }
+        },
+        {
+          "id": "answer",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "assistant_text",
+            "text": "Yes",
+            "streaming": true
+          }
+        },
+        {
+          "id": "c",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "c",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        },
+        {
+          "id": "b",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "b",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        },
+        {
+          "id": "a",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "a",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "seq": 10,
+    "event": {
+      "type": "removed",
+      "item_id": "b"
+    },
+    "after": {
+      "seq": 10,
+      "items": [
+        {
+          "id": "now",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "now",
+            "images": [],
+            "mentions": [],
+            "queued": false
+          }
+        },
+        {
+          "id": "answer",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "assistant_text",
+            "text": "Yes",
+            "streaming": true
+          }
+        },
+        {
+          "id": "c",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "c",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        },
+        {
+          "id": "a",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "a",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "verdict": "ok"
+  },
+  {
+    "before": {
+      "seq": 10,
+      "items": [
+        {
+          "id": "now",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "now",
+            "images": [],
+            "mentions": [],
+            "queued": false
+          }
+        },
+        {
+          "id": "answer",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "assistant_text",
+            "text": "Yes",
+            "streaming": true
+          }
+        },
+        {
+          "id": "c",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "c",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        },
+        {
+          "id": "a",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "a",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "seq": 11,
+    "event": {
+      "type": "removed",
+      "item_id": "b"
+    },
+    "after": {
+      "seq": 11,
+      "items": [
+        {
+          "id": "now",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "now",
+            "images": [],
+            "mentions": [],
+            "queued": false
+          }
+        },
+        {
+          "id": "answer",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "assistant_text",
+            "text": "Yes",
+            "streaming": true
+          }
+        },
+        {
+          "id": "c",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "c",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        },
+        {
+          "id": "a",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "a",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "verdict": "unknown_item"
+  },
+  {
+    "before": {
+      "seq": 11,
+      "items": [
+        {
+          "id": "now",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "now",
+            "images": [],
+            "mentions": [],
+            "queued": false
+          }
+        },
+        {
+          "id": "answer",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "assistant_text",
+            "text": "Yes",
+            "streaming": true
+          }
+        },
+        {
+          "id": "c",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "c",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        },
+        {
+          "id": "a",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "a",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "seq": 12,
+    "event": {
+      "type": "upsert",
+      "item": {
+        "id": "c",
+        "turn_id": "u1",
+        "at_ms": 1766200000000,
+        "body": {
+          "type": "user_message",
+          "text": "c",
+          "images": [],
+          "mentions": [],
+          "queued": false
+        }
+      }
+    },
+    "after": {
+      "seq": 12,
+      "items": [
+        {
+          "id": "now",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "now",
+            "images": [],
+            "mentions": [],
+            "queued": false
+          }
+        },
+        {
+          "id": "answer",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "assistant_text",
+            "text": "Yes",
+            "streaming": true
+          }
+        },
+        {
+          "id": "c",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "c",
+            "images": [],
+            "mentions": [],
+            "queued": false
+          }
+        },
+        {
+          "id": "a",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "a",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "verdict": "ok"
+  },
+  {
+    "before": {
+      "seq": 12,
+      "items": [
+        {
+          "id": "now",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "now",
+            "images": [],
+            "mentions": [],
+            "queued": false
+          }
+        },
+        {
+          "id": "answer",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "assistant_text",
+            "text": "Yes",
+            "streaming": true
+          }
+        },
+        {
+          "id": "c",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "c",
+            "images": [],
+            "mentions": [],
+            "queued": false
+          }
+        },
+        {
+          "id": "a",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "a",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "seq": 13,
+    "event": {
+      "type": "upsert",
+      "item": {
+        "id": "next",
+        "turn_id": "u1",
+        "at_ms": 1766200000000,
+        "body": {
+          "type": "assistant_text",
+          "text": "On it",
+          "streaming": true
+        }
+      }
+    },
+    "after": {
+      "seq": 13,
+      "items": [
+        {
+          "id": "now",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "now",
+            "images": [],
+            "mentions": [],
+            "queued": false
+          }
+        },
+        {
+          "id": "answer",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "assistant_text",
+            "text": "Yes",
+            "streaming": true
+          }
+        },
+        {
+          "id": "c",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "c",
+            "images": [],
+            "mentions": [],
+            "queued": false
+          }
+        },
+        {
+          "id": "next",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "assistant_text",
+            "text": "On it",
+            "streaming": true
+          }
+        },
+        {
+          "id": "a",
+          "turn_id": "u1",
+          "at_ms": 1766200000000,
+          "body": {
+            "type": "user_message",
+            "text": "a",
+            "images": [],
+            "mentions": [],
+            "queued": true
+          }
+        }
+      ],
+      "status": "idle",
+      "meta": {
+        "models": [],
+        "efforts": [],
+        "modes": [],
+        "slash_commands": [],
+        "rate_limits": [],
+        "mcp_servers": []
+      }
+    },
+    "verdict": "ok"
+  }
+]

@@ -11,8 +11,20 @@ use crate::{
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ThreadEvent {
+    /// Replaces the item with that id. A new one goes to the end, but before the queued messages
+    /// there, which so stay last in the order they go out; a new queued message goes after them.
     Upsert {
         item: Item,
+    },
+    Removed {
+        item_id: ItemId,
+    },
+    /// A queued message changed its place: it now comes just before `before`, or last.
+    Moved {
+        item_id: ItemId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        before: Option<ItemId>,
     },
     TextDelta {
         item_id: ItemId,
@@ -101,8 +113,36 @@ impl ThreadState {
         match event {
             ThreadEvent::Upsert { item } => match self.item_mut(&item.id) {
                 Some(existing) => *existing = item.clone(),
-                None => self.items.push(item.clone()),
+                None => {
+                    let at = if is_queued(item) {
+                        self.items.len()
+                    } else {
+                        self.queue_start()
+                    };
+                    self.items.insert(at, item.clone());
+                }
             },
+            ThreadEvent::Removed { item_id } => match self.position(item_id) {
+                Some(at) => drop(self.items.remove(at)),
+                None => return Err(ApplyError::UnknownItem(item_id.clone())),
+            },
+            ThreadEvent::Moved { item_id, before } => {
+                let Some(from) = self.position(item_id) else {
+                    return Err(ApplyError::UnknownItem(item_id.clone()));
+                };
+                let item = self.items.remove(from);
+                let to = match before {
+                    Some(before) => match self.position(before) {
+                        Some(to) => to,
+                        None => {
+                            self.items.insert(from, item);
+                            return Err(ApplyError::UnknownItem(before.clone()));
+                        }
+                    },
+                    None => self.items.len(),
+                };
+                self.items.insert(to, item);
+            }
             ThreadEvent::TextDelta {
                 item_id,
                 field,
@@ -123,9 +163,19 @@ impl ThreadState {
         Ok(())
     }
 
-    fn item_mut(&mut self, id: &ItemId) -> Option<&mut Item> {
+    /// Where the queued messages at the end begin.
+    fn queue_start(&self) -> usize {
+        let queued = self.items.iter().rev().take_while(|item| is_queued(item));
+        self.items.len() - queued.count()
+    }
+
+    fn position(&self, id: &ItemId) -> Option<usize> {
         // Searched from the end: updates and deltas almost always target the newest items.
-        self.items.iter_mut().rev().find(|item| item.id == *id)
+        self.items.iter().rposition(|item| item.id == *id)
+    }
+
+    fn item_mut(&mut self, id: &ItemId) -> Option<&mut Item> {
+        self.position(id).map(|at| &mut self.items[at])
     }
 }
 
@@ -133,6 +183,10 @@ impl Default for ThreadState {
     fn default() -> Self {
         Self::new()
     }
+}
+
+fn is_queued(item: &Item) -> bool {
+    matches!(item.body, ItemBody::UserMessage { queued: true, .. })
 }
 
 /// The string a delta to `field` appends to, if `body` has one.
@@ -262,6 +316,61 @@ mod tests {
             at_ms: 1_766_200_000_000,
             body,
         }
+    }
+
+    fn message(id: &str, queued: bool) -> Item {
+        item(
+            id,
+            ItemBody::UserMessage {
+                text: id.into(),
+                images: vec![],
+                mentions: vec![],
+                attachments: vec![],
+                queued,
+                held_back: false,
+            },
+        )
+    }
+
+    fn ids(state: &ThreadState) -> Vec<&str> {
+        state.items.iter().map(|item| item.id.0.as_str()).collect()
+    }
+
+    #[test]
+    fn queued_messages_stay_last_in_the_order_they_go_out() {
+        let mut case = Case::new("queue");
+        let upsert = |item: Item| ThreadEvent::Upsert { item };
+        let moved = |id: &str, before: Option<&str>| ThreadEvent::Moved {
+            item_id: ItemId(id.into()),
+            before: before.map(|id| ItemId(id.into())),
+        };
+        case.apply(1, upsert(message("now", false))).unwrap();
+        case.apply(2, upsert(message("a", true))).unwrap();
+        case.apply(3, upsert(message("b", true))).unwrap();
+        case.apply(4, upsert(message("c", true))).unwrap();
+        case.apply(5, upsert(assistant_text("answer", "Yes")))
+            .unwrap();
+        assert_eq!(ids(&case.state), ["now", "answer", "a", "b", "c"]);
+
+        case.apply(6, moved("c", Some("a"))).unwrap();
+        assert_eq!(ids(&case.state), ["now", "answer", "c", "a", "b"]);
+        case.apply(7, moved("a", None)).unwrap();
+        assert_eq!(ids(&case.state), ["now", "answer", "c", "b", "a"]);
+        case.apply(8, moved("b", Some("b"))).unwrap_err();
+        case.apply(9, moved("gone", None)).unwrap_err();
+        assert_eq!(ids(&case.state), ["now", "answer", "c", "b", "a"]);
+
+        let gone = |id: &str| ThreadEvent::Removed {
+            item_id: ItemId(id.into()),
+        };
+        case.apply(10, gone("b")).unwrap();
+        case.apply(11, gone("b")).unwrap_err();
+        // The first goes out, and what the agent does next comes after it.
+        case.apply(12, upsert(message("c", false))).unwrap();
+        case.apply(13, upsert(assistant_text("next", "On it")))
+            .unwrap();
+        assert_eq!(ids(&case.state), ["now", "answer", "c", "next", "a"]);
+        case.finish();
     }
 
     fn assistant_text(id: &str, text: &str) -> Item {

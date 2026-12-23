@@ -103,6 +103,11 @@ pub fn env(
     let mut env = claude_env(parent);
     // These models get the to-do tools only when asked for them.
     env.push(("CLAUDE_CODE_ENABLE_TODO_TOOLS".into(), "1".into()));
+    // Claude is told that an option of its questions can have a preview only with this set.
+    env.push((
+        "CLAUDE_CODE_QUESTION_PREVIEW_FORMAT".into(),
+        "markdown".into(),
+    ));
     env.push(("BUN_ENABLE_CRASH_REPORTING".into(), "0".into()));
     if spec.continue_interrupted {
         env.push(("CLAUDE_CODE_RESUME_INTERRUPTED_TURN".into(), "1".into()));

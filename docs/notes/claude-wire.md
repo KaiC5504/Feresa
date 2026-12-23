@@ -182,8 +182,8 @@ User message [obs]:
   `assistant.user_message_uuid(s)` and `result.user_message_uuid(s)` [obs]. Always send one.
 - Image: a base64 block before the text block works; haiku named the colour of a 16x16 red PNG [obs,
   `image.jsonl`]: `{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBOR..."}}`.
-- Optional fields, from source, not observed: `priority` (`"next"` default: delivered at the next tool
-  boundary of a running turn; `"later"`: after the turn; `"now"`: interrupt), `shouldQuery:false`,
+- Optional fields: `priority` (`"next"` default: delivered at the next tool boundary of a running
+  turn; `"later"`: after the turn; `"now"`: interrupt; see Follow-up). From source, not observed: `shouldQuery:false`,
   `client_composed:true` (no `@path` expansion or slash dispatch), `pasted_content` [kit, docs].
 - Slash commands are plain user text (`"/context"`) [obs].
 
@@ -357,6 +357,8 @@ the request (`get_context_usage` 74 ms):
 | `set_model` `not-a-model-xyz` | error `check_failed` ("Unable to validate model"): unknown names are checked against the API |
 | `{"subtype":"set_max_thinking_tokens","max_thinking_tokens":2048}` | success, no payload |
 | `{"subtype":"interrupt"}` | `{"still_queued":[]}` (idle and mid-turn) |
+| `{"subtype":"background_tasks","tool_use_id":"…"}` | `{"backgrounded":true}`, or `false`; see Follow-up |
+| `{"subtype":"cancel_async_message","message_uuid":"…"}` | `{"cancelled":true}` while the message is queued, `false` after |
 | `mcp_status` | `{"mcpServers":[{name, status, config, transport, scope, source}]}` |
 | `get_context_usage` | the `/context` data |
 | `get_settings` | `{effective, sources, served_settings_state, applied}` |
@@ -432,12 +434,20 @@ the interrupt. `command_lifecycle` `cancelled`. The process stayed up and the ne
   its own turn.
 - `interrupt` while a follow-up is queued [obs, same run]: the reply was `{"still_queued":[<its
   uuid>]}`, the turn ended `error_during_execution`/`aborted_streaming` with `command_lifecycle`
-  `cancelled`, and the queued follow-up `started` 0.2 s later as the next turn. Feresa's "Send now"
-  relies on this.
+  `cancelled`, and the queued follow-up `started` 0.2 s later as the next turn.
 - `priority: "now"` on the follow-up itself [obs, same run]: the running turn was aborted at once
   (`result` `success`, `terminal_reason: "aborted_streaming"`) and the follow-up started. Not used:
-  the message is already queued by the time "Send now" is pressed, and writing it again would send
-  it twice. `"later"`: from source, not observed.
+  it throws the reply away. `"later"`: from source, not observed.
+- `background_tasks` with the running call's `tool_use_id` [obs, `claude` 2.1.357, haiku, a Bash call
+  and an Agent of 20 s each]: the call moves to the background and carries on, and a follow-up that
+  was `queued` is `started` at once, in the same turn (one `result` with both uuids). Before the
+  `{"backgrounded":true}` reply come `background_tasks_changed` and `task_updated`
+  `{patch:{is_backgrounded:true}}`; after it the tool result ("Command was manually backgrounded…",
+  "Async agent launched successfully…"). Feresa's "Send now" relies on this.
+- The reply is `{"backgrounded":false}`, and nothing moves, until Claude Code has given
+  `system/task_started` with `is_backgrounded:false` for that call: at once for an Agent, about 3.3 s
+  after it began for a command [obs, same run]. A subagent's own command carries
+  `owned_by_subagent:true` and `parent_task_id`.
 
 ## Resume [obs, `resume.jsonl`]
 
@@ -600,7 +610,8 @@ claude.exe --output-format stream-json --verbose --input-format stream-json
 - Environment: the user's environment minus every `CLAUDE*` and `ANTHROPIC_*` name and `AI_AGENT
   API_TIMEOUT_MS DISABLE_AUTOUPDATER DISABLE_MICROCOMPACT MCP_CONNECTION_NONBLOCKING
   MCP_SERVER_CONNECTION_BATCH_SIZE USE_LOCAL_OAUTH USE_STAGING_OAUTH COREPACK_ENABLE_AUTO_PIN GIT_EDITOR
-  NODE_OPTIONS`; then set `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` and `BUN_ENABLE_CRASH_REPORTING=0`, and
+  NODE_OPTIONS`; then set `CLAUDE_CODE_ENABLE_TODO_TOOLS=1`, `BUN_ENABLE_CRASH_REPORTING=0` and
+  `CLAUDE_CODE_QUESTION_PREVIEW_FORMAT=markdown` (AskUserQuestion's options then carry a `preview`), and
   `CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1` when resuming.
 - First line written: `{"type":"control_request","request_id":"…","request":{"subtype":"initialize","forwardSubagentText":true}}`.
   Check the reply's `account` (see "Which account"), then send user messages with a `uuid` each.

@@ -1051,6 +1051,48 @@ fn a_replay_through_the_exit_names_what_the_exit_lost() {
     }
 }
 
+/// An update takes over chats whose tape holds a Send now of the build that interrupted for it.
+#[test]
+fn a_send_now_that_interrupted_the_turn_still_replays() {
+    let mut live = Live::new(&text_turn(), SMALL);
+    let init = live.feed.initialize();
+    live.input(Vec::new(), init);
+    for id in ["u1", "u2"] {
+        let (effects, outgoing) = live.feed.input(Input::Send {
+            item_id: ItemId(id.into()),
+            text: "Build it".into(),
+            images: vec![],
+            uuid: format!("uuid-{id}"),
+        });
+        live.input(effects, outgoing);
+    }
+    // The bytes and the state of such an interrupt are those of a stop, under the tag of a Send now.
+    let (_, mut outgoing) = live.feed.input(Input::Stop);
+    let n = outgoing.tag.n();
+    outgoing.tag = InTag::Input {
+        n,
+        input: TaggedInput::SendNow {
+            item_id: ItemId("u2".into()),
+        },
+    };
+    live.input(Vec::new(), outgoing);
+    let sent = live.feed.position();
+    let (effects, outgoing) = live.feed.input(Input::SetMode {
+        mode: "plan".into(),
+    });
+    live.input(effects, outgoing);
+    let run = live.finish();
+
+    for saved in [Position::default(), sent, run.end] {
+        let rebuilt = replay(&run.tag, &run.records, saved).unwrap();
+        assert_eq!(
+            rebuilt.given,
+            [ItemId("u1".into()), ItemId("u2".into())],
+            "{saved:?}"
+        );
+    }
+}
+
 /// Said again to the core that takes the child over, which goes by the chat as it was saved.
 #[test]
 fn a_replay_says_which_message_was_stopped_before_claude_started_on_it() {

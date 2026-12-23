@@ -414,6 +414,9 @@ pub struct TaskLine {
     /// Set on `task_started` for a task a sub-agent started, also when it names no parent.
     #[serde(default, deserialize_with = "lenient")]
     pub owned_by_subagent: bool,
+    /// Said on `task_started`.
+    #[serde(default, deserialize_with = "lenient")]
+    pub is_backgrounded: Option<bool>,
     #[serde(default)]
     pub description: Option<String>,
     #[serde(default)]
