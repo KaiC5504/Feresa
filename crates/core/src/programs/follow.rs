@@ -669,6 +669,7 @@ fn program(
         kind,
         name,
         command,
+        title: label.command.is_some().then(|| label.name.clone()),
         from,
         item_id: label.item.clone(),
         started_ms: it.started_ms(),
@@ -798,12 +799,13 @@ mod tests {
         });
         let program = program.unwrap();
         assert_eq!(program.from.as_deref(), Some("Start it"));
+        assert_eq!(program.title.as_deref(), Some("Start it"));
         drop(follower);
 
         let next = Follower::of(agent.id(), &[]).unwrap();
         let still = background(&next).unwrap();
         assert_eq!((still.pid, &still.name), (program.pid, &program.name));
-        assert_eq!(still.from, None);
+        assert_eq!((still.from, still.title), (None, None));
 
         next.asked("other", "exit 7", Some("Fail"), true);
         agent.step();

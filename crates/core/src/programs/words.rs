@@ -35,7 +35,34 @@ pub(super) fn short(line: &str) -> String {
         Some(quoted) => quoted.split_once('"').unwrap_or((quoted, "")),
         None => line.split_once(' ').unwrap_or((line, "")),
     };
-    one_line(&format!("{} {}", stem(program), rest.trim()))
+    let program = stem(program);
+    if matches!(program.to_lowercase().as_str(), "java" | "javaw") {
+        return one_line(&format!("{program} {}", of_java(rest)));
+    }
+    one_line(&format!("{program} {}", rest.trim()))
+}
+
+/// What Java runs, without the options before it, which are often longer than what is shown.
+fn of_java(rest: &str) -> String {
+    let mut quoted = false;
+    let mut args = rest
+        .split(|c: char| {
+            quoted ^= c == '"';
+            c.is_whitespace() && !quoted
+        })
+        .filter(|it| !it.is_empty())
+        .peekable();
+    while let Some(option) = args.next_if(|it| it.trim_start_matches('"').starts_with('-')) {
+        let option = option.trim_matches('"');
+        let apart = matches!(
+            option,
+            "-cp" | "-classpath" | "--class-path" | "-p" | "--module-path"
+        ) || option.starts_with("--add-") && !option.contains('=');
+        if apart {
+            args.next();
+        }
+    }
+    args.collect::<Vec<_>>().join(" ")
 }
 
 /// A program's file by its bare name.
@@ -86,6 +113,16 @@ mod tests {
             short(r"C:\Windows\System32\PING.EXE -n 5 ::1"),
             "PING -n 5 ::1"
         );
+        let opens = "--add-opens=java.base/java.util=ALL-UNNAMED --add-opens java.base/java.lang=ALL-UNNAMED";
+        let gradle = format!(
+            r#""C:\Program Files\Java\bin\java.exe" {opens} -Xmx2g "-Dfile.encoding=UTF-8" -cp "C:\My {}\gradle.jar" org.gradle.launcher.daemon.bootstrap.GradleDaemon 8.5"#,
+            "x".repeat(LONGEST)
+        );
+        assert_eq!(
+            short(&gradle),
+            "java org.gradle.launcher.daemon.bootstrap.GradleDaemon 8.5"
+        );
+        assert_eq!(short("java -jar app.jar --port 1"), "java app.jar --port 1");
         assert_eq!(short("a\nb"), "a b");
         assert_eq!(short(""), "");
         assert_eq!(stem("é.x"), "é.x");

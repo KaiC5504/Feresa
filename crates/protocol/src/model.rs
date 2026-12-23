@@ -315,7 +315,7 @@ fn is_false(value: &bool) -> bool {
 pub struct BackgroundTask {
     pub id: String,
     pub kind: TaskKind,
-    /// What the agent called it.
+    /// What the agent called it, or its command line when the agent gave no name.
     pub name: String,
     /// An agent's type, a command's or monitor's command line, or a workflow's name.
     #[serde(default, skip_serializing_if = "Option::is_none")]

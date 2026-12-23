@@ -66,6 +66,10 @@ pub struct Program {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub command: Option<String>,
+    /// What Claude said the command it is or comes from is for; absent when it said nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub title: Option<String>,
     /// For `background`, the command that started it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

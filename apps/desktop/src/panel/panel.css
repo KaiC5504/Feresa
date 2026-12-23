@@ -163,16 +163,6 @@
   transform: rotate(180deg);
 }
 
-.panel-group {
-  margin-top: 8px;
-  color: var(--text-3);
-  font-size: 12px;
-}
-
-.panel-group:first-of-type {
-  margin-top: 0;
-}
-
 .panel-task {
   position: relative;
   transition: opacity 0.6s ease;
@@ -236,7 +226,6 @@
 
 .panel-task-icon {
   display: grid;
-  grid-row: 1 / span 2;
   place-items: center;
   width: 24px;
   height: 24px;
@@ -262,15 +251,9 @@
   font-variant-numeric: tabular-nums;
 }
 
-.panel-task-detail {
-  display: flex;
-  grid-column: 2 / 4;
-  gap: 10px;
-  min-width: 0;
-  color: var(--text-3);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
+.panel-task-quiet .panel-task-name {
+  color: var(--text-2);
+  font-weight: 400;
 }
 
 .panel-task-what {
@@ -340,11 +323,6 @@
   border-radius: var(--r-pill);
 }
 
-.panel-dot-running {
-  background: var(--accent-text);
-  animation: panel-pulse 1.6s ease-in-out infinite;
-}
-
 .panel-dot-done,
 .panel-dot-ended,
 .panel-dot-stopped {
@@ -353,18 +331,6 @@
 
 .panel-dot-failed {
   background: var(--del);
-}
-
-@keyframes panel-pulse {
-  50% {
-    opacity: 0.35;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .panel-dot-running {
-    animation: none;
-  }
 }
 
 .panel-reset {
