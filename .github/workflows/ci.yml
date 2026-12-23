@@ -1,7 +1,6 @@
 name: CI
 
-# A pull request that this skips gets its "CI passed" from docs.yml. The core holds some of the
-# Markdown under crates.
+# The core holds some of the Markdown under crates.
 on:
   pull_request:
     paths: &code ["**", "!docs/**", "!**/*.md", "crates/**/*.md"]
@@ -93,16 +92,17 @@ jobs:
         shell: cmd
         run: node tools/ci/sources.mjs restore && node tools/ci/rust-tests.mjs ${{ matrix.rust-shards }}
 
-  # Which tests a pull request adds or edits. A push to main brings none that did not pass here.
+  # Which tests a pull request adds or edits, or a push straight to main. A merge brings none that
+  # its pull request did not repeat.
   changed:
     name: changed tests
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || !startsWith(github.event.head_commit.message, 'Merge: ')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       jobs: ${{ steps.changed.outputs.jobs }}
     steps:
-      # The commit checked out is the merge into main, and the one before it is main itself.
+      # For a pull request this is its merge into main, and the commit before it is main itself.
       - uses: actions/checkout@v7
         with:
           fetch-depth: 2
@@ -111,8 +111,11 @@ jobs:
         env:
           # Any will do to read the manifests, and the runner has this one.
           RUSTUP_TOOLCHAIN: stable
+          BEFORE: ${{ github.event.before }}
         run: |
-          jobs=$(node tools/ci/rust-tests.mjs changed HEAD^1)
+          base=HEAD^1
+          if [ "$GITHUB_EVENT_NAME" = push ]; then git fetch -q --depth=1 origin "$BEFORE"; base=$BEFORE; fi
+          jobs=$(node tools/ci/rust-tests.mjs changed "$base")
           echo "$jobs"
           echo "jobs=$jobs" >> "$GITHUB_OUTPUT"
 
@@ -258,7 +261,7 @@ jobs:
       - name: Every job succeeded
         env:
           RESULTS: ${{ needs.rust.result }} ${{ needs.lint.result }} ${{ needs.web.result }} ${{ needs.typecheck.result }}
-          # Skipped on main, and when no test changed.
+          # Skipped for a merge into main, and when no test changed.
           REPEATED: ${{ needs.changed.result }} ${{ needs.repeat.result }}
         run: |
           echo "$RESULTS, $REPEATED"
