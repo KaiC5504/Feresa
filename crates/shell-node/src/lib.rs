@@ -6,6 +6,8 @@
 
 mod files;
 mod program;
+mod signins;
+mod window;
 
 use std::sync::OnceLock;
 
@@ -33,7 +35,6 @@ pub fn listen(listener: Listener) -> Result<()> {
 }
 
 /// From any thread.
-#[allow(dead_code)]
 fn emit(event: &str, payload: impl Serialize) {
     let Some(listener) = LISTENER.get() else {
         return;

@@ -7,4 +7,5 @@ pub mod downloads;
 pub mod fetch;
 pub mod keyboard;
 pub mod keys;
+pub mod sign_ins;
 pub mod zoom;

@@ -130,7 +130,8 @@ export class Pages {
         .catch(() => {});
     });
     contents.setWindowOpenHandler(({ url, disposition }) => {
-      if (/^https?:/.test(url)) {
+      // A script's own `file:` never comes this far; one here was dropped on the page, or opened from a local one.
+      if (/^(https?|file):/.test(url)) {
         this.shell.emit("feresa://browser/opened", { id: randomUUID(), opener: id, url, behind: disposition === "background-tab" });
       }
       return { action: "deny" };
