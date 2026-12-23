@@ -3,13 +3,14 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, SystemTime};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use feresa_phone_protocol::{
-    AppInfo, CLOSE_NOT_PAIRED, PAIR_ALPN, PHONE_ALPN, PairCode, PairReply, PairRequest, PcFrame,
-    Request, VERSION, body_length, decode, decode_pc, encode,
+    AppInfo, CLOSE_NOT_PAIRED, LogLevel, PAIR_ALPN, PHONE_ALPN, PairCode, PairReply, PairRequest,
+    PcFrame, Request, VERSION, body_length, decode, decode_pc, encode,
 };
 use futures_util::StreamExt;
 use iroh::endpoint::{
@@ -20,7 +21,7 @@ use iroh::{Endpoint, EndpointAddr, RelayMode, RelayUrl, SecretKey, TransportAddr
 use tokio::sync::{Mutex, mpsc};
 use tokio::time::{sleep, sleep_until, timeout};
 
-use crate::link::{Link, What, path_of};
+use crate::link::{Link, What};
 use crate::saved::Pairing;
 use crate::state::{Shared, ms};
 use crate::{LinkPath, LinkState, PhoneError};
@@ -45,6 +46,8 @@ pub struct Driver {
     pub app: AppInfo,
     /// Leaves out relays and lookups, for tests.
     pub local: bool,
+    /// Makes a PC next to this phone count as far, for tests.
+    pub far: Arc<AtomicBool>,
     pub endpoint: Mutex<Option<Endpoint>>,
 }
 
@@ -103,6 +106,10 @@ impl Driver {
         }
     }
 
+    fn note(&self, level: LogLevel, text: &str) {
+        self.shared.with(|state| state.note(level, "link", text));
+    }
+
     async fn wait_after_failure(&self, epoch: u64, nudges: u64) {
         let failures = self.shared.with(|state| {
             state.failures += 1;
@@ -138,11 +145,19 @@ impl Driver {
         let (conn, tx, rx) = match dialled {
             Ok(Ok(dialled)) => dialled,
             Ok(Err(Some(reason))) if not_paired(&reason) => return End::NotPaired,
-            Ok(Err(_)) | Err(_) => return End::Failed,
+            Ok(Err(reason)) => {
+                let reason = reason.map_or("no way to it".into(), |reason| reason.to_string());
+                self.note(LogLevel::Warn, &format!("could not connect: {reason}"));
+                return End::Failed;
+            }
+            Err(_) => {
+                self.note(LogLevel::Warn, "could not connect in time");
+                return End::Failed;
+            }
         };
 
         let (out, outgoing) = mpsc::unbounded_channel();
-        let link = Arc::new(Link::new(conn.clone(), out));
+        let link = Arc::new(Link::new(conn.clone(), out, self.far.clone()));
         let hello = Request::Hello {
             version: VERSION,
             app: self.app.clone(),
@@ -162,16 +177,25 @@ impl Driver {
             return End::Unwanted;
         }
 
-        let end = tokio::select! {
-            () = read(&self.shared, epoch, &link, rx) => None,
-            () = write(tx, outgoing) => None,
-            () = link.silent() => None,
-            () = self.no_welcome() => None,
-            () = self.send_what_waited() => None,
-            () = self.follow_path(&conn, epoch) => None,
-            () = unwanted() => Some(End::Unwanted),
-            last = self.paused() => Some(End::Paused(last)),
+        let (why, end) = tokio::select! {
+            () = read(&self.shared, epoch, &link, rx) => ("the PC stopped talking", None),
+            () = write(tx, outgoing) => ("nothing can be sent", None),
+            () = link.silent() => ("the PC is silent", None),
+            () = self.no_welcome() => ("no welcome", None),
+            () = self.send_what_waited() => ("over", None),
+            () = self.follow_path(&link, epoch) => ("over", None),
+            () = unwanted() => ("not needed now", Some(End::Unwanted)),
+            last = self.paused() => ("iOS paused the app", Some(End::Paused(last))),
         };
+        let reason = conn
+            .close_reason()
+            .map_or(String::new(), |reason| format!(" ({reason})"));
+        let level = match end {
+            Some(_) => LogLevel::Info,
+            None => LogLevel::Warn,
+        };
+        let lasted = began.elapsed().as_millis();
+        self.note(level, &format!("ended after {lasted} ms: {why}{reason}"));
         let end = end.unwrap_or_else(|| match conn.close_reason() {
             Some(reason) if not_paired(&reason) => End::NotPaired,
             _ => End::Lost {
@@ -221,10 +245,10 @@ impl Driver {
     }
 
     /// Tells how the PC is reached, and keeps its address for a quicker start next time.
-    async fn follow_path(&self, conn: &Connection, epoch: u64) {
-        let mut paths = conn.paths_stream();
+    async fn follow_path(&self, link: &Link, epoch: u64) {
+        let mut paths = link.conn.paths_stream();
         while paths.next().await.is_some() {
-            let Some((path, addr)) = path_of(conn) else {
+            let Some((path, addr)) = link.path() else {
                 continue;
             };
             self.shared.with(|state| {
@@ -233,6 +257,8 @@ impl Driver {
                 }
                 if matches!(state.link_state, LinkState::Connected { .. }) {
                     state.set_link_state(LinkState::Connected { path });
+                    state.log.hurry();
+                    state.send_due();
                 }
                 let Some(pairing) = &mut state.pairing else {
                     return;
@@ -329,6 +355,11 @@ impl Driver {
             Ok(PairReply::Refused) => Err(PhoneError::CodeRefused),
             Err(error) => Err(error),
         };
+        let how = match &result {
+            Ok(_) => "paired",
+            Err(error) => error.name(),
+        };
+        self.note(LogLevel::Info, &format!("pairing: {how}"));
         if !self.shared.with(|state| state.wants(state.epoch)) {
             self.let_go().await;
         }
@@ -433,7 +464,7 @@ async fn read(shared: &Shared, epoch: u64, link: &Link, mut rx: RecvStream) {
                     true
                 }
                 PcFrame::Reply { id, body } => link.answered(id).is_none_or(|what| {
-                    let path = path_of(&link.conn).map_or(LinkPath::Relay, |(path, _)| path);
+                    let path = link.path().map_or(LinkPath::Relay, |(path, _)| path);
                     state.take_reply(what, body, path)
                 }),
             }

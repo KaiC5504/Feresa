@@ -7,8 +7,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use feresa_phone_protocol::{
-    Answer, Answered, AskState, ChatPage, Event, Failure, Group, HomeSession, Mark, PushSetup,
-    Reply, Request, VERSION,
+    Answer, Answered, AskState, ChatPage, Event, Failure, Group, HomeSession, LogLevel, Mark,
+    PushSetup, Reply, Request, VERSION,
 };
 use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 use crate::chat::{Chat, ITEMS};
 use crate::link::{Link, What};
+use crate::log::{Log, Unwritten};
 use crate::saved::{self, Pairing, Saved, SavedAnswer, SavedHome, SavedPush, Unsaved};
 use crate::{HomeView, LinkPath, LinkState, PhoneError, UnsentAnswer, home};
 
@@ -88,6 +89,7 @@ pub struct State {
     outbox: Vec<Kept>,
     push: Option<Push>,
     pushes: u64,
+    pub log: Log,
 }
 
 pub struct Shared {
@@ -102,8 +104,10 @@ pub struct Shared {
 }
 
 impl Shared {
-    pub fn new(dir: PathBuf, clock: Clock) -> Self {
-        let state = State::new(saved::load(&dir), ms(clock()));
+    pub fn new(dir: PathBuf, clock: Clock, version: String) -> Self {
+        let saved = saved::load(&dir);
+        let log = Log::new(&saved.log, version, clock.clone());
+        let state = State::new(saved, log, ms(clock()));
         Self {
             state: Mutex::new(state),
             unsaved: Condvar::new(),
@@ -137,6 +141,7 @@ impl Shared {
         self.with(|state| {
             if state.epoch == epoch {
                 state.forget();
+                state.log.clear();
                 state.unsaved = Unsaved::default();
             }
         });
@@ -195,7 +200,7 @@ pub fn ms(at: SystemTime) -> i64 {
 }
 
 impl State {
-    fn new(saved: Saved, now_ms: i64) -> Self {
+    fn new(saved: Saved, log: Log, now_ms: i64) -> Self {
         let paired = saved.pairing.is_some();
         let mut state = Self {
             link_state: match paired {
@@ -224,6 +229,7 @@ impl State {
                 waiters: Vec::new(),
             }),
             pushes: 0,
+            log,
         };
         // Without its PC, what a pairing left behind belongs to nobody.
         if paired {
@@ -251,10 +257,31 @@ impl State {
 
     pub fn set_link_state(&mut self, link_state: LinkState) {
         if self.link_state != link_state {
+            self.note(LogLevel::Info, "link", &format!("{link_state:?}"));
             self.link_state = link_state;
             self.news.link = true;
             self.news.home = true;
         }
+    }
+
+    /// Writes a line to the log. Never what a chat says, a command, a key or a token.
+    pub fn note(&mut self, level: LogLevel, part: &str, text: &str) {
+        self.log.add(None, level, part, text);
+        self.unsaved.log = true;
+        self.unsaved.urgent |= level == LogLevel::Error;
+    }
+
+    /// Something of the log is still to go to a PC that is near.
+    pub fn log_can_go(&self) -> bool {
+        !self.log.is_empty() && self.log.due() != Due::Done && self.is_near()
+    }
+
+    fn is_near(&self) -> bool {
+        let link = self.link.as_ref();
+        matches!(self.link_state, LinkState::Connected { .. })
+            && link
+                .and_then(|link| link.path())
+                .is_some_and(|(path, _)| path == LinkPath::SameNetwork)
     }
 
     pub fn home_view(&self, now_ms: i64) -> HomeView {
@@ -296,7 +323,13 @@ impl State {
     /// which is the phone's own.
     pub fn pair(&mut self, pairing: Pairing) {
         let push = self.push.take();
+        // What was logged while there was no PC tells how the pairing went.
+        if self.pairing.is_some() {
+            self.log.clear();
+        }
         self.forget();
+        self.log.write_anew();
+        self.unsaved.log = true;
         self.push = push.map(|mut push| {
             push.saved.confirmed = false;
             push.due = Due::Now;
@@ -346,6 +379,7 @@ impl State {
             chat.due = Due::Now;
         }
         self.link = Some(link);
+        self.log.link_up();
         self.home_told = false;
         self.drop_old_answers(now_ms);
         self.send_due();
@@ -378,6 +412,7 @@ impl State {
         let chats = self.chats.values().map(|chat| chat.due);
         kept.chain(push)
             .chain(chats)
+            .chain([self.log.due()])
             .filter_map(|due| match due {
                 Due::After(at) => Some(at),
                 _ => None,
@@ -436,6 +471,14 @@ impl State {
                 link.ask(request, What::Chat(thread_id.clone()));
             }
         }
+        if ready(self.log.due()) {
+            if self.is_near() {
+                let lines = self.log.batch();
+                link.ask(Request::Log { lines }, What::Log);
+            } else {
+                self.log.wait();
+            }
+        }
     }
 
     // Answers
@@ -450,6 +493,7 @@ impl State {
         now_ms: i64,
     ) -> oneshot::Receiver<Result<Answered, PhoneError>> {
         let (tx, rx) = oneshot::channel();
+        let of_item = item_id.clone();
         let same_item = |kept: &Kept| kept.saved.item_id == item_id;
         match self.outbox.iter().position(same_item) {
             Some(at) if self.outbox[at].saved.answer == answer => {
@@ -479,6 +523,7 @@ impl State {
                 });
                 self.unsaved.outbox = true;
                 self.unsaved.urgent = true;
+                self.note(LogLevel::Info, "answer", &format!("kept for {of_item}"));
             }
         }
         self.drop_settled_answers();
@@ -505,6 +550,17 @@ impl State {
         let kept = self.outbox.remove(at);
         self.unsaved.outbox = true;
         self.unsaved.urgent = true;
+        let item = &kept.saved.item_id;
+        match &result {
+            Ok(Answered { state, yours }) => {
+                let text = format!("settled {item}: {state:?}, ours: {yours}");
+                self.note(LogLevel::Info, "answer", &text);
+            }
+            Err(error) => {
+                let text = format!("refused {item}: {}", error.name());
+                self.note(LogLevel::Warn, "answer", &text);
+            }
+        }
         if let Ok(answered) = &result {
             self.set_ask_state(&kept.saved.item_id, answered.state);
         }
@@ -627,6 +683,9 @@ impl State {
         if chat.due != Due::Sent {
             chat.due = Due::Now;
         }
+        let held = chat.page.as_ref().map(|page| page.rows.len());
+        let text = format!("open {thread_id}, rows held: {held:?}");
+        self.note(LogLevel::Info, "chat", &text);
         self.send_due();
         rx
     }
@@ -648,6 +707,7 @@ impl State {
             return;
         };
         chat.close();
+        self.note(LogLevel::Info, "chat", &format!("close {thread_id}"));
         self.unsaved.chat(thread_id);
         self.unsaved.urgent = true;
         let request = Request::CloseChat {
@@ -690,6 +750,7 @@ impl State {
         if let Some(chat) = self.chats.remove(thread_id) {
             tell(chat.waiters, &Err(PhoneError::NotFound));
         }
+        self.note(LogLevel::Info, "chat", &format!("gone {thread_id}"));
         self.unsaved.chat(thread_id);
         self.news.gone.push(thread_id.to_owned());
     }
@@ -704,6 +765,8 @@ impl State {
             self.unsaved.chat(thread_id);
         } else if chat.due == Due::Done {
             chat.due = Due::Now;
+            let text = format!("out of step, asked again {thread_id}");
+            self.note(LogLevel::Warn, "chat", &text);
             self.send_due();
         }
     }
@@ -766,6 +829,12 @@ impl State {
             Some((Failure::Unavailable, _)) => Some(Due::After(Instant::now() + SOON)),
             _ => None,
         };
+        if let Some((code, error)) = &failed
+            && !matches!(what, What::Log)
+        {
+            let text = format!("{} failed: {code:?}, {}", what.name(), error.name());
+            self.note(LogLevel::Warn, "link", &text);
+        }
         let failed = failed.map(|(_, error)| error);
         let other = || PhoneError::Failed {
             message: "The PC answered something else than was asked.".into(),
@@ -788,14 +857,28 @@ impl State {
                     self.news.home = true;
                 }
                 self.set_link_state(LinkState::Connected { path });
+                self.log.hurry();
+                self.send_due();
             }
             (What::Home, Reply::Home { sessions }) => {
+                self.note(
+                    LogLevel::Info,
+                    "home",
+                    &format!("told, sessions: {}", sessions.len()),
+                );
                 self.home = sessions;
                 self.home_told = true;
                 self.home_changed();
             }
             (What::Hello | What::Home, _) => return false,
             (What::Chat(thread_id), Reply::Chat { page }) => {
+                let (rows, first) = (page.rows.len(), page.first_item);
+                let text = format!("page {thread_id}, rows: {rows}, first item: {first}");
+                let level = match rows {
+                    0 => LogLevel::Warn,
+                    _ => LogLevel::Info,
+                };
+                self.note(level, "chat", &text);
                 if let Some(chat) = self.chats.get_mut(&thread_id) {
                     chat.take_page(ChatPage {
                         thread_id: thread_id.clone(),
@@ -871,6 +954,12 @@ impl State {
                     }
                 }
             }
+            (What::Log, Reply::Done {}) => {
+                self.log.confirmed();
+                self.unsaved.log = true;
+                self.send_due();
+            }
+            (What::Log, _) => self.log.not_taken(soon.is_some()),
             (What::Unpair(tell), reply) => {
                 let _ = tell.send(matches!(reply, Reply::Done {}));
             }
@@ -913,6 +1002,10 @@ impl State {
 
     pub fn push_to_save(&self) -> Option<SavedPush> {
         self.push.as_ref().map(|push| push.saved.clone())
+    }
+
+    pub fn log_unwritten(&mut self) -> Unwritten {
+        self.log.unwritten()
     }
 
     /// `None` when the chat is gone from the PC.

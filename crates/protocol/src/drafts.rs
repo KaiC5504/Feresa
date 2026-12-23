@@ -14,6 +14,7 @@ pub const BATCH_TOOL: &str = "mcp__feresa__propose_issue_batch";
 pub const MOVE_TOOL: &str = "mcp__feresa__move_session";
 pub const FINISH_TOOL: &str = "mcp__feresa__finish_session";
 pub const GUIDE_TOOL: &str = "mcp__feresa__guide";
+pub const PHONE_LOG_TOOL: &str = "mcp__feresa__phone_log";
 pub const ASK_DELETE_TOOL: &str = "mcp__feresa__ask_to_delete";
 
 const DRAFTED: &str = "Drafted ";

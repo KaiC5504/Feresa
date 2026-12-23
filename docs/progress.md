@@ -88,6 +88,7 @@ SwiftUI in `ios/` (an XcodeGen project), over a Rust library, `crates/phone`, th
 - The development app is `com.kaichuan.feresa.dev`, beside the daily one, with a pairing of its own. Its three profiles are on the Mac; no key, team or device id is in the repo.
 - A PC with no paired phone opens no link, looks nothing up and may sleep. `FERESA_PHONE_NET=local` keeps a debug core's link on this PC, and `off` closes it.
 - Notifications need the owner's Apple push key (`.p8`), chosen on the Phone page. It is kept in `phone.keys` in the data folder with the link's own keys, readable only by this Windows account.
+- The app logs what it does, and the log goes to the paired PC by itself on the same Wi-Fi. A session reads it with the `phone_log` tool, by time, level, part and words. In Swift `logLine("chat", "...")` writes a line, in the Rust library `state.note(...)`; the extensions write theirs with `Common.note`, which the app takes along when it next runs. Ids, sizes, times and states only.
 - The simulator has no camera and no pushes. `mac.py sim --pair "<code>"` pairs it with a PC by the code's text, allows the first command that waits in a session named "Count for the phone" and opens its chat, by taps, with a picture of each step (`ios/Check`).
 
 ## The simulator tab

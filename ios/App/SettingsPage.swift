@@ -9,6 +9,7 @@ struct SettingsPage: View {
 
     var body: some View {
         @Bindable var cards = model.cards
+        @Bindable var log = Log.shared
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 group {
@@ -41,6 +42,10 @@ struct SettingsPage: View {
                     row { Toggle(isOn: $cards.sound) { words("Sound", nil) } }
                     line
                     row { Toggle(isOn: $cards.showCard) { words("Card on the lock screen", "While agents work or wait") } }
+                    line
+                    row { Toggle(isOn: $cards.island) { words("Dynamic Island", "While Feresa is not open") } }
+                        .disabled(!cards.showCard)
+                        .opacity(cards.showCard ? 1 : 0.45)
                 }
                 Text("Finished and failed work never notifies you.")
                     .type(14)
@@ -51,6 +56,12 @@ struct SettingsPage: View {
                     row {
                         Toggle(isOn: Binding { faceID } set: { on in Task { await setFaceID(on) } }) {
                             words("Face ID to open Feresa", "A locked phone always asks before Allow")
+                        }
+                    }
+                    line
+                    row {
+                        Toggle(isOn: $log.on) {
+                            words("Logs to your PC", "Sent by itself on the same Wi-Fi, never what chats say")
                         }
                     }
                 }

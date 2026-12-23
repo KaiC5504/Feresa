@@ -59,11 +59,7 @@ nonisolated enum Secrets {
 
     // The card's extension gets errSecNotAvailable (-25291) from the keychain, so its copy of the key is a file in
     // the app group: readable only by these apps, locked until the first unlock after a restart, not backed up.
-    private static var cardKeyFile: URL? {
-        (Bundle.main.object(forInfoDictionaryKey: "AppGroup") as? String)
-            .flatMap { FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0) }?
-            .appendingPathComponent("card-key")
-    }
+    private static var cardKeyFile: URL? { Common.file("card-key") }
 
     static func shareWithCard() {
         guard let key = read("push"), var file = cardKeyFile, (try? Data(contentsOf: file)) != key else { return }

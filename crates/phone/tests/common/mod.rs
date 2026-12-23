@@ -2,14 +2,14 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
 use feresa_phone::{HomeView, LinkState, Listener, Phone, PhoneError, Surroundings, new_key};
 use feresa_phone_protocol::{
     Answer, Answered, AppInfo, AppleService, Ask, AskKind, AskState, CLOSE_NOT_PAIRED, ChatPage,
-    Event, Failure, Group, HomeSession, Mark, PAIR_ALPN, PHONE_ALPN, PairCode, PairReply,
+    Event, Failure, Group, HomeSession, LogLine, Mark, PAIR_ALPN, PHONE_ALPN, PairCode, PairReply,
     PairRequest, PcFrame, Reply, Request, RequestFrame, Row, RowBody, VERSION, body_length, decode,
     encode,
 };
@@ -42,6 +42,11 @@ pub struct Said {
     pub decided: u32,
     pub on_answer: OnAnswer,
     pub lets_go: bool,
+    pub takes_log: bool,
+    /// Keeps the batch with this line, but the connection breaks before the reply is out.
+    pub breaks_on_log: Option<String>,
+    /// Each line once.
+    pub log: Vec<LogLine>,
     out: Option<mpsc::UnboundedSender<PcFrame>>,
 }
 
@@ -71,6 +76,9 @@ impl Pc {
             decided: 0,
             on_answer: OnAnswer::Confirm,
             lets_go: true,
+            takes_log: true,
+            breaks_on_log: None,
+            log: Vec::new(),
             out: None,
         };
         Self::start(SecretKey::generate(), 0, Arc::new(Mutex::new(said))).await
@@ -263,6 +271,22 @@ impl Pc {
                 Reply::Answered(said.answers[&answer_id].clone())
             }
             Request::Unpair {} if !said.lets_go => failed(Failure::Unavailable),
+            Request::Log { .. } if !said.takes_log => failed(Failure::Unsupported),
+            Request::Log { lines } => {
+                let same =
+                    |line: &LogLine, had: &LogLine| line.run == had.run && line.seq == had.seq;
+                for line in lines {
+                    if !said.log.iter().any(|had| same(&line, had)) {
+                        said.log.push(line);
+                    }
+                }
+                let breaks_on = said.breaks_on_log.clone();
+                if breaks_on.is_some_and(|text| said.log.iter().any(|line| line.text == text)) {
+                    said.breaks_on_log = None;
+                    return Some(failed(Failure::Other));
+                }
+                Reply::Done {}
+            }
             Request::CloseChat { .. } | Request::SetPush { .. } | Request::Unpair {} => {
                 Reply::Done {}
             }
@@ -373,6 +397,7 @@ pub struct TestPhone {
     pub phone: Arc<Phone>,
     pub ears: Arc<Ears>,
     ahead_ms: Arc<AtomicU64>,
+    pub far: Arc<AtomicBool>,
 }
 
 impl std::ops::Deref for TestPhone {
@@ -387,8 +412,10 @@ impl TestPhone {
     pub fn new(dir: &Path, key: &[u8]) -> Self {
         let ahead_ms = Arc::new(AtomicU64::new(0));
         let ahead = ahead_ms.clone();
+        let far = Arc::new(AtomicBool::new(false));
         let surroundings = Surroundings {
             local: true,
+            far: far.clone(),
             clock: Arc::new(move || {
                 SystemTime::now() + Duration::from_millis(ahead.load(Ordering::Relaxed))
             }),
@@ -413,6 +440,7 @@ impl TestPhone {
             phone,
             ears,
             ahead_ms,
+            far,
         }
     }
 
