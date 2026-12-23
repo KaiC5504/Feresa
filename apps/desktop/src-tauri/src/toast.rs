@@ -24,14 +24,6 @@ struct Activated {
     action: &'static str,
 }
 
-pub fn app_id(dev: bool) -> &'static str {
-    if dev {
-        "dev.feresa.desktop"
-    } else {
-        "app.feresa.desktop"
-    }
-}
-
 /// Windows shows a toast under the name registered for its app id, and finds the id of a
 /// window's process through the explicit id set here.
 pub fn register_app_id(app_id: &str, display_name: &str) {

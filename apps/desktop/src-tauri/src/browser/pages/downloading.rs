@@ -623,7 +623,9 @@ impl Pages {
                 let known = record.read();
                 let left = known.iter().filter(|it| !it.finished);
                 let folders = left.filter_map(|it| it.path.parent().map(Path::to_owned));
-                let folders: HashSet<PathBuf> = folders.chain([crate::downloads_dir()]).collect();
+                let folders: HashSet<PathBuf> = folders
+                    .chain([feresa_shell::places::downloads_dir()])
+                    .collect();
                 let found: Vec<Found> = folders
                     .iter()
                     .flat_map(|folder| fetch::unfinished(folder))
@@ -890,7 +892,9 @@ fn chosen_folder(page: Option<&ICoreWebView2>, proposed: &Path) -> PathBuf {
     let usual = usual.filter(|usual| !usual.is_empty()).map(PathBuf::from);
     let picked = usual.zip(proposed.parent());
     let picked = picked.filter(|(usual, folder)| !names::is_among(folder, slice::from_ref(usual)));
-    picked.map_or_else(crate::downloads_dir, |(_, folder)| folder.into())
+    picked.map_or_else(feresa_shell::places::downloads_dir, |(_, folder)| {
+        folder.into()
+    })
 }
 
 fn left_at(path: &Path) -> Option<Unfinished> {

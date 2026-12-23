@@ -481,7 +481,7 @@ fn a_page_that_cannot_be_made(real: &Real) {
     step("a page that cannot be made is gone, and reload tries again");
     real.open("before", &real.web("127.0.0.1", "/before"));
     real.end_browser(false);
-    let folder = crate::data_dir().join("browser");
+    let folder = feresa_shell::places::data_dir().join("browser");
     let away = folder.with_extension("away");
     fs::rename(&folder, &away).unwrap();
     fs::write(&folder, "in the way").unwrap();
@@ -525,7 +525,7 @@ fn empty(folder: &Path) -> usize {
 
 fn the_folder_emptied_under_the_browser(real: &Real) {
     step("with its folder emptied under it the browser goes on, and starts again after its end");
-    let folder = crate::data_dir().join("browser");
+    let folder = feresa_shell::places::data_dir().join("browser");
     real.open("before", &real.web("127.0.0.1", "/before"));
     let longest = longest_wait(real, || {
         println!("  {} files stay, for they are open", empty(&folder));

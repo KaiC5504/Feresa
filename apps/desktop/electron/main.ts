@@ -1,20 +1,21 @@
 import { mkdirSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { basename, dirname, extname, join, normalize, sep } from "node:path";
-import { app, BrowserWindow, ipcMain, protocol, screen, shell } from "electron";
-import { outsideLink } from "./address";
-import { ensureCore } from "./core";
-import { guard, PARTITION, Pages } from "./pages";
-import * as picker from "./picker";
+import { setTimeout as sleep } from "node:timers/promises";
+import { app, ipcMain, protocol } from "electron";
+import { Claude } from "./claude";
+import { files } from "./files";
+import { native } from "./native";
+import { Pages } from "./pages";
+import { type Commands, Shell } from "./shell";
+import { signIns } from "./signIns";
+import { updates } from "./updates";
+import { Window } from "./window";
 
 const ORIGIN = "feresa://app";
-const env = (name: string) => process.env[name] || undefined;
-const noFocus = env("FERESA_NO_FOCUS") === "1";
-const offScreen = noFocus && env("FERESA_OFF_SCREEN") === "1";
-const [WIDTH, HEIGHT] = [1440, 900];
-const NAME = "Feresa Trial";
 const PAGE = join(__dirname, "page");
-const exe = process.platform === "win32" ? ".exe" : "";
+/** What is still to be saved gets this long when the program ends. */
+const ENDS_WITHIN = 5_000;
 
 const POLICY = [
   "default-src 'self'",
@@ -33,65 +34,38 @@ const TYPES: Record<string, string> = {
   ".ttf": "font/ttf",
 };
 
-const dataDir = env("FERESA_DATA_DIR") ?? join(process.env.LOCALAPPDATA ?? app.getPath("appData"), NAME);
-const coreExe = env("FERESA_CORE_EXE") ?? join(dirname(process.execPath), `feresa-core${exe}`);
-mkdirSync(dataDir, { recursive: true });
-app.setName(NAME);
-app.setAppUserModelId("dev.feresa.trial");
-app.setPath("userData", join(dataDir, "electron"));
+const shell = new Shell();
+const { program } = shell;
+const exe = process.platform === "win32" ? ".exe" : "";
+const coreExe = process.env.FERESA_CORE_EXE || join(dirname(process.execPath), `feresa-core${exe}`);
+mkdirSync(program.data, { recursive: true });
+app.setName(program.name);
+app.setAppUserModelId(program.appId);
+app.setPath("userData", join(program.data, "electron"));
 // Windows calls a window off the screen covered, and Chromium then stops drawing it.
-if (noFocus) app.commandLine.appendSwitch("disable-features", "CalculateNativeWinOcclusion");
+if (shell.noFocus) app.commandLine.appendSwitch("disable-features", "CalculateNativeWinOcclusion");
 protocol.registerSchemesAsPrivileged([
   { scheme: "feresa", privileges: { standard: true, secure: true, supportFetchAPI: true, codeCache: true } },
 ]);
 
-let window: BrowserWindow | undefined;
-const emit = (event: string, payload: unknown) => {
-  if (window !== undefined && !window.isDestroyed()) window.webContents.send("event", event, payload);
-};
-const pages = new Pages(emit, () => window?.webContents);
+const window = new Window(shell);
+const pages = new Pages(shell);
+const claude = new Claude(shell, pages);
+const core = () => native.coreEndpoint(coreExe, false);
 
-let checking: ReturnType<typeof ensureCore> | undefined;
-/** One check at a time; the page asks again whenever its connection drops. */
-function core() {
-  checking ??= ensureCore(dataDir, coreExe, true).finally(() => (checking = undefined));
-  return checking;
-}
-
-function appear() {
-  if (window === undefined || window.isVisible()) return;
-  if (noFocus) window.showInactive();
-  else {
-    window.maximize();
-    window.focus();
-  }
-}
-
-const commands: Record<string, (args: never) => unknown> = {
-  ...pages.commands,
+const commands: Commands = {
   core_endpoint: core,
-  open_external: ({ url }: { url: string }) => shell.openExternal(outsideLink(url)),
-  page_ready: appear,
-  notify: () => undefined,
-  exit_app: () => app.quit(),
-  hides_pointer_while_typing: () => true,
-  update_status: () => null,
-  update_settled: () => undefined,
-  window_minimize: () => window?.minimize(),
-  window_toggle_maximize: () => (window?.isMaximized() ? window.unmaximize() : window?.maximize()),
-  window_close: () => window?.close(),
-  window_is_maximized: () => window?.isMaximized() ?? false,
-  picker_open: picker.open,
-  picker_list: ({ id, path }: { id: number; path: string }) => picker.list(id, path),
-  picker_finish: ({ id, paths }: { id: number; paths: string[] }) => picker.finish(id, paths),
-  picker_close: ({ id }: { id: number }) => picker.close(id),
-  describe_dropped: ({ path }: { path: string }) => picker.describe(path),
-  read_dropped_image: ({ path, maxBytes }: { path: string; maxBytes: number }) => picker.readImage(path, maxBytes),
+  ...files,
+  ...window.commands,
+  ...pages.commands,
+  ...claude.commands,
+  ...signIns,
+  ...updates,
 };
 
 ipcMain.handle("command", async (event, name: string, args: unknown) => {
   try {
-    if (event.senderFrame !== window?.webContents.mainFrame || event.senderFrame?.origin !== ORIGIN) throw new Error("Not for this page.");
+    if (event.senderFrame !== shell.window?.webContents.mainFrame || event.senderFrame?.origin !== ORIGIN) throw new Error("Not for this page.");
     if (!Object.hasOwn(commands, name)) throw new Error(`This window has no ${name}.`);
     return { value: await commands[name]!((args ?? {}) as never) };
   } catch (error) {
@@ -113,56 +87,26 @@ async function serve(request: Request): Promise<Response> {
   }
 }
 
-/** A no-focus run is for tests on a PC in use: bottom right of the main screen, or beyond every one. */
-function place(): Electron.BrowserWindowConstructorOptions {
-  if (!noFocus) return { center: true };
-  if (offScreen) return { x: -20_000, y: 100, focusable: false };
-  const { x, y, width, height } = screen.getPrimaryDisplay().workArea;
-  return { x: Math.max(x, x + width - WIDTH), y: Math.max(y, y + height - HEIGHT) };
-}
-
-function open() {
-  window = new BrowserWindow({
-    title: NAME,
-    width: WIDTH,
-    height: HEIGHT,
-    minWidth: 960,
-    minHeight: 600,
-    frame: false,
-    show: false,
-    backgroundColor: "#131313",
-    ...place(),
-    webPreferences: { preload: join(__dirname, "preload.cjs"), sandbox: true, contextIsolation: true, webviewTag: true, spellcheck: false },
+let ended = false;
+app.on("before-quit", (event) => {
+  if (ended) return;
+  event.preventDefault();
+  void Promise.race([shell.finish(), sleep(ENDS_WITHIN)]).then(() => {
+    ended = true;
+    app.quit();
   });
-  window.removeMenu();
-  const { webContents } = window;
-  window.once("ready-to-show", appear);
-  // A page that never paints must not leave the app running unseen.
-  setTimeout(appear, 3_000);
-  if (noFocus) window.showInactive();
-  const told = () => emit("window", window?.isMaximized());
-  window.on("maximize", told);
-  window.on("unmaximize", told);
-  // Links go out through `open_external` only: one from model output can be followed without the chat's click handler.
-  webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-  webContents.on("will-navigate", (event) => event.preventDefault());
-  webContents.on("will-attach-webview", (event, preferences, { partition, src }) => {
-    if (partition !== PARTITION || src !== "about:blank") event.preventDefault();
-    guard(preferences);
-  });
-  void window.loadURL(`${ORIGIN}/`);
-}
+});
 
 if (app.requestSingleInstanceLock()) {
-  app.on("second-instance", () => {
-    if (window?.isMinimized()) window.restore();
-    if (!noFocus) window?.focus();
-  });
+  app.on("second-instance", () => window.reveal());
   // Starts the core while the window and page load; the page's first ask waits for it.
   core().catch((error: Error) => console.error(error.message));
   app.on("window-all-closed", () => app.quit());
   void app.whenReady().then(() => {
     protocol.handle("feresa", serve);
-    open();
+    window.open(`${ORIGIN}/`);
   });
-} else app.quit();
+} else {
+  ended = true;
+  app.quit();
+}

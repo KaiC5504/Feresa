@@ -15,6 +15,7 @@ use windows::core::{HSTRING, Interface, Result};
 use wry::dpi::{PhysicalPosition, PhysicalSize};
 use wry::{Rect, WebView, WebViewExtWindows};
 
+use super::address::{BLANK, told};
 use super::area::{Cut, Rounded};
 use super::changes::Files;
 use super::claude::Work;
@@ -26,9 +27,6 @@ use super::view::{Name, flag, text};
 use super::watch::Watched;
 use super::{Holds, PageState};
 
-const BLANK: &str = "about:blank";
-/// The interface gets both with every state, and a page makes them as long as it likes.
-const MAX_ADDRESS: usize = 64 * 1024;
 const MAX_TITLE: usize = 1024;
 const SUSPEND_AFTER: Duration = Duration::from_secs(10 * 60);
 /// A page that has not answered by then may have lost the question.
@@ -641,29 +639,6 @@ fn is_blank(address: &str) -> bool {
     matches!(address, "" | BLANK)
 }
 
-/// Without a name and password, which can pass for the site itself in front of it. One that is too
-/// long has no address: a part of it would open something else. Nor has one that the parser refuses,
-/// as the engine opens some of those and a name could stand in it unseen.
-pub fn told(address: String) -> String {
-    if address.is_empty() {
-        return address;
-    }
-    let Ok(mut url) = Url::parse(&address) else {
-        return BLANK.into();
-    };
-    let address = if url.username().is_empty() && url.password().is_none() {
-        address
-    } else if url.set_username("").is_ok() && url.set_password(None).is_ok() {
-        url.into()
-    } else {
-        BLANK.into()
-    };
-    if address.len() > MAX_ADDRESS {
-        return BLANK.into();
-    }
-    address
-}
-
 /// The address of the whole document, without the part of it.
 fn whole(address: &Url) -> Url {
     let mut whole = address.clone();
@@ -815,39 +790,6 @@ mod tests {
             wait.is_some_and(|wait| !wait.is_zero()),
             "it was read just now"
         );
-    }
-
-    #[test]
-    fn the_interface_gets_an_address_without_a_name_and_whole_or_not_at_all() {
-        let long = |length: usize| "a".repeat(length);
-        for (address, seen) in [
-            (
-                "http://a.example:pw@b.example:81/c?d#e",
-                "http://b.example:81/c?d#e",
-            ),
-            ("http://a.example@b.example/", "http://b.example/"),
-            ("http://:pw@b.example/", "http://b.example/"),
-            ("https://b.example/@c:d", "https://b.example/@c:d"),
-            ("file:///D:/a%20b.html", "file:///D:/a%20b.html"),
-            // The engine opens hosts that the parser refuses.
-            ("http://bank.example:pw@xn--a.example/", BLANK),
-            ("http://xn--a.example/", BLANK),
-            (BLANK, BLANK),
-            ("", ""),
-        ] {
-            assert_eq!(told(address.into()), seen);
-        }
-        let most = format!("https://b.example/{}", long(MAX_ADDRESS - 18));
-        assert_eq!(told(most.clone()), most);
-        assert_eq!(told(most.clone() + "a"), BLANK);
-        assert_eq!(
-            told(format!("http://xn--a.example/{}", long(MAX_ADDRESS))),
-            BLANK
-        );
-        let diagram = format!("https://b.example/#{}", long(60_000));
-        assert_eq!(told(diagram.clone()), diagram);
-        let name = format!("https://{}@b.example/", long(MAX_ADDRESS));
-        assert_eq!(told(name), "https://b.example/");
     }
 
     #[test]

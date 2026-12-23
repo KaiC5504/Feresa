@@ -6,12 +6,12 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
+use feresa_shell::takeover::{Handoff, Outcome};
+use feresa_shell::update::{self, Installed, Ready, Swap, Verdict};
 use serde::Deserialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::takeover::{Handoff, Outcome};
 use crate::tray;
-use crate::update::{self, Installed, Ready, Swap, Verdict};
 
 pub const READY_EVENT: &str = "feresa://update";
 const CHECK_EVERY: Duration = Duration::from_secs(60);

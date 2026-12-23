@@ -1,12 +1,10 @@
 //! Claude's hands in a page: reads it, acts in it as a person would, and says what came of it.
 
-mod keys;
-mod work;
-
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use feresa_protocol::{PageDeed, PageTask};
+use feresa_shell::browser::claude::{keys, work};
 use serde::Serialize;
 use serde_json::{Value, json};
 use tauri::{AppHandle, async_runtime};

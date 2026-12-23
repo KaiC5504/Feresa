@@ -1,20 +1,12 @@
 //! The browser: web pages as native windows laid over Feresa's own.
 
-mod address;
 mod answer;
 mod area;
-mod asks;
 mod cdp;
-mod changes;
 pub mod claude;
 mod container;
-mod cookies;
-mod downloads;
-mod fetch;
 mod files;
 mod find;
-mod keyboard;
-mod keys;
 mod main_thread;
 mod page;
 mod page_text;
@@ -27,7 +19,6 @@ mod sign_ins;
 pub mod tools;
 mod view;
 mod watch;
-mod zoom;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -35,6 +26,10 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use tauri::async_runtime;
 use tauri::{AppHandle, Emitter, Url};
+
+use feresa_shell::browser::{
+    address, asks, changes, cookies, downloads, fetch, keyboard, keys, zoom,
+};
 
 use answer::Answer;
 use area::Rounded;

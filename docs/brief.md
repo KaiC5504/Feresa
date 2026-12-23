@@ -54,4 +54,4 @@ Island (§6), dark only, plain greys, colour only for meaning, blue always means
 
 ## Still open
 
-Open work is in GitHub issues (`gh issue list`). One of them changes what other work should assume: the desktop app may move from Tauri to Electron (#86), after a trial. Until that is decided, start no new work that only fits WebView2. The owner's hand checks are in `docs/progress.md`, "What is next".
+Open work is in GitHub issues (`gh issue list`). The desktop window is moving from Tauri to Electron (#86, `docs/decisions.md` §5): start no work that only fits WebView2 or only fits Windows. The owner's hand checks are in `docs/progress.md`, "What is next".

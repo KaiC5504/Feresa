@@ -135,8 +135,8 @@ impl Pages {
     }
 
     fn new(app: AppHandle) -> Self {
-        let data_dir = crate::data_dir();
-        let kept = Kept::new(&data_dir, &crate::backup_dir(&data_dir));
+        let data_dir = feresa_shell::places::data_dir();
+        let kept = Kept::new(&data_dir, &feresa_shell::places::backup_dir(&data_dir));
         let folder = data_dir.join("browser");
         view::watch_window(&app);
         Self {

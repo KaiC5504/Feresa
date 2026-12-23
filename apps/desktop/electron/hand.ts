@@ -2,7 +2,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { PageTask } from "../src/protocol/PageTask";
 import type { PagePicture } from "../src/browser/shell";
 import HAND from "../src-tauri/src/browser/claude/hand.js?raw";
-import { isForClaude } from "./address";
+import { native } from "./native";
 import type { Page } from "./pages";
 
 const WORLD = "feresa";
@@ -86,12 +86,10 @@ class Hand {
 
   async cdp(method: string, params: object = {}, within = ANSWERS_WITHIN): Promise<unknown> {
     if (this.page.work.turn !== this.turn) throw new Error(STOPPED);
-    const { debugger: tools } = this.page.contents;
-    if (!tools.isAttached()) tools.attach();
     const late = new AbortController();
     try {
       return await Promise.race([
-        tools.sendCommand(method, params),
+        this.page.cdp.send(method, params),
         sleep(within, undefined, { signal: late.signal }).then(() => {
           throw new Error(NO_ANSWER);
         }),
@@ -142,7 +140,7 @@ class Hand {
 
   private head(): string {
     const { url, title, loading, failed } = this.page.state();
-    if (!isForClaude(url)) throw new Error(NOT_A_PAGE);
+    if (!native.addressIsForClaude(url)) throw new Error(NOT_A_PAGE);
     const how = `${loading ? ", still loading" : ""}${failed ? ", which did not load" : ""}`;
     const name = short(title, 200).split(/\s+/).join(" ").trim();
     return [`Page ${this.page.id.slice(-4)}${how}: ${short(url, 500)}`, PAGES_WORDS, ...(name ? [`Title: ${name}`] : [])].join("\n");
@@ -277,7 +275,7 @@ class Hand {
   }
 
   private async script(script: string): Promise<Used> {
-    if (!isForClaude(this.page.contents.getURL())) throw new Error(NOT_A_PAGE);
+    if (!native.addressIsForClaude(this.page.contents.getURL())) throw new Error(NOT_A_PAGE);
     await this.evaluate(SCRIPTS, { expression: BEFORE_SCRIPT });
     const marked = (script: string) => ({ expression: `globalThis.feresaRan = true; ${script}` });
     const hasRun = async () => (await this.evaluate(SCRIPTS, { expression: "feresaRan" })).result.value !== false;
