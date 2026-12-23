@@ -829,11 +829,18 @@ async fn a_sessions_programs_there_are_listed_and_stopped() {
     assert_eq!(theirs.code, ErrorCode::NotFound);
 
     let nested = named(&whole, "cmd").unwrap();
+    let heard_before = pc.client.heard.len();
     let went = stop(&mut pc.client, &chats[0], &nested).await.unwrap();
     assert_eq!(went.left, []);
     assert!(went.ended >= 2, "{went:?}");
     let goes_on = |it: &DeviceTasks| only(it).is_some_and(|it| printed(it) == ["begun", "on"]);
-    tasks(&mut pc.client, goes_on).await;
+    // It may have been told before the stop was answered.
+    let told = pc.client.heard[heard_before..].iter().any(|(event, data)| {
+        event == OnDeviceTasks::NAME && goes_on(&serde_json::from_value(data.clone()).unwrap())
+    });
+    if !told {
+        tasks(&mut pc.client, goes_on).await;
+    }
     let now = list(&mut pc.client, &chats[0]).await;
     assert_eq!(named(&now.programs[0], "-n 601"), None);
     assert!(named(&now.programs[0], "-n 600").is_some());

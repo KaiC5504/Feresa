@@ -681,14 +681,19 @@ fn program(
 
 #[cfg(test)]
 mod tests {
-    use std::os::windows::io::AsRawHandle;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::ptr;
 
     use windows_sys::Win32::Security::Authorization::{
         ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
     };
-    use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, SetKernelObjectSecurity};
-    use windows_sys::Win32::System::Threading::PROCESS_ALL_ACCESS;
+    use windows_sys::Win32::Security::{
+        AdjustTokenPrivileges, DACL_SECURITY_INFORMATION, LookupPrivilegeValueW, SE_DEBUG_NAME,
+        SetKernelObjectSecurity, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, OpenProcessToken, PROCESS_ALL_ACCESS,
+    };
 
     use super::*;
     use crate::load::open_process;
@@ -702,7 +707,8 @@ mod tests {
         now.programs.into_iter().find(|it| it.name.contains(name))
     }
 
-    /// The script's first command is held back until the agent is followed.
+    /// The script's first command is held back until the agent is followed. One that ends soon waits
+    /// too, as Windows' word on it may come only after it is gone.
     fn followed(script: &str) -> (Agent, Arc<Follower>) {
         let agent = Agent::run(&format!("set /p x= & {script}"));
         let follower = Follower::of(agent.id(), &[]).unwrap();
@@ -772,9 +778,13 @@ mod tests {
     fn a_program_that_outlives_its_command_is_background_also_for_the_next_core() {
         let left = "start /b ping -n 600 127.0.0.1";
         let (mut agent, follower) = followed(&format!(
-            "cmd /d /c {left} & set /p x= & cmd /d /c exit 7 & set /p x="
+            "cmd /d /c \"set /p x= & {left}\" & set /p x= & cmd /d /c \"set /p x= & exit 7\" & set /p x="
         ));
         follower.asked("call", left, Some("Start it"), true);
+        agent.step();
+        wait_until("the command is seen", || {
+            find(&follower, "Start it").is_some()
+        });
         agent.step();
         let background = |follower: &Follower| {
             let programs = follower.list().programs.into_iter();
@@ -798,6 +808,10 @@ mod tests {
         next.asked("other", "exit 7", Some("Fail"), true);
         agent.step();
         wait_until("the next core hears of new programs", || {
+            find(&next, "Fail").is_some()
+        });
+        agent.step();
+        wait_until("it hears of their end", || {
             let end = find(&next, "Fail").and_then(|it| it.ended);
             end.is_some_and(|end| end.code == Some(7))
         });
@@ -808,9 +822,13 @@ mod tests {
 
     #[test]
     fn a_script_whose_start_the_next_core_did_not_see_is_named_when_its_command_is_stopped() {
-        let command = "cmd /d /c start /b ping -n 600 127.0.0.1 & set /p x=";
+        let command = "cmd /d /c set /p x= ^& start /b ping -n 600 127.0.0.1 & set /p x=";
         let (mut agent, follower) = followed(&format!("cmd /d /c \"{command}\""));
         follower.asked("call", command, Some("Run it"), true);
+        agent.step();
+        wait_until("what starts the script is seen", || {
+            find(&follower, "Run it").is_some_and(|it| it.inside.len() == 2)
+        });
         agent.step();
         let ping = |it: &ProgramInside| it.name.to_lowercase().starts_with("ping");
         wait_until("only the command and the script are left", || {
@@ -893,6 +911,7 @@ mod tests {
 
     /// Everyone may do anything with it but end it.
     fn cannot_be_ended(id: u32) {
+        without_debug_privilege();
         let process = open_process(id, PROCESS_ALL_ACCESS).unwrap();
         let rules: Vec<u16> = "D:(D;;0x1;;;WD)(A;;0x1ffffe;;;WD)\0"
             .encode_utf16()
@@ -914,6 +933,38 @@ mod tests {
                 process.as_raw_handle(),
                 DACL_SECURITY_INFORMATION,
                 rules_read,
+            )
+        };
+        assert!(ok != 0, "{}", io::Error::last_os_error());
+    }
+
+    /// An administrator with it, as on CI, may end a process whatever its rules say.
+    fn without_debug_privilege() {
+        let mut token = ptr::null_mut();
+        // SAFETY: the process' own handle is always valid, and `token` is a live out pointer.
+        let ok =
+            unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &mut token) };
+        assert!(ok != 0, "{}", io::Error::last_os_error());
+        // SAFETY: `token` was opened above and is owned by nothing else.
+        let token = unsafe { OwnedHandle::from_raw_handle(token) };
+        let mut off = TOKEN_PRIVILEGES {
+            PrivilegeCount: 1,
+            ..Default::default()
+        };
+        // SAFETY: the name is a constant that ends with a null, and the out pointer is live.
+        let ok = unsafe {
+            LookupPrivilegeValueW(ptr::null(), SE_DEBUG_NAME, &mut off.Privileges[0].Luid)
+        };
+        assert!(ok != 0, "{}", io::Error::last_os_error());
+        // SAFETY: the token is open for this, and `off` holds the one privilege it counts.
+        let ok = unsafe {
+            AdjustTokenPrivileges(
+                token.as_raw_handle(),
+                0,
+                &off,
+                0,
+                ptr::null_mut(),
+                ptr::null_mut(),
             )
         };
         assert!(ok != 0, "{}", io::Error::last_os_error());
