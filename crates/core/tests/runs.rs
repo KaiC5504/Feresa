@@ -76,6 +76,7 @@ async fn run_on(client: &mut Client, device: &str, folder: &Path, command: &str)
         device: device.into(),
         folder: folder.to_str().unwrap().into(),
         command: command.into(),
+        temp: None,
     };
     let ended = client.call::<DeviceRun>(params).await;
     let printed = |wanted: bool| {
@@ -508,4 +509,211 @@ async fn the_command_line_prints_and_ends_as_the_command_does() {
         .unwrap();
     assert_eq!(String::from_utf8(done.stdout).unwrap(), "a b|$HOME|");
     assert_eq!(done.status.code(), Some(0));
+}
+
+/// Counts how often it is read.
+struct Counted(Arc<AtomicU64>);
+
+impl LoadSource for Counted {
+    fn read(&self, drives: bool) -> io::Result<Sample> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Busy(40).read(drives)
+    }
+
+    fn uses(&self, chats: &[Working]) -> io::Result<HashMap<ThreadId, Use>> {
+        Busy(40).uses(chats)
+    }
+}
+
+/// The PC, the laptop, how often the laptop's load was read, and the network between them.
+async fn watched(shown_for: Duration) -> (Device, Device, Arc<AtomicU64>, Arc<Network>) {
+    let network = Network::new();
+    let setup = move |config: &mut CoreConfig| config.run_limits.shown_for = shown_for;
+    let mut pc = Device::start_with(network.clone(), "PC", Arc::new(setup)).await;
+    let reads = Arc::new(AtomicU64::new(0));
+    let counted = reads.clone();
+    let setup = move |config: &mut CoreConfig| {
+        config.free_space = plenty;
+        config.load_source = Some(Arc::new(Counted(counted.clone())));
+        config.policy.load_every = Duration::from_millis(20);
+    };
+    let mut laptop = Device::start_with(network.clone(), "Laptop", Arc::new(setup)).await;
+    pair(&mut pc, &mut laptop).await;
+    for client in [&mut pc.client, &mut laptop.client] {
+        let watch = DeviceTasksWatchParams { on: true };
+        let none = client.call::<DeviceTasksWatch>(watch).await.unwrap();
+        assert_eq!(none, DeviceTasks::default());
+    }
+    (pc, laptop, reads, network)
+}
+
+async fn tasks(client: &mut Client, wanted: impl Fn(&DeviceTasks) -> bool) -> DeviceTasks {
+    client.until_event::<OnDeviceTasks>(wanted).await
+}
+
+fn only(tasks: &DeviceTasks) -> Option<&DeviceTask> {
+    tasks.devices.first()?.tasks.first()
+}
+
+/// Runs the command in a window of its own, as a session's Claude does.
+async fn in_background(
+    pc: &Device,
+    repo: &Path,
+    command: &'static str,
+    temp: Option<String>,
+) -> tokio::task::JoinHandle<Result<DeviceRunEnded, RpcError>> {
+    let mut window = pc.window().await;
+    let params = DeviceRunParams {
+        device: "Laptop".into(),
+        folder: repo.to_str().unwrap().into(),
+        command: command.into(),
+        temp,
+    };
+    tokio::spawn(async move { window.call::<DeviceRun>(params).await })
+}
+
+#[tokio::test]
+async fn a_window_sees_a_command_until_some_time_after_it_ended() {
+    let (mut pc, mut laptop, reads, _network) = watched(Duration::from_secs(2)).await;
+    let (_dir, repo) = project();
+    let command =
+        "echo running 3 tests; echo 'test a ... ok'; until [ -e ../go ]; do sleep 0.1; done";
+    let running = in_background(&pc, &repo, command, None).await;
+
+    let is_busy = |it: &DeviceTasks| {
+        it.devices.first().is_some_and(|it| it.load.is_some())
+            && only(it)
+                .is_some_and(|it| it.progress.is_some_and(|it| it.unit == ProgressUnit::Tests))
+    };
+    let seen = tasks(&mut pc.client, is_busy).await;
+    assert_eq!(seen.devices[0].name, "Laptop");
+    assert_eq!(seen.devices[0].load.as_ref().unwrap().cpu, 40);
+    let task = only(&seen).unwrap();
+    assert_eq!(
+        (task.command.as_str(), &task.state),
+        (command, &DeviceTaskState::Running)
+    );
+    assert_eq!(task.lines, ["running 3 tests", "test a ... ok"]);
+    assert_eq!(task.progress.map(|it| (it.done, it.total)), Some((1, 3)));
+    assert!(seen.helping.is_empty());
+    let there = tasks(&mut laptop.client, |it| !it.helping.is_empty()).await;
+    assert_eq!(
+        (there.helping, there.devices),
+        (vec!["PC".to_owned()], vec![])
+    );
+
+    std::fs::write(laptop.data_dir().join("runs").join("go"), "").unwrap();
+    assert_eq!(running.await.unwrap().unwrap().code, 0);
+    let ended = |it: &DeviceTasks| only(it).is_some_and(|it| it.ended_ms.is_some());
+    let seen = tasks(&mut pc.client, ended).await;
+    assert_eq!(only(&seen).unwrap().state, DeviceTaskState::Done);
+    assert_eq!(seen.devices[0].load, None);
+    tasks(&mut pc.client, |it| it.devices.is_empty()).await;
+    tasks(&mut laptop.client, |it| it.helping.is_empty()).await;
+
+    // Nothing reads the laptop's load any more, not even one that had begun.
+    until("the reading stops", || {
+        let before = reads.load(Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(200));
+        reads.load(Ordering::SeqCst) == before
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_owner_stops_a_command_from_a_window() {
+    let (mut pc, laptop, _reads, _network) = watched(Duration::from_secs(600)).await;
+    let (_dir, repo) = project();
+    let running = in_background(&pc, &repo, "echo begun; sleep 1000", None).await;
+    let begun = |it: &DeviceTasks| only(it).is_some_and(|it| it.lines == ["begun"]);
+    let task_id = only(&tasks(&mut pc.client, begun).await)
+        .unwrap()
+        .id
+        .clone();
+    let stop = DeviceTaskStopParams { task_id };
+    pc.client
+        .call::<DeviceTaskStop>(stop.clone())
+        .await
+        .unwrap();
+    let why = running.await.unwrap().unwrap_err().message;
+    assert!(
+        why.starts_with("The owner stopped this command in Feresa."),
+        "{why}"
+    );
+    let ended = |it: &DeviceTasks| only(it).is_some_and(|it| it.ended_ms.is_some());
+    let seen = tasks(&mut pc.client, ended).await;
+    assert_eq!(only(&seen).unwrap().state, DeviceTaskState::Stopped);
+    until("the command ends there", || {
+        !kept(&laptop).iter().any(|it| it.ends_with(".temp"))
+    })
+    .await;
+    let again = pc.client.call::<DeviceTaskStop>(stop).await.unwrap_err();
+    assert_eq!(again.code, ErrorCode::Conflict);
+}
+
+#[tokio::test]
+async fn a_device_that_goes_quiet_is_not_shown_as_live() {
+    let (mut pc, mut laptop, _reads, network) = watched(Duration::from_secs(600)).await;
+    let (_dir, repo) = project();
+    let running = in_background(&pc, &repo, "echo begun; sleep 1000", None).await;
+    let live = |it: &DeviceTasks| {
+        it.devices.first().is_some_and(|it| it.load.is_some())
+            && only(it).is_some_and(|it| it.lines == ["begun"])
+    };
+    tasks(&mut pc.client, live).await;
+    let peer = |id: DeviceId| id.0.parse::<feresa_link::PeerId>().unwrap();
+    let there = peer(pc.paired_with().await.id);
+    let here = peer(laptop.paired_with().await.id);
+    network.stall(here, there);
+    let silent = |it: &DeviceTasks| only(it).is_some_and(|it| it.silent);
+    assert_eq!(tasks(&mut pc.client, silent).await.devices[0].load, None);
+    let why = running.await.unwrap().unwrap_err().message;
+    let cut = "Laptop stopped answering, so the command was cut off.";
+    assert_eq!(why, cut);
+    let ended = |it: &DeviceTasks| only(it).is_some_and(|it| it.ended_ms.is_some());
+    let seen = tasks(&mut pc.client, ended).await;
+    let failed = DeviceTaskState::Failed { why: cut.into() };
+    assert_eq!(only(&seen).unwrap().state, failed);
+}
+
+#[tokio::test]
+async fn a_command_is_shown_with_the_session_that_sent_it() {
+    let (mut pc, _laptop, _reads, _network) = watched(Duration::from_secs(600)).await;
+    let (_dir, repo) = project();
+    let project = pc
+        .client
+        .call::<ProjectAdd>(ProjectAddParams {
+            path: repo.to_str().unwrap().into(),
+        })
+        .await
+        .unwrap();
+    let session = SessionCreateParams {
+        project_id: project.id,
+        title: None,
+        worktree: false,
+        from: None,
+        more_issues: Vec::new(),
+    };
+    let session = pc.client.call::<SessionCreate>(session).await.unwrap();
+    let temp = feresa_core::made::temp_dir(pc.core(), &session.id).join("deeper");
+    let temp = temp.to_str().unwrap().replace('\\', "/");
+    let of_session = in_background(&pc, &repo, "true", Some(temp)).await;
+    assert_eq!(of_session.await.unwrap().unwrap().code, 0);
+    let elsewhere = std::env::temp_dir().to_str().unwrap().to_owned();
+    let of_none = in_background(&pc, &repo, "false", Some(elsewhere)).await;
+    assert_eq!(of_none.await.unwrap().unwrap().code, 1);
+    let both = |it: &DeviceTasks| {
+        let Some(busy) = it.devices.first() else {
+            return false;
+        };
+        busy.tasks.len() == 2 && busy.tasks.iter().all(|it| it.ended_ms.is_some())
+    };
+    let seen = tasks(&mut pc.client, both).await;
+    let [first, second] = &seen.devices[0].tasks[..] else {
+        panic!("{seen:?}");
+    };
+    assert_eq!(first.session_id.as_ref(), Some(&session.id));
+    assert_eq!(second.session_id, None);
+    let why = "Exit code 1".into();
+    assert_eq!(second.state, DeviceTaskState::Failed { why });
 }

@@ -51,14 +51,23 @@ fn broke(sentence: &str) -> impl FnOnce(anyhow::Error) -> Stop {
 
 /// Runs what the other device sends on `stream`. Dropping this stops the command.
 pub(crate) async fn serve(core: &Arc<Core>, from: DeviceId, run: Run, mut stream: Stream) {
+    let _shown = core.runs.tasks.help(core.devices.name_of(&from));
+    let _read = core.load.lend();
     let key = key(&from, &run.project);
     let lock = core.runs.folder(&key);
     let held = match lock.clone().try_lock_owned() {
         Ok(held) => held,
-        Err(_) => match meanwhile(&mut stream, || Said::Waiting, lock.lock_owned()).await {
-            Ok(held) => held,
-            Err(_) => return,
-        },
+        Err(_) => {
+            let mut told = false;
+            let still = || match std::mem::replace(&mut told, true) {
+                false => Said::Waiting,
+                true => at_it(core),
+            };
+            match meanwhile(&mut stream, still, lock.lock_owned()).await {
+                Ok(held) => held,
+                Err(_) => return,
+            }
+        }
     };
     let _awake = awake::ask("Feresa runs a command for another of your devices.")
         .inspect_err(|err| tracing::warn!("cannot keep the PC awake for a command: {err}"));
@@ -81,6 +90,13 @@ pub(crate) async fn serve(core: &Arc<Core>, from: DeviceId, run: Run, mut stream
     drop(held);
 }
 
+/// That this device is still at it, and how busy it is once that has been read.
+fn at_it(core: &Core) -> Said {
+    core.load
+        .latest()
+        .map_or(Said::Working, |load| Said::Busy(Box::new(load)))
+}
+
 fn key(from: &DeviceId, project: &str) -> String {
     let hash = Sha256::digest(format!("{}\n{project}", from.0));
     hash[..8].iter().map(|byte| format!("{byte:02x}")).collect()
@@ -92,7 +108,7 @@ async fn work_off(core: &Arc<Core>, key: &str, stream: &mut Stream) -> Result<i3
         let (core, key) = (core.clone(), key.to_owned());
         async move { room::make(&core, &key).await }
     });
-    let made = match meanwhile(stream, || Said::Working, &mut making).await {
+    let made = match meanwhile(stream, || at_it(core), &mut making).await {
         Ok(made) => made,
         Err(gone) => {
             // What it deletes is only safe from the next command while the locks are held.
@@ -119,10 +135,10 @@ async fn work_off(core: &Arc<Core>, key: &str, stream: &mut Stream) -> Result<i3
     let mut file = tokio::fs::File::create(&place.bundle)
         .await
         .map_err(|err| broke("The files could not be saved there.")(err.into()))?;
-    copy(&mut stream.recv, &mut file, load.bundle).await?;
+    copy(&mut stream.recv, &mut file, load.bundle, |_| ()).await?;
     drop(file);
     let unpacking = work::unpack(&place.files, &place.bundle, &load.commit, &load.reference);
-    let unpacked = meanwhile(stream, || Said::Working, unpacking).await?;
+    let unpacked = meanwhile(stream, || at_it(core), unpacking).await?;
     let _ = std::fs::remove_file(&place.bundle);
     if let Err(err) = unpacked {
         // Whatever is wrong with the folder, the next command starts with a new one.
@@ -139,7 +155,7 @@ async fn work_off(core: &Arc<Core>, key: &str, stream: &mut Stream) -> Result<i3
     let shell = Shell::start(&load.command, &folder, &place.temp).await;
     let mut shell = shell.map_err(broke("The command could not be started there."))?;
     let ended = watch(core, stream, &mut shell).await;
-    let _ = meanwhile(stream, || Said::Working, shell.end()).await;
+    let _ = meanwhile(stream, || at_it(core), shell.end()).await;
     ended
 }
 
@@ -158,7 +174,7 @@ async fn watch(core: &Core, stream: &mut Stream, shell: &mut Shell) -> Result<i3
                 }),
             },
             () = hung_up(&mut stream.recv) => return Err(Stop::Gone),
-            _ = working.tick() => say(stream, &Said::Working).await?,
+            _ = working.tick() => say(stream, &at_it(core)).await?,
             _ = look.tick() => if let Err(sentence) = room::still_enough(core) {
                 return Err(Stop::Clear(sentence));
             },
@@ -169,7 +185,7 @@ async fn watch(core: &Core, stream: &mut Stream, shell: &mut Shell) -> Result<i3
 /// `work`, saying now and then that it is still going on. Dropped when the other device hangs up.
 async fn meanwhile<T>(
     stream: &mut Stream,
-    still: impl Fn() -> Said,
+    mut still: impl FnMut() -> Said,
     work: impl Future<Output = T>,
 ) -> Result<T, Stop> {
     let mut work = pin!(work);
