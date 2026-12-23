@@ -1,7 +1,7 @@
 // The owner's page tabs: what they open, ask and say, how they are found, sleep and fail, and what a local one may read.
 
 import { createServer } from "node:http";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { freePort, ps, sleep, until } from "../../e2e-lib.mjs";
@@ -430,6 +430,49 @@ export default async function check(says) {
       const refused = await page.evaluate(() => window.feresaShell.invoke("browser_open", { id: "x", address: "javascript:alert(1)" }).catch((error) => String(error)));
       if (!refused.includes("not the address of a page")) fail(`a script's address: ${refused}`);
       says("a local page has its own files, reloads when they change, and reads no other file and no server's");
+
+      const STORE = `<!doctype html><title>Store</title><iframe id=f src="inner.html"></iframe><iframe id=s sandbox="allow-scripts allow-modals" src="inner.html?boxed"></iframe>
+        <script>said = []; onmessage = ({ data }) => said.push(data)</script>`;
+      writeFileSync(join(folder, "store.html"), STORE);
+      writeFileSync(
+        join(folder, "inner.html"),
+        `<!doctype html><script>let is; try { is = localStorage.a ?? "nothing" } catch (error) { is = error.name } parent.postMessage(is, "*");
+        const store = (detail) => dispatchEvent(new CustomEvent("feresa-store", { detail }));
+        if (location.search) store(JSON.stringify({ which: "localStorage", key: "boxed", value: "got out", from: "" })); else for (const wrong of ["{", "null", '{"which":"localStorage","key":1}']) store(wrong);
+        onstorage = ({ key, oldValue, newValue }) => parent.postMessage([key, oldValue, newValue, localStorage.getItem(key)].join(), "*")</script>`,
+      );
+      await go(join(folder, "store.html"));
+      await tab("Store", true).waitFor();
+      const inStore = (work) => inPage(main, "/site/store.html", work);
+      await when("the frames' words", async () => (await inStore("said.length")) === 2);
+      is("a frame of its own, and a sandboxed one", (await inStore("said")).sort(), ["SecurityError", "nothing"]);
+      is(
+        "what a local page keeps",
+        await inStore(`(() => {
+          localStorage.setItem("a", 1); localStorage.b = "two"; localStorage.gone = "x"; delete localStorage.gone; sessionStorage.setItem("s", "tab");
+          return [localStorage.getItem("a"), localStorage.b, localStorage.gone, localStorage.getItem("gone"), "b" in localStorage, "c" in localStorage, localStorage.length, localStorage.key(1),
+            Object.keys(localStorage), JSON.stringify(localStorage), localStorage instanceof Storage, sessionStorage.length] })()`),
+        ["1", "two", null, null, true, false, 2, "b", ["a", "b"], '{"a":"1","b":"two"}', true, 1],
+      );
+      await when("the word of it in its frame", async () => (await inStore("said")).includes("a,,1,1"));
+      is("more than fits", await inStore("(() => { try { localStorage.setItem('big', 'x'.repeat(5_000_001)) } catch (error) { return [error.name, localStorage.length] } })()"), ["QuotaExceededError", 2]);
+      await inStore("localStorage.setItem('big', 'é'.repeat(2_000_000)); isOld = true; onbeforeunload = () => void localStorage.setItem('before', 'words'); 0");
+      await call("browser_act", { id: (await state("/site/store.html")).id, action: "reload" });
+      await when("the page again", () => inStore("typeof isOld === 'undefined' && said.length === 2").catch(() => false));
+      is("after a reload", await inStore("[localStorage.a, localStorage.big.length, localStorage.before, sessionStorage.s, said.includes('1')]"), ["1", 2_000_000, "words", "tab", true]);
+      const onDisk = join(app.root, "data", "browser", "local-storage.json");
+      await when("the big one on the disk", () => readFileSync(onDisk, "utf8").includes("é"));
+      const reads = openSync(onDisk);
+      await inStore("localStorage.removeItem('big')");
+      await sleep(1_500);
+      closeSync(reads);
+      const kept = JSON.stringify([["a", "1"], ["b", "two"], ["before", "words"]]);
+      await when("all of it on the disk", () => readFileSync(onDisk, "utf8") === kept);
+      await go(home);
+      await when("the site's page", () => inPage(main, home, "document.readyState === 'complete'").catch(() => false));
+      const asked = "(() => { let got = 'none'; addEventListener('feresa-loaded', ({ detail }) => got = detail); dispatchEvent(new CustomEvent('feresa-load', { detail: 'localStorage' })); return [got, typeof feresaStores, localStorage.length] })()";
+      is("a site that asks for what local pages keep", await inPage(main, home, asked), ["none", "undefined", 0]);
+      says("a local page keeps what it stores, through a reload too, and no site gets at it");
 
       await go(`${web.address}/unsaved`);
       await when("the page that will hang", async () => (await inPage(main, "/unsaved", "document.readyState").catch(() => "")) === "complete");

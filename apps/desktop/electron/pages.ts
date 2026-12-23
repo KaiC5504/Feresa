@@ -12,6 +12,7 @@ import { contextMenu, savePage } from "./pages/menu";
 import { isFeresas, rust, type SiteZooms } from "./pages/native";
 import { OpenPage } from "./pages/page";
 import { type Coming, Popups } from "./pages/popups";
+import { Stores } from "./pages/stores";
 import type { Commands, Shell } from "./shell";
 import { openChromiumsTools } from "./tools";
 
@@ -41,6 +42,9 @@ export type Page = {
   /** Tells the interface how it is now. */
   tell(): void;
   wake(): void;
+  /** It does not answer any more. */
+  hangs(): void;
+  reload(): void;
 };
 
 /** What a page may be made with, whatever the interface asked for. */
@@ -81,6 +85,7 @@ export class Pages {
   private readonly boxes: Boxes;
   private readonly popups: Popups;
   private readonly downloads: Downloads;
+  private readonly stores: Stores;
   private kept: SiteZooms | undefined;
   private readonly folder: string;
   private front: string | undefined;
@@ -95,7 +100,8 @@ export class Pages {
     const pageOf = (contents: WebContents | null | undefined) => contents?.id === undefined ? undefined : this.byNumber.get(contents.id);
     const toClaude = (page: Page, text: string) => this.toClaude(page, text);
     this.asking = new Asking(shell, this.folder, pageOf, toClaude);
-    this.boxes = new Boxes(shell, pageOf);
+    this.stores = new Stores(join(this.folder, "local-storage.json"), () => this.pages.values());
+    this.boxes = new Boxes(shell, pageOf, this.stores);
     this.downloads = new Downloads(shell, this.folder, {
       pageOf,
       toClaude,
@@ -128,7 +134,7 @@ export class Pages {
     app.on("before-quit", () => {
       this.isEnding = true;
     });
-    shell.beforeExit(() => Promise.all([this.zooms.save(), this.downloads.rest()]));
+    shell.beforeExit(() => Promise.all([this.zooms.save(), this.stores.save(), this.downloads.rest()]));
   }
 
   private get zooms() {
@@ -216,6 +222,7 @@ export class Pages {
     this.byNumber.set(number, page);
     this.popups.listen(page);
     this.boxes.listen(page);
+    this.stores.listen(page);
     const arrived = (failed: boolean) => {
       this.asking.end(id);
       page.arrived(failed);
@@ -318,7 +325,7 @@ export class Pages {
     const { host } = new URL(url);
     if (isFile && typed && host !== "") page.servers.add(host);
     if (!isFile || typed || (await rust.staysHere(url))) {
-      if (page.alive && page.asked === url) page.load(url);
+      if (page.alive && page.asked === url) this.afresh(page, () => page.load(url));
     } else if (page.asked === url) {
       page.stayBlank(true);
       this.asking.notice(
@@ -336,7 +343,7 @@ export class Pages {
     page.wake();
     const go = (work: () => void) => {
       page.wentLast = work;
-      work();
+      this.afresh(page, work);
     };
     switch (action) {
       case "back":
@@ -347,11 +354,6 @@ export class Pages {
         return go(() => history.goForward());
       case "reload":
       case "hard_reload":
-        if (page.hung) {
-          // The word that it ended would come after the new load began, and count against it.
-          contents.once("render-process-gone", () => setTimeout(() => page.alive && this.act(page, action)));
-          return contents.forcefullyCrashRenderer();
-        }
         if (page.isBlank && page.asked !== undefined) return void this.open(page, page.asked, false, page.scroll);
         return go(() => (action === "reload" ? contents.reload() : contents.reloadIgnoringCache()));
       case "stop":
@@ -367,6 +369,14 @@ export class Pages {
     }
     // Every open page of a site zooms with it, as in any browser.
     for (const other of this.pages.values()) if (other.alive && rust.isSameSite(other.address, page.address)) this.zoomForSite(other);
+  }
+
+  /** One that hangs takes in nothing new until its process has ended. */
+  private afresh(page: OpenPage, work: () => void) {
+    if (!page.hung) return work();
+    // The word that it ended would come after the new load began, and count against it.
+    page.contents.once("render-process-gone", () => setTimeout(() => page.alive && work()));
+    page.contents.forcefullyCrashRenderer();
   }
 
   private zoomForSite(page: OpenPage) {
