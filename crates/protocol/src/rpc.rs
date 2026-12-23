@@ -108,6 +108,10 @@ pub struct ThreadSnapshot {
     pub total_items: u32,
     pub first_index: u32,
     pub items: Vec<Item>,
+    /// The last list of steps, when it stands before `items`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub steps: Option<Item>,
     pub meta: ThreadMeta,
 }
 

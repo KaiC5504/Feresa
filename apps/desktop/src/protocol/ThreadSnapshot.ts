@@ -6,4 +6,8 @@ import type { ThreadMeta } from "./ThreadMeta";
 /**
  * `items` are the thread's items from index `first_index` on, out of `total_items`.
  */
-export type ThreadSnapshot = { thread: Thread, seq: number, total_items: number, first_index: number, items: Array<Item>, meta: ThreadMeta, };
+export type ThreadSnapshot = { thread: Thread, seq: number, total_items: number, first_index: number, items: Array<Item>, 
+/**
+ * The last list of steps, when it stands before `items`.
+ */
+steps?: Item, meta: ThreadMeta, };

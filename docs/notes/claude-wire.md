@@ -121,8 +121,8 @@ and IPC variables were never left in]:
 
 Variables the driver sets:
 
-- `CLAUDE_CODE_ENABLE_TODO_TOOLS=1`: without it neither haiku nor the default model got the task
-  tools (`TaskCreate TaskUpdate TaskGet TaskList`) [obs, `system/init.tools` in `thinking.jsonl`,
+- Not `CLAUDE_CODE_ENABLE_TODO_TOOLS=1`, as Progress is set with Feresa's own `set_progress`:
+  without it neither haiku nor the default model got the task tools (`TaskCreate TaskUpdate TaskGet TaskList`) [obs, `system/init.tools` in `thinking.jsonl`,
   `timing.jsonl`; with it, `todo.jsonl`]. `CLAUDE_CODE_ENABLE_TASKS=0` gives the old `TodoWrite`
   instead [docs, not observed].
 - `CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1` when resuming, see Resume.
@@ -340,7 +340,9 @@ and `TaskUpdate` through `ToolSearch` and called them with no prompt. No separat
 exists; the driver builds the list from these calls and their `tool_use_result`.
 
 Many built-in tools are deferred (`ToolSearch` loads them): `ExitPlanMode`, `TaskCreate`,
-`TaskUpdate` here [obs].
+`TaskUpdate` here [obs]. An MCP tool whose `tools/list` entry has
+`_meta: {"anthropic/alwaysLoad": true}` is not: the model called `set_progress` with no `ToolSearch`
+first [obs].
 
 ## Control requests, host to CLI
 
@@ -610,7 +612,7 @@ claude.exe --output-format stream-json --verbose --input-format stream-json
 - Environment: the user's environment minus every `CLAUDE*` and `ANTHROPIC_*` name and `AI_AGENT
   API_TIMEOUT_MS DISABLE_AUTOUPDATER DISABLE_MICROCOMPACT MCP_CONNECTION_NONBLOCKING
   MCP_SERVER_CONNECTION_BATCH_SIZE USE_LOCAL_OAUTH USE_STAGING_OAUTH COREPACK_ENABLE_AUTO_PIN GIT_EDITOR
-  NODE_OPTIONS`; then set `CLAUDE_CODE_ENABLE_TODO_TOOLS=1`, `BUN_ENABLE_CRASH_REPORTING=0` and
+  NODE_OPTIONS`; then set `BUN_ENABLE_CRASH_REPORTING=0` and
   `CLAUDE_CODE_QUESTION_PREVIEW_FORMAT=markdown` (AskUserQuestion's options then carry a `preview`), and
   `CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1` when resuming.
 - First line written: `{"type":"control_request","request_id":"…","request":{"subtype":"initialize","forwardSubagentText":true}}`.

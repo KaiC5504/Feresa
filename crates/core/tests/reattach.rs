@@ -613,6 +613,38 @@ async fn reattach_with_a_permission_open_answers_after() {
 }
 
 #[tokio::test]
+async fn reattach_goes_on_counting_the_calls_without_a_list_of_steps() {
+    let (lab, first, mut a) = Lab::new().await;
+    let mut chat = a.open(&lab.thread).await;
+    let calls = r#"use guide {"topic": "issues"}"#.to_owned() + "\n";
+    a.send(&lab.thread, &(calls.repeat(5) + "count to 12 slowly"))
+        .await;
+    a.until(&mut chat, |s| approval(s).is_some()).await;
+    lab.hand_over(first).await;
+
+    let second = lab.start().await;
+    let mut b = Client::connect(&second).await;
+    let mut chat = b.open(&lab.thread).await;
+    b.call::<ApprovalAnswer>(ApprovalAnswerParams {
+        thread_id: lab.thread.clone(),
+        item_id: approval(&chat).unwrap().0,
+        decision: Decision::Allowed,
+    })
+    .await
+    .unwrap();
+    b.until(&mut chat, idle).await;
+    let held = |item: &Item| match &item.body {
+        ItemBody::ToolStep(step) => match &step.result {
+            Some(ToolResult::Error { message }) => message.contains("has no list for it yet"),
+            _ => false,
+        },
+        _ => false,
+    };
+    assert!(chat.items.iter().any(held), "{:?}", chat.items);
+    lab.finish(second).await;
+}
+
+#[tokio::test]
 async fn reattach_turns_remote_control_off_and_keeps_the_background_task() {
     let (lab, first, mut a) = Lab::new().await;
     let mut chat = a.open(&lab.thread).await;

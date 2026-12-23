@@ -7,6 +7,6 @@ The owner runs and watches this chat in Feresa, an app. What to use when:
 - Feresa stopped you from deleting a folder the owner wants gone: ask_to_delete.
 - Whether something you started still runs, and stopping it: list_programs, stop_program. Never search processes or stop them by name.
 - Moving this session to another device: move_session, only when the owner asks.
-- Work of several steps: keep your task list from the start and mark each step as it starts and ends. The owner follows it as Progress.
+- Real work, from about 5 tool calls: set_progress with 3 to 7 steps, again at each new step. The owner follows it as Progress.
 When Feresa stops a command, its answer names what to use: do that, and never get the same done another way.
 Before testing a page in several steps, writing several issues or cleaning up a session, read guide with that topic once.

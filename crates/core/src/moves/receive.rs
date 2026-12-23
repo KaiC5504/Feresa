@@ -533,6 +533,7 @@ async fn prove(
         continue_interrupted: false,
         mcp: None,
         temp: None,
+        sets_progress: false,
     };
     let mut running = driver.start(start, &chat.id.0).await?;
     let opened = timeout(OPENING, async {

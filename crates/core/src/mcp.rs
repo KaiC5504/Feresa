@@ -1,14 +1,15 @@
 //! Feresa's MCP server, which each Claude chat starts as `feresa-core mcp --data-dir <dir>
 //! --thread <id>`: MCP's stdio transport (one JSON-RPC 2.0 message per line) spoken by hand, with
 //! three tools for draft issues, one that proposes issues to work on together, one that proposes a
-//! skill on a PC with a skill lock, one that finishes the session, two for the programs the session
-//! started, one that moves it to another device, six for the window's web pages and one that
-//! reads a longer guide. Each call to the core reads `core.json` and opens a connection of its own,
-//! so the server outlives a core restart. Stdout carries nothing but JSON-RPC.
+//! skill on a PC with a skill lock, one that finishes the session, one that sets the steps of its
+//! work, two for the programs the session started, one that moves it to another device, six for the
+//! window's web pages and one that reads a longer guide. Each call to the core reads `core.json` and
+//! opens a connection of its own, so the server outlives a core restart. Stdout carries nothing but JSON-RPC.
 
 mod programs;
 
 use std::io::{self, BufRead, Write};
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -43,6 +44,9 @@ const GUIDES: [(&str, &str); 3] = [
     ("issues", include_str!("guides/issues.md")),
     ("finish", include_str!("guides/finish.md")),
 ];
+/// How many steps the owner wants to see.
+const STEPS: RangeInclusive<usize> = 3..=7;
+const STEP_LONGEST: usize = 120;
 const SKILL_LINE: &str = "- Installing or updating a skill: propose_skill.\n";
 /// The line `SKILL_LINE` goes before.
 const MOVE_LINE: &str = "- Moving this session to another device";
@@ -148,6 +152,7 @@ impl Server {
             "finish_session" => self.finish(arguments),
             "ask_to_delete" => self.ask_to_delete(arguments),
             "move_session" => self.move_session(arguments),
+            "set_progress" => set_progress(arguments),
             "list_programs" => self.list_programs(),
             "stop_program" => self.stop_program(arguments),
             "guide" => guide(arguments),
@@ -438,6 +443,14 @@ struct StopProgramArgs {
 }
 
 #[derive(Deserialize)]
+struct ProgressArgs {
+    steps: Vec<String>,
+    current: usize,
+    #[serde(default, rename = "done")]
+    _done: bool,
+}
+
+#[derive(Deserialize)]
 struct GuideArgs {
     topic: String,
 }
@@ -521,6 +534,34 @@ fn propose_batch(arguments: Value) -> Result<String, String> {
         return Err("Say in one line why these issues go together.".into());
     }
     Ok(BATCH_SHOWN.into())
+}
+
+/// The driver reads the steps from the call itself; this only keeps to the owner's limits.
+fn set_progress(arguments: Value) -> Result<String, String> {
+    let args: ProgressArgs = parse("set_progress", arguments)?;
+    let steps = args.steps.len();
+    if !STEPS.contains(&steps) {
+        let (least, most) = (STEPS.start(), STEPS.end());
+        return Err(format!(
+            "Nothing was set: {steps} steps, and the owner wants {least} to {most}."
+        ));
+    }
+    if args.steps.iter().any(|step| step.trim().is_empty()) {
+        return Err("Nothing was set: a step has no text.".into());
+    }
+    if args
+        .steps
+        .iter()
+        .any(|it| it.chars().count() > STEP_LONGEST)
+    {
+        return Err(format!(
+            "Nothing was set: a step is a few words, {STEP_LONGEST} characters at most."
+        ));
+    }
+    if !(1..=steps).contains(&args.current) {
+        return Err(format!("Nothing was set: current is 1 to {steps}."));
+    }
+    Ok("Shown to the owner.".into())
 }
 
 fn guide(arguments: Value) -> Result<String, String> {
@@ -676,6 +717,28 @@ fn tools() -> Value {
                 "required": ["folders"],
                 "additionalProperties": false,
             },
+        },
+        {
+            "name": "set_progress",
+            "description": "Set the list of steps the owner follows as Progress, with the one you are at. Call it when real work begins (about 5 tool calls or more), each time you go on to another step, and when all is finished. After a new message from the owner set it for what you do now, keeping what is unfinished as a step. Ending your turn on the last step finishes it. Feresa holds your calls when the list is missing or old.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "steps": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "minItems": STEPS.start(),
+                        "maxItems": STEPS.end(),
+                        "description": "All the steps in order, each a few plain words.",
+                    },
+                    "current": {"type": "integer", "minimum": 1, "maximum": STEPS.end(), "description": "The step you are at, from 1. Those before it are done."},
+                    "done": {"type": "boolean", "description": "All steps are finished."},
+                },
+                "required": ["steps", "current"],
+                "additionalProperties": false,
+            },
+            // Claude Code otherwise hides it until searched for.
+            "_meta": {"anthropic/alwaysLoad": true},
         },
         {
             "name": "list_programs",

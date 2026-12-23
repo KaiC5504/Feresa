@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use feresa_agents::driver::Output;
 use feresa_agents::host::{LocalHost, RecordBody, tape_path};
 use feresa_agents::{
-    AgentDriver, ClaudeDriver, HookAnswer, HookAsk, HookPoint, Input, Running, ThreadStart,
-    find_claude,
+    AgentDriver, ClaudeDriver, HookAnswer, HookAsk, HookPoint, Input, McpLaunch, Running,
+    ThreadStart, find_claude,
 };
 use feresa_helper_protocol::read_tape;
 use feresa_protocol::{
@@ -532,4 +532,104 @@ async fn real_claude_hears_its_hooks() {
             .is_some_and(|command| command.contains("echo two"));
         assert_eq!(ask.agent_id.is_some(), two, "{ask:?}");
     }
+}
+
+/// What only the real one can show: Feresa's list of steps is there without a search for it, and
+/// a refusal that asks for it gets the list and then the command.
+#[tokio::test]
+#[ignore = "runs the real claude on the signed-in subscription"]
+async fn real_claude_sets_its_steps_when_held() {
+    let folder = tempfile::tempdir().unwrap();
+    let core = std::env::var_os("FERESA_CORE_EXE").expect("the path of feresa-core.exe");
+    let data = folder.path().join("data").to_str().unwrap().to_owned();
+    let args = ["mcp", "--data-dir", &data, "--thread", "t-1"];
+    let running = ClaudeDriver {
+        install: find_claude(None).await.expect("claude is installed"),
+        host: LocalHost::new(None),
+    }
+    .start(
+        ThreadStart {
+            cwd: folder.path().to_path_buf(),
+            model: Some("haiku".into()),
+            mode: Some("default".into()),
+            mcp: Some(McpLaunch {
+                command: core.into(),
+                args: args.map(String::from).to_vec(),
+            }),
+            sets_progress: true,
+            ..ThreadStart::default()
+        },
+        "thread-1",
+    )
+    .await
+    .unwrap();
+    let (input, mut output) = (running.input, running.output);
+    let text = "Run `echo one`, `echo two` and `echo three` with the Bash tool, each in a call of \
+        its own, one after the other. Then answer in one short sentence.";
+    input
+        .send(Input::Send {
+            item_id: ItemId("user-1".into()),
+            text: text.into(),
+            images: Vec::new(),
+            uuid: uuid::Uuid::now_v7().to_string(),
+        })
+        .await
+        .unwrap();
+
+    let mut state = ThreadState::new();
+    let mut lists = Vec::new();
+    let (mut held, mut ran) = (0, Vec::new());
+    loop {
+        let next = tokio::time::timeout(Duration::from_secs(120), output.recv())
+            .await
+            .expect("something within two minutes")
+            .expect("output stays open until the turn ends");
+        match next {
+            Output::Event(event) => {
+                if let ThreadEvent::Upsert { item } = &event {
+                    match &item.body {
+                        ItemBody::Todo { entries } => lists.push(entries.clone()),
+                        ItemBody::Approval(a) if a.state == Decision::Pending => {
+                            let (item_id, decision) = (item.id.clone(), Decision::Allowed);
+                            let _ = input.send(Input::Approval { item_id, decision }).await;
+                        }
+                        _ => {}
+                    }
+                }
+                state.apply(state.seq + 1, &event).unwrap();
+                if matches!(event, ThreadEvent::TurnEnded { .. }) {
+                    break;
+                }
+            }
+            Output::Hook(ask) => {
+                let before = ask.point == HookPoint::BeforeShell;
+                let answer = if before && lists.is_empty() {
+                    held += 1;
+                    HookAnswer::Refuse("Feresa held this call; nothing is wrong with it. The owner follows your work as Progress, and has no list for it yet. Call set_progress (mcp__feresa__set_progress) with 3 to 7 short steps for all you are doing now, then make this call again. If you do not have that tool, just make this call again: it runs the third time at the latest.".into())
+                } else {
+                    if before {
+                        ran.push(ask.input["command"].as_str().unwrap().to_owned());
+                    }
+                    HookAnswer::Nothing
+                };
+                let id = ask.id.clone();
+                input.send(Input::Hook { id, answer }).await.unwrap();
+            }
+            Output::Exited(exit) => panic!("claude exited mid-turn: {exit:?}"),
+            _ => {}
+        }
+    }
+    input.send(Input::Kill).await.unwrap();
+    while output.recv().await.is_some() {}
+    for item in &state.items {
+        println!("ITEM {:?}", item.body);
+    }
+    println!("HELD {held} RAN {ran:?}\nLISTS {lists:#?}");
+    let searched = |item: &feresa_protocol::Item| matches!(&item.body, ItemBody::ToolStep(step) if step.title == "Load tools");
+    assert!(
+        !state.items.iter().any(searched),
+        "it had to look for the tool"
+    );
+    assert!((3..=7).contains(&lists[0].len()));
+    assert_eq!(ran.len(), 3);
 }
