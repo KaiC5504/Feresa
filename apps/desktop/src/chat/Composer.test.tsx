@@ -170,7 +170,7 @@ describe("composer", () => {
     const view = renderChat();
     await settle();
     const box = view.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement;
-    expect(box.placeholder).toBe("Ask Claude anything. @ for files, / for commands");
+    expect(box.placeholder).toBe("Type / for commands");
     const bar = view.container.querySelector<HTMLElement>(".composer-bar")!;
     const names = [...bar.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"));
     // The fixture chat is working, so Stop stands where Send goes.

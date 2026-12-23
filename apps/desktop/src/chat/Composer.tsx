@@ -585,7 +585,7 @@ export function Composer(props: {
           class="composer-input"
           aria-label="Message"
           disabled={props.locked !== undefined}
-          placeholder={props.locked ?? props.placeholder ?? "Ask Claude anything. @ for files, / for commands"}
+          placeholder={props.locked ?? props.placeholder ?? "Type / for commands"}
           rows={1}
           onInput={onInput}
           onKeyDown={onKeyDown}
