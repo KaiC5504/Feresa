@@ -55,7 +55,8 @@ export async function startWithMain(app, first = "") {
 export async function quit(app, evaluate) {
   const ended = new Promise((done) => app.window.once("exit", done));
   await app.browser.close().catch(() => {});
-  await evaluate("setTimeout(() => electron.app.quit(), 100); undefined");
+  // Its answer is lost when this program is busy until that one has ended, and only the end counts.
+  await evaluate("setTimeout(() => electron.app.quit(), 100); undefined").catch(() => {});
   evaluate.letGo();
   await until("the end of the window's program", 10_000, () => Promise.race([ended.then(() => true), new Promise((done) => setTimeout(done, 100))]), 0);
 }

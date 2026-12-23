@@ -13,6 +13,15 @@ const SITE = "www.feresa-test.localhost";
 const PUT_BACK = "Your sign-ins were put back from their backup.";
 const SIGN_IN_AGAIN = "Some sites may ask you to sign in again.";
 
+/** Runs in the main program: a tab opened again at the start can bring a notice before the check could listen in the window. */
+const NOTICES = `globalThis.notices = []; electron.app.on("web-contents-created", (_, contents) => {
+  const send = contents.send;
+  contents.send = function (channel, event, payload) {
+    if (event === "feresa://browser/notice") notices.push(payload);
+    return send.apply(this, arguments);
+  };
+})`;
+
 /** Tells which cookies each address was sent, by name. */
 async function serveSignIns() {
   const sent = {};
@@ -62,14 +71,9 @@ export default async function check(says) {
       };
 
       let main;
-      let notices;
+      const notices = () => main("notices.join()");
       const start = async () => {
-        main = await startWithMain(app);
-        await app.page.evaluate(() => {
-          window.notices = [];
-          feresaShell.listen("feresa://browser/notice", (text) => window.notices.push(text));
-        });
-        notices = () => app.page.evaluate(() => window.notices.join());
+        main = await startWithMain(app, NOTICES);
       };
       const again = async (between = () => {}) => {
         await quit(app, main);

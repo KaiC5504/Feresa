@@ -6,6 +6,8 @@
 //   node tools/electron.mjs measure [runs]   start time, typing delay, memory and size, off the screen
 //   node tools/electron.mjs open             opens it to try by hand
 
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,15 +19,21 @@ const round = (n) => Math.round(n * 10) / 10;
 
 async function check(names) {
   const all = readdirSync(join(repo, "tools", "electron", "checks")).map((file) => file.replace(".mjs", ""));
+  const wanted = names.length > 0 ? names : all;
+  if (wanted.length === 1) {
+    const [name] = wanted;
+    const { default: run } = await import(`./electron/checks/${name}.mjs`);
+    return run((text) => console.log(`ok  ${name}: ${text}`)).catch((error) => fail(`${name}: ${error.stack}`));
+  }
+  // Side by side, each in a program of its own: one that waits for a command would hold up the others.
   const failed = [];
-  // Each has a window and folders of its own, so they run side by side.
   await Promise.all(
-    (names.length > 0 ? names : all).map(async (name) => {
-      const { default: run } = await import(`./electron/checks/${name}.mjs`);
-      await run((text) => console.log(`ok  ${name}: ${text}`)).catch((error) => failed.push(`${name}: ${error.stack}`));
+    wanted.map(async (name) => {
+      const [status] = await once(spawn(process.execPath, [import.meta.filename, "check", name], { stdio: "inherit" }), "exit");
+      if (status !== 0) failed.push(name);
     }),
   );
-  if (failed.length > 0) fail(failed.join("\n"));
+  if (failed.length > 0) fail(`failed: ${failed.join(", ")}`);
 }
 
 /** Milliseconds from each key to the frame that shows it: by the page's own clock, and as the browser reports it. */
