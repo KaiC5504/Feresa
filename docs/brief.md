@@ -22,7 +22,7 @@ The owner's own words for each are in §2.
 - **The owner names the device, and a moving session never leaves the owner's network** (§20): Claude always asks which device a session moves to, and the owner's computers talk only over the owner's own network.
 - **Our own, not somebody else's** (§2): "We make ours and only ours". No ready-made tool or program does a feature's work.
 - **Checks stay out of the way** (§2): no sound, nothing on the owner's screen, never taking the front.
-- **Normal use first** (§2): rare cases go into an issue and hold nothing up.
+- **Normal use first** (§2): rare cases hold nothing up; they are named in the report, and go into an issue when they are to be done later.
 - **No extra apps to install** for a feature (Tailscale was rejected). Everything lives in the Windows app and the iPhone app.
 - **A session's Claude removes only what its session made** (§3, §13): "do not want accident". Feresa does the removing, never on a guess; any other folder goes only on the owner's click.
 - **Names and anything that could clash** with another product: offer only ones already checked.
@@ -30,7 +30,7 @@ The owner's own words for each are in §2.
 
 ## How it is built
 
-- Three programs side by side: `feresa.exe` (Tauri 2 window, SolidJS; the crate is still `feresa-desktop`), `feresa-core.exe` (Rust; sessions, database, GitHub through `gh`), `feresa-helper.exe` (holds every `claude` process and terminal shell). Window protocol 6, database schema 14, forward only (§5). Web pages are WebView2 windows `feresa.exe` lays over its own interface; nothing of them runs before the first page (§19).
+- Three programs side by side: `feresa.exe` (Tauri 2 window, SolidJS; the crate is still `feresa-desktop`), `feresa-core.exe` (Rust; sessions, database, GitHub through `gh`), `feresa-helper.exe` (holds every `claude` process and terminal shell). The database only moves forward (§13). Web pages are WebView2 windows `feresa.exe` lays over its own interface; nothing of them runs before the first page (§19).
 - Paired devices talk core to core over iroh (`crates/link`), with no relay and no lookup service. Nothing is open on the network before the first Pair a device (§20). A command for another device is `feresa-core on <device> -- <command>` (§21).
 - The core speaks `stream-json` straight to the installed `claude` (§4). Codex will speak `codex app-server`; not built yet.
 - The iPhone app (`ios/`, SwiftUI) reaches the core over a peer-to-peer link (iroh) that its Rust library `crates/phone` holds; the two speak `crates/phone-protocol`, which only grows. No link is open until a phone is paired (§16).
@@ -54,4 +54,4 @@ Island (§6), dark only, plain greys, colour only for meaning, blue always means
 
 ## Still open
 
-Open work is in GitHub issues (`gh issue list`): Codex (#5), appearance settings (#6), app tabs (#7), the rest of the browser (#37), the rest of the iPhone app (#8), Mac and SSH tabs (#9, #10), using a session from another device (#69), the Mac mini (#70), benchmarks against other apps (#11), and the known bugs. The owner's hand checks are in `docs/progress.md`, "What is next".
+Open work is in GitHub issues (`gh issue list`). One of them changes what other work should assume: the desktop app may move from Tauri to Electron (#86), after a trial. Until that is decided, start no new work that only fits WebView2. The owner's hand checks are in `docs/progress.md`, "What is next".

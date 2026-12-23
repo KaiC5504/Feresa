@@ -4,7 +4,7 @@ How to build, run, update and check Feresa, and what is next. What the owner dec
 
 ## Where it stands
 
-Everything is on `main`: stage 1 (Claude chat), stage 2 (sessions, worktrees, terminals, changes, right panel, in-app update), stage 3 (GitHub) and the agent helper, plus the work since: starting several issues at once, the fin icon, the stars, a session's pull request, Claude writing issues, the first stage of the iPhone app, browser tabs, Claude's tools for them, and moving a session to another device. Window protocol 6 (`PROTOCOL_VERSION` in `crates/protocol/src/lib.rs`), database schema 14 (`crates/core/src/store/migrations.rs`; 11 brings the browser's history, bookmarks and downloads, 12 what a session made and whether it is safe to remove, 13 the devices and moves, 14 the folders a Claude was stopped from deleting).
+What is built is in `docs/brief.md`, "What it is"; what is not is in GitHub issues. Window protocol 6 (`PROTOCOL_VERSION` in `crates/protocol/src/lib.rs`), database schema 14 (`crates/core/src/store/migrations.rs`; 11 brings the browser's history, bookmarks and downloads, 12 what a session made and whether it is safe to remove, 13 the devices and moves, 14 the folders a Claude was stopped from deleting).
 
 - Every GitHub call goes through the installed `gh`; `FERESA_GH_EXE` names another program. Tests use a fake `gh` and never post to GitHub.
 - Each Claude chat starts `feresa-core mcp --data-dir <dir> --thread <id>` as its MCP server, which calls the core over its socket per call.
@@ -13,8 +13,6 @@ Everything is on `main`: stage 1 (Claude chat), stage 2 (sessions, worktrees, te
 - The New issue page's Write runs `claude -p` in the project's folder with tools that only read (decisions §12); the fake claude answers it with "Fake issue from a description", and a description with `bill an api key` shows the refusal of a run that is not on the subscription. A first message with `bill an api key` gets no title from the fake (the core's log says why) and keeps its cut first message.
 
 - The iPhone app (`ios/`) shows what waits, works and finished, answers permissions, questions and plans, and reads chats. Replying from it, starting a session and messages that wait for the PC are not built yet, nor is TestFlight (#8).
-
-Not built yet: Codex, settings, app tabs, and importing Chrome's cookies into the browser.
 
 ## Getting it onto another computer
 
@@ -109,7 +107,7 @@ Every pull request and push to `main` runs fmt, typecheck, `npm test`, clippy an
 | Interface tests | `npm test` in `apps\desktop` | 965 pass |
 | Types | `npm run typecheck` | clean |
 | Measured checks (headless browser) | `npm run measure` | 271 pass, 4 miss with the PC about a third busy: the 2,000-item chat at every scale, which `main` misses beside it too (below); one file at a time, about 4 minutes |
-| Real app with the real core | `npm run smoke` | not run: the owner's Feresa was open |
+| Real app with the real core | `npm run smoke` | only the owner runs it, with Feresa closed (`CLAUDE.md`) |
 
 Measured numbers from the last runs, at 100 to 175 % display scale:
 
