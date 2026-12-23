@@ -417,4 +417,4 @@ The session stays here; one build or test runs on another paired device, and its
   - What a tool keeps outside the project, such as Cargo's downloads, is that device's own and not counted.
 - **It runs below normal priority** there, keeps that device awake while it runs, in Git Bash, with a temp folder of its own that goes with it. Whatever it leaves running ends with it.
 - **Refused**: a folder that is not in a git repository, submodules, Git LFS and a repository nested inside.
-- **Measured on this PC**: the whole project is 5.7 MB to send, five commits of changes 0.2 MB. Between two cores on this PC a first build of the core and one of its tests took 125 s, and one after a change 43 s. The laptop itself is not measured yet.
+- **Measured on this PC**: the whole project is 5.7 MB to send, five commits of changes 0.2 MB. Between two cores on this PC a first build of the core and one of its tests took 125 s, and one after a change 43 s. On the laptop, sent from the PC over the home Wi-Fi, the same took 240 s and 107 s with 27 s of tests in each, and 2 GB of disk.

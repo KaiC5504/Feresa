@@ -151,7 +151,6 @@ Each running program is renamed to `.old.exe` and the new one moved into its pla
 
 1. **The owner's hand checks**, where not done yet.
    - The PC and the laptop on the home Wi-Fi (§20): pair them, with the firewall question; move a scratch project with real Claude Code; shut the PC down once the card says so, and see the laptop carry on; move it back. While connected, look at the core's UDP traffic (Resource Monitor, Network): every remote address must be on the local network. If the Wi-Fi keeps the two apart, the relay on the VPS is next.
-   - A heavy command on the laptop (§21): tell a session "run the tests on the laptop", watch the output come, stop one half-way and see it end in the laptop's Task Manager, and look at how long a first and a second build take there.
    - `npm run smoke` with the Feresa window closed (it refuses while one is open).
    - A message from the phone through Remote Control.
    - The real tray icon and Windows notifications, and the tray and taskbar fin turning white and back when the taskbar is switched to dark and light in Settings, Personalization, Colors (decisions §7), with Feresa pinned to the taskbar and not pinned.
