@@ -16,7 +16,7 @@
   padding: 8px 8px 8px 10px;
   border: 1px solid var(--line-2);
   border-radius: var(--r-composer);
-  /* Solid, not glass: one backdrop blur anywhere turns WebView2's ClearType text off in the whole window. */
+  /* Solid, not glass: one backdrop blur anywhere turns Chromium's ClearType text off in the whole window. */
   background: var(--composer);
   box-shadow: var(--sh-focal);
 }

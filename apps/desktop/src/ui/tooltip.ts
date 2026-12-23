@@ -7,7 +7,7 @@ const GAP = 6;
 const EDGE = 8;
 
 /**
- * Shows every `title` in the page's own colours instead of WebView2's white system box. The title
+ * Shows every `title` in the page's own colours instead of Chromium's white system box. The title
  * is lifted off the element while it is hovered, so the system box never opens, and put back after.
  * An element's `aria-keyshortcuts` shows after its title, as the keys are written on Windows.
  */

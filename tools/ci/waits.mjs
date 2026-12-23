@@ -4,15 +4,13 @@ import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { lineOf, readRust, testParts } from "./rust-source.mjs";
 
-// Its tests need a real window and are run by hand, never by CI.
-const BY_HAND = "apps/desktop/src-tauri/src/browser/real_window";
 const SLEEP = /\b(?:sleep|sleep_until|park_timeout)\s*(?:\(|as\b)/g;
 
 const root = new URL("../..", import.meta.url);
 // With files git does not have yet.
 const files = execFileSync("git", ["ls-files", "-co", "--exclude-standard", "*.rs"], { cwd: root, encoding: "utf8", maxBuffer: 1 << 28 })
   .split("\n")
-  .filter((f) => f && !f.startsWith("crates/testing/") && !f.startsWith(BY_HAND));
+  .filter((f) => f && !f.startsWith("crates/testing/"));
 const code = new Map();
 for (const file of new Set(files)) {
   try {

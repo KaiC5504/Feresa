@@ -3,7 +3,7 @@ import { defineConfig } from "vitest/config";
 
 export default defineConfig({
   plugins: [solid()],
-  // The Tauri shell loads the page from this port in a dev run.
+  // The only one a dev core takes a page from.
   server: { port: 1420, strictPort: true },
   test: {
     projects: [
@@ -21,15 +21,6 @@ export default defineConfig({
           globalSetup: ["tests/measure/lock.ts"],
           testTimeout: 60_000,
           hookTimeout: 60_000,
-        },
-      },
-      {
-        test: {
-          name: "smoke",
-          environment: "node",
-          include: ["tests/smoke/**/*.spec.ts"],
-          testTimeout: 120_000,
-          hookTimeout: 900_000,
         },
       },
     ],

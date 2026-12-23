@@ -42,7 +42,7 @@ async function site() {
 export default async function check(says) {
   const web = await site();
   try {
-    await withApp("electron", async (app) => {
+    await withApp(async (app) => {
       const main = await reachMain(app);
       await app.start();
       const { page } = app;

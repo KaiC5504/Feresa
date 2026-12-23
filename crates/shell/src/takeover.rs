@@ -6,7 +6,6 @@ use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::path::Path;
 use std::process::{Child, Command};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -247,8 +246,6 @@ unsafe fn mark_maximized(new: HWND, old: HWND, how: SET_WINDOW_POS_FLAGS) {
     }
 }
 
-static TELL_ON_FOCUS: AtomicBool = AtomicBool::new(false);
-
 /// Shows the new window as the old one is shown, straight above it when in front and straight
 /// below it otherwise, so the old one covers any frame of the change. Only a window in front is
 /// activated: one shown behind or minimized never takes the keyboard from the owner's other work.
@@ -292,17 +289,7 @@ pub fn show_in_place(new: isize, old: isize) -> Shown {
             }
         }
     }
-    if matches!(state, Shown::Behind | Shown::Minimized) {
-        TELL_ON_FOCUS.store(true, Ordering::Relaxed);
-    }
     state
-}
-
-/// The window library re-applies its own idea of the window on every change it makes, and a
-/// window it thinks hidden gets hidden again. Telling it shows the window with activation, so a
-/// window shown behind is told once the owner brings it forward.
-pub fn tell_on_focus() -> bool {
-    TELL_ON_FOCUS.swap(false, Ordering::Relaxed)
 }
 
 #[cfg(test)]

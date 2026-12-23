@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 
 use url::Url;
 
-use super::held::Held;
 use super::kept::Known;
 use super::trial::Trial;
 use super::{Browsers, Download, Fast, Next, Shown};
@@ -56,7 +55,6 @@ pub struct Entry {
     pub first: Option<(Instant, u64)>,
     /// A trial showed that the browser's is the better one.
     pub tried: bool,
-    pub held: Held,
 }
 
 impl Entry {
@@ -80,7 +78,6 @@ impl Entry {
             told: None,
             first: None,
             tried: false,
-            held: Held::default(),
             is_top: false,
         }
     }
@@ -113,10 +110,6 @@ impl Entry {
         matches!(self.state, Shown::Running | Shown::Paused)
     }
 
-    pub fn is_browsers(&self) -> bool {
-        matches!(self.engine, Engine::Starting | Engine::Browser(..))
-    }
-
     pub fn outlives_feresa(&self) -> bool {
         matches!(self.engine, Engine::Fast(_) | Engine::Left)
     }
@@ -127,7 +120,7 @@ impl Entry {
     }
 
     pub fn known(&self, id: &str, finished: bool) -> Known {
-        let is_whole = matches!(self.engine, Engine::Moving(_)) || self.held.is_kept();
+        let is_whole = matches!(self.engine, Engine::Moving(_));
         Known {
             id: id.into(),
             page: self.page.clone(),

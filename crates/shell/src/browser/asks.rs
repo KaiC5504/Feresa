@@ -243,7 +243,7 @@ mod tests {
         }
     }
 
-    /// What WebView2 is told: no as soon as the answer is dropped.
+    /// What the browser is told: no as soon as the answer is dropped.
     struct Told(Rc<RefCell<Vec<bool>>>, bool);
 
     impl Told {

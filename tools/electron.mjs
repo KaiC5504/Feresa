@@ -1,16 +1,16 @@
-// Feresa's Electron window, beside today's Tauri one and in scratch folders.
+// Feresa's window in scratch folders, beside the owner's.
 //
-//   node tools/electron.mjs build            the core and its programs, today's window and this one, optimised, into target/trial
-//   node tools/electron.mjs pack             this window again, around the programs that are there
+//   node tools/electron.mjs build            the core and its programs, optimised, and the window, into target/trial
+//   node tools/electron.mjs pack             the window again, around the programs that are there
 //   node tools/electron.mjs check [names]    the checks in tools/electron/checks, off the screen
-//   node tools/electron.mjs measure [runs]   start time, typing delay, memory and size of both, off the screen
-//   node tools/electron.mjs open electron|tauri    opens one to try by hand
+//   node tools/electron.mjs measure [runs]   start time, typing delay, memory and size, off the screen
+//   node tools/electron.mjs open             opens it to try by hand
 
 import { readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { refuseBesideFeresaDev, repo, sleep } from "./e2e-lib.mjs";
-import { App, APPS, build, fail, pack, packed, PROGRAMS, serve, target, withApp } from "./electron/app.mjs";
+import { App, build, fail, pack, packed, PROGRAMS, serve, target, withApp } from "./electron/app.mjs";
 
 const median = (list) => [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)];
 const round = (n) => Math.round(n * 10) / 10;
@@ -70,20 +70,19 @@ function sizeOf(folder) {
 async function measure(runs = 3) {
   refuseBesideFeresaDev();
   const web = await serve();
-  const result = {};
+  const result = { cold: [], again: [], rounds: [] };
   try {
-    for (const kind of ["tauri", "electron", "tauri", "electron"]) {
-      await withApp(kind, async (app) => {
-        const into = (result[kind] ??= { cold: [], again: [], rounds: [] });
+    for (let round = 0; round < 2; round++) {
+      await withApp(async (app) => {
         await app.start();
         await app.addProject();
         await app.stop();
         for (let i = 0; i < runs; i++) {
           await app.start();
-          into.cold.push(await app.startTimes());
+          result.cold.push(await app.startTimes());
           await app.closeWindow();
           await app.start();
-          into.again.push(await app.startTimes());
+          result.again.push(await app.startTimes());
           if (i < runs - 1) await app.stop();
         }
         await app.newSession();
@@ -101,23 +100,22 @@ async function measure(runs = 3) {
         const streaming = await typing(app);
         await app.visit(web.address, "Kites");
         await sleep(8_000);
-        const round = { rest, idle, streaming, withPage: app.memory(), hz: await rate(app) };
-        into.rounds.push(round);
-        console.log(kind, JSON.stringify(round));
+        const seen = { rest, idle, streaming, withPage: app.memory(), hz: await rate(app) };
+        result.rounds.push(seen);
+        console.log(JSON.stringify(seen));
       });
     }
   } finally {
     web.close();
   }
-  const table = Object.entries(result).map(([kind, { cold, again, rounds }]) => ({
-    app: kind,
-    "cold start ms": Math.round(median(cold.map(({ first }) => first))),
-    "cold, all drawn": Math.round(median(cold.map(({ largest }) => largest))),
-    "start again ms": Math.round(median(again.map(({ first }) => first))),
-    "again, all drawn": Math.round(median(again.map(({ largest }) => largest))),
-  }));
-  console.table(table);
-  console.log(`size, without the core and helper: tauri ${Math.round(statSync(APPS.tauri.exe).size / 1024 / 1024)} MB, electron ${sizeOf(packed)} MB`);
+  const middle = (all, which) => Math.round(median(all.map((one) => one[which])));
+  console.table({
+    "cold start ms": middle(result.cold, "first"),
+    "cold, all drawn": middle(result.cold, "largest"),
+    "start again ms": middle(result.again, "first"),
+    "again, all drawn": middle(result.again, "largest"),
+    "size in MB, without the core and helper": sizeOf(packed),
+  });
   writeFileSync(join(target, "measured.json"), JSON.stringify(result, null, 2));
 }
 
@@ -136,14 +134,12 @@ const rate = (app) =>
   );
 
 /** For the owner's hands: on the screen, in a folder that stays between runs. */
-async function openByHand(kind) {
-  if (!(kind in APPS)) fail("say which: electron or tauri");
-  if (kind === "tauri") refuseBesideFeresaDev();
-  const app = new App(kind, join(tmpdir(), `feresa-trial-by-hand-${kind}`));
+async function openByHand() {
+  const app = new App(join(tmpdir(), "feresa-trial-by-hand"));
   app.spawn();
   await app.addProject();
   app.window.unref();
-  console.log(`${kind} is open. Its answers come from the fake claude: try "count to 900 slowly" and type meanwhile.`);
+  console.log('It is open. Its answers come from the fake claude: try "count to 900 slowly" and type meanwhile.');
 }
 
 const [what, ...more] = process.argv.slice(2);
@@ -152,7 +148,7 @@ const work = {
   pack,
   check: () => check(more),
   measure: () => measure(more[0] === undefined ? undefined : Number(more[0])),
-  open: () => openByHand(more[0]),
+  open: openByHand,
 }[what];
 if (work === undefined) fail("say build, pack, check, measure or open");
 await work();

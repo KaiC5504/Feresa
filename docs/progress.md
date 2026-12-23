@@ -35,7 +35,7 @@ The three programs must sit side by side: `feresa.exe` (opens the window), `fere
 Good to know:
 
 - The release build is named Feresa and keeps its data in `%LOCALAPPDATA%\Feresa`. A debug build is named Feresa Dev and uses `%LOCALAPPDATA%\Feresa Dev`.
-- The icon files in `apps/desktop/src-tauri/icons` are made by `node tools/make-icons.mjs` from the fin in `apps/desktop/src/shell/fin.ts` (it also writes `docs/icon/feresa-fin.svg` and the 4096 px copies), one file per size Windows shows from 100 to 400 % (needs Chrome or Edge, and Node 22.18 or later). Run it again after changing the drawing (`docs/decisions.md` §7).
+- The icon files in `apps/desktop/icons` and `crates/shell/icons` are made by `node tools/make-icons.mjs` from the fin in `apps/desktop/src/shell/fin.ts` (it also writes `docs/icon/feresa-fin.svg` and the 4096 px copies), one file per size Windows shows from 100 to 400 % (needs Chrome or Edge, and Node 22.18 or later). Run it again after changing the drawing (`docs/decisions.md` §7).
 - The window's Geist and Geist Mono are fitted copies in `apps/desktop/src/styles/fitted`, made by `tools/fit-fonts.py` (needs `pip install fonttools brotli ttfautohint-py`). Run it again after updating `@fontsource-variable/geist` or `geist-mono`, or when a new weight is used (`docs/decisions.md` §6).
 - `FERESA_DATA_DIR` points the app at another data folder. `FERESA_NO_FOCUS=1` opens the window without taking focus (used by tests); with `FERESA_OFF_SCREEN=1` as well it lies beyond every screen, cannot come to the front, and shows and sounds no notification.
 - Debug builds talk to `feresa-fake-claude.exe` beside the core, not Claude Code: it answers from a script, with no account, no network and no tokens (`cargo build -p feresa-agents --bin feresa-fake-claude`). `FERESA_CLAUDE_EXE` names another program, or `real` for Claude Code itself. Release builds always use Claude Code.
@@ -56,7 +56,7 @@ To try it, run the dev app with scratch folders and pick "Browser page" from the
 
 Its checks open real windows, but off every screen, without taking the front and without sound; they use scratch folders and the fake `claude`, and end only what they started.
 
-- **All of it**: `node tools/electron.mjs build` once, then `node tools/electron.mjs check [names]`, side by side and about a minute long; `pack` puts in a changed window without building the core again. The names are the files in `tools/electron/checks`: `chat`, `window` (tray, icons, title bar, dropped files, the picker), `signins`, `moved` (the first starts beside what the Tauri window left), `takeover` (a window in the place of an older one, drawn and heard), `pages`, `downloads`, `claude`, `devtools` and `update` (from the Tauri window to this one and on, and back when a window does not start).
+- **All of it**: `node tools/electron.mjs build` once, then `node tools/electron.mjs check [names]`, side by side and about a minute long; `pack` puts in a changed window without building the core again. The names are the files in `tools/electron/checks`: `chat`, `window` (tray, icons, title bar, dropped files, the picker), `signins`, `moved` (the first start beside what the Tauri window left, which `old-window.cjs` writes), `takeover` (a window in the place of an older one, drawn and heard), `pages`, `downloads`, `claude`, `devtools` and `update` (with a new core, of the window alone, and back when a window or a core does not start).
 - **Pages through an update**: `node tools/update-e2e.mjs` ("Updating").
 - **Speed**: `node tools/electron.mjs measure [runs]` times the start and typing of both windows, with their memory and size.
 - **The fast downloader's gain**: `cargo test -p feresa-shell faster_where_each_connection_is_limited -- --ignored --nocapture`, about 40 seconds.
@@ -99,7 +99,6 @@ Every pull request and push to `main` runs fmt, typecheck, `npm test`, clippy an
 | Interface tests | `npm test` in `apps\desktop` | 965 pass |
 | Types | `npm run typecheck` | clean |
 | Measured checks (headless browser) | `npm run measure` | 271 pass, 4 miss with the PC about a third busy: the 2,000-item chat at every scale, which `main` misses beside it too (below); one file at a time, about 4 minutes |
-| Real app with the real core | `npm run smoke` | only the owner runs it, with Feresa closed (`CLAUDE.md`) |
 
 Measured numbers from the last runs, at 100 to 175 % display scale:
 
@@ -143,7 +142,6 @@ Each running program is renamed to `.old.exe` and the new one moved into its pla
 
 1. **The owner's hand checks**, where not done yet.
    - The PC and the laptop on the home Wi-Fi (§20): pair them, with the firewall question; move a scratch project with real Claude Code; shut the PC down once the card says so, and see the laptop carry on; move it back. While connected, look at the core's UDP traffic (Resource Monitor, Network): every remote address must be on the local network. If the Wi-Fi keeps the two apart, the relay on the VPS is next.
-   - `npm run smoke` with the Feresa window closed (it refuses while one is open).
    - A message from the phone through Remote Control.
    - The Electron window's first start after the update that brings it: the sessions, drafts and settings are there, sites are still signed in, and the picture that stands in for the window looks right on the screen.
    - The real tray icon and Windows notifications, and the tray and taskbar fin turning white and back when the taskbar is switched to dark and light in Settings, Personalization, Colors (decisions §7), with Feresa pinned to the taskbar and not pinned.

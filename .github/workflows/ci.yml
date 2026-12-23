@@ -158,12 +158,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Between them the whole workspace: one package, and everything but that package.
+        # Between them the whole workspace: these packages, and everything but them.
         include:
           - part: window
-            packages: -p feresa-desktop
+            packages: -p feresa-shell -p feresa-shell-node -p feresa-launcher
           - part: rest
-            packages: --workspace --exclude feresa-desktop
+            packages: --workspace --exclude feresa-shell --exclude feresa-shell-node --exclude feresa-launcher
     steps:
       - *image
       - *warm-node
