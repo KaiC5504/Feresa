@@ -32,6 +32,8 @@ const ALONE = ["feresa-agents:replay"];
 // Twice what the slowest program needs. A test that hangs would otherwise use up the job's own
 // limit, which ends it without the output that names the test.
 const LIMIT_MS = 5 * 60_000;
+// How far into this script CI's own limit of 10 minutes is close.
+const JOB_MS = 8.5 * 60_000;
 // The program of feresa-agents some core tests start. Cargo builds a package's programs only for
 // its own integration tests, so a shard that needs it also builds this small one.
 const FAKE_CLAUDE = { pkg: "feresa-agents", bin: "feresa-fake-claude", via: "fake_claude_draft" };
@@ -227,7 +229,7 @@ function run(label, exe, args, cwd, childEnv, summaries = 1) {
     const limit = setTimeout(() => {
       hung = true;
       endTree(child);
-    }, LIMIT_MS);
+    }, process.env.CI ? Math.max(0, Math.min(LIMIT_MS, started + JOB_MS - Date.now())) : LIMIT_MS);
     const done = (code) => {
       clearTimeout(limit);
       const out = readFileSync(log, "utf8");

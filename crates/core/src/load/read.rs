@@ -220,6 +220,8 @@ fn fixed_drives() -> Vec<Space> {
 mod tests {
     use std::sync::Arc;
 
+    use windows_sys::Win32::System::Threading::IDLE_PRIORITY_CLASS;
+
     use super::super::Family;
     use super::super::tree::tests::{Agent, HELD, WAIT, wait_until};
     use super::*;
@@ -256,25 +258,28 @@ mod tests {
 
     #[test]
     fn commands_that_end_between_two_readings_count() {
+        // The last command's own priority tells it from the others.
         let mut agent = Agent::run(&format!(
-            "{HELD} & cmd /d /c \"for /l %i in (1,1,150000) do @set x=1\" & {WAIT}"
+            "{HELD} & cmd /d /c \"for /l %i in (1,1,150000) do @set x=1\" & start /b /wait /low {WAIT}"
         ));
         let family = family(&agent);
-        let used = || family.as_ref().unwrap().cpu().unwrap();
-        let runs = || {
-            let members = family.as_ref().unwrap().members(&Tree::read().unwrap());
-            members.len()
+        let members = || {
+            let tree = Tree::read().unwrap();
+            family.as_ref().unwrap().members(&tree)
         };
-        // Each time the console host and one command.
-        wait_until("the first command runs", || runs() == 2);
-        let before = used();
+        // With the console host.
+        wait_until("the first command runs", || members().len() == 2);
         let source = SystemLoad::default();
         let chat = ThreadId("a".into());
         let chats = [(chat.clone(), family.clone())];
         source.uses(&chats).unwrap();
         agent.go_on();
         wait_until("the loop has ended", || {
-            used() > before + 500_000 && runs() == 2
+            let left = members();
+            left.len() == 2
+                && left
+                    .iter()
+                    .any(|(p, _)| p.priority() == IDLE_PRIORITY_CLASS)
         });
         // On a busy machine the loop can outlast `STALE`, and the first reading would not be used.
         source.seen.lock().unwrap().as_mut().unwrap().at.at = Instant::now();

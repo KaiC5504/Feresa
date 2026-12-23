@@ -61,7 +61,7 @@ async fn the_fake_goes_through_the_real_driver() {
     while !(outcome.is_some() && task_done) {
         let next = tokio::time::timeout_at(deadline.into(), output.recv())
             .await
-            .expect("the turn and the task end within 10 s")
+            .expect("the turn and the task end in time")
             .expect("output stays open while claude runs");
         let event = match next {
             Output::Event(event) => event,

@@ -31,7 +31,7 @@ async fn until(output: &mut mpsc::Receiver<Output>, wanted: impl Fn(&Output) -> 
         }
     })
     .await
-    .expect("said within 10 s");
+    .expect("said in time");
 }
 
 fn turn_started(output: &Output) -> bool {

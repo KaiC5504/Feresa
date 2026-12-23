@@ -58,7 +58,7 @@ async fn say(running: Running, text: &str) {
 async fn next(output: &mut Receiver<Output>) -> Output {
     tokio::time::timeout(Duration::from_secs(60), output.recv())
         .await
-        .expect("the fake answers within 10 s")
+        .expect("the fake answers in time")
         .expect("output stays open until the exit")
 }
 

@@ -15,15 +15,24 @@ $short = $Commit.Substring(0, 7)
 $started = Get-Date
 $rerunOf = 0
 
+function Get-FromGitHub([string]$Path) {
+    foreach ($try in 1..5) {
+        $answer = gh api "repos/{owner}/{repo}/$Path"
+        if ($LASTEXITCODE -eq 0) { return $answer | ConvertFrom-Json }
+        Start-Sleep -Seconds $PollSeconds
+    }
+    throw "GitHub does not answer about $Path."
+}
+
 function Get-BadJobs($Run, [int]$Attempt) {
-    $jobs = gh api "repos/{owner}/{repo}/actions/runs/$($Run.databaseId)/attempts/$Attempt/jobs?per_page=100" | ConvertFrom-Json
+    $jobs = Get-FromGitHub "actions/runs/$($Run.databaseId)/attempts/$Attempt/jobs?per_page=100"
     $jobs.jobs | Where-Object { $_.conclusion -in 'failure', 'cancelled', 'timed_out' -and $_.name -ne 'CI passed' }
 }
 
 # GitHub calls a job it stopped at its time limit cancelled, as it does one that a newer push ended.
 function Test-TimedOut($Run) {
     foreach ($job in Get-BadJobs $Run $Run.attempt) {
-        if ((gh api "repos/{owner}/{repo}/check-runs/$($job.id)/annotations" --jq '.[].message') -match 'maximum execution time') { return $true }
+        if ((Get-FromGitHub "check-runs/$($job.id)/annotations").message -match 'maximum execution time') { return $true }
     }
     $false
 }
