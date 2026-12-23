@@ -96,12 +96,13 @@ export class App {
     });
   }
 
-  async start() {
+  /** `more`: flags of its own for the Electron window. */
+  async start(more = []) {
     const port = await freePort();
     const flags = [`--remote-debugging-port=${port}`, "--mute-audio", "--disable-features=CalculateNativeWinOcclusion"];
     this.spawn(
       { FERESA_NO_FOCUS: "1", FERESA_OFF_SCREEN: "1", WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: flags.join(" ") },
-      this.kind === "electron" ? flags : [],
+      this.kind === "electron" ? [...flags, ...more] : [],
     );
     this.browser = await until("the debugging port", 30_000, () => chromium.connectOverCDP(`http://127.0.0.1:${port}`), 50);
     this.page = await until("the interface", 30_000, async () =>

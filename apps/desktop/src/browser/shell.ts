@@ -76,6 +76,8 @@ export type Screen = { width: number; height: number; density: number };
 export type PageKey = { page: string; code: string; ctrl: boolean; shift: boolean; alt: boolean };
 
 export interface BrowserShell {
+  /** Whose own developer tools the action `devtools` opens. */
+  engine: "Edge" | "Chromium";
   /** Pages are drawn as part of the interface, which can lie over them: they need no holes and no picture. */
   inDocument?: true;
   /** For a remembered or a linked address. */

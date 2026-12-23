@@ -5,6 +5,7 @@ import type { PageAction, PageState } from "../src/browser/shell";
 import { Cdp } from "./cdp";
 import { native } from "./native";
 import type { Commands, Shell } from "./shell";
+import { openChromiumsTools } from "./tools";
 
 export const PARTITION = "persist:pages";
 /** A page that hangs gives no picture. */
@@ -19,8 +20,8 @@ export type Page = {
   cdp: Cdp;
   /** Claude works in it. */
   claude: boolean;
-  /** What Claude's tools keep of it. */
-  work: { turn: number; nextRef: number; pictureScale?: number; release?: () => void };
+  /** What Claude's tools keep of it. `presses`: the key that comes is Claude's. */
+  work: { turn: number; nextRef: number; pictureScale?: number; release?: () => void; presses?: boolean };
   state(): PageState;
   /** Tells the interface how it is now. */
   tell(): void;
@@ -41,6 +42,8 @@ export function guard(preferences: WebPreferences) {
 
 /** The page tabs. The interface makes each as a part of its own document; this drives what is in them. */
 export class Pages {
+  /** What Claude hears of in its next answer, if it works in that page. */
+  toClaude: (page: Page, text: string) => void = () => {};
   private readonly pages = new Map<string, Page>();
 
   constructor(private readonly shell: Shell) {}
@@ -136,13 +139,14 @@ export class Pages {
       return { action: "deny" };
     });
     contents.on("before-input-event", (event, input) => {
-      if (input.type !== "keyDown" || !isFeresas(input)) return;
+      if (input.type !== "keyDown" || page.work.presses || !isFeresas(input)) return;
       event.preventDefault();
       this.shell.emit("feresa://browser/key", { page: id, code: input.code, ctrl: input.control, shift: input.shift, alt: input.alt });
     });
     contents.on("input-event", (_event, input) => {
       if (input.type === "mouseDown") this.shell.emit("feresa://browser/pressed", null);
     });
+    contents.removeAllListeners("-run-dialog" as never);
     contents.once("destroyed", () => this.pages.delete(id));
   }
 
@@ -166,7 +170,7 @@ export class Pages {
       case "stop":
         return contents.stop();
       case "devtools":
-        return contents.openDevTools({ mode: "detach" });
+        return openChromiumsTools(contents, this.shell);
       case "zoom_in":
         zoomed(0.5);
         break;

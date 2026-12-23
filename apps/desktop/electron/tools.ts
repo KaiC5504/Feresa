@@ -1,0 +1,208 @@
+import { BrowserWindow, type Rectangle, screen as screens, type WebContents } from "electron";
+import type { Screen, ToolLevel } from "../src/browser/shell";
+import type { SharedTools } from "./claude/types";
+import type { Page, Pages } from "./pages";
+import type { Commands, Shell } from "./shell";
+import { HEARD, isWanted, METHODS, withoutCookies } from "./toolTalk";
+
+/** Before the browser tells every message it kept once more. */
+const AGAIN = "console.again";
+const CONSOLE = ["Runtime", "Log"];
+/** Enough to look at what a page of the owner's own was sent. */
+const KEEPS = { maxTotalBufferSize: 50 * 1024 * 1024, maxResourceBufferSize: 10 * 1024 * 1024 };
+
+/** What each level listens to. CSS and Overlay need DOM, and an element is picked without the tools. */
+const DOMAINS: Record<ToolLevel, string[]> = {
+  off: [],
+  errors: ["Page", "DOM", "Overlay", ...CONSOLE],
+  all: ["Page", "DOM", "CSS", "Overlay", "Network", ...CONSOLE],
+};
+
+const LOOK_FOR_MOUSE_EVERY = 30;
+
+type PageTools = {
+  level: ToolLevel;
+  /** Ends what `level` listens to. */
+  ends: (() => void)[];
+  screen?: Screen;
+  /** In the window. The interface gives a phone's page an area of the phone's own shape. */
+  area?: Rectangle;
+  /** The screen the page has now, and how much smaller it is drawn. */
+  drawn?: { screen: Screen; scale: number; end(): void };
+  /** The owner's next click there picks an element. */
+  picks: boolean;
+};
+
+/** The developer tools the interface docks beside a page, and the screen it shows as. */
+export class Tools implements SharedTools {
+  private readonly of = new WeakMap<Page, PageTools>();
+  /** The phone's page the owner's mouse is over. */
+  private over: string | undefined;
+  private looking: NodeJS.Timeout | undefined;
+
+  constructor(
+    private readonly shell: Shell,
+    private readonly pages: Pages,
+  ) {}
+
+  private get(id: string): { page: Page; tools: PageTools } | undefined {
+    const page = this.pages.find(id);
+    if (page === undefined) return undefined;
+    let tools = this.of.get(page);
+    if (tools === undefined) {
+      tools = { level: "off", ends: [], picks: false };
+      this.of.set(page, tools);
+    }
+    return { page, tools };
+  }
+
+  private tell(id: string, event: string, told: unknown) {
+    this.shell.emit("feresa://browser/tool", { page: id, event, told });
+  }
+
+  consoleAgain(id: string) {
+    if (this.get(id)?.tools.level !== "off") this.tell(id, AGAIN, {});
+  }
+
+  scaleOf(id: string): number {
+    return this.get(id)?.tools.drawn?.scale ?? 1;
+  }
+
+  private listen(id: string, level: ToolLevel) {
+    const found = this.get(id);
+    if (found === undefined || found.tools.level === level) return;
+    const {
+      page: { cdp },
+      tools,
+    } = found;
+    tools.level = level;
+    // The new ones first, so that what both listen to stays on.
+    const before = tools.ends;
+    tools.ends = DOMAINS[level].map((domain) => cdp.turnOn(domain, domain === "Network" ? KEEPS : {}));
+    if (level !== "off") {
+      tools.ends.push(
+        cdp.on((event, told, session) => {
+          if (session !== undefined || !HEARD.has(event) || !isWanted(level, event, told)) return;
+          this.tell(id, event, event.startsWith("Network.") ? withoutCookies(told) : told);
+        }),
+      );
+    }
+    for (const end of before.reverse()) end();
+    if (level === "off") this.tell(id, AGAIN, {});
+    else void cdp.tellAgain(CONSOLE, () => this.tell(id, AGAIN, {})).catch(() => {});
+  }
+
+  /** Shows the page as on its screen, drawn as large as its area, or as in any window. */
+  private draw(id: string) {
+    const found = this.get(id);
+    if (found === undefined) return;
+    const {
+      page: { cdp },
+      tools,
+    } = found;
+    const { screen, area, drawn } = tools;
+    if (screen === undefined) {
+      if (drawn === undefined) return;
+      tools.drawn = undefined;
+      cdp.tell("Emulation.clearDeviceMetricsOverride");
+      cdp.tell("Emulation.setTouchEmulationEnabled", { enabled: false });
+      this.setMouse(id);
+      return drawn.end();
+    }
+    if (area === undefined) return;
+    const { width, height, density } = screen;
+    const scale = Math.max(Math.min(area.width / width, area.height / height), 0.01);
+    if (drawn?.screen === screen && drawn.scale === scale) return;
+    tools.drawn = { screen, scale, end: drawn?.end ?? cdp.hold() };
+    cdp.tell("Emulation.setDeviceMetricsOverride", {
+      width,
+      height,
+      screenWidth: width,
+      screenHeight: height,
+      deviceScaleFactor: density,
+      mobile: true,
+      scale,
+    });
+    cdp.tell("Emulation.setTouchEmulationEnabled", { enabled: true });
+    this.setMouse(id);
+  }
+
+  /**
+   * Chromium turns the mouse of the whole window into touch, so only while it is over the phone's page.
+   * The interface hears neither that it comes there nor that it leaves.
+   */
+  private setFront(id: string | undefined) {
+    clearInterval(this.looking);
+    const look = () => {
+      if (id !== undefined && this.get(id)?.tools.screen === undefined) clearInterval(this.looking);
+      const [before, now] = [this.over, id !== undefined && this.isMouseOver(id) ? id : undefined];
+      if (before === now) return;
+      this.over = now;
+      for (const page of [before, now]) if (page !== undefined) this.setMouse(page);
+    };
+    look();
+    if (id !== undefined) this.looking = setInterval(look, LOOK_FOR_MOUSE_EVERY);
+  }
+
+  private isMouseOver(id: string): boolean {
+    const area = this.get(id)?.tools.area;
+    const { window } = this.shell;
+    if (area === undefined || window === undefined || window.isDestroyed()) return false;
+    const mouse = screens.getCursorScreenPoint();
+    const at = window.getContentBounds();
+    const [x, y] = [mouse.x - at.x - area.x, mouse.y - at.y - area.y];
+    return x >= 0 && y >= 0 && x < area.width && y < area.height;
+  }
+
+  /**
+   * The owner's mouse touches a phone's page. Not while Claude works there, whose clicks the
+   * browser would never answer, nor to pick an element, which a touch does not.
+   */
+  setMouse(id: string) {
+    const found = this.get(id);
+    if (found === undefined) return;
+    const { page, tools } = found;
+    const enabled = tools.drawn !== undefined && this.over === id && !page.claude && !tools.picks;
+    page.cdp.tell("Emulation.setEmitTouchEventsForMouse", { enabled, configuration: enabled ? "mobile" : "desktop" });
+  }
+
+  readonly commands: Commands = {
+    browser_tools: ({ id, level }: { id: string; level: ToolLevel }) => this.listen(id, level),
+    browser_tool: ({ id, method, params }: { id: string; method: string; params: { mode?: string } }) => {
+      if (!METHODS.has(method)) throw new Error(`${method} is not one of the tools.`);
+      const { page, tools } = this.get(id) ?? { page: this.pages.get(id) };
+      if (method === "Overlay.setInspectMode" && tools !== undefined) {
+        tools.picks = params.mode !== "none";
+        this.setMouse(id);
+      }
+      return page.cdp.send(method, params);
+    },
+    browser_screen: ({ id, screen }: { id: string; screen: Screen | null }) => {
+      const found = this.get(id);
+      if (found === undefined) return;
+      const isReal = screen !== null && screen.width > 0 && screen.height > 0 && screen.density > 0;
+      found.tools.screen = isReal ? screen : undefined;
+      if (!isReal) found.tools.area = undefined;
+      this.draw(id);
+    },
+    /** The phone's page that is in front, if one is, and its area in the interface. */
+    browser_area: ({ id, area }: { id: string | null; area?: Rectangle }) => {
+      const found = id === null ? undefined : this.get(id);
+      if (found !== undefined) {
+        found.tools.area = area;
+        this.draw(found.page.id);
+      }
+      this.setFront(found?.page.id);
+    },
+  };
+}
+
+/** Chromium's own tools, in a window of theirs. They have a line of their own to the page. */
+export function openChromiumsTools(contents: WebContents, { offScreen }: Shell) {
+  if (offScreen && !contents.isDevToolsOpened()) {
+    const window = new BrowserWindow({ x: -20_000, y: 100, show: false, focusable: false });
+    contents.setDevToolsWebContents(window.webContents);
+    contents.once("destroyed", () => window.destroy());
+  }
+  contents.openDevTools({ mode: "detach", activate: !offScreen });
+}

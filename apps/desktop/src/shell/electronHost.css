@@ -17,7 +17,6 @@
   z-index: -1;
   visibility: visible;
   opacity: 0.001;
-  pointer-events: none;
 }
 
 .web-page.is-front {

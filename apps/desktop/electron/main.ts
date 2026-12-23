@@ -9,6 +9,7 @@ import { native } from "./native";
 import { Pages } from "./pages";
 import { type Commands, Shell } from "./shell";
 import { signIns } from "./signIns";
+import { Tools } from "./tools";
 import { updates } from "./updates";
 import { Window } from "./window";
 
@@ -50,7 +51,8 @@ protocol.registerSchemesAsPrivileged([
 
 const window = new Window(shell);
 const pages = new Pages(shell);
-const claude = new Claude(shell, pages);
+const tools = new Tools(shell, pages);
+const claude = new Claude(shell, pages, tools);
 const core = () => native.coreEndpoint(coreExe, false);
 
 const commands: Commands = {
@@ -58,6 +60,7 @@ const commands: Commands = {
   ...files,
   ...window.commands,
   ...pages.commands,
+  ...tools.commands,
   ...claude.commands,
   ...signIns,
   ...updates,
