@@ -169,6 +169,12 @@ async function keysAndHistory(page) {
   has(await page.act("back"), "Went back.", "# Shop");
   has(await page.fails({ tool: "act", action: "click", at: name }), "is not on the page now. Read it again.");
   has(await page.act("scroll"), "Scrolled down, to ");
+  await page.clicks('button "Add"');
+  await page.run("globalThis.isOld = true; addEventListener('beforeunload', (event) => event.preventDefault()); 1");
+  has(await page.act("reload"), "The page warned that something on it is not saved, and was kept open. To leave it all the same, do it again with text yes.");
+  same("a page that was kept", await page.run("globalThis.isOld"), true);
+  has(await page.act("reload", undefined, "yes"), 'got a Yes.', "# Shop");
+  same("a page that was left", await page.run("typeof isOld"), "undefined");
   await page.run("setTimeout(() => out.textContent = 'it is Ready', 900); 1");
   has(await page.act("wait", undefined, "is ready"), '"is ready" is there.');
 }
