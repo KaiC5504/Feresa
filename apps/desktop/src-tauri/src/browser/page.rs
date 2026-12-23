@@ -230,7 +230,9 @@ impl Page {
     pub fn is_at(&self, address: &str) -> bool {
         let shown = Url::parse(&self.source()).ok();
         let next = Url::parse(address).ok();
-        shown.zip(next).is_some_and(|(shown, next)| whole(&shown) == whole(&next))
+        shown
+            .zip(next)
+            .is_some_and(|(shown, next)| whole(&shown) == whole(&next))
     }
 
     pub fn navigation_started(&mut self, navigation: u64) {
@@ -487,13 +489,7 @@ impl Page {
     }
 
     /// True when the owner could not see it until now.
-    pub fn show(
-        &mut self,
-        area: &Rounded,
-        holes: &[Rounded],
-        scale: f64,
-        is_joined: bool,
-    ) -> bool {
+    pub fn show(&mut self, area: &Rounded, holes: &[Rounded], scale: f64, is_joined: bool) -> bool {
         let mut cut = Cut::new(area, holes, scale);
         cut.is_round = self.tools.screen.is_some();
         cut.is_joined = is_joined && !cut.is_round;
@@ -512,7 +508,10 @@ impl Page {
     fn draw_screen(&mut self, area: &Rounded) {
         let wanted = self.tools.screen.map(|screen| {
             let (width, height) = (f64::from(screen.width), f64::from(screen.height));
-            (screen, (area.width / width).min(area.height / height).max(0.01))
+            (
+                screen,
+                (area.width / width).min(area.height / height).max(0.01),
+            )
         });
         if self.tools.drawn != wanted
             && let Some(core) = self.core()

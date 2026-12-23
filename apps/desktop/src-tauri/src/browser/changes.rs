@@ -73,10 +73,7 @@ mod tests {
     #[test]
     fn a_change_counts_once_when_the_file_stands_still() {
         let at = |seconds: u64, size: u64| {
-            Some((
-                SystemTime::UNIX_EPOCH + Duration::from_secs(seconds),
-                size,
-            ))
+            Some((SystemTime::UNIX_EPOCH + Duration::from_secs(seconds), size))
         };
         let look = |stamp| [(PathBuf::from("a.css"), stamp)];
         let mut files = Files::default();
@@ -85,7 +82,10 @@ mod tests {
 
         assert!(!files.have_changed(&look(at(2, 0)), false), "half written");
         assert!(!files.have_changed(&look(at(2, 12)), false));
-        assert!(!files.have_changed(&look(at(2, 12)), true), "the page waits");
+        assert!(
+            !files.have_changed(&look(at(2, 12)), true),
+            "the page waits"
+        );
         assert!(files.have_changed(&look(at(2, 12)), false));
         assert!(!files.have_changed(&look(at(2, 12)), false), "only once");
 

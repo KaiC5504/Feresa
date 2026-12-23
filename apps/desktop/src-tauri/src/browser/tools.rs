@@ -251,10 +251,12 @@ mod tests {
 
     #[test]
     fn only_errors_are_told_until_the_tools_are_open() {
-        let hears =
-            |event: &str, mut told: Value| for_interface(Level::Errors, event, &mut told);
+        let hears = |event: &str, mut told: Value| for_interface(Level::Errors, event, &mut told);
         assert!(hears("Runtime.exceptionThrown", json!({})));
-        assert!(hears("Runtime.consoleAPICalled", json!({ "type": "error" })));
+        assert!(hears(
+            "Runtime.consoleAPICalled",
+            json!({ "type": "error" })
+        ));
         assert!(!hears("Runtime.consoleAPICalled", json!({ "type": "log" })));
         assert!(hears(
             "Log.entryAdded",

@@ -38,7 +38,11 @@ pub fn beside_a_page(real: &Real) {
     step("errors are told from the page's start, and nothing else until the tools are open");
     real.open("tools", &real.web("localhost", "/shop"));
     real.place(Some("tools"), area);
-    real.run("tools", "console.error('went wrong'); console.log('fine')", false);
+    real.run(
+        "tools",
+        "console.error('went wrong'); console.log('fine')",
+        false,
+    );
     set_level(real, Level::Errors);
     let errors = real.wait("the error", || {
         Some(heard(real, "Runtime.consoleAPICalled")).filter(|all| !all.is_empty())
@@ -53,7 +57,11 @@ pub fn beside_a_page(real: &Real) {
         (heard(real, "Runtime.consoleAPICalled").len() == 4).then_some(())
     });
     real.run("tools", "document.cookie = 'plain=told-nobody'", false);
-    real.run("tools", "fetch('/echo').then((answer) => answer.text())", false);
+    real.run(
+        "tools",
+        "fetch('/echo').then((answer) => answer.text())",
+        false,
+    );
     let echo = real.wait("the request's answer", || {
         let all = heard(real, "Network.responseReceived");
         all.into_iter()
@@ -82,7 +90,11 @@ pub fn beside_a_page(real: &Real) {
     step("Claude's own log leaves the owner's tools listening");
     let log = serde_json::from_value(json!({ "tool": "log" })).unwrap();
     let app = real.app.clone();
-    let log = block_on(super::super::claude::browser_use(app.clone(), "tools".into(), log));
+    let log = block_on(super::super::claude::browser_use(
+        app.clone(),
+        "tools".into(),
+        log,
+    ));
     let log = serde_json::to_value(log.unwrap()).unwrap();
     assert!(log["text"].as_str().unwrap().contains("went wrong"));
     super::super::claude::browser_rest(app, "tools".into());
@@ -101,7 +113,8 @@ pub fn beside_a_page(real: &Real) {
     for kind in ["mouseMoved", "mousePressed", "mouseReleased"] {
         let button = if kind == "mouseMoved" { "none" } else { "left" };
         let at = json!({ "type": kind, "x": 60, "y": 40, "button": button, "clickCount": 1 });
-        real.cdp(Some("tools"), "Input.dispatchMouseEvent", at).unwrap();
+        real.cdp(Some("tools"), "Input.dispatchMouseEvent", at)
+            .unwrap();
         thread::sleep(Duration::from_millis(100));
     }
     let picked = real.wait("the element", || {
@@ -126,7 +139,10 @@ pub fn beside_a_page(real: &Real) {
     let screen = "[screen.width, screen.height, devicePixelRatio, matchMedia('(pointer: coarse)').matches, 'ontouchstart' in window].join()";
     real.wait("the phone's screen", || {
         let now = real.run("tools", screen, false);
-        now.as_str().unwrap().starts_with("390,844,3,true,").then_some(())
+        now.as_str()
+            .unwrap()
+            .starts_with("390,844,3,true,")
+            .then_some(())
     });
     real.open("tools", &real.web("feresa-test.localhost", "/long"));
     assert_eq!(real.run("tools", screen, false), "390,844,3,true,true");
@@ -142,7 +158,11 @@ pub fn beside_a_page(real: &Real) {
     fs::write(&page, "<!doctype html><title>One</title><link rel=stylesheet href=changing.css><div style='height:4000px'>").unwrap();
     fs::write(real.site.join("changing.css"), "body{--is:one}").unwrap();
     real.open("tools", &real.file("changing.html"));
-    real.run("tools", "scrollTo(0, 1200); globalThis.before = true", false);
+    real.run(
+        "tools",
+        "scrollTo(0, 1200); globalThis.before = true",
+        false,
+    );
     fs::write(real.site.join("changing.css"), "body{--is:second}").unwrap();
     let style = "document.body && getComputedStyle(document.body).getPropertyValue('--is')";
     let started = Instant::now();
@@ -153,7 +173,11 @@ pub fn beside_a_page(real: &Real) {
     real.wait("the place it was at", || {
         (real.run("tools", "scrollY", false) == 1200).then_some(())
     });
-    fs::write(&page, "<!doctype html><title>Two</title><input id=field><div style='height:4000px'>").unwrap();
+    fs::write(
+        &page,
+        "<!doctype html><title>Two</title><input id=field><div style='height:4000px'>",
+    )
+    .unwrap();
     real.until("tools", "changed", |state| {
         state["title"] == "Two" && state["loading"] == false
     });

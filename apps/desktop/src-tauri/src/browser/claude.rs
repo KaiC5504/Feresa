@@ -817,7 +817,12 @@ impl Hand {
             reply.send(is_open);
         });
         let is_open = is_open.await?;
-        for method in ["Runtime.disable", "Log.disable", "Runtime.enable", "Log.enable"] {
+        for method in [
+            "Runtime.disable",
+            "Log.disable",
+            "Runtime.enable",
+            "Log.enable",
+        ] {
             self.cdp(method, json!({})).await?;
         }
         let earlier = self.hand("requests()".into()).await.unwrap_or_default();
