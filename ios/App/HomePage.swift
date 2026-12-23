@@ -5,6 +5,8 @@ import SwiftUI
 struct HomePage: View {
     @Environment(Model.self) private var model
     @State private var allQuiet = false
+    /// The sections whose titles have scrolled up to the bar.
+    @State private var passed: Set<String> = []
     private static let quietShown = 8
 
     private enum Entry: Identifiable {
@@ -47,16 +49,59 @@ struct HomePage: View {
     }
 
     var body: some View {
+        let entries = entries
+        let titles = entries.compactMap { if case .title(let text, _) = $0 { text } else { nil } }
+        // With nothing above it, the first title is the bar's from the start.
+        let first = model.away ? nil : titles.first
+        let current = titles.last { passed.contains($0) } ?? first
+        VStack(spacing: 0) {
+            header
+            list(entries, first: first)
+                .mask {
+                    VStack(spacing: 0) {
+                        Color.clear.frame(height: current == nil ? 0 : 28)
+                        LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                            .frame(height: current == nil ? 8 : 16)
+                        Color.black
+                    }
+                    .ignoresSafeArea(edges: .bottom)
+                }
+                .overlay(alignment: .topLeading) {
+                    if let current {
+                        SectionBar(titles: titles, current: current, count: count(current, in: entries))
+                            .padding(.init(top: SectionBar.top, leading: 20, bottom: 0, trailing: 20))
+                            .transition(.opacity)
+                    }
+                }
+                .animation(.glide, value: current == nil)
+        }
+        .background(alignment: .top) { Sky().padding(.top, -62) }
+        .background(Color.page)
+        .toolbar(.hidden, for: .navigationBar)
+    }
+
+    private func count(_ title: String, in entries: [Entry]) -> Int {
+        for case .title(title, let count) in entries where title == "Working" { return count }
+        return 0
+    }
+
+    private func list(_ entries: [Entry], first: String?) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                header
                 if model.away { AwayCard().transition(.scale(scale: 0.86).combined(with: .opacity)) }
                 if entries.isEmpty { nothing }
                 ForEach(entries) { entry in
                     switch entry {
                     case .title(let text, let count):
                         SectionTitle(text: text, count: text == "Working" ? count : 0)
-                            .padding(.init(top: 20, leading: 20, bottom: 6, trailing: 20))
+                            .visualEffect { title, place in
+                                title.opacity((place.frame(in: .named("list")).minY - 18) / 22)
+                            }
+                            .opacity(text == first ? 0 : 1)
+                            .onGeometryChange(for: Bool.self) { $0.frame(in: .named("list")).minY < 22 } action: { up in
+                                if up { passed.insert(text) } else { passed.remove(text) }
+                            }
+                            .padding(.init(top: text == first ? SectionBar.top : 20, leading: 20, bottom: 6, trailing: 20))
                     case .project(let name):
                         Text(name).type(14, .medium).foregroundStyle(Color.text3)
                             .accessibilityAddTraits(.isHeader)
@@ -73,11 +118,9 @@ struct HomePage: View {
                 }
             }
             .padding(.bottom, 40)
-            .background(alignment: .top) { Sky().padding(.top, -62) }
         }
+        .coordinateSpace(.named("list"))
         .scrollIndicators(.hidden)
-        .background(Color.page)
-        .toolbar(.hidden, for: .navigationBar)
     }
 
     private var header: some View {
@@ -105,6 +148,63 @@ struct HomePage: View {
         .frame(maxWidth: .infinity)
         .padding(.init(top: 150, leading: 40, bottom: 0, trailing: 40))
     }
+}
+
+/// The section being read, over the list. Its word rolls into the next one's as that section comes up.
+private struct SectionBar: View {
+    static let top: CGFloat = 8
+    let titles: [String]
+    let current: String
+    let count: Int
+
+    var body: some View {
+        HStack(spacing: 9) {
+            RollingWord(words: titles.map { $0.uppercased() }, word: current.uppercased())
+                .type(13, .semibold)
+            if count > 1 { CountPill(count: count).transition(.scale(scale: 0.6).combined(with: .opacity)) }
+        }
+        .foregroundStyle(Color.text2)
+        .animation(.glide, value: current)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(current)
+        .accessibilityIdentifier("section")
+        .accessibilityAddTraits(.isHeader)
+        .allowsHitTesting(false)
+    }
+}
+
+/// Each letter is a wheel with that letter of every word on it, so a later word comes from below and an earlier
+/// one from above. The wheels turn one after the other.
+private struct RollingWord: View {
+    let words: [String]
+    let word: String
+    @ScaledMetric(relativeTo: .footnote) private var line: CGFloat = 20
+    @Environment(\.accessibilityReduceMotion) private var still
+
+    var body: some View {
+        let letters = words.map { word in word.map { String($0) } }
+        let at = words.firstIndex(of: word) ?? 0
+        let slots = letters.map(\.count).max() ?? 0
+        HStack(spacing: 0) {
+            ForEach(0..<slots, id: \.self) { slot in
+                Text(letter(slot, of: letters[at]))
+                    .hidden()
+                    .frame(height: line)
+                    .overlay(alignment: .leading) {
+                        ZStack(alignment: .leading) {
+                            ForEach(Array(words.enumerated()), id: \.element) { i, _ in
+                                Text(letter(slot, of: letters[i])).fixedSize().offset(y: CGFloat(i - at) * line)
+                            }
+                        }
+                    }
+                    .mask { Rectangle().padding(.horizontal, -3) }
+                    .animation(still ? nil : .glide.delay(Double(slot) * min(0.03, 0.24 / Double(slots))), value: word)
+            }
+        }
+        .tracking(0.8)
+    }
+
+    private func letter(_ slot: Int, of word: [String]) -> String { slot < word.count ? word[slot] : "" }
 }
 
 private struct AwayCard: View {

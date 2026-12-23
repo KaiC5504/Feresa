@@ -86,6 +86,7 @@ SwiftUI in `ios/` (an XcodeGen project), over a Rust library, `crates/phone`, th
 
 - `python scripts/mac.py sim [screen ...]` builds it on the Mac and leaves pictures of its screens, with made-up content, in `ios/build/`. `phone` installs the development app on the iPhone, `build` does the same without installing, `stop` shuts the simulator down.
 - `mac.py sim --chats [N]` opens long made-up chats N times each (saved, late, streaming, from a notification) and fails when one does not stand at its end, or moves while older rows load.
+- `mac.py sim --home` scrolls Home to its end and back, checks that its title stays and that the section's name follows, and films it (`ios/build/home.mp4`).
 - The development app is `com.kaichuan.feresa.dev`, beside the daily one, with a pairing of its own. Its three profiles are on the Mac; no key, team or device id is in the repo.
 - A PC with no paired phone opens no link, looks nothing up and may sleep. `FERESA_PHONE_NET=local` keeps a debug core's link on this PC, and `off` closes it.
 - Notifications need the owner's Apple push key (`.p8`), chosen on the Phone page. It is kept in `phone.keys` in the data folder with the link's own keys, readable only by this Windows account.

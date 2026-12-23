@@ -48,7 +48,7 @@ final class ChatCheck: XCTestCase {
             var faults: [String] = []
             for round in 1...3 {
                 try launch(chat: name)
-                XCTAssert(app.navigationBars.firstMatch.waitForExistence(timeout: 20), "the chat did not open")
+                XCTAssert(app.buttons["Back"].firstMatch.waitForExistence(timeout: 20), "the chat did not open")
                 sleep(1)
                 if let fault = try fault("told-" + name, round) { faults.append(fault) }
             }
@@ -137,7 +137,7 @@ final class ChatCheck: XCTestCase {
 
     @MainActor
     private func back() {
-        app.navigationBars.buttons.firstMatch.tap()
+        app.buttons["Back"].firstMatch.tap()
         XCTAssert(row("late-0").waitForExistence(timeout: 10), "Home did not come back")
     }
 

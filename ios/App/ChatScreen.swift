@@ -191,42 +191,6 @@ private struct LinkLine: View {
     }
 }
 
-extension View {
-    /// The chat's title at the left, beside the system's own back button so that its swipe keeps working.
-    func chatBar(title: String, project: String, mark: StatusMark.Kind?, open: (() -> Void)? = nil) -> some View {
-        navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button { open?() } label: {
-                        VStack(alignment: .leading, spacing: 0) {
-                            HStack(spacing: 5) {
-                                Text(title).type(17, .semibold)
-                                if open != nil {
-                                    Image(systemName: "chevron.down").type(11, .semibold).foregroundStyle(Color.text3)
-                                }
-                            }
-                            Text(project).type(13.5).foregroundStyle(Color.text3)
-                        }
-                        .lineLimit(1)
-                        .frame(maxWidth: 250, alignment: .leading)
-                        .fixedSize()
-                        .contentShape(.rect)
-                    }
-                    .buttonStyle(.plain)
-                    .allowsHitTesting(open != nil)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityAddTraits(open == nil ? .isHeader : [.isHeader, .isButton])
-                    .accessibilityHint(open == nil ? "" : "Steps, changed files and settings")
-                }
-                .sharedBackgroundVisibility(.hidden)
-                ToolbarItem(placement: .topBarTrailing) {
-                    if let mark { StatusMark(kind: mark) }
-                }
-                .sharedBackgroundVisibility(.hidden)
-            }
-    }
-}
-
 private struct RowView: View, Equatable {
     let row: Row
     let thread: String

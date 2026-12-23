@@ -5,6 +5,7 @@
     mac.py sim --pair CODE    the debug app against a PC by the text of its code: pairs, allows the first command that
                               waits and opens its chat
     mac.py sim --chats [N]    opens long chats that arrive late N times each, and checks that they stand at their end
+    mac.py sim --home         scrolls Home, checks that its title stays and films it (home.mp4)
     mac.py phone              the development app, installed on the iPhone
     mac.py build              the same without installing it
     mac.py stop               shut the simulator down
@@ -139,10 +140,10 @@ check() {
   if nice -n 10 xcodebuild -project Feresa.xcodeproj -scheme Feresa -destination "id=$udid" \
       -derivedDataPath "$HERE/DerivedData" -only-testing:"FeresaCheck/$name" CODE_SIGNING_ALLOWED=NO \
       COMPILER_INDEX_STORE_ENABLE=NO test > "$LOGS/check.log" 2>&1; then
-    grep -E "^CHATS " "$LOGS/check.log" || true
+    grep -E "^(CHATS|HOME) " "$LOGS/check.log" || true
     echo "$passed"
   else
-    grep -E "^CHATS " "$LOGS/check.log" || true
+    grep -E "^(CHATS|HOME) " "$LOGS/check.log" || true
     grep -E "error:" "$LOGS/check.log" | sort -u | sed "s|$PWD/||" | head -20 || true
     echo "the check failed"
     exit __CHECK_FAILED__
@@ -161,6 +162,13 @@ CHATS = CHECK + r"""
 export TEST_RUNNER_ROUNDS=__ROUNDS__
 : > "$HERE/shots/times.txt"
 check ChatCheck "every chat stood at its end"
+"""
+
+HOME_PAGE = CHECK + r"""
+xcrun simctl io "$udid" recordVideo --codec h264 --force "$HERE/shots/home.mp4" > /dev/null 2>&1 &
+film=$!
+trap 'kill -INT $film 2>/dev/null; wait $film || true' EXIT
+check HomeCheck "the title stood still and the section's name followed"
 """
 
 STOP = r"""
@@ -206,6 +214,7 @@ def main() -> None:
     sim.add_argument("--text-size", default="large", help="a simctl content size, such as accessibility-large")
     sim.add_argument("--pair", metavar="CODE")
     sim.add_argument("--chats", metavar="N", type=int, nargs="?", const=5)
+    sim.add_argument("--home", action="store_true")
     commands.add_parser("phone")
     commands.add_parser("build")
     commands.add_parser("stop")
@@ -229,6 +238,8 @@ def main() -> None:
         steps = PAIR.replace("__CODE__", shlex.quote(args.pair))
     elif args.chats:
         steps = CHATS.replace("__ROUNDS__", str(args.chats))
+    elif args.home:
+        steps = HOME_PAGE
     else:
         # The first start of a new build takes the longest.
         steps = "open_app -Screen home\nsleep 10\n"
