@@ -26,6 +26,7 @@ const CHROME: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\chrom
 /// Another copy may still be going in.
 const FREE_WITHIN_MS: u32 = 10_000;
 const NOT_OPEN: &str = "Open Feresa, then press again.";
+const BUSY: &str = "Feresa is still copying. Press again in a moment.";
 const CUT_OFF: &str = "Feresa did not finish the copy. Press again.";
 
 /// The extension Chrome starts this program for, which it names first.
@@ -47,12 +48,13 @@ pub fn run(extension: &str) -> Result<(), &'static str> {
         .map_err(|_| "Chrome's message did not come through.")
 }
 
-/// Fails only when Chrome's side is cut off, and then nothing was passed on.
+/// A message that is cut off is not passed on.
 pub(super) fn pass(from: &mut impl Read, to: &mut impl Write, pipe: &str) -> io::Result<()> {
     let mut message = read_message(from)?;
     let sealed = cookies::seal(&message);
     cookies::wipe(&mut message);
     let reply = match open(pipe) {
+        Err(err) if is_busy(&err) => refused(BUSY),
         Err(_) => refused(NOT_OPEN),
         Ok(mut window) => write_message(&mut window, &sealed?)
             .and_then(|()| read_message(&mut window))
@@ -75,7 +77,7 @@ fn open(pipe: &str) -> io::Result<File> {
             .security_qos_flags(SECURITY_IDENTIFICATION)
             .open(pipe);
         match opened {
-            Err(err) if err.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) => {
+            Err(err) if is_busy(&err) => {
                 // SAFETY: the name is NUL-terminated and outlives the call.
                 if unsafe { WaitNamedPipeW(name.as_ptr(), FREE_WITHIN_MS) } == 0 {
                     return Err(err);
@@ -84,6 +86,10 @@ fn open(pipe: &str) -> io::Result<File> {
             opened => return opened,
         }
     }
+}
+
+fn is_busy(err: &io::Error) -> bool {
+    err.raw_os_error() == Some(ERROR_PIPE_BUSY as i32)
 }
 
 fn is_started_by_chrome() -> bool {

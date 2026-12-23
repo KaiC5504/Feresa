@@ -129,7 +129,7 @@ fn a_program_that_is_not_feresas_is_turned_away() {
     let window = thread::spawn(move || desk.take(&other, |_| panic!("it was let in")));
     let reply = passed(&pipe, &message(&[listed(json!({}))]));
     assert!(matches!(reply, Reply::Refused(_)), "{reply:?}");
-    assert!(window.join().unwrap().is_err());
+    window.join().unwrap().unwrap();
 }
 
 #[test]
@@ -170,6 +170,25 @@ fn a_cut_off_or_broken_message_changes_nothing_and_the_next_one_works() {
     );
     window.join().unwrap();
     assert_eq!(came.iter().collect::<Vec<_>>(), [1]);
+}
+
+#[test]
+fn a_caller_gone_before_the_window_looks_does_not_block_the_next() {
+    let (_dir, pipe) = scratch();
+    let mut desk = Desk::open(&pipe).unwrap();
+    drop(
+        fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&pipe)
+            .unwrap(),
+    );
+    let me = env::current_exe().unwrap();
+    desk.take(&me, |_| panic!("nobody asked")).unwrap();
+    let window = thread::spawn(move || desk.take(&me, all_came));
+    let reply = passed(&pipe, &message(&[listed(json!({}))]));
+    assert_eq!(reply, Reply::Copied(Copied { came: 1, missed: 0 }));
+    window.join().unwrap().unwrap();
 }
 
 #[test]

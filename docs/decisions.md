@@ -316,10 +316,10 @@ The owner checks dev servers, local pages and some everyday sites without leavin
 
 **The look**, picked from two rounds of samples:
 
-- **The tab**: the page fills the island under one row with Back, Forward, Reload (Stop while loading), the address, the bookmark star, Send to chat, Screen size, Developer tools and a menu: Find, Zoom, History, Bookmarks, Downloads, Open file, Clear cookies, Developer tools. Its bottom corners follow the island's.
+- **The tab**: the page fills the island under one row with Back, Forward, Reload (Stop while loading), the address, the bookmark star, Send to chat, Screen size, Developer tools and a menu: Find, Zoom, History, Bookmarks, Downloads, Open file, Cookies from Chrome, Clear cookies, Developer tools. Its bottom corners follow the island's.
 - **New page, "Your work first"**: "On this PC" on top, up to three cards of the owner's own pages (this PC's servers and HTML files), each with a picture of the page; under them Bookmarks and Recent sites, up to eight each. The address row has the focus, and there is no second box.
 - **History, Bookmarks and Downloads, a small pop-up** at the menu button, over the page, with a search and the newest first.
-- **Questions, downloads and Find, a card in the top right corner**. The page does not move. What is sent to the chat is on top, then Find, then questions, then downloads, three of each at most. A card takes no press for half a second after it comes or moves, so a click meant for something else answers nothing. A finished download's card goes after 6 s.
+- **Questions, downloads and Find, a card in the top right corner**. The page does not move. What is sent to the chat is on top, then Find, then what came from Chrome, then questions, then downloads, three of the last two at most. A card takes no press for half a second after it comes or moves, so a click meant for something else answers nothing. A finished download's card goes after 6 s.
 
 **Behaviour**:
 
@@ -366,7 +366,7 @@ The owner checks dev servers, local pages and some everyday sites without leavin
 - **Our own extension**, loaded once by the owner: "Cookies from Chrome" in the browser's menu shows the three steps in one dialog, with the folder to load. Feresa keeps that folder (`chrome-extension` in the data folder) up to date.
 - **The press starts the copy at once**, with no question first. Chrome's small window shows how many came over and how many did not, and that signing out in one browser can sign out the other. Feresa shows the counts as well, in a card on the page that waits until the owner is back in Feresa and goes after 6 s.
 - **Chrome's cookie wins** over the same one in Feresa. Cookies only Feresa has stay.
-- **Only Chrome, and only for that extension, can start a copy.** Chrome starts the installed `feresa.exe` (native messaging), which looks at who started it and passes the cookies, encrypted for the owner's Windows account, to the window through a pipe that takes that program alone. Nothing listens on a port. Claude has no tool for it. A message that is cut off or broken changes nothing, and with Feresa closed the extension says to open it.
+- **Only Chrome, and only for that extension, can start a copy.** Chrome starts the installed `feresa.exe` (native messaging), which looks at who started it and passes the cookies, encrypted for the owner's Windows account, to the window through a pipe that takes that program alone. Nothing listens on a port. Claude has no tool for it, and the extension's page opened any other way than by the press copies nothing. A message that is cut off or broken changes nothing, and with Feresa closed the extension says to open it.
 - **Limits**: only Chrome, not its Incognito windows, and a site that ties a sign-in to Chrome itself still asks to sign in.
 
 **Downloads**: "make sure to use the good speed", like the downloaders "where they speed up downloads". They go to the Downloads folder without a question and never over another file; the card and the list have the progress, the speed, Pause, Resume, Cancel, Open and Show in folder.

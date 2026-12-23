@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::time::Duration;
 
@@ -20,13 +21,16 @@ const IN_WITHIN: Duration = Duration::from_secs(60);
 const NO_ANSWER: &str = "Feresa's browser did not answer. Press again.";
 
 struct Copy {
+    /// One that took too long must not be answered with the next one's.
+    id: u32,
     cookies: Vec<Cookie>,
     told: Sender<Reply>,
 }
 
 static COPY: Mutex<Option<Copy>> = Mutex::new(None);
+static NEXT: AtomicU32 = AtomicU32::new(1);
 
-/// Waits for Chrome's extension from now on: `chrome/cookies` says that there are some to take.
+/// Waits for Chrome's extension from now on: `chrome/cookies` gives the number of a copy to take.
 /// `program` is the installed `feresa.exe`, which Chrome starts.
 #[napi]
 pub fn from_chrome_listen(program: String) {
@@ -37,8 +41,9 @@ pub fn from_chrome_listen(program: String) {
     }
     desk::serve(pipe_name(&data), program, |cookies| {
         let (told, reply) = channel();
-        *COPY.lock().unwrap() = Some(Copy { cookies, told });
-        emit("chrome/cookies", ());
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        *COPY.lock().unwrap() = Some(Copy { id, cookies, told });
+        emit("chrome/cookies", id);
         reply.recv_timeout(IN_WITHIN).unwrap_or_else(|_| {
             COPY.lock().unwrap().take();
             Reply::Refused(NO_ANSWER.into())
@@ -60,9 +65,10 @@ pub async fn from_chrome_set_up(program: String) -> Result<String> {
 
 /// What `Network.setCookie` takes for each.
 #[napi]
-pub fn from_chrome_cookies() -> Vec<Value> {
+pub fn from_chrome_cookies(id: u32) -> Vec<Value> {
     let copy = COPY.lock().unwrap();
-    let cookies = copy.iter().flat_map(|copy| &copy.cookies);
+    let copy = copy.iter().filter(|copy| copy.id == id);
+    let cookies = copy.flat_map(|copy| &copy.cookies);
     cookies
         .filter(|cookie| !cookies::is_nameless(cookie))
         .map(cookies::set_params)
@@ -72,8 +78,9 @@ pub fn from_chrome_cookies() -> Vec<Value> {
 /// Tells Chrome's extension what an answer of `Network.getAllCookies` has of them now, or without
 /// one that they could not be put in. Gives the same counts.
 #[napi]
-pub fn from_chrome_done(answer: Option<Value>) -> Option<Value> {
-    let Copy { cookies, told } = COPY.lock().unwrap().take()?;
+pub fn from_chrome_done(id: u32, answer: Option<Value>) -> Option<Value> {
+    let copy = COPY.lock().unwrap().take_if(|copy| copy.id == id)?;
+    let Copy { cookies, told, .. } = copy;
     let came = answer.and_then(|answer| cookies::arrived(&cookies, &answer).ok());
     let Some(came) = came else {
         let _ = told.send(Reply::Refused(NO_ANSWER.into()));

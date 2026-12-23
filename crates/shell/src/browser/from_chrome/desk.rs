@@ -8,7 +8,7 @@ use std::ptr;
 use std::thread;
 use std::time::Duration;
 
-use windows_sys::Win32::Foundation::{ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{ERROR_NO_DATA, ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX};
 use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId,
@@ -50,6 +50,7 @@ impl Desk {
     }
 
     /// Takes the next caller. Only `program`, the `feresa.exe` that Chrome starts, gets an answer.
+    /// One that goes, or is turned away, changed nothing; an error is the pipe's own.
     pub fn take(
         &mut self,
         program: &Path,
@@ -59,14 +60,20 @@ impl Desk {
         // SAFETY: the pipe is open for the call, which waits as no overlapped structure is given.
         if unsafe { ConnectNamedPipe(pipe, ptr::null_mut()) } == 0 {
             let err = io::Error::last_os_error();
-            if err.raw_os_error() != Some(ERROR_PIPE_CONNECTED as i32) {
+            // `ERROR_NO_DATA`: it came and went before this looked, and still has to be let go.
+            if ![ERROR_PIPE_CONNECTED, ERROR_NO_DATA]
+                .map(|code| Some(code as i32))
+                .contains(&err.raw_os_error())
+            {
                 return Err(err);
             }
         }
-        let answered = self.answer(program, import);
+        let _ = self.answer(program, import);
         // SAFETY: the pipe is open for the call.
-        unsafe { DisconnectNamedPipe(pipe) };
-        answered
+        match unsafe { DisconnectNamedPipe(pipe) } {
+            0 => Err(io::Error::last_os_error()),
+            _ => Ok(()),
+        }
     }
 
     fn answer(
@@ -103,10 +110,7 @@ pub fn serve(
     thread::spawn(move || {
         loop {
             if let Ok(mut desk) = Desk::open(&pipe) {
-                loop {
-                    // One that was cut off or turned away changed nothing.
-                    let _ = desk.take(program.as_ref(), &import);
-                }
+                while desk.take(program.as_ref(), &import).is_ok() {}
             }
             thread::sleep(TRY_EVERY);
         }

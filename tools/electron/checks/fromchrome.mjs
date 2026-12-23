@@ -69,12 +69,13 @@ function startChrome(profile, env) {
   return {
     send,
     async open(url) {
-      const { targetId } = await send("Target.createTarget", { url });
+      return this.at((await send("Target.createTarget", { url })).targetId);
+    },
+    async at(targetId) {
       const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
       return {
-        value: async (expression) => (await send("Runtime.evaluate", { expression, returnByValue: true }, sessionId)).result.value,
+        value: async (expression) => (await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true, userGesture: true }, sessionId)).result.value,
         picture: async (path) => {
-          await send("Emulation.setDeviceMetricsOverride", { width: 290, height: 220, deviceScaleFactor: 2, mobile: false }, sessionId);
           writeFileSync(path, Buffer.from((await send("Page.captureScreenshot", {}, sessionId)).data, "base64"));
         },
         close: () => send("Target.closeTarget", { targetId }),
@@ -141,12 +142,23 @@ export default async function check(says) {
         const there = (await chrome.send("Storage.getCookies")).cookies.map(({ name }) => name).sort().join(" ");
         expect("Chrome itself has", there, "__Host-f a-deep b-dated c-lax d-strict e-none g-plain p-framed");
 
-        /** What the extension's small window says in the end. */
+        /** What the button's window says in the end, opened from a tab that must copy nothing by itself. */
         const press = async (extension = EXTENSION, picture = undefined) => {
-          const popup = await chrome.open(`${extension}popup.html`);
-          const said = await until("an answer in Chrome", 30_000, () => popup.value(`document.getElementById("track")?.hidden && document.getElementById("says").textContent`), 50);
+          const answer = (page) => until("an answer in Chrome", 30_000, () => page.value(`document.getElementById("track")?.hidden && document.getElementById("says").textContent`), 50);
+          const windows = async () => (await chrome.send("Target.getTargets")).targetInfos.filter(({ url }) => url === `${extension}popup.html`).map(({ targetId }) => targetId);
+          const tab = await chrome.open(`${extension}popup.html`);
+          expect("in a tab the extension says", await answer(tab), "Press Feresa's fin in Chrome's toolbar to copy your cookies.");
+          const before = await windows();
+          await tab.value("chrome.action.openPopup()");
+          const [id] = await until("the button's window", 10_000, async () => {
+            const opened = (await windows()).filter((id) => !before.includes(id));
+            return opened.length > 0 && opened;
+          }, 50);
+          const popup = await chrome.at(id);
+          const said = await answer(popup);
           if (picture) await popup.picture(join(target, picture));
           await popup.close();
+          await tab.close();
           return said;
         };
 
@@ -164,7 +176,11 @@ export default async function check(says) {
         const byHand = spawnSync(program, [EXTENSION], { input: Buffer.concat([length, message]), env: { ...process.env, FERESA_DATA_DIR: app.layout.dataDir }, encoding: "utf8" });
         expect("started by another program it says", `${byHand.status} ${byHand.stdout}${byHand.stderr.trim()}`, "1 Only Chrome can start this.");
         if (!(await sentTo(SITE, "/untouched")).includes(kept)) fail(`a refused copy changed something: ${sent[`${SITE}/untouched`]}`);
-        says("another extension and another program are turned away, and nothing changes");
+        const tab = await chrome.open(`${EXTENSION}popup.html`);
+        await until("the page in a tab", 10_000, () => tab.value(`document.getElementById("track")?.hidden`), 50);
+        await tab.close();
+        if (!(await sentTo(SITE, "/untouched")).includes(kept)) fail(`the page in a tab changed something: ${sent[`${SITE}/untouched`]}`);
+        says("another extension, another program and the page in a tab are turned away, and nothing changes");
 
         // No site can give Chrome a cookie that Feresa's browser refuses, so the extension adds one.
         const popup = join(folder, "popup.js");

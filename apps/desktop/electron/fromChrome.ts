@@ -8,8 +8,9 @@ import { installDir } from "./updates";
 interface Copies {
   fromChromeListen(program: string): void;
   fromChromeSetUp(program: string): Promise<string>;
-  fromChromeCookies(): object[];
-  fromChromeDone(answer: object | null): { came: number; missed: number } | null;
+  fromChromeCookies(copy: number): object[];
+  /** Null for a copy that failed or took too long. */
+  fromChromeDone(copy: number, answer: object | null): { came: number; missed: number } | null;
 }
 
 const copies = nativeAs<Copies>();
@@ -26,7 +27,7 @@ export class FromChrome {
     private readonly signIns: SignIns,
   ) {
     if (program === undefined) return;
-    shell.on("chrome/cookies", () => void this.take());
+    shell.on<number>("chrome/cookies", (copy) => void this.take(copy));
     copies.fromChromeListen(program);
   }
 
@@ -43,9 +44,9 @@ export class FromChrome {
     this.copied = undefined;
   }
 
-  private async take() {
-    const answer = await this.signIns.putIn(() => copies.fromChromeCookies()).catch(() => null);
-    const copied = copies.fromChromeDone(answer);
+  private async take(copy: number) {
+    const answer = await this.signIns.putIn(() => copies.fromChromeCookies(copy)).catch(() => null);
+    const copied = copies.fromChromeDone(copy, answer);
     if (copied === null) return;
     const { window } = this.shell;
     this.copied = copied;

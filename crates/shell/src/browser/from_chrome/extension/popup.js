@@ -23,4 +23,8 @@ async function copy() {
   return chrome.runtime.sendNativeMessage(PROGRAM, { cookies });
 }
 
-copy().then(tell, () => tell({ refused: "Chrome could not reach Feresa. In Feresa, open a browser page and pick Cookies from Chrome in its menu, then press again." }));
+// Any program can have Chrome show this page in a tab; only the owner's press opens it as the button's own window.
+const isPressed = chrome.extension.getViews({ type: "popup" }).includes(window);
+
+if (!isPressed) tell({ refused: "Press Feresa's fin in Chrome's toolbar to copy your cookies." });
+else copy().then(tell, () => tell({ refused: "Chrome could not reach Feresa. In Feresa, open a browser page and pick Cookies from Chrome in its menu, then press again." }));
