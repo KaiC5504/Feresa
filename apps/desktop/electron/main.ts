@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { basename, extname, join, normalize, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { app, ipcMain, type IpcMainInvokeEvent, protocol } from "electron";
+import { app, ipcMain, type IpcMainInvokeEvent, protocol, session } from "electron";
 import { Claude } from "./claude";
 import { files } from "./files";
 import { moveIn } from "./moved";
@@ -21,7 +21,8 @@ const EMPTY = "/empty";
 const PAGE = join(__dirname, "page");
 /** What is still to be saved gets this long when the program ends. */
 const ENDS_WITHIN = 5_000;
-const GONE_WITHIN = 3_000;
+/** Chromium now and then takes seconds to end, and in an update the screen stands still meanwhile. */
+const GONE_WITHIN = 1_000;
 
 const POLICY = [
   "default-src 'self'",
@@ -65,10 +66,7 @@ const claude = new Claude(shell, pages, tools);
 const core = () => native.coreEndpoint(coreExe, afterUpdate);
 
 const commands: Commands = {
-  core_endpoint: () => {
-    if (updates.isLeaving) throw new Error("Feresa is updating.");
-    return core();
-  },
+  core_endpoint: core,
   ...files,
   ...window.commands,
   ...toasts(shell, window),
@@ -115,7 +113,8 @@ async function serve(request: Request): Promise<Response> {
   }
 }
 
-/** A program that hangs while it ends would keep its data from the next one. */
+// Chromium writes these a few seconds late, and may not get those.
+shell.beforeExit(() => [session.defaultSession, session.fromPartition(PARTITION)].forEach((one) => one.flushStorageData()));
 app.on("will-quit", () => native.endWithin(GONE_WITHIN));
 
 let ended = false;

@@ -240,6 +240,8 @@ async function ownersTyping(page, app) {
 
 async function ownersPage(page, front, app) {
   await app.page.getByRole("tab", { name: "front" }).click();
+  // Until it is drawn a press where it will be goes to nothing; no hand is that quick.
+  await sleep(200);
   const box = await app.page.locator(".web-page.is-front").boundingBox();
   const at = await front.run("(({ x, y }) => [x + 10, y + 10])(own.getBoundingClientRect())");
   await app.page.mouse.click(box.x + at[0], box.y + at[1]);
