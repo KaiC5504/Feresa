@@ -60,7 +60,11 @@ async fn last_output(output: &mut mpsc::Receiver<Output>) -> Option<Output> {
 async fn a_cli_that_never_reads_its_input_still_ends_when_input_is_dropped() {
     let running = start_deaf().await;
     running.input.send(huge_send()).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    feresa_testing::pause(
+        Duration::from_millis(300),
+        "the pipe fills up; a CLI that reads late only makes this easier",
+    )
+    .await;
     let dropped = Instant::now();
     drop(running.input);
     let mut output = running.output;
@@ -110,7 +114,11 @@ async fn kill_ends_the_cli_at_once_and_exited_comes_last() {
         let Running {
             input, mut output, ..
         } = start_deaf().await;
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        feresa_testing::pause(
+            Duration::from_millis(300),
+            "the pipe fills up; one try of ten is enough",
+        )
+        .await;
         let killed = Instant::now();
         input.send(Input::Kill).await.unwrap();
         let last = last_output(&mut output).await;

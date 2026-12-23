@@ -2,13 +2,12 @@ use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Output, Stdio};
 
 use feresa_protocol::SessionPlace;
+use feresa_testing::until_blocking;
 
 use super::*;
 use crate::store::projects::NewProject;
 use crate::store::sessions::Place;
 use crate::{CoreConfig, Stop, base_router};
-
-const WAIT: Duration = Duration::from_secs(80);
 
 fn write(path: PathBuf, text: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -43,14 +42,6 @@ fn git(folder: &Path, args: &[&str]) {
         .args(args)
         .current_dir(folder);
     succeeded(start(&mut command));
-}
-
-fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
-    let end = std::time::Instant::now() + WAIT;
-    while !done() {
-        assert!(std::time::Instant::now() < end, "timed out: {what}");
-        std::thread::sleep(Duration::from_millis(50));
-    }
 }
 
 /// `app` uses `part`, whose version is part of the hash of both.
@@ -186,7 +177,7 @@ fn a_running_build_is_left_alone_and_one_that_starts_meanwhile_waits() {
          std::thread::sleep(std::time::Duration::from_millis(20));\n    }\n}\n",
     );
     let build = cargo(&app, &["build"]);
-    wait_until("the build runs", || app.join("started").exists());
+    until_blocking("the build runs", || app.join("started").exists());
     assert_eq!(clear_old(&app, &target).unwrap(), Outcome::Busy);
     assert_eq!(clear_all(&app, &target).unwrap(), Outcome::Busy);
     write(app.join("go"), "");
@@ -347,7 +338,7 @@ async fn a_sessions_worktree_loses_its_build_files_and_nothing_else() {
     rules.limit = 0;
     assert!(!keep(&rules).await);
     assert!(!worktree.join("target").exists());
-    wait_until("the files are deleted", || {
+    until_blocking("the files are deleted", || {
         worktrees::set_aside_in(&root).is_empty()
     });
     for kept in [".env", "notes.txt", ".git", "src/lib.rs", "Cargo.lock"] {

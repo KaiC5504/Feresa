@@ -1247,7 +1247,7 @@ async fn file_pages_are_asked_together_and_keep_their_order() {
     };
     tokio::time::timeout(TIMEOUT, async {
         while !pages_asked() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            feresa_testing::look_again().await;
         }
     })
     .await
@@ -2044,7 +2044,7 @@ async fn labels_asked(gh: &FakeGh, count: usize) {
     let deadline = Instant::now() + TIMEOUT;
     while asked() < count {
         assert!(Instant::now() < deadline, "the labels were never asked for");
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        feresa_testing::look_again().await;
     }
 }
 
@@ -2091,7 +2091,11 @@ async fn write_issue_stop_ends_the_run() {
         .call::<GithubWriteIssueStop>(stop(&project, "b"))
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    feresa_testing::pause(
+        Duration::from_millis(300),
+        "the other one may not end in this time",
+    )
+    .await;
     assert!(!running.is_finished());
 
     core.client
@@ -3611,7 +3615,7 @@ async fn a_turn_ending_during_a_lookup_gets_one_more() {
         tokio::spawn(async move { feresa_core::github::link_session_pull(&running, &id).await });
     tokio::time::timeout(TIMEOUT, async {
         while branch_pulls_asked(&gh) == 0 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            feresa_testing::look_again().await;
         }
     })
     .await
@@ -3743,7 +3747,11 @@ async fn listing_sessions_asks_once_per_folder_and_minute() {
         branch_pulls(&[(15400, "MERGED", false)]),
     );
     core.client.call::<SessionList>(list).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    feresa_testing::pause(
+        Duration::from_millis(300),
+        "nothing may be asked in this time",
+    )
+    .await;
     assert_eq!(branch_pulls_asked(&gh), 1);
     assert!(core.changed_sessions().await.is_empty());
     core.stop().await;
@@ -3768,7 +3776,7 @@ async fn a_lookup_under_way_is_not_started_again() {
         .unwrap();
     tokio::time::timeout(TIMEOUT, async {
         while branch_pulls_asked(&gh) == 0 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            feresa_testing::look_again().await;
         }
     })
     .await

@@ -24,7 +24,11 @@ async fn knock_and_run(phone: &Phone) -> UdpSocket {
     let connecting = tokio::spawn(async move {
         // All at once would be more than the socket holds until it is read.
         let all = (0..MANY).map(async |n| {
-            tokio::time::sleep(Duration::from_millis(5) * n as u32).await;
+            feresa_testing::pause(
+                Duration::from_millis(5) * n as u32,
+                "spread out, as the socket holds only so many at once",
+            )
+            .await;
             endpoint.connect(here.clone(), PHONE_ALPN).await
         });
         futures_util::future::join_all(all).await;

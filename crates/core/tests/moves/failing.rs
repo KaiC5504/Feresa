@@ -342,7 +342,11 @@ async fn an_undo_that_failed_is_repeated_until_it_succeeds() {
     lab.network.cut(pc, laptop);
     lab.laptop.stop(feresa_core::Stop::Quit).await;
     lab.laptop.start_again().await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    feresa_testing::pause(
+        Duration::from_millis(500),
+        "the move may not go on in this time",
+    )
+    .await;
     assert_eq!(states(&lab.laptop).await, [MoveState::Receiving]);
     std::fs::remove_dir(spoiled().unwrap()).unwrap();
     until_clear(&lab.laptop).await;

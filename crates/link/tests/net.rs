@@ -15,7 +15,7 @@ use iroh::endpoint::{Connection, ConnectionError, RecvStream, SendStream, preset
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey, TransportAddr};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::time::{Instant, sleep, timeout};
+use tokio::time::{Instant, timeout};
 
 use common::{
     Events, assert_offline, assert_online, assert_quiet, device, incoming, next, pair, paired,
@@ -294,7 +294,11 @@ async fn what_was_written_before_a_pairing_stream_was_dropped_arrives() {
 
     ours.send.write_all(&[7; 8_000]).await.unwrap();
     drop(ours);
-    sleep(Duration::from_millis(300)).await;
+    feresa_testing::pause(
+        Duration::from_millis(300),
+        "the stream was dropped long before it is read",
+    )
+    .await;
     let mut read = Vec::new();
     theirs.recv.read_to_end(&mut read).await.unwrap();
     assert_eq!(read, [7; 8_000]);
@@ -410,17 +414,25 @@ async fn only_a_few_devices_can_pair_at_once() {
     // An event nobody took in keeps its place although the stranger is gone.
     let (by_hand, (_, stream)) = pairing.pop().unwrap();
     by_hand.0.close(0u32.into(), b"");
-    sleep(Duration::from_millis(200)).await;
+    feresa_testing::pause(
+        Duration::from_millis(200),
+        "the close arrives; its place is kept either way",
+    )
+    .await;
     assert!(
         greet_by_hand(&stranger, &laptop, "feresa/pair/1")
             .await
             .is_err()
     );
     drop(stream);
-    sleep(Duration::from_millis(200)).await;
-    greet_by_hand(&stranger, &laptop, "feresa/pair/1")
-        .await
-        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while let Err(refused) = greet_by_hand(&stranger, &laptop, "feresa/pair/1").await {
+        assert!(
+            Instant::now() < deadline,
+            "its place stays taken: {refused:?}"
+        );
+        feresa_testing::look_again().await;
+    }
 }
 
 /// Real time: it waits out the 10 seconds a dropped stream has to arrive, which must end before
@@ -444,20 +456,28 @@ async fn a_dropped_pairing_stream_keeps_its_place_as_long_as_its_connection() {
 
     let dropped = Instant::now();
     drop((to_one_who_wakes, to_one_who_sleeps));
-    sleep(Duration::from_secs(1)).await;
+    feresa_testing::pause(
+        Duration::from_secs(1),
+        "the closes arrive; the links stay either way",
+    )
+    .await;
     assert!(pair().await.is_err(), "the connections are still there");
 
     wakes.send(Duration::from_secs(60)).unwrap();
     let mut third = pair().await;
     while third.is_err() && dropped.elapsed() < Duration::from_secs(7) {
-        sleep(Duration::from_millis(200)).await;
+        feresa_testing::look_again().await;
         third = pair().await;
     }
     let _third = third.expect("everything arrived at the one who woke");
     let _third_end = incoming_pairing(&mut laptop_events).await;
     assert!(pair().await.is_err(), "the other one still sleeps");
 
-    sleep(Duration::from_secs(12).saturating_sub(dropped.elapsed())).await;
+    feresa_testing::pause(
+        Duration::from_secs(12).saturating_sub(dropped.elapsed()),
+        "the limit of the one who sleeps runs out",
+    )
+    .await;
     pair().await.expect("its time is over");
 }
 
@@ -508,9 +528,17 @@ async fn closing_does_not_wait_long_for_a_device_that_was_slow_and_is_silent() {
     let slow = stranger_who_falls_asleep(4, &laptop);
     let (_, mut stream) = incoming_pairing(&mut laptop_events).await;
     stream.send.write_all(&[7; 1000]).await.unwrap();
-    sleep(Duration::from_secs(4)).await;
+    feresa_testing::pause(
+        Duration::from_secs(4),
+        "the stranger falls asleep in the middle of the stream",
+    )
+    .await;
     slow.send(Duration::from_millis(500)).unwrap();
-    sleep(Duration::from_secs(1)).await;
+    feresa_testing::pause(
+        Duration::from_secs(1),
+        "the stranger wakes and sleeps again",
+    )
+    .await;
     let closing = timeout(Duration::from_secs(5), laptop.close()).await;
     closing.expect("it is still closing");
 }
@@ -524,7 +552,7 @@ async fn two_links_with_one_key_settle_on_the_newer() {
     assert_online(&mut pc_events, newer.id()).await;
     assert_online(&mut newer_events, pc.id()).await;
 
-    sleep(Duration::from_secs(4)).await;
+    feresa_testing::pause(Duration::from_secs(4), "nothing may be told in this time").await;
     assert_quiet(&mut pc_events);
     assert_quiet(&mut newer_events);
     timeout(SOON, pc.open(newer.id())).await.unwrap().unwrap();
@@ -539,7 +567,7 @@ async fn news_of_a_device_does_not_put_off_reaching_it() {
     let news = async {
         loop {
             pc.set_paired(vec![(laptop.id(), laptop.addresses())]);
-            sleep(Duration::from_millis(1)).await;
+            feresa_testing::pause(Duration::from_millis(1), "news that never stops").await;
         }
     };
     tokio::select! {

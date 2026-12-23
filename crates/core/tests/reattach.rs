@@ -25,6 +25,7 @@ use feresa_core::{
 };
 use feresa_helper_protocol::read_tape;
 use feresa_protocol::*;
+use feresa_testing::until;
 use futures_util::{SinkExt, StreamExt};
 use rusqlite::Connection;
 use serde_json::Value;
@@ -207,14 +208,6 @@ impl Crashable {
     fn crash(self) {
         self.runtime.shutdown_background();
         drop(self.running);
-    }
-}
-
-async fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = tokio::time::Instant::now() + TIMEOUT;
-    while !done() {
-        assert!(tokio::time::Instant::now() < deadline, "{what}");
-        tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
 
@@ -839,7 +832,7 @@ async fn an_agent_that_exited_in_the_gap_settles_quietly() {
     lab.host.detach().await;
 
     let second = lab.start().await;
-    wait_until("the exited agent's tape was not deleted", || {
+    until("the exited agent's tape was not deleted", || {
         !tape.exists() && lab.chat_child().is_none()
     })
     .await;
@@ -867,7 +860,7 @@ async fn fall_back_after(spoil: impl FnOnce(&Lab, &ChildInfo)) {
         notices(s, NoticeKind::Resumed).iter().any(|n| n == UPDATED)
     })
     .await;
-    wait_until("the old agent was not ended", || {
+    until("the old agent was not ended", || {
         !lab.host
             .children()
             .iter()
@@ -910,13 +903,15 @@ async fn the_save_point_and_items_commit_together() {
     a.send(&lab.thread, "hello").await;
     a.until(&mut chat, |s| idle(s) && oks(s) == 1).await;
     let key = lab.chat_child().unwrap().key;
-    wait_until("the answer was not saved", || {
-        let (saved_key, _, items) = lab.saved();
-        saved_key.as_deref() == Some(key.as_str()) && items == chat.items.len()
+    until("all is saved, and the host has let go of it", || {
+        let (saved_key, position, items) = lab.saved();
+        let child = lab.chat_child().unwrap();
+        saved_key.as_deref() == Some(key.as_str())
+            && items == chat.items.len()
+            && position.seq == child.last_seq
+            && child.first_kept > child.last_seq
     })
     .await;
-    // Let every save the turn scheduled land.
-    tokio::time::sleep(Duration::from_millis(1500)).await;
     let before = lab.saved();
     let kept = lab.chat_child().unwrap().first_kept;
 
@@ -928,7 +923,11 @@ async fn the_save_point_and_items_commit_together() {
         .unwrap();
     a.send(&lab.thread, "hello again").await;
     a.until(&mut chat, |s| idle(s) && oks(s) == 2).await;
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    feresa_testing::pause(
+        Duration::from_millis(1500),
+        "nothing may be saved in this time",
+    )
+    .await;
     assert_eq!(
         lab.saved(),
         before,
@@ -1011,7 +1010,7 @@ async fn a_tape_past_the_limit_lets_the_agent_go_when_quiet() {
     a.until(&mut chat, |s| idle(s) && oks(s) == 1).await;
     let first = lab.chat_child().unwrap().key;
     let tape = lab.tape(&first);
-    wait_until("the agent was not let go", || {
+    until("the agent was not let go", || {
         lab.chat_child().is_none() && !tape.exists()
     })
     .await;

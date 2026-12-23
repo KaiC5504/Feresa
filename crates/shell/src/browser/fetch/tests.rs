@@ -152,7 +152,7 @@ fn soon(happens: impl Fn() -> bool) {
     let started = Instant::now();
     while !happens() {
         assert!(started.elapsed() < Duration::from_secs(20), "never came");
-        std::thread::sleep(Duration::from_millis(5));
+        feresa_testing::look_again_blocking();
     }
 }
 
@@ -222,7 +222,7 @@ fn connections_are_added_only_while_speed_rises() {
     let started = Instant::now();
     while rises.peak.load(SeqCst) < 16 {
         assert!(started.elapsed() < Duration::from_secs(30));
-        std::thread::sleep(Duration::from_millis(20));
+        feresa_testing::look_again_blocking();
     }
     climbing.fetch.cancel();
     flat.fetch.cancel();
@@ -260,7 +260,7 @@ fn nothing_is_asked_before_the_server_said_to_come_back() {
     let started = Instant::now();
     while server.site.refused.load(SeqCst) == 0 {
         assert!(started.elapsed() < Duration::from_secs(10));
-        std::thread::sleep(Duration::from_millis(5));
+        feresa_testing::look_again_blocking();
     }
     server.site.status.store(0, SeqCst);
     assert_same(&download.done(), &bytes);
@@ -465,9 +465,12 @@ fn a_time_that_only_says_now_is_left_to_the_browser() {
     let site = server.site.clone();
     let clock = std::thread::spawn(move || {
         while site.asked.lock().unwrap().is_empty() {
-            std::thread::sleep(Duration::from_millis(5));
+            feresa_testing::look_again_blocking();
         }
-        std::thread::sleep(Duration::from_millis(300));
+        feresa_testing::pause_blocking(
+            Duration::from_millis(300),
+            "the file changes while the download goes on",
+        );
         *site.file.lock().unwrap() = now(11);
     });
     assert!(probe(&request(&server), &NoCookies).is_none());
@@ -716,7 +719,10 @@ fn a_file_held_for_a_moment_is_waited_for() {
         .open(folder.path().join("setup.zip.part.json"))
         .unwrap();
     // Long enough for the last byte to have come.
-    std::thread::sleep(Duration::from_secs(2));
+    feresa_testing::pause_blocking(
+        Duration::from_secs(2),
+        "the last byte has come, which nothing shows while the file is held",
+    );
     drop(held);
     assert_same(&download.done(), &bytes);
 
@@ -729,7 +735,7 @@ fn a_file_held_for_a_moment_is_waited_for() {
     let asked = Instant::now();
     paused.fetch.cancel();
     assert!(asked.elapsed() < Duration::from_millis(100));
-    std::thread::sleep(Duration::from_millis(300));
+    feresa_testing::pause_blocking(Duration::from_millis(300), "the file is held for a while");
     drop(held);
     emptied(&folder);
 }
@@ -762,7 +768,10 @@ fn downloads_until_it_is_killed() {
         }
     };
     let _download = watched(job, Arc::new(NoCookies), often);
-    std::thread::sleep(Duration::from_secs(60));
+    feresa_testing::pause_blocking(
+        Duration::from_secs(60),
+        "it is killed from outside before this ends",
+    );
 }
 
 #[test]

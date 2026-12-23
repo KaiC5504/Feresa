@@ -200,7 +200,11 @@ async fn an_owner_message_cancels_a_waiting_move() {
     way.until(MovePhase::Cancelled).await;
     until_answered(&lab.pc, &chat, &sent).await;
     until_status(&lab.pc, &other, ThreadStatus::Idle).await;
-    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+    feresa_testing::pause(
+        std::time::Duration::from_millis(2500),
+        "no other device may start it in this time",
+    )
+    .await;
     assert_eq!(lab.runs_on().await, ["PC"]);
     let mut way = lab.there();
     way.until(MovePhase::Cancelled).await;

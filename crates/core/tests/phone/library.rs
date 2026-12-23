@@ -1,12 +1,13 @@
 //! The iPhone app's own library against a real core.
 
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use feresa_agents::Input;
 use feresa_phone::{HomeView, LinkState, Listener, Phone, PhoneError, Surroundings, new_key};
 use feresa_phone_protocol::{Answer, AskState, ChatPage, HomeSession, RowBody};
 use feresa_protocol::*;
+use feresa_testing::until;
 
 use super::lab::{Lab, app, permission, text, within};
 
@@ -18,15 +19,6 @@ impl Listener for NoEars {
     fn chat_gone(&self, _: String) {}
     fn link_changed(&self, _: LinkState) {}
     fn answer_refused(&self, _: String, _: String, _: PhoneError) {}
-}
-
-async fn until(what: &str, is: impl Fn() -> bool) {
-    within(what, async {
-        while !is() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await;
 }
 
 #[tokio::test]

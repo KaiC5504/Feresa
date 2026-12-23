@@ -716,7 +716,10 @@ mod tests {
         };
         let there = |path: &Path| {
             if path == Path::new("slow") {
-                std::thread::sleep(Duration::from_secs(5));
+                feresa_testing::pause_blocking(
+                    Duration::from_secs(5),
+                    "a folder that takes its time to answer",
+                );
             }
             path != Path::new("gone")
         };
