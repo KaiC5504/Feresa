@@ -389,14 +389,14 @@ The session stays here; one build or test runs on another paired device, and its
 
 - **Who decides**: when this PC is overloaded and another device has room (online, plugged in, under half busy, enough free disk), Feresa's warning (§5) says so, and Claude asks the owner once a session. The yes, for a named device, covers that session's heavy commands. The owner can also just say it. Feresa and Claude never pick a device.
 - **Pairing is enough**: the owner wants no extra switch. A paired device can run any command on the others.
-- **How Claude runs it**: `feresa-core on <device> -- <command>` in Bash, so it shows, streams, runs in the background, asks for permission and is stopped like any other command, with no screen of its own. When the other device cannot run it or goes away, it ends with 125 and says why, and Claude runs it here. An update of this PC's core cuts it off too.
+- **How Claude runs it**: `feresa-core on <device> -- '<command>'` in Bash, so it shows, streams, runs in the background, asks for permission and is stopped like any other command, with no screen of its own. When the other device cannot run it or goes away, it ends with 125 and says why, and Claude runs it here. An update of this PC's core cuts it off too.
 - **Only the output comes back.** Built files stay there: a test or a check needs nothing more.
 - **Little space on the other device**: "laptop doesnt have this much space. So if possible just make it only send the most minimal only just to run the stuff".
   - Sent are the files as they are now, uncommitted ones included, without the project's history, and after the first time only what changed. Of the files git ignores only small ones such as `.env` go along (1 MB each, 5 MB in all). Keys and sign-in files stay behind as in §20 and are named; one that is exactly as committed goes along.
   - One folder for each project, in `runs` in the data folder, so the next build goes on from the last. Commands of one project take turns.
   - Cargo builds there without debug info and incremental files: the core's tests take 4.4 GB that way instead of about 10.
-  - No command starts with less than 12 GB free, and one that leaves less than 5 GB is stopped and its files deleted. Between commands at most 6 GB stay in all, and a project unused for an hour goes. A project over 6 GB therefore builds from nothing each time.
+  - No command starts with less than 12 GB free, counting what the project itself left there, and one that leaves less than 5 GB is stopped and its files deleted. Between commands at most 6 GB stay in all, and a project unused for an hour goes. A project over 6 GB therefore builds from nothing each time.
   - What a tool keeps outside the project, such as Cargo's downloads, is that device's own and not counted.
-- **It runs below normal priority** there, in Git Bash, with a temp folder of its own that goes with it. Whatever it leaves running ends with it.
+- **It runs below normal priority** there, keeps that device awake while it runs, in Git Bash, with a temp folder of its own that goes with it. Whatever it leaves running ends with it.
 - **Refused**: a folder that is not in a git repository, submodules, Git LFS and a repository nested inside.
-- **Measured on this PC**: the whole project is 5.7 MB to send, five commits of changes 0.2 MB. A first build there costs about 4 minutes, a later one well under one.
+- **Measured on this PC**: the whole project is 5.7 MB to send, five commits of changes 0.2 MB. Between two cores on this PC a first build of the core and one of its tests took 125 s, and one after a change 43 s. The laptop itself is not measured yet.

@@ -50,7 +50,7 @@ fn project() -> (tempfile::TempDir, PathBuf) {
     let repo = dir.path().join("my app");
     std::fs::create_dir_all(repo.join("sub")).unwrap();
     let write = |name: &str, text: &str| std::fs::write(repo.join(name), text).unwrap();
-    write(".gitignore", "out/\n.env\n");
+    write(".gitignore", "out/\n.env\nignored.key\n");
     write("a.txt", "committed\n");
     write("gone.txt", "x\n");
     write("sub/b.txt", "b\n");
@@ -151,6 +151,7 @@ async fn it_runs_on_the_files_as_they_are_now() {
     write("new.txt", "new\n");
     write(".env", "secret=1\n");
     write("signing.pem", "key\n");
+    write("ignored.key", "key\n");
     std::fs::remove_file(repo.join("gone.txt")).unwrap();
     std::fs::create_dir(repo.join("out")).unwrap();
     write("out/built", "here\n");
@@ -165,7 +166,8 @@ async fn it_runs_on_the_files_as_they_are_now() {
         ".env\n.git\n.gitignore\na.txt\nnew.txt\nsub\nchanged\nnew\nsecret=1\n"
     );
     assert!(ran.err.contains("oops\n"), "{}", ran.err);
-    assert!(ran.err.contains("not sent: signing.pem"), "{}", ran.err);
+    let left = "not sent: signing.pem (a key or sign-in file), ignored.key (a key or certificate)";
+    assert!(ran.err.contains(left), "{}", ran.err);
 
     // Nothing of the owner's changed, and git has no name left of it.
     assert_eq!(git(&repo, &["status", "--porcelain"]), before);
@@ -192,9 +194,15 @@ async fn it_runs_on_the_files_as_they_are_now() {
     assert_ne!(written("a.txt"), a);
     assert_eq!(written("new.txt"), new);
 
-    // Also with nothing changed.
-    let ran = run(&mut pc.client, &repo, "cat a.txt").await;
-    assert_eq!((ran.out.as_str(), ran.ended), ("again\n", Ok(0)));
+    // Also with nothing changed but an ignored file, which goes there as it went here.
+    std::fs::remove_file(repo.join(".env")).unwrap();
+    let ran = run(&mut pc.client, &repo, "cat a.txt; ls .env").await;
+    assert_eq!((ran.out.as_str(), ran.ended), ("again\n", Ok(2)));
+
+    // Every character arrives as it was typed.
+    let command = r#"printf '%s|' '\\\\' "a  b" '$x' 'ä'; cmd //c "exit 7""#;
+    let ran = run(&mut pc.client, &repo, command).await;
+    assert_eq!((ran.out.as_str(), ran.ended), (r"\\\\|a  b|$x|ä|", Ok(7)));
 }
 
 #[tokio::test]
@@ -221,6 +229,34 @@ async fn output_comes_while_it_runs_and_hanging_up_stops_it() {
     let size = std::fs::metadata(&log).unwrap().len();
     sleep(Duration::from_millis(500)).await;
     assert_eq!(std::fs::metadata(&log).unwrap().len(), size);
+}
+
+#[tokio::test]
+async fn only_what_changed_is_sent_again() {
+    let (mut pc, laptop) = two(plenty, |_| ()).await;
+    let (_dir, repo) = project();
+    // Nothing in it repeats, so git cannot make it smaller.
+    let mut seed = 1_u64;
+    let noise: Vec<u8> = std::iter::repeat_with(|| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        (seed >> 56) as u8
+    })
+    .take(3 << 20)
+    .collect();
+    std::fs::write(repo.join("large.bin"), noise).unwrap();
+    let ran = run(&mut pc.client, &repo, "true").await;
+    assert!(ran.err.contains("sent 3.0 MB to Laptop"), "{}", ran.err);
+    std::fs::write(repo.join("a.txt"), "changed\n").unwrap();
+    let ran = run(&mut pc.client, &repo, "cat a.txt").await;
+    assert!(ran.err.contains("sent 0.0 MB to Laptop"), "{}", ran.err);
+    assert_eq!(ran.out, "changed\n");
+
+    // The commit the laptop has is gone here, so all of it goes again.
+    git(&repo, &["prune", "--expire=now"]);
+    let ran = run(&mut pc.client, &repo, "cat a.txt").await;
+    assert!(ran.err.contains("sent 3.0 MB to Laptop"), "{}", ran.err);
+    assert_eq!((ran.out.as_str(), ran.ended), ("changed\n", Ok(0)));
+    assert!(folder_there(&laptop).join("large.bin").exists());
 }
 
 /// The link inside the test hangs up in its own way, so this one is the real one.
@@ -331,6 +367,21 @@ async fn a_disk_with_little_room_is_left_alone() {
             .count(),
         0
     );
+
+    // Its own files from the last time count as free.
+    static LEFT: AtomicU64 = AtomicU64::new(500 * GB);
+    let (mut pc, laptop) = two(
+        |_| Ok(LEFT.load(Ordering::SeqCst)),
+        |limits| limits.free_to_start = 6 * GB + 100_000,
+    )
+    .await;
+    let build = "mkdir out; head -c 200000 /dev/zero > out/built";
+    let ran = run(&mut pc.client, &repo, build).await;
+    assert_eq!(ran.ended, Ok(0));
+    until("it is tidied", || kept(&laptop).len() == 2).await;
+    LEFT.store(6 * GB, Ordering::SeqCst);
+    let ran = run(&mut pc.client, &repo, "ls out").await;
+    assert_eq!((ran.out.as_str(), ran.ended), ("built\n", Ok(0)));
 
     // It fills while the command runs.
     static FREE: AtomicU64 = AtomicU64::new(500 * GB);

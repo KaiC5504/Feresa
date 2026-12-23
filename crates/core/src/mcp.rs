@@ -468,7 +468,7 @@ fn error_reply(id: Value, (code, message): Failure) -> Value {
 
 fn initialized(params: &Value, data_dir: &Path) -> Value {
     let elsewhere = spelled(data_dir, "<device>").map(|run| {
-        format!(" When the owner names another device for heavy builds or tests of this session, run them in Bash as `{run} <command>`.")
+        format!(" When the owner names another device for heavy builds or tests of this session, run them in Bash as `{run} '<command>'`.")
     });
     let elsewhere = elsewhere.unwrap_or_default();
     let version = params["protocolVersion"].as_str().unwrap_or(LATEST_VERSION);

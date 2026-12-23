@@ -1,5 +1,6 @@
 //! The background program every Feresa client talks to.
 
+mod awake;
 pub mod backup;
 mod browser_use;
 mod build_files;

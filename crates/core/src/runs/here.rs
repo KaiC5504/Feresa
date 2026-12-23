@@ -16,7 +16,7 @@ use super::shell::Shell;
 use super::{Load, Run, Said, SmallFile, copy, room, say};
 use crate::moves::wire::STILL_WORKING;
 use crate::moves::{never_sent, work};
-use crate::{Core, git, worktrees};
+use crate::{Core, awake, git, worktrees};
 
 /// Reading a large project into a bundle takes minutes.
 const PACKING: Duration = Duration::from_secs(20 * 60);
@@ -27,6 +27,8 @@ enum Stop {
     Gone,
     /// A sentence for the owner of the other device.
     Why(String),
+    /// As `Why`, and the project's files here go.
+    Clear(String),
 }
 
 impl From<io::Error> for Stop {
@@ -58,15 +60,23 @@ pub(crate) async fn serve(core: &Arc<Core>, from: DeviceId, run: Run, mut stream
             Err(_) => return,
         },
     };
-    let ended = match work_off(core, &key, &mut stream).await {
+    let _awake = awake::ask("Feresa runs a command for another of your devices.")
+        .inspect_err(|err| tracing::warn!("cannot keep the PC awake for a command: {err}"));
+    let ended = work_off(core, &key, &mut stream).await;
+    let clear = matches!(ended, Err(Stop::Clear(_)));
+    let ended = match ended {
         Ok(code) => Some(Said::Ended { code }),
-        Err(Stop::Why(sentence)) => Some(Said::Failed(sentence)),
+        Err(Stop::Why(sentence) | Stop::Clear(sentence)) => Some(Said::Failed(sentence)),
         Err(Stop::Gone) => None,
     };
+    // Before the tidying, which can take longer than the other device waits for a word.
     if let Some(ended) = ended {
         let _ = say(&mut stream, &ended).await;
     }
     drop(stream);
+    if clear {
+        room::remove(core, &key).await;
+    }
     room::tidy(core, &key).await;
     drop(held);
 }
@@ -78,7 +88,19 @@ fn key(from: &DeviceId, project: &str) -> String {
 
 async fn work_off(core: &Arc<Core>, key: &str, stream: &mut Stream) -> Result<i32, Stop> {
     let place = room::Place::of(core, key);
-    let made = meanwhile(stream, || Said::Working, room::make(core, key)).await?;
+    let mut making = tokio::spawn({
+        let (core, key) = (core.clone(), key.to_owned());
+        async move { room::make(&core, &key).await }
+    });
+    let made = match meanwhile(stream, || Said::Working, &mut making).await {
+        Ok(made) => made,
+        Err(gone) => {
+            // What it deletes is only safe from the next command while the locks are held.
+            let _ = making.await;
+            return Err(gone);
+        }
+    };
+    let made = made.map_err(|err| broke("The room there could not be checked.")(err.into()))?;
     if let Err(sentence) = made {
         return why(sentence);
     }
@@ -104,10 +126,10 @@ async fn work_off(core: &Arc<Core>, key: &str, stream: &mut Stream) -> Result<i3
     let _ = std::fs::remove_file(&place.bundle);
     if let Err(err) = unpacked {
         // Whatever is wrong with the folder, the next command starts with a new one.
-        room::remove(core, key).await;
-        return Err(broke(
-            "The files could not be put in place there. Run it again.",
-        )(err));
+        tracing::error!("cannot put another device's files in place: {err:#}");
+        return Err(Stop::Clear(
+            "The files could not be put in place there. Run it again.".into(),
+        ));
     }
     write_small(&place.files, &load.files).map_err(broke("The files could not be saved there."))?;
 
@@ -117,10 +139,7 @@ async fn work_off(core: &Arc<Core>, key: &str, stream: &mut Stream) -> Result<i3
     let shell = Shell::start(&load.command, &folder, &place.temp).await;
     let mut shell = shell.map_err(broke("The command could not be started there."))?;
     let ended = watch(core, stream, &mut shell).await;
-    shell.end().await;
-    if matches!(ended, Err(Stop::Why(_))) {
-        room::remove(core, key).await;
-    }
+    let _ = meanwhile(stream, || Said::Working, shell.end()).await;
     ended
 }
 
@@ -141,7 +160,7 @@ async fn watch(core: &Core, stream: &mut Stream, shell: &mut Shell) -> Result<i3
             () = hung_up(&mut stream.recv) => return Err(Stop::Gone),
             _ = working.tick() => say(stream, &Said::Working).await?,
             _ = look.tick() => if let Err(sentence) = room::still_enough(core) {
-                return why(sentence);
+                return Err(Stop::Clear(sentence));
             },
         }
     }
@@ -181,7 +200,22 @@ fn inside(folder: &Path, path: &str) -> Option<PathBuf> {
     stays.then(|| folder.join(path))
 }
 
+/// Those written the last time and not sent again are gone on the other device, so here too.
 fn write_small(folder: &Path, files: &[SmallFile]) -> anyhow::Result<()> {
+    let list = folder.join(".git").join("feresa-small-files");
+    let before: Vec<String> = match std::fs::read(&list) {
+        Ok(before) => serde_json::from_slice(&before)?,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(err) => return Err(err.into()),
+    };
+    let now: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
+    for path in before.iter().filter(|path| !now.contains(&path.as_str())) {
+        match inside(folder, path).map(std::fs::remove_file) {
+            Some(Err(err)) if err.kind() != io::ErrorKind::NotFound => return Err(err.into()),
+            _ => {}
+        }
+    }
+    std::fs::write(&list, serde_json::to_vec(&now)?)?;
     for file in files {
         let path = inside(folder, &file.path);
         let path = path.filter(|path| never_sent(path).is_none());

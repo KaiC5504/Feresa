@@ -1,4 +1,4 @@
-//! `feresa-core on <device> -- <command>`, which a session's Claude runs like any command: it
+//! `feresa-core on <device> -- '<command>'`, which a session's Claude runs like any command: it
 //! prints what the command prints on the other device and ends with its exit code.
 
 use std::io::{self, Write};
@@ -42,11 +42,15 @@ pub(crate) fn quoted(word: &str) -> String {
 fn line(words: &[String]) -> String {
     match words {
         [line] => line.clone(),
-        words => words
-            .iter()
-            .map(|word| quoted(word))
-            .collect::<Vec<_>>()
-            .join(" "),
+        words => {
+            let words = words.iter().map(|word| {
+                // Written `//c` for Git Bash, which made it `/c` on the way here and would make
+                // `C:/` of that there.
+                let slash = word.starts_with('/') && !word.starts_with("//");
+                quoted(&format!("{}{word}", if slash { "/" } else { "" }))
+            });
+            words.collect::<Vec<_>>().join(" ")
+        }
     }
 }
 
@@ -116,5 +120,6 @@ mod tests {
             line(&words(&["cargo", "test", "a b", "it's", "$x", ""])),
             r"cargo test 'a b' 'it'\''s' '$x' ''"
         );
+        assert_eq!(line(&words(&["cmd", "/c", "x.bat"])), "cmd //c x.bat");
     }
 }

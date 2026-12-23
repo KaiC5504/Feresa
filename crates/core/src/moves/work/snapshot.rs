@@ -1,4 +1,4 @@
-//! A folder's files as they are now in one commit without a history, for running a command on
+//! A folder's files as they are now in one commit without the project's history, for running a command on
 //! them on another device.
 
 use std::collections::HashMap;
@@ -24,7 +24,8 @@ pub struct Snapshot {
 }
 
 /// Bundles what git does not ignore in the repository at `folder` into `out`, without what the
-/// commit `have` holds. The owner's branch, index and files are only read. The inner error is a
+/// commit `have` holds. The folder of `out` is only for this. The owner's branch, index and files
+/// are only read. The inner error is a
 /// sentence for the owner.
 pub async fn snapshot(
     folder: &Path,
@@ -75,13 +76,23 @@ async fn take(
     let left_out = drop_keys(folder, &bench).await?;
     let tree = bench.write_tree(Bench::COPY).await?;
     let id = Uuid::now_v7();
-    let commit = commit(folder, &tree, &[], &format!("The files at run {id}")).await?;
-
+    // Git here may have cleaned away the commit the other device still has. As its child, the new
+    // one brings along only what is new.
+    let mut have = have.filter(|id| is_object_id(id));
+    if let Some(id) = have
+        && !worktrees::commit_exists(folder, id).await?
+    {
+        have = None;
+    }
+    let commit = commit(
+        folder,
+        &tree,
+        have.as_slice(),
+        &format!("The files at run {id}"),
+    )
+    .await?;
     let reference = format!("refs/feresa/run/{id}");
-    git::run(folder, &["update-ref", &reference, &commit]).await?;
-    let bundled = bundle(folder, &reference, have, out).await;
-    git::run(folder, &["update-ref", "-d", &reference]).await?;
-    bundled?;
+    bundle(&common, &commit, &reference, have, out).await?;
     Ok(Ok(Snapshot {
         commit,
         reference,
@@ -89,26 +100,36 @@ async fn take(
     }))
 }
 
+/// Git bundles only what has a name. It gets one in a repository beside `out` that borrows the
+/// owner's objects, so that being stopped half-way leaves nothing in theirs.
 async fn bundle(
-    folder: &Path,
+    common: &Path,
+    commit: &str,
     reference: &str,
     have: Option<&str>,
     out: &Path,
 ) -> anyhow::Result<()> {
-    let args = [
-        "bundle",
-        "create",
-        "-q",
-        text(out)?,
-        // Git here may have cleaned away the commit the other device still has.
-        "--ignore-missing",
-        reference,
-        "--stdin",
-    ];
-    let have = have.filter(|id| is_object_id(id));
+    let names = out.with_extension("git");
+    std::fs::create_dir(&names).with_context(|| format!("making {}", names.display()))?;
+    settled(&names, &["init", "-q", "--bare", object_format(commit)]).await?;
+    let objects = common.join("objects");
+    let objects = text(dunce::simplified(&objects))?.replace('\\', "/");
+    std::fs::write(
+        names.join("objects/info/alternates"),
+        format!("{objects}\n"),
+    )?;
+    settled(&names, &["update-ref", reference, commit]).await?;
+    let args = ["bundle", "create", "-q", text(out)?, reference, "--stdin"];
     let not = have.map_or_else(String::new, |id| format!("^{id}\n"));
-    run(folder, &args, not.as_bytes(), &[]).await?;
+    run(&names, &args, not.as_bytes(), &[]).await?;
     Ok(())
+}
+
+fn object_format(like: &str) -> &'static str {
+    match like.len() {
+        64 => "--object-format=sha256",
+        _ => "--object-format=sha1",
+    }
 }
 
 /// Takes every key and sign-in file out of the index copy that is not exactly as committed.
@@ -153,11 +174,7 @@ async fn put(folder: &Path, bundle: &Path, snapshot: &str, reference: &str) -> a
     anyhow::ensure!(is_object_id(snapshot), "{snapshot} is no commit");
     if !git::is_repo(folder) {
         std::fs::create_dir_all(folder).with_context(|| format!("making {}", folder.display()))?;
-        let format = match snapshot.len() {
-            64 => "--object-format=sha256",
-            _ => "--object-format=sha1",
-        };
-        settled(folder, &["init", "-q", format]).await?;
+        settled(folder, &["init", "-q", object_format(snapshot)]).await?;
         for (name, value) in [
             ("core.longpaths", "true"),
             ("core.logAllRefUpdates", "false"),

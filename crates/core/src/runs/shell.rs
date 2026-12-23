@@ -26,6 +26,10 @@ const SMALL_BUILDS: [(&str, &str); 3] = [
 ];
 const TEMP: [&str; 3] = ["TEMP", "TMP", "TMPDIR"];
 
+/// Git Bash reads a command line by rules of its own, which turn `\\\\` into `\\` on the way.
+const COMMAND: &str = "FERESA_COMMAND";
+const RUN_IT: &str = r#"c=$FERESA_COMMAND; unset FERESA_COMMAND; eval "$c""#;
+
 pub(super) struct Shell {
     job: Job,
     child: Child,
@@ -49,10 +53,11 @@ impl Shell {
         let job = Job::new()?;
         let mut shell = Command::new(&bash);
         shell
-            .args(["-c", command])
+            .args(["-c", RUN_IT])
             .current_dir(folder)
             .env_clear()
             .envs(env)
+            .env(COMMAND, command)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

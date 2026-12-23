@@ -105,17 +105,42 @@ pub(super) async fn make(core: &Core, key: &str) -> Result<(), String> {
         tracing::error!("cannot keep the files of another device's command: {err}");
         return Err("The files could not be saved there.".into());
     }
-    let needs = core.config.run_limits.free_to_start;
+    let limits = &core.config.run_limits;
+    let needs = limits.free_to_start;
     if free(core) >= needs {
         return Ok(());
     }
-    for (_, other) in kept(core).into_iter().filter(|(_, other)| other != key) {
-        remove_idle(core, &other).await;
-        if free(core) >= needs {
-            return Ok(());
+    // The project's own files count as free: the command goes on from them.
+    let mut others = Vec::new();
+    let (mut own, mut all) = (0, 0_u64);
+    for (_, kept) in kept(core) {
+        let size = made::size(&Place::of(core, &kept).files, COUNTING).await;
+        let size = size.unwrap_or(0);
+        all = all.saturating_add(size);
+        if kept == key {
+            own = size;
+        } else {
+            others.push(kept);
         }
     }
+    if free(core).saturating_add(all) < needs {
+        return Err(too_little(core, needs));
+    }
+    let enough = || {
+        let free = free(core);
+        free.saturating_add(own) >= needs && free >= limits.free_always.saturating_add(GB)
+    };
+    for other in others {
+        if enough() {
+            return Ok(());
+        }
+        remove_idle(core, &other).await;
+    }
+    if enough() {
+        return Ok(());
+    }
     remove(core, key).await;
+    let _ = std::fs::write(&place.used, "");
     match free(core) >= needs {
         true => Ok(()),
         false => Err(too_little(core, needs)),

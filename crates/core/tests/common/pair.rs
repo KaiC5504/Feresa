@@ -177,6 +177,25 @@ impl Client {
         id
     }
 
+    pub async fn next_event(&mut self) -> Option<(String, serde_json::Value)> {
+        loop {
+            let message = self.ws.next().await?.ok()?;
+            if let Message::Text(text) = message {
+                match serde_json::from_str(&text).unwrap() {
+                    ServerFrame::Event { event, data } => return Some((event, data)),
+                    ServerFrame::Result { result, .. } => {
+                        println!("{result}");
+                        return None;
+                    }
+                    ServerFrame::Error { error, .. } => {
+                        println!("{error:?}");
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+
     async fn read_frame(&mut self) -> ServerFrame {
         loop {
             let message = tokio::time::timeout(TIMEOUT, self.ws.next())

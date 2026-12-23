@@ -177,12 +177,12 @@ fn named(core: &Core, name: &str) -> Result<Device, RpcError> {
     }))
 }
 
-/// The ignored files that go along, and those that would but are too large.
+/// The ignored files that go along, and those that stay behind, each with why.
 async fn small_files(top: &Path) -> anyhow::Result<(Vec<SmallFile>, Vec<String>)> {
     let picked = ignored::pick(top).await?;
     let top = top.to_path_buf();
     let read = move || {
-        let (mut files, mut big, mut taken) = (Vec::new(), Vec::new(), 0);
+        let (mut files, mut big, mut taken) = (Vec::new(), picked.left_out, 0);
         for path in picked.files {
             let name = path.to_string_lossy().replace('\\', "/");
             let Ok(about) = std::fs::metadata(top.join(&path)) else {
@@ -236,7 +236,7 @@ impl super::Runs {
         Some(format!(
             " The owner's {} has room. If you have not asked in this session yet, ask the owner \
              whether its heavy commands may run there; after a yes for a named device, run each \
-             as `{command} <command>`.",
+             as `{command} '<command>'`.",
             names.join(" and "),
         ))
     }
@@ -262,7 +262,7 @@ mod tests {
         let text = offer().unwrap();
         assert!(text.contains("The owner's My Laptop has room."), "{text}");
         assert!(
-            text.contains(" on 'My Laptop' --data-dir C:/data -- <command>`"),
+            text.contains(" on 'My Laptop' --data-dir C:/data -- '<command>'`"),
             "{text}"
         );
         assert!(text.contains("ask the owner"), "{text}");
