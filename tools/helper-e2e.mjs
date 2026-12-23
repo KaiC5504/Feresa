@@ -43,7 +43,6 @@ import {
   launch,
   leave,
   ps,
-  refuseBesideFeresaDev,
   running,
   scratchLayout,
   sleep,
@@ -535,7 +534,6 @@ const mb = (bytes) => `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 let failed = false;
 const layout = scratchLayout("feresa-helper-e2e-build-");
 try {
-  refuseBesideFeresaDev();
   // `--no-build` takes the programs last built into target\next as they are.
   const reuse = process.argv.includes("--no-build");
   log(reuse ? "using what target\\next holds" : "building Feresa Dev and the fake claude into target\\next");
