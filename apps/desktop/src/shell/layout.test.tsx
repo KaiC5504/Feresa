@@ -398,7 +398,6 @@ describe("frame", () => {
     const view = renderApp();
     await view.findByRole("region", { name: "Chat" });
     const panel = view.getByRole("complementary", { name: "Session details" });
-    within(panel).getByRole("region", { name: "Changes" });
 
     fireEvent.click(within(panel).getByRole("button", { name: "Hide right panel" }));
     expect(localStorage.getItem("feresa.panel")).toBe("hidden");
@@ -604,7 +603,7 @@ describe("frame", () => {
     await view.findByRole("region", { name: "Chat" });
     const panel = view.getByRole("complementary", { name: "Session details" });
     const own = within(panel).getByRole("button", { name: "Hide right panel" });
-    expect(own.compareDocumentPosition(within(panel).getByRole("region", { name: "Changes" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(own.compareDocumentPosition(panel.querySelector(".right-panel")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect([own.title, own.getAttribute("aria-keyshortcuts")]).toEqual(["Hide right panel", "Control+Shift+B"]);
     expect(view.getAllByRole("button", { name: /right panel/ })).toEqual([own]);
 

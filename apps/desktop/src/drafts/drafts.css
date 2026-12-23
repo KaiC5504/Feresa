@@ -13,6 +13,50 @@
   color: var(--text-3);
 }
 
+.issue-mark-checks-pending {
+  color: var(--accent-text);
+}
+
+/* White, as a green one is a pull request with no checks. */
+.issue-mark-checks-success {
+  color: var(--text);
+}
+
+.issue-mark-checks-failure {
+  color: var(--del);
+}
+
+.issue-mark-cross {
+  stroke-width: 2.8;
+}
+
+.issue-mark-checks-pending > :not(.issue-mark-light) {
+  opacity: 0.5;
+}
+
+.issue-mark-light {
+  animation: issue-mark-travel 1.9s linear infinite;
+  stroke: #eaf6ff;
+  stroke-dasharray: 3.4 20;
+  stroke-width: 3.4;
+}
+
+@keyframes issue-mark-travel {
+  from {
+    stroke-dashoffset: 3.4;
+  }
+  to {
+    stroke-dashoffset: -10;
+  }
+}
+
+/* The light rests on the branch's end. */
+@media (prefers-reduced-motion: reduce) {
+  .issue-mark-light {
+    animation: none;
+  }
+}
+
 .draft-card {
   overflow: hidden;
   border: 1px solid var(--line);

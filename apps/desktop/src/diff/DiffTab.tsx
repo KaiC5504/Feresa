@@ -21,7 +21,7 @@ const lineCount = (diff: FileDiff) => diff.hunks.reduce((sum, hunk) => sum + hun
 
 /**
  * One changed file, or every changed file in order when `path` is `*`. It reads the list again on the
- * Changes card's triggers, and each file's diff is asked for at once and shown as it arrives.
+ * changes mark's triggers, and each file's diff is asked for at once and shown as it arrives.
  */
 export function DiffTab(props: { sessionId: string; path: string; workdir?: string }) {
   const conn = useConnection();

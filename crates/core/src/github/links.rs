@@ -334,7 +334,7 @@ pub(crate) fn link_listed_pulls<'a>(
 }
 
 /// Brings every link to this pull request in the project up to what GitHub just answered, so a
-/// session's mark follows the panel's card, also for a pull request from a fork.
+/// session's mark follows the tab row's mark, also for a pull request from a fork.
 pub(super) async fn refresh_pull_links(
     core: &Core,
     project_id: &ProjectId,
