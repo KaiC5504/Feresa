@@ -25,6 +25,7 @@ export function createSimulators(shell: SimulatorShell, state: AppState) {
   const [states, setStates] = createSignal<Record<string, SimulatorState | undefined>>({});
   /** Why the one a session had is gone. */
   const [ended, setEnded] = createSignal<Record<string, string | undefined>>({});
+  const [turned, setTurned] = createSignal<Record<string, boolean | undefined>>({});
   const [used, setUsed] = createSignal(readUsed());
 
   function remember(change: (all: UsedSimulator[]) => UsedSimulator[]) {
@@ -41,7 +42,9 @@ export function createSimulators(shell: SimulatorShell, state: AppState) {
   function forget(sessionId: string) {
     const had = chosen()[sessionId];
     setChosen(({ [sessionId]: _, ...rest }) => rest);
-    if (had !== undefined && sessionsWith(had.udid).length === 0) void shell.leave(had.udid);
+    if (had === undefined || sessionsWith(had.udid).length > 0) return;
+    setTurned((all) => ({ ...all, [had.udid]: false }));
+    void shell.leave(had.udid);
   }
 
   createEffect(() => {
@@ -53,6 +56,7 @@ export function createSimulators(shell: SimulatorShell, state: AppState) {
       batch(() => {
         setStates((all) => ({ ...all, [now.udid]: now }));
         if (now.state !== "off") return;
+        setTurned((all) => ({ ...all, [now.udid]: false }));
         for (const id of sessionsWith(now.udid)) {
           if (now.why !== undefined) setEnded((all) => ({ ...all, [id]: `${chosen()[id]!.name} is off. ${now.why}` }));
           setChosen(({ [id]: _, ...rest }) => rest);
@@ -81,6 +85,9 @@ export function createSimulators(shell: SimulatorShell, state: AppState) {
     look,
     of: (sessionId: string) => chosen()[sessionId],
     stateOf: (udid: string) => states()[udid],
+    /** On its left side, for as long as it runs. */
+    isTurned: (udid: string) => turned()[udid] === true,
+    turn: (udid: string) => setTurned((all) => ({ ...all, [udid]: all[udid] !== true })),
     endedOf: (sessionId: string) => ended()[sessionId],
     /** The project's own and the last used first. */
     cards(project: string | undefined): UsedSimulator[] {
@@ -106,9 +113,7 @@ export function createSimulators(shell: SimulatorShell, state: AppState) {
     sizeOf: (udid: string) => used().find((one) => one.udid === udid)?.size,
     /** Those an update would shut down. */
     holding: () =>
-      [...new Map(Object.values(chosen()).flatMap((one) => (one === undefined ? [] : [[one.udid, one.name] as const]))).values()].map(
-        (name) => ({ title: `${name} (simulator)`, why: "running" }),
-      ),
+      [...new Map(Object.values(chosen()).flatMap((one) => (one === undefined ? [] : [[one.udid, one.name] as const]))).values()].map((title) => ({ title, why: "running" })),
   };
 }
 

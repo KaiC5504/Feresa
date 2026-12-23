@@ -457,6 +457,7 @@ export function App(props: {
     return state.frontTab()?.kind !== "chat" || chatStore()?.phase() === "ready" || chatStore()?.phase() === "failed";
   };
   const going = createMemo(() => movesUnderWay(devices.underWay(), state.sessions()));
+  const simulatorsStop = () => (simulators?.holding() ?? []).map(({ title }) => `The simulator “${title}” shuts down.`);
   const updateLoses = () => [...pages.holding(), ...(simulators?.holding() ?? [])];
   const updater =
     props.updates === undefined
@@ -1158,14 +1159,15 @@ export function App(props: {
                 title="Update and restart Feresa?"
                 body={
                   ask.offered.seamless
-                    ? [HANDS_OVER, ...going().filter((move) => !move.handing).map(whenStopped)]
+                    ? [HANDS_OVER, ...going().filter((move) => !move.handing).map(whenStopped), ...simulatorsStop()]
                     : [
                         `${ask.running === "" ? "Nothing is running now." : `Running now: ${ask.running}.`} ${RESTART_STOPS}`,
                         // One being handed over from here carries on by itself after the restart.
                         ...going().filter((move) => move.arriving || !move.handing).map(whenStopped),
+                        ...simulatorsStop(),
                       ]
                 }
-                losses={{ lead: PAGES_LOSE, names: updateLoses().map((page) => page.title) }}
+                losses={{ lead: PAGES_LOSE, names: pages.holding().map((page) => page.title) }}
                 action="Update and restart"
                 onConfirm={() => update(ask.offered)}
                 onClose={close}
@@ -1224,8 +1226,8 @@ export function App(props: {
             return (
               <ConfirmDialog
                 title="Update Feresa?"
-                body={pages.holding().length === 0 ? "No page would lose anything now." : undefined}
-                losses={{ lead: PAGES_LOSE, names: updateLoses().map((page) => page.title) }}
+                body={simulatorsStop().length > 0 ? simulatorsStop() : pages.holding().length === 0 ? "No page would lose anything now." : undefined}
+                losses={{ lead: PAGES_LOSE, names: pages.holding().map((page) => page.title) }}
                 action="Update"
                 cancel="Not now"
                 onConfirm={() => update(ask.offered)}

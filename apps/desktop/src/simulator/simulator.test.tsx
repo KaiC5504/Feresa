@@ -63,6 +63,16 @@ describe("the owner's mouse and keys", () => {
     vi.useRealTimers();
   });
 
+  it("a_drag_from_the_bottom_as_it_is_seen_goes_home", () => {
+    const edges = (at: { x: number; y: number }, turned: boolean) => {
+      const sent: SimulatorOrder[] = [];
+      createFinger((order) => sent.push(order)).down(at, turned);
+      return sent.map((order) => order.do === "touch" && order.edge);
+    };
+    expect([edges({ x: 0.5, y: 0.99 }, false), edges({ x: 0.01, y: 0.5 }, false)]).toEqual([[3], [0]]);
+    expect([edges({ x: 0.5, y: 0.99 }, true), edges({ x: 0.01, y: 0.5 }, true)]).toEqual([[0], [2]]);
+  });
+
   it("keys_are_named_by_their_place", () => {
     expect([usageOf("KeyA"), usageOf("KeyZ"), usageOf("Digit1"), usageOf("Digit0"), usageOf("F12"), usageOf("Enter")]).toEqual([
       0x04, 0x1d, 0x1e, 0x27, 0x45, 0x28,
@@ -148,6 +158,16 @@ describe("the Simulator tab", () => {
     setOpen([]);
     await waitFor(() => expect(shell.leave).toHaveBeenCalledWith("B"));
     expect(simulators.holding()).toEqual([]);
+  });
+
+  it("stays_turned_while_it_runs_and_starts_upright", async () => {
+    const { tell, simulators } = open();
+    (await screen.findByRole("button", { name: /Feresa iPhone/ })).click();
+    simulators.turn("B");
+    tell({ udid: "B", state: "running" });
+    expect(simulators.isTurned("B")).toBe(true);
+    tell({ udid: "B", state: "off" });
+    expect(simulators.isTurned("B")).toBe(false);
   });
 
   it("a_mac_that_does_not_answer_can_be_asked_again", async () => {

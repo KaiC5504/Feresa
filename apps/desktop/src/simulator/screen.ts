@@ -44,14 +44,21 @@ export function createScreen(canvas: HTMLCanvasElement, on: { first(): void; los
       if (kind === "size" || decoder?.state !== "configured" || (kind === "delta" && frames === 0)) return;
       decoder.decode(new EncodedVideoChunk({ type: kind, timestamp: frames++, data }));
     },
-    /** A JPEG as a data address, `width` pixels wide at most; none before the first frame. */
-    picture(width = canvas.width): string | undefined {
+    /** A JPEG as a data address, `turned` a quarter to the left or not; none before the first frame. */
+    picture(turned: boolean, most = Infinity): string | undefined {
       if (!drawn) return undefined;
-      const scale = Math.min(1, width / canvas.width);
+      const scale = Math.min(1, most / (turned ? canvas.height : canvas.width));
+      const width = Math.round(canvas.width * scale);
+      const height = Math.round(canvas.height * scale);
       const small = document.createElement("canvas");
-      small.width = Math.round(canvas.width * scale);
-      small.height = Math.round(canvas.height * scale);
-      small.getContext("2d")!.drawImage(canvas, 0, 0, small.width, small.height);
+      small.width = turned ? height : width;
+      small.height = turned ? width : height;
+      const on = small.getContext("2d")!;
+      if (turned) {
+        on.translate(0, width);
+        on.rotate(-Math.PI / 2);
+      }
+      on.drawImage(canvas, 0, 0, width, height);
       return small.toDataURL("image/jpeg", 0.85);
     },
     close() {

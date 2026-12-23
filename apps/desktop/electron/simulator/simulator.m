@@ -24,6 +24,7 @@
 - (id)defaultDeviceSetWithError:(NSError **)error;
 - (NSArray *)devices;
 - (NSUUID *)UDID;
+- (NSUInteger)state;
 - (id)io;
 - (NSArray *)ioPorts;
 - (id)descriptor;
@@ -51,6 +52,8 @@ enum { kDown = 1, kUp = 2 };
 enum { kTouchDown = 1, kTouchUp = 2, kTouchMoved = 6 };
 
 enum { kShutDown = 3 };
+/// CoreSimulator's number for a running simulator.
+enum { kBooted = 3 };
 
 static const int kFramesUnderWay = 3;
 /// The window says something every 20 s, so by then it, its PC or the network is gone.
@@ -121,6 +124,8 @@ static void encoded(void *ref, void *frame, OSStatus status, VTEncodeInfoFlags f
     if (sample) CFRelease(sample);
     dispatch_async(work, ^{
       underWay--;
+      // A still screen has no next frame to make up for one the encoder dropped.
+      if (flags & kVTEncodeInfo_FrameDropped) dirty = wantsKey = YES;
       encodeNext();
     });
   });
@@ -251,9 +256,9 @@ static BOOL batteryIsLow(void) {
 static void watch(void) {
   static dispatch_source_t timer;
   timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, work);
-  dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, 0), 15 * NSEC_PER_SEC, NSEC_PER_SEC);
+  dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, 0), 3 * NSEC_PER_SEC, NSEC_PER_SEC);
   dispatch_source_set_event_handler(timer, ^{
-    if (CFAbsoluteTimeGetCurrent() - heard > kSilentFor) exit(0);
+    if (CFAbsoluteTimeGetCurrent() - heard > kSilentFor || [device state] != kBooted) exit(0);
     if (batteryIsLow()) die(@"The Mac's battery is under 30 %, so its simulator was shut down.");
   });
   dispatch_resume(timer);
@@ -313,14 +318,17 @@ int main(int argc, char **argv) {
       size_t room = 0;
       ssize_t length;
       while ((length = getline(&line, &room, stdin)) > 0) {
-        NSData *json = [NSData dataWithBytes:line length:length];
-        NSDictionary *order = [NSJSONSerialization JSONObjectWithData:json options:0 error:nil];
-        if ([order isKindOfClass:NSDictionary.class]) dispatch_async(work, ^{
-            heard = CFAbsoluteTimeGetCurrent();
-            obey(order);
-          });
+        @autoreleasepool {
+          NSData *json = [NSData dataWithBytes:line length:length];
+          NSDictionary *order = [NSJSONSerialization JSONObjectWithData:json options:0 error:nil];
+          if ([order isKindOfClass:NSDictionary.class]) dispatch_async(work, ^{
+              heard = CFAbsoluteTimeGetCurrent();
+              obey(order);
+            });
+        }
       }
-      exit(0);
+      // After the last order, which may be to shut the simulator down.
+      dispatch_async(work, ^{ exit(0); });
     });
     dispatch_main();
   }

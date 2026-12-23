@@ -177,8 +177,8 @@ export class Simulators {
     this.running.delete(udid);
     one.ended = true;
     clearTimeout(one.rests);
-    if (last !== undefined) this.tell(one, last);
-    one.ssh?.stdin.end();
+    // Told before the program has begun, it waits in the connection for it.
+    one.ssh?.stdin.end(last === undefined ? undefined : `${JSON.stringify(last)}\n`);
   }
 
   private async save(udid: string, name: string) {

@@ -7,6 +7,7 @@ program=$dir/simulator-__VERSION__
 mine=$dir/started/__UDID__
 export DEVELOPER_DIR=${DEVELOPER_DIR:-$(xcode-select -p)}
 mkdir -p "$dir/started"
+is() { [[ $(xcrun simctl list devices) == *"(__UDID__) ($1)"* ]]; }
 if [ ! -x "$program" ]; then
   echo "step: making"
   tmp=$(mktemp -d)
@@ -19,11 +20,10 @@ SOURCE
   mv "$tmp/simulator" "$program"
   rm -rf "$tmp"
 fi
-while xcrun simctl list devices | grep -q "(__UDID__) (Shutting Down)"; do sleep 0.3; done
+while is "Shutting Down" || is Booting; do sleep 0.3; done
 # The file says which connection started it. A later one takes that over, so an old one that ends late shuts nothing down.
-if ! xcrun simctl list devices | grep -q "(__UDID__) (Booted)"; then
+if ! is Booted; then
   echo "step: starting"
-  echo __TOKEN__ > "$mine"
   # Nothing may sound on the Mac. The microphone cannot play and the speakers cannot listen, so an app is told there is
   # no device; a device that does not exist would fall back to the real ones.
   cat > "$dir/no-sound.plist" <<'PLIST'
@@ -36,7 +36,8 @@ if ! xcrun simctl list devices | grep -q "(__UDID__) (Booted)"; then
 </dict></plist>
 PLIST
   export SIMCTL_CHILD_SIMULATOR_AUDIO_DEVICES_PLIST_PATH=$dir/no-sound.plist
-  xcrun simctl boot __UDID__ 2>&1 || { rm -f "$mine"; exit 1; }
+  xcrun simctl boot __UDID__ 2>&1 || exit 1
+  echo __TOKEN__ > "$mine"
 elif [ -e "$mine" ]; then
   echo __TOKEN__ > "$mine"
 fi

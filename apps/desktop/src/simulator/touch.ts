@@ -11,8 +11,10 @@ export function placeOn(box: Box, turned: boolean, clientX: number, clientY: num
   return turned ? { x: 1 - down, y: across } : { x: across, y: down };
 }
 
-/** A swipe that begins this near the bottom is the way home. */
+/** A swipe that begins this near the bottom, as the owner sees it, is the way home. */
 const BOTTOM = 0.97;
+/** SimulatorKit names the edges of the upright phone. */
+const FROM_LEFT = 2;
 const FROM_BOTTOM = 3;
 const WHEEL_ENDS_MS = 120;
 /** A finger put here has room to move either way. */
@@ -33,9 +35,10 @@ export function createFinger(send: (order: SimulatorOrder) => void) {
     if (last !== undefined) touch("up", last);
   };
   return {
-    down(at: Place) {
+    down(at: Place, turned = false) {
       lift();
-      edge = at.y > BOTTOM ? FROM_BOTTOM : 0;
+      if (turned) edge = at.x < 1 - BOTTOM ? FROM_LEFT : 0;
+      else edge = at.y > BOTTOM ? FROM_BOTTOM : 0;
       touch("down", at);
     },
     move(at: Place) {

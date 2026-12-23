@@ -156,7 +156,7 @@ function Phone(props: Props & { one: UsedSimulator; onAnother(): void }) {
   let canvas!: HTMLCanvasElement;
   let notes!: HTMLDivElement;
   const [aspect, setAspect] = createSignal(pad ? PAD : PHONE);
-  const [turned, setTurned] = createSignal(false);
+  const turned = () => props.simulators.isTurned(udid);
   const [drawn, setDrawn] = createSignal(false);
   const [saving, setSaving] = createSignal(false);
   const [saved, setSaved] = createSignal<string>();
@@ -194,11 +194,11 @@ function Phone(props: Props & { one: UsedSimulator; onAnother(): void }) {
       }),
     );
     void props.attempt("The simulator did not start.", () => shell.show(udid));
-    pictureOf = () => screen.picture();
+    pictureOf = () => screen.picture(turned());
     onCleanup(() => {
       letGo();
       void shell.rest(udid);
-      const picture = screen.picture(CARD_PICTURE_W);
+      const picture = screen.picture(turned(), CARD_PICTURE_W);
       if (picture !== undefined) props.simulators.seen(udid, { picture, size });
       screen.close();
     });
@@ -217,8 +217,8 @@ function Phone(props: Props & { one: UsedSimulator; onAnother(): void }) {
     await press(HOME);
   }
   function turn() {
-    const now = setTurned((before) => !before);
-    send({ do: "turn", to: now ? TURNED_LEFT : UPRIGHT });
+    props.simulators.turn(udid);
+    send({ do: "turn", to: turned() ? TURNED_LEFT : UPRIGHT });
   }
 
   let savedGoes: number | undefined;
@@ -272,7 +272,7 @@ function Phone(props: Props & { one: UsedSimulator; onAnother(): void }) {
               onPointerDown={(event) => {
                 if (event.button !== 0 || !running()) return;
                 event.currentTarget.setPointerCapture(event.pointerId);
-                finger.down(place(event));
+                finger.down(place(event), turned());
               }}
               onPointerMove={(event) => event.buttons & 1 && finger.move(place(event))}
               onPointerUp={() => finger.lift()}
