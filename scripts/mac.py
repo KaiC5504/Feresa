@@ -209,7 +209,9 @@ def main() -> None:
     if args.pair:
         steps = PAIR.replace("__CODE__", shlex.quote(args.pair)).replace("__CHECK_FAILED__", str(CHECK_FAILED))
     else:
-        steps = "".join(f"open_app -Screen {name}\nsleep 3\nshot {name}\n" for name in args.screens or SCREENS)
+        # The first start of a new build takes the longest.
+        steps = "open_app -Screen home\nsleep 10\n"
+        steps += "".join(f"open_app -Screen {name}\nsleep 4\nshot {name}\n" for name in args.screens or SCREENS)
     script = BUILD + SIM.replace("__TEXT_SIZE__", args.text_size) + steps
     code = on_mac("sim", "RUST_TARGET=aarch64-apple-ios-sim\n" + script)
     if code not in (0, CHECK_FAILED):

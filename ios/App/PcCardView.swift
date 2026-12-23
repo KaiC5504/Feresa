@@ -41,7 +41,7 @@ struct PcCardView: View {
 
     @ViewBuilder private var words: some View {
         if card.kind != .draftIssue {
-            MarkdownText(text: card.text).foregroundStyle(Color.text2)
+            Text(LocalizedStringKey(card.text)).type(15.5).foregroundStyle(Color.text2).tint(Color.frost)
         } else if open {
             VStack(alignment: .leading, spacing: 4) {
                 MarkdownText(text: card.text)
@@ -58,9 +58,11 @@ struct PcCardView: View {
         }
     }
 
-    /// Without its marks, as the first lines of a list or a heading would otherwise be read out as signs.
+    /// Its first paragraph, without the marks of Markdown.
     private var plain: String {
-        MarkdownBlock.read(String(card.text.prefix(600))).map { String($0.text.characters) }.joined(separator: " ")
+        let blocks = MarkdownBlock.read(String(card.text.prefix(1_000)))
+        let first = blocks.first { $0.kind == .paragraph } ?? blocks.first
+        return first.map { String($0.text.characters) } ?? ""
     }
 
     @ViewBuilder private var list: some View {

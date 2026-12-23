@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    About, Answer, Answered, AppInfo, ChangedFile, ChatPage, Diff, HomeSession, Mark, PushSetup,
-    Row,
+    About, Answer, Answered, AppInfo, ChangedFile, ChatPage, Diff, HomeSession, LogLine, Mark,
+    PushSetup, Row,
 };
 
 /// The most one frame may hold.
@@ -105,6 +105,11 @@ pub enum Request {
     },
     SetPush {
         push: PushSetup,
+    },
+    /// What the phone logged, oldest first and at most `LOG_LINES` of it; only ever sent on the
+    /// PC's own network. Answers `Done` once it is kept.
+    Log {
+        lines: Vec<LogLine>,
     },
     Unpair {},
 }

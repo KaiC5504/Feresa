@@ -16,10 +16,10 @@ use feresa_protocol::{
     ContextReport, ContextUse, DRAFT_TOOL, Decision, DeltaField, DiffLine, FINISH_TOOL, FileChange,
     FileDiff, GUIDE_TOOL, Hunk, Item, ItemBody, ItemId, LineKind, MOVE_TOOL, McpServer,
     ModelEfforts, NoticeKind, PAGE_ACT_TOOL, PAGE_LOG_TOOL, PAGE_LOOK_TOOL, PAGE_OPEN_TOOL,
-    PAGE_READ_TOOL, PAGE_RUN_TOOL, POST_TOOL, PROGRAMS_TOOL, PROGRESS_TOOL, Question,
-    QuestionOption, QuestionPrompt, RateLimit, RemoteControl, SKILL_TOOL, STOP_PROGRAM_TOOL,
-    SlashCommand, StepStatus, TaskKind, ThreadEvent, ThreadMeta, ThreadStatus, TodoEntry,
-    TodoStatus, ToolKind, ToolResult, ToolStep, TurnId, TurnOutcome, UPDATE_TOOL, Usage,
+    PAGE_READ_TOOL, PAGE_RUN_TOOL, PHONE_LOG_TOOL, POST_TOOL, PROGRAMS_TOOL, PROGRESS_TOOL,
+    Question, QuestionOption, QuestionPrompt, RateLimit, RemoteControl, SKILL_TOOL,
+    STOP_PROGRAM_TOOL, SlashCommand, StepStatus, TaskKind, ThreadEvent, ThreadMeta, ThreadStatus,
+    TodoEntry, TodoStatus, ToolKind, ToolResult, ToolStep, TurnId, TurnOutcome, UPDATE_TOOL, Usage,
     asked_folders_in, draft_id_in, finish_facts_in, finish_still_here_in, skill_id_in,
 };
 use serde_json::{Map, Value};
@@ -2297,6 +2297,7 @@ fn describe(name: &str, input: &Value) -> (ToolKind, String, Option<String>) {
         GUIDE_TOOL => (ToolKind::Mcp, "Read Feresa's guide".into(), field("topic")),
         PROGRAMS_TOOL => (ToolKind::Mcp, "Looked at what runs".into(), None),
         STOP_PROGRAM_TOOL => (ToolKind::Mcp, "Stop a program".into(), field("program")),
+        PHONE_LOG_TOOL => (ToolKind::Mcp, "Read the iPhone's log".into(), field("text")),
         PAGE_OPEN_TOOL => (ToolKind::Mcp, PAGE_STEP.into(), field("url")),
         PAGE_READ_TOOL => (ToolKind::Mcp, PAGE_STEP.into(), Some("Read".into())),
         PAGE_LOOK_TOOL => (ToolKind::Mcp, PAGE_STEP.into(), Some("Screenshot".into())),

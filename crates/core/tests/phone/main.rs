@@ -8,9 +8,16 @@ mod kept;
 mod keys;
 mod lab;
 mod library;
+mod logs;
 mod pulls;
 mod pushes;
 mod strangers;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "in a test, a pipe end one of these takes only delays a child's exit"
+)]
+#[path = "../common/tools.rs"]
+mod tools;
 
 use std::net::UdpSocket;
 use std::time::Duration;

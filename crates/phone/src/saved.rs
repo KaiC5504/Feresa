@@ -2,6 +2,7 @@
 //! renamed into it; one that cannot be read counts as missing.
 
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, SystemTime};
@@ -12,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::log::Unwritten;
 use crate::messages::SavedMessage;
 use crate::state::{Shared, State};
 
@@ -19,6 +21,7 @@ const PAIRING: &str = "pairing.json";
 const HOME: &str = "home.json";
 const OUTBOX: &str = "outbox.json";
 const PUSH: &str = "push.json";
+const LOG: &str = "log.jsonl";
 const CHATS: &str = "chats";
 const MESSAGES: &str = "messages.json";
 /// Pictures of messages that are not with the PC yet.
@@ -71,12 +74,13 @@ pub struct Saved {
     pub push: Option<SavedPush>,
     /// With their pictures, unless some could not be read.
     pub messages: Vec<(SavedMessage, Option<Vec<Vec<u8>>>)>,
+    pub log: Vec<u8>,
 }
 
 pub fn load(dir: &Path) -> Saved {
     // iOS can end the app halfway through forgetting a pairing.
     if matches!(dir.join(PAIRING).try_exists(), Ok(false)) {
-        erase_all_but(dir, &[PUSH]);
+        erase_all_but(dir, &[PUSH, LOG]);
     }
     let outbox: Vec<Value> = read(&dir.join(OUTBOX)).unwrap_or_default();
     Saved {
@@ -89,6 +93,7 @@ pub fn load(dir: &Path) -> Saved {
             .collect(),
         push: read(&dir.join(PUSH)),
         messages: load_messages(dir),
+        log: fs::read(dir.join(LOG)).unwrap_or_default(),
     }
 }
 
@@ -139,7 +144,8 @@ pub fn erase(dir: &Path) {
 }
 
 fn erase_all_but(dir: &Path, kept: &[&str]) {
-    for file in [PAIRING, HOME, OUTBOX, PUSH, MESSAGES] {
+    // The log first: what is left of it once the pairing is gone counts as written since.
+    for file in [LOG, PAIRING, HOME, OUTBOX, PUSH, MESSAGES] {
         if !kept.contains(&file) {
             let _ = fs::remove_file(dir.join(file));
         }
@@ -186,6 +192,7 @@ pub struct Unsaved {
     pub outbox: bool,
     pub push: bool,
     pub messages: bool,
+    pub log: bool,
     pub chats: Vec<String>,
     /// Must not be lost if iOS ends the app right now.
     pub urgent: bool,
@@ -199,6 +206,7 @@ impl Unsaved {
             || self.outbox
             || self.push
             || self.messages
+            || self.log
             || !self.chats.is_empty()
     }
 
@@ -244,6 +252,7 @@ struct Work {
     outbox: Option<Vec<SavedAnswer>>,
     push: Option<Option<SavedPush>>,
     messages: Option<Vec<SavedMessage>>,
+    log: Option<Unwritten>,
     chats: Vec<(String, Option<ChatPage>)>,
 }
 
@@ -257,6 +266,7 @@ impl Work {
             outbox: unsaved.outbox.then(|| state.outbox_to_save()),
             push: unsaved.push.then(|| state.push_to_save()),
             messages: unsaved.messages.then(|| state.messages_to_save()),
+            log: unsaved.log.then(|| state.log_unwritten()),
             chats: unsaved
                 .chats
                 .into_iter()
@@ -288,6 +298,9 @@ impl Work {
             put(&dir.join(MESSAGES), Some(messages));
             drop_sent_pictures(dir, messages);
         }
+        if let Some(log) = &self.log {
+            write_log(&dir.join(LOG), log);
+        }
         for (id, page) in &self.chats {
             put(&chat_path(dir, id), page.as_ref());
         }
@@ -303,9 +316,25 @@ fn put<T: Serialize>(path: &Path, value: Option<&T>) {
         let _ = fs::remove_file(path);
         return;
     };
-    let Ok(bytes) = serde_json::to_vec(value) else {
-        return;
-    };
+    if let Ok(bytes) = serde_json::to_vec(value) {
+        put_bytes(path, &bytes);
+    }
+}
+
+fn write_log(path: &Path, log: &Unwritten) {
+    match log {
+        Unwritten::All(bytes) if bytes.is_empty() => {
+            let _ = fs::remove_file(path);
+        }
+        Unwritten::All(bytes) => put_bytes(path, bytes),
+        Unwritten::More(bytes) => {
+            let file = fs::File::options().create(true).append(true).open(path);
+            let _ = file.and_then(|mut file| file.write_all(bytes));
+        }
+    }
+}
+
+fn put_bytes(path: &Path, bytes: &[u8]) {
     if let Some(dir) = path.parent() {
         let _ = fs::create_dir_all(dir);
     }

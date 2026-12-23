@@ -97,6 +97,7 @@ async fn library(lab: &mut Lab) -> (Arc<Phone>, tempfile::TempDir) {
     let surroundings = Surroundings {
         local: true,
         clock: Arc::new(SystemTime::now),
+        far: tokio::sync::watch::channel(false).1,
     };
     let folder = dir.path().to_str().unwrap().to_owned();
     let ears = Arc::new(NoEars);

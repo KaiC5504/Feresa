@@ -7,6 +7,7 @@ pub mod card;
 mod chat;
 mod frame;
 mod home;
+mod log;
 mod pair;
 mod push;
 
@@ -15,6 +16,7 @@ pub use ask::*;
 pub use chat::*;
 pub use frame::*;
 pub use home::*;
+pub use log::*;
 pub use pair::*;
 pub use push::*;
 

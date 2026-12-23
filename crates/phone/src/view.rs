@@ -93,6 +93,22 @@ pub enum PhoneError {
     Failed { message: String },
 }
 
+impl PhoneError {
+    /// For the log, without the words of `Failed`, which can come from anywhere.
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::NotPaired => "not paired",
+            Self::NotACode => "not a code",
+            Self::CodeRefused => "code refused",
+            Self::OutOfReach => "out of reach",
+            Self::NotFound => "not found",
+            Self::UpdatePc => "the PC is too old",
+            Self::UpdatePhone => "the phone is too old",
+            Self::Failed { .. } => "failed",
+        }
+    }
+}
+
 impl fmt::Display for PhoneError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {

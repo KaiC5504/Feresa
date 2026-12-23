@@ -16,6 +16,15 @@ enum Page: Hashable {
         case .settings: false
         }
     }
+
+    /// For the log.
+    var name: String {
+        switch self {
+        case .chat(let thread): "chat \(thread)"
+        case .ask(let thread, let item): "ask \(item) of \(thread)"
+        case .settings: "settings"
+        }
+    }
 }
 
 @Observable final class Model {
@@ -45,7 +54,9 @@ enum Page: Hashable {
     var pcNotTold = false
     /// Why nothing works at all, in words for the owner.
     private(set) var trouble: String?
-    var path: [Page] = []
+    var path: [Page] = [] {
+        didSet { if path != oldValue { logLine("page", path.last?.name ?? "home") } }
+    }
 
     let cards = Cards()
     let lock = Lock()
@@ -75,8 +86,10 @@ enum Page: Hashable {
             home = phone.home()
             paired = phone.isPaired()
             readUnsent()
+            Log.shared.keep(in: phone)
         } catch {
             trouble = error.localizedDescription
+            logLine("app", "cannot start: \(type(of: error))", .error)
         }
     }
 
@@ -94,7 +107,9 @@ enum Page: Hashable {
 
     func cameToFront() async {
         inFront = true
+        Log.shared.cameToFront(true)
         start()
+        Log.shared.takeFromExtensions()
         guard paired, let phone else { return }
         cards.cameToFront()
         await phone.connect()
@@ -103,7 +118,14 @@ enum Page: Hashable {
 
     func leftFront() {
         inFront = false
-        phone?.rest()
+        Log.shared.cameToFront(false)
+        guard let phone else { return }
+        phone.rest()
+        let time = UIApplication.shared.beginBackgroundTask()
+        Task {
+            await phone.finishLog()
+            UIApplication.shared.endBackgroundTask(time)
+        }
     }
 
     // MARK: Pairing
@@ -157,6 +179,7 @@ enum Page: Hashable {
         cards.forget()
         UNUserNotificationCenter.current().removeAllDeliveredNotifications()
         phone = nil
+        Log.shared.keep(in: nil)
         start()
     }
 
@@ -175,6 +198,7 @@ enum Page: Hashable {
             // The library opens it when the PC is back, and the page says so by itself.
             return nil
         } catch {
+            logLine("chat", "could not open \(thread): \(error.kind)", .warn)
             return error.localizedDescription
         }
     }
@@ -279,7 +303,13 @@ enum Page: Hashable {
 
     func sendPush() async {
         guard paired, let phone else { return }
-        try? await phone.setPush(push: await cards.setup())
+        Log.shared.takeFromExtensions()
+        let setup = await cards.setup()
+        do {
+            try await phone.setPush(push: setup)
+        } catch {
+            logLine("push", "setup not sent yet: \(error.kind)", .warn)
+        }
     }
 
     var card: Card? { phone?.card() }
@@ -296,6 +326,7 @@ enum Page: Hashable {
     fileprivate func homeChanged(_ new: HomeView) {
         withAnimation(.glide) { home = new }
         readUnsent()
+        Log.shared.takeFromExtensions()
         cards.homeChanged()
         clearAnswered()
     }
@@ -392,6 +423,15 @@ private nonisolated final class Ears: Listener {
     }
     func messageRefused(threadId: String, error: PhoneError) {
         Task { @MainActor in Model.shared.messageRefused(threadId, error) }
+    }
+}
+
+private extension Error {
+    /// The case alone, for the log: a message can quote anything.
+    var kind: String {
+        guard let error = self as? PhoneError else { return "\(type(of: self))" }
+        if case .Failed = error { return "Failed" }
+        return "\(error)"
     }
 }
 

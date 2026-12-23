@@ -708,6 +708,7 @@ fn method_names_are_unique_and_match_the_table() {
         "browser.serve",
         "browser.use",
         "browser.answer",
+        "phone.log",
         "phone.status",
         "phone.pair_start",
         "phone.pair_stop",

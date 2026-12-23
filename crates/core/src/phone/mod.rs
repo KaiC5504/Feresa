@@ -7,6 +7,7 @@ mod cards;
 mod chat;
 mod home;
 mod link;
+mod log;
 mod out;
 mod pages;
 mod pairing;
@@ -46,6 +47,7 @@ use crate::events::Conn;
 use crate::router::{Ctx, Router, internal, unavailable};
 use crate::store::{now_ms, phones as store};
 use home::Home;
+pub(crate) use log::read as read_log;
 use pairing::Code;
 use push::Apple;
 pub(crate) use secrets::{AppleKey, is_apple_key};
@@ -100,6 +102,7 @@ pub(crate) struct Phones {
     push_to: watch::Sender<Arc<PushTo>>,
     answering: answers::Answering,
     telling: tell::Telling,
+    logs: log::Logs,
     /// Stands in for Apple's push service.
     apple_base: Option<String>,
     apple: OnceLock<Apple>,
@@ -177,6 +180,7 @@ impl Phones {
             push_to: watch::Sender::default(),
             answering: answers::Answering::default(),
             telling: tell::Telling::default(),
+            logs: log::Logs::default(),
             apple_base,
             apple: OnceLock::new(),
             pulls: pulls::Pulls::default(),
@@ -243,6 +247,7 @@ impl Phones {
             }
         });
         self.telling.start(core);
+        self.spawn(log::clear_old(core.clone()));
     }
 
     /// Lets every phone go, within about three seconds. No request of theirs reaches a chat after it.
@@ -419,10 +424,12 @@ impl Phones {
         let row = core.store.call(move |db| store::remove(db, &gone)).await;
         let gone = id.to_owned();
         let key = self.keep_secret(move |secrets| secrets.forget(&gone)).await;
+        let log = log::forget(core, id).await;
         // It may have paired again while this waited.
         self.cut_off(id, own);
         row?;
         key?;
+        log?;
         self.lock().phones.retain(|known| known.phone.id != id);
         self.tell_pushes();
         Ok(true)

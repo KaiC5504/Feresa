@@ -13,13 +13,13 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use feresa_phone::{HomeView, LinkState, Listener, Phone, PhoneError, Surroundings, new_key};
 use feresa_phone_protocol::{
     Answer, Answered, AppInfo, AppleService, Ask, AskKind, AskState, CLOSE_NOT_PAIRED, ChatPage,
-    Event, Failure, Group, HomeSession, Mark, PAIR_ALPN, PHONE_ALPN, PICTURE_PART, PairCode,
-    PairReply, PairRequest, PcFrame, Reply, Request, RequestFrame, Row, RowBody, SentPicture,
-    VERSION, body_length, decode, encode,
+    Event, Failure, Group, HomeSession, LogLine, Mark, PAIR_ALPN, PHONE_ALPN, PICTURE_PART,
+    PairCode, PairReply, PairRequest, PcFrame, Reply, Request, RequestFrame, Row, RowBody,
+    SentPicture, VERSION, body_length, decode, encode,
 };
 use iroh::endpoint::{Connection, RecvStream, SendStream, VarInt, presets};
 use iroh::{Endpoint, EndpointId, RelayMode, SecretKey};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 pub const SECRET: &str = "on the screen";
 const LIMIT: Duration = Duration::from_secs(20);
@@ -55,6 +55,13 @@ pub struct Said {
     /// What `Picture` gives.
     pub picture: Vec<u8>,
     pub lets_go: bool,
+    pub takes_log: bool,
+    /// Leaves a batch with this line without a reply.
+    pub holds_log: Option<String>,
+    /// Keeps the batch with this line, but the connection breaks before the reply is out.
+    pub breaks_on_log: Option<String>,
+    /// Each line once.
+    pub log: Vec<LogLine>,
     out: Option<mpsc::UnboundedSender<PcFrame>>,
 }
 
@@ -89,6 +96,10 @@ impl Pc {
             breaks_on_stop: false,
             picture: Vec::new(),
             lets_go: true,
+            takes_log: true,
+            holds_log: None,
+            breaks_on_log: None,
+            log: Vec::new(),
             out: None,
         };
         Self::start(SecretKey::generate(), 0, Arc::new(Mutex::new(said))).await
@@ -295,6 +306,27 @@ impl Pc {
                 picture.extend(BASE64.decode(data).unwrap());
                 Reply::Done {}
             }
+            Request::Log { .. } if !said.takes_log => failed(Failure::Unsupported),
+            Request::Log { lines } => {
+                let held = said.holds_log.clone();
+                let holds = held.is_some_and(|text| lines.iter().any(|line| line.text == text));
+                let same =
+                    |line: &LogLine, had: &LogLine| line.run == had.run && line.seq == had.seq;
+                for line in lines {
+                    if !said.log.iter().any(|had| same(&line, had)) {
+                        said.log.push(line);
+                    }
+                }
+                let breaks_on = said.breaks_on_log.clone();
+                if breaks_on.is_some_and(|text| said.log.iter().any(|line| line.text == text)) {
+                    said.breaks_on_log = None;
+                    return Some(failed(Failure::Other));
+                }
+                if holds {
+                    return None;
+                }
+                Reply::Done {}
+            }
             Request::Send {
                 send_id,
                 text,
@@ -459,6 +491,7 @@ pub struct TestPhone {
     pub phone: Arc<Phone>,
     pub ears: Arc<Ears>,
     ahead_ms: Arc<AtomicU64>,
+    pub far: watch::Sender<bool>,
 }
 
 impl std::ops::Deref for TestPhone {
@@ -473,8 +506,10 @@ impl TestPhone {
     pub fn new(dir: &Path, key: &[u8]) -> Self {
         let ahead_ms = Arc::new(AtomicU64::new(0));
         let ahead = ahead_ms.clone();
+        let (far, is_far) = watch::channel(false);
         let surroundings = Surroundings {
             local: true,
+            far: is_far,
             clock: Arc::new(move || {
                 SystemTime::now() + Duration::from_millis(ahead.load(Ordering::Relaxed))
             }),
@@ -499,6 +534,7 @@ impl TestPhone {
             phone,
             ears,
             ahead_ms,
+            far,
         }
     }
 

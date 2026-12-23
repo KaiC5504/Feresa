@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use feresa_phone_protocol::{PICTURE_PART, Reply, Request, SentPicture};
+use feresa_phone_protocol::{LogLevel, PICTURE_PART, Reply, Request, SentPicture};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 use tokio::time::Instant;
@@ -111,6 +111,8 @@ impl State {
     ) -> oneshot::Receiver<Result<(), PhoneError>> {
         let (tx, rx) = oneshot::channel();
         let thread_id = saved.thread_id.clone();
+        let text = format!("kept {}, {} pictures", saved.send_id, saved.pictures.len());
+        self.note(LogLevel::Info, "message", &text);
         let mut message = Outgoing::new(saved, Some(pictures));
         message.waiters.push(tx);
         self.messages.push(message);
@@ -208,6 +210,7 @@ impl State {
                 let thread_id = message.saved.thread_id.clone();
                 self.drop_shown_messages(&thread_id);
                 self.messages_changed(&thread_id);
+                self.note(LogLevel::Info, "message", &format!("sent {send_id}"));
             }
             (_, Some(due)) if message.tries < TRIES => {
                 message.tries += 1;
@@ -229,10 +232,12 @@ impl State {
             return;
         };
         message.saved.refused = Some(error.to_string());
+        let refused = format!("refused {send_id}: {}", error.name());
         let thread_id = message.saved.thread_id.clone();
         self.news.unsent.push((thread_id.clone(), error.clone()));
         tell(std::mem::take(&mut message.waiters), &Err(error));
         self.messages_changed(&thread_id);
+        self.note(LogLevel::Warn, "message", &refused);
     }
 
     /// Lets go of messages the PC has, once the chat's page shows them or nobody looks at it.

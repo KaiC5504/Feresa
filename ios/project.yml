@@ -79,7 +79,7 @@ targets:
   FeresaNotify:
     type: app-extension
     platform: iOS
-    sources: [Notify, Shared/Secrets.swift]
+    sources: [Notify, Shared/Common.swift, Shared/Secrets.swift]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(APP_ID).notify

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use common::{Ears, OnAnswer, Pc, TestPhone, ask, reply, session, soon, until};
 use feresa_phone::{LinkPath, LinkState, PhoneError, new_key};
 use feresa_phone_protocol::{
-    Answer, AskState, Event, Group, Mark, PairCode, PushSetup, Request, Row, RowBody,
+    Answer, AskState, Event, Group, LogLevel, Mark, PairCode, PushSetup, Request, Row, RowBody,
 };
 use tempfile::tempdir;
 
@@ -180,7 +180,13 @@ async fn an_answer_given_twice_is_sent_once() {
     let (dir, pc) = (tempdir().unwrap(), Pc::new().await);
     let phone = TestPhone::connected(dir.path(), &new_key(), &pc).await;
     let (one, two) = tokio::join!(phone.allow(10_000), phone.allow(10_000));
-    assert_eq!(one, two);
+    let (one, two) = (one.unwrap(), two.unwrap());
+    assert_eq!(
+        (one.state, two.state),
+        (AskState::Allowed, AskState::Allowed)
+    );
+    // The second may come once the first is settled, and then decides nothing.
+    assert!(one.yours || two.yours);
     assert_eq!(pc.count(is_answer), 1);
 }
 
@@ -691,4 +697,135 @@ async fn a_phone_removed_on_the_pc_forgets_it() {
     })
     .await;
     assert!(!phone.is_paired());
+}
+
+fn note(phone: &TestPhone, text: &str) {
+    phone.log(LogLevel::Info, "test".into(), text.into(), None);
+}
+
+fn logged(pc: &Pc) -> Vec<String> {
+    let said = pc.said();
+    let mine = said.log.iter().filter(|line| line.part == "test");
+    mine.map(|line| line.text.clone()).collect()
+}
+
+#[tokio::test]
+async fn the_log_goes_to_a_pc_on_the_same_network_by_itself() {
+    let (dir, pc, key) = (tempdir().unwrap(), Pc::new().await, new_key());
+    let phone = TestPhone::connected(dir.path(), &key, &pc).await;
+    phone.keep_log(true, "1 (7)".into());
+    note(&phone, "one");
+    until("the PC has it", || logged(&pc) == ["one"]).await;
+    let line = pc.said().log.last().cloned().unwrap();
+    assert_eq!(line.version, "1 (7)");
+    let parts: Vec<String> = pc.said().log.iter().map(|line| line.part.clone()).collect();
+    assert!(parts.contains(&"link".into()) && parts.contains(&"home".into()));
+}
+
+#[tokio::test]
+async fn a_log_written_while_away_goes_once_when_the_pc_is_near() {
+    let (dir, pc, key) = (tempdir().unwrap(), Pc::new().await, new_key());
+    {
+        let phone = TestPhone::paired(dir.path(), &key, &pc).await;
+        note(&phone, "before the app ended");
+    }
+    let phone = TestPhone::new(dir.path(), &key);
+    note(&phone, "after");
+    phone.far.send_replace(true);
+    soon(phone.connect()).await;
+    phone.wait_for_home().await;
+    // The PC answers in order, so by now a log sent with these would be there.
+    soon(phone.open_chat("chat".into())).await.unwrap();
+    assert!(phone.allow(5000).await.is_ok());
+    feresa_testing::pause(
+        Duration::from_secs(1),
+        "nothing may be sent; a slow PC only sends less",
+    )
+    .await;
+    assert_eq!(pc.count(|r| matches!(r, Request::Log { .. })), 0);
+
+    phone.far.send_replace(false);
+    let both = ["before the app ended", "after"];
+    until("the PC has it", || logged(&pc) == both).await;
+}
+
+#[tokio::test]
+async fn a_log_on_its_way_does_not_follow_the_phone_out_of_the_network() {
+    let (dir, pc, key) = (tempdir().unwrap(), Pc::new().await, new_key());
+    let phone = TestPhone::connected(dir.path(), &key, &pc).await;
+    let hellos = |pc: &Pc| pc.count(|r| matches!(r, Request::Hello { .. }));
+    let logs = |pc: &Pc| pc.count(|r| matches!(r, Request::Log { .. }));
+    pc.said().holds_log = Some("one".into());
+    note(&phone, "one");
+    until("it is on its way", || logged(&pc) == ["one"]).await;
+    let (hellos_before, logs_before) = (hellos(&pc), logs(&pc));
+    phone.far.send_replace(true);
+    until("the phone connects anew", || hellos(&pc) > hellos_before).await;
+    pc.said().holds_log = None;
+    soon(phone.open_chat("chat".into())).await.unwrap();
+    feresa_testing::pause(
+        Duration::from_secs(1),
+        "nothing may be sent; a slow PC only sends less",
+    )
+    .await;
+    assert_eq!(logs(&pc), logs_before);
+
+    phone.far.send_replace(false);
+    until("it goes again", || logs(&pc) > logs_before).await;
+    assert_eq!(logged(&pc), ["one"]);
+}
+
+#[tokio::test]
+async fn a_log_cut_short_goes_again() {
+    let (dir, pc, key) = (tempdir().unwrap(), Pc::new().await, new_key());
+    let phone = TestPhone::connected(dir.path(), &key, &pc).await;
+    pc.said().breaks_on_log = Some("one".into());
+    note(&phone, "one");
+    until("the connection broke", || pc.said().connections == 2).await;
+    note(&phone, "two");
+    until("the PC has both", || logged(&pc) == ["one", "two"]).await;
+    let of_one = |r: &Request| matches!(r, Request::Log { lines } if lines.iter().any(|line| line.text == "one"));
+    assert_eq!(pc.count(of_one), 2);
+}
+
+#[tokio::test]
+async fn the_rest_of_the_log_goes_as_the_app_leaves() {
+    let (dir, pc, key) = (tempdir().unwrap(), Pc::new().await, new_key());
+    let phone = TestPhone::connected(dir.path(), &key, &pc).await;
+    note(&phone, "leaving");
+    phone.rest();
+    soon(phone.finish_log()).await;
+    assert_eq!(logged(&pc), ["leaving"]);
+    until("the connection is gone", || pc.said().open_now == 0).await;
+}
+
+#[tokio::test]
+async fn a_pc_too_old_for_a_log_is_asked_once() {
+    let (dir, pc, key) = (tempdir().unwrap(), Pc::new().await, new_key());
+    pc.said().takes_log = false;
+    let phone = TestPhone::connected(dir.path(), &key, &pc).await;
+    let sent = || pc.count(|r| matches!(r, Request::Log { .. }));
+    until("it was asked", || sent() == 1).await;
+    note(&phone, "one");
+    assert!(phone.allow(5000).await.is_ok());
+    phone.rest();
+    soon(phone.finish_log()).await;
+    assert_eq!(sent(), 1);
+}
+
+#[tokio::test]
+async fn a_log_turned_off_is_gone() {
+    let (dir, pc, key) = (tempdir().unwrap(), Pc::new().await, new_key());
+    {
+        let phone = TestPhone::paired(dir.path(), &key, &pc).await;
+        note(&phone, "one");
+        phone.keep_log(false, "1".into());
+        note(&phone, "two");
+    }
+    assert!(!dir.path().join("log.jsonl").exists());
+    let phone = TestPhone::new(dir.path(), &key);
+    note(&phone, "three");
+    soon(phone.connect()).await;
+    until("the PC has it", || !logged(&pc).is_empty()).await;
+    assert_eq!(logged(&pc), ["three"]);
 }

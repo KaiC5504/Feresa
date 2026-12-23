@@ -14,13 +14,13 @@ use crate::{
     GithubPage, GithubPrPreviewParams, GithubProjectParams, GithubPull, GithubPullChecks,
     GithubSetStateParams, GithubStatus, GithubSummary, GithubSummaryParams, GithubWriteIssueParams,
     GithubWriteIssueStopParams, IssueDraft, Item, ItemId, Load, MadeSize, Move, MoveCheck,
-    PageAnswer, PageSuggestion, PageVisit, PhoneRemoveParams, PhoneSetPushKeyParams, PhoneStatus,
-    PrPreview, ProgramStopParams, ProgramStopped, Programs, ProgramsListParams,
-    ProgramsWatchParams, Project, ProjectId, Session, SessionId, SessionMoveCancelParams,
-    SessionMoveCheckParams, SessionMoveParams, SessionTakeParams, SkillApproveParams,
-    SkillFileParams, SkillFileShown, SkillIdParams, SkillProposal, SkillProposeParams,
-    SlashCommand, Terminal, TerminalAttach, TerminalId, TerminalOutput, TerminalRemoved, Thread,
-    ThreadAlert, ThreadEvent, ThreadId, ThreadMeta, WrittenIssue,
+    PageAnswer, PageSuggestion, PageVisit, PhoneLogPage, PhoneLogParams, PhoneRemoveParams,
+    PhoneSetPushKeyParams, PhoneStatus, PrPreview, ProgramStopParams, ProgramStopped, Programs,
+    ProgramsListParams, ProgramsWatchParams, Project, ProjectId, Session, SessionId,
+    SessionMoveCancelParams, SessionMoveCheckParams, SessionMoveParams, SessionTakeParams,
+    SkillApproveParams, SkillFileParams, SkillFileShown, SkillIdParams, SkillProposal,
+    SkillProposeParams, SlashCommand, Terminal, TerminalAttach, TerminalId, TerminalOutput,
+    TerminalRemoved, Thread, ThreadAlert, ThreadEvent, ThreadId, ThreadMeta, WrittenIssue,
 };
 
 pub trait Method {
@@ -920,6 +920,8 @@ methods! {
     PhoneSetPushKey = "phone.set_push_key": PhoneSetPushKeyParams => PhoneStatus;
     /// Sends a notification to every paired phone; fails with what Apple said.
     PhoneTestPush = "phone.test_push": Empty => Empty;
+    /// What the paired phones logged; `not_found` when `phone` names none of them.
+    PhoneLogRead = "phone.log": PhoneLogParams => PhoneLogPage;
 }
 
 pub(crate) trait EventVisitor {
