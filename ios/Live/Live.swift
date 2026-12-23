@@ -10,7 +10,7 @@ struct FeresaLiveBundle: WidgetBundle {
 struct LiveCard: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: FeresaCard.self) { context in
-            LockCard(shown: Shown(context.state))
+            LockCard(shown: drawn(context.state))
                 .activityBackgroundTint(Color(hex: 0x101011).opacity(0.92))
                 .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
@@ -31,6 +31,14 @@ struct LiveCard: Widget {
             .widgetURL(shown.link)
         }
     }
+}
+
+private func drawn(_ state: FeresaCard.ContentState) -> Shown {
+    let shown = Shown(state)
+    let counts = "\(state.kind.rawValue), waiting: \(state.waiting), working: \(state.working)"
+    let text = shown.words == nil ? "drawn without its text" : "drawn"
+    Common.note(.card, "\(text): \(counts)", bad: shown.words == nil)
+    return shown
 }
 
 /// The card's state with its text put back.

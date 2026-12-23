@@ -6,6 +6,7 @@ mod demo;
 mod drive;
 mod home;
 mod link;
+mod log;
 mod saved;
 mod state;
 mod view;
@@ -18,13 +19,13 @@ use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
 
 use feresa_phone_protocol::{
-    Answer, Answered, AppInfo, ChatPage, PushSetup, Request,
+    Answer, Answered, AppInfo, ChatPage, LogLevel, PushSetup, Request,
     card::{self, Card},
 };
 use futures_util::FutureExt;
 use iroh::SecretKey;
 use tokio::runtime::Runtime;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio::time::{sleep, timeout};
 
 use drive::Driver;
@@ -39,6 +40,8 @@ uniffi::setup_scaffolding!();
 /// How long a call waits for the PC when the caller does not say.
 const PATIENCE: Duration = Duration::from_secs(10);
 const GOODBYE: Duration = Duration::from_secs(3);
+/// How long the connection may outlast the app's leaving the front, for the rest of its log.
+const LAST_LOG: Duration = Duration::from_secs(2);
 /// The listener is told at most this often; what changes in between is told as one.
 const BETWEEN_NEWS: Duration = Duration::from_millis(33);
 
@@ -63,6 +66,8 @@ pub struct Surroundings {
     /// Without relays and lookups, by the addresses in the code alone.
     pub local: bool,
     pub clock: Clock,
+    /// While set, a PC next to the phone counts as reached over the internet.
+    pub far: watch::Receiver<bool>,
 }
 
 #[uniffi::export]
@@ -80,6 +85,7 @@ impl Phone {
         let surroundings = Surroundings {
             local: false,
             clock: Arc::new(SystemTime::now),
+            far: watch::channel(false).1,
         };
         let phone = || Self::within(surroundings, dir, key, push_key, app, listener);
         safely(phone).unwrap_or_else(|| Err(broken()))
@@ -132,16 +138,56 @@ impl Phone {
         });
     }
 
-    /// The app left the front: the connection goes once no answer is on its way.
+    /// The app left the front: the connection goes once no answer is on its way, nor the log to
+    /// a PC that is near.
     pub fn rest(&self) {
         safely(|| {
+            if self.shared.lock().log_can_go()
+                && let Some(runtime) = &self.runtime
+            {
+                let (shared, need) = (self.shared.clone(), self.shared.need());
+                runtime.spawn(async move {
+                    log_gone(&shared).await;
+                    drop(need);
+                });
+            }
             self.shared.with(|state| {
+                state.log.hurry();
+                state.send_due();
                 state.front = false;
                 state.leave_chats();
                 state.unsaved.home |= state.pairing.is_some();
                 state.unsaved.urgent = true;
             });
         });
+    }
+
+    /// Writes a line to the log that goes to the PC. Ids, sizes, times and states, never what a
+    /// chat says, a command, a key or a token. `at_ms` is for something that happened earlier.
+    pub fn log(&self, level: LogLevel, part: String, text: String, at_ms: Option<i64>) {
+        safely(|| {
+            self.shared.with(|state| {
+                state.log.add(at_ms, level, &part, &text);
+                state.log_to_disk();
+            });
+        });
+    }
+
+    /// Off also forgets what waits. `version` goes with every line from here on.
+    pub fn keep_log(&self, on: bool, version: String) {
+        safely(|| {
+            self.shared.with(|state| {
+                state.log.set(on, version);
+                state.unsaved.log = true;
+                state.unsaved.urgent = true;
+            });
+        });
+    }
+
+    /// Returns when nothing of the log can go to the PC any more, within 2 seconds.
+    pub async fn finish_log(&self) {
+        let shared = self.shared.clone();
+        self.run(async move { log_gone(&shared).await }).await;
     }
 
     /// The chat's last rows; it then stays up to date through `chat_changed` until `close_chat`,
@@ -290,7 +336,11 @@ impl Phone {
             .build()
             .map_err(|err| failed(err.to_string()))?;
 
-        let shared = Arc::new(Shared::new(dir.clone(), surroundings.clock));
+        let shared = Arc::new(Shared::new(
+            dir.clone(),
+            surroundings.clock,
+            app.version.clone(),
+        ));
         let saving = shared.clone();
         let saver = std::thread::Builder::new()
             .name("feresa-save".into())
@@ -302,6 +352,7 @@ impl Phone {
             push_key,
             app,
             local: surroundings.local,
+            far: surroundings.far,
             endpoint: Default::default(),
         });
         runtime.spawn(for_ever({
@@ -361,6 +412,11 @@ async fn for_ever<F: Future<Output = ()>>(work: impl Fn() -> F) {
         let _ = AssertUnwindSafe(work()).catch_unwind().await;
         sleep(Duration::from_secs(1)).await;
     }
+}
+
+async fn log_gone(shared: &Shared) {
+    let gone = shared.until(|state| (!state.log_can_go()).then_some(()));
+    let _ = timeout(LAST_LOG, gone).await;
 }
 
 async fn within<T>(

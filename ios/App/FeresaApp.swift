@@ -49,6 +49,7 @@ final class Delegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterD
         #if DEBUG
         if DemoScreen.asked != nil { return true }
         #endif
+        Log.shared.launched()
         Model.shared.start()
         Model.shared.cards.watch()
         if Model.shared.paired { application.registerForRemoteNotifications() }
@@ -56,12 +57,18 @@ final class Delegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterD
     }
 
     func application(_ app: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken token: Data) {
+        logLine("push", "iOS gave the token for notifications")
         Model.shared.cards.registered(token)
+    }
+
+    func application(_ app: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        logLine("push", "iOS gave no token for notifications: \((error as NSError).code)", .error)
     }
 
     func application(
         _ app: UIApplication, didReceiveRemoteNotification info: [AnyHashable: Any]
     ) async -> UIBackgroundFetchResult {
+        logLine("push", "woken by a push")
         await Model.shared.sendPush()
         return .newData
     }
@@ -72,6 +79,7 @@ final class Delegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterD
         let info = response.notification.request.content.userInfo
         guard let thread = info["thread"] as? String else { return }
         let item = info["item"] as? String ?? ""
+        logLine("note", "\(response.actionIdentifier) pressed for \(item)")
         switch response.actionIdentifier {
         case "allow": await answer(thread, item, allow: true)
         case "deny": await answer(thread, item, allow: false)
@@ -103,7 +111,11 @@ final class Delegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterD
     ) async -> UNNotificationPresentationOptions {
         let info = notification.request.content.userInfo
         if let thread = info["thread"] as? String, let item = info["item"] as? String,
-           Model.shared.isShown(thread: thread, item: item) { return [] }
+           Model.shared.isShown(thread: thread, item: item) {
+            logLine("note", "not shown, on screen already: \(item)")
+            return []
+        }
+        logLine("note", "shown with the app open")
         return [.banner, .list, .sound]
     }
 }

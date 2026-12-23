@@ -9,7 +9,7 @@ use std::time::Duration;
 use feresa_phone_protocol::{Request, RequestFrame, VERSION, encode};
 use iroh::TransportAddr;
 use iroh::endpoint::{Connection, Path};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use crate::{LinkPath, PhoneError};
@@ -35,12 +35,30 @@ pub enum What {
     },
     Answer(String),
     Push(u64),
+    Log,
     Unpair(oneshot::Sender<bool>),
     Nothing,
 }
 
+impl What {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Hello => "hello",
+            Self::Home => "home",
+            Self::Chat(_) => "chat",
+            Self::Older { .. } => "older rows",
+            Self::Answer(_) => "answer",
+            Self::Push(_) => "push setup",
+            Self::Log => "log",
+            Self::Unpair(_) => "unpair",
+            Self::Nothing => "close chat",
+        }
+    }
+}
+
 pub struct Link {
     pub conn: Connection,
+    far: watch::Receiver<bool>,
     out: mpsc::UnboundedSender<Vec<u8>>,
     since: Instant,
     version: AtomicU32,
@@ -62,9 +80,15 @@ struct Unheard {
 }
 
 impl Link {
-    pub fn new(conn: Connection, out: mpsc::UnboundedSender<Vec<u8>>) -> Self {
+    /// While `far` is set, the PC counts as reached over the internet.
+    pub fn new(
+        conn: Connection,
+        out: mpsc::UnboundedSender<Vec<u8>>,
+        far: watch::Receiver<bool>,
+    ) -> Self {
         Self {
             conn,
+            far,
             out,
             since: Instant::now(),
             version: AtomicU32::new(VERSION),
@@ -131,6 +155,15 @@ impl Link {
         }
     }
 
+    /// The way the connection takes now, and the PC's address on it.
+    pub fn path(&self) -> Option<(LinkPath, TransportAddr)> {
+        let (path, addr) = path_of(&self.conn)?;
+        match *self.far.borrow() {
+            true => Some((LinkPath::Internet, addr)),
+            false => Some((path, addr)),
+        }
+    }
+
     /// The version both sides speak is the lower one; this is the PC's.
     pub fn version(&self) -> u32 {
         self.version.load(Ordering::Relaxed)
@@ -141,8 +174,7 @@ impl Link {
     }
 }
 
-/// The way the connection takes now, and the PC's address on it.
-pub fn path_of(conn: &Connection) -> Option<(LinkPath, TransportAddr)> {
+fn path_of(conn: &Connection) -> Option<(LinkPath, TransportAddr)> {
     let paths = conn.paths();
     let path = paths.iter().find(Path::is_selected)?;
     let addr = path.remote_addr().clone();

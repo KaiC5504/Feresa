@@ -1,7 +1,10 @@
 use std::io::Read;
 use std::path::Path;
 
-use feresa_protocol::{Empty, PhoneRemoveParams, PhoneSetPushKeyParams, PhoneStatus, RpcError};
+use feresa_protocol::{
+    Empty, PhoneLogPage, PhoneLogParams, PhoneRemoveParams, PhoneSetPushKeyParams, PhoneStatus,
+    RpcError,
+};
 
 use crate::phone::{self, AppleKey, is_apple_key};
 use crate::router::{Ctx, bad_request, blocking, internal, not_found, unavailable};
@@ -44,6 +47,24 @@ pub(super) async fn test_push(ctx: Ctx, _: Empty) -> Result<Empty, RpcError> {
         return Err(unavailable("Set a push key and pair a phone first."));
     }
     phone::push_test(&ctx.core).await
+}
+
+pub(super) async fn log(ctx: Ctx, params: PhoneLogParams) -> Result<PhoneLogPage, RpcError> {
+    let paired = ctx.core.phones.status().phones;
+    let phones: Vec<(String, String)> = paired
+        .into_iter()
+        .filter(|phone| match &params.phone {
+            Some(asked) => phone.id == *asked || phone.name.eq_ignore_ascii_case(asked),
+            None => true,
+        })
+        .map(|phone| (phone.id, phone.name))
+        .collect();
+    if phones.is_empty() {
+        return Err(not_found("No iPhone of that name is paired."));
+    }
+    let data_dir = ctx.core.config.data_dir.clone();
+    let read = blocking(move || phone::read_log(&data_dir, &phones, &params)).await?;
+    read.map_err(|err| internal(err.into()))
 }
 
 fn read_key(params: &PhoneSetPushKeyParams) -> Result<AppleKey, RpcError> {

@@ -46,6 +46,7 @@ import UserNotifications
 
     private func save(_ name: String, _ on: Bool) {
         UserDefaults.standard.set(on, forKey: name)
+        logLine("app", "\(name) switched: \(on)")
         Task { await Model.shared.sendPush() }
     }
 
@@ -54,6 +55,7 @@ import UserNotifications
         Task {
             for await token in Activity<FeresaCard>.pushToStartTokenUpdates {
                 startToken = token.hex
+                logLine("card", "iOS gave the token that starts cards")
                 await Model.shared.sendPush()
             }
         }
@@ -65,19 +67,22 @@ import UserNotifications
     }
 
     private func watch(_ activity: Activity<FeresaCard>) {
-        // One a PC started that was never told of the unpairing.
-        if Model.shared.isUnpaired { return end([activity.id]) }
+        // One a PC started that has not heard yet of the unpairing or of the switch.
+        if Model.shared.isUnpaired || !showCard { return end([activity.id]) }
         guard watched.insert(activity.id).inserted else { return }
         let card = activity.attributes.id
+        logLine("card", "watching \(card), \(activity.activityState)")
         let started = cardToken?.cardId == card ? cardToken!.startedMs : Int64(Date().timeIntervalSince1970 * 1000)
         Task {
             for await token in activity.pushTokenUpdates {
                 cardToken = CardToken(cardId: card, token: token.hex, startedMs: started)
+                logLine("card", "iOS gave the token of \(card)")
                 await Model.shared.sendPush()
             }
         }
         Task {
             for await state in activity.activityStateUpdates where state == .ended || state == .dismissed {
+                logLine("card", "\(card) \(state)")
                 guard cardToken?.cardId == card else { return }
                 cardToken = nil
                 shown = nil
@@ -131,9 +136,15 @@ import UserNotifications
             #else
             let push: PushType? = .token
             #endif
-            guard (try? Activity.request(
-                attributes: FeresaCard(id: UUID().uuidString), content: content, pushType: push)) != nil else { return }
+            do {
+                let id = UUID().uuidString
+                _ = try Activity.request(attributes: FeresaCard(id: id), content: content, pushType: push)
+                logLine("card", "started \(id)")
+            } catch {
+                return logLine("card", "iOS would not start one: \((error as NSError).code)", .warn)
+            }
         }
+        logLine("card", "shows \(state.kind.rawValue), waiting: \(state.waiting), working: \(state.working)")
         shown = card
         if !live { cardToken = nil }
         if live { Task { for activity in Activity<FeresaCard>.activities { await activity.update(content) } } }
@@ -180,6 +191,7 @@ import UserNotifications
 /// What a button on the card does, in the app, which iOS may have started for it.
 func answerFromCard(thread: String, item: String, allow: Bool) async {
     let cards = Model.shared.cards
+    logLine("card", "button pressed for \(item)")
     await cards.say(allow ? .allowing : .denying, about: item)
     let outcome = await Model.shared.answer(thread: thread, item: item, allow ? .allow : .deny)
     await cards.say(CardAnswer(outcome), about: item)

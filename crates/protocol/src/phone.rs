@@ -77,3 +77,61 @@ pub struct PhoneSetPushKeyParams {
     #[ts(optional)]
     pub key_id: Option<String>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum PhoneLogLevel {
+    Info,
+    Warn,
+    Error,
+}
+
+/// Which lines of the phones' logs to read; what is absent does not matter.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+pub struct PhoneLogParams {
+    /// One phone's name or id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub phone: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub since_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub until_ms: Option<i64>,
+    /// This one and the graver ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub level: Option<PhoneLogLevel>,
+    /// The part of the app, such as `chat` or `link`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub part: Option<String>,
+    /// Words the line has, in any case.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub text: Option<String>,
+    /// The newest this many.
+    pub limit: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct PhoneLogEntry {
+    /// The phone's name.
+    pub phone: String,
+    /// By the phone's clock.
+    pub at_ms: i64,
+    pub level: PhoneLogLevel,
+    pub part: String,
+    /// The app's version and build.
+    pub version: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct PhoneLogPage {
+    /// Oldest first.
+    pub entries: Vec<PhoneLogEntry>,
+    /// Older ones match too.
+    pub more: bool,
+}

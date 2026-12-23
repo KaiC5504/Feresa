@@ -11,8 +11,8 @@ use feresa_phone_protocol::{
     VERSION, decode_request,
 };
 use feresa_protocol::{
-    RpcError, Thread, ThreadClose, ThreadCloseParams, ThreadEventData, ThreadId, ThreadMarkRead,
-    ThreadMarkReadParams,
+    PhoneLink, RpcError, Thread, ThreadClose, ThreadCloseParams, ThreadEventData, ThreadId,
+    ThreadMarkRead, ThreadMarkReadParams,
 };
 use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
@@ -25,6 +25,7 @@ use super::answers::{self, Given, refused};
 use super::chat::{self, Chat, Missed};
 use super::home::{self, Home};
 use super::link::read_frame;
+use super::log;
 use super::out::{Behind, Out};
 use super::pages::{self, Opened};
 use super::{CLOSE_TRY_AGAIN, Client, GATHER, Heard, are_short, close, is_short, link, pc_name};
@@ -308,6 +309,14 @@ impl Talk {
                     change.await;
                     Done::Reply(id, Reply::Done {})
                 });
+            }
+            // Kept from passing far-away lines on, whatever the phone thinks of the way it takes.
+            Request::Log { .. } if link::link_of(&self.conn) != PhoneLink::SameNetwork => {
+                self.fail(id, Failure::Unavailable, "Only on this PC's own network.")?;
+            }
+            Request::Log { lines } => {
+                let taken = log::take(self.core.clone(), self.phone.clone(), lines);
+                self.see_through(id, async move { Done::Reply(id, taken.await) });
             }
             Request::Unpair {} => {
                 let (core, phone, conn) =
@@ -665,6 +674,7 @@ fn is_brief(request: &Request) -> bool {
                     .chain(card),
             )
         }
+        Request::Log { lines } => log::is_brief(lines),
         Request::WatchHome {} | Request::Unpair {} => true,
     }
 }

@@ -31,6 +31,7 @@ async fn the_apps_own_library_pairs_answers_and_follows_a_chat() {
     let dir = tempfile::tempdir().unwrap();
     let surroundings = Surroundings {
         local: true,
+        far: tokio::sync::watch::channel(false).1,
         clock: Arc::new(SystemTime::now),
     };
     let dir = dir.path().to_str().unwrap().to_owned();

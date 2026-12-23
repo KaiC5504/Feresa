@@ -30,9 +30,9 @@ use feresa_protocol::{
     GithubCommentAdd, GithubCountsGet, GithubCreateIssue, GithubCreatePr, GithubImage,
     GithubIssueGet, GithubList, GithubMetaGet, GithubPrPreview, GithubPullChecksGet,
     GithubPullFiles, GithubPullGet, GithubSetState, GithubStatusGet, GithubSummaryGet,
-    GithubWriteIssue, GithubWriteIssueStop, Hello, ImageGet, LoadWatch, MoveList, PhonePairStart,
-    PhonePairStop, PhoneRemove, PhoneSetPushKey, PhoneStatusGet, PhoneTestPush, PlanAnswer,
-    ProgramStop, ProgramsList, ProgramsWatch, ProjectAdd, ProjectCommands, ProjectList,
+    GithubWriteIssue, GithubWriteIssueStop, Hello, ImageGet, LoadWatch, MoveList, PhoneLogRead,
+    PhonePairStart, PhonePairStop, PhoneRemove, PhoneSetPushKey, PhoneStatusGet, PhoneTestPush,
+    PlanAnswer, ProgramStop, ProgramsList, ProgramsWatch, ProjectAdd, ProjectCommands, ProjectList,
     ProjectRemove, ProjectRemoveCheck, ProjectReorder, ProjectUpdate, QuestionAnswer, QueueEdit,
     QueueHold, QueueMove, QueueRemove, RpcError, SessionCreate, SessionDelete, SessionDeleteCheck,
     SessionFinish, SessionList, SessionMadeSizes, SessionMove, SessionMoveCancel, SessionMoveCheck,
@@ -175,6 +175,7 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<PhoneRemove, _, _>(phone::remove);
     router.on::<PhoneSetPushKey, _, _>(phone::set_push_key);
     router.on::<PhoneTestPush, _, _>(phone::test_push);
+    router.on::<PhoneLogRead, _, _>(phone::log);
 }
 
 /// A reorder names each id once.

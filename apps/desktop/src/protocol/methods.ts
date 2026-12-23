@@ -78,6 +78,8 @@ import type { MoveCheck } from "./MoveCheck";
 import type { PageAnswer } from "./PageAnswer";
 import type { PageSuggestion } from "./PageSuggestion";
 import type { PageVisit } from "./PageVisit";
+import type { PhoneLogPage } from "./PhoneLogPage";
+import type { PhoneLogParams } from "./PhoneLogParams";
 import type { PhoneRemoveParams } from "./PhoneRemoveParams";
 import type { PhoneSetPushKeyParams } from "./PhoneSetPushKeyParams";
 import type { PhoneStatus } from "./PhoneStatus";
@@ -291,6 +293,7 @@ export interface Methods {
   "phone.remove": { params: PhoneRemoveParams; result: PhoneStatus };
   "phone.set_push_key": { params: PhoneSetPushKeyParams; result: PhoneStatus };
   "phone.test_push": { params: Empty; result: Empty };
+  "phone.log": { params: PhoneLogParams; result: PhoneLogPage };
 }
 
 export interface Events {

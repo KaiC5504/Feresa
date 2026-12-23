@@ -5,6 +5,7 @@ struct ChatScreen: View {
     let thread: String
     @Environment(Model.self) private var model
     @State private var trouble: String?
+    @State private var drawn = Drawn()
 
     var body: some View {
         let page = model.chat(thread)
@@ -15,7 +16,9 @@ struct ChatScreen: View {
                         ProgressView().frame(maxWidth: .infinity).id("older")
                             .task(id: Older(from: page.firstItem, current: model.home.current)) { await model.older(thread) }
                     }
-                    ForEach(page.rows, id: \.id) { RowView(row: $0) }
+                    ForEach(page.rows, id: \.id) { row in
+                        RowView(row: row).onAppear { drawn.rows += 1 }
+                    }
                     if page.mark == .running {
                         HStack(spacing: 10) {
                             StatusMark(kind: .running)
@@ -37,7 +40,13 @@ struct ChatScreen: View {
         .background(Color.page)
         .safeAreaInset(edge: .top, spacing: 0) { if let words = linkWords { LinkLine(words: words) } }
         .chatBar(title: page?.title ?? "", project: page?.project ?? "", mark: page?.mark.kind)
+        .onScrollGeometryChange(for: ScrollGeometry.self) { $0 } action: { _, now in drawn.place = now }
         .task { trouble = await model.open(thread) }
+        .task(id: page == nil) {
+            // By then it has settled, so a chat that stays empty shows as one.
+            try? await Task.sleep(for: .seconds(1))
+            if !Task.isCancelled { drawn.tell(thread, page: page) }
+        }
         .onDisappear { model.close(thread) }
     }
 
@@ -53,6 +62,21 @@ struct ChatScreen: View {
     private struct Older: Equatable {
         let from: UInt32
         let current: Bool
+    }
+}
+
+/// What of a chat got as far as the screen, for the log.
+private final class Drawn {
+    var rows = 0
+    var place: ScrollGeometry?
+
+    func tell(_ thread: String, page: ChatPage?) {
+        guard let page else { return logLine("chat", "nothing to draw of \(thread)", .warn) }
+        let place = place.map {
+            "height \(Int($0.contentSize.height)), from \(Int($0.contentOffset.y)), screen \(Int($0.containerSize.height))"
+        }
+        let text = "drew \(rows) of \(page.rows.count) rows of \(thread), \(place ?? "not laid out")"
+        logLine("chat", text, rows == 0 ? .warn : .info)
     }
 }
 

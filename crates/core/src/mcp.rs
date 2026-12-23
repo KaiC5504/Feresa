@@ -1,13 +1,16 @@
 //! Feresa's MCP server, which each Claude chat starts as `feresa-core mcp --data-dir <dir>
 //! --thread <id>`: MCP's stdio transport (one JSON-RPC 2.0 message per line) spoken by hand, with
 //! three tools for draft issues, one that proposes issues to work on together, one that proposes a
-//! skill on a PC with a skill lock, one that finishes the session, one that sets the steps of its
-//! work, two for the programs the session started, one that moves it to another device, six for the
-//! window's web pages and one that reads a longer guide. Each call to the core reads `core.json` and
-//! opens a connection of its own, so the server outlives a core restart. Stdout carries nothing but JSON-RPC.
+//! skill on a PC with a skill lock, one that reads a paired iPhone's log, one that finishes the
+//! session, one that sets the steps of its work, two for the programs the session started, one that
+//! moves it to another device, six for the window's web pages and one that reads a longer guide.
+//! Each call to the core reads `core.json` and opens a connection of its own, so the server outlives
+//! a core restart. Stdout carries nothing but JSON-RPC.
 
+mod phone_log;
 mod programs;
 
+use std::cell::OnceCell;
 use std::io::{self, BufRead, Write};
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
@@ -17,10 +20,11 @@ use feresa_protocol::{
     BrowserUse, BrowserUseParams, ClientFrame, Device, DeviceList, DraftCreate, DraftCreateParams,
     DraftGet, DraftIdParams, DraftPost, DraftUpdate, DraftUpdateParams, Empty, FolderAsk,
     FoldersParams, Hello, HelloParams, MCP_SERVER, Method, MoveCheck, MoveRunning,
-    PROTOCOL_VERSION, PageAnswer, ProgramId, ProgramStop, ProgramStopParams, ProgramsList,
-    ProgramsListParams, RunningKind, RunningThing, ServerFrame, SessionFinish, SessionFinishParams,
-    SessionMove, SessionMoveCheck, SessionMoveCheckParams, SessionMoveParams, SkillPropose,
-    SkillProposeParams, ThreadGet, ThreadGetParams, ThreadId, draft_result_text, skill_result_text,
+    PROTOCOL_VERSION, PageAnswer, PhoneLogRead, PhoneStatusGet, ProgramId, ProgramStop,
+    ProgramStopParams, ProgramsList, ProgramsListParams, RunningKind, RunningThing, ServerFrame,
+    SessionFinish, SessionFinishParams, SessionMove, SessionMoveCheck, SessionMoveCheckParams,
+    SessionMoveParams, SkillPropose, SkillProposeParams, ThreadGet, ThreadGetParams, ThreadId,
+    draft_result_text, skill_result_text,
 };
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
@@ -63,6 +67,9 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 /// Git reads every worktree of the session, which can be big.
 const FINISH_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
+/// Asked as the chat starts, which waits for it.
+const STATUS_TIMEOUT: Duration = Duration::from_secs(3);
+
 const PARSE_ERROR: i64 = -32700;
 const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
@@ -77,6 +84,7 @@ pub fn serve(data_dir: PathBuf, thread_id: ThreadId) -> io::Result<()> {
         thread_id,
         runtime,
         patience: CALL_TIMEOUT,
+        has_phone: OnceCell::new(),
     };
     let mut stdout = io::stdout().lock();
     for line in io::stdin().lock().split(b'\n') {
@@ -100,6 +108,7 @@ struct Server {
     runtime: tokio::runtime::Runtime,
     /// How long most calls to the core may take.
     patience: Duration,
+    has_phone: OnceCell<bool>,
 }
 
 /// A JSON-RPC error: its code and message.
@@ -118,9 +127,9 @@ impl Server {
         let method = message.get("method")?.as_str()?;
         let params = &message["params"];
         let result = match method {
-            "initialize" => Ok(initialized(params, &self.data_dir)),
+            "initialize" => Ok(initialized(params, &self.data_dir, self.has_phone())),
             "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({ "tools": tools() })),
+            "tools/list" => Ok(json!({ "tools": tools(self.has_phone()) })),
             "tools/call" => self.call_tool(params),
             _ => Err((METHOD_NOT_FOUND, format!("Unknown method {method}."))),
         };
@@ -156,6 +165,7 @@ impl Server {
             "list_programs" => self.list_programs(),
             "stop_program" => self.stop_program(arguments),
             "guide" => guide(arguments),
+            phone_log::NAME => self.phone_log(arguments),
             _ => return Err((INVALID_PARAMS, format!("Unknown tool {name}."))),
         };
         Ok(match answer {
@@ -353,6 +363,21 @@ impl Server {
             return Err("That draft belongs to another chat.".into());
         }
         Ok(())
+    }
+
+    /// Whether a phone was paired when this chat began; without one there is no log to read.
+    fn has_phone(&self) -> bool {
+        *self.has_phone.get_or_init(|| {
+            let status = self.answer_in_time::<PhoneStatusGet>(Empty {}, STATUS_TIMEOUT);
+            matches!(status, Some(Ok(status)) if !status.phones.is_empty())
+        })
+    }
+
+    fn phone_log(&self, arguments: Value) -> Result<String, String> {
+        let asked = parse::<phone_log::Args>(phone_log::NAME, arguments)?.asked()?;
+        let page = self.call::<PhoneLogRead>(asked)?;
+        let status = self.call::<PhoneStatusGet>(Empty {})?;
+        phone_log::told(&status.phones, &page)
     }
 
     /// One call on a connection of its own; the error is the message to give Claude.
@@ -586,15 +611,13 @@ fn has_skill_lock() -> bool {
     SystemSkillLock::of_this_pc().is_some_and(|lock| lock.is_here())
 }
 
-fn instructions() -> String {
-    if has_skill_lock() {
-        INSTRUCTIONS.replacen(MOVE_LINE, &format!("{SKILL_LINE}{MOVE_LINE}"), 1)
-    } else {
-        INSTRUCTIONS.to_owned()
-    }
+fn instructions(has_phone: bool) -> String {
+    let skill = if has_skill_lock() { SKILL_LINE } else { "" };
+    let phone = if has_phone { phone_log::LINE } else { "" };
+    INSTRUCTIONS.replacen(MOVE_LINE, &format!("{skill}{phone}{MOVE_LINE}"), 1)
 }
 
-fn initialized(params: &Value, data_dir: &Path) -> Value {
+fn initialized(params: &Value, data_dir: &Path, has_phone: bool) -> Value {
     let elsewhere = spelled(data_dir, "<device>").map(|run| {
         format!("\nWhen the owner names another device for heavy builds or tests of this session, run them in Bash as `{run} '<command>'`.")
     });
@@ -604,11 +627,11 @@ fn initialized(params: &Value, data_dir: &Path) -> Value {
         "protocolVersion": version,
         "capabilities": {"tools": {}},
         "serverInfo": {"name": MCP_SERVER, "version": env!("CARGO_PKG_VERSION")},
-        "instructions": format!("{}{elsewhere}", instructions()),
+        "instructions": format!("{}{elsewhere}", instructions(has_phone)),
     })
 }
 
-fn tools() -> Value {
+fn tools(has_phone: bool) -> Value {
     let strings = |description: &str| json!({"type": "array", "items": {"type": "string"}, "description": description});
     let labels = strings("Label names that exist in the repository.");
     let assignees = strings("GitHub logins.");
@@ -850,6 +873,9 @@ fn tools() -> Value {
             .position(|tool| tool["name"] == "finish_session");
         tools.insert(at.unwrap_or(tools.len()), propose_skill());
     }
+    if let (true, Some(tools)) = (has_phone, tools.as_array_mut()) {
+        tools.push(phone_log::described());
+    }
     tools
 }
 
@@ -1020,6 +1046,7 @@ mod tests {
                 .build()
                 .unwrap(),
             patience: Duration::from_secs(3),
+            has_phone: OnceCell::new(),
         };
         let asked = json!({"name": "move_session", "arguments": {"device": "Laptop"}});
         let answer = server.call_tool(&asked).unwrap();
