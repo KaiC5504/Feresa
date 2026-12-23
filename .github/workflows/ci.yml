@@ -22,7 +22,9 @@ jobs:
   rust:
     name: rust (${{ matrix.rust-shards }})
     runs-on: windows-latest
-    timeout-minutes: 30
+    # Twice what the slowest has needed. Now and then GitHub gives a runner many times slower than
+    # the rest, and a rerun on another one is quicker than waiting for it.
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:

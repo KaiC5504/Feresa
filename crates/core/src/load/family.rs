@@ -141,7 +141,7 @@ fn is_in(process: &Process, job: &OwnedHandle) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tree::tests::{Agent, ORPHAN, wait_until};
+    use super::super::tree::tests::{Agent, ORPHAN, WAIT, wait_until};
     use super::*;
 
     #[test]
@@ -159,7 +159,7 @@ mod tests {
 
     #[test]
     fn what_an_agent_started_before_it_was_seen_belongs_to_it() {
-        let agent = Agent::run("ping -n 30 127.0.0.1");
+        let agent = Agent::run(WAIT);
         let key = Process::open(agent.id()).unwrap().key();
         wait_until("the command runs", || {
             Tree::read().unwrap().under(key).len() == 2

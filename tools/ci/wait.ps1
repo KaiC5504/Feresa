@@ -6,14 +6,28 @@ Waits until CI has passed on a commit, and fails when it has not.
 .DESCRIPTION
 Works for a commit on main and for the last one pushed to a pull request. Runs the failed jobs once
 more by itself, since a busy runner can fail a test that is fine, and names them when they then pass:
-such a test is to be fixed.
+such a test is to be fixed. A job GitHub stopped for taking too long counts as failed too.
 #>
-param([Parameter(Mandatory)][string]$Commit, [int]$PollSeconds = 15, [int]$TimeoutMinutes = 25)
+param([Parameter(Mandatory)][string]$Commit, [int]$PollSeconds = 15, [int]$TimeoutMinutes = 70)
 
 $ErrorActionPreference = 'Stop'
 $short = $Commit.Substring(0, 7)
 $started = Get-Date
 $rerunOf = 0
+
+function Get-BadJobs($Run, [int]$Attempt) {
+    $jobs = gh api "repos/{owner}/{repo}/actions/runs/$($Run.databaseId)/attempts/$Attempt/jobs?per_page=100" | ConvertFrom-Json
+    $jobs.jobs | Where-Object { $_.conclusion -in 'failure', 'cancelled', 'timed_out' -and $_.name -ne 'CI passed' }
+}
+
+# GitHub calls a job it stopped at its time limit cancelled, as it does one that a newer push ended.
+function Test-TimedOut($Run) {
+    foreach ($job in Get-BadJobs $Run $Run.attempt) {
+        if ((gh api "repos/{owner}/{repo}/check-runs/$($job.id)/annotations" --jq '.[].message') -match 'maximum execution time') { return $true }
+    }
+    $false
+}
+
 while ($true) {
     $waited = (Get-Date) - $started
     if ($waited.TotalMinutes -gt $TimeoutMinutes) { throw "CI on $short had not ended after $TimeoutMinutes minutes." }
@@ -26,14 +40,13 @@ while ($true) {
         if ($run.conclusion -eq 'success') {
             Write-Host "CI passed on $short (attempt $($run.attempt))."
             if ($run.attempt -gt 1) {
-                $jobs = gh api "repos/{owner}/{repo}/actions/runs/$($run.databaseId)/attempts/1/jobs?per_page=100" --jq '.jobs[] | select(.conclusion == "failure" and .name != "CI passed") | "  \(.name): \(.html_url)"'
                 Write-Host "Failed at first, and to be fixed if the change did not cause it:"
-                $jobs | Write-Host
+                Get-BadJobs $run 1 | ForEach-Object { Write-Host "  $($_.name), $($_.conclusion): $($_.html_url)" }
             }
             exit 0
         }
-        if ($run.attempt -ge 2 -or $run.conclusion -ne 'failure') {
-            $jobs = gh run view $run.databaseId --json jobs --jq '[.jobs[] | select(.conclusion == "failure") | .name] | join(", ")'
+        if ($run.attempt -ge 2 -or ($run.conclusion -ne 'failure' -and -not (Test-TimedOut $run))) {
+            $jobs = (Get-BadJobs $run $run.attempt).name -join ', '
             throw "CI ended as $($run.conclusion) on $short (attempt $($run.attempt)): $jobs"
         }
         gh run rerun $run.databaseId --failed
