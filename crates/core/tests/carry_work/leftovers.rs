@@ -201,15 +201,11 @@ fn hold_lock(
     until: impl FnOnce() + Send + 'static,
 ) -> std::thread::JoinHandle<()> {
     use std::os::windows::fs::OpenOptionsExt;
-    use windows_sys::Win32::System::Threading::{
-        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
-    };
     let lock = git_dir.join("index.lock");
     let (ready, started) = std::sync::mpsc::channel();
     let holder = std::thread::spawn(move || {
         // The lock is there only for a moment, which a busy machine would let pass.
-        // SAFETY: the handle stands for this very thread and needs no closing.
-        unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
+        go_first();
         ready.send(()).unwrap();
         let mut held = None;
         wait_until("the lock", std::time::Duration::from_micros(200), || {

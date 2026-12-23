@@ -20,6 +20,17 @@ use feresa_core::moves::work::{
 };
 use feresa_protocol::SessionId;
 
+/// For a thread that has to act within the second a landing keeps trying: on a busy machine it could
+/// wait longer than that for its turn.
+#[cfg(windows)]
+fn go_first() {
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
+    };
+    // SAFETY: the handle stands for this very thread and needs no closing.
+    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
+}
+
 /// For a thread that waits for a landing's next step, which one that went another way never takes.
 #[cfg(windows)]
 fn wait_until(what: &str, pause: std::time::Duration, mut done: impl FnMut() -> bool) {

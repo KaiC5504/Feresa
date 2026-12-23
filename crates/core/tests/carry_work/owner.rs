@@ -171,6 +171,7 @@ async fn a_file_saved_while_a_landing_waits_for_it_is_kept() {
             .unwrap();
         let (gone, file) = (session.join(first), session.join(held));
         let save = std::thread::spawn(move || {
+            go_first();
             wait_until("the first change", Duration::from_millis(1), || {
                 !gone.exists()
             });
