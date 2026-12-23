@@ -6,21 +6,31 @@ struct ChatScreen: View {
     @Environment(Model.self) private var model
     @State private var trouble: String?
     @State private var sheet = false
-    @State private var place = ScrollPosition()
     @State private var scrolledUp = false
     @State private var drawn = Drawn()
+    /// The first row drawn. Those above it join a few at a time as the reader nears the top.
+    @State private var top: String?
+    @State private var place = ScrollPosition()
+    @State private var nearTop = false
+    /// Until the reader scrolls up from there.
+    @State private var atEnd = true
+    /// How far the reader's place is from the end, which stays right when rows above come or go.
+    @State private var toEnd: CGFloat = 0
+    @State private var changedAbove = false
+    private static let atOnce = 20
 
     var body: some View {
         let page = model.chat(thread)
+        let rows = page?.rows ?? []
+        // A page the PC sent anew can start below the row that was first here.
+        let start = rows.firstIndex { $0.id == top } ?? (atEnd ? max(0, rows.count - Self.atOnce) : 0)
         ScrollView {
             if let page {
-                LazyVStack(alignment: .leading, spacing: 16) {
-                    if page.firstItem > 0 {
-                        ProgressView().frame(maxWidth: .infinity).id("older")
-                            .task(id: Older(from: page.firstItem, current: model.home.current)) { await model.older(thread) }
-                    }
-                    ForEach(page.rows, id: \.id) { row in
-                        RowView(row: row, thread: thread).onAppear { drawn.rows += 1 }
+                // Not a lazy stack: that one guesses the heights above and can stand where nothing is drawn.
+                VStack(alignment: .leading, spacing: 16) {
+                    if start > 0 || page.firstItem > 0 { ProgressView().frame(maxWidth: .infinity).id("older") }
+                    ForEach(rows[start...], id: \.id) { row in
+                        RowView(row: row, thread: thread).equatable().onAppear { drawn.rows += 1 }
                     }
                     if page.about?.canRetry == true { RetryButton(thread: thread) }
                     ForEach(model.waiting[thread] ?? [], id: \.sendId) { WaitingRow(message: $0, thread: thread) }
@@ -43,9 +53,41 @@ struct ChatScreen: View {
         }
         .defaultScrollAnchor(page == nil ? .top : .bottom)
         .scrollPosition($place)
-        .onScrollGeometryChange(for: Bool.self) {
-            $0.contentSize.height + $0.contentInsets.bottom - $0.contentOffset.y - $0.containerSize.height > 500
-        } action: { _, up in withAnimation(.pop) { scrolledUp = up } }
+        .onScrollGeometryChange(for: Seen.self) { Seen($0) } action: { was, now in
+            if changedAbove, now.height != was.height {
+                changedAbove = false
+                // Left alone, a page that got shorter would leave the reader past its end, where nothing is drawn.
+                let same = max(0, now.height - toEnd)
+                if abs(now.offset - same) > 1 {
+                    nearTop = false
+                    return place.scrollTo(y: same)
+                }
+            }
+            toEnd = now.height - now.offset
+            if scrolledUp != (now.below > 500) { withAnimation(.pop) { scrolledUp.toggle() } }
+            let resized = now.height != was.height || now.room != was.room
+            if atEnd, resized, now.below > 1 {
+                // The page came, grew or lost room at the bottom before it had settled at its end.
+                place.scrollTo(y: now.offset + now.below)
+            } else if now.below < 40 {
+                atEnd = true
+            } else if !resized, now.offset < was.offset {
+                atEnd = false
+            }
+            nearTop = now.offset < 1_000
+        }
+        .onChange(of: rows.isEmpty ? nil : rows[start].id, initial: true) { was, first in
+            top = first
+            changedAbove = was != nil && was != first && !atEnd
+        }
+        .task(id: Above(start: top, from: page?.firstItem ?? 0, wanted: nearTop, current: model.home.current)) {
+            guard nearTop, let page else { return }
+            if start > 0 {
+                top = rows[max(0, start - Self.atOnce)].id
+            } else if page.firstItem > 0 {
+                await model.older(thread)
+            }
+        }
         .onChange(of: model.waiting[thread]?.count ?? 0) { was, now in if now > was { toNewest() } }
         .background(Color.page)
         .fadesUnderTitle()
@@ -80,7 +122,10 @@ struct ChatScreen: View {
         .onDisappear { model.close(thread) }
     }
 
-    private func toNewest() { withAnimation(.glide) { place.scrollTo(edge: .bottom) } }
+    private func toNewest() {
+        atEnd = true
+        withAnimation(.glide) { place.scrollTo(edge: .bottom) }
+    }
 
     private var linkWords: String? {
         switch model.home.link {
@@ -90,9 +135,27 @@ struct ChatScreen: View {
         }
     }
 
-    /// Asked for once for each place the page starts at, and again when the PC is back.
-    private struct Older: Equatable {
+    private struct Seen: Equatable {
+        let offset: CGFloat
+        let height: CGFloat
+        /// The height of the page that nothing covers.
+        let room: CGFloat
+        /// How much of the content is still further down.
+        let below: CGFloat
+
+        init(_ page: ScrollGeometry) {
+            offset = page.contentOffset.y
+            height = page.contentSize.height
+            room = page.containerSize.height - page.contentInsets.top - page.contentInsets.bottom
+            below = height + page.contentInsets.bottom - page.containerSize.height - offset
+        }
+    }
+
+    /// Rows above are drawn or asked for once for each place the page starts at, and again when the PC is back.
+    private struct Above: Equatable {
+        let start: String?
         let from: UInt32
+        let wanted: Bool
         let current: Bool
     }
 }
@@ -164,10 +227,12 @@ extension View {
     }
 }
 
-private struct RowView: View {
+private struct RowView: View, Equatable {
     let row: Row
     let thread: String
     @Environment(Model.self) private var model
+
+    static func == (one: Self, other: Self) -> Bool { one.row == other.row && one.thread == other.thread }
 
     var body: some View {
         switch row.body {

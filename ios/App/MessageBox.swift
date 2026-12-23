@@ -42,6 +42,8 @@ struct MessageBox: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("message box")
         .background {
             LinearGradient(
                 stops: [.init(color: .page.opacity(0), location: 0), .init(color: .page, location: 0.35)],
