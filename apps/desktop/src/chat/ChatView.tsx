@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, For, type JSX, on, onCleanup, onMount, Show, untrack } from "solid-js";
 import { useConnection } from "../client/connection";
-import { useMoves } from "../devices/context";
+import { useIsHere, useMoves } from "../devices/context";
 import { MovedBar } from "../devices/MovedBar";
 import { Button } from "../ui/Button";
 import "./ChatView.css";
@@ -8,6 +8,10 @@ import { Composer, chatDraftKey } from "./Composer";
 import { ChatIcon } from "./icons";
 import { ChatFolderContext } from "./linksContext";
 import { MessageList } from "./MessageList";
+import { sendQueuedNow } from "./Queue";
+import { cancelEdit, editDraftKey, editIn, overtaken, saveEdit } from "./queueEdit";
+import { QuestionCard } from "./QuestionCard";
+import { questionState } from "./questionState";
 import type { ThreadStatus } from "../protocol/ThreadStatus";
 import { createThreadStore, type ThreadStore } from "./threadStore";
 
@@ -145,6 +149,62 @@ function OneChat(props: {
       props.onLeftTyping();
     view.toggleAttribute("inert", going);
   });
+  const here = useIsHere(store);
+  const ready = () => store.phase() === "ready";
+  const asked = createMemo(() =>
+    ready() && here() ? store.questions().find((id) => !questionState(store, id).sent[0]()) : undefined,
+  );
+  createEffect(
+    on(asked, (id) => {
+      // A message being written stays in front, with the question folded above it.
+      const box = document.activeElement;
+      if (id !== undefined && box instanceof HTMLTextAreaElement && view.contains(box) && box.value !== "")
+        questionState(store, id).folded[1](true);
+    }),
+  );
+  const boxHidden = () => {
+    const id = asked();
+    return id !== undefined && !questionState(store, id).folded[0]();
+  };
+
+  const edit = createMemo(() => (away() === undefined ? editIn(props.threadId) : undefined));
+  const hold = () => {
+    const open = edit();
+    if (open !== undefined) void store.queueHold(open.itemId, true).catch(() => {});
+  };
+  // The core lets go of a held message when the connection drops.
+  onMount(hold);
+  createEffect(on(conn.state, (now) => now === "open" && hold(), { defer: true }));
+  createEffect(() => {
+    const open = edit();
+    if (open !== undefined && ready() && !store.queued().includes(open.itemId)) overtaken(props.threadId, open);
+  });
+  createEffect(
+    on(
+      () => boxHidden() || edit(),
+      (now, before) => {
+        // What had the keyboard went with the card or the edit.
+        if (now || !before || props.place() !== "shown") return;
+        queueMicrotask(() => {
+          if (document.activeElement === document.body)
+            view.querySelector<HTMLElement>(".composer-input")?.focus({ preventScroll: true });
+        });
+      },
+      { defer: true },
+    ),
+  );
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key !== "Enter" || !event.ctrlKey || !event.shiftKey || event.altKey || event.metaKey) return;
+    if (props.place() !== "shown" || view.checkVisibility?.() === false) return;
+    const next = store.queued()[0];
+    if (next === undefined) return;
+    event.preventDefault();
+    if (!event.repeat && here() && store.status() !== "failed" && edit()?.itemId !== next) sendQueuedNow(store, next);
+  };
+  document.addEventListener("keydown", onKeyDown, true);
+  onCleanup(() => document.removeEventListener("keydown", onKeyDown, true));
+
   const Where = () => (
     <>
       <Show when={props.project()}>
@@ -174,6 +234,7 @@ function OneChat(props: {
       classList={{ "chat-coming": props.place() === "coming", "chat-going": props.place() === "going" }}
       ref={view}
       aria-label="Chat"
+      data-asking={boxHidden() ? "" : undefined}
       data-drop-zone
     >
       <Show
@@ -188,6 +249,8 @@ function OneChat(props: {
         <ChatFolderContext.Provider value={workdir}>
           <MessageList
             store={store}
+            threadId={props.threadId}
+            asked={asked()}
             move={moves.moveIn(props.threadId)}
             onTryMoveAgain={() => moves.tryAgain(props.threadId)}
             onUseHere={() => moves.useHere(props.threadId)}
@@ -198,13 +261,40 @@ function OneChat(props: {
         <Show
           when={away()}
           fallback={
-            <Composer
-              store={store}
-              draftKey={chatDraftKey(props.threadId)}
-              locked={locked()}
-              onSent={() => moves.wroteIn(props.threadId)}
-              where={<Where />}
-            />
+            <>
+              <Show when={asked()} keyed>
+                {(id) => <QuestionCard store={store} id={id} />}
+              </Show>
+              <div hidden={boxHidden()}>
+                <Show
+                  when={edit()}
+                  keyed
+                  fallback={
+                    <Composer
+                      store={store}
+                      draftKey={chatDraftKey(props.threadId)}
+                      locked={locked()}
+                      onSent={() => moves.wroteIn(props.threadId)}
+                      where={<Where />}
+                    />
+                  }
+                >
+                  {(open) => (
+                    <Composer
+                      store={store}
+                      draftKey={editDraftKey(props.threadId, open.itemId)}
+                      locked={locked()}
+                      edit={{
+                        mentions: open.mentions,
+                        onSave: (message, shown) => saveEdit(store, props.threadId, open, message, shown),
+                        onCancel: () => cancelEdit(store, props.threadId, open),
+                      }}
+                      where={<Where />}
+                    />
+                  )}
+                </Show>
+              </div>
+            </>
           }
         >
           {(place) => (

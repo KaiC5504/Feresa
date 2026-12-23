@@ -45,9 +45,14 @@ describe("idle", () => {
       expect(somethingOpen(), popup).toBe(true);
     }
 
-    document.body.innerHTML = `<textarea class="ask-input ask-free"></textarea>`;
+    const picked = (checked: boolean) => `<button class="question-option" role="radio" aria-checked="${checked}"></button>`;
+    document.body.innerHTML = `${picked(false)}<input type="text" />`;
     expect(somethingOpen()).toBe(false);
-    document.querySelector("textarea")!.value = "half an answer";
+    document.querySelector("input")!.value = "half an answer";
+    expect(somethingOpen()).toBe(true);
+    document.body.innerHTML = picked(true);
+    expect(somethingOpen()).toBe(true);
+    document.body.innerHTML = `<div class="composer" data-editing=""></div>`;
     expect(somethingOpen()).toBe(true);
   });
 

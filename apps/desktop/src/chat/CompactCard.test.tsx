@@ -65,7 +65,9 @@ describe("compacting", () => {
       item: makeItem("q", { type: "user_message", text: "Then go on", images: [], mentions: [], queued: true }),
     });
     await settle();
-    expect(rowIds(view.container).slice(0, -1)).toEqual(["a", "u", "q"]);
+    const queue = rowIds(view.container);
+    expect(queue.slice(0, 2)).toEqual(["a", "u"]);
+    expect(queue.at(-1)).toBe("live:queue");
 
     view.emit({
       type: "upsert",
@@ -78,7 +80,7 @@ describe("compacting", () => {
     });
     view.emit({ type: "meta", meta });
     await settle();
-    expect(rowIds(view.container)).toEqual(["a", "u", "q", "n"]);
+    expect(rowIds(view.container)).toEqual(["a", "u", "n", "live:queue"]);
     expect(view.container.querySelector(".compact-live")).toBeNull();
     const done = view.container.querySelector('[data-item-id="n"] .compact-done')!;
     // The card still showed about 522k, so the figure eases down to the real end.

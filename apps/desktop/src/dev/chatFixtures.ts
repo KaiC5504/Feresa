@@ -254,7 +254,7 @@ function lastTurn(next: () => string): Item[] {
     { id: next(), at_ms: at(), body: { type: "tool_step", kind: "web_fetch", title: "Fetched", detail: "https://cli.github.com/manual/gh_label_list", status: "failed", input: {}, duration_ms: 1200, result: { type: "error", message: "The request timed out." } } },
     { id: next(), at_ms: at(), body: { type: "approval", kind: "command", title: "Run gh label list --json name?", detail: "gh label list --json name --limit 100", can_allow_for_session: true, state: "allowed" } },
     { id: next(), at_ms: at(), body: { type: "notice", kind: "retry", text: "The API was busy. Trying again in 4 s." } },
-    { id: next(), at_ms: at(), body: { type: "question", state: "pending", prompts: [
+    { id: next(), at_ms: at(), body: { type: "question", state: "allowed", answers: [["Above the list"], ["bug", "enhancement"]], prompts: [
       { header: "Filter", question: "Where should the label filter go?", multi_select: false, options: [
         { label: "Above the list", description: "A row of label pills" },
         { label: "In the right panel", description: "Beside the issue body" },

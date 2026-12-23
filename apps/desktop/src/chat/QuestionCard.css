@@ -1,0 +1,313 @@
+.question-card {
+  max-width: var(--column-w);
+  margin: 0 auto;
+  overflow: clip;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-composer);
+  outline: none;
+  background: var(--composer);
+  box-shadow: var(--sh-focal);
+  animation: question-in 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* It holds the keyboard for its number keys; what they pick shows on the options. */
+.question-card:focus-visible {
+  outline: none;
+}
+
+.question-card[data-folded] {
+  margin-bottom: 8px;
+}
+
+@keyframes question-in {
+  from {
+    opacity: 0;
+    transform: translateY(24px);
+  }
+}
+
+.question-head {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 9px 10px 9px 16px;
+  background: var(--tone);
+}
+
+.question-card[data-folded] .question-head {
+  background: none;
+  cursor: pointer;
+}
+
+.question-moon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 7px;
+  fill: var(--warn);
+}
+
+.question-text {
+  flex: 1;
+  min-width: 0;
+  padding-top: 3px;
+  font-size: 15px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+
+.question-hint {
+  margin-left: 8px;
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+.question-of {
+  padding-top: 5px;
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.question-controls {
+  display: flex;
+  align-items: center;
+}
+
+.question-control {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  color: var(--text-2);
+}
+
+.question-control:hover:enabled {
+  background: var(--tone);
+  color: var(--text);
+}
+
+.question-control:disabled {
+  opacity: 0.35;
+}
+
+.question-fold .icon {
+  transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.question-fold[aria-expanded="false"] .icon {
+  transform: rotate(180deg);
+}
+
+.question-body {
+  overflow: clip;
+}
+
+/* A long question scrolls inside the card, so its head and the end of the chat stay in view. */
+.question-in {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 70cqh;
+  padding: 10px;
+  overflow-y: auto;
+}
+
+.question-options {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.question-option {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) auto;
+  gap: 0 12px;
+  align-items: center;
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: var(--r-row);
+  background: var(--tone);
+  color: var(--text);
+  text-align: left;
+  overflow-wrap: anywhere;
+  transition:
+    background-color 0.14s,
+    box-shadow 0.14s;
+}
+
+.question-option:hover {
+  background: rgb(255 255 255 / 0.1);
+}
+
+.question-option[aria-checked="true"],
+.question-own[data-on] {
+  background: rgb(255 255 255 / 0.13);
+  box-shadow: inset 0 0 0 1.5px rgb(255 255 255 / 0.5);
+}
+
+.question-option:focus-visible,
+.question-own:focus-within {
+  outline: 2px solid var(--text-2);
+  outline-offset: -2px;
+}
+
+.question-option b {
+  font-weight: 600;
+}
+
+.question-option small {
+  display: block;
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.question-badge {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--r-pill);
+  background: rgb(255 255 255 / 0.1);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 22px;
+  font-variant-numeric: tabular-nums;
+}
+
+.question-option[role="checkbox"] .question-badge {
+  justify-self: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  background: none;
+  box-shadow: inset 0 0 0 1.5px rgb(255 255 255 / 0.5);
+}
+
+.question-option[aria-checked="true"] .question-badge {
+  background: var(--tab-on);
+  box-shadow: none;
+  color: var(--tab-on-text);
+}
+
+.question-badge .icon {
+  width: 14px;
+  height: 14px;
+  stroke-width: 2.6;
+}
+
+.question-recommended {
+  padding: 1px 8px;
+  border-radius: var(--r-pill);
+  background: rgb(255 255 255 / 0.1);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.question-preview {
+  display: grid;
+  grid-column: 2 / -1;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.question-option[aria-checked="true"] .question-preview {
+  grid-template-rows: 1fr;
+}
+
+.question-preview > span {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.question-preview code {
+  display: block;
+  margin-top: 9px;
+  padding: 12px 14px;
+  overflow: auto;
+  border-radius: 8px;
+  background: var(--page);
+  font: var(--fs-code) / 1.5 var(--font-code);
+  white-space: pre;
+}
+
+.question-own {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  flex: none;
+  gap: 12px;
+  align-items: center;
+  padding: 0 12px;
+  border-radius: var(--r-row);
+  background: var(--tone);
+  cursor: text;
+}
+
+.question-own .icon {
+  justify-self: center;
+  color: var(--text-2);
+}
+
+.question-own input {
+  width: 100%;
+  height: 40px;
+  border: 0;
+  outline: none;
+  background: none;
+  color: var(--text);
+  font: inherit;
+}
+
+.question-own input::placeholder {
+  color: var(--text-2);
+}
+
+.question-failed {
+  color: var(--warn);
+}
+
+.question-foot {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding-top: 4px;
+}
+
+.question-gap {
+  flex: 1;
+}
+
+@container (max-width: 640px) {
+  .question-head {
+    flex-wrap: wrap;
+  }
+
+  .question-text {
+    flex-basis: calc(100% - 30px);
+  }
+
+  .question-controls {
+    margin-left: auto;
+  }
+
+  .question-of {
+    margin-left: 26px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .question-card,
+  .question-option,
+  .question-preview,
+  .question-fold .icon {
+    animation: none;
+    transition: none;
+  }
+}

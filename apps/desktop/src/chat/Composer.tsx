@@ -48,7 +48,7 @@ import { ModePicker } from "./pickers/ModePicker";
 import { RemoteButton } from "./pickers/RemoteButton";
 import { SlashPicker, slashItems } from "./pickers/SlashPicker";
 import type { Suggestion } from "./pickers/Suggestions";
-import type { ThreadStore } from "./threadStore";
+import type { Message, ThreadStore } from "./threadStore";
 
 type Attached = DraftImage;
 type Trigger = { kind: "mention" | "slash"; start: number; query: string };
@@ -134,6 +134,8 @@ export function Composer(props: {
   locked?: string;
   /** Once set, `to` takes the draft's place if that is still exactly `from`. */
   redraft?: { from: string; to: string };
+  /** Set while the box holds a queued message open to change, which Send saves. */
+  edit?: { mentions: string[]; onSave(message: Message, shown: Shown): Promise<void>; onCancel(): void };
   /** A message was sent from the box. */
   onSent?(): void;
 }) {
@@ -148,7 +150,7 @@ export function Composer(props: {
   const [active, setActive] = createSignal(0);
   const [problem, setProblem] = createSignal<string>();
   const [search, setSearch] = createSignal<string>();
-  const mentioned = new Set<string>();
+  const mentioned = new Set<string>(untrack(() => props.edit?.mentions));
 
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
   function save() {
@@ -165,6 +167,9 @@ export function Composer(props: {
   onCleanup(save);
   onMount(() => {
     box.value = draft();
+    if (props.edit === undefined) return;
+    box.focus();
+    box.setSelectionRange(box.value.length, box.value.length);
   });
 
   function setImages(next: Attached[]) {
@@ -344,11 +349,15 @@ export function Composer(props: {
     setImages([]);
     setFiles([]);
     setTrigger(undefined);
-    mentioned.clear();
     save();
     const shown = { images: attached, files: attachedFiles };
     props.onSent?.();
-    store.send(message, payload, mentions, attachments, shown).catch((error: unknown) => {
+    const sent =
+      props.edit === undefined
+        ? store.send(message, payload, mentions, attachments, shown)
+        : props.edit.onSave({ text: message, images: payload, mentions, attachments }, shown);
+    if (props.edit === undefined) mentioned.clear();
+    sent.catch((error: unknown) => {
       // Chips and images added since Send stay, after the ones that come back; the text comes back
       // only into an empty box, so nothing typed since is overwritten.
       if (draft() === "") {
@@ -381,6 +390,11 @@ export function Composer(props: {
     if (event.key === "Escape" && trigger() !== undefined) {
       event.preventDefault();
       setTrigger(undefined);
+      return;
+    }
+    if (event.key === "Escape" && props.edit !== undefined) {
+      event.preventDefault();
+      props.edit.onCancel();
       return;
     }
     if (event.key === "Escape" && store.running()) {
@@ -508,6 +522,7 @@ export function Composer(props: {
         classList={{ "composer-off": props.locked !== undefined }}
         inert={props.locked !== undefined}
         data-dropping={dropping() ? "" : undefined}
+        data-editing={props.edit === undefined ? undefined : ""}
         onDragOver={(event) => {
           if (hasFiles(event)) event.preventDefault();
         }}
@@ -623,22 +638,22 @@ export function Composer(props: {
               agentPick={props.agentPick}
               onModel={(model, effort) => void store.setModel(model, effort)}
             />
-            <Show when={store.running() && canSend()}>
+            <Show when={store.running() && canSend() && props.edit === undefined}>
               <button type="button" class="composer-round composer-queue" aria-label="Queue message" onClick={send}>
                 <ChatIcon name="up" />
               </button>
             </Show>
             <Show
-              when={store.running()}
+              when={store.running() && props.edit === undefined}
               fallback={
                 <button
                   type="button"
                   class="composer-round composer-send"
-                  aria-label="Send"
+                  aria-label={props.edit === undefined ? "Send" : "Save"}
                   disabled={!canSend() || props.busy}
                   onClick={send}
                 >
-                  <ChatIcon name="up" />
+                  <ChatIcon name={props.edit === undefined ? "up" : "check"} />
                 </button>
               }
             >
