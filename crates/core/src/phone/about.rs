@@ -79,11 +79,11 @@ fn step(entry: &TodoEntry) -> phone::PlanStep {
 }
 
 /// Agents whoever started them, the rest only from the main agent, as in the window's panel.
-fn task(task: &BackgroundTask) -> Option<phone::Task> {
+fn task(task: &BackgroundTask) -> Option<phone::RunningTask> {
     if task.ended.is_some() || (task.by_subagent && task.kind != TaskKind::Agent) {
         return None;
     }
-    Some(phone::Task {
+    Some(phone::RunningTask {
         id: task.id.clone(),
         kind: match task.kind {
             TaskKind::Agent => phone::TaskKind::Agent,

@@ -204,6 +204,10 @@ async fn the_model_and_the_mode_are_changed_from_the_phone() {
     desk.lab.stop().await;
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "in a test, a pipe end one of these takes only delays a child's exit"
+)]
 async fn git(folder: &Path, args: &[&str]) {
     let done = tokio::process::Command::new("git")
         .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])

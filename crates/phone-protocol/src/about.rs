@@ -14,7 +14,7 @@ pub struct About {
     /// The agent's latest list of steps.
     pub plan: Vec<PlanStep>,
     /// What runs in the background now.
-    pub tasks: Vec<Task>,
+    pub tasks: Vec<RunningTask>,
     /// By the ids of `models` and `modes`; absent until the agent has said.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -50,7 +50,7 @@ pub enum PlanState {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct Task {
+pub struct RunningTask {
     pub id: String,
     pub kind: TaskKind,
     pub name: String,

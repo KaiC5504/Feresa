@@ -3,12 +3,13 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use feresa_phone_protocol::{
-    Ask, AskKind, AskState, ChatPage, Group, HomeSession, Mark, Prompt, PromptOption, Row, RowBody,
-    Step, StepState,
+    About, Ask, AskKind, AskState, ChangedFile, ChatLink, ChatPage, Choice, ContextUse, Diff,
+    DiffLine, FileChange, Group, HomeSession, Hunk, Limit, LineKind, Mark, ModelChoice, PlanState,
+    PlanStep, Prompt, PromptOption, Row, RowBody, RunningTask, Step, StepState, TaskKind,
     card::{self, Card},
 };
 
-use crate::{HomeView, LinkPath, LinkState, home};
+use crate::{HomeView, LinkPath, LinkState, WaitingMessage, home};
 
 const MINUTE: i64 = 60_000;
 const HOUR: i64 = 60 * MINUTE;
@@ -19,9 +20,12 @@ pub struct Demo {
     /// The chat to show, or the one a tap on the first session opens.
     pub chat: ChatPage,
     pub card: Option<Card>,
+    pub files: Vec<ChangedFile>,
+    pub diff: Diff,
+    pub waiting: Vec<WaitingMessage>,
 }
 
-/// `needs_you`, `working`, `quiet`, `away`, `chat`, `question` or `plan`; anything else is as
+/// `needs_you`, `working`, `quiet`, `away`, `chat`, `question`, `plan` or `unsent`; anything else is as
 /// `needs_you`.
 #[uniffi::export]
 pub fn demo(scene: String) -> Demo {
@@ -29,14 +33,14 @@ pub fn demo(scene: String) -> Demo {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_millis() as i64);
     let waiting = match scene.as_str() {
-        "working" | "quiet" => None,
+        "working" | "quiet" | "unsent" => None,
         "question" => Some(question(now)),
         "plan" => Some(plan(now)),
         _ => Some(permission(now)),
     };
     let mut sessions = match scene.as_str() {
         "quiet" => at_rest(now),
-        "working" => [at_work(now), at_rest(now)].concat(),
+        "working" | "unsent" => [at_work(now), at_rest(now)].concat(),
         _ => [also_waiting(now), at_work(now), at_rest(now)].concat(),
     };
     if let Some(ask) = &waiting {
@@ -69,7 +73,16 @@ pub fn demo(scene: String) -> Demo {
             page(Mark::NeedsYou, rows)
         }
     };
+    let mut chat = chat;
+    chat.about = Some(about(now, chat.mark));
     Demo {
+        files: files(),
+        diff: diff(),
+        waiting: if scene == "unsent" {
+            unsent()
+        } else {
+            Vec::new()
+        },
         card: card::content(&sessions),
         home: HomeView {
             sessions,
@@ -268,6 +281,171 @@ fn page(mark: Mark, rows: Vec<Row>) -> ChatPage {
     }
 }
 
+fn about(now: i64, mark: Mark) -> About {
+    let step = |text: &str, state| PlanStep {
+        text: text.into(),
+        state,
+    };
+    let task = |id: &str, kind, name: &str, ago: i64| RunningTask {
+        id: id.into(),
+        kind,
+        name: name.into(),
+        started_ms: now - ago,
+    };
+    let choice = |id: &str, label: &str| Choice {
+        id: id.into(),
+        label: label.into(),
+    };
+    let efforts = vec![
+        choice("low", "Low"),
+        choice("medium", "Medium"),
+        choice("high", "High"),
+    ];
+    let model = |id: &str, label: &str, efforts: Vec<Choice>| ModelChoice {
+        id: id.into(),
+        label: label.into(),
+        efforts,
+    };
+    let at_work = matches!(mark, Mark::Running | Mark::NeedsYou);
+    About {
+        can_stop: at_work,
+        can_retry: mark == Mark::Failed,
+        plan: vec![
+            step("Find why a failed upload is dropped", PlanState::Done),
+            step("Put it back in the queue", PlanState::Done),
+            step(
+                "Wait longer after each try, and stop after the third",
+                PlanState::Done,
+            ),
+            step("Mark the files that failed in the list", PlanState::Working),
+            step("Test with a server that fails twice", PlanState::Pending),
+        ],
+        tasks: if at_work {
+            vec![
+                task("a", TaskKind::Agent, "Review the queue", 3 * MINUTE),
+                task("b", TaskKind::Command, "cargo test -p uploads", 48_000),
+            ]
+        } else {
+            Vec::new()
+        },
+        model: Some("large".into()),
+        effort: Some("high".into()),
+        mode: Some("ask".into()),
+        models: vec![
+            model("large", "Large", efforts.clone()),
+            model("small", "Small", efforts),
+            model("tiny", "Tiny", Vec::new()),
+        ],
+        modes: vec![
+            choice("ask", "Ask before changes"),
+            choice("edits", "Accept edits"),
+            choice("plan", "Plan first"),
+        ],
+        context: Some(ContextUse {
+            used: 84_200,
+            limit: 200_000,
+        }),
+        limits: vec![
+            Limit {
+                label: "5-hour limit".into(),
+                used_percent: 42.0,
+                resets_ms: Some(now + 2 * HOUR),
+            },
+            Limit {
+                label: "Weekly limit".into(),
+                used_percent: 71.0,
+                resets_ms: Some(now + 60 * HOUR),
+            },
+        ],
+        chats: vec![
+            ChatLink {
+                thread_id: "demo-queue-chat".into(),
+                title: QUEUE.0.into(),
+                mark,
+            },
+            ChatLink {
+                thread_id: "demo-queue-second".into(),
+                title: "Words for the failed mark".into(),
+                mark: Mark::Idle,
+            },
+        ],
+    }
+}
+
+fn files() -> Vec<ChangedFile> {
+    let file = |path: &str, change, added, removed| ChangedFile {
+        path: path.into(),
+        change,
+        added,
+        removed,
+        binary: false,
+    };
+    vec![
+        file("uploads/queue.rs", FileChange::Modified, 38, 6),
+        file("uploads/store.rs", FileChange::Modified, 12, 1),
+        file("uploads/tests/retry.rs", FileChange::Added, 64, 0),
+        file("uploads/drop.rs", FileChange::Deleted, 0, 21),
+    ]
+}
+
+fn diff() -> Diff {
+    let line = |kind, text: &str| DiffLine {
+        kind,
+        text: text.into(),
+    };
+    use LineKind::{Add, Context, Del};
+    Diff {
+        hunks: vec![
+            Hunk {
+                old_start: 41,
+                new_start: 41,
+                lines: vec![
+                    line(Context, "match upload.send().await {"),
+                    line(Context, "    Ok(()) => self.done(upload),"),
+                    line(Del, "    Err(_) => self.forget(upload),"),
+                    line(Add, "    Err(_) if upload.tries < TRIES => {"),
+                    line(
+                        Add,
+                        "        let wait = Duration::from_secs(1 << upload.tries);",
+                    ),
+                    line(Add, "        self.push_later(upload.again(), wait);"),
+                    line(Add, "    }"),
+                    line(Add, "    Err(error) => self.failed(upload, error),"),
+                    line(Context, "}"),
+                ],
+            },
+            Hunk {
+                old_start: 88,
+                new_start: 92,
+                lines: vec![
+                    line(Context, "/// Kept over a restart."),
+                    line(Add, "pub fn waiting(&self) -> usize {"),
+                    line(Add, "    self.later.len()"),
+                    line(Add, "}"),
+                ],
+            },
+        ],
+        cut: false,
+    }
+}
+
+fn unsent() -> Vec<WaitingMessage> {
+    let message = |id: &str, text: &str, refused: Option<&str>| WaitingMessage {
+        send_id: id.into(),
+        text: text.into(),
+        pictures: 0,
+        refused: refused.map(Into::into),
+    };
+    vec![
+        message(
+            "refused",
+            "Add a line to the readme too",
+            Some("The disk of your PC is full."),
+        ),
+        message("sending", "And keep the red mark small", None),
+    ]
+}
+
 fn row(id: &str, at_ms: i64, title: &str, body: RowBody) -> Row {
     Row {
         id: format!("demo-{id}"),
@@ -310,7 +488,7 @@ fn before_the_ask(now: i64) -> Vec<Row> {
             RowBody::You {
                 text: asked.into(),
                 pictures: 1,
-                picture_ids: Vec::new(),
+                picture_ids: vec!["demo-picture".into()],
                 files: vec!["uploads/queue.rs".into()],
                 queued: false,
             },

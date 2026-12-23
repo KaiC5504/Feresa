@@ -119,6 +119,7 @@ pub struct SentPicture {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "reply", content = "data", rename_all = "snake_case")]
+#[expect(clippy::large_enum_variant, reason = "one is made, sent and gone")]
 pub enum Reply {
     Welcome {
         version: u32,

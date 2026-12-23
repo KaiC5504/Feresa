@@ -5,8 +5,10 @@ struct ChatScreen: View {
     let thread: String
     @Environment(Model.self) private var model
     @State private var trouble: String?
+    @State private var sheet = false
 
     var body: some View {
+        @Bindable var model = model
         let page = model.chat(thread)
         ScrollView {
             if let page {
@@ -15,7 +17,9 @@ struct ChatScreen: View {
                         ProgressView().frame(maxWidth: .infinity).id("older")
                             .task(id: Older(from: page.firstItem, current: model.home.current)) { await model.older(thread) }
                     }
-                    ForEach(page.rows, id: \.id) { RowView(row: $0) }
+                    ForEach(page.rows, id: \.id) { RowView(row: $0, thread: thread) }
+                    if page.about?.canRetry == true { RetryButton(thread: thread) }
+                    ForEach(model.waiting[thread] ?? [], id: \.sendId) { WaitingRow(message: $0, thread: thread) }
                     if page.mark == .running {
                         HStack(spacing: 10) {
                             StatusMark(kind: .running)
@@ -35,8 +39,24 @@ struct ChatScreen: View {
         }
         .defaultScrollAnchor(page == nil ? .top : .bottom)
         .background(Color.page)
+        .scrollDismissesKeyboard(.interactively)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let page { MessageBox(thread: thread, canStop: page.about?.canStop ?? false) }
+        }
         .safeAreaInset(edge: .top, spacing: 0) { if let words = linkWords { LinkLine(words: words) } }
-        .chatBar(title: page?.title ?? "", project: page?.project ?? "", mark: page?.mark.kind)
+        .chatBar(title: page?.title ?? "", project: page?.project ?? "", mark: page?.mark.kind, open: page?.about == nil ? nil : { sheet = true })
+        .sheet(isPresented: $sheet) { ChatSheet(thread: thread) }
+        .fullScreenCover(item: $model.shownPicture) { PictureViewer(link: $0) }
+        .onChange(of: model.lock.covers) { _, covers in
+            // Both would stand over the cover.
+            if covers {
+                sheet = false
+                model.shownPicture = nil
+            }
+        }
+        #if DEBUG
+        .onAppear { sheet = DemoScreen.asked == .sheet || DemoScreen.asked == .diff }
+        #endif
         .task { trouble = await model.open(thread) }
         .onDisappear { model.close(thread) }
     }
@@ -74,19 +94,30 @@ private struct LinkLine: View {
 
 extension View {
     /// The chat's title at the left, beside the system's own back button so that its swipe keeps working.
-    func chatBar(title: String, project: String, mark: StatusMark.Kind?) -> some View {
+    func chatBar(title: String, project: String, mark: StatusMark.Kind?, open: (() -> Void)? = nil) -> some View {
         navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(title).type(17, .semibold)
-                        Text(project).type(13.5).foregroundStyle(Color.text3)
+                    Button { open?() } label: {
+                        VStack(alignment: .leading, spacing: 0) {
+                            HStack(spacing: 5) {
+                                Text(title).type(17, .semibold)
+                                if open != nil {
+                                    Image(systemName: "chevron.down").type(11, .semibold).foregroundStyle(Color.text3)
+                                }
+                            }
+                            Text(project).type(13.5).foregroundStyle(Color.text3)
+                        }
+                        .lineLimit(1)
+                        .frame(maxWidth: 250, alignment: .leading)
+                        .fixedSize()
+                        .contentShape(.rect)
                     }
-                    .lineLimit(1)
-                    .frame(maxWidth: 250, alignment: .leading)
-                    .fixedSize()
+                    .buttonStyle(.plain)
+                    .allowsHitTesting(open != nil)
                     .accessibilityElement(children: .combine)
-                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityAddTraits(open == nil ? .isHeader : [.isHeader, .isButton])
+                    .accessibilityHint(open == nil ? "" : "Steps, changed files and settings")
                 }
                 .sharedBackgroundVisibility(.hidden)
                 ToolbarItem(placement: .topBarTrailing) {
@@ -99,11 +130,15 @@ extension View {
 
 private struct RowView: View {
     let row: Row
+    let thread: String
+    @Environment(Model.self) private var model
 
     var body: some View {
         switch row.body {
-        case .you(let text, let pictures, let files, let queued):
-            YouRow(text: text, pictures: Int(pictures), files: files, queued: queued)
+        case .you(let text, let pictures, let pictureIds, let files, let queued):
+            YouRow(
+                text: text, pictures: Int(pictures), links: pictureIds.map { PictureLink(thread: thread, id: $0) },
+                files: files, queued: queued, sendNow: { sendNow() })
         case .reply(let text, _): MarkdownText(text: text)
         case .steps(let steps): StepsRow(title: row.title, steps: steps)
         case .ask(let ask): AskCard(ask: ask)
@@ -112,30 +147,53 @@ private struct RowView: View {
         case .unknown: Text(row.title).type(15).foregroundStyle(Color.text3)
         }
     }
+
+    private func sendNow() {
+        Task { await model.act(thread) { try await $0.sendNow(threadId: thread, itemId: row.id) } }
+    }
+}
+
+private struct RetryButton: View {
+    let thread: String
+    @Environment(Model.self) private var model
+    @State private var going = false
+
+    var body: some View {
+        Button(going ? "Retrying…" : "Retry") {
+            going = true
+            Task {
+                await model.act(thread) { try await $0.retry(threadId: thread) }
+                going = false
+            }
+        }
+        .buttonStyle(PillButton())
+        .frame(width: 130)
+        .disabled(going || model.away)
+    }
 }
 
 private struct YouRow: View {
     let text: String
     let pictures: Int
+    let links: [PictureLink]
     let files: [String]
     let queued: Bool
+    let sendNow: () -> Void
+    @Environment(Model.self) private var model
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 5) {
-            if !text.isEmpty {
-                Text(text)
-                    .type(16)
-                    .foregroundStyle(Color.text1)
-                    .textSelection(.enabled)
-                    .padding(.horizontal, 15)
-                    .padding(.vertical, 10)
-                    .background(Color.raised, in: .rect(cornerRadius: 20, style: .continuous))
-            }
+            if !links.isEmpty { PictureLines(links: links) }
+            if !text.isEmpty { Bubble(text: text) }
             ForEach(Array(files.enumerated()), id: \.offset) { _, file in
                 Label(String(file.split(whereSeparator: { "/\\".contains($0) }).last ?? ""), systemImage: "doc")
             }
-            if pictures > 0 { Label(pictures == 1 ? "1 picture" : "\(pictures) pictures", systemImage: "photo") }
-            if queued { Text("Waiting for its turn") }
+            // A PC with an older Feresa tells only how many there are.
+            if links.isEmpty, pictures > 0 { Label(pictures == 1 ? "1 picture" : "\(pictures) pictures", systemImage: "photo") }
+            if queued {
+                Text("Waiting for its turn")
+                Button("Send now", action: sendNow).buttonStyle(LineButton()).disabled(model.away)
+            }
         }
         .type(14)
         .foregroundStyle(Color.text3)
