@@ -22,6 +22,8 @@ import { DraftList } from "./drafts/DraftList";
 import type { WsConnection } from "./client/ws";
 import { ArrivingCard } from "./devices/ArrivingCard";
 import { createMovesEnv, MovesContext } from "./devices/context";
+import { Helping } from "./devices/DeviceStrip";
+import { createDeviceTasks, DeviceTasksContext } from "./devices/tasksStore";
 import { DevicesPage } from "./devices/DevicesPage";
 import { MoveDialog } from "./devices/MoveDialog";
 import { whenStopped } from "./devices/words";
@@ -675,6 +677,7 @@ export function App(props: {
     });
   }
 
+  const deviceTasks = createDeviceTasks(chatConnection, (id) => state.sessions().find((s) => s.id === id)?.title);
   const movesEnv = createMovesEnv(state, devices, {
     useHere(sessionId) {
       const place = sessionNamed(sessionId)?.place;
@@ -832,6 +835,7 @@ export function App(props: {
         <LocalPagesContext.Provider value={findLocalPages}>
         <DraftsContext.Provider value={draftsEnv}>
         <MovesContext.Provider value={movesEnv}>
+        <DeviceTasksContext.Provider value={deviceTasks}>
         <Island>
           <div class="app-top" data-drag-region>
             <ToggleSlot side="start" open={sidebarHidden()} moving={sidebarMotion.moving()}>
@@ -1051,7 +1055,12 @@ export function App(props: {
                 session={panelShown()}
                 head={<PanelToggle panel="right" hidden={panelHidden()} onToggle={togglePanel} ref={panelButton} />}
                 toggle={() => (panelRowShown() ? panelRowButton : undefined)}
-                foot={<LoadRings workdir={state.sessions().find((s) => s.id === panelShown())?.workdir} />}
+                foot={
+                  <>
+                    <Helping />
+                    <LoadRings workdir={state.sessions().find((s) => s.id === panelShown())?.workdir} />
+                  </>
+                }
               >
                 {(sessionId) => {
                   const turns = createPanelTurns(sessionId, () => sessionNamed(sessionId));
@@ -1088,6 +1097,7 @@ export function App(props: {
             </Show>
           </div>
         </Island>
+        </DeviceTasksContext.Provider>
         </MovesContext.Provider>
         </DraftsContext.Provider>
         </LocalPagesContext.Provider>

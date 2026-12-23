@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createSignal, For, type JSX, on, onCleanup, onMount, Show, untrack } from "solid-js";
 import { useConnection } from "../client/connection";
 import { useIsHere, useMoves } from "../devices/context";
+import { DeviceStrip } from "../devices/DeviceStrip";
 import { MovedBar } from "../devices/MovedBar";
 import { Button } from "../ui/Button";
 import "./ChatView.css";
@@ -265,6 +266,7 @@ function OneChat(props: {
               <Show when={asked()} keyed>
                 {(id) => <QuestionCard store={store} id={id} />}
               </Show>
+              <DeviceStrip session={store.thread()?.session_id} />
               <div hidden={boxHidden()}>
                 <Show
                   when={edit()}
@@ -298,13 +300,16 @@ function OneChat(props: {
           }
         >
           {(place) => (
-            <MovedBar
-              device={place().device}
-              kind={moves.kindOf(place().device_id)}
-              at={moves.movedAt(props.threadId)}
-              where={<Where />}
-              onUseHere={() => moves.useHere(props.threadId)}
-            />
+            <>
+              <DeviceStrip session={store.thread()?.session_id} />
+              <MovedBar
+                device={place().device}
+                kind={moves.kindOf(place().device_id)}
+                at={moves.movedAt(props.threadId)}
+                where={<Where />}
+                onUseHere={() => moves.useHere(props.threadId)}
+              />
+            </>
           )}
         </Show>
       </div>
