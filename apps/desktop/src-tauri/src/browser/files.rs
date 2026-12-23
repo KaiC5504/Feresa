@@ -18,6 +18,7 @@ use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::core::{HSTRING, Interface, Result};
 
 use super::address;
+use super::changes;
 use super::main_thread::aside;
 use super::pages::here;
 use super::view::{Name, text};
@@ -40,7 +41,7 @@ pub fn guard(
     servers: Servers,
 ) -> Result<()> {
     let app = app.clone();
-    let (own, env) = (name.clone(), env.clone());
+    let (own, reader, env) = (name.clone(), name.clone(), env.clone());
     let refuse = move |args: &ICoreWebView2WebResourceRequestedEventArgs, url: Option<Url>| {
         refuse(&env, args);
         if let Some(url) = url
@@ -72,12 +73,19 @@ pub fn guard(
             refuse(&args, Some(url));
             return Ok(());
         };
-        let (refuse, asked) = (refuse.clone(), url.clone());
+        let (refuse, asked, reader) = (refuse.clone(), url.clone(), reader.clone());
         aside(
             &app,
-            move || address::stays_on_this_pc(&asked),
-            move |stays| {
-                if !stays {
+            move || {
+                let path = asked.to_file_path().ok();
+                let path = path.filter(|_| address::stays_on_this_pc(&asked));
+                path.map(|path| (changes::stamp(&path), path))
+            },
+            move |file| {
+                if let Some((stamp, path)) = file {
+                    let id = reader.now();
+                    here(move |pages| pages.file_read(&id, path, stamp));
+                } else {
                     refuse(&args, Some(url));
                 }
                 let _ = unsafe { deferral.Complete() };

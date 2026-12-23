@@ -38,6 +38,10 @@ pub struct Cut {
     corner: i32,
     holes: Vec<(RECT, i32)>,
     is_unseen: bool,
+    /// Its top corners are round too.
+    pub is_round: bool,
+    /// Its right side goes on in something else, so the corner there is square.
+    pub is_joined: bool,
 }
 
 impl Cut {
@@ -62,6 +66,8 @@ impl Cut {
             corner: radius(area),
             holes: holes.iter().filter_map(over).collect(),
             is_unseen: false,
+            is_round: false,
+            is_joined: false,
         }
     }
 
@@ -84,8 +90,8 @@ impl Cut {
         // Starting above the page keeps its top corners square.
         let page = RECT {
             left: 0,
-            top: -2 * self.corner,
-            right: self.width,
+            top: if self.is_round { 0 } else { -2 * self.corner },
+            right: self.width + if self.is_joined { 2 * self.corner } else { 0 },
             bottom: self.height,
         };
         let region = round_region(&page, self.corner);
@@ -210,6 +216,22 @@ mod tests {
         let cut = Cut::new(&area, &[at(100.0, 100.0, 10.0, 10.0, 0.0)], 1.5);
         shows(&cut, &[(0, 0), (14, 14)], false);
         shows(&cut, &[(15, 0), (0, 15), (599, 449)], true);
+    }
+
+    #[test]
+    fn a_phones_page_has_four_round_corners() {
+        let mut cut = Cut::new(&at(20.0, 30.0, 200.0, 100.0, 14.0), &[], 1.0);
+        cut.is_round = true;
+        shows(&cut, &[(0, 0), (199, 0), (0, 99), (199, 99)], false);
+        shows(&cut, &[(0, 50), (100, 0), (199, 50), (100, 99)], true);
+    }
+
+    #[test]
+    fn beside_the_tools_the_corner_there_is_square() {
+        let mut cut = Cut::new(&at(20.0, 30.0, 200.0, 100.0, 14.0), &[], 1.0);
+        cut.is_joined = true;
+        shows(&cut, &[(0, 99)], false);
+        shows(&cut, &[(0, 0), (199, 0), (199, 99)], true);
     }
 
     #[test]

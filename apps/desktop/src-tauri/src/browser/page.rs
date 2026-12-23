@@ -16,10 +16,12 @@ use wry::dpi::{PhysicalPosition, PhysicalSize};
 use wry::{Rect, WebView, WebViewExtWindows};
 
 use super::area::{Cut, Rounded};
+use super::changes::Files;
 use super::claude::Work;
 use super::cookies::is_same_site;
 use super::files::Servers;
 use super::find::Finder;
+use super::tools::{self, Tools};
 use super::view::{Name, flag, text};
 use super::watch::Watched;
 use super::{Holds, PageState};
@@ -117,6 +119,9 @@ pub struct Page {
     /// It is where the owner can see it.
     pub is_seen: bool,
     pub work: Work,
+    pub tools: Tools,
+    /// What the local page that shows was made from.
+    pub files: Files,
     hidden_since: Option<Instant>,
     laid: Option<(windows::Win32::Foundation::RECT, Cut)>,
     /// As the interface last heard it.
@@ -219,6 +224,15 @@ impl Page {
             self.navigation = Some(ASKED);
             let _ = self.navigate(BLANK);
         }
+    }
+
+    /// Whether going to `address` loads the same document again.
+    pub fn is_at(&self, address: &str) -> bool {
+        let shown = Url::parse(&self.source()).ok();
+        let next = Url::parse(address).ok();
+        shown
+            .zip(next)
+            .is_some_and(|(shown, next)| whole(&shown) == whole(&next))
     }
 
     pub fn navigation_started(&mut self, navigation: u64) {
@@ -366,6 +380,7 @@ impl Page {
         self.visible = false;
         self.is_seen = false;
         self.work.lose_view();
+        self.tools.lose_view();
         self.laid = None;
         self.looking = None;
         self.scroll_to = Some(self.scroll());
@@ -397,6 +412,25 @@ impl Page {
             self.watched.typed,
             opener_is_open,
         )
+    }
+
+    /// Typed text would be lost with the document, and Claude reloads what it works on itself.
+    pub fn takes_reload(&self) -> bool {
+        !self.watched.typed && !self.work.is_on && !self.hung && !self.is_loading()
+    }
+
+    /// Shows the files that changed, unless `watched`, looked for just now, has typed text.
+    pub fn reload_changed(&mut self, watched: Option<Watched>) {
+        let Some(watched) = watched else { return };
+        self.looked(Some(watched));
+        if !watched.typed
+            && self.takes_reload()
+            && let Some(core) = self.core()
+            && self.files.take_changes()
+        {
+            // SAFETY: a live page, called on the main thread.
+            let _ = unsafe { core.Reload() };
+        }
     }
 
     pub fn is_loading(&self) -> bool {
@@ -474,8 +508,12 @@ impl Page {
     }
 
     /// True when the owner could not see it until now.
-    pub fn show(&mut self, area: &Rounded, holes: &[Rounded], scale: f64) -> bool {
-        self.lay(area, Cut::new(area, holes, scale), scale);
+    pub fn show(&mut self, area: &Rounded, holes: &[Rounded], scale: f64, is_joined: bool) -> bool {
+        let mut cut = Cut::new(area, holes, scale);
+        cut.is_round = self.tools.screen.is_some();
+        cut.is_joined = is_joined && !cut.is_round;
+        self.lay(area, cut, scale);
+        self.draw_screen(area);
         let is_new = self.visible && !self.is_seen;
         if is_new && let Some(view) = &self.view {
             let raise = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
@@ -483,6 +521,33 @@ impl Page {
             self.is_seen = true;
         }
         is_new
+    }
+
+    /// The interface gives a phone's page an area of the phone's own shape.
+    fn draw_screen(&mut self, area: &Rounded) {
+        let wanted = self.tools.screen.map(|screen| {
+            let (width, height) = (f64::from(screen.width), f64::from(screen.height));
+            (
+                screen,
+                (area.width / width).min(area.height / height).max(0.01),
+            )
+        });
+        if self.tools.drawn != wanted
+            && let Some(core) = self.core()
+        {
+            tools::draw(&core, wanted);
+            self.tools.drawn = wanted;
+            self.set_mouse();
+        }
+    }
+
+    /// The owner's mouse touches a phone's page. Not while Claude works there, whose clicks the
+    /// browser would never answer, nor to pick an element, which a touch does not.
+    pub fn set_mouse(&self) {
+        if let Some(core) = self.core() {
+            let touches = self.tools.drawn.is_some() && !self.work.is_on && !self.tools.picks;
+            tools::mouse_is_touch(&core, touches);
+        }
     }
 
     /// Out of the owner's sight, yet as live as in front: a hidden page paints nothing.

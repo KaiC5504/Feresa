@@ -7,7 +7,7 @@ import type { Area, BrowserShell, Download, PageAction, PageKey, PageState } fro
 import { fileName } from "./site";
 
 /** What a key asks of the page in front; the rest are Feresa's own shortcuts. */
-export function pageKey({ code, ctrl, shift, alt }: Omit<PageKey, "page">): PageAction | "address" | "find" | undefined {
+export function pageKey({ code, ctrl, shift, alt }: Omit<PageKey, "page">): PageAction | "address" | "find" | "tools" | undefined {
   if (alt) {
     if (ctrl || shift) return undefined;
     return code === "ArrowLeft" ? "back" : code === "ArrowRight" ? "forward" : undefined;
@@ -19,7 +19,7 @@ export function pageKey({ code, ctrl, shift, alt }: Omit<PageKey, "page">): Page
   if (ctrl && (code === "Equal" || code === "NumpadAdd")) return "zoom_in";
   if (ctrl && (code === "Minus" || code === "NumpadSubtract")) return "zoom_out";
   if (ctrl && !shift && (code === "Digit0" || code === "Numpad0")) return "zoom_reset";
-  if (code === "F12" && !ctrl && !shift) return "devtools";
+  if (code === "F12" && !ctrl && !shift) return "tools";
   return undefined;
 }
 
@@ -31,7 +31,9 @@ const sameArea = (a: Area | undefined, b: Area | undefined) =>
     a.y === b.y &&
     a.width === b.width &&
     a.height === b.height &&
-    a.radius === b.radius);
+    a.radius === b.radius &&
+    a.joined === b.joined &&
+    a.screen === b.screen);
 
 const wholeWindow = (): Area => ({ x: 0, y: 0, width: window.innerWidth, height: window.innerHeight, radius: 0 });
 
@@ -71,6 +73,7 @@ export function createPages(shell: BrowserShell | undefined, state: AppState, ha
   const [made, setMade] = createSignal<ReadonlyMap<string, Life>>(new Map());
   const [drafts, setDrafts] = createSignal<ReadonlyMap<string, Draft>>(new Map());
   let downloads: () => Iterable<Download> = () => [];
+  let worded: () => string[] = () => [];
   const [area, setArea] = createSignal<Area | undefined>(undefined, { equals: sameArea });
   const [screen, setScreen] = createSignal(wholeWindow(), { equals: sameArea });
   const opening = new Map<string, Promise<void>>();
@@ -173,6 +176,7 @@ export function createPages(shell: BrowserShell | undefined, state: AppState, ha
       const holds = states()[id]?.holds ?? (unsent(id) ? "typed" : undefined);
       if (holds !== undefined) why.set(id, holds);
     }
+    for (const id of worded()) if (state.hasPage(id)) why.set(id, "typed");
     return [
       ...[...why].map(([id, why]) => ({ title: nameOf(id), why })),
       ...[...downloads()]
@@ -350,6 +354,8 @@ export function createPages(shell: BrowserShell | undefined, state: AppState, ha
     front,
     /** A tab that has had no address yet. */
     isNew: (id: string) => states()[id] === undefined && !state.page(id)?.url,
+    /** The shell has made it, and takes what is asked of it. */
+    isOpen: (id: string) => made().get(id) === "open",
     /** Why the page could not be opened, until it is asked for again. */
     problem,
     /** What stands in the address box in place of the page's address. */
@@ -361,6 +367,10 @@ export function createPages(shell: BrowserShell | undefined, state: AppState, ha
     /** Takes the downloads from the list the owner sees, so that Quit and an update name the same ones. */
     followDownloads(of: () => Iterable<Download>) {
       downloads = of;
+    },
+    /** Takes the pages where the owner has typed something for a chat that is not sent. */
+    followWords(of: () => string[]) {
+      worded = of;
     },
     /** Has the shell save the sign-ins and say how far down each page is, for `scroll`. */
     async settle() {

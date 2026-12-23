@@ -153,7 +153,7 @@ export function App(props: {
   const { lastError, hello, rolledBack } = conn as Partial<Pick<WsConnection, "lastError" | "hello" | "rolledBack">>;
   const [rollbackDismissed, setRollbackDismissed] = createSignal(false);
   const notice = createNotice();
-  const browsing = props.browser && createBrowsing(props.browser, conn, pages, notice);
+  const browsing = props.browser && createBrowsing(props.browser, chatConnection, state, pages, notice);
   const claudePages = props.browser && createClaudePages(props.browser, conn, state, pages, notice.attempt);
   const restored = createRestoredNotice(() => hello?.());
   const newChat = createNewChat(state, notice.attempt);
@@ -752,6 +752,7 @@ export function App(props: {
     if (page !== undefined && asked !== undefined) {
       if (asked === "address") editAddress(pages);
       else if (asked === "find") browsing?.find.open();
+      else if (asked === "tools") browsing?.tools.toggle(page);
       else void notice.attempt("That did not reach the page.", () => pages.act(page, asked));
       return true;
     }

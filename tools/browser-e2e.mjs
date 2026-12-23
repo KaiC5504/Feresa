@@ -39,6 +39,7 @@ import {
 
 const SITE = [10, 200, 30];
 const FILE = [200, 20, 120];
+const CHANGED = [20, 90, 210];
 const DOWNLOAD = "numbers.csv";
 const DOWNLOADED = Buffer.from(Array.from({ length: 300_000 }, (_, i) => `${i},${i * i}\n`).join(""));
 /**
@@ -88,6 +89,7 @@ function serve() {
           <script>let n = 0; setInterval(() => (out.textContent = performance.now()), 30)</script>`,
         ),
       ],
+      "/tools": [flat("Tools", `<meta name=viewport content="width=device-width"><h1 class=title style="margin:0;font-size:60px">Orders</h1>`)],
       "/files": [flat("Files", `<a id=link href="/${DOWNLOAD}">numbers</a>`)],
       "/sign-in": [
         flat("Signed in", `<iframe src="http://localhost:${port}/framed"></iframe>`),
@@ -280,12 +282,12 @@ class Feresa {
   }
 
   /** The page lies exactly where the interface has left room for it. */
-  async isInPlace() {
+  async isInPlace(room = ".page-area") {
     await until("the page in its place", 5_000, async () => {
-      const { x, y, width, height } = await this.box(".page-area");
+      const { x, y, width, height } = await this.box(room);
       const wanted = [x, y, x + width, y + height].map((edge) => Math.round(edge * this.scale));
       return JSON.stringify((await this.view())?.at) === JSON.stringify(wanted);
-    }).catch(async (error) => fail(`${error.message}: it is at ${(await this.view())?.at}, the room at ${JSON.stringify(await this.box(".page-area"))} times ${this.scale}`));
+    }).catch(async (error) => fail(`${error.message}: it is at ${(await this.view())?.at}, the room at ${JSON.stringify(await this.box(room))} times ${this.scale}`));
   }
 
   /** Waits until the window shows each colour at its point, in the interface's own measure. */
@@ -453,6 +455,90 @@ async function download() {
   const mark = readFileSync(`${path}:Zone.Identifier`, "utf8");
   if (!mark.includes("ZoneId=3")) fail(`the mark of the web reads ${JSON.stringify(mark)}`);
   return "a file downloads whole from a page, with the mark of the web, and stands in the list";
+}
+
+async function developerTools() {
+  const address = `${web}/tools`;
+  await app.visit(address, "Tools");
+  await app.page.keyboard.press("F12");
+  const tools = app.page.getByRole("region", { name: "Developer tools" });
+  await tools.getByRole("treeitem", { name: /class="title"/ }).waitFor({ timeout: 10_000 });
+  /** The page goes up to the tools with a square corner, and only their own line is between. */
+  const meets = async (what) => {
+    await app.isInPlace();
+    const { x, y, width, height } = await app.box(".page-area");
+    await app.shows(what, [
+      [x + width - 1, y + height - 1, SITE],
+      [x + width - 1, y + height / 2, SITE],
+      [x + width + 3, y + height / 2, isDark],
+      [x + 0.5, y + height - 0.5, isDark],
+    ]);
+    return width;
+  };
+  const before = await meets("the page beside its tools");
+  const edge = await app.box(".tools-handle-left");
+  await app.page.mouse.move(edge.x + edge.width / 2, edge.y + 200);
+  await app.page.mouse.down();
+  await app.page.mouse.move(edge.x + edge.width / 2 + 90, edge.y + 200, { steps: 6 });
+  await app.page.mouse.up();
+  const wider = (await meets("the page after its tools were made smaller")) - before;
+  if (Math.abs(wider - 90) > 1) fail(`the tools were dragged by 90 px, and the page grew by ${wider}`);
+  await tools.getByRole("button", { name: "Move to the bottom" }).click();
+  await until("the tools under the page", 5_000, async () => (await app.box(".tools")).y > (await app.box(".page-area")).y + 100);
+  await app.isInPlace();
+
+  const size = async (name) => {
+    await app.page.getByRole("button", { name: "Screen size" }).click();
+    await app.page.getByRole("menuitemradio", { name }).click();
+  };
+  await size("Phone");
+  await until("the page at a phone's size", 5_000, () => run(address, "innerWidth === 390 && devicePixelRatio === 3"));
+  await app.isInPlace(".page-screen");
+  const phone = await app.box(".page-screen");
+  await app.shows("the phone's page and what is around it", [
+    [phone.x + phone.width / 2, phone.y + phone.height - 4, SITE],
+    [phone.x - 8, phone.y + phone.height / 2, isDark],
+  ]);
+  await size("Fit");
+  await until("the page at its own size", 5_000, () => run(address, `innerWidth !== 390 && devicePixelRatio === ${app.scale}`));
+  await app.isInPlace();
+  await app.page.keyboard.press("F12");
+  await tools.waitFor({ state: "detached", timeout: 5_000 });
+
+  const take = async (name) => {
+    await app.page.getByRole("button", { name: /^Send to chat/ }).click();
+    await app.page.getByRole("menuitem", { name }).click();
+  };
+  const send = async (title, words) => {
+    const card = app.page.getByRole("group", { name: "Send to chat" });
+    await card.getByText(title, { exact: true }).waitFor({ timeout: 10_000 });
+    await card.getByRole("textbox", { name: "Message to Claude" }).fill(words);
+    await app.page.keyboard.press("Enter");
+    await card.waitFor({ state: "detached", timeout: 10_000 });
+    await app.inFront("Tools");
+  };
+  await take("Pick an element");
+  await app.page.getByRole("group", { name: "Picking an element" }).waitFor({ timeout: 5_000 });
+  const heading = await app.view();
+  await app.eye.ask({ do: "click", window: heading.handle, x: 40, y: 30 });
+  await send("h1.title", "Make this smaller");
+  await run(address, 'console.error("The total is missing"); 1');
+  await app.page.getByRole("button", { name: "Send to chat, 1 console error" }).waitFor({ timeout: 5_000 });
+  await take("Console errors");
+  await send("1 console error", "Fix this");
+  // Its answer is unread, which its tab says in its name.
+  await app.page.getByRole("tab", { name: app.chat }).click();
+  for (const words of ["Make this smaller", '<h1 class="title"', "Fix this", "The total is missing"])
+    await app.page.getByText(words).first().waitFor({ timeout: 15_000 });
+
+  await app.turnTo("Plain");
+  const area = await app.box(".page-area");
+  const middle = [area.x + area.width / 2, area.y + area.height / 2];
+  await app.shows("the local page before it changes", [[...middle, FILE]]);
+  const from = Date.now();
+  writeFileSync(join(project, "flat.css"), `body { margin: 0; background: rgb(${CHANGED}) }`);
+  await app.shows("the local page after its CSS changed", [[...middle, CHANGED]]);
+  return `the tools dock at both sides with no gap, a phone's size shows whole, an element and an error reach the chat, and a local file shows its change after ${Date.now() - from} ms`;
 }
 
 async function restart() {
@@ -677,6 +763,7 @@ const steps = [
   claudeWorks,
   popUp,
   download,
+  developerTools,
   restart,
   typeAndStage,
   inTheWindow,

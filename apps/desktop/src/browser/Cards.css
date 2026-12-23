@@ -104,3 +104,88 @@
 .page-note-more:hover {
   color: var(--text);
 }
+
+.page-note.page-send {
+  flex-direction: column;
+  align-items: stretch;
+  padding: 12px;
+}
+
+.page-send-thing {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.page-send-thing > img {
+  flex: none;
+  width: 56px;
+  height: 40px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  object-fit: cover;
+}
+
+.page-send-what {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+
+.page-send-what > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.page-send-what > b {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.page-send-what > span,
+.page-send-to {
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.page-send-say {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 5px 5px 5px 13px;
+  border: 1px solid rgb(255 255 255 / 0.1);
+  border-radius: 18px;
+  background: var(--composer);
+}
+
+.page-send-say:focus-within {
+  border-color: var(--text-3);
+}
+
+.page-send-say > textarea {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 0;
+  border: 0;
+  outline: none;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 13.5px;
+  line-height: 20px;
+  resize: none;
+}
+
+.page-send-say > textarea::placeholder {
+  color: var(--text-3);
+}
+
+.page-send-to {
+  padding: 0 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

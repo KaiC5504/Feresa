@@ -7,6 +7,7 @@ mod layout;
 mod saving;
 mod starting;
 mod telling;
+mod tooling;
 mod turns;
 mod working;
 
@@ -92,6 +93,8 @@ pub struct Pages {
     /// The one the interface wants pictures of.
     pictured: Option<String>,
     area: Option<Rounded>,
+    /// The tools stand at the area's right.
+    pub is_joined: bool,
     /// The window's size when `area` was given, in CSS pixels.
     window: (f64, f64),
     holes: Vec<Rounded>,
@@ -115,6 +118,8 @@ pub struct Pages {
     windows: Vec<KeptWindow>,
     /// The files of an ended Feresa are being moved to their names.
     taking_left: bool,
+    /// The next look at a local page's files is on its way.
+    watching_files: bool,
 }
 
 /// The window of a closed page that WebView2 still downloads for.
@@ -145,6 +150,7 @@ impl Pages {
             front: None,
             pictured: None,
             area: None,
+            is_joined: false,
             window: (0.0, 0.0),
             holes: Vec::new(),
             keyboard: Keyboard::default(),
@@ -163,6 +169,7 @@ impl Pages {
             going: Vec::new(),
             windows: Vec::new(),
             taking_left: false,
+            watching_files: false,
         }
     }
 
@@ -269,6 +276,7 @@ impl Pages {
         let page = self.pages.entry(id.into()).or_insert_with(new);
         page.view = Some(view);
         page.name = name;
+        self.tools_for_new_window(id);
         Ok(())
     }
 
@@ -387,6 +395,9 @@ impl Pages {
         is_frames: bool,
     ) {
         if let Some(page) = self.pages.get_mut(id) {
+            if !is_frames && !page.is_at(address) {
+                page.files.leave();
+            }
             page.went(navigation, address, posted, is_frames);
         }
     }
@@ -395,6 +406,7 @@ impl Pages {
         self.end_asks(id);
         if let Some(page) = self.pages.get_mut(id) {
             page.content_loading(is_error_page);
+            page.files.arrive();
         }
         self.zoom_for_site(id);
     }
@@ -408,11 +420,15 @@ impl Pages {
     pub fn navigation_ended(&mut self, id: &str, navigation: u64) {
         if let Some(page) = self.pages.get_mut(id)
             && page.navigation_ended(navigation)
-            && !page.is_blank()
-            && let (Some(down), Some(core)) = (page.scroll_to.take(), page.core())
         {
-            watch::scroll_to(&core, down);
+            page.files.stay();
+            if !page.is_blank()
+                && let (Some(down), Some(core)) = (page.scroll_to.take(), page.core())
+            {
+                watch::scroll_to(&core, down);
+            }
         }
+        self.watch_files();
         self.refresh(id);
     }
 

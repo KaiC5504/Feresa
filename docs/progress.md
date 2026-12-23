@@ -14,7 +14,7 @@ Everything is on `main`: stage 1 (Claude chat), stage 2 (sessions, worktrees, te
 
 - The iPhone app (`ios/`) shows what waits, works and finished, answers permissions, questions and plans, and reads chats. Replying from it, starting a session and messages that wait for the PC are not built yet, nor is TestFlight (#8).
 
-Not built yet: Codex, settings, app tabs, and the later pieces of the browser (Chrome's cookies, docked developer tools).
+Not built yet: Codex, settings, app tabs, and importing Chrome's cookies into the browser.
 
 ## Getting it onto another computer
 
@@ -54,15 +54,17 @@ Web pages as tabs of a session (`docs/decisions.md` §19). Each page is a WebVie
 - **The interface**, `apps/desktop/src/browser`. `npm run dev` and its tests use the fake shell in `fake.ts`.
 - **The core** keeps history, bookmarks and ended downloads (`crates/core/src/store/browser.rs`, the `browser.*` methods).
 - **Claude's tools**: `feresa-core mcp` sends `browser.use` to the core, which asks the window that said `browser.serve` last (`crates/core/src/browser_use.rs`); `browser/claude.ts` has the shell do it (`browser/claude.rs`, `browser/claude/`, over WebView2's own DevTools calls, no port) and answers with `browser.answer`.
+- **Developer tools**: Feresa's own, in `browser/tools/`, `tools.ts` and `sending.ts` of the interface. The shell (`browser/tools.rs`) only passes on a fixed list of DevTools calls and events and hides cookies in them; `browser/changes.rs` notices a local page's changed files.
 - **On disk**, in the data folder's `browser`: WebView2's own data, `sign-ins.bin` (the cookies without an end date), `zoom.json` and `downloads.json`. The second copy of the sign-ins is `sign-ins.bin` in the backup folder. Neither the folder nor a browser process is there before the first page. The browser ends a minute after the last page closes.
 
 To try it, run the dev app with scratch folders and pick "Browser page" from the tab row's + menu. With `FERESA_DATA_DIR` set, downloads go to `downloads` in that folder, not to the owner's.
 
 Its checks open real windows, but off every screen, without taking the front and without sound; they use scratch folders and the fake `claude`, and end only what they started.
 
-- **The whole app**: `node tools/browser-e2e.mjs [--no-build]`. It builds Feresa Dev into `target\next`, runs its own web server and says one line per step: nothing of the browser before the first page, links and local HTML files from a chat, Claude at work in a page with its preview, Take over and Stop, a pop-up, a download, a restart and a window-only update that keep the tabs and every kind of cookie, an update held by typed text, the page's place and corners, a menu, a dialog and cards over a page, closing with the session, Quit. A failed run leaves a picture and the logs in `%TEMP%\feresa-browser-e2e-failed`.
+- **The whole app**: `node tools/browser-e2e.mjs [--no-build]`. It builds Feresa Dev into `target\next`, runs its own web server and says one line per step: nothing of the browser before the first page, links and local HTML files from a chat, Claude at work in a page with its preview, Take over and Stop, a pop-up, a download, the developer tools (docked at both sides, a phone's size, an element and an error sent to the chat, a local file that shows its change), a restart and a window-only update that keep the tabs and every kind of cookie, an update held by typed text, the page's place and corners, a menu, a dialog and cards over a page, closing with the session, Quit. A failed run leaves a picture and the logs in `%TEMP%\feresa-browser-e2e-failed`.
 - **The shell alone**, two ignored tests, one at a time (in PowerShell):
   - `$env:FERESA_NO_FOCUS=1; cargo test -p feresa-desktop pages_in_a_real_window -- --ignored --nocapture`
+  - `$env:FERESA_STEP="tools"` before it runs that one step alone.
   - `$env:FERESA_NO_FOCUS=1; cargo test -p feresa-desktop asks_and_downloads_in_a_real_window -- --ignored --nocapture`
   - `$env:FERESA_STEP="files,window"` runs only the steps it names.
 - **The fast downloader's gain**: `cargo test -p feresa-desktop faster_where_each_connection_is_limited -- --ignored --nocapture`, about 40 seconds.

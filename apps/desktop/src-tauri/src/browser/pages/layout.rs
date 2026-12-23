@@ -109,7 +109,7 @@ impl Pages {
             && let Some(page) = self.pages.get_mut(id)
         {
             // It may have been promised the keyboard before it was there.
-            let is_new = page.show(area, &self.holes, scale);
+            let is_new = page.show(area, &self.holes, scale, self.is_joined);
             if is_new && self.keyboard.page() == Some(id) {
                 self.give_keyboard();
             }
@@ -134,6 +134,7 @@ impl Pages {
                 hidden.push(id.clone());
             }
         }
+        self.watch_files();
         for id in hidden {
             // What was typed last must be known before an update looks.
             self.look(&id);
