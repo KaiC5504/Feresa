@@ -1,0 +1,76 @@
+import type { Input } from "electron";
+import type { SitePermission } from "../../src/browser/shell";
+import { nativeAs } from "../native";
+
+/** The files the local page in one tab was made from. */
+export interface PageFiles {
+  /** Whether the page may read the file, which is then watched. */
+  mayRead(address: string, servers: string[]): Promise<boolean>;
+  leave(): void;
+  arrive(): void;
+  stay(): void;
+  readonly isEmpty: boolean;
+  /** Whether one changed and stood still between two looks. */
+  haveChanged(): Promise<boolean>;
+  /** The page is about to show them. False when it did already. */
+  takeChanges(): boolean;
+}
+
+/** The ways a page and its frames went, for the downloads that come of them. */
+export interface PageTrips {
+  newDocument(): void;
+  hasGuest(): void;
+  went(id: number, address: string, posted: boolean, isFrames: boolean, shown: string): void;
+  sender(shown: string): string | null;
+  wayTo(address: string): { addresses: string[]; isTop: boolean };
+}
+
+export interface SiteZooms {
+  of(address: string): number;
+  step(address: string, larger: boolean): void;
+  reset(address: string): void;
+  save(): void;
+}
+
+export interface SitePermissions {
+  /** Throws for what is not a site. */
+  of(site: string): { permission: SitePermission; allowed: boolean }[];
+  isAllowed(site: string, permission: SitePermission): boolean | null;
+  set(site: string, permission: SitePermission, allowed: boolean | null): void;
+}
+
+export type Wanted = { page: string; site: string; permission?: SitePermission; scheme?: string; byOwner: boolean };
+
+/** Every ticket is answered in `takeAnswers`, at once when the owner is not to be asked. */
+export interface PageAsks {
+  add(wanted: Wanted, ticket: number): { id: number } | null;
+  answer(id: number, allow: boolean): void;
+  end(page: string): number[];
+  takeAnswers(): { ticket: number; allow: boolean }[];
+}
+
+interface PagesNative {
+  addressTold(url: string): string;
+  addressOfPage(written: string): string | null;
+  addressName(url: string): string;
+  showsInAWindow(url: string): boolean;
+  maySave(page: string, concerned: string[]): boolean;
+  siteOf(address: string): string | null;
+  /** Throws for a program that a page may not start. */
+  outsideProgram(address: string): { scheme: string; address: string };
+  isFeresasKey(code: string, ctrl: boolean, shift: boolean, alt: boolean): boolean;
+  isSameSite(one: string, other: string): boolean;
+  areOneSite(one: string, other: string): boolean;
+  staysHere(url: string): Promise<boolean>;
+  watchScript(): string;
+  PageFiles: new () => PageFiles;
+  PageTrips: new () => PageTrips;
+  SiteZooms: new (folder: string) => SiteZooms;
+  SitePermissions: new (folder: string) => SitePermissions;
+  PageAsks: new () => PageAsks;
+}
+
+export const rust = nativeAs<PagesNative>();
+
+/** Whether Feresa has the key, wherever the keyboard is. */
+export const isFeresas = ({ code, control, shift, alt }: Input) => rust.isFeresasKey(code, control, shift, alt) || (code === "F12" && !control && !shift && !alt);

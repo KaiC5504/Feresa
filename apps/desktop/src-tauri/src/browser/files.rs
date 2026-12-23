@@ -118,7 +118,7 @@ pub fn forbid_saving(view: &ICoreWebView2) -> Result<()> {
                 text(|to| at.LinkUri(to)),
                 text(|to| at.SourceUri(to)),
             ];
-            if may_save(&text(|to| at.PageUri(to)), &concerned) {
+            if address::may_save(&text(|to| at.PageUri(to)), &concerned) {
                 return Ok(());
             }
             let items = args.MenuItems()?;
@@ -138,7 +138,7 @@ pub fn forbid_saving(view: &ICoreWebView2) -> Result<()> {
     let saving = SaveAsUIShowingEventHandler::create(Box::new(move |_, args| {
         let Some(args) = args else { return Ok(()) };
         // SAFETY: a live page and the arguments of a running event.
-        unsafe { args.SetCancel(!may_save(&text(|to| page.Source(to)), &[])) }
+        unsafe { args.SetCancel(!address::may_save(&text(|to| page.Source(to)), &[])) }
     }));
     // SAFETY: a live page, called on the main thread.
     unsafe {
@@ -147,16 +147,6 @@ pub fn forbid_saving(view: &ICoreWebView2) -> Result<()> {
         view.cast::<ICoreWebView2_25>()?
             .add_SaveAsUIShowing(&saving, &mut 0)
     }
-}
-
-/// `concerned`: the frame, link and picture, "" for none. A page without an address of its own can
-/// be a local one's, and an address that the parser refuses can be a file to the engine.
-fn may_save(page: &str, concerned: &[String]) -> bool {
-    let scheme = |address: &str| Url::parse(address).ok().map(|url| url.scheme().to_string());
-    matches!(scheme(page).as_deref(), Some("http" | "https"))
-        && concerned.iter().all(|address| {
-            address.is_empty() || scheme(address).is_some_and(|scheme| scheme != "file")
-        })
 }
 
 fn refuse(env: &ICoreWebView2Environment, args: &ICoreWebView2WebResourceRequestedEventArgs) {
@@ -190,22 +180,5 @@ fn answer_refused(
             &HSTRING::from("Content-Type: text/html; charset=utf-8"),
         )?;
         args.SetResponse(&response)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_a_web_page_can_be_saved_and_nothing_from_a_file_in_it() {
-        let web = "https://a.example/";
-        let file = "file:///D:/a.html";
-        assert!(may_save(web, &["".into(), web.into(), "blob:x".into()]));
-        assert!(!may_save(web, &["".into(), "FILE://server/a.png".into()]));
-        assert!(!may_save(web, &["".into(), "file://xn--a/a.png".into()]));
-        for page in [file, "about:blank", "", "blob:file:///x"] {
-            assert!(!may_save(page, &[]), "{page}");
-        }
     }
 }

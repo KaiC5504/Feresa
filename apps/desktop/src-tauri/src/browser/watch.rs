@@ -8,32 +8,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2;
 
+use feresa_shell::browser::watch::LOOK;
+
 use super::cdp::call_in;
 use super::main_thread::Last;
-
-/// Running it first starts the listening, which lasts as long as the document. A field an app
-/// empties once it has sent the text no longer counts.
-const LOOK: &str = r#"(() => {
-  const watch = (globalThis.feresa ??= (() => {
-    const typed = new Set();
-    const other = ["button", "checkbox", "color", "file", "hidden", "image", "radio", "range", "reset", "submit"];
-    addEventListener("input", (event) => {
-      const at = event.composedPath()[0];
-      if (!event.isTrusted || !(at instanceof HTMLElement)) return;
-      if (at.isContentEditable || at instanceof HTMLTextAreaElement || (at instanceof HTMLInputElement && !other.includes(at.type))) typed.add(at);
-    }, true);
-    addEventListener("submit", (event) => {
-      for (const field of event.target.elements ?? []) typed.delete(field);
-    }, true);
-    return { typed };
-  })());
-  const holds = (field) => field.isConnected && (field.value ?? field.textContent) !== (field.defaultValue ?? "");
-  return {
-    typed: [...watch.typed].some(holds),
-    playing: [...document.querySelectorAll("video")].some((video) => !video.paused && !video.ended),
-    scroll: scrollY,
-  };
-})()"#;
 
 pub const WORLD: &str = "feresa";
 

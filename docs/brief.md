@@ -30,7 +30,7 @@ The owner's own words for each are in §2.
 
 ## How it is built
 
-- Three programs side by side: `feresa.exe` (Tauri 2 window, SolidJS; the crate is still `feresa-desktop`), `feresa-core.exe` (Rust; sessions, database, GitHub through `gh`), `feresa-helper.exe` (holds every `claude` process and terminal shell). The database only moves forward (§13). Web pages are WebView2 windows `feresa.exe` lays over its own interface; nothing of them runs before the first page (§19).
+- Three programs side by side: `feresa.exe` (Electron window, SolidJS; the installed file is a small launcher, `crates/launcher`, and the window itself is in the data folder), `feresa-core.exe` (Rust; sessions, database, GitHub through `gh`), `feresa-helper.exe` (holds every `claude` process and terminal shell). The database only moves forward (§13). Web pages are `<webview>` parts of the interface, each in a process of its own, on Electron's own Chromium; none runs before the first page (§19).
 - Paired devices talk core to core over iroh (`crates/link`), with no relay and no lookup service. Nothing is open on the network before the first Pair a device (§20). A command for another device is `feresa-core on <device> -- <command>` (§21).
 - The core speaks `stream-json` straight to the installed `claude` (§4). Codex will speak `codex app-server`; not built yet.
 - The iPhone app (`ios/`, SwiftUI) reaches the core over a peer-to-peer link (iroh) that its Rust library `crates/phone` holds; the two speak `crates/phone-protocol`, which only grows. No link is open until a phone is paired (§16).
@@ -54,4 +54,4 @@ Island (§6), dark only, plain greys, colour only for meaning, blue always means
 
 ## Still open
 
-Open work is in GitHub issues (`gh issue list`). One of them changes what other work should assume: the desktop app may move from Tauri to Electron (#86), after a trial. Until that is decided, start no new work that only fits WebView2. The owner's hand checks are in `docs/progress.md`, "What is next".
+Open work is in GitHub issues (`gh issue list`). The desktop window is Electron (#86, `docs/decisions.md` §5); the Tauri one is still in `apps/desktop/src-tauri` until it is removed, and gets no new work. Start none that only fits Windows. The owner's hand checks are in `docs/progress.md`, "What is next".

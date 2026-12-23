@@ -1,48 +1,54 @@
 // End-to-end check of both in-app update kinds on Feresa Dev, in scratch folders.
 //
-//   node tools/update-e2e.mjs
+//   node tools/update-e2e.mjs [--no-build]
 //
 // Builds the debug app into target\next (tools/update.ps1 -Dev), installs it into a scratch
 // folder, starts it with a scratch data folder and FERESA_NO_FOCUS=1, then:
-//   1. stages a build whose window differs, and whose helper program too when the build has one,
-//      and, without a click (the window is out of focus), checks it put itself in: the new
-//      window started while the old one still ran, kept the page's storage and said "Updated,
-//      nothing was stopped", the core kept running and the helper's file was swapped;
+//   1. opens two pages from links in a chat and types in one, stages a build whose window differs,
+//      and whose helper program too when the build has one, and checks that it waits for the text;
+//      once that is gone it puts itself in without a click (the window is out of focus). The new
+//      window kept the page's storage and the tabs, whose pages load when they are looked at, and
+//      said "Updated, nothing was stopped", the core kept running, the helper's file was swapped,
+//      and the pages go with their session;
 //   2. stages a build whose core differs too, clicks Update, confirms "Update and restart", and
 //      checks the data was backed up, both were replaced and the new window reached the new core;
 //   3. quits, stages a build whose window differs and starts Feresa: it puts itself in, unasked;
 //   4. quits, stages a build whose core differs too and starts Feresa: it is offered as one that
 //      stops nothing, and hands over once Update is clicked.
-// It only ever stops processes it started, by pid. It refuses to run beside another Feresa Dev,
-// which the new window would hand itself over to.
+// It only ever stops processes it started, by pid.
 
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync } from "node:fs";
+import { createServer } from "node:http";
 import { join } from "node:path";
 import {
+  answered,
   attach,
+  BUILT,
   buildDev,
+  buildFakeClaude,
   cleanUp,
   clickUpdate,
   CORE,
   Core,
   coreFile,
-  DESKTOP,
-  freePort,
+  FAKE,
   HELPER,
   helperFile,
   installDev,
   launch,
+  leave,
   processes,
-  refuseBesideFeresaDev,
   running,
-  runsFromInstall,
   scratchLayout,
+  sleep,
   stage,
   stamp,
   until,
+  windowOf,
 } from "./e2e-lib.mjs";
 
 const layout = scratchLayout("feresa-update-e2e-");
+const withFake = { FERESA_CLAUDE_EXE: FAKE };
 const { install, backupDir, updateDir, started } = layout;
 
 const log = (line) => console.log(`[update-e2e] ${line}`);
@@ -54,7 +60,8 @@ let firstHelper;
 const leftoverGone = (file) =>
   !existsSync(join(install, file)) || (file === "feresa-helper.old.exe" && firstHelper !== undefined && running(firstHelper));
 
-const desktopsFromInstall = () => runsFromInstall(layout, DESKTOP);
+/** Shows in the list of every window after the first one, which starts with nothing. */
+const PROJECT = "Harbor";
 
 let browser;
 
@@ -62,64 +69,121 @@ let browser;
 async function startWithStaged(window, change) {
   const pids = [window, coreFile(layout).pid, helperFile(layout).pid];
   const core = await Core.open(layout);
-  await browser.close().catch(() => {});
+  leave(browser);
   process.kill(window);
   await core.request("core.shutdown", {});
   await until("Feresa to quit", 30_000, async () => pids.every((pid) => !running(pid)));
   stage(layout, change);
-  const port = await freePort();
-  const app = launch(layout, port);
-  return { app, port };
+  return launch(layout, withFake);
 }
 
 /** The window that took over, with its page, once `old` has gone. */
-async function nextWindow(old, port) {
+async function nextWindow(old) {
   await until("the old window to exit", 30_000, async () => !running(old));
-  await browser?.close().catch(() => {});
-  const attached = await attach(port);
+  leave(browser);
+  const attached = await attach(layout, PROJECT);
   browser = attached.browser;
-  const [next] = desktopsFromInstall();
-  if (next === undefined) throw new Error("no new window runs from the install folder");
+  const next = windowOf(layout);
   started.add(next.pid);
   await attached.page.getByRole("status").getByText("Updated, nothing was stopped", { exact: true }).waitFor({ timeout: 10_000 });
   return next.pid;
 }
 
+const site = createServer(({ url }, response) => {
+  response.writeHead(200, { "content-type": "text/html" });
+  response.end(`<!doctype html><title>${url.slice(1)}</title><input style="position:absolute;left:20px;top:20px">`);
+});
+await new Promise((done) => site.listen(0, "127.0.0.1", done));
+
+const tab = (page, name) => page.getByRole("tab", { name });
+const tabs = (page) => page.getByRole("tab").allInnerTexts();
+
+/** Presses the field of the page in front and does `work` with the keyboard there. */
+async function inTheField(page, work) {
+  // Until the page is drawn a press goes to nothing.
+  await sleep(500);
+  const { x, y } = await page.locator(".web-page.is-front").boundingBox();
+  await page.mouse.click(x + 30, y + 30);
+  await work(page.keyboard);
+}
+
+async function deleteSession(page) {
+  await page.getByRole("option").first().click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Delete session" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Delete session" }).click();
+}
+
+/** Two pages opened from a chat, the first with a word typed in it and not sent. */
+async function openPages(page) {
+  const project = join(layout.scratch, PROJECT);
+  mkdirSync(project);
+  const core = await Core.open(layout);
+  await core.request("project.add", { path: project });
+  core.close();
+  await page.getByRole("button", { name: /^New session in / }).first().click();
+  const at = `http://127.0.0.1:${site.address().port}`;
+  await page.getByRole("textbox", { name: "Message" }).fill(`say See [one page](${at}/first) and [another](${at}/second)`);
+  await page.getByRole("button", { name: "Send" }).click();
+  for (const [link, title] of [["one page", "first"], ["another", "second"]]) {
+    await page.getByRole("tab").first().click();
+    await page.locator(".assistant a", { hasText: link }).click();
+    await page.getByRole("tab", { name: title, exact: true, selected: true }).waitFor();
+    if (title === "first") await inTheField(page, (keyboard) => keyboard.type("half done"));
+  }
+  await page.getByRole("tab").first().click();
+}
+
 let failed = false;
 try {
-  refuseBesideFeresaDev();
-  log("building Feresa Dev into target\\next");
-  installDev(layout, buildDev(layout));
+  // `--no-build` takes the programs last built into target\next as they are.
+  const reuse = process.argv.includes("--no-build");
+  log(reuse ? "using what target\\next holds" : "building Feresa Dev and the fake claude into target\\next");
+  const built = reuse ? BUILT : buildDev(layout);
+  if (!reuse) buildFakeClaude();
+  installDev(layout, built);
 
-  const port = await freePort();
-  const app = launch(layout, port);
-  let firstExited;
-  app.on("exit", () => (firstExited = Date.now()));
-  ({ browser } = await attach(port));
+  const app = await launch(layout, withFake);
+  let page;
+  ({ browser, page } = await attach(layout));
   const firstCore = coreFile(layout).pid;
   started.add(firstCore);
   if (coreFile(layout).helper) firstHelper = helperFile(layout).pid;
   log(`window ${app.pid}, core ${firstCore}`);
 
   // 1. The window alone, by itself.
-  let page = browser.contexts().flatMap((c) => c.pages()).find((p) => p.url().startsWith("http://tauri.localhost"));
   await page.evaluate(() => localStorage.setItem("feresa.e2e", "kept"));
+  await openPages(page);
+  const opened = await tabs(page);
   const windowOnly = stage(layout, { desktop: true, core: false, helper: true });
+  await until("the window to see the staged build", 90_000, () => page.evaluate(async () => (await window.feresaShell.invoke("update_status")) !== null));
+  await sleep(5_000);
+  if (!running(app.pid)) throw new Error("the update went in while a page had text typed in it");
+  await tab(page, "first").click();
+  await inTheField(page, async (keyboard) => {
+    await keyboard.press("Control+A");
+    await keyboard.press("Delete");
+  });
+  await page.getByRole("tab").first().click();
+  log("a window-only update waits for what is typed in a page");
   let offered = false;
   await until("the window-only update to put itself in", 120_000, async () => {
-    if ((await page.getByText("Update ready").count().catch(() => 0)) > 0 && firstExited === undefined) offered = true;
-    return firstExited !== undefined;
+    const gone = !running(app.pid);
+    if (!gone && (await answered(page.getByText("Update ready").count(), 0)) > 0) offered = true;
+    return gone;
   });
   if (offered) throw new Error("a window-only update showed Update ready instead of putting itself in");
-  await browser.close().catch(() => {});
-  ({ browser, page } = await attach(port));
-  const [second] = desktopsFromInstall();
-  if (second === undefined) throw new Error("no new window runs from the install folder");
+  leave(browser);
+  ({ browser, page } = await attach(layout, PROJECT));
+  const second = windowOf(layout);
   started.add(second.pid);
-  // Sampling both windows at once misses a short overlap, so the times are compared instead.
-  if (!(second.created < firstExited)) throw new Error("the new window did not start before the old one exited");
   await page.getByRole("status").getByText("Updated, nothing was stopped", { exact: true }).waitFor({ timeout: 10_000 });
   if ((await page.evaluate(() => localStorage.getItem("feresa.e2e"))) !== "kept") throw new Error("the page's storage did not survive");
+  if (JSON.stringify(await tabs(page)) !== JSON.stringify(opened)) throw new Error(`the tabs were ${opened} and are ${await tabs(page)}`);
+  if ((await page.locator("webview").count()) > 0) throw new Error("a page nobody looks at was loaded");
+  await tab(page, "second").click();
+  await until("the page in front", 15_000, async () => (await page.locator("webview").count()) === 1);
+  await deleteSession(page);
+  await until("its page to close", 15_000, async () => (await page.locator("webview").count()) === 0);
   if (coreFile(layout).pid !== firstCore || !running(firstCore)) throw new Error("the core did not survive a window-only update");
   if (existsSync(updateDir)) throw new Error("the update folder was not cleared");
   if (windowOnly.helper && stamp(join(install, HELPER)).sha256 !== windowOnly.helper.sha256) {
@@ -142,7 +206,7 @@ try {
   const dialog = page.getByRole("dialog", { name: "Update and restart Feresa?" });
   let asked = false;
   await until("the dialog or the old window to exit", 30_000, async () => {
-    asked = (await dialog.count().catch(() => 0)) > 0;
+    asked = (await answered(dialog.count(), 0)) > 0;
     return asked || !running(second.pid);
   });
   if (asked !== (firstHelper === undefined)) {
@@ -156,10 +220,9 @@ try {
   await until("the old core to exit", 30_000, async () => !running(firstCore));
   const snapshots = existsSync(backupDir) ? readdirSync(backupDir).filter((f) => /^feresa-\d{8}-\d{6}Z\.db$/.test(f)) : [];
   if (snapshots.length === 0) throw new Error("the core update made no backup of the data");
-  await browser.close().catch(() => {});
-  ({ browser, page } = await attach(port));
-  const [third] = desktopsFromInstall();
-  if (third === undefined) throw new Error("no new window runs from the install folder");
+  leave(browser);
+  ({ browser, page } = await attach(layout, PROJECT));
+  const third = windowOf(layout);
   started.add(third.pid);
   const secondCore = coreFile(layout).pid;
   started.add(secondCore);
@@ -174,14 +237,14 @@ try {
   if (firstHelper !== undefined) {
     // 3. The window alone, staged before the start.
     const alone = await startWithStaged(third.pid, { desktop: true, core: false });
-    const fourth = await nextWindow(alone.app.pid, alone.port);
+    const fourth = await nextWindow(alone.pid);
     const kept = coreFile(layout).pid;
     started.add(kept);
     log(`window-only update staged before the start: went in by itself, new window ${fourth}`);
 
     // 4. The core too, staged before the start.
     const both = await startWithStaged(fourth, { desktop: true, core: true });
-    ({ browser, page } = await attach(both.port));
+    ({ browser, page } = await attach(layout, PROJECT));
     const [before, helper] = [coreFile(layout).pid, helperFile(layout).pid];
     started.add(before);
     started.add(helper);
@@ -190,7 +253,7 @@ try {
       throw new Error("an update staged before the start was offered as a restart");
     }
     await clickUpdate(page);
-    const fifth = await nextWindow(both.app.pid, both.port);
+    const fifth = await nextWindow(both.pid);
     started.add(coreFile(layout).pid);
     if (coreFile(layout).pid === before) throw new Error("the core was not replaced");
     if (helperFile(layout).pid !== helper) throw new Error("the helper did not live through the update");
@@ -201,7 +264,8 @@ try {
   failed = true;
   console.error(`[update-e2e] FAILED: ${error.message}`);
 } finally {
-  await browser?.close().catch(() => {});
+  leave(browser);
+  site.close();
   await cleanUp(layout);
   process.exit(failed ? 1 : 0);
 }

@@ -38,7 +38,7 @@ use super::keyboard::Keyboard;
 use super::main_thread::{Reply, after, aside};
 use super::page::{Asked, Page};
 use super::process::Process;
-use super::sign_ins::SignIns;
+use super::sign_ins::{OffMain, SignIns};
 use super::view::Name;
 use super::zoom::{self, Zooms};
 use super::{
@@ -135,11 +135,12 @@ impl Pages {
     }
 
     fn new(app: AppHandle) -> Self {
-        let data_dir = crate::data_dir();
-        let kept = Kept::new(&data_dir, &crate::backup_dir(&data_dir));
+        let data_dir = feresa_shell::places::data_dir();
+        let kept = Kept::new(&data_dir, &feresa_shell::places::backup_dir(&data_dir));
         let folder = data_dir.join("browser");
         view::watch_window(&app);
         Self {
+            sign_ins: SignIns::new(kept, OffMain(app.clone())),
             app,
             record: Arc::new(Record::new(folder.join("downloads.json"))),
             folder,
@@ -156,7 +157,6 @@ impl Pages {
             keyboard: Keyboard::default(),
             interface: None,
             zooms: Zooms::default(),
-            sign_ins: SignIns::new(kept),
             ticks: 0,
             ticking: false,
             idle_since: Instant::now(),

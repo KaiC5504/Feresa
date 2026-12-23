@@ -5,7 +5,8 @@ Installs the release Feresa built by tools\update.ps1 into its own folder, with 
 
 .DESCRIPTION
 Copies feresa.exe, feresa-core.exe and feresa-helper.exe from target\next\release into
--To and adds "Feresa" to the Start menu. Run tools\update.ps1 first. Once Feresa runs from -To,
+-To and adds "Feresa" to the Start menu. Run tools\update.ps1 first, which also puts the window
+that feresa.exe starts beside the data. Once Feresa runs from -To,
 every build tools\update.ps1 stages is swapped in there by the running app itself, so this is
 needed only once. It refuses while Feresa runs from -To.
 

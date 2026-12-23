@@ -1,12 +1,11 @@
 //! Claude's hands in a page: reads it, acts in it as a person would, and says what came of it.
 
-mod keys;
-mod work;
-
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use feresa_protocol::{PageDeed, PageTask};
+pub use feresa_shell::browser::claude::HAND;
+use feresa_shell::browser::claude::{keys, work};
 use serde::Serialize;
 use serde_json::{Value, json};
 use tauri::{AppHandle, async_runtime};
@@ -19,7 +18,6 @@ use super::tools::Level;
 use super::{CLOSED, PageAction, address, ask, cdp, pages, watch};
 pub use work::{Work, short};
 
-pub const HAND: &str = include_str!("claude/hand.js");
 /// Apart from Feresa's own, so that a script of Claude's cannot get in its way.
 const SCRIPTS: &str = "feresa-claude";
 

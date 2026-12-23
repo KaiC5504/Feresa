@@ -30,7 +30,7 @@ Feresa is three programs that sit side by side:
 
 | Program | Built from | Does |
 |---|---|---|
-| `feresa.exe` | `apps/desktop` (Tauri 2, SolidJS) | The window |
+| `feresa.exe` | `apps/desktop` (Electron, SolidJS), `crates/launcher` | The window |
 | `feresa-core.exe` | `crates/core` (Rust) | Sessions, the SQLite database, git, GitHub through `gh`, the agent connection |
 | `feresa-helper.exe` | `crates/helper` (Rust) | Holds every `claude` process and terminal shell, so a core update does not stop them |
 
@@ -57,15 +57,14 @@ You need:
 git clone https://github.com/KaiC5504/Feresa.git
 cd Feresa\apps\desktop
 npm install
-npm run tauri build -- --no-bundle
 cd ..\..
-cargo build --release -p feresa-core -p feresa-helper
-target\release\feresa.exe
+tools\update.ps1
+tools\install.ps1
 ```
 
 The release build keeps its data in `%LOCALAPPDATA%\Feresa`, with database backups in `%LOCALAPPDATA%\Feresa Backups`.
 
-**Installing:** `tools\update.ps1` then `tools\install.ps1` copies the three programs to `D:\Apps\Dev\Feresa` (or `-To <folder>`) and adds Feresa to the Start menu. After that, the running app picks up every build that `tools\update.ps1` stages. `docs/progress.md` covers updating in full.
+`tools\update.ps1` builds everything and puts the window's files into `%LOCALAPPDATA%\Feresa\window`; `tools\install.ps1` copies the three programs to `D:\Apps\Dev\Feresa` (or `-To <folder>`) and adds Feresa to the Start menu. After that, the running app picks up every build that `tools\update.ps1` stages. `docs/progress.md` covers updating in full.
 
 ## Developing
 
@@ -96,9 +95,12 @@ GitHub Actions runs format, types, the window tests, clippy and the Rust tests o
 ## Repository layout
 
 ```
-apps/desktop/          the window: SolidJS interface and the Tauri shell (src-tauri)
+apps/desktop/          the window: SolidJS interface (src), Electron's main program (electron), and the Tauri shell it replaces (src-tauri)
 crates/core/           feresa-core: sessions, database, git, GitHub, MCP server
 crates/agents/         drives agent CLIs (Claude Code), plus the fake claude for tests
+crates/launcher/       feresa.exe as installed: opens the window, and stands in for it during an update
+crates/shell/          what the window asks of Windows: updates, notifications, files, sign-ins, downloads
+crates/shell-node/     the same as a native module for Electron
 crates/helper/         feresa-helper: holds agent processes and terminals
 crates/protocol/       the window <-> core protocol, exported to TypeScript
 crates/helper-protocol/ the core <-> helper protocol

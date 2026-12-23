@@ -1,0 +1,23 @@
+[package]
+name = "feresa-shell-node"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+# Its functions only run inside Electron.
+test = false
+doctest = false
+
+[build-dependencies]
+napi-build = "2"
+
+[dependencies]
+feresa-protocol.workspace = true
+feresa-shell.workspace = true
+napi = { version = "3", features = ["async", "serde-json"] }
+napi-derive = "3"
+serde.workspace = true
+serde_json.workspace = true
+url = "2"

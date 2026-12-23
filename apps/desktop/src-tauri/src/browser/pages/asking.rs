@@ -14,10 +14,10 @@ use webview2_com::{
 use windows::core::{HSTRING, Interface, Result};
 
 use super::{Pages, here};
-use crate::browser::asks::{self, Permission, Wish};
+use crate::browser::asks::{self, Permission, SitePermission, Wish};
 use crate::browser::main_thread::Reply;
 use crate::browser::view::{Name, flag, text};
-use crate::browser::{ASK_EVENT, ASK_GONE_EVENT, SitePermission, shell, tell, tell_notice};
+use crate::browser::{ASK_EVENT, ASK_GONE_EVENT, shell, tell, tell_notice};
 
 /// A script can cause a hundred a second.
 const NOTICE_AGAIN_AFTER: Duration = Duration::from_secs(5);

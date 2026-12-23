@@ -3,11 +3,12 @@
 
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { nameOf, placeWindow } from "./electron/place.mjs";
 
 export const repo = resolve(import.meta.dirname, "..");
 const require = createRequire(join(repo, "apps/desktop/package.json"));
@@ -70,12 +71,21 @@ class Started {
 export async function until(what, ms, attempt, every = 250) {
   const deadline = Date.now() + ms;
   for (;;) {
-    const value = await attempt().catch(() => undefined);
+    const value = await Promise.resolve().then(attempt).catch(() => undefined);
     if (value !== undefined && value !== false) return value;
     if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
     await new Promise((r) => setTimeout(r, every));
   }
 }
+
+/**
+ * What a page answers, or `fallback` when its window went meanwhile: the core holds that window's
+ * sockets too, so a question to a page that is gone would wait for ever.
+ */
+export const answered = (question, fallback) => Promise.race([question.catch(() => fallback), sleep(2_000).then(() => fallback)]);
+
+/** Lets go of a page, without waiting: a window that is gone never says it closed. */
+export const leave = (browser) => void browser?.close().catch(() => {});
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -136,8 +146,12 @@ export function buildFakeClaude() {
   if (spawnSync("cargo", args, { stdio: "inherit", cwd: repo }).status !== 0) throw new Error("building the fake claude failed");
 }
 
-/** Copies the built programs from `built` into the scratch install folder; `helper: false` leaves the helper out. */
+/** Copies the built programs from `built` into the scratch install folder, and their window beside the data; `helper: false` leaves the helper out. */
 export function installDev(layout, from, { helper = true } = {}) {
+  const windows = join(from, "..", "window");
+  // Beside a staged build there is one folder for each window; beside target\next's programs, the last one packed.
+  if (existsSync(join(windows, DESKTOP))) placeWindow(windows, nameOf(windows), layout.dataDir);
+  else for (const name of readdirSync(windows)) placeWindow(join(windows, name), name, layout.dataDir);
   mkdirSync(layout.install, { recursive: true });
   for (const name of [DESKTOP, CORE, HELPER]) {
     const built = join(from, name);
@@ -246,8 +260,14 @@ export class Core {
   }
 }
 
-/** Starts the installed window on the scratch folders, its page reachable on `port`; what it says goes to `window.log`. */
-export function launch(layout, port, env = {}) {
+/** The window's own process, once `launch` or an update started it: Chromium's others began after it. */
+export const windowOf = ({ dataDir }) =>
+  processes(DESKTOP)
+    .filter(({ path }) => path.toLowerCase().startsWith(join(dataDir, "window").toLowerCase()))
+    .sort((one, other) => one.created - other.created)[0];
+
+/** Starts the installed `feresa.exe` on the scratch folders; what it says goes to `window.log`. */
+export function start(layout, env = {}) {
   const said = openSync(join(layout.scratch, "window.log"), "a");
   const app = spawn(join(layout.install, DESKTOP), [], {
     env: {
@@ -256,7 +276,8 @@ export function launch(layout, port, env = {}) {
       FERESA_BACKUP_DIR: layout.backupDir,
       FERESA_NO_FOCUS: "1",
       FERESA_OFF_SCREEN: "1",
-      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
+      // Any free one, which Chromium writes down: the core holds on to the port of the window that started it.
+      FERESA_DEBUG_PORT: "0",
       ...env,
     },
     stdio: ["ignore", "ignore", said],
@@ -267,18 +288,30 @@ export function launch(layout, port, env = {}) {
   return app;
 }
 
-/** The app's page once it shows `ready`, which an empty data folder shows once the lists came back; `null` waits for nothing. */
-export async function attach(port, ready = "Add a project to start") {
+/** Starts Feresa and gives its window's process. */
+export async function launch(layout, env = {}) {
+  start(layout, env);
+  const window = await until("the window", 30_000, async () => windowOf(layout));
+  layout.started.add(window.pid);
+  return window;
+}
+
+/** The app's page once it shows `ready`, which an empty data folder shows once the lists came back; `null` waits for nothing. `since` is a time before the window began, when it is known. */
+export async function attach(layout, ready = "Add a project to start", since = undefined) {
+  const file = join(layout.dataDir, "electron", "DevToolsActivePort");
   const browser = await until("the page's debugging port", 60_000, async () => {
-    const answer = await fetch(`http://127.0.0.1:${port}/json/version`);
-    return answer.ok ? chromium.connectOverCDP(`http://127.0.0.1:${port}`) : undefined;
-  });
+    // The port of a window that is gone can still take a connection, and never answers.
+    if (statSync(file).mtimeMs < (since ?? windowOf(layout).created)) return undefined;
+    const at = `http://127.0.0.1:${readFileSync(file, "utf8").split("\n")[0]}`;
+    const answer = await fetch(`${at}/json/version`, { signal: AbortSignal.timeout(1_000) });
+    return answer.ok ? chromium.connectOverCDP(at) : undefined;
+  }, 50);
   const page = await until("the app's page", 30_000, async () =>
     browser
       .contexts()
       .flatMap((c) => c.pages())
-      .find((p) => p.url().startsWith("http://tauri.localhost")),
-  );
+      .find((p) => p.url() === "feresa://app/"),
+  50);
   if (ready !== null) await page.getByText(ready).first().waitFor({ timeout: 60_000 });
   return { browser, page };
 }
@@ -298,9 +331,10 @@ export async function clickUpdate(page) {
  */
 export async function cleanUp(layout) {
   const kill = (pid) => spawnSync("taskkill", ["/PID", String(pid), "/F"]);
-  for (let round = 0; round < 20; round++) {
-    const left = [HELPER, DESKTOP, CORE].flatMap((file) => runsFromInstall(layout, file));
-    if (left.length === 0) break;
+  // An update that is cut short starts the window from before, so one empty look is not the end.
+  for (let round = 0, empty = 0; round < 20 && empty < 3; round++) {
+    const left = [HELPER, DESKTOP, CORE].flatMap((file) => processes(file).filter(({ path }) => path.startsWith(layout.scratch)));
+    empty = left.length === 0 ? empty + 1 : 0;
     for (const { pid } of left) kill(pid);
     await sleep(500);
   }

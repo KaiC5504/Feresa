@@ -1,39 +1,33 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod browser;
-mod core_link;
-mod dropped;
+mod files;
 mod icons;
-mod links;
-mod picker;
-mod takeover;
-mod toast;
 mod tray;
-mod update;
 mod updater;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use tauri::async_runtime::{self, Mutex};
+use feresa_shell::core_link::{Endpoint, Link};
+use feresa_shell::places::{self, DEV, app_name, data_dir, env_var};
+use feresa_shell::takeover::{Predecessor, Shown};
+use feresa_shell::toast::{self, Notification};
+use feresa_shell::updates::Updates;
+use feresa_shell::{dropped, links, picker, takeover, update};
+use tauri::async_runtime;
 use tauri::plugin::TauriPlugin;
 use tauri::utils::config::WindowConfig;
 use tauri::webview::NewWindowResponse;
 use tauri::{
-    AppHandle, Manager, PhysicalRect, RunEvent, State, Url, WebviewWindow, WebviewWindowBuilder,
-    WindowEvent, Wry,
+    AppHandle, Emitter, Manager, PhysicalRect, RunEvent, State, Url, WebviewWindow,
+    WebviewWindowBuilder, WindowEvent, Wry,
 };
 
-use crate::core_link::Endpoint;
-use crate::takeover::{Predecessor, Shown};
-use crate::toast::Notification;
-
-/// A debug build is the dev app, with its own name, identifier and data folder.
-const DEV: bool = cfg!(debug_assertions);
+const TOAST_EVENT: &str = "feresa://toast";
 
 /// Asks for the window to be shown once the page has painted a frame, so it never shows blank.
 /// The mark stands in for paint timing, which the browser leaves out for a page painted hidden.
@@ -58,47 +52,12 @@ const RESIZE_BORDER: f64 = 8.0;
 /// Left of any row of screens.
 const OFF_SCREEN: (f64, f64) = (-20_000.0, 100.0);
 
-struct CoreLink {
-    data_dir: PathBuf,
-    core_exe: PathBuf,
-    checking: Mutex<()>,
-    /// Until the first check: this window was started by an update, which may have swapped the core.
-    after_update: AtomicBool,
-    /// The core from before the update was put back; every endpoint says so from then on.
-    rolled_back: AtomicBool,
-}
-
-impl CoreLink {
-    async fn endpoint(&self) -> Result<Endpoint, String> {
-        // One check at a time, so two callers never start two cores.
-        let _checking = self.checking.lock().await;
-        let (data_dir, core_exe) = (self.data_dir.clone(), self.core_exe.clone());
-        let after_update = self.after_update.swap(false, Ordering::Relaxed);
-        let mut endpoint = async_runtime::spawn_blocking(move || {
-            if after_update {
-                core_link::ensure_core_after_update(
-                    &data_dir,
-                    &core_exe,
-                    DEV,
-                    feresa_protocol::PROTOCOL_VERSION,
-                )
-            } else {
-                core_link::ensure_core(&data_dir, &core_exe, DEV)
-            }
-        })
-        .await
-        .map_err(|err| format!("checking on the Feresa core failed: {err}"))??;
-        if endpoint.rolled_back {
-            self.rolled_back.store(true, Ordering::Relaxed);
-        }
-        endpoint.rolled_back = self.rolled_back.load(Ordering::Relaxed);
-        Ok(endpoint)
-    }
-}
-
 #[tauri::command]
-async fn core_endpoint(link: State<'_, Arc<CoreLink>>) -> Result<Endpoint, String> {
-    link.endpoint().await
+async fn core_endpoint(link: State<'_, Arc<Link>>) -> Result<Endpoint, String> {
+    let link = link.inner().clone();
+    async_runtime::spawn_blocking(move || link.endpoint())
+        .await
+        .map_err(|err| format!("checking on the Feresa core failed: {err}"))?
 }
 
 /// Uses the opener plugin without registering it, so the page gets no general open permission,
@@ -176,13 +135,13 @@ fn take_over(window: &WebviewWindow, from: Predecessor) {
             if let Err(err) = tray::build(&handle, app_name()) {
                 eprintln!("cannot make the tray icon: {err}");
             }
-            if let Some(updates) = handle.try_state::<updater::Updates>() {
-                tray::set_update_ready(&handle, updates.offered());
+            if let Some(updates) = handle.try_state::<Arc<Updates>>() {
+                tray::set_update_ready(&handle, updates.offered().is_some());
             }
         });
         browser::predecessor_gone(&app);
         // Last, as the cleanup may wait for a file another program holds.
-        if let Some(updates) = app.try_state::<updater::Updates>() {
+        if let Some(updates) = app.try_state::<Arc<Updates>>() {
             updates.predecessor_gone();
         }
     });
@@ -201,7 +160,19 @@ async fn notify(app: AppHandle, n: Notification) -> Result<(), String> {
     if off_screen() {
         return Ok(());
     }
-    toast::show(&app, toast::app_id(DEV), n)
+    toast::show(places::app_id(DEV), n, move |activated| {
+        if activated.action == "open" {
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if let Some(window) = handle.get_webview_window("main") {
+                    reveal(&window);
+                }
+            });
+        }
+        if let Err(err) = app.emit(TOAST_EVENT, activated) {
+            eprintln!("cannot tell the page about a toast: {err}");
+        }
+    })
 }
 
 #[tauri::command]
@@ -209,14 +180,9 @@ fn exit_app(app: AppHandle) {
     app.exit(0);
 }
 
-/// Windows' "Hide pointer while typing" mouse setting.
 #[tauri::command]
 fn hides_pointer_while_typing() -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETMOUSEVANISH, SystemParametersInfoW};
-
-    let mut on = 0i32;
-    let read = unsafe { SystemParametersInfoW(SPI_GETMOUSEVANISH, 0, (&raw mut on).cast(), 0) };
-    read != 0 && on != 0
+    places::hides_pointer_while_typing()
 }
 
 /// Brings the window back from hidden, minimised or behind others; a no-focus run only shows it.
@@ -237,10 +203,6 @@ fn show(window: &WebviewWindow) {
     let _ = window.show();
     let _ = window.set_focus();
     browser::window_changed();
-}
-
-fn env_var(name: &str) -> Option<String> {
-    std::env::var(name).ok().filter(|value| !value.is_empty())
 }
 
 fn no_focus() -> bool {
@@ -306,40 +268,6 @@ fn stays_on_own_page(url: &Url, own: &Url) -> bool {
     url.origin() == own.origin()
 }
 
-fn app_name() -> &'static str {
-    if DEV { "Feresa Dev" } else { "Feresa" }
-}
-
-fn data_dir() -> PathBuf {
-    if let Some(dir) = env_var("FERESA_DATA_DIR") {
-        return dir.into();
-    }
-    let local = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    local.join(app_name())
-}
-
-/// Beside the data folder, never inside it, as the core has it for the database's backups.
-fn backup_dir(data_dir: &Path) -> PathBuf {
-    if let Some(dir) = env_var("FERESA_BACKUP_DIR") {
-        return dir.into();
-    }
-    let mut name = data_dir.file_name().unwrap_or_default().to_os_string();
-    name.push(" Backups");
-    data_dir.with_file_name(name)
-}
-
-/// A run with a data folder of its own keeps out of the owner's downloads too.
-fn downloads_dir() -> PathBuf {
-    use windows_sys::Win32::UI::Shell::FOLDERID_Downloads;
-
-    let usual = || picker::known_folder(&FOLDERID_Downloads);
-    let own = env_var("FERESA_DATA_DIR").is_some();
-    let usual = if own { None } else { usual() };
-    usual.unwrap_or_else(|| data_dir().join("downloads"))
-}
-
 fn core_exe() -> PathBuf {
     let beside_app = std::env::current_exe()
         .ok()
@@ -361,30 +289,18 @@ fn main() {
         .ok()
         .and_then(|exe| exe.parent().map(PathBuf::from));
 
-    let link = Arc::new(CoreLink {
-        data_dir: data_dir(),
-        core_exe: core_exe(),
-        checking: Mutex::new(()),
-        after_update: AtomicBool::new(taking_over.is_some() || replacing.is_some()),
-        rolled_back: AtomicBool::new(false),
-    });
+    let after_update = taking_over.is_some() || replacing.is_some();
+    let link = Arc::new(Link::new(data_dir(), core_exe(), after_update));
 
-    toast::register_app_id(toast::app_id(DEV), app_name());
+    toast::register_app_id(places::app_id(DEV), app_name());
     let mut context = tauri::generate_context!();
     if DEV {
         let config = context.config_mut();
-        config.identifier = toast::app_id(DEV).into();
+        config.identifier = places::app_id(DEV).into();
         config.product_name = Some(app_name().into());
     }
 
     let mut builder = tauri::Builder::default();
-    if let Some(install_dir) = install_dir.clone() {
-        builder = builder.manage(updater::Updates::new(
-            link.data_dir.clone(),
-            install_dir,
-            taking_over.is_some(),
-        ));
-    }
     // A window taking over runs beside the one it replaces until it is on screen, so it takes the
     // single-instance lock only once that one has gone.
     if taking_over.is_none() {
@@ -403,12 +319,12 @@ fn main() {
             notify,
             exit_app,
             hides_pointer_while_typing,
-            dropped::read_dropped_image,
-            dropped::describe_dropped,
-            picker::picker_open,
-            picker::picker_list,
-            picker::picker_finish,
-            picker::picker_close,
+            files::read_dropped_image,
+            files::describe_dropped,
+            files::picker_open,
+            files::picker_list,
+            files::picker_finish,
+            files::picker_close,
             updater::update_status,
             updater::update_swap,
             updater::update_undo,
@@ -451,7 +367,7 @@ fn main() {
             WindowEvent::Resized(_) => browser::window_changed(),
             WindowEvent::Moved(_) => browser::window_moved(),
             WindowEvent::ScaleFactorChanged { .. } => {
-                icons::ask_redraw();
+                feresa_shell::icons::ask_redraw();
                 browser::window_changed();
             }
             WindowEvent::Focused(true) => {
@@ -461,20 +377,20 @@ fn main() {
                 browser::window_changed();
                 browser::window_in_front();
             }
-            WindowEvent::DragDrop(event) => dropped::on_drag_drop(window, event),
+            WindowEvent::DragDrop(event) => files::on_drag_drop(window, event),
             _ => {}
         })
         .setup(move |app| {
             if taking_over.is_none() {
                 tray::build(app.handle(), app_name())?;
             }
-            if install_dir.is_some() {
-                updater::watch(app.handle().clone());
+            if let Some(dir) = install_dir {
+                updater::watch(app.handle(), data_dir(), dir, taking_over.is_some());
             }
             // Starts the core while the window and page load; the page's first ask waits for it.
             let warm = link.clone();
-            async_runtime::spawn(async move {
-                if let Err(err) = warm.endpoint().await {
+            async_runtime::spawn_blocking(move || {
+                if let Err(err) = warm.endpoint() {
                     eprintln!("{err}");
                 }
             });
@@ -505,13 +421,13 @@ fn main() {
             let window = WebviewWindowBuilder::from_config(app.handle(), &config)?
                 .title(app_name())
                 .focused(!no_focus())
-                .data_directory(link.data_dir.join("webview"))
+                .data_directory(data_dir().join("webview"))
                 .initialization_script(SHOW_AFTER_FIRST_PAINT)
                 .on_navigation(move |url| stays_on_own_page(url, &own))
                 // WebView2's "Open link in new window" menu item and a Ctrl+click both land here.
                 .on_new_window(|_, _| NewWindowResponse::Deny)
                 .build()?;
-            icons::set_window_icon(&window, icons::taskbar_ink());
+            icons::set_window_icon(&window, feresa_shell::icons::taskbar_ink());
             icons::follow_display_changes(&window);
             icons::watch(app.handle().clone());
             if let Some(from) = taking_over
@@ -688,12 +604,12 @@ mod tests {
 
     #[test]
     fn the_dev_build_uses_its_own_app_id() {
-        assert_eq!(toast::app_id(DEV), "dev.feresa.desktop");
-        assert_eq!(toast::app_id(false), "app.feresa.desktop");
+        assert_eq!(places::app_id(DEV), "dev.feresa.desktop");
+        assert_eq!(places::app_id(false), "app.feresa.desktop");
         assert_eq!(app_name(), "Feresa Dev");
         let config: tauri::utils::config::Config =
             serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
-        assert_eq!(config.identifier, toast::app_id(false));
+        assert_eq!(config.identifier, places::app_id(false));
     }
 
     #[test]

@@ -1,5 +1,6 @@
 import type { BrowserShell } from "../browser/shell";
 import type { WindowControls } from "./window";
+import { createElectronHost, electronShell } from "./electronHost";
 import { createTauriHost } from "./tauriHost";
 
 /** A Windows notification about one chat; `kind` is the alert's. */
@@ -142,8 +143,11 @@ export interface Host extends AppShell, UpdateShell, FileDrops, PickerShell {
 
 let host: Host | undefined;
 
-/** The Tauri host inside the app, undefined in a plain browser. */
+/** The host of the app the page runs in, undefined in a plain browser. */
 export function detectHost(): Host | undefined {
-  if (host === undefined && "__TAURI_INTERNALS__" in window) host = createTauriHost();
+  if (host !== undefined) return host;
+  const electron = electronShell();
+  if (electron !== undefined) host = createElectronHost(electron);
+  else if ("__TAURI_INTERNALS__" in window) host = createTauriHost();
   return host;
 }

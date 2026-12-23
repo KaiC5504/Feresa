@@ -58,7 +58,7 @@ function pressOutside() {
 }
 
 /**
- * A page is a native window on top of the interface, so what Feresa shows over the page in front
+ * Unless the shell draws pages in the document, a page is a native window on top of the interface, so what Feresa shows over the page in front
  * gets a hole in it, and a dialog swaps it for its picture. `area` is where that page is. Call
  * inside a reactive root.
  */
@@ -105,9 +105,11 @@ export function createCover(shell: BrowserShell, area: () => Rect | undefined) {
 
   /** Whether a hole changed. */
   function look(id: string): boolean {
-    const dialog = document.querySelector(DIALOG) !== null;
+    const dialog = !shell.inDocument && document.querySelector(DIALOG) !== null;
     const page = area();
-    const changed = cut((dialog && hides()) || page === undefined ? [] : holesIn(page, dialog ? DIALOG_BOX : SURFACE));
+    const changed = cut(
+      page === undefined || shell.inDocument || (dialog && hides()) ? [] : holesIn(page, dialog ? DIALOG_BOX : SURFACE),
+    );
     if (!dialog && dialogs !== undefined) {
       dialogs = undefined;
       // Otherwise the picture goes once the page is back.
@@ -148,7 +150,7 @@ export function createCover(shell: BrowserShell, area: () => Rect | undefined) {
     placing = undefined;
     setStill(undefined);
     // It is not in view yet, and a page out of view never answers with a picture.
-    dialogs = id !== undefined && document.querySelector(DIALOG) !== null ? {} : undefined;
+    dialogs = id !== undefined && !shell.inDocument && document.querySelector(DIALOG) !== null ? {} : undefined;
     setHides(dialogs !== undefined);
     // A menu or dialog that is open keeps it over whichever page comes.
     setKeyboard(id !== undefined && (keyboard() || borrowsKeyboard(document.activeElement)));

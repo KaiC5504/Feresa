@@ -20,6 +20,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use tauri::Url;
 use tauri::async_runtime;
 use tauri::{AppHandle, Listener, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 use webview2_com::DevToolsProtocolEventReceivedEventHandler;
@@ -1120,10 +1121,10 @@ fn zoom_find_and_scroll(real: &Real) {
 }
 
 fn sign_ins_last(real: &Real) {
-    let data = crate::data_dir();
+    let data = feresa_shell::places::data_dir();
     let (folder, kept) = (
         data.join("browser"),
-        Kept::new(&data, &crate::backup_dir(&data)),
+        Kept::new(&data, &feresa_shell::places::backup_dir(&data)),
     );
     let site = "www.feresa-test.localhost";
     let sign_in = || {

@@ -1,0 +1,101 @@
+/* Under a page's own cards and over the island it belongs to. */
+.web-page {
+  position: fixed;
+  z-index: 3;
+  overflow: hidden;
+  visibility: hidden;
+  /* The picture of a page in a view of its own, while something lies over it. */
+  background: #fff 0 0 / 100% 100%;
+}
+
+.web-page > webview {
+  width: 100%;
+  height: 100%;
+}
+
+/* Claude works in it: it has to go on drawing, though nobody sees it, and Chromium stops drawing what is fully clear. */
+.web-page.is-live {
+  z-index: -1;
+  visibility: visible;
+  opacity: 0.001;
+}
+
+.web-page.is-front {
+  z-index: 3;
+  visibility: visible;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* Over its page only: the rest of Feresa goes on. */
+.page-box-over {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: start center;
+  overflow: auto;
+  padding: 24px 16px;
+  background: var(--scrim);
+}
+
+.page-box-over.is-failed {
+  place-items: center;
+  background: var(--page);
+}
+
+.page-box {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: min(440px, 100%);
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.page-box-over:not(.is-failed) > .page-box {
+  box-shadow: var(--sh-focal);
+}
+
+.page-box-title {
+  overflow-wrap: anywhere;
+  font-size: 1.07em;
+  font-weight: 650;
+}
+
+.page-box-text {
+  overflow: auto;
+  max-height: 40vh;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.page-box-input {
+  padding: 8px 12px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-row);
+  background: transparent;
+  color: var(--text);
+}
+
+.page-box-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+[data-drag-region] {
+  -webkit-app-region: drag;
+}
+
+/* A dialog, a menu or a page in full screen over the title bar takes its own clicks. */
+[data-drag-region] :is(button, input, a, [role="tab"]),
+.dialog-scrim,
+.web-page.is-front,
+:is([role="dialog"], [role="menu"]) {
+  -webkit-app-region: no-drag;
+}

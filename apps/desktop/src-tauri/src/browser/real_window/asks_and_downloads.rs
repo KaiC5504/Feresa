@@ -296,7 +296,7 @@ impl Real {
 fn asks_and_downloads_in_a_real_window() {
     let _ = in_a_real_window(|real, folder| {
         let server = Server::start();
-        let down = crate::downloads_dir();
+        let down = feresa_shell::places::downloads_dir();
         assert!(down.starts_with(folder.parent().unwrap()));
         step("listing downloads and decisions starts no browser");
         assert_eq!(real.listed(), [] as [Value; 0]);
@@ -818,7 +818,9 @@ fn ends(real: &Real, server: &Server, down: &Path) {
     real.until_files(down, &all);
 
     step("a cleared list opens nothing any more and leaves the files");
-    let list = crate::data_dir().join("browser").join("downloads.json");
+    let list = feresa_shell::places::data_dir()
+        .join("browser")
+        .join("downloads.json");
     let held = std::fs::OpenOptions::new()
         .read(true)
         .share_mode(0)
