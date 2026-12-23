@@ -63,7 +63,16 @@ updates.onOffered = (ready) => tray.setUpdateReady(ready !== null);
 const pages = new Pages(shell);
 const tools = new Tools(shell, pages);
 const claude = new Claude(shell, pages, tools);
-const core = () => native.coreEndpoint(coreExe, afterUpdate);
+const core = async () => {
+  const endpoint = await native.coreEndpoint(coreExe, afterUpdate);
+  // The core from before the update came back, which may only know the window it had then.
+  if (endpoint.rolled_back) {
+    session.defaultSession.webRequest.onBeforeSendHeaders({ urls: ["ws://127.0.0.1/*"] }, ({ requestHeaders }, answer) =>
+      answer({ requestHeaders: { ...requestHeaders, Origin: "http://tauri.localhost" } }),
+    );
+  }
+  return endpoint;
+};
 
 const commands: Commands = {
   core_endpoint: core,

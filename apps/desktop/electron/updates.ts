@@ -54,6 +54,12 @@ export class Updates {
 
   /** Before the page is laid out, so it lays out at the size it will show at. */
   prepare() {
+    const { name, appId } = this.shell.program;
+    // A pin made from this window would otherwise open this build's own folder, which the next update deletes.
+    if (installDir !== undefined) {
+      const relaunch = join(installDir, `feresa${exe}`);
+      this.shell.window?.setAppDetails({ appId, appIconPath: relaunch, appIconIndex: 0, relaunchCommand: `"${relaunch}"`, relaunchDisplayName: name });
+    }
     const window = this.handle();
     if (started.takesOver !== null && window !== undefined && !this.shell.noFocus) native.copyPlace(window, started.takesOver.window);
   }

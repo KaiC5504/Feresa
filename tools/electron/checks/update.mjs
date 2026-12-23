@@ -12,12 +12,13 @@ const version = (core) => {
   return line.match(/^feresa-core (\S+) \(protocol (\d+), schema (\d+), helper-protocol (\d+)-(\d+)\)/).slice(1);
 };
 
-/** Offers the installed programs again, with another window and, when asked, another core. */
-function stage({ install, dataDir, updateDir }, window, exe, newCore) {
+/** Offers the installed programs again, with another window and, when asked, another core, or one that does not start. */
+function stage({ install, dataDir, updateDir }, window, exe, newCore, brokenCore) {
   placeWindow(window.folder, window.name, dataDir);
   mkdirSync(updateDir, { recursive: true });
   copyFileSync(exe, join(updateDir, DESKTOP));
   for (const name of [CORE, HELPER]) copyFileSync(join(install, name), join(updateDir, name));
+  if (brokenCore) copyFileSync(brokenCore, join(updateDir, CORE));
   if (newCore) appendFileSync(join(updateDir, CORE), "another");
   const [app_version, protocol, schema, least, most] = version(join(install, CORE));
   const manifest = {
@@ -147,6 +148,19 @@ export default async function update(says) {
     if (stamp(join(install, DESKTOP)).sha256 !== stamp(exes[1]).sha256) fail("the program from before is not back in place");
     if (existsSync(updateDir)) fail("the broken build is offered again");
     says("a window that does not start gives its place back to the one before");
+
+    leave(browser);
+    since = Date.now();
+    // It ends at once, as it is given no folder of a helper's.
+    stage(layout, builds[1], exes[1], true, join(release, "feresa-fake-claude.exe"));
+    ({ browser, page } = await electronPage(layout, back.created - 1));
+    since = await clickUpdate(page);
+    await until("the window with a core that does not start", 60_000, async () => !running(back.pid));
+    leave(browser);
+    ({ browser, page } = await electronPage(layout, since));
+    await page.getByText("Feresa went back to the version before", { exact: false }).waitFor({ timeout: 30_000 });
+    await page.getByText("Add a project to start").first().waitFor({ timeout: 30_000 });
+    says("a core that does not start gives its place back to the one before, and the window reaches it");
   } catch (error) {
     const log = join(layout.scratch, "window.log");
     throw new Error(`${error.message}\n${existsSync(log) ? readFileSync(log, "utf8").slice(-2000) : ""}`);
