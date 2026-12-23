@@ -164,6 +164,7 @@ describe("a skill's card", () => {
     const { card, root, button } = await show(
       {
         installed: "all_projects",
+        approval: "files",
         signs: [],
         review: { type: "done", verdict: "good", reason: "One line changed.", findings: [] },
         files: [
@@ -195,6 +196,19 @@ describe("a skill's card", () => {
     expect(root.querySelector(".diff-line-del")!.textContent).toContain("old()");
     expect(root.querySelector(".diff-line-add")!.textContent).toContain("new()");
     expect(button("All projects").getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("shows every file when the installed ones were never approved", async () => {
+    const { card } = await show({ installed: "all_projects" });
+    card.getByText("Skill update");
+    card.getByText("3 files");
+    card.getByRole("button", { name: /^Files/ });
+    expect((card.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+  });
+
+  it("keeps a skill approved by its name that way unless the owner says otherwise", async () => {
+    const { card } = await show({ installed: "all_projects", approval: "name" });
+    expect((card.getByRole("checkbox") as HTMLInputElement).checked).toBe(true);
   });
 
   it.each([

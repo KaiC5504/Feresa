@@ -2,12 +2,17 @@
 //! approved skills run. Feresa asks its `pin.ps1` to approve one, which takes the Windows admin
 //! prompt, so nothing that can press a button in Feresa can approve a skill.
 
+use std::collections::HashMap;
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use feresa_protocol::SkillApproval;
 use futures_util::future::BoxFuture;
+use serde::Deserialize;
 
 const SCRIPT: &str = "pin.ps1";
+const APPROVED: &str = "approved.json";
 
 pub struct Pin {
     pub name: String,
@@ -21,6 +26,8 @@ pub struct Pin {
 pub trait SkillLock: Send + Sync {
     /// Whether this PC has a lock that takes approvals from Feresa.
     fn is_here(&self) -> bool;
+    /// How the owner approved the skill `name` with these files, if they did.
+    fn approval(&self, name: &str, fingerprint: &str) -> Option<SkillApproval>;
     /// Answers `PermissionDenied` when the owner declines the admin prompt.
     fn pin(&self, pin: Pin) -> BoxFuture<'static, io::Result<()>>;
 }
@@ -31,6 +38,10 @@ pub struct NoSkillLock;
 impl SkillLock for NoSkillLock {
     fn is_here(&self) -> bool {
         false
+    }
+
+    fn approval(&self, _: &str, _: &str) -> Option<SkillApproval> {
+        None
     }
 
     fn pin(&self, _: Pin) -> BoxFuture<'static, io::Result<()>> {
@@ -67,6 +78,18 @@ impl SkillLock for SystemSkillLock {
         self.folder.join(SCRIPT).is_file()
     }
 
+    fn approval(&self, name: &str, fingerprint: &str) -> Option<SkillApproval> {
+        let json = fs::read_to_string(self.folder.join(APPROVED)).ok()?;
+        let list: Approved = serde_json::from_str(json.trim_start_matches('\u{feff}')).ok()?;
+        if list.skills.iter().any(|it| it.eq_ignore_ascii_case(name)) {
+            return Some(SkillApproval::Name);
+        }
+        let mut pinned = list.pinned.iter();
+        let (_, prints) = pinned.find(|(it, _)| it.eq_ignore_ascii_case(name))?;
+        let same = prints.iter().any(|print| print == fingerprint);
+        same.then_some(SkillApproval::Files)
+    }
+
     fn pin(&self, pin: Pin) -> BoxFuture<'static, io::Result<()>> {
         let (script, as_admin) = (self.folder.join(SCRIPT), self.as_admin);
         Box::pin(async move {
@@ -76,6 +99,14 @@ impl SkillLock for SystemSkillLock {
                 .map_err(io::Error::other)?
         })
     }
+}
+
+/// What `pin.ps1` writes and the lock's hook reads.
+#[derive(Deserialize)]
+struct Approved {
+    skills: Vec<String>,
+    #[serde(default)]
+    pinned: HashMap<String, Vec<String>>,
 }
 
 fn arguments(script: &Path, pin: &Pin) -> io::Result<String> {
@@ -179,6 +210,25 @@ mod tests {
         for folder in [r#"C:\a" -Own "b"#, r"C:\a\"] {
             assert!(arguments(script, &pin(folder, false)).is_err(), "{folder}");
         }
+    }
+
+    #[test]
+    fn only_approved_files_count_as_approved() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = SystemSkillLock {
+            folder: dir.path().into(),
+            as_admin: false,
+        };
+        assert_eq!(lock.approval("ship", "ab"), None);
+        let list = "\u{feff}{\"skills\":[\"Ship\"],\"pinned\":{\"pdf-tables\":[\"ab\",\"cd\"]}}";
+        fs::write(dir.path().join(APPROVED), list).unwrap();
+        assert_eq!(lock.approval("ship", "zz"), Some(SkillApproval::Name));
+        assert_eq!(
+            lock.approval("pdf-tables", "cd"),
+            Some(SkillApproval::Files)
+        );
+        assert_eq!(lock.approval("pdf-tables", "zz"), None);
+        assert_eq!(lock.approval("other", "ab"), None);
     }
 
     #[cfg(windows)]

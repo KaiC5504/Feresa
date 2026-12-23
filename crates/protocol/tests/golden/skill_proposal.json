@@ -6,6 +6,7 @@
   "source": "github.com/acme/skills",
   "state": "open",
   "installed": "all_projects",
+  "approval": "files",
   "files": [
     { "path": "SKILL.md", "bytes": 210 },
     { "path": "scripts/setup.py", "bytes": 96, "change": "modified" }

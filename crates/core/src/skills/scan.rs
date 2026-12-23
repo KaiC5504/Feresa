@@ -4,6 +4,7 @@
 use feresa_protocol::SkillFinding;
 
 use super::files::SkillFileData;
+use super::{MAX_SHOWN, MAX_SHOWN_LINES};
 
 const MAX_SIGNS: usize = 60;
 /// A NUL byte this early marks a file that is not text, as git itself decides.
@@ -120,7 +121,7 @@ const SIGNS: [(&str, &[&str]); 9] = [
 ];
 
 /// What makes Claude Code run a command while it reads the skill's Markdown.
-const RUNS_ON_LOAD: &str = "!`";
+const RUNS_ON_LOAD: [&str; 3] = ["!`", "```!", "~~~!"];
 const IN_FRONT_MATTER: [(&str, &str); 2] = [
     ("Sets up hooks, which run commands by themselves", "hooks:"),
     ("Lets Claude use tools without asking you", "allowed-tools:"),
@@ -168,6 +169,9 @@ fn look_at(name: &str, file: &SkillFileData, found: &mut Vec<SkillFinding>) {
     if extension.is_some_and(|extension| PROGRAMS.contains(&extension)) {
         sign(None, "A program or an archive".into());
     }
+    if file.path.chars().any(is_invisible) {
+        sign(None, "Has invisible characters in its name".into());
+    }
     if !is_text(&file.data) {
         sign(None, "Not text, so nobody can read it here".into());
         return;
@@ -176,6 +180,9 @@ fn look_at(name: &str, file: &SkillFileData, found: &mut Vec<SkillFinding>) {
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     let lower = text.to_lowercase();
     let lines: Vec<&str> = lower.lines().collect();
+    if file.data.len() > MAX_SHOWN || lines.len() > MAX_SHOWN_LINES {
+        sign(None, "Too long to be shown whole on this card".into());
+    }
     let first = |needle: &str| lines.iter().position(|line| line.contains(needle));
     for (means, needles) in SIGNS {
         let hits = needles
@@ -195,7 +202,7 @@ fn look_at(name: &str, file: &SkillFileData, found: &mut Vec<SkillFinding>) {
     if !path.ends_with(".md") {
         return;
     }
-    if let Some(at) = first(RUNS_ON_LOAD) {
+    if let Some(at) = RUNS_ON_LOAD.into_iter().filter_map(first).min() {
         sign(Some(at), "Runs a command as soon as the skill loads".into());
     }
     let front = front_matter(&lines);
@@ -239,7 +246,9 @@ fn has_long_base64(line: &str) -> bool {
 /// hold one too; that is worth a look all the same.
 fn is_invisible(c: char) -> bool {
     matches!(c,
-        '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}'
+        '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}'
+        | '\u{180b}'..='\u{180f}' | '\u{3164}' | '\u{ffa0}' | '\u{fe00}'..='\u{fe0f}'
+        | '\u{e0100}'..='\u{e01ef}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}'
         | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
 }
 
@@ -294,6 +303,31 @@ mod tests {
         assert_eq!(
             found("a.js", format!("x\n'{}'", "A".repeat(LONG_BASE64))),
             [(Some(2), "Holds a long block of encoded data".into())]
+        );
+    }
+
+    #[test]
+    fn both_ways_to_run_a_command_on_load_are_a_sign() {
+        let runs = "Runs a command as soon as the skill loads";
+        for text in ["a\n!`whoami`\n", "a\n```!\nwhoami\n```\n"] {
+            assert_eq!(found("SKILL.md", text), [(Some(2), runs.into())]);
+        }
+    }
+
+    #[test]
+    fn what_the_card_cannot_show_is_a_sign() {
+        let long = "x\n".repeat(MAX_SHOWN_LINES + 1);
+        assert_eq!(
+            found("a.txt", long),
+            [(None, "Too long to be shown whole on this card".into())]
+        );
+        assert_eq!(
+            found("a\u{202e}txt.py", "x"),
+            [(None, "Has invisible characters in its name".into())]
+        );
+        assert_eq!(
+            found("a.txt", "x\u{3164}"),
+            [(Some(1), "Has invisible characters".into())]
         );
     }
 

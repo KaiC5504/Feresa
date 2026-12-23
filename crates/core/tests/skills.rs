@@ -34,6 +34,8 @@ const SKILL: &str = "---\nname: pdf-tables\ndescription: Reads tables.\n---\n\nA
 #[derive(Default)]
 struct FakeLock {
     pinned: Mutex<Vec<(String, String, bool)>>,
+    /// Approved by its name before.
+    by_name: Mutex<bool>,
     answer: Mutex<Option<io::ErrorKind>>,
     /// Written into the shown copy while the admin prompt is open.
     tamper: Mutex<Option<String>>,
@@ -42,6 +44,15 @@ struct FakeLock {
 impl SkillLock for FakeLock {
     fn is_here(&self) -> bool {
         true
+    }
+
+    fn approval(&self, _: &str, fingerprint: &str) -> Option<SkillApproval> {
+        if *self.by_name.lock().unwrap() {
+            return Some(SkillApproval::Name);
+        }
+        let pinned = self.pinned.lock().unwrap();
+        let known = pinned.iter().any(|(_, print, _)| print == fingerprint);
+        known.then_some(SkillApproval::Files)
     }
 
     fn pin(&self, pin: Pin) -> BoxFuture<'static, io::Result<()>> {
@@ -531,6 +542,7 @@ async fn an_update_shows_what_changes_and_goes_where_the_skill_is() {
         .reviewed(&[("SKILL.md", SKILL), ("a.py", "two\n"), ("new.md", "y\n")])
         .await;
     assert_eq!(second.installed, Some(here));
+    assert_eq!(second.approval, Some(SkillApproval::Files));
     let changes: Vec<_> = second
         .files
         .iter()
@@ -571,6 +583,99 @@ async fn an_update_shows_what_changes_and_goes_where_the_skill_is() {
     let kept = lab.copy(&lab_id).join("replaced");
     assert_eq!(text_of(&kept, "a.py"), "one\n");
     lab.core.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn an_update_of_files_nobody_approved_shows_every_file() {
+    let mut lab = Lab::new().await;
+    let all = SkillPlace::AllProjects;
+    let first = lab
+        .reviewed(&[("SKILL.md", SKILL), ("a.py", "one\n")])
+        .await;
+    lab.approve(&first.id, "pdf-tables", all, false)
+        .await
+        .unwrap();
+    fs::write(lab.installed().join("a.py"), "slipped in\n").unwrap();
+    let files = [("SKILL.md", SKILL), ("a.py", "slipped in\n"), ("b.md", "x")];
+    let second = lab.reviewed(&files).await;
+    assert_eq!((second.installed, second.approval), (Some(all), None));
+    assert_eq!(second.files.len(), 3);
+    assert!(second.files.iter().all(|file| file.change.is_none()));
+    assert!(second.signs[0].text.contains("not one you approved"));
+    let params = SkillFileParams {
+        skill_id: second.id.clone(),
+        path: "a.py".into(),
+    };
+    let shown = lab.client.call::<SkillFileGet>(params).await.unwrap();
+    assert_eq!(shown.text.as_deref(), Some("slipped in\n"));
+
+    // One approved by name may change, so what is installed is what to compare with.
+    lab.client
+        .call::<SkillReject>(named(&second.id))
+        .await
+        .unwrap();
+    *lab.lock.by_name.lock().unwrap() = true;
+    let third = lab.propose(&files).await.unwrap();
+    assert_eq!(third.approval, Some(SkillApproval::Name));
+    let changed = third.files.iter().filter(|file| file.change.is_some());
+    assert_eq!(changed.count(), 1);
+    lab.core.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn files_reviewed_before_keep_their_verdict() {
+    let mut lab = Lab::new().await;
+    let first = lab.reviewed(&[("SKILL.md", SKILL)]).await;
+    let reject = lab.client.call::<SkillReject>(named(&first.id)).await;
+    reject.unwrap();
+    let again = lab.propose(&[("SKILL.md", SKILL)]).await.unwrap();
+    assert_ne!(again.id, first.id);
+    assert_eq!(again.review, first.review, "no second run for these files");
+    lab.core.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn rejecting_leaves_newer_files_that_wait() {
+    let mut lab = Lab::new().await;
+    let proposal = lab.reviewed(&[("SKILL.md", SKILL)]).await;
+    fs::write(lab.waiting().join("SKILL.md"), "newer").unwrap();
+    let reject = lab.client.call::<SkillReject>(named(&proposal.id)).await;
+    reject.unwrap();
+    assert_eq!(text_of(&lab.waiting(), "SKILL.md"), "newer");
+    lab.core.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn the_replaced_skill_outlives_its_chat() {
+    let mut lab = Lab::new().await;
+    let all = SkillPlace::AllProjects;
+    let mut ids = Vec::new();
+    for text in ["one", "two"] {
+        let id = lab.reviewed(&[("SKILL.md", text)]).await.id;
+        lab.approve(&id, "pdf-tables", all, false).await.unwrap();
+        ids.push(id);
+    }
+    let Lab {
+        dir,
+        core,
+        lock,
+        thread,
+        ..
+    } = lab;
+    let gone = core
+        .core
+        .store
+        .call(move |db| Ok(db.execute("DELETE FROM threads WHERE id = ?1", [&thread.0])?));
+    assert_eq!(gone.await.unwrap(), 1);
+    core.stop(Stop::Quit).await;
+    let core = start_in(dir.path(), lock, Arc::new(Late)).await;
+    let folder = |id: &str| dir.path().join("data").join("skills").join(id);
+    assert_eq!(
+        text_of(&folder(&ids[1]).join("replaced"), "SKILL.md"),
+        "one"
+    );
+    feresa_testing::until("the other card is gone", || !folder(&ids[0]).exists()).await;
+    core.stop(Stop::Quit).await;
 }
 
 #[tokio::test]

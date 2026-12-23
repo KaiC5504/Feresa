@@ -7,6 +7,6 @@ export type SkillFile = {
  */
 path: string, bytes: number, 
 /**
- * Against the installed skill, in an update.
+ * Against the installed skill, where the owner approved that one.
  */
 change?: FileChange, };

@@ -8,7 +8,7 @@ import { messageOf } from "../state/app";
 import { Button } from "../ui/Button";
 import type { Sign } from "./findings";
 
-/** More lines than this would stall the page. */
+/** More would stall the page; the core's scan names a longer file (`MAX_SHOWN_LINES`). */
 const MAX_LINES = 4000;
 
 const changeWord: Record<FileChange, string> = {
@@ -95,7 +95,7 @@ export function SkillFiles(props: {
             </div>
           </Match>
           <Match when={ready()?.diff?.hunks.length}>
-            <DiffView files={[ready()!.diff!]} cutText="The rest of this change is too long to show here." />
+            <DiffView files={[ready()!.diff!]} maxLines={MAX_LINES} cutText="The rest of this change is too long to show here." />
           </Match>
           <Match when={text()}>
             {(file) => (

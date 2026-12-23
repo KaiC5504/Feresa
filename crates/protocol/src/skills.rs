@@ -48,6 +48,15 @@ pub enum SkillPlace {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
+pub enum SkillApproval {
+    /// For exactly the files it has.
+    Files,
+    /// By its name, so its files may change.
+    Name,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
 pub enum SkillVerdict {
     Good,
     LookCloser,
@@ -87,7 +96,7 @@ pub struct SkillFile {
     /// From the skill's folder, with `/` between folders.
     pub path: String,
     pub bytes: u64,
-    /// Against the installed skill, in an update.
+    /// Against the installed skill, where the owner approved that one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub change: Option<FileChange>,
@@ -107,6 +116,11 @@ pub struct SkillProposal {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub installed: Option<SkillPlace>,
+    /// How the owner approved the installed files. Without it they are not what the owner last saw,
+    /// so every file is shown and none has a `change`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub approval: Option<SkillApproval>,
     /// Where it went, once approved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use anyhow::Context;
 use feresa_protocol::{
     FileChange, OnSkillChanged, RpcError, Session, SkillApproveParams, SkillFile, SkillFileShown,
-    SkillPlace, SkillProposal, SkillProposeParams, SkillReview, SkillState, ThreadId,
+    SkillFinding, SkillPlace, SkillProposal, SkillProposeParams, SkillReview, SkillState, ThreadId,
 };
 use tokio::sync::oneshot::{Receiver, Sender, channel};
 
@@ -38,8 +38,13 @@ const REVIEW: &str = "review";
 const ID: &str = "s-";
 const MAX_NAME: usize = 64;
 const MAX_SOURCE: usize = 300;
-/// The most of a file the card shows.
+/// The most of a file the card shows; the window cuts it at as many lines.
 const MAX_SHOWN: usize = 400 * 1024;
+const MAX_SHOWN_LINES: usize = 4000;
+/// The folder of the skills turned on in the owner's claude.ai account, which the lock lets by.
+const SYNCED: &str = "synced";
+const NOT_APPROVED: &str =
+    "The skill installed now is not one you approved as it is, so every file is shown here";
 const NO_LOCK: &str = "This PC has no skill lock that takes approvals from Feresa.";
 const FILES_CHANGED: &str =
     "The skill's files are no longer the ones on this card. Ask Claude to propose it again.";
@@ -115,7 +120,7 @@ pub(crate) async fn propose(
     if source.is_empty() || source.contains(char::is_control) {
         return Err(bad_request("Say in one line where the skill came from."));
     }
-    let (session, _) = session_of(core, &params.thread_id).await?;
+    let (session, _working) = session_of(core, &params.thread_id).await?;
     let from = quarantine(core, &name);
     if fs::symlink_metadata(&from).is_err() {
         return Err(not_found(format!(
@@ -153,28 +158,44 @@ pub(crate) async fn propose(
     let old = match installed {
         Some(place) => {
             let folder = target(core, &session, place, &name);
-            blocking(move || files::read(&folder))
-                .await?
-                .map_err(conflict)?
+            blocking(move || files::read(&folder)).await?.ok()
         }
-        None => Vec::new(),
+        None => None,
     };
+    let lock = &core.config.skill_lock;
+    let approval = old
+        .as_ref()
+        .and_then(|old| lock.approval(&name, &files::fingerprint(old)));
+    let mut signs = scan::signs(&name, &data);
+    if installed.is_some() && approval.is_none() {
+        signs.insert(
+            0,
+            SkillFinding {
+                file: None,
+                line: None,
+                text: NOT_APPROVED.into(),
+            },
+        );
+    }
+    let known = review_of(core, &name, &fingerprint).await?;
+    let to_review = known.is_none();
     let id = random_id(ID).map_err(internal)?;
     let mut proposal = SkillProposal {
         id: id.clone(),
         revision: 0,
         thread_id: params.thread_id,
-        signs: scan::signs(&name, &data),
+        signs,
         name,
         source,
         state: SkillState::Open,
         installed,
+        approval,
         place: None,
-        files: listed(&data, installed.is_some().then_some(&old)),
+        files: listed(&data, old.as_ref().filter(|_| approval.is_some())),
         fingerprint,
-        review: SkillReview::Running {
+        review: known.unwrap_or(SkillReview::Running {
             started_ms: now_ms(),
-        },
+        }),
     };
     let folder = folder(core, &id);
     let written = data.clone();
@@ -182,7 +203,9 @@ pub(crate) async fn propose(
         .await?
         .map_err(|err| internal(err.into()))?;
     save(core, &mut proposal).await?;
-    start_review(core, &id, data);
+    if to_review {
+        start_review(core, &id, data);
+    }
     Ok(proposal)
 }
 
@@ -252,8 +275,11 @@ pub(crate) async fn reject(core: &Core, id: &str) -> Result<SkillProposal, RpcEr
     if core.skills.state().approving.as_deref() == Some(id) {
         return Err(conflict("Answer the Windows prompt first."));
     }
-    let waiting = quarantine(core, &proposal.name);
-    blocking(move || files::remove(&waiting))
+    let (waiting, fingerprint) = (
+        quarantine(core, &proposal.name),
+        proposal.fingerprint.clone(),
+    );
+    blocking(move || remove_waiting(&waiting, &fingerprint))
         .await?
         .map_err(|err| internal(err.into()))?;
     core.skills.stop_review(id);
@@ -324,10 +350,7 @@ pub(crate) async fn approve(
     let waiting = quarantine(core, &proposal.name);
     blocking(move || {
         files::install(&data, &target, &own_id, &backup)?;
-        // Other files may wait there by now, for a card that is still to come.
-        if files::read(&waiting).is_ok_and(|data| files::fingerprint(&data) == fingerprint)
-            && let Err(err) = files::remove(&waiting)
-        {
+        if let Err(err) = remove_waiting(&waiting, &fingerprint) {
             tracing::warn!("{} stays behind: {err}", waiting.display());
         }
         io::Result::Ok(())
@@ -353,7 +376,10 @@ pub(crate) async fn recover(core: &Core) {
         let chat = core.store.call(move |db| threads::get(db, &thread)).await;
         if matches!(chat, Ok(None)) {
             let folder = folder(core, &proposal.id);
-            let _ = blocking(move || files::remove(&folder)).await;
+            // The only copy of the skill that an update replaced.
+            if !folder.join(REPLACED).exists() {
+                let _ = blocking(move || files::remove(&folder)).await;
+            }
         } else if proposal.state == SkillState::Open
             && matches!(proposal.review, SkillReview::Running { .. })
         {
@@ -480,11 +506,21 @@ fn target(core: &Core, session: &Session, place: SkillPlace, name: &str) -> Path
     claude.join("skills").join(name)
 }
 
+/// Deletes the card's files from the quarantine. Others may wait there by now, for a card that is
+/// still to come.
+fn remove_waiting(waiting: &Path, fingerprint: &str) -> io::Result<()> {
+    match files::read(waiting) {
+        Ok(data) if files::fingerprint(&data) == fingerprint => files::remove(waiting),
+        _ => Ok(()),
+    }
+}
+
 /// One plain folder name, which also stays one argument of the lock's script.
 fn is_name(name: &str) -> bool {
     name.len() <= MAX_NAME
         && name.starts_with(|c: char| c.is_ascii_alphanumeric())
         && !name.ends_with('.')
+        && !name.eq_ignore_ascii_case(SYNCED)
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
@@ -578,6 +614,20 @@ async fn open_ones(
     Ok(all)
 }
 
+/// The verdict these files got before, on any card.
+async fn review_of(
+    core: &Core,
+    name: &str,
+    fingerprint: &str,
+) -> Result<Option<SkillReview>, RpcError> {
+    let same = all(core).await?.into_iter().find(|it| {
+        it.name == name
+            && it.fingerprint == fingerprint
+            && matches!(it.review, SkillReview::Done { .. })
+    });
+    Ok(same.map(|it| it.review))
+}
+
 /// Ends an open proposal. Its files go; the card needs only the record.
 async fn close(
     core: &Core,
@@ -639,7 +689,7 @@ mod tests {
             assert!(is_name(name), "{name}");
         }
         for name in [
-            "", ".", "..", ".x", "a.", "a/b", r"a\b", "a b", "a\"b", "-Own", "ü",
+            "", ".", "..", ".x", "a.", "a/b", r"a\b", "a b", "a\"b", "-Own", "ü", "Synced",
         ] {
             assert!(!is_name(name), "{name}");
         }

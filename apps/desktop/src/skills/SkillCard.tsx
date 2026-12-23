@@ -145,7 +145,7 @@ function Open(props: { skill: SkillProposal; keep: Keep }) {
   const [open, setOpen] = props.keep("open", false);
   const [picked, setPicked] = props.keep<Spot | undefined>("spot", undefined);
   const [place, setPlace] = props.keep<SkillPlace>("place", props.skill.installed ?? "all_projects");
-  const [own, setOwn] = props.keep("own", false);
+  const [own, setOwn] = props.keep("own", props.skill.approval === "name");
   const [typed, setTyped] = props.keep("typed", "");
   const [busy, setBusy] = props.keep<"approve" | "reject" | "review" | undefined>("busy", undefined);
   const [problem, setProblem] = props.keep<string | undefined>("problem", undefined);
@@ -153,12 +153,14 @@ function Open(props: { skill: SkillProposal; keep: Keep }) {
   const signs = () => signsOf(props.skill);
   const bad = () => props.skill.review.type === "done" && props.skill.review.verdict === "do_not_approve";
   const update = () => props.skill.installed !== undefined;
+  /** Against files the owner approved; any others are no measure for what changed. */
+  const compared = () => props.skill.approval !== undefined;
   /** In an update what it changes, and whatever a finding is about. */
   const files = () => {
     const changed = props.skill.files.filter(
       (file) => file.change !== undefined || signs().some((sign) => sign.file === file.path),
     );
-    return update() && changed.length > 0 ? changed : props.skill.files;
+    return compared() && changed.length > 0 ? changed : props.skill.files;
   };
   const has = (path: string) => props.skill.files.some((file) => file.path === path);
   const spot = (): Spot => {
@@ -237,7 +239,7 @@ function Open(props: { skill: SkillProposal; keep: Keep }) {
       </Show>
       <button type="button" class="skill-fold" aria-expanded={open()} onClick={() => setOpen((now) => !now)}>
         <ChatIcon name="file" />
-        <b>{update() ? "What changed" : "Files"}</b>
+        <b>{compared() ? "What changed" : "Files"}</b>
         <span class="skill-names">
           {files()
             .map((file) => file.path)

@@ -21,7 +21,7 @@ export const verdictWord: Record<SkillVerdict, string> = {
 
 export function countWords(skill: SkillProposal): string {
   const files = (n: number) => `${n} ${n === 1 ? "file" : "files"}`;
-  if (skill.installed === undefined) return files(skill.files.length);
+  if (skill.approval === undefined) return files(skill.files.length);
   const changed = skill.files.filter((file) => file.change !== undefined).length;
   return `${changed} of ${files(skill.files.length)} changed`;
 }
