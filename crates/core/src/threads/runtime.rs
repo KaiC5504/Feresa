@@ -73,6 +73,15 @@ fn held(steps: &mut Steps, servers: &[McpServer], ask: &HookAsk) -> Option<Strin
     Some(text.to_owned())
 }
 
+const NO_NAME: &str = "Feresa held this command; nothing is wrong with it. The owner sees what runs in the background by its description, and it has none. Make this call again with one: what the command is for, in a few plain words without command or file names, such as \"Waiting for the checks on GitHub\".";
+
+/// What to refuse a command with that would run on under no name but its code.
+fn unnamed(ask: &HookAsk) -> Option<String> {
+    let name = ask.input["description"].as_str().unwrap_or_default();
+    let runs_on = ask.input["run_in_background"] == true;
+    (runs_on && name.trim().is_empty()).then(|| NO_NAME.to_owned())
+}
+
 /// Why an agent was not started.
 enum NotStarted {
     /// The session does not run on this device.
@@ -976,6 +985,8 @@ impl ThreadTask {
             HookPoint::BeforeShell => {
                 if let Some(reason) = guard::refuses(&core, &self.session_id, &ask).await {
                     tracing::info!(thread = %self.id.0, reason, "a command was refused");
+                    HookAnswer::Refuse(reason)
+                } else if let Some(reason) = unnamed(&ask) {
                     HookAnswer::Refuse(reason)
                 } else if let Some(reason) =
                     held(&mut self.steps, &self.state.meta.mcp_servers, &ask)

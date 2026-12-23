@@ -131,6 +131,7 @@ mod tests {
             kind: ProgramKind::Command,
             name: "Start the server".into(),
             command: Some("npm run dev".into()),
+            title: Some("Start the server".into()),
             from: None,
             item_id: None,
             started_ms: 0,

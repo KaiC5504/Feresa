@@ -1043,7 +1043,6 @@ fn background_tasks_leave_out_housekeeping_and_say_how_they_ended() {
         .map(|t| t.id.as_str())
         .collect();
     assert_eq!(ids, ["a1", "b1"]);
-    assert_eq!(task(&replay, "cargo build").detail, None);
     assert_eq!(replay.state.meta.background_agents, 1);
 
     let failed = json!({"type": "system", "subtype": "task_updated", "task_id": "b1", "patch": {"status": "failed", "end_time": 2_000}});

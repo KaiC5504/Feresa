@@ -1,4 +1,4 @@
-//! A chat's Claude is held to the list of steps the owner follows.
+//! A chat's Claude is held to the list of steps the owner follows, and to naming what runs on.
 
 #[path = "common/lab.rs"]
 mod lab;
@@ -95,5 +95,33 @@ async fn a_message_that_makes_work_needs_its_own_list_of_steps() {
 
     server(&agent, "failed").await;
     assert_eq!(call(&mut agent, "c7").await, HookAnswer::Nothing);
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_command_that_runs_on_needs_a_name() {
+    let mut lab = Lab::new().await;
+    let mut client = lab.client().await;
+    let project = client.project(&lab.repo()).await;
+    let session = client.session(&project, false).await;
+    let (_chat, mut agent) = lab.chat(&mut client, &session).await;
+    let command = |more: serde_json::Value| {
+        let mut input = serde_json::json!({"command": "npm run dev"});
+        input
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        input
+    };
+    let on = serde_json::json!({"run_in_background": true});
+    let blank = serde_json::json!({"run_in_background": true, "description": " "});
+    let named = serde_json::json!({"run_in_background": true, "description": "Show the page"});
+    for input in [on, blank] {
+        let (_, answer) = agent.begin_as(command(input)).await;
+        assert!(matches!(answer, HookAnswer::Refuse(why) if why.contains("description")));
+    }
+    for input in [named, serde_json::json!({})] {
+        assert_eq!(agent.begin_as(command(input)).await.1, HookAnswer::Nothing);
+    }
     lab.stop().await;
 }

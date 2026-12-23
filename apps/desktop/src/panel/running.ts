@@ -7,14 +7,7 @@ export const ENDED_SHOWN_MS = 4_000;
 /** The fade's length, as `.panel-task` in panel.css has it. */
 export const FADE_MS = 600;
 
-export type TaskGroup = { kind: TaskKind; title: string; tasks: BackgroundTask[] };
-
-const GROUPS: { kind: TaskKind; title: string }[] = [
-  { kind: "agent", title: "Agents" },
-  { kind: "command", title: "Commands" },
-  { kind: "monitor", title: "Monitors" },
-  { kind: "workflow", title: "Workflows" },
-];
+const ORDER: TaskKind[] = ["agent", "command", "monitor", "workflow"];
 
 /** Whether a row that ended, if it did, still shows how. */
 const lingers = (ended_ms: number | undefined, now: number) =>
@@ -26,12 +19,39 @@ function shown(task: BackgroundTask, now: number): boolean {
   return lingers(task.ended?.at_ms, now);
 }
 
-export function runningGroups(tasks: BackgroundTask[] | undefined, now: number): TaskGroup[] {
+/** Agents first, then commands, monitors and workflows. */
+export function runningTasks(tasks: BackgroundTask[] | undefined, now: number): BackgroundTask[] {
   const list = (tasks ?? []).filter((task) => shown(task, now));
-  return GROUPS.map((group) => ({ ...group, tasks: list.filter((task) => task.kind === group.kind) })).filter(
-    (group) => group.tasks.length > 0,
-  );
+  return ORDER.flatMap((kind) => list.filter((task) => task.kind === kind));
 }
+
+export const NO_NAME = "Unnamed command";
+
+/** The code a task goes by when Claude gave it no name. */
+export function codeOf({ kind, name, detail }: BackgroundTask): string | undefined {
+  if (kind !== "command" || detail === undefined) return undefined;
+  const line = name.split("\n").find((it) => it.trim() !== "")?.trim() ?? "";
+  const same = detail.endsWith("…") ? line.startsWith(detail.slice(0, -1)) : line === detail;
+  return same ? name : undefined;
+}
+
+// Build tools keep these going for a while to make the next build faster.
+const HELPERS: [RegExp, string][] = [
+  [/^vctip\b/i, "Visual Studio usage reporter"],
+  [/^mspdbsrv\b/i, "Visual Studio build helper"],
+  [/VBCSCompiler\b/i, ".NET compiler helper"],
+  [/MSBuild\b.*[/-]nodemode:/i, ".NET build helper"],
+  [/GradleDaemon\b/, "Gradle build helper"],
+  [/KotlinCompileDaemon\b/, "Kotlin build helper"],
+];
+
+/** The plain name of a program that a build leaves behind, doing nothing. */
+export const helperName = (program: Program): string | undefined =>
+  HELPERS.find(([line]) => line.test(program.name))?.[1];
+
+/** What runs on goes by what its command was for, or else by its program. */
+export const programName = ({ kind, name, title }: Program): string =>
+  title ?? (kind === "command" ? NO_NAME : (name.split(" ")[0] ?? name));
 
 /** What runs on after its command. `seen` has the ids shown before: what ended unseen is no news. */
 export function backgroundPrograms(programs: Program[] | undefined, seen: ReadonlySet<string>, now: number): Program[] {
