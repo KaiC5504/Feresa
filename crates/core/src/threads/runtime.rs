@@ -19,10 +19,10 @@ use feresa_agents::{
 use feresa_helper_protocol::read_tape;
 use feresa_protocol::{
     AgentKind, AlertKind, Compacted, ContextReport, Decision, Empty, FileAttachment, ImageInput,
-    Item, ItemBody, ItemId, NoticeKind, OnSessionChanged, OnThreadAlert, OnThreadChanged,
-    OnThreadEvent, ProjectId, RpcError, SessionId, SlashCommand, ThreadAlert, ThreadEvent,
-    ThreadEventData, ThreadId, ThreadMeta, ThreadSendResult, ThreadSnapshot, ThreadState,
-    ThreadStatus, TurnId, TurnOutcome,
+    Item, ItemBody, ItemId, McpServer, NoticeKind, OnSessionChanged, OnThreadAlert,
+    OnThreadChanged, OnThreadEvent, ProjectId, RpcError, SessionId, SlashCommand, StepStatus,
+    ThreadAlert, ThreadEvent, ThreadEventData, ThreadId, ThreadMeta, ThreadSendResult,
+    ThreadSnapshot, ThreadState, ThreadStatus, ToolKind, TurnId, TurnOutcome,
 };
 use rusqlite::Connection;
 use tokio::sync::mpsc;
@@ -32,6 +32,7 @@ use tokio::time::Instant;
 use super::agents::Listed;
 use super::notices;
 use super::policy::{DEFAULT_TAIL, Idle, MAX_PAGE, MAX_RESUMES};
+use super::steps::Steps;
 use super::store::{self as thread_store, AgentPoint, Loaded, Storage};
 use super::{Answer, Command, Lifted, Reply, Scope, Watched, lock};
 use crate::claude_update::{HOLD_MAX, Hold, newer};
@@ -40,6 +41,7 @@ use crate::handlers::{images, sessions as session_handlers};
 use crate::live::Owner;
 use crate::load::warn::Told;
 use crate::prefs::{self, Catalog};
+use crate::programs::Earlier;
 use crate::router::{agent_busy, agent_missing, conflict, internal, not_found, unavailable};
 use crate::store::{new_id, now_ms, sessions, threads};
 use crate::titles;
@@ -62,6 +64,13 @@ struct Agent {
     listed: Option<Listed>,
     /// The version of Claude Code it runs, as it said when it started.
     version: Option<String>,
+}
+
+/// A subagent's work is one step of the main agent's.
+fn held(steps: &mut Steps, servers: &[McpServer], ask: &HookAsk) -> Option<String> {
+    let of_main = ask.agent_id.is_none();
+    let text = of_main.then(|| steps.hold(servers, std::time::Instant::now()))??;
+    Some(text.to_owned())
 }
 
 /// Why an agent was not started.
@@ -191,6 +200,9 @@ struct ThreadTask {
     save_waiting: bool,
     /// What the load monitor knows of this chat: whether it works, and its agent's process.
     at_work: Option<Option<u32>>,
+    steps: Steps,
+    /// The agent's process whose programs are followed.
+    followed: Option<u32>,
 }
 
 impl Drop for ThreadTask {
@@ -369,7 +381,31 @@ impl ThreadTask {
             unmarked: false,
             save_waiting: false,
             at_work: None,
+            steps: Steps::default(),
+            followed: None,
         }
+    }
+
+    fn commands_running(&self) -> Vec<Earlier> {
+        let tasks = &self.state.meta.background_tasks;
+        let in_background = |id: &ItemId| {
+            let mut tasks = tasks.iter().filter(|it| it.ended.is_none());
+            tasks.any(|it| it.item_id.as_ref() == Some(id))
+        };
+        let commands = self.state.items.iter().filter_map(|item| {
+            let ItemBody::ToolStep(step) = &item.body else {
+                return None;
+            };
+            let runs = step.status == StepStatus::Running || in_background(&item.id);
+            let text = |field: &str| Some(step.input.get(field)?.as_str()?.to_owned());
+            (runs && step.kind == ToolKind::Command).then_some(())?;
+            Some(Earlier {
+                call: item.id.clone(),
+                command: text("command")?,
+                description: text("description"),
+            })
+        });
+        commands.collect()
     }
 
     /// A chat works while its turn runs, and while a command or an agent of it runs in the
@@ -384,12 +420,23 @@ impl ThreadTask {
                     .iter()
                     .any(|task| task.ended.is_none()));
         let pid = self.link.as_ref().map(|link| link.pid);
+        // Between turns too, so that nothing it starts is missed.
+        if let Some(agent) = pid.filter(|_| self.agent.is_some() && pid != self.followed) {
+            self.followed = pid;
+            let earlier = self.commands_running();
+            self.core
+                .programs
+                .follow(&self.id, &self.session_id, agent, &earlier);
+        }
         let now = works.then_some(pid);
         if now == self.at_work {
             return;
         }
         match now {
-            Some(pid) => self.core.load.working(&self.id, &self.session_id, pid),
+            Some(_) => {
+                let family = self.core.programs.family(&self.id);
+                self.core.load.working(&self.id, &self.session_id, family);
+            }
             None => self.core.load.not_working(&self.id),
         }
         self.at_work = now;
@@ -486,6 +533,7 @@ impl ThreadTask {
         };
         let control = child.control.clone();
         let resumed = tag.start.continue_interrupted;
+        self.steps = Steps::of(&tag.start);
         let agent = Reattach {
             child,
             tag,
@@ -598,7 +646,11 @@ impl ThreadTask {
                     self.work = Work::None;
                 }
             }
-            Output::Taken(id) => self.started_on(&id),
+            Output::Taken(id) => {
+                self.steps.message();
+                self.started_on(&id);
+            }
+            Output::Event(ThreadEvent::Upsert { item }) => self.steps.saw(&item),
             Output::Stopped(None) => self.stopped(None).await,
             Output::Stopped(Some(id)) => self.work = Work::Stopped(Halted::Before(id)),
             Output::Commands(_) if self.carrying_on() => self.work = Work::None,
@@ -882,6 +934,7 @@ impl ThreadTask {
             }
             Some(Output::AgentSession(id)) => self.remember_session(Some(id)).await,
             Some(Output::Taken(item_id)) => {
+                self.steps.message();
                 // `finish_session` may have run after the message was sent.
                 self.no_longer_safe().await;
                 self.taken(&item_id).await;
@@ -921,6 +974,7 @@ impl ThreadTask {
         let answer = match ask.point {
             HookPoint::AfterTool | HookPoint::AfterFailure => {
                 core.commands.end(&core, &self.id, workdir, &ask).await;
+                core.programs.answered(&self.id, &ask);
                 warning = self.load_warning(ask.agent_id.as_deref()).await;
                 warning
                     .clone()
@@ -930,13 +984,20 @@ impl ThreadTask {
                 if let Some(reason) = guard::refuses(&core, &self.session_id, &ask).await {
                     tracing::info!(thread = %self.id.0, reason, "a command was refused");
                     HookAnswer::Refuse(reason)
+                } else if let Some(reason) =
+                    held(&mut self.steps, &self.state.meta.mcp_servers, &ask)
+                {
+                    HookAnswer::Refuse(reason)
                 } else {
                     core.commands
                         .begin(&core, &self.session_id, &self.id, workdir, &ask)
                         .await;
+                    core.programs.asked(&self.id, &ask);
                     HookAnswer::Nothing
                 }
             }
+            HookPoint::BeforeWork => held(&mut self.steps, &self.state.meta.mcp_servers, &ask)
+                .map_or(HookAnswer::Nothing, HookAnswer::Refuse),
         };
         let input = Input::Hook { id: ask.id, answer };
         if let Err(err) = self.pass(input) {
@@ -1009,6 +1070,9 @@ impl ThreadTask {
             self.remember_compaction(compacted).await;
         }
         self.answered(&event);
+        if let ThreadEvent::Upsert { item } = &event {
+            self.steps.saw(item);
+        }
         let mut ended = None;
         let started = matches!(event, ThreadEvent::TurnStarted { .. });
         let prompt = match &event {
@@ -1482,6 +1546,7 @@ impl ThreadTask {
             } else {
                 None
             },
+            sets_progress: self.kind == AgentKind::Claude,
         };
         if !self.earlier_agents_ended().await {
             if self.core.threads.registry.stopping.load(Ordering::SeqCst) {
@@ -1496,12 +1561,14 @@ impl ThreadTask {
         if let Some(refused) = self.not_here().await.map_err(NotStarted::Failed)? {
             return Err(NotStarted::NotHere(refused));
         }
+        let steps = Steps::of(&spec);
         let running = driver.start(spec, &self.id.0).await.map_err(|err| {
             if err.kind() == io::ErrorKind::NotFound {
                 self.core.config.drivers.lost(driver);
             }
             NotStarted::Failed(unavailable(notices::cannot_start(self.kind, &cwd, &err)))
         })?;
+        self.steps = steps;
         let listed = self.core.threads.started(&self.id, running.link.as_ref());
         Ok(Agent {
             input: running.input,
@@ -1685,7 +1752,12 @@ impl ThreadTask {
         let total = self.state.items.len();
         let tail = tail.unwrap_or(DEFAULT_TAIL).min(MAX_PAGE);
         let first = total.saturating_sub(tail as usize);
+        let is_list = |it: &&Item| matches!(it.body, ItemBody::Todo { .. });
+        let list = self.state.items.iter().rposition(|it| is_list(&it));
         Ok(ThreadSnapshot {
+            steps: list
+                .filter(|at| *at < first)
+                .map(|at| self.state.items[at].clone()),
             thread,
             seq: self.state.seq,
             total_items: total as u32,

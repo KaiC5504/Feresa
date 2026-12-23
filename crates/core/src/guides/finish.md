@@ -2,7 +2,7 @@
 
 ## Before finish_session
 1. Everything is committed, and pushed or merged as the project wants it.
-2. What you started (servers, background commands) is stopped, by its own id and never by name.
+2. What you started (servers, background commands) is stopped: list_programs names what still runs, and stop_program ends one with all it started. Only its answer counts as proof.
 3. Nothing the owner still has to decide is left open.
 4. What you wrote to `/tmp` is deleted, each file by its name: all sessions share that folder, so finish_session leaves it alone.
 

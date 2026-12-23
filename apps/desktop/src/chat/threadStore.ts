@@ -32,6 +32,8 @@ export type ThreadStore = {
   workdir: Accessor<string | undefined>;
   /** Top-level item ids in thread order, without the queued messages; an item's own updates do not change it. */
   ids: Accessor<string[]>;
+  /** The last list of steps, while it stands before the items loaded so far. */
+  stepsBefore: Accessor<string | undefined>;
   /** The messages that wait for a turn of their own, in the order they go out. */
   queued: Accessor<string[]>;
   /** The questions waiting for an answer, a subagent's too, oldest first. */
@@ -126,6 +128,7 @@ export function createThreadStore(
     const [queued, setQueued] = createSignal<string[]>([], { equals: sameIds });
     const [questions, setQuestions] = createSignal<string[]>([], { equals: sameIds });
     const [firstIndex, setFirstIndex] = createSignal(0);
+    const [stepsBefore, setStepsBefore] = createSignal<string>();
 
     const images = new Map<string, Promise<ImageInput>>();
     let opening: Promise<void> | undefined;
@@ -162,7 +165,7 @@ export function createThreadStore(
     }
 
     function listTop() {
-      const top = state.items.filter((item) => item.parent_id === undefined && hasRow(item));
+      const top = state.items.filter((item) => item.parent_id === undefined && hasRow(item) && item.id !== stepsBefore());
       setIds(top.filter((item) => !isQueued(item)).map((item) => item.id));
       setQueued(top.filter(isQueued).map((item) => item.id));
     }
@@ -189,6 +192,8 @@ export function createThreadStore(
           if (!hasRow(item)) continue;
           if (item.parent_id !== undefined) byParent.set(item.parent_id, [...(byParent.get(item.parent_id) ?? []), item.id]);
         }
+        if (snapshot.steps !== undefined) track(snapshot.steps);
+        setStepsBefore(snapshot.steps?.id);
         for (const [parent, signal] of childSignals) signal[1](byParent.get(parent) ?? []);
         for (const [parent, list] of byParent) childrenSignal(parent)[1](list);
         listTop();
@@ -311,7 +316,11 @@ export function createThreadStore(
         .request("thread.items", { thread_id: threadId, start: Math.max(0, first - PAGE), limit: Math.min(PAGE, first) })
         .then((older) => {
           if (disposed || firstIndex() !== first) return 0;
-          state.items = [...older, ...state.items];
+          // One that changed since the chat was opened is there already, as it is now.
+          const changed = new Map(state.items.map((item) => [item.id, item]));
+          older = older.map((item) => changed.get(item.id) ?? item);
+          const ids = new Set(older.map((item) => item.id));
+          state.items = [...older, ...state.items.filter((item) => !ids.has(item.id))];
           const top: string[] = [];
           const byParent = new Map<string, string[]>();
           for (const item of older) {
@@ -321,6 +330,7 @@ export function createThreadStore(
           }
           batch(() => {
             for (const item of older) track(item);
+            if (older.some((item) => item.id === stepsBefore())) setStepsBefore(undefined);
             for (const [parent, list] of byParent) childrenSignal(parent)[1]((now) => [...list, ...now]);
             listTop();
             setFirstIndex(first - older.length);
@@ -368,6 +378,7 @@ export function createThreadStore(
       running: () => !["idle", "failed"].includes(status()),
       workdir,
       ids,
+      stepsBefore,
       queued,
       questions,
       item: (id) => signals.get(id)?.[0] ?? missing,

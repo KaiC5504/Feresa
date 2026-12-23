@@ -1,0 +1,132 @@
+//! Windows' own word on each program that starts or ends in a chat's job, so nothing has to be
+//! looked for meanwhile.
+
+use std::collections::HashMap;
+use std::io;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::ptr;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock, PoisonError, Weak};
+
+use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::System::IO::{CreateIoCompletionPort, GetQueuedCompletionStatus};
+use windows_sys::Win32::System::JobObjects::{
+    JOBOBJECT_ASSOCIATE_COMPLETION_PORT, JobObjectAssociateCompletionPortInformation,
+    SetInformationJobObject,
+};
+use windows_sys::Win32::System::SystemServices::{
+    JOB_OBJECT_MSG_ABNORMAL_EXIT_PROCESS, JOB_OBJECT_MSG_EXIT_PROCESS, JOB_OBJECT_MSG_NEW_PROCESS,
+};
+use windows_sys::Win32::System::Threading::INFINITE;
+
+use super::follow::Follower;
+
+struct Port {
+    handle: OwnedHandle,
+    followers: Mutex<HashMap<usize, Weak<Follower>>>,
+}
+
+/// Tells `follower` of its job's programs from here on.
+pub(super) fn listen(job: &OwnedHandle, follower: Weak<Follower>) -> io::Result<()> {
+    static NEXT: AtomicUsize = AtomicUsize::new(1);
+    let port = port()?;
+    let key = NEXT.fetch_add(1, Ordering::Relaxed);
+    {
+        let mut followers = port
+            .followers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        followers.retain(|_, follower| follower.strong_count() > 0);
+        followers.insert(key, follower);
+    }
+    // A job keeps the port of a core before this one until it is taken off.
+    associate(job, 0, ptr::null_mut()).or_else(|err| {
+        tracing::debug!("a chat's job had no port to take off: {err}");
+        io::Result::Ok(())
+    })?;
+    associate(job, key, port.handle.as_raw_handle())
+}
+
+fn associate(job: &OwnedHandle, key: usize, port: HANDLE) -> io::Result<()> {
+    let to = JOBOBJECT_ASSOCIATE_COMPLETION_PORT {
+        CompletionKey: ptr::without_provenance_mut(key),
+        CompletionPort: port,
+    };
+    // SAFETY: the job is open, and `to` is what this class takes, with its size.
+    let ok = unsafe {
+        SetInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectAssociateCompletionPortInformation,
+            (&raw const to).cast(),
+            size_of_val(&to) as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// One for the whole program, with a thread that waits on it.
+fn port() -> io::Result<&'static Port> {
+    static PORT: OnceLock<Result<Port, String>> = OnceLock::new();
+    let port = PORT.get_or_init(|| {
+        let port = open().map_err(|err| err.to_string())?;
+        std::thread::Builder::new()
+            .name("programs".into())
+            .spawn(hear)
+            .map_err(|err| err.to_string())?;
+        Ok(port)
+    });
+    port.as_ref().map_err(|err| io::Error::other(err.as_str()))
+}
+
+fn open() -> io::Result<Port> {
+    // SAFETY: makes a new port, with no file and no port before it; the result is checked.
+    let raw = unsafe { CreateIoCompletionPort(INVALID_HANDLE_VALUE, ptr::null_mut(), 0, 1) };
+    if raw.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(Port {
+        // SAFETY: `raw` is a fresh handle owned by nothing else.
+        handle: unsafe { OwnedHandle::from_raw_handle(raw) },
+        followers: Mutex::default(),
+    })
+}
+
+fn hear() {
+    let Ok(port) = port() else { return };
+    loop {
+        let (mut what, mut key, mut id) = (0, 0, ptr::null_mut());
+        // SAFETY: the port is never closed, and the out pointers are live.
+        let ok = unsafe {
+            GetQueuedCompletionStatus(
+                port.handle.as_raw_handle(),
+                &mut what,
+                &mut key,
+                &mut id,
+                INFINITE,
+            )
+        };
+        if ok == 0 {
+            continue;
+        }
+        let follower = {
+            let followers = port
+                .followers
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            followers.get(&key).and_then(Weak::upgrade)
+        };
+        let Some(follower) = follower else { continue };
+        // Where a file's port has a pointer, a job's has the process id.
+        let id = id.addr() as u32;
+        match what {
+            JOB_OBJECT_MSG_NEW_PROCESS => follower.started(id),
+            JOB_OBJECT_MSG_EXIT_PROCESS | JOB_OBJECT_MSG_ABNORMAL_EXIT_PROCESS => {
+                follower.ended(id);
+            }
+            _ => {}
+        }
+    }
+}

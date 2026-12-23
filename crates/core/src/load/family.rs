@@ -6,13 +6,16 @@ use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr;
 
-use windows_sys::Win32::Foundation::ERROR_MORE_DATA;
+use windows_sys::Win32::Foundation::{DuplicateHandle, ERROR_MORE_DATA};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob,
     JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_BASIC_PROCESS_ID_LIST,
     JobObjectBasicAccountingInformation, JobObjectBasicProcessIdList, QueryInformationJobObject,
 };
-use windows_sys::Win32::System::Threading::{PROCESS_SET_QUOTA, PROCESS_TERMINATE};
+use windows_sys::Win32::System::SystemServices::JOB_OBJECT_QUERY;
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, PROCESS_DUP_HANDLE, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
+};
 
 use super::tree::{Key, Process, Tree, open};
 
@@ -25,7 +28,7 @@ pub struct Family {
 
 impl Family {
     /// `None` when the agent has ended.
-    pub(super) fn of(agent: u32) -> Option<Family> {
+    pub(crate) fn of(agent: u32) -> Option<Family> {
         let agent = Process::open(agent)?;
         let job = job_around(&agent)
             .inspect_err(|err| tracing::warn!("some commands of a chat will not be seen: {err}"))
@@ -33,7 +36,7 @@ impl Family {
         Some(Family { agent, job })
     }
 
-    pub(super) fn agent(&self) -> Key {
+    pub(crate) fn agent(&self) -> Key {
         self.agent.key()
     }
 
@@ -42,12 +45,26 @@ impl Family {
         self.agent.priority()
     }
 
-    pub(super) fn ended(&self) -> bool {
+    pub(crate) fn ended(&self) -> bool {
         !self.agent.running()
     }
 
+    pub(crate) fn job(&self) -> Option<&OwnedHandle> {
+        self.job.as_ref()
+    }
+
+    /// The ids of all in the job, the agent's too.
+    pub(crate) fn ids(&self) -> io::Result<Vec<u32>> {
+        let job = self.job.as_ref();
+        ids(job.ok_or_else(|| io::Error::other("the chat has no job"))?)
+    }
+
+    pub(crate) fn holds(&self, process: &Process) -> bool {
+        self.job.as_ref().is_some_and(|job| is_in(process, job))
+    }
+
     /// All that runs of it, without the agent, each with whether the job counts it.
-    pub(super) fn members(&self, tree: &Tree) -> Vec<(Process, bool)> {
+    pub(crate) fn members(&self, tree: &Tree) -> Vec<(Process, bool)> {
         let mut members: Vec<(Process, bool)> = Vec::new();
         if let Some(job) = &self.job {
             let ids = ids(job).unwrap_or_default();
@@ -84,19 +101,44 @@ impl Family {
     }
 }
 
+/// The agent's job by its name, which a core before this one may have made. The agent itself holds
+/// it open, so that it is still there for the next core.
 fn job_around(agent: &Process) -> io::Result<OwnedHandle> {
-    let process = open(agent.id, PROCESS_SET_QUOTA | PROCESS_TERMINATE)
-        .ok_or_else(io::Error::last_os_error)?;
-    // SAFETY: no attributes and no name; the result is checked before use.
-    let raw = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
+    let rights = PROCESS_SET_QUOTA | PROCESS_TERMINATE | PROCESS_DUP_HANDLE;
+    let process = open(agent.id, rights).ok_or_else(io::Error::last_os_error)?;
+    let name = format!("Local\\feresa-chat-{}-{:x}\0", agent.id, agent.started);
+    let name: Vec<u16> = name.encode_utf16().collect();
+    // SAFETY: no attributes, and `name` ends with a null; the result is checked before use.
+    let raw = unsafe { CreateJobObjectW(ptr::null(), name.as_ptr()) };
     if raw.is_null() {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: `raw` is a fresh handle owned by nothing else.
     let job = unsafe { OwnedHandle::from_raw_handle(raw) };
+    if is_in(agent, &job) {
+        return Ok(job);
+    }
     // SAFETY: both handles are open with the rights this needs.
     if unsafe { AssignProcessToJobObject(job.as_raw_handle(), process.as_raw_handle()) } == 0 {
         return Err(io::Error::last_os_error());
+    }
+    let mut theirs = ptr::null_mut();
+    // SAFETY: every handle is open with the rights this needs. The new one is the agent's and
+    // closes as it ends.
+    let held = unsafe {
+        DuplicateHandle(
+            GetCurrentProcess(),
+            job.as_raw_handle(),
+            process.as_raw_handle(),
+            &mut theirs,
+            JOB_OBJECT_QUERY,
+            0,
+            0,
+        )
+    };
+    if held == 0 {
+        let err = io::Error::last_os_error();
+        tracing::warn!("the next core will not know every program of a chat: {err}");
     }
     Ok(job)
 }

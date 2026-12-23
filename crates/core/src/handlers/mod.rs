@@ -11,6 +11,7 @@ pub(crate) mod images;
 mod load;
 mod moves;
 mod phone;
+mod programs;
 mod projects;
 pub(crate) mod sessions;
 mod skills;
@@ -31,15 +32,16 @@ use feresa_protocol::{
     GithubPullFiles, GithubPullGet, GithubSetState, GithubStatusGet, GithubSummaryGet,
     GithubWriteIssue, GithubWriteIssueStop, Hello, ImageGet, LoadWatch, MoveList, PhonePairStart,
     PhonePairStop, PhoneRemove, PhoneSetPushKey, PhoneStatusGet, PhoneTestPush, PlanAnswer,
-    ProjectAdd, ProjectCommands, ProjectList, ProjectRemove, ProjectRemoveCheck, ProjectReorder,
-    ProjectUpdate, QuestionAnswer, QueueEdit, QueueHold, QueueMove, QueueRemove, RpcError,
-    SessionCreate, SessionDelete, SessionDeleteCheck, SessionFinish, SessionList, SessionMadeSizes,
-    SessionMove, SessionMoveCancel, SessionMoveCheck, SessionReorder, SessionTake, SessionUpdate,
-    SkillApprove, SkillFileGet, SkillGet, SkillPropose, SkillReject, SkillReviewAgain,
-    TerminalClose, TerminalCreate, TerminalDetach, TerminalInput, TerminalList, TerminalResize,
-    ThreadClose, ThreadContext, ThreadCreate, ThreadGet, ThreadItems, ThreadList, ThreadMarkRead,
-    ThreadOpen, ThreadPrewarm, ThreadRemoteControl, ThreadRename, ThreadRetry, ThreadSend,
-    ThreadSendNow, ThreadSetMode, ThreadSetModel, ThreadStop, ThreadStopTask,
+    ProgramStop, ProgramsList, ProgramsWatch, ProjectAdd, ProjectCommands, ProjectList,
+    ProjectRemove, ProjectRemoveCheck, ProjectReorder, ProjectUpdate, QuestionAnswer, QueueEdit,
+    QueueHold, QueueMove, QueueRemove, RpcError, SessionCreate, SessionDelete, SessionDeleteCheck,
+    SessionFinish, SessionList, SessionMadeSizes, SessionMove, SessionMoveCancel, SessionMoveCheck,
+    SessionReorder, SessionTake, SessionUpdate, SkillApprove, SkillFileGet, SkillGet, SkillPropose,
+    SkillReject, SkillReviewAgain, TerminalClose, TerminalCreate, TerminalDetach, TerminalInput,
+    TerminalList, TerminalResize, ThreadClose, ThreadContext, ThreadCreate, ThreadGet, ThreadItems,
+    ThreadList, ThreadMarkRead, ThreadOpen, ThreadPrewarm, ThreadRemoteControl, ThreadRename,
+    ThreadRetry, ThreadSend, ThreadSendNow, ThreadSetMode, ThreadSetModel, ThreadStop,
+    ThreadStopTask,
 };
 
 use crate::router::{Router, bad_request};
@@ -51,6 +53,9 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<CoreTakenBack, _, _>(core::taken_back);
     router.on::<CoreAtWork, _, _>(core::at_work);
     router.on::<LoadWatch, _, _>(load::watch);
+    router.on::<ProgramsList, _, _>(programs::list);
+    router.on::<ProgramsWatch, _, _>(programs::watch);
+    router.on::<ProgramStop, _, _>(programs::stop);
     router.on::<ProjectList, _, _>(projects::list);
     router.on::<ProjectAdd, _, _>(projects::add);
     router.on::<ProjectRemove, _, _>(projects::remove);

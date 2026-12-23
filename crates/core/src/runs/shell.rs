@@ -4,10 +4,12 @@ use std::ffi::OsString;
 use std::io;
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
 use feresa_agents::{Job, scrubbed_env, spawn_alone};
+use feresa_protocol::{ProgramLeft, ProgramStopped};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::{Child, Command};
 use tokio::sync::mpsc;
@@ -16,6 +18,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use crate::git_bash;
+use crate::programs::Follower;
 
 /// Cargo's files without what only a debugger or the next edit of one file needs: less than half
 /// the size.
@@ -34,6 +37,8 @@ const RUN_IT: &str = r#"c=$FERESA_COMMAND; unset FERESA_COMMAND; export TMP="$TE
 
 pub(super) struct Shell {
     job: Job,
+    /// `None` when Windows does not let it be followed.
+    follower: Option<Arc<Follower>>,
     child: Child,
     output: mpsc::Receiver<(bool, Vec<u8>)>,
     ended: Option<io::Result<i32>>,
@@ -71,6 +76,8 @@ impl Shell {
             .kill_on_drop(true);
         let mut child =
             spawn_alone(&mut shell).with_context(|| format!("starting {}", bash.display()))?;
+        // Before its first instruction, so that it knows all it starts.
+        let follower = child.id().and_then(|id| Follower::of_all(id, command));
         job.adopt_suspended(&child)?;
         let (tell, output) = mpsc::channel(16);
         if let Some(out) = child.stdout.take() {
@@ -81,6 +88,7 @@ impl Shell {
         }
         Ok(Shell {
             job,
+            follower,
             child,
             output,
             ended: None,
@@ -110,15 +118,39 @@ impl Shell {
         }
     }
 
+    pub fn follower(&self) -> Option<&Arc<Follower>> {
+        self.follower.as_ref()
+    }
+
     /// Ends all of it, and returns once Windows has let go of the processes, so that their files
-    /// can be deleted.
-    pub async fn end(self) {
+    /// can be deleted. Says what is left after some seconds.
+    pub async fn end(self, name: &str) -> ProgramStopped {
+        let running = self.job.active_processes().unwrap_or(0);
         let _ = self.job.terminate();
+        let mut left = Ok(running);
         for _ in 0..50 {
-            if self.job.active_processes().map_or(true, |left| left == 0) {
-                return;
+            left = self.job.active_processes();
+            if matches!(left, Ok(0)) {
+                return ProgramStopped {
+                    name: name.to_owned(),
+                    ended: running,
+                    left: Vec::new(),
+                };
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let why = match left {
+            Ok(left) => format!("{left} of its programs did not end in time."),
+            Err(err) => format!("Windows did not say whether it ended: {err}"),
+        };
+        ProgramStopped {
+            name: name.to_owned(),
+            ended: 0,
+            left: vec![ProgramLeft {
+                name: name.to_owned(),
+                pid: self.child.id(),
+                why,
+            }],
         }
     }
 }
