@@ -132,7 +132,8 @@ class App {
 
   async addProject() {
     const core = await until("the core", 15_000, () => Core.open(this.layout));
-    await core.request("project.add", { path: this.project });
+    const known = await core.request("project.list", {});
+    if (known.length === 0) await core.request("project.add", { path: this.project });
     core.close();
   }
 
