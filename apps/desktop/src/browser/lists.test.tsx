@@ -468,6 +468,29 @@ describe("the menu and its lists", () => {
     expect(app.queryByRole("dialog")).toBeNull();
   });
 
+  it("cookies_from_chrome_shows_the_steps_with_the_folder_to_load", async () => {
+    const app = await show();
+    app.menu("Cookies from Chrome");
+    await settle();
+    expect(app.calls("fromChrome")).toEqual([["fromChrome"]]);
+    const dialog = within(app.getByRole("dialog", { name: "Cookies from Chrome" }));
+    dialog.getByText("C:\\Feresa\\chrome-extension");
+    dialog.getByText("Signing out of a site in one browser can sign you out in the other.");
+    fireEvent.click(dialog.getByRole("button", { name: "Done" }));
+    expect(app.queryByRole("dialog")).toBeNull();
+  });
+
+  it("a_window_chrome_cannot_reach_says_so_and_shows_no_steps", async () => {
+    const app = await show();
+    app.browser.fromChrome = async () => {
+      throw new Error("Only an installed Feresa can be reached from Chrome.");
+    };
+    app.menu("Cookies from Chrome");
+    await settle();
+    expect(app.queryByRole("dialog")).toBeNull();
+    app.getByText("Chrome's cookies cannot be copied. Only an installed Feresa can be reached from Chrome.");
+  });
+
   it("a_core_without_these_methods_shows_empty_lists", async () => {
     const app = await show({ fresh: true, wrap: (conn) => refusing(conn, (method) => method.startsWith("browser.")) });
     app.getByText("Sites you open show here.");
@@ -545,6 +568,25 @@ describe("the cards over a page", () => {
     vi.advanceTimersByTime(500);
     allow();
     expect(answered()).toEqual([1, 2]);
+  });
+
+  it("what_came_from_chrome_shows_both_counts_and_goes_by_itself", async () => {
+    const app = await show();
+    vi.useFakeTimers();
+    app.browser.emit.copied({ came: 1284, missed: 3 });
+    const card = () => app.queryByText("1,284 cookies came from Chrome")?.closest<HTMLElement>(".page-note");
+    expect(card()!.textContent).toContain("3 did not. Reload a page to be signed in there.");
+    fireEvent.pointerEnter(card()!);
+    vi.advanceTimersByTime(7_000);
+    expect(card()).toBeTruthy();
+    fireEvent.pointerLeave(card()!);
+    vi.advanceTimersByTime(5_900);
+    expect(card()).toBeTruthy();
+    vi.advanceTimersByTime(200);
+    expect(card()).toBeFalsy();
+
+    app.browser.emit.copied({ came: 1, missed: 0 });
+    expect(app.getByText("1 cookie came from Chrome").parentElement!.textContent).not.toContain("did not");
   });
 
   it("a_question_that_moves_or_is_uncovered_takes_no_answer_at_first", async () => {

@@ -52,6 +52,7 @@ export function createShellBrowser(bridge: Bridge): BrowserShell {
     downloadAct: (id, action) => command("browser_download_act", { id, action }),
     forgetDownloads: () => command("browser_forget_downloads"),
     clearCookies: (site) => command("browser_clear_cookies", { site }),
+    fromChrome: () => command("browser_from_chrome"),
     settle: () => command("browser_settle"),
     address: (workdir, written) => command("browser_address", { workdir, written }),
     use: (id, task) => command("browser_use", { id, task }),
@@ -70,6 +71,7 @@ export function createShellBrowser(bridge: Bridge): BrowserShell {
     onAskGone: (handler) => bridge.listen("feresa://browser/ask_gone", handler),
     onDownload: (handler) => bridge.listen("feresa://browser/download", handler),
     onNotice: (handler) => bridge.listen("feresa://browser/notice", handler),
+    onCopied: (handler) => bridge.listen("feresa://browser/copied", handler),
     onPicture: (handler) => bridge.listen("feresa://browser/picture", handler),
   };
 }

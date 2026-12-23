@@ -310,9 +310,7 @@ Attach, Add project folder and the browser's Open file (§19) open Feresa's own 
 
 ## 19. The browser (#37)
 
-The owner checks dev servers, local pages and some everyday sites without leaving Feresa: "Dev browser, but sometimes because I do uses it for some stuff so need to make sure cookies are saved and imported", and "importantly need to be able to display local HTML file". It does not replace Chrome: no extensions, no password manager, no sync. It is built in four pieces.
-
-**In the app: browser tabs, Claude's use of them, and developer tools**, as below. **Not in the app yet**, its own later piece of #37: **cookies from Chrome**. Cookies "are saved and imported": saving is built, importing is not. It will be Feresa's own small Chrome extension.
+The owner checks dev servers, local pages and some everyday sites without leaving Feresa: "Dev browser, but sometimes because I do uses it for some stuff so need to make sure cookies are saved and imported", and "importantly need to be able to display local HTML file". It does not replace Chrome: no extensions, no password manager, no sync. In the app are browser tabs, Claude's use of them, developer tools and the cookies from Chrome, as below.
 
 **What it is made of**: "A. dont use outsiders stuff. We make ours and only ours because that is the most matches for my whole system." Pages are `<webview>` parts of the interface, on the Chromium that Feresa's window runs on, driven by Feresa itself (`apps/desktop/electron`, `crates/shell/src/browser`), with no ready-made browser tool and no debugging port. A page gets no script bridge and no host objects, so it cannot reach Feresa's commands. Its data is in `browser` in the data folder, apart from the interface's own and shared by every session and project.
 
@@ -362,6 +360,14 @@ The owner checks dev servers, local pages and some everyday sites without leavin
 **Local files reload by themselves** within about a second of a change to the page or to a file it loaded (CSS, scripts, pictures), and stay where they were scrolled to. A page with typed text in it, or one Claude is working in, is left alone.
 
 **Sign-ins**: every cookie lasts through restarts and updates, also those a site means to end with the browser. Feresa keeps these in `browser\sign-ins.bin`, encrypted for the owner's Windows account, within 5 seconds of a change. When that file cannot be read, Feresa says once that some sites may ask to sign in again and goes on. The second copy is in §13. No cookie's value is logged or shown, nor given to the interface but in a response or by a script the owner looks at in the developer tools. **Clear cookies** asks first, for this site or all sites, and clears cookies only: a site that keeps its sign-in in its own storage stays signed in.
+
+**Cookies from Chrome**, picked from samples: one press on the fin in Chrome's toolbar copies every cookie of that Chrome profile into Feresa's browser, those of sites inside other sites too.
+
+- **Our own extension**, loaded once by the owner: "Cookies from Chrome" in the browser's menu shows the three steps in one dialog, with the folder to load. Feresa keeps that folder (`chrome-extension` in the data folder) up to date.
+- **The press starts the copy at once**, with no question first. Chrome's small window shows how many came over and how many did not, and that signing out in one browser can sign out the other. Feresa shows the counts as well, in a card on the page that waits until the owner is back in Feresa and goes after 6 s.
+- **Chrome's cookie wins** over the same one in Feresa. Cookies only Feresa has stay.
+- **Only Chrome, and only for that extension, can start a copy.** Chrome starts the installed `feresa.exe` (native messaging), which looks at who started it and passes the cookies, encrypted for the owner's Windows account, to the window through a pipe that takes that program alone. Nothing listens on a port. Claude has no tool for it. A message that is cut off or broken changes nothing, and with Feresa closed the extension says to open it.
+- **Limits**: only Chrome, not its Incognito windows, and a site that ties a sign-in to Chrome itself still asks to sign in.
 
 **Downloads**: "make sure to use the good speed", like the downloaders "where they speed up downloads". They go to the Downloads folder without a question and never over another file; the card and the list have the progress, the speed, Pause, Resume, Cancel, Open and Show in folder.
 

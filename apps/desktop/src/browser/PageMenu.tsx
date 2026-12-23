@@ -41,6 +41,7 @@ export function PageMenu(props: {
       <Item icon="download" label="Downloads" onClick={() => props.browsing.open("downloads")} />
       <hr />
       <Item icon="file" label="Open file" onClick={() => void props.browsing.openFile()} />
+      <Item icon="key" label="Cookies from Chrome" onClick={() => props.browsing.fromChrome()} />
       <Item icon="cookie" label="Clear cookies" onClick={() => props.browsing.ask({ kind: "cookies", site: site() })} />
       <Item
         icon="code"

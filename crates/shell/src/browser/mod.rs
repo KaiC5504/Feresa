@@ -5,6 +5,7 @@ pub mod claude;
 pub mod cookies;
 pub mod downloads;
 pub mod fetch;
+pub mod from_chrome;
 pub mod keys;
 pub mod permissions;
 pub mod sign_ins;

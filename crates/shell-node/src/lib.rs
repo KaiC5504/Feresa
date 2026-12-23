@@ -7,6 +7,7 @@
 mod claude;
 mod downloads;
 mod files;
+mod from_chrome;
 mod pages;
 mod program;
 mod signins;

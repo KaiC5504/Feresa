@@ -26,7 +26,7 @@ const native = nativeAs<Native>();
 const started = native.startedAs(process.argv);
 const INSTALL_DIR = "--install-dir=";
 /** Where Feresa's own programs are. Only the installed `feresa.exe`, which starts this one, says it. */
-const installDir = process.argv.find((arg) => arg.startsWith(INSTALL_DIR))?.slice(INSTALL_DIR.length);
+export const installDir = process.argv.find((arg) => arg.startsWith(INSTALL_DIR))?.slice(INSTALL_DIR.length);
 
 const exe = process.platform === "win32" ? ".exe" : "";
 export const coreExe = process.env.FERESA_CORE_EXE || join(installDir ?? dirname(process.execPath), `feresa-core${exe}`);
