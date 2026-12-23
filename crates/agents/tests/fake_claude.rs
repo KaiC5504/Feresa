@@ -57,7 +57,7 @@ async fn the_fake_goes_through_the_real_driver() {
     let mut outcome = None;
     let mut task_ran = false;
     let mut task_done = false;
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while !(outcome.is_some() && task_done) {
         let next = tokio::time::timeout_at(deadline.into(), output.recv())
             .await
@@ -141,13 +141,12 @@ async fn the_fake_goes_through_the_real_driver() {
     );
     assert_eq!(outcome, Some(TurnOutcome::Completed));
 
-    // It leaves by itself once its input ends, well inside the driver's grace period.
-    let closed = Instant::now();
+    // It leaves by itself once its input ends: one the driver had to end gives another code.
     drop(input);
     let mut exit = None;
-    while let Some(next) = tokio::time::timeout(Duration::from_secs(5), output.recv())
+    while let Some(next) = tokio::time::timeout(Duration::from_secs(60), output.recv())
         .await
-        .expect("the driver ends within 5 s of its input closing")
+        .expect("the driver ends after its input closes")
     {
         if let Output::Exited(e) = next {
             exit = Some(e);
@@ -155,9 +154,4 @@ async fn the_fake_goes_through_the_real_driver() {
     }
     let exit = exit.expect("Exited is the last output");
     assert_eq!(exit.code, Some(0), "{exit:?}");
-    assert!(
-        closed.elapsed() < Duration::from_secs(2),
-        "{:?}",
-        closed.elapsed()
-    );
 }

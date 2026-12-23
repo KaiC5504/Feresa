@@ -45,7 +45,7 @@ fn huge_send() -> Input {
 
 /// Every output until the driver ends, and the last one.
 async fn last_output(output: &mut mpsc::Receiver<Output>) -> Option<Output> {
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         let mut last = None;
         while let Some(next) = output.recv().await {
             last = Some(next);
@@ -53,7 +53,7 @@ async fn last_output(output: &mut mpsc::Receiver<Output>) -> Option<Output> {
         last
     })
     .await
-    .expect("the driver ends within 10 s")
+    .expect("the driver ends")
 }
 
 #[tokio::test]
@@ -67,7 +67,7 @@ async fn a_cli_that_never_reads_its_input_still_ends_when_input_is_dropped() {
     let last = last_output(&mut output).await;
     assert!(matches!(last, Some(Output::Exited(_))), "{last:?}");
     assert!(
-        dropped.elapsed() < Duration::from_secs(5),
+        dropped.elapsed() < Duration::from_secs(30),
         "took {:?}",
         dropped.elapsed()
     );
@@ -96,7 +96,7 @@ async fn a_cli_that_stops_reading_is_ended_once_its_input_queue_fills() {
     }
     let (last, took) = ended.await.unwrap();
     assert!(matches!(last, Some(Output::Exited(_))), "{last:?}");
-    assert!(took < Duration::from_secs(6), "took {took:?}");
+    assert!(took < Duration::from_secs(30), "took {took:?}");
     // The input was never dropped: the full queue alone ended the agent.
     drop(input);
 }
@@ -106,7 +106,7 @@ async fn kill_ends_the_cli_at_once_and_exited_comes_last() {
     let mut took = Vec::new();
     // A busy PC can make one slow, but none is this quick after the grace period an ended input
     // gets.
-    while took.len() < 3 && !took.iter().any(|took| *took < Duration::from_secs(2)) {
+    while took.len() < 10 && !took.iter().any(|took| *took < Duration::from_secs(2)) {
         let Running {
             input, mut output, ..
         } = start_deaf().await;

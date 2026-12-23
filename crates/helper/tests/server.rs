@@ -26,7 +26,7 @@ use windows_sys::Win32::System::Threading::{
     PROCESS_SYNCHRONIZE, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
 };
 
-const WAIT: Duration = Duration::from_secs(20);
+const WAIT: Duration = Duration::from_secs(60);
 const CHILD: &str = env!("CARGO_BIN_EXE_helper-test-child");
 const HELPER: &str = env!("CARGO_BIN_EXE_feresa-helper");
 

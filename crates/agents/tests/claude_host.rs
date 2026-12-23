@@ -17,7 +17,7 @@ use feresa_protocol::{
 use tokio::sync::mpsc;
 
 const FAKE: &str = env!("CARGO_BIN_EXE_feresa-fake-claude");
-const WAIT: Duration = Duration::from_secs(20);
+const WAIT: Duration = Duration::from_secs(60);
 
 struct Setup {
     host: Arc<LocalHost>,

@@ -44,7 +44,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 use common::fake_claude;
 
 /// A shell loads the owner's profile, which can take a few seconds.
-const TIMEOUT: Duration = Duration::from_secs(30);
+const TIMEOUT: Duration = Duration::from_secs(60);
 
 fn moving() -> SessionPlace {
     SessionPlace::Moving {

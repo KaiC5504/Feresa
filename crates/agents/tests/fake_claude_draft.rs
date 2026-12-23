@@ -49,7 +49,7 @@ async fn turn(text: &str) -> ThreadState {
         .unwrap();
 
     let mut state = ThreadState::new();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     let outcome = loop {
         let next = tokio::time::timeout_at(deadline.into(), output.recv())
             .await

@@ -36,7 +36,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 use common::fake_claude;
 
-const TIMEOUT: Duration = Duration::from_secs(20);
+const TIMEOUT: Duration = Duration::from_secs(60);
 const UPDATED: &str =
     "Feresa was updated in the middle of an answer. Starting Claude again to carry on.";
 

@@ -32,7 +32,7 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 
 use crate::tools::Server;
 
-const TIMEOUT: Duration = Duration::from_secs(20);
+const TIMEOUT: Duration = Duration::from_secs(60);
 const INSTRUCTIONS: &str = include_str!("../src/guides/instructions.md");
 /// Claude Code cuts a server's instructions off after this many characters.
 const INSTRUCTIONS_KEPT: usize = 2048;

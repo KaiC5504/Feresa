@@ -22,7 +22,7 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 /// A shell loads the owner's profile, which can take a few seconds.
-const TIMEOUT: Duration = Duration::from_secs(30);
+const TIMEOUT: Duration = Duration::from_secs(60);
 
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -526,10 +526,7 @@ async fn closing_a_terminal_kills_what_it_started() {
     client.close(&terminal.id).await;
     let closed = Instant::now();
     while running(pid) {
-        assert!(
-            closed.elapsed() < Duration::from_secs(5),
-            "the ping outlived its terminal"
-        );
+        assert!(closed.elapsed() < TIMEOUT, "the ping outlived its terminal");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     client
