@@ -1,0 +1,83 @@
+import FeresaLink
+import SwiftUI
+
+/// What only the PC decides, to read here in full.
+struct PcCardView: View {
+    let card: PcCard
+    @State private var open = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                if card.kind == .safeToRemove { Image(systemName: "checkmark").type(15, .semibold).accessibilityHidden(true) }
+                Text(isIssue ? card.title : card.label).type(17, .semibold)
+            }
+            .accessibilityAddTraits(.isHeader)
+            if let under { Text(under).type(15.5).foregroundStyle(Color.text2).padding(.top, 6) }
+            if !card.text.isEmpty { words.padding(.top, 6) }
+            if !lines.isEmpty { list.padding(.top, card.kind == .folders ? 12 : 8) }
+            if !card.note.isEmpty {
+                Rectangle().fill(Color.hair).frame(height: 1).padding(.vertical, 12)
+                Text(card.note).type(14.5).foregroundStyle(Color.text3)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .surface(line: .hair2)
+    }
+
+    private var isIssue: Bool { card.kind == .draftIssue && !card.title.isEmpty }
+
+    private var under: String? {
+        switch card.kind {
+        case .draftIssue: ([isIssue ? card.label : nil] + card.lines).compactMap(\.self).joined(separator: ", ")
+        // Its lines name each issue.
+        case .issueBatch: nil
+        default: card.title.isEmpty ? nil : card.title
+        }
+    }
+
+    private var lines: [String] { card.kind == .draftIssue ? [] : card.lines }
+
+    @ViewBuilder private var words: some View {
+        if card.kind != .draftIssue {
+            MarkdownText(text: card.text).foregroundStyle(Color.text2)
+        } else if open {
+            VStack(alignment: .leading, spacing: 4) {
+                MarkdownText(text: card.text)
+                Button("Show less") { withAnimation(.glide) { open = false } }.buttonStyle(LineButton())
+            }
+        } else {
+            Button { withAnimation(.glide) { open = true } } label: {
+                Text(plain).type(15.5).foregroundStyle(Color.text3).lineLimit(3).multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Shows the whole draft")
+        }
+    }
+
+    /// Without its marks, as the first lines of a list or a heading would otherwise be read out as signs.
+    private var plain: String {
+        MarkdownBlock.read(String(card.text.prefix(600))).map { String($0.text.characters) }.joined(separator: " ")
+    }
+
+    @ViewBuilder private var list: some View {
+        if card.kind == .folders {
+            CommandText(text: lines.joined(separator: "\n"))
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Image(systemName: card.kind == .safeToRemove ? "checkmark" : "circle")
+                            .type(12, .medium)
+                            .foregroundStyle(Color.text3)
+                            .accessibilityHidden(true)
+                        Text(line).type(15.5).foregroundStyle(Color.text2)
+                    }
+                }
+            }
+        }
+    }
+}

@@ -221,6 +221,8 @@ enum Page: Hashable {
         var picked: [Int: [String]] = [:]
         var typed: [Int: String] = [:]
         var feedback = ""
+        /// The question that shows, of several.
+        var at = 0
     }
 
     @discardableResult
@@ -248,6 +250,7 @@ enum Page: Hashable {
         do {
             outcome = .answered(try await phone.answer(threadId: thread, itemId: item, answer: answer, withinMs: 15_000))
             drafts[item] = nil
+            feel()
         } catch PhoneError.OutOfReach {
             outcome = .kept
         } catch {

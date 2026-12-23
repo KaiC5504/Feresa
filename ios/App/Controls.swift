@@ -25,6 +25,32 @@ extension View {
     }
 }
 
+extension View {
+    /// Copied whole with a press and hold.
+    func copies(_ text: String, as name: String = "Copy", radius: CGFloat = 12) -> some View {
+        contentShape(.contextMenuPreview, .rect(cornerRadius: radius, style: .continuous))
+            .contextMenu { Button(name, systemImage: "doc.on.doc") { UIPasteboard.general.string = text } }
+    }
+
+    /// Text that scrolls up melts into the page under the title.
+    func fadesUnderTitle() -> some View {
+        scrollEdgeEffectHidden(true, for: .top)
+            .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
+            .overlay(alignment: .top) {
+                Color.clear.frame(height: 22)
+                    .background {
+                        VStack(spacing: 0) {
+                            Color.page
+                            LinearGradient(colors: [.page, .page.opacity(0)], startPoint: .top, endPoint: .bottom)
+                                .frame(height: 22)
+                        }
+                        .ignoresSafeArea(edges: .top)
+                    }
+                    .allowsHitTesting(false)
+            }
+    }
+}
+
 struct PillButton: ButtonStyle {
     var main = false
     @Environment(\.isEnabled) private var enabled

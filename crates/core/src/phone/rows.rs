@@ -27,6 +27,8 @@ pub(super) struct Place {
     pub runs: SessionPlace,
     /// The issue drafts its chat shows, as they stand now.
     pub drafts: Vec<IssueDraft>,
+    /// What the project's open issues are called, as far as this PC knows.
+    pub issue_titles: Vec<(u32, String)>,
 }
 
 /// The rows of `items`, oldest first. Steps a sub-agent took are its own business, but what it
@@ -150,13 +152,23 @@ fn pc_card(body: &ItemBody, place: &Place) -> Option<PcCard> {
             let numbers: Vec<String> = issues.iter().map(|n| format!("#{n}")).collect();
             let note = "Start it on your PC".into();
             let title = numbers.join(", ");
+            let called = |n: &u64| {
+                place
+                    .issue_titles
+                    .iter()
+                    .find(|(known, _)| u64::from(*known) == *n)
+            };
+            let lines = issues.iter().map(|n| match called(n) {
+                Some((_, title)) => format!("#{n} {title}"),
+                None => format!("#{n}"),
+            });
             let kind = PcCardKind::IssueBatch;
             (
                 kind,
                 "Issues for one session",
                 title,
                 reason.clone(),
-                Vec::new(),
+                lines.collect(),
                 note,
             )
         }

@@ -154,7 +154,7 @@ private struct StopButton: View {
             Button(stopping ? "Stopping…" : "Stop") {
                 stopping = true
                 Task {
-                    await model.act(thread) { try await $0.stop(threadId: thread) }
+                    await model.stop(thread)
                     stopping = false
                 }
             }

@@ -48,6 +48,7 @@ pub(super) fn place_of(thread: &Thread, session: &Session, project: Option<&Proj
             .unwrap_or_default(),
         runs: session.place.clone(),
         drafts: Vec::new(),
+        issue_titles: Vec::new(),
     }
 }
 
@@ -88,9 +89,11 @@ impl Chat {
             chats,
             plan,
             drafts,
+            issue_titles,
         } = opened;
         let mut place = place_of(&snapshot.thread, &session, project.as_ref());
         place.drafts = drafts;
+        place.issue_titles = issue_titles;
         let ThreadSnapshot {
             thread,
             seq,

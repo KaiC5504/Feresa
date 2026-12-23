@@ -12,8 +12,8 @@ struct MarkdownText: View {
         }
         .type(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .textSelection(.enabled)
         .tint(Color.frost)
+        .copies(text)
     }
 }
 
@@ -138,7 +138,7 @@ private struct BlockView: View {
                 .accessibilityAddTraits(.isHeader)
         case .code:
             ScrollView(.horizontal) {
-                Text(String(block.text.characters).trimmingCharacters(in: .newlines))
+                Text(code)
                     .type(13.5, .regular, .monospaced)
                     .foregroundStyle(Color(hex: 0xdddddd))
                     .padding(12)
@@ -146,6 +146,7 @@ private struct BlockView: View {
             .scrollIndicators(.hidden)
             .background(Color.well, in: .rect(cornerRadius: 12, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.hair))
+            .copies(code, as: "Copy code")
         case .rule: Rectangle().fill(Color.hair2).frame(height: 1).padding(.vertical, 4)
         case .item(let marker):
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -155,6 +156,8 @@ private struct BlockView: View {
         case .table(let rows): TableView(rows: rows)
         }
     }
+
+    private var code: String { String(block.text.characters).trimmingCharacters(in: .newlines) }
 
     private var styled: AttributedString {
         var text = block.text

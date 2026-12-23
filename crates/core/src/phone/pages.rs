@@ -14,6 +14,7 @@ use super::chat;
 use super::rows::{self, Place};
 use crate::Core;
 use crate::events::Conn;
+use crate::github;
 use crate::router::{internal, not_found};
 use crate::store::{drafts, items, projects, sessions, threads};
 
@@ -32,6 +33,7 @@ pub(super) struct Opened {
     /// The latest list of steps, which can be older than the page.
     pub plan: Vec<TodoEntry>,
     pub drafts: Vec<IssueDraft>,
+    pub issue_titles: Vec<(u32, String)>,
 }
 
 /// Opens a chat for `conn`, which hears of its events from then on. Asked for when this returns.
@@ -59,6 +61,7 @@ pub(super) fn open(
         }
         let (session, project) = placed(&core, snapshot.thread.session_id.clone()).await?;
         let (session_id, thread_id) = (session.id.clone(), snapshot.thread.id.clone());
+        let project_id = session.project_id.clone();
         let known = plan_in(&snapshot.items).map(<[TodoEntry]>::to_vec);
         let drafts = draft_ids(&snapshot.items);
         let more = core.store.call(move |db| {
@@ -82,6 +85,7 @@ pub(super) fn open(
             chats,
             plan,
             drafts,
+            issue_titles: github::known_titles(&core, &project_id).await,
         })
     }
 }
@@ -119,6 +123,7 @@ pub(super) fn older(
         let ids = draft_ids(&items);
         let drafts = core.store.call(move |db| read_drafts(db, &ids));
         place.drafts = drafts.await.map_err(internal)?;
+        place.issue_titles = github::known_titles(&core, &session.project_id).await;
         Ok(chat::page(&thread, &place, start, items).0)
     }
 }

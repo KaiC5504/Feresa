@@ -4,15 +4,21 @@ import SwiftUI
 /// Sorted by what wants the owner. One flat list, so a session that changes group moves there.
 struct HomePage: View {
     @Environment(Model.self) private var model
+    @State private var allQuiet = false
+    private static let quietShown = 8
 
     private enum Entry: Identifiable {
         case title(String, count: Int)
+        case project(String)
         case session(HomeSession)
+        case fold(hidden: Int)
 
         var id: String {
             switch self {
             case .title(let text, _): "title " + text
+            case .project(let name): "project " + name
             case .session(let session): session.sessionId
+            case .fold: "fold"
             }
         }
     }
@@ -23,8 +29,21 @@ struct HomePage: View {
         ]
         return groups.flatMap { group, title -> [Entry] in
             let sessions = model.home.sessions.filter { $0.group == group }
-            return sessions.isEmpty ? [] : [.title(title, count: sessions.count)] + sessions.map(Entry.session)
+            if sessions.isEmpty { return [] }
+            let rows = group == .quiet ? quiet(sessions) : sessions.map(Entry.session)
+            return [.title(title, count: sessions.count)] + rows
         }
+    }
+
+    /// The newest ones under their projects, the project of the newest first.
+    private func quiet(_ sessions: [HomeSession]) -> [Entry] {
+        let shown = allQuiet ? sessions : Array(sessions.prefix(Self.quietShown))
+        var projects: [String] = []
+        for session in shown where !projects.contains(session.project) { projects.append(session.project) }
+        let rows = projects.flatMap { name -> [Entry] in
+            [.project(name)] + shown.filter { $0.project == name }.map(Entry.session)
+        }
+        return sessions.count > Self.quietShown ? rows + [.fold(hidden: sessions.count - shown.count)] : rows
     }
 
     var body: some View {
@@ -38,6 +57,15 @@ struct HomePage: View {
                     case .title(let text, let count):
                         SectionTitle(text: text, count: text == "Working" ? count : 0)
                             .padding(.init(top: 20, leading: 20, bottom: 6, trailing: 20))
+                    case .project(let name):
+                        Text(name).type(14, .medium).foregroundStyle(Color.text3)
+                            .accessibilityAddTraits(.isHeader)
+                            .padding(.init(top: 10, leading: 22, bottom: 0, trailing: 22))
+                    case .fold(let hidden):
+                        Button(hidden > 0 ? "Show \(hidden) more" : "Show fewer") {
+                            withAnimation(.glide) { allQuiet.toggle() }
+                        }
+                        .buttonStyle(QuietButton())
                     case .session(let session):
                         SessionEntry(session: session)
                             .transition(.scale(scale: 0.9).combined(with: .opacity))
@@ -116,7 +144,12 @@ private struct SessionEntry: View {
         switch session.group {
         case .needsYou:
             VStack(alignment: .leading, spacing: 0) {
-                Button(action: openChat) { head(detail: session.project) }.buttonStyle(SurfaceButton())
+                Button(action: openChat) { VStack(alignment: .leading, spacing: 4) {
+                        head
+                        PlaceLine(session: session)
+                    }
+                }
+                .buttonStyle(SurfaceButton())
                 ForEach(session.asks.filter { $0.state == .pending || model.answering[$0.itemId] != nil }, id: \.itemId) {
                     HomeAsk(ask: $0)
                 }
@@ -127,10 +160,11 @@ private struct SessionEntry: View {
         case .working:
             Button(action: openChat) {
                 VStack(alignment: .leading, spacing: 6) {
-                    head(detail: session.project)
+                    head
                     if let line = session.line {
                         Text(line).type(14.5).foregroundStyle(Color.text3).lineLimit(1)
                     }
+                    PlaceLine(session: session)
                 }
                 .padding(16)
                 .surface()
@@ -140,14 +174,12 @@ private struct SessionEntry: View {
         case .unread, .quiet:
             Button(action: openChat) {
                 HStack(spacing: 13) {
-                    StatusMark(kind: session.mark.kind)
+                    mark
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(session.title).type(17, .medium)
-                        Text(session.group == .unread ? session.line ?? session.project : session.project)
-                            .type(14)
-                            .foregroundStyle(Color.text3)
+                        TitleLine(session: session, weight: .medium)
+                        // Quiet ones stand under their project's name.
+                        PlaceLine(session: session, withProject: session.group == .unread)
                     }
-                    .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     Ago(ms: session.atMs)
                         .type(14)
@@ -164,21 +196,107 @@ private struct SessionEntry: View {
         }
     }
 
-    private func head(detail: String) -> some View {
+    private var head: some View {
         HStack(spacing: 11) {
-            StatusMark(kind: session.mark.kind)
-            Text(session.title).type(17, .semibold).lineLimit(1)
+            mark
+            TitleLine(session: session, weight: .semibold)
             Spacer(minLength: 0)
-            HStack(spacing: 0) {
-                Text(detail).lineLimit(1)
-                if session.group == .working { Text(", "); Ago(ms: session.atMs) }
+            Ago(ms: session.atMs).type(14).foregroundStyle(Color.text3)
+        }
+    }
+
+    @ViewBuilder private var mark: some View {
+        if session.movedTo != nil {
+            Image(systemName: "laptopcomputer").type(14).foregroundStyle(Color.text3).frame(width: 20, height: 20)
+                .accessibilityHidden(true)
+        } else {
+            StatusMark(kind: session.mark.kind)
+        }
+    }
+
+    private func openChat() { model.path.append(.chat(thread: session.threadId)) }
+}
+
+/// A session's title and the issues it was started from.
+private struct TitleLine: View {
+    let session: HomeSession
+    let weight: Font.Weight
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 7) {
+            Text(session.title).type(17, weight)
+            if let first = session.issues.first {
+                Text(session.issues.count > 1 ? "#\(first) +\(session.issues.count - 1)" : "#\(first)")
+                    .type(14.5)
+                    .foregroundStyle(Color.text3)
+                    .fixedSize()
+                    .accessibilityLabel(session.issues.map { "issue \($0)" }.joined(separator: ", "))
+            }
+        }
+        .lineLimit(1)
+    }
+}
+
+/// Where a session works, and how its pull request goes.
+private struct PlaceLine: View {
+    let session: HomeSession
+    var withProject = true
+
+    var body: some View {
+        if !place.isEmpty || session.pull != nil {
+            HStack(spacing: 8) {
+                if !place.isEmpty { Text(place).lineLimit(1).truncationMode(.middle) }
+                if let pull = session.pull { PullBadge(pull: pull) }
             }
             .type(14)
             .foregroundStyle(Color.text3)
         }
     }
 
-    private func openChat() { model.path.append(.chat(thread: session.threadId)) }
+    private var place: String {
+        let at = session.movedTo.map { "Moved to \($0)" } ?? session.branch
+        return [withProject ? session.project : nil, at].compactMap(\.self).joined(separator: ", ")
+    }
+}
+
+private struct PullBadge: View {
+    let pull: PullMark
+    @Environment(\.accessibilityReduceMotion) private var still
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: "arrow.triangle.pull")
+                .type(12, .medium)
+                .symbolEffect(.pulse, options: .repeating, isActive: pull.state == .checking && !still)
+            Text("#\(pull.number)").monospacedDigit()
+        }
+        .type(13.5)
+        .foregroundStyle(color)
+        .fixedSize()
+        .accessibilityElement()
+        .accessibilityLabel("Pull request \(pull.number), \(words)")
+    }
+
+    private var color: Color {
+        switch pull.state {
+        case .checking: .frost
+        case .passed: .text1
+        case .failed: .failed
+        case .merged: .merged
+        case .open, .closed: .text3
+        }
+    }
+
+    private var words: String {
+        switch pull.state {
+        case .checking: "checks running"
+        case .passed: "checks passed"
+        case .failed: "checks failed"
+        case .merged: "merged"
+        case .closed: "closed"
+        case .open: "open"
+        }
+    }
 }
 
 /// What waits, on Home: a permission is answered here, a question or a plan on its own page.

@@ -83,7 +83,7 @@ struct MessageBox: View {
     private func stop() {
         stopping = true
         Task {
-            await model.act(thread) { try await $0.stop(threadId: thread) }
+            await model.stop(thread)
             stopping = false
         }
     }
@@ -196,9 +196,9 @@ struct Bubble: View {
         Text(text)
             .type(16)
             .foregroundStyle(Color.text1)
-            .textSelection(.enabled)
             .padding(.horizontal, 15)
             .padding(.vertical, 10)
             .background(Color.raised, in: .rect(cornerRadius: 20, style: .continuous))
+            .copies(text, radius: 20)
     }
 }

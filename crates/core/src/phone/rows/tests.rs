@@ -53,6 +53,7 @@ fn place() -> Place {
         project: "app".into(),
         runs: SessionPlace::Here,
         drafts: Vec::new(),
+        issue_titles: Vec::new(),
     }
 }
 
@@ -293,6 +294,25 @@ fn a_finish_check_is_named_by_what_it_found() {
     );
     assert_eq!(named(StepStatus::Failed), "Not safe to remove yet");
     assert_eq!(named(StepStatus::Done), "Safe to remove");
+}
+
+#[test]
+fn a_batch_names_its_issues_as_far_as_they_are_known() {
+    let place = Place {
+        issue_titles: vec![(7, "Uploads vanish".into()), (8, "Another".into())],
+        ..place()
+    };
+    let body = ItemBody::IssueBatch {
+        issues: vec![7, 9],
+        reason: "Both touch the queue.".into(),
+        status: StepStatus::Done,
+    };
+    let row = rows(&[item("b", body)], &place).remove(0);
+    let RowBody::Card { card } = row.body else {
+        panic!("it is a card");
+    };
+    assert_eq!(card.lines, ["#7 Uploads vanish", "#9"]);
+    assert_eq!(row.title, "Issues for one session: #7, #9");
 }
 
 #[test]

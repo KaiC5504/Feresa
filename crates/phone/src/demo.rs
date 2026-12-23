@@ -4,8 +4,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use feresa_phone_protocol::{
     About, Ask, AskKind, AskState, ChangedFile, ChatLink, ChatPage, Choice, ContextUse, Diff,
-    DiffLine, FileChange, Group, HomeSession, Hunk, Limit, LineKind, Mark, ModelChoice, PlanState,
-    PlanStep, Prompt, PromptOption, Row, RowBody, RunningTask, Step, StepState, TaskKind,
+    DiffLine, FileChange, Group, HomeSession, Hunk, Limit, LineKind, Mark, ModelChoice, PcCard,
+    PcCardKind, PlanState, PlanStep, Prompt, PromptOption, PullMark, PullState, Row, RowBody,
+    RunningTask, Step, StepState, TaskKind,
     card::{self, Card},
 };
 
@@ -25,21 +26,21 @@ pub struct Demo {
     pub waiting: Vec<WaitingMessage>,
 }
 
-/// `needs_you`, `working`, `quiet`, `away`, `chat`, `question`, `plan` or `unsent`; anything else is as
-/// `needs_you`.
+/// `needs_you`, `working`, `quiet`, `away`, `chat`, `question`, `plan`, `unsent` or `cards`; anything else is
+/// as `needs_you`.
 #[uniffi::export]
 pub fn demo(scene: String) -> Demo {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_millis() as i64);
     let waiting = match scene.as_str() {
-        "working" | "quiet" | "unsent" => None,
+        "working" | "quiet" | "unsent" | "cards" => None,
         "question" => Some(question(now)),
         "plan" => Some(plan(now)),
         _ => Some(permission(now)),
     };
     let mut sessions = match scene.as_str() {
-        "quiet" => at_rest(now),
+        "quiet" | "cards" => at_rest(now),
         "working" | "unsent" => [at_work(now), at_rest(now)].concat(),
         _ => [also_waiting(now), at_work(now), at_rest(now)].concat(),
     };
@@ -61,6 +62,7 @@ pub fn demo(scene: String) -> Demo {
     };
     let chat = match (&waiting, scene.as_str()) {
         (None, "quiet") => page(Mark::Finished, finished(now)),
+        (None, "cards") => page(Mark::Finished, cards(now)),
         (None, _) => page(Mark::Running, running(now)),
         (Some(ask), _) => {
             let mut rows = before_the_ask(now);
@@ -216,13 +218,18 @@ fn also_waiting(now: i64) -> Vec<HomeSession> {
 
 fn at_work(now: i64) -> Vec<HomeSession> {
     vec![
-        session(
-            "search",
-            ("Faster search", "Lighthouse"),
-            Group::Working,
-            Some("Editing index.rs"),
-            now - MINUTE / 4,
-        ),
+        HomeSession {
+            branch: Some("issue-33".into()),
+            issues: vec![33],
+            pull: pull(41, PullState::Checking),
+            ..session(
+                "search",
+                ("Faster search", "Lighthouse"),
+                Group::Working,
+                Some("Editing index.rs"),
+                now - MINUTE / 4,
+            )
+        },
         session(
             "icons",
             ("New icon set", "Harbor"),
@@ -234,16 +241,23 @@ fn at_work(now: i64) -> Vec<HomeSession> {
 }
 
 fn at_rest(now: i64) -> Vec<HomeSession> {
-    vec![
-        session(
-            "crash",
-            ("Crash when a folder is empty", "Lighthouse"),
-            Group::Unread,
-            Some("Finished: the empty folder now shows a hint"),
-            now - 26 * MINUTE,
-        ),
+    let mut sessions = vec![
+        HomeSession {
+            branch: Some("issue-4".into()),
+            issues: vec![4],
+            pull: pull(38, PullState::Merged),
+            ..session(
+                "crash",
+                ("Crash when a folder is empty", "Lighthouse"),
+                Group::Unread,
+                Some("Finished: the empty folder now shows a hint"),
+                now - 26 * MINUTE,
+            )
+        },
         HomeSession {
             mark: Mark::Failed,
+            branch: Some("release-notes".into()),
+            pull: pull(12, PullState::Failed),
             ..session(
                 "release",
                 ("Release notes", "Harbor"),
@@ -252,19 +266,128 @@ fn at_rest(now: i64) -> Vec<HomeSession> {
                 now - 2 * HOUR,
             )
         },
-        session(
-            "readme",
-            ("Shorter readme", "Lighthouse"),
-            Group::Quiet,
-            Some("Finished"),
-            now - 5 * HOUR,
-        ),
-        session(
-            "fonts",
-            ("Try another font", "Harbor"),
+        HomeSession {
+            branch: Some("issues-96-97-99".into()),
+            issues: vec![96, 97, 99],
+            pull: pull(36, PullState::Passed),
+            ..session(
+                "readme",
+                ("Shorter readme", "Lighthouse"),
+                Group::Quiet,
+                Some("Finished"),
+                now - 5 * HOUR,
+            )
+        },
+        HomeSession {
+            moved_to: Some("Laptop".into()),
+            ..session(
+                "fonts",
+                ("Try another font", "Harbor"),
+                Group::Quiet,
+                None,
+                now - 28 * HOUR,
+            )
+        },
+    ];
+    let more = [
+        "Sort the tide table",
+        "Offline maps",
+        "Dark icons",
+        "Names of the piers",
+        "Faster start",
+        "Export as CSV",
+        "Old logs",
+        "Moon phases",
+        "First sketch",
+    ];
+    sessions.extend(more.iter().zip(2..).map(|(title, days)| HomeSession {
+        branch: Some("main".into()),
+        ..session(
+            title,
+            (
+                title,
+                if days % 3 == 0 {
+                    "Lighthouse"
+                } else {
+                    "Harbor"
+                },
+            ),
             Group::Quiet,
             None,
-            now - 28 * HOUR,
+            now - days * 24 * HOUR,
+        )
+    }));
+    sessions
+}
+
+fn pull(number: u32, state: PullState) -> Option<PullMark> {
+    Some(PullMark { number, state })
+}
+
+fn cards(now: i64) -> Vec<Row> {
+    let lines = |lines: &[&str]| lines.iter().map(|line| (*line).to_owned()).collect();
+    let card = |id: &str, kind, label: &str, title: &str, text: &str, of: &[&str], note: &str| {
+        let card = PcCard {
+            kind,
+            label: label.into(),
+            title: title.into(),
+            text: text.into(),
+            lines: lines(of),
+            note: note.into(),
+        };
+        row(id, now - MINUTE, label, RowBody::Card { card })
+    };
+    vec![
+        reply(
+            "two",
+            now - 2 * MINUTE,
+            "Fixed. I found one more thing on the way:",
+            false,
+        ),
+        card(
+            "draft",
+            PcCardKind::DraftIssue,
+            "Draft issue",
+            "Rows jump when a file is held",
+            "Holding a row while an upload finishes moves the list under the finger.\n\n\
+             ## Steps\n\n1. Start two uploads\n2. Press and hold the second one\n\n\
+             The first one finishes, and the held row moves up.",
+            &["bug"],
+            "Edit and post it on your PC",
+        ),
+        card(
+            "batch",
+            PcCardKind::IssueBatch,
+            "Issues for one session",
+            "#96, #97, #99",
+            "All three touch the order of the list.",
+            &[
+                "#96 Pinned files keep their order",
+                "#97 Folded folders show one mark",
+                "#99 Rows slide to their place",
+            ],
+            "Start it on your PC",
+        ),
+        card(
+            "safe",
+            PcCardKind::SafeToRemove,
+            "Safe to remove",
+            "",
+            "The list keeps its order while a row is held.",
+            &[
+                "All work is committed and merged into main",
+                "2 extra worktrees removed, 9.1 GB freed",
+            ],
+            "Delete the session on your PC",
+        ),
+        card(
+            "folders",
+            PcCardKind::Folders,
+            "Asks to delete folders",
+            "",
+            "",
+            &["D:\\Builds\\old-target", "D:\\Builds\\tmp-116"],
+            "Only your PC deletes them",
         ),
     ]
 }

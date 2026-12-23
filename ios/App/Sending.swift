@@ -53,6 +53,7 @@ extension Model {
             do {
                 try await phone.send(
                     threadId: thread, text: mine.text, pictures: mine.photos.map(\.picture), withinMs: 25_000)
+                feel()
             } catch PhoneError.OutOfReach {
                 if !isInFront {
                     await note(
@@ -92,10 +93,26 @@ extension Model {
     }
 
     /// Asks the PC once; what it says against it shows over the message box.
-    func act(_ thread: String, _ work: (Phone) async throws -> Void) async {
-        guard let phone else { return }
+    @discardableResult
+    func act(_ thread: String, _ work: (Phone) async throws -> Void) async -> Bool {
+        guard let phone else { return false }
         chatTrouble[thread] = nil
-        do { try await work(phone) } catch { chatTrouble[thread] = error.localizedDescription }
+        do {
+            try await work(phone)
+            return true
+        } catch {
+            chatTrouble[thread] = error.localizedDescription
+            return false
+        }
+    }
+
+    func stop(_ thread: String) async {
+        if await act(thread, { try await $0.stop(threadId: thread) }) { feel() }
+    }
+
+    /// A small tap in the hand: the PC has it.
+    func feel() {
+        if isInFront { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
     }
 
     func changes(_ thread: String) async throws -> [ChangedFile] {

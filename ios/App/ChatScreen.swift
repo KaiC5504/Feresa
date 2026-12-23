@@ -6,6 +6,8 @@ struct ChatScreen: View {
     @Environment(Model.self) private var model
     @State private var trouble: String?
     @State private var sheet = false
+    @State private var place = ScrollPosition()
+    @State private var scrolledUp = false
 
     var body: some View {
         @Bindable var model = model
@@ -38,7 +40,22 @@ struct ChatScreen: View {
             }
         }
         .defaultScrollAnchor(page == nil ? .top : .bottom)
+        .scrollPosition($place)
+        .onScrollGeometryChange(for: Bool.self) {
+            $0.contentSize.height + $0.contentInsets.bottom - $0.contentOffset.y - $0.containerSize.height > 500
+        } action: { _, up in withAnimation(.pop) { scrolledUp = up } }
+        .onChange(of: model.waiting[thread]?.count ?? 0) { was, now in if now > was { toNewest() } }
         .background(Color.page)
+        .fadesUnderTitle()
+        .overlay(alignment: .bottom) {
+            if scrolledUp {
+                Button("Newest message", systemImage: "arrow.down") { toNewest() }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(RoundButton())
+                    .padding(.bottom, 8)
+                    .transition(.scale(scale: 0.6).combined(with: .opacity))
+            }
+        }
         .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if let page { MessageBox(thread: thread, canStop: page.about?.canStop ?? false) }
@@ -60,6 +77,8 @@ struct ChatScreen: View {
         .task { trouble = await model.open(thread) }
         .onDisappear { model.close(thread) }
     }
+
+    private func toNewest() { withAnimation(.glide) { place.scrollTo(edge: .bottom) } }
 
     private var linkWords: String? {
         switch model.home.link {
@@ -145,7 +164,8 @@ private struct RowView: View {
             if let answers = ask.answerLine { AnsweredRow(ask: ask, answers: answers) } else { AskCard(ask: ask) }
         case .notice(let text, let error):
             Text(text).type(15).foregroundStyle(error ? Color.failed : .text3)
-        case .card, .unknown: Text(row.title).type(15).foregroundStyle(Color.text3)
+        case .card(let card): PcCardView(card: card)
+        case .unknown: Text(row.title).type(15).foregroundStyle(Color.text3)
         }
     }
 
