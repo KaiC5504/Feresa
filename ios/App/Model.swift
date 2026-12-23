@@ -148,10 +148,18 @@ enum Page: Hashable {
 
     // MARK: Chats
 
-    func chat(_ thread: String) -> ChatPage? { chats[thread] ?? phone?.savedChat(threadId: thread) }
+    func chat(_ thread: String) -> ChatPage? {
+        #if DEBUG
+        if let lateChats { return chats[thread] ?? lateChats.saved(thread) }
+        #endif
+        return chats[thread] ?? phone?.savedChat(threadId: thread)
+    }
 
     /// Nil once it is open, or why it is not.
     func open(_ thread: String) async -> String? {
+        #if DEBUG
+        if let lateChats { return await open(thread, in: lateChats) }
+        #endif
         guard let phone else { return nil }
         do {
             chats[thread] = try await phone.openChat(threadId: thread)
@@ -165,12 +173,28 @@ enum Page: Hashable {
     }
 
     func older(_ thread: String) async {
+        #if DEBUG
+        if let lateChats {
+            guard let page = chats[thread] else { return }
+            let more = await lateChats.older(page)
+            if let now = chats[thread], now.firstItem == page.firstItem {
+                let last = now.rows.suffix(1)
+                chats[thread] = ChatPage(
+                    threadId: more.threadId, sessionId: more.sessionId, title: more.title, project: more.project,
+                    mark: more.mark, firstItem: more.firstItem, rows: more.rows.dropLast() + last)
+            }
+            return
+        }
+        #endif
         if let page = try? await phone?.older(threadId: thread) { chats[thread] = page }
     }
 
     func close(_ thread: String) {
         // The question page and the chat over it are the same chat.
         if shows(thread) { return }
+        #if DEBUG
+        lateChats?.close()
+        #endif
         phone?.closeChat(threadId: thread)
         chats[thread] = nil
     }
@@ -330,6 +354,26 @@ enum Page: Hashable {
     }
 
     #if DEBUG
+    @ObservationIgnored private var lateChats: LateChats?
+
+    func showLateChats() {
+        lateChats = LateChats()
+        home = LateChats.home()
+        paired = true
+    }
+
+    private func open(_ thread: String, in late: LateChats) async -> String? {
+        chats[thread] = await late.open(thread) { grown in
+            guard self.shows(thread), var page = self.chats[thread], let last = grown.rows.last else { return }
+            if grown.rows.count > 1 { return self.chatChanged(grown) }
+            page.rows[page.rows.count - 1] = last
+            self.chatChanged(page)
+        }
+        // The PC has the chat read by now and says so, which Home takes in with an animation.
+        homeChanged(LateChats.home(read: [thread]))
+        return nil
+    }
+
     func show(_ demo: Demo, card: Bool) {
         home = demo.home
         paired = true
