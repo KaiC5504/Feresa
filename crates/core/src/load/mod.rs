@@ -303,7 +303,8 @@ impl LoadMonitor {
                     self.weigh(&source, &sample).await;
                     // Before a limit is passed too, so the answer is there by then.
                     let over = sample.cpu >= limits::OVER || sample.ram() >= limits::OVER;
-                    if over && asked.is_none_or(|at| at.elapsed() >= DEVICES_EVERY) {
+                    let due = asked.is_none_or(|at| at.elapsed() >= DEVICES_EVERY);
+                    if over && due && !self.state().working.is_empty() {
                         asked = Some(Instant::now());
                         asking.abort_all();
                         asking.spawn(runs::look_for_room(core.clone()));

@@ -1044,7 +1044,7 @@ fn device_tasks_changed_event() {
         busy.tasks[0].progress.map(|it| it.unit),
         Some(ProgressUnit::Tests)
     );
-    let why = "Exit code 101.".to_owned();
+    let why = "Exit code 101".to_owned();
     assert_eq!(busy.tasks[1].state, DeviceTaskState::Failed { why });
     assert_eq!(tasks.helping, ["PC"]);
 }

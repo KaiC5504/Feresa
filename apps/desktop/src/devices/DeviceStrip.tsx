@@ -51,7 +51,7 @@ function lastWord(task: DeviceTask): string {
     case "done":
       return `Took ${took(task)}`;
     case "failed":
-      return `${task.state.why} after ${took(task)}`;
+      return /^Exit code -?\d+$/.test(task.state.why) ? `${task.state.why} after ${took(task)}` : task.state.why;
     case "stopped":
       return `Stopped after ${took(task)}`;
   }
@@ -104,13 +104,18 @@ function TinyRings(props: { device: string; load: Load | undefined }) {
 function TaskRow(props: { task: DeviceTask; from: string | undefined; env: DeviceTasksEnv }) {
   const [open, setOpen] = createSignal(false);
   const [problem, setProblem] = createSignal<string>();
+  const [stopping, setStopping] = createSignal(false);
   const dot = () => {
     const now = looks(props.task);
     return now === "sending" ? "running" : now;
   };
   function stop() {
     setProblem();
-    props.env.stop(props.task.id).catch((error: unknown) => setProblem(messageOf(error)));
+    setStopping(true);
+    props.env.stop(props.task.id).catch((error: unknown) => {
+      setStopping(false);
+      setProblem(messageOf(error));
+    });
   }
   return (
     <li class={`strip-task strip-${looks(props.task)}`}>
@@ -132,7 +137,7 @@ function TaskRow(props: { task: DeviceTask; from: string | undefined; env: Devic
           )}
         </Show>
         <span class="strip-sub">
-          <span class="strip-last" data-truncate>
+          <span class="strip-last" data-truncate title={lastWord(props.task)}>
             {lastWord(props.task)}
           </span>
           <Show when={props.task.progress}>{(progress) => <span class="strip-count">{counted(progress())}</span>}</Show>
@@ -149,11 +154,17 @@ function TaskRow(props: { task: DeviceTask; from: string | undefined; env: Devic
       </button>
       {/* Beside the row, not in it: the row is itself a button. */}
       <Show when={live(props.task)}>
-        <button type="button" class="panel-task-stop" aria-label={`Stop ${props.task.command}`} onClick={stop}>
+        <button
+          type="button"
+          class="panel-task-stop"
+          aria-label={`Stop ${props.task.command}`}
+          disabled={stopping()}
+          onClick={stop}
+        >
           <ChatIcon name="square" />
         </button>
       </Show>
-      <Show when={problem()}>{(text) => <p class="strip-problem">{text()}</p>}</Show>
+      <Show when={live(props.task) && problem()}>{(text) => <p class="strip-problem">{text()}</p>}</Show>
       <Show when={open()}>
         <pre class="strip-output">{props.task.lines.join("\n") || "No output yet"}</pre>
       </Show>

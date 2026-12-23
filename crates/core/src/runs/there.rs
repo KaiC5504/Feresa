@@ -150,6 +150,8 @@ async fn send(
         }
     };
     shown.state(DeviceTaskState::Sending);
+    // It says nothing until it has the files.
+    shown.no_load();
 
     let dir = std::env::temp_dir().join(format!("feresa-run-{}", uuid::Uuid::now_v7()));
     std::fs::create_dir(&dir).map_err(|err| internal(err.into()))?;

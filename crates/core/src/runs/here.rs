@@ -51,8 +51,8 @@ fn broke(sentence: &str) -> impl FnOnce(anyhow::Error) -> Stop {
 
 /// Runs what the other device sends on `stream`. Dropping this stops the command.
 pub(crate) async fn serve(core: &Arc<Core>, from: DeviceId, run: Run, mut stream: Stream) {
-    let _shown = core.runs.tasks.help(core.devices.name_of(&from));
-    let _read = core.load.lend();
+    let shown = core.runs.tasks.help(core.devices.name_of(&from));
+    let read = core.load.lend();
     let key = key(&from, &run.project);
     let lock = core.runs.folder(&key);
     let held = match lock.clone().try_lock_owned() {
@@ -82,7 +82,7 @@ pub(crate) async fn serve(core: &Arc<Core>, from: DeviceId, run: Run, mut stream
     if let Some(ended) = ended {
         let _ = say(&mut stream, &ended).await;
     }
-    drop(stream);
+    drop((stream, shown, read));
     if clear {
         room::remove(core, &key).await;
     }

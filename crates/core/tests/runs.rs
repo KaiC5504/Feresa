@@ -24,7 +24,7 @@ use feresa_core::{CoreConfig, RunLimits, Stop};
 use feresa_link::memory::Network;
 use feresa_link::net::{Bind, IrohLinks};
 use feresa_protocol::*;
-use feresa_testing::until;
+use feresa_testing::{pause, until};
 use tokio::time::timeout;
 
 use pair::{Client, Device, pair};
@@ -611,13 +611,11 @@ async fn a_window_sees_a_command_until_some_time_after_it_ended() {
     tasks(&mut pc.client, |it| it.devices.is_empty()).await;
     tasks(&mut laptop.client, |it| it.helping.is_empty()).await;
 
-    // Nothing reads the laptop's load any more, not even one that had begun.
-    until("the reading stops", || {
-        let before = reads.load(Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(200));
-        reads.load(Ordering::SeqCst) == before
-    })
-    .await;
+    let before = reads.load(Ordering::SeqCst);
+    let why = "nothing may be read; the one that had begun is let through";
+    pause(Duration::from_millis(500), why).await;
+    let after = reads.load(Ordering::SeqCst);
+    assert!(after <= before + 1, "read {} times more", after - before);
 }
 
 #[tokio::test]
@@ -649,6 +647,28 @@ async fn the_owner_stops_a_command_from_a_window() {
     .await;
     let again = pc.client.call::<DeviceTaskStop>(stop).await.unwrap_err();
     assert_eq!(again.code, ErrorCode::Conflict);
+}
+
+#[tokio::test]
+async fn a_command_waits_for_the_one_before_and_ends_with_the_window_that_sent_it() {
+    let (mut pc, _laptop, _reads, _network) = watched(Duration::from_secs(600)).await;
+    let (_dir, repo) = project();
+    let first = in_background(&pc, &repo, "echo begun; sleep 1000", None).await;
+    let begun = |it: &DeviceTasks| only(it).is_some_and(|it| it.lines == ["begun"]);
+    tasks(&mut pc.client, begun).await;
+    let second = in_background(&pc, &repo, "echo after", None).await;
+    let states = |it: &DeviceTasks| -> Vec<DeviceTaskState> {
+        let tasks = it.devices.iter().flat_map(|it| &it.tasks);
+        tasks.map(|it| it.state.clone()).collect()
+    };
+    let waits = [DeviceTaskState::Running, DeviceTaskState::Waiting];
+    tasks(&mut pc.client, |it| states(it) == waits).await;
+
+    first.abort();
+    assert_eq!(second.await.unwrap().unwrap().code, 0);
+    let ended = [DeviceTaskState::Stopped, DeviceTaskState::Done];
+    let seen = tasks(&mut pc.client, |it| states(it) == ended).await;
+    assert_eq!(seen.devices[0].tasks[1].lines, ["after"]);
 }
 
 #[tokio::test]

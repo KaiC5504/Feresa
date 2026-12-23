@@ -34,7 +34,8 @@ struct State {
     loads: HashMap<DeviceId, Load>,
     /// One name for each command that runs here.
     helping: Vec<String>,
-    sent: DeviceTasks,
+    /// `None` when a window may have been told something else.
+    sent: Option<DeviceTasks>,
 }
 
 struct Entry {
@@ -87,6 +88,8 @@ impl Tasks {
         let mut state = self.state();
         if on {
             state.watchers.insert(conn.id(), conn);
+            state.sent = None;
+            self.changed.notify_one();
         } else {
             state.watchers.remove(&conn.id());
         }
@@ -155,11 +158,11 @@ impl Tasks {
         let gone = |it: &Entry| it.ended.is_some_and(|at| at.elapsed() >= kept_for);
         state.tasks.retain(|it| !gone(it));
         let now = state.shown();
-        if now != state.sent {
+        if state.sent.as_ref() != Some(&now) {
             for conn in state.watchers.values() {
                 conn.send::<OnDeviceTasks>(&now);
             }
-            state.sent = now;
+            state.sent = Some(now);
         }
         let ended = state.tasks.iter().filter_map(|it| it.ended).min();
         ended.map(|at| at + kept_for)
@@ -221,14 +224,19 @@ impl Shown {
     }
 
     pub fn silent(&self, silent: bool) {
-        let mut device = None;
-        self.change(|entry| {
-            entry.task.silent = silent;
-            device = Some(entry.device.id.clone());
-        });
-        if let (true, Some(device)) = (silent, device) {
-            self.tasks.state().loads.remove(&device);
+        self.change(|entry| entry.task.silent = silent);
+        if silent {
+            self.no_load();
         }
+    }
+
+    /// Shows no load until the device says it again, on this command's stream or another's.
+    pub fn no_load(&self) {
+        let mut state = self.tasks.state();
+        if let Some(device) = state.entry(&self.id).map(|it| it.device.id.clone()) {
+            state.loads.remove(&device);
+        }
+        self.tasks.changed.notify_one();
     }
 
     pub fn load(&self, load: Load) {

@@ -30,7 +30,7 @@
           {
             "id": "t2",
             "command": "npm run build",
-            "state": { "type": "failed", "why": "Exit code 101." },
+            "state": { "type": "failed", "why": "Exit code 101" },
             "silent": false,
             "started_ms": 1798032000000,
             "ended_ms": 1798032060000,

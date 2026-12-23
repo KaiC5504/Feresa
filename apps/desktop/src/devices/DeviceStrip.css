@@ -254,7 +254,7 @@
 .strip-output {
   margin: 6px 0 0;
   padding: 8px 10px;
-  overflow: hidden;
+  overflow: auto hidden;
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--frame);

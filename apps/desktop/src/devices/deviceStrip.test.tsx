@@ -91,7 +91,7 @@ describe("the tasks on another device", () => {
   });
 
   it("the_folded_line_is_about_what_went_wrong", async () => {
-    const { conn, line, text, view } = setup(on(task(), build));
+    const { conn, line, row, text, view } = setup(on(task(), build));
     await waitFor(() => expect(shown(view)).toBe(true));
     conn.emit("device.tasks_changed", on(task(), { ...build, silent: true }));
     await settle();
@@ -104,6 +104,11 @@ describe("the tasks on another device", () => {
     conn.emit("device.tasks_changed", on(task({ silent: true }), failed));
     await settle();
     expect([line().classList.contains("strip-failed"), text(line(), ".strip-state")]).toEqual([true, "Failed"]);
+    expect(text(row(1), ".strip-last")).toBe("Exit code 101 after 5s");
+    const why = "Laptop stopped answering, so the command was cut off.";
+    conn.emit("device.tasks_changed", on(task(), { ...failed, state: { type: "failed", why } }));
+    await settle();
+    expect(text(row(1), ".strip-last")).toBe(why);
   });
 
   it("only_a_real_count_has_a_bar_and_another_sessions_task_names_it", async () => {
@@ -124,9 +129,11 @@ describe("the tasks on another device", () => {
     conn.emit("device.tasks_changed", on(task({ lines: ["test three ... ok"] })));
     await settle();
     expect(text(row(), ".strip-output")).toBe("test three ... ok");
-    fireEvent.click(view.getByLabelText("Stop cargo test -p feresa-core"));
+    const stop = view.getByLabelText<HTMLButtonElement>("Stop cargo test -p feresa-core");
+    fireEvent.click(stop);
+    fireEvent.click(stop);
     await waitFor(() => expect(text(row(), ".strip-time")).toBe("Stopped"));
-    expect(conn.calls.at(-1)).toMatchObject({ method: "device.stop_task", params: { task_id: "a" } });
+    expect(conn.calls.filter((c) => c.method === "device.stop_task").map((c) => c.params)).toEqual([{ task_id: "a" }]);
     expect(view.queryByLabelText("Stop cargo test -p feresa-core")).toBeNull();
     // The same row, still open.
     expect(text(row(), ".strip-output")).toBe("test one ... ok\ntest two ... ok");
@@ -145,9 +152,9 @@ describe("the tasks on another device", () => {
 
   it("the_device_that_helps_says_whose_command_it_runs", async () => {
     const { conn, view } = setup(none);
-    conn.emit("device.tasks_changed", { devices: [], helping: ["KaiC-PC"] });
+    conn.emit("device.tasks_changed", { devices: [], helping: ["Desk PC"] });
     await settle();
-    await waitFor(() => expect(view.getByText("Running a command for KaiC-PC")).toBeTruthy());
+    await waitFor(() => expect(view.getByText("Running a command for Desk PC")).toBeTruthy());
     conn.emit("device.tasks_changed", none);
     await settle();
     expect(view.queryByText(/Running a command/)).toBeNull();

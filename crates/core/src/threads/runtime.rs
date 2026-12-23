@@ -558,7 +558,9 @@ impl ThreadTask {
         }
         if self.remote_control_on() {
             // The window has no switch for it, so an agent taken over with it on would keep it on.
-            let _ = self.pass(Input::RemoteControl { enabled: false });
+            if let Err(err) = self.pass(Input::RemoteControl { enabled: false }) {
+                tracing::warn!("Remote Control stays on: {}", err.message);
+            }
         }
         // Timers from the old core start again from zero.
         self.set_idle(true);
