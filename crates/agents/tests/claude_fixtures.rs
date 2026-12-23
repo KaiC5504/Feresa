@@ -2402,7 +2402,6 @@ fn command_line_is_the_recorded_one() {
         assert!(child.contains(&(k.into(), v.into())), "{expected} missing");
     }
     for (k, v) in [
-        ("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1"),
         ("CLAUDE_CODE_DISABLE_TERMINAL_TITLE", "1"),
         ("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION", "false"),
         ("BUN_ENABLE_CRASH_REPORTING", "0"),

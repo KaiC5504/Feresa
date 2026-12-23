@@ -81,6 +81,7 @@ function stubStore(tasks: BackgroundTask[], items: Item[] = []) {
     thread: () => ({ id: "t" }),
     reveal: vi.fn(),
     stopTask: vi.fn(() => Promise.resolve()),
+    stepsBefore: () => undefined,
     ids: () => items.filter((i) => i.parent_id === undefined).map((i) => i.id),
     kindOf: (id: string) => items.find((i) => i.id === id)?.body.type,
     item: (id: string) => () => items.find((i) => i.id === id)!,

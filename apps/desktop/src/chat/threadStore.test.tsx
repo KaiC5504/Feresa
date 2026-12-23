@@ -1,8 +1,14 @@
-import { cleanup, fireEvent } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, within } from "@solidjs/testing-library";
+import { createRoot } from "solid-js";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { CHAT_THREAD_ID } from "../dev/chatFixtures";
+import { ConnectionContext } from "../client/connection";
+import { createFakeConnection } from "../client/fake";
+import { CHAT_THREAD_ID, chatFixtures, chatSnapshot } from "../dev/chatFixtures";
+import { PanelCards } from "../panel/PanelCards";
+import type { TodoStatus } from "../protocol/TodoStatus";
 import { rowsOf } from "./runs";
 import { makeItem, renderChat, settle, stubLayout, VIEWPORT_H } from "./testing";
+import { createThreadStore } from "./threadStore";
 
 beforeAll(stubLayout);
 afterEach(() => {
@@ -172,6 +178,36 @@ describe("list", () => {
     const shownRow = rows.keys[above]!;
     expect(view.container.querySelector(`[data-row-id="${shownRow}"]`)).not.toBeNull();
     expect(view.container.querySelector(`[data-item-id="${items[1499]!.id}"]`)).toBeNull();
+  });
+
+  it("the_steps_stay_in_the_panel_when_they_stand_before_the_loaded_items", async () => {
+    const steps = (status: TodoStatus) =>
+      makeItem("steps", { type: "todo", entries: [{ text: "Fix it", status }] });
+    const items = [steps("pending"), ...Array.from({ length: 320 }, (_, i) => text(`m${i}`, `Message ${i}`))];
+    const seed = chatFixtures({ count: 0 });
+    seed.snapshots[CHAT_THREAD_ID] = chatSnapshot(items);
+    const conn = createFakeConnection(seed);
+    const { store, dispose } = createRoot((dispose) => ({ store: createThreadStore(conn, CHAT_THREAD_ID), dispose }));
+    const view = render(() => <PanelCards store={store} />, {
+      wrapper: (props) => <ConnectionContext.Provider value={conn}>{props.children}</ConnectionContext.Provider>,
+    });
+    await settle();
+    expect(store.ids()).toHaveLength(300);
+    const card = view.getByRole("region", { name: "Progress" });
+    within(card).getByText("0 of 1");
+
+    const { seq } = seed.snapshots[CHAT_THREAD_ID]!;
+    conn.emit("thread.event", { thread_id: CHAT_THREAD_ID, seq: seq + 1, event: { type: "upsert", item: steps("done") } });
+    await settle();
+    within(view.getByRole("region", { name: "Progress" })).getByText("1 of 1");
+    expect(store.ids()).toHaveLength(300);
+
+    await store.loadOlder();
+    await settle();
+    expect(store.ids()).toHaveLength(321);
+    expect(store.ids()[0]).toBe("steps");
+    within(view.getByRole("region", { name: "Progress" })).getByText("1 of 1");
+    dispose();
   });
 
   it("the_list_stays_pinned_only_when_at_the_bottom", async () => {

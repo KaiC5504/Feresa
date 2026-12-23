@@ -23,7 +23,7 @@ export function PanelCards(props: { store: ThreadStore }) {
   const latestTodo = createMemo(() => {
     const ids = store.ids();
     for (let i = ids.length - 1; i >= 0; i--) if (store.kindOf(ids[i]!) === "todo") return ids[i];
-    return undefined;
+    return store.stepsBefore();
   });
   return (
     <>

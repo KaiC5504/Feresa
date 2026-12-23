@@ -34,6 +34,9 @@ pub struct ThreadStart {
     pub mcp: Option<McpLaunch>,
     /// Where the agent and all it starts put their temporary files.
     pub temp: Option<PathBuf>,
+    /// Its MCP server has the tool that sets the owner's list of steps.
+    #[serde(default)]
+    pub sets_progress: bool,
 }
 
 /// The command line of a stdio MCP server.
@@ -48,6 +51,8 @@ pub struct McpLaunch {
 pub enum HookPoint {
     /// Before a shell command runs; no answer in time blocks the command.
     BeforeShell,
+    /// Before an edit or an agent call.
+    BeforeWork,
     /// After a shell command or an agent call; no answer in time changes nothing.
     AfterTool,
     /// The same, for one that failed.
@@ -75,8 +80,7 @@ pub enum HookAnswer {
     Nothing,
     /// Text the model reads beside the tool's result.
     Tell(String),
-    /// Keeps a command from running, with the reason the model is given. Only for
-    /// `HookPoint::BeforeShell`.
+    /// Keeps a call from running, with the reason the model is given. Only before one.
     Refuse(String),
 }
 

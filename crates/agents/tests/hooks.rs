@@ -224,6 +224,26 @@ fn a_hooks_answer_is_read_back_from_what_was_written() {
     }
 }
 
+#[test]
+fn edits_and_subagents_are_asked_about_before_they_start() {
+    let hooks = &feresa_agents::claude::control::initialize()["hooks"]["PreToolUse"];
+    let asks = |tool: &str| {
+        let hooks = hooks.as_array().unwrap().iter();
+        let mut of_tool = hooks.filter(|hook| {
+            let matcher = hook["matcher"].as_str().unwrap();
+            matcher.split('|').any(|it| it == tool)
+        });
+        of_tool
+            .next()
+            .map(|hook| hook["hookCallbackIds"][0].clone())
+    };
+    for tool in ["Edit", "Write", "NotebookEdit", "Agent"] {
+        assert_eq!(asks(tool), Some(json!("before-work")), "{tool}");
+    }
+    assert_eq!(asks("Bash"), Some(json!("before-shell")));
+    assert_eq!(asks("Read"), None);
+}
+
 /// A chat started before hooks were registered runs on through the update that brings them.
 #[test]
 fn an_initialize_written_before_hooks_still_replays() {

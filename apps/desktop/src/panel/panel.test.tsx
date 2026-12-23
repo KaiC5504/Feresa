@@ -18,6 +18,7 @@ function stubStore(items: Item[], meta: Partial<ThreadMeta> = {}, children: Reco
     thread: () => ({ id: "t" }),
     reveal: vi.fn(),
     children: (id: string) => () => (children[id] ?? []).map((c) => c.id),
+    stepsBefore: () => undefined,
     ids: () => list().map((i) => i.id),
     kindOf: (id: string) => list().find((i) => i.id === id)?.body.type,
     item: (id: string) => () => all().find((i) => i.id === id)!,

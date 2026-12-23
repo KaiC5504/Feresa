@@ -43,6 +43,7 @@ import type { SkillProposal } from "../protocol/SkillProposal";
 import type { SlashCommand } from "../protocol/SlashCommand";
 import type { Terminal } from "../protocol/Terminal";
 import type { Thread } from "../protocol/Thread";
+import type { Item } from "../protocol/Item";
 import type { ThreadSnapshot } from "../protocol/ThreadSnapshot";
 import type { WorktreeCheck } from "../protocol/WorktreeCheck";
 import { firstPosition, groupOf, reorder } from "../state/order";
@@ -668,7 +669,15 @@ export function createFakeConnection(seed: {
       subscribed.add(thread_id);
       if (tail === undefined || tail >= snapshot.items.length) return snapshot;
       const first = snapshot.items.length - tail;
-      return { ...snapshot, first_index: snapshot.first_index + first, items: snapshot.items.slice(first) };
+      const items = snapshot.items.slice(first);
+      const isList = (item: Item) => item.body.type === "todo";
+      const steps = items.some(isList) ? undefined : snapshot.items.findLast(isList);
+      return {
+        ...snapshot,
+        first_index: snapshot.first_index + first,
+        items,
+        ...(steps === undefined ? {} : { steps }),
+      };
     },
     "thread.items": ({ thread_id, start, limit }) => {
       const snapshot = snapshots[thread_id];
