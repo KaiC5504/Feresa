@@ -10,13 +10,13 @@ use crate::{
     FolderChecks, GithubComment, GithubCommentParams, GithubCounts, GithubCreateIssueParams,
     GithubCreatePrParams, GithubImageParams, GithubIssue, GithubItemParams, GithubLink,
     GithubListParams, GithubMeta, GithubPage, GithubPrPreviewParams, GithubProjectParams,
-    GithubPull, GithubSetStateParams, GithubStatus, GithubSummary, GithubSummaryParams,
-    GithubWriteIssueParams, GithubWriteIssueStopParams, IssueDraft, Item, ItemId, Load, MadeSize,
-    Move, MoveCheck, PageAnswer, PageSuggestion, PageVisit, PhoneRemoveParams,
-    PhoneSetPushKeyParams, PhoneStatus, PrPreview, Project, ProjectId, Session, SessionId,
-    SessionMoveCancelParams, SessionMoveCheckParams, SessionMoveParams, SessionTakeParams,
-    SlashCommand, Terminal, TerminalAttach, TerminalId, TerminalOutput, TerminalRemoved, Thread,
-    ThreadAlert, ThreadEvent, ThreadId, ThreadMeta, WrittenIssue,
+    GithubPull, GithubPullChecks, GithubSetStateParams, GithubStatus, GithubSummary,
+    GithubSummaryParams, GithubWriteIssueParams, GithubWriteIssueStopParams, IssueDraft, Item,
+    ItemId, Load, MadeSize, Move, MoveCheck, PageAnswer, PageSuggestion, PageVisit,
+    PhoneRemoveParams, PhoneSetPushKeyParams, PhoneStatus, PrPreview, Project, ProjectId, Session,
+    SessionId, SessionMoveCancelParams, SessionMoveCheckParams, SessionMoveParams,
+    SessionTakeParams, SlashCommand, Terminal, TerminalAttach, TerminalId, TerminalOutput,
+    TerminalRemoved, Thread, ThreadAlert, ThreadEvent, ThreadId, ThreadMeta, WrittenIssue,
 };
 
 pub trait Method {
@@ -747,6 +747,9 @@ methods! {
     GithubList = "github.list": GithubListParams => GithubPage;
     GithubIssueGet = "github.issue": GithubItemParams => GithubIssue;
     GithubPullGet = "github.pull": GithubItemParams => GithubPull;
+    /// Only the checks, small enough to ask every few seconds while they run. Never kept, so
+    /// `cached` changes nothing.
+    GithubPullChecksGet = "github.pull_checks": GithubItemParams => GithubPullChecks;
     GithubPullFiles = "github.pull_files": GithubItemParams => Vec<FileDiff>;
     GithubSummaryGet = "github.summary": GithubSummaryParams => GithubSummary;
     GithubCreateIssue = "github.create_issue": GithubCreateIssueParams => GithubLink;

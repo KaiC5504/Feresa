@@ -1,7 +1,7 @@
-import { For, Match, Switch } from "solid-js";
+import { createMemo, For, Match, Switch } from "solid-js";
 import { openLink } from "../chat/links";
 import type { GithubCheck } from "../protocol/GithubCheck";
-import { useNow } from "../state/clock";
+import { useSeconds } from "../state/clock";
 import { duration } from "./format";
 import { GhIcon } from "./icons";
 
@@ -20,12 +20,11 @@ export function checksLine(checks: GithubCheck[]): string {
     .join(", ");
 }
 
-function CheckRow(props: { check: GithubCheck }) {
-  const now = useNow();
+function CheckRow(props: { check: GithubCheck; now: number }) {
   const time = () => {
     const { started_ms, completed_ms } = props.check;
     if (started_ms === undefined) return "";
-    if (completed_ms === undefined) return props.check.state === "pending" ? `running ${duration(now() - started_ms)}` : "";
+    if (completed_ms === undefined) return props.check.state === "pending" ? `running ${duration(props.now - started_ms)}` : "";
     return duration(completed_ms - started_ms);
   };
   return (
@@ -60,5 +59,7 @@ function CheckRow(props: { check: GithubCheck }) {
 
 /** Every check with its state and time; Details opens its log on GitHub. */
 export function Checks(props: { checks: GithubCheck[] }) {
-  return <For each={props.checks}>{(check) => <CheckRow check={check} />}</For>;
+  const counting = createMemo(() => props.checks.some((c) => c.state === "pending" && c.started_ms !== undefined));
+  const now = useSeconds(counting);
+  return <For each={props.checks}>{(check) => <CheckRow check={check} now={now()} />}</For>;
 }

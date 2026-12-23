@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use feresa_protocol::{
     FileDiff, GhState, GithubCounts, GithubIssue, GithubItemParams, GithubKind, GithubLink,
-    GithubListParams, GithubMeta, GithubPage, GithubPull, GithubRepo, GithubStatus, GithubSummary,
-    Project, ProjectId, RpcError, Session,
+    GithubListParams, GithubMeta, GithubPage, GithubPull, GithubPullChecks, GithubRepo,
+    GithubStatus, GithubSummary, Project, ProjectId, RpcError, Session,
 };
 use serde_json::{Value, json};
 
@@ -343,6 +343,17 @@ pub async fn pull(core: &Core, params: &GithubItemParams) -> Result<GithubPull, 
     };
     mark_sessions(core, project_id, std::slice::from_mut(&mut pull.summary)).await?;
     Ok(pull)
+}
+
+pub async fn pull_checks(
+    core: &Core,
+    params: &GithubItemParams,
+) -> Result<GithubPullChecks, RpcError> {
+    let (_, repo) = repo_of(core, &params.project_id).await?;
+    let data = gql(core, queries::PULL_CHECKS, item_vars(&repo, params.number)).await?;
+    parse::pull_checks(data)
+        .map_err(unreadable)?
+        .ok_or_else(|| missing_item(GithubKind::Pull, params.number))
 }
 
 /// Puts the commits and checks `PULL_COMMITS` answered into the pull request `PULL` answered.

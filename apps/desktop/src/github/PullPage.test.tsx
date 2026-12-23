@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, within } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { githubFixtures } from "../dev/githubFixtures";
+import type { GithubPullChecks } from "../protocol/GithubPullChecks";
 import { renderPage } from "./testing";
 
 const host = vi.hoisted(() => ({ current: undefined as undefined | { openExternal: (url: string) => Promise<void> } }));
@@ -9,6 +10,7 @@ vi.mock("../shell/host", () => ({ detectHost: () => host.current }));
 beforeEach(() => localStorage.clear());
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   host.current = undefined;
 });
 
@@ -120,6 +122,107 @@ describe("pull request page", () => {
     fireEvent.click(within(row).getByRole("button", { name: /Details/ }));
     expect(opened).toEqual(["https://github.com/KaiC5504/Feresa/actions/runs/1/job/2"]);
     page.getByText("A check's log opens on GitHub.");
+  });
+
+  const withChecks = async (answer: () => GithubPullChecks) => {
+    vi.useFakeTimers();
+    const seed = structuredClone(githubFixtures);
+    const pull = seed.github.pulls![59]!;
+    pull.checks[2]!.started_ms = Date.now() - 52_000;
+    const page = renderPage({ seed, view: { open: { kind: "pull", number: 59 } } });
+    const request = page.conn.request.bind(page.conn) as (method: string, params: unknown) => Promise<unknown>;
+    const ask = vi.fn(async () => answer());
+    page.conn.request = ((method: string, params: unknown) =>
+      method === "github.pull_checks" ? ask() : request(method, params)) as typeof page.conn.request;
+    await vi.advanceTimersByTimeAsync(0);
+    return { page, checks: pull.checks, asks: () => ask.mock.calls.length };
+  };
+  const timeOf = (page: ReturnType<typeof renderPage>, name: string) =>
+    page.getByText(name).closest(".gh-check")!.querySelector(".gh-check-time")!.textContent;
+
+  it("a_running_checks_time_goes_up_every_second_in_both_places", async () => {
+    const { page } = await withChecks(() => {
+      throw new Error("offline");
+    });
+    expect(timeOf(page, "npm test")).toBe("running 52s");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(timeOf(page, "npm test")).toBe("running 53s");
+
+    fireEvent.click(page.getByRole("tab", { name: "Checks 3" }));
+    await vi.advanceTimersByTimeAsync(9000);
+    // Asks that failed on the way change nothing.
+    expect(timeOf(page, "npm test")).toBe("running 1m 02s");
+    expect(timeOf(page, "clippy")).toBe("1m 03s");
+  });
+
+  it("a_check_that_finishes_updates_by_itself_and_the_asks_stop", async () => {
+    let answer: GithubPullChecks;
+    const { page, checks, asks } = await withChecks(() => answer);
+    answer = { summary: { state: "pending", passed: 2, failed: 0, pending: 1 }, checks };
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(asks()).toBe(1);
+    page.getByText("2 passed, 1 running");
+
+    const done = { ...checks[2]!, state: "success" as const, completed_ms: checks[2]!.started_ms! + 58_000 };
+    answer = { summary: { state: "success", passed: 3, failed: 0, pending: 0 }, checks: [checks[0]!, checks[1]!, done] };
+    await vi.advanceTimersByTimeAsync(5000);
+    page.getByText("3 passed");
+    expect(timeOf(page, "npm test")).toBe("58s");
+    expect(page.getByText("npm test").closest(".gh-check")!.querySelector(".gh-pass")).not.toBeNull();
+
+    // The asks go on for half a minute, for checks GitHub has yet to list, then stop.
+    await vi.advanceTimersByTimeAsync(30_000);
+    const settled = asks();
+    expect(settled).toBeLessThanOrEqual(8);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(asks()).toBe(settled);
+  });
+
+  it("checks_listed_late_are_found_even_after_an_ask_that_failed", async () => {
+    let answer: GithubPullChecks | undefined;
+    const { page, checks } = await withChecks(() => {
+      if (answer === undefined) throw new Error("offline");
+      return answer;
+    });
+    const done = { ...checks[2]!, state: "success" as const, completed_ms: Date.now() };
+    answer = { checks: [checks[0]!, checks[1]!, done] };
+    await vi.advanceTimersByTimeAsync(5000);
+    page.getByText("3 passed");
+    answer = undefined;
+    await vi.advanceTimersByTimeAsync(10_000);
+    answer = { checks: [checks[0]!, checks[1]!, done, { name: "gate", state: "pending", started_ms: Date.now() }] };
+    await vi.advanceTimersByTimeAsync(5000);
+    page.getByText("3 passed, 1 running");
+  });
+
+  it("the_list_gets_the_new_checks_and_keeps_the_rest_of_its_row", async () => {
+    vi.useFakeTimers();
+    const seed = structuredClone(githubFixtures);
+    const row = seed.github.pages!.pull!.find((s) => s.number === 59)!;
+    row.title = "Renamed since";
+    const page = renderPage({ seed, view: { kind: "pull" } });
+    await vi.advanceTimersByTimeAsync(0);
+    const request = page.conn.request.bind(page.conn) as (method: string, params: unknown) => Promise<unknown>;
+    const checks = seed.github.pulls![59]!.checks.map((c) => ({ ...c, state: "success" }));
+    page.conn.request = (async (method: string, params: unknown) =>
+      method === "github.pull_checks"
+        ? { summary: { state: "success", passed: 3, failed: 0, pending: 0 }, checks }
+        : request(method, params)) as typeof page.conn.request;
+
+    fireEvent.click(page.getByText("Renamed since").closest("button")!);
+    await vi.advanceTimersByTimeAsync(5000);
+    page.getByText("3 passed");
+    fireEvent.click(page.getByRole("button", { name: "Pull requests" }));
+    const shown = page.getByText("Renamed since").closest("li") as HTMLElement;
+    within(shown).getByText("3 of 3 checks passed");
+  });
+
+  it("closing_the_page_stops_the_asks", async () => {
+    const { page, checks, asks } = await withChecks(() => ({ checks }));
+    await vi.advanceTimersByTimeAsync(5000);
+    page.unmount();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(asks()).toBe(1);
   });
 
   it("a_pull_request_offers_its_own_session_or_a_new_one", async () => {
