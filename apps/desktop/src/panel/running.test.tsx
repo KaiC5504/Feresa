@@ -11,7 +11,7 @@ import type { ProgramLeft } from "../protocol/ProgramLeft";
 import type { ProgramStopped } from "../protocol/ProgramStopped";
 import type { ThreadMeta } from "../protocol/ThreadMeta";
 import { PanelCards } from "./PanelCards";
-import { codeOf, elapsed, ENDED_SHOWN_MS, FADE_MS, helperName, runningTasks } from "./running";
+import { codeOf, elapsed, ENDED_SHOWN_MS, FADE_MS, helperName, programName, runningTasks } from "./running";
 
 const NOW = 1_800_000_000_000;
 
@@ -74,8 +74,15 @@ describe("what the running card shows", () => {
     expect(named("VCTIP")).toBe("Visual Studio usage reporter");
     expect(named("mspdbsrv -start -spawn")).toBe("Visual Studio build helper");
     expect(named(String.raw`dotnet C:\sdk\MSBuild.dll /nologo /nodemode:1 /nodeReuse:true`)).toBe(".NET build helper");
+    expect(named("java org.gradle.launcher.daemon.bootstrap.GradleDaemon 8.5")).toBe("Gradle build helper");
     expect(named("MSBuild app.sln")).toBeUndefined();
     expect(named("python -m http.server")).toBeUndefined();
+  });
+
+  it("what_a_command_without_a_name_left_never_goes_by_its_code", () => {
+    const code = "(while true; do ls; done) &";
+    expect(programName(program(1, { kind: "background", name: code, from: code }))).toBe("Unnamed command");
+    expect(programName(program(1, { kind: "background", name: "python -m http.server", from: code }))).toBe("python");
   });
 
   it("elapsed_reads_seconds_then_minutes_then_hours", () => {
@@ -318,9 +325,27 @@ describe("the programs of the running card", () => {
     fireEvent.click(card().getByRole("button", { name: /^Stop 2/ }));
     await settle();
     expect(stops().map((it) => (it as { program: string }).program)).toEqual(["20", "30"]);
-    expect(row("2 leftovers").textContent).toContain("stopped");
+    expect(row("Leftovers").textContent).toContain("stopped");
     await vi.advanceTimersByTimeAsync(ENDED_SHOWN_MS + FADE_MS + 1_000);
     expect(view.queryByRole("region", { name: "Running" })).toBeNull();
+  });
+
+  it("a_leftover_that_cannot_be_stopped_is_named_whatever_the_others_say", async () => {
+    const helper = (pid: number, name: string) => program(pid, { kind: "background", name, title: "Build it" });
+    const left = { name: "mspdbsrv -start", pid: 30, why: "Access is denied." };
+    const { card, conn } = await show([], [helper(20, "VCTIP"), helper(30, "mspdbsrv -start")], { "30": [left] });
+    const request = conn.request.bind(conn) as (method: string, params: unknown) => Promise<unknown>;
+    conn.request = ((method: string, params: { program?: string }) =>
+      params.program === "20" ? Promise.reject(new RpcFailure("not_found", "gone")) : request(method, params)) as typeof conn.request;
+    fireEvent.click(card().getByRole("button", { name: /^Stop 2/ }));
+    await settle();
+    card().getByText("Still running: mspdbsrv -start (30). Access is denied.");
+  });
+
+  it("two_programs_one_command_left_are_told_apart_on_hover", async () => {
+    const server = (pid: number, name: string) => program(pid, { kind: "background", name, title: "Start the servers" });
+    const { card } = await show([], [server(20, "node api"), server(30, "node web")]);
+    expect(card().getAllByText("Start the servers").map((it) => it.title)).toEqual(["node api", "node web"]);
   });
 
   it("one_that_ended_by_itself_says_how_and_one_never_shown_running_is_left_out", async () => {

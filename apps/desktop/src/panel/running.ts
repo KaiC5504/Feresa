@@ -50,8 +50,11 @@ export const helperName = (program: Program): string | undefined =>
   HELPERS.find(([line]) => line.test(program.name))?.[1];
 
 /** What runs on goes by what its command was for, or else by its program. */
-export const programName = ({ kind, name, title }: Program): string =>
-  title ?? (kind === "command" ? NO_NAME : (name.split(" ")[0] ?? name));
+export function programName({ kind, name, title, from }: Program): string {
+  if (title !== undefined) return title;
+  // A shell left running goes by the code of its command.
+  return kind === "command" || name === from ? NO_NAME : (name.split(" ")[0] ?? name);
+}
 
 /** What runs on after its command. `seen` has the ids shown before: what ended unseen is no news. */
 export function backgroundPrograms(programs: Program[] | undefined, seen: ReadonlySet<string>, now: number): Program[] {

@@ -323,11 +323,6 @@
   border-radius: var(--r-pill);
 }
 
-.panel-dot-running {
-  background: var(--accent-text);
-  animation: panel-pulse 1.6s ease-in-out infinite;
-}
-
 .panel-dot-done,
 .panel-dot-ended,
 .panel-dot-stopped {
@@ -336,18 +331,6 @@
 
 .panel-dot-failed {
   background: var(--del);
-}
-
-@keyframes panel-pulse {
-  50% {
-    opacity: 0.35;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .panel-dot-running {
-    animation: none;
-  }
 }
 
 .panel-reset {

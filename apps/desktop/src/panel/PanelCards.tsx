@@ -13,6 +13,7 @@ import { RpcFailure, useConnection } from "../client/connection";
 import { shownSize } from "../picker/listing";
 import { messageOf } from "../state/app";
 import { STAR } from "../ui/PlanMark";
+import { Pulsar } from "../ui/Pulsar";
 import { createPrograms } from "./programsStore";
 import { backgroundPrograms, codeOf, ENDED_SHOWN_MS, elapsed, helperName, NO_NAME, programName, runningTasks } from "./running";
 import "./panel.css";
@@ -245,16 +246,27 @@ function RunningCard(props: { store: ThreadStore }) {
   }
 
   async function stopHelpers(): Promise<ProgramLeft[]> {
-    return (await Promise.all(liveHelpers().map((program) => stopProgram(program.id)))).flat();
+    const went = await Promise.allSettled(liveHelpers().map((program) => stopProgram(program.id)));
+    const left = went.flatMap((it) => (it.status === "fulfilled" ? it.value : []));
+    const failed = went.find((it) => it.status === "rejected");
+    if (left.length === 0 && failed !== undefined) throw failed.reason;
+    return left;
   }
 
-  const helpersEnd = (): RowEnd | undefined =>
-    liveHelpers().length > 0
-      ? undefined
-      : helpers()
-          .map((program) => endOf(program)!)
-          .reduce((a, b) => (b.at_ms > a.at_ms ? b : a));
-  const helpersShown = () => (liveHelpers().length > 0 ? liveHelpers() : helpers());
+  const helpersEnd = (): RowEnd | undefined => {
+    if (liveHelpers().length > 0) return undefined;
+    const ends = helpers().map((program) => program.ended!.at_ms);
+    return { outcome: helpers().some(({ id }) => stopped.has(id)) ? "stopped" : "ended", at_ms: Math.max(...ends) };
+  };
+  const helpersName = () => {
+    const n = liveHelpers().length;
+    return `${n === 0 ? "Leftovers" : n === 1 ? "1 leftover" : `${n} leftovers`} from building`;
+  };
+  /** Its program, where the name does not say which one it is. */
+  const hintOf = (program: Program) =>
+    program.title === undefined || others().some((it) => it.id !== program.id && it.title === program.title)
+      ? program.name
+      : undefined;
 
   return (
     <Show when={shown()}>
@@ -287,7 +299,7 @@ function RunningCard(props: { store: ThreadStore }) {
                   <RunRow
                     icon="terminal"
                     name={programName(program())}
-                    hint={program().title === undefined ? program().name : undefined}
+                    hint={hintOf(program())}
                     started_ms={program().started_ms}
                     ended={endOf(program())}
                     now={now()}
@@ -303,7 +315,7 @@ function RunningCard(props: { store: ThreadStore }) {
           <Show when={helpers().length > 0}>
             <RunRow
               icon="archive"
-              name={`${helpersShown().length} ${helpersShown().length === 1 ? "leftover" : "leftovers"} from building`}
+              name={helpersName()}
               ended={helpersEnd()}
               now={now()}
               uses={liveHelpers().map((program) => ({ name: helperName(program)!, cpu: program.cpu, ram: program.ram }))}
@@ -389,7 +401,12 @@ function RunRow(props: {
       </span>
       <span class="panel-task-time">
         <Show when={props.started_ms !== undefined || ended() !== undefined || stopping()}>
-          <span class={`panel-dot panel-dot-${state()}`} role="img" aria-label={stateLabels[state()]} />
+          <Show
+            when={state() === "running"}
+            fallback={<span class={`panel-dot panel-dot-${state()}`} role="img" aria-label={stateLabels[state()]} />}
+          >
+            <Pulsar label={stateLabels.running} />
+          </Show>
           {ended()?.outcome ?? (stopping() ? "stopping" : elapsed(props.now - props.started_ms!))}
         </Show>
       </span>
