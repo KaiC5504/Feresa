@@ -11,6 +11,7 @@ mod ids;
 mod item;
 mod model;
 mod phone;
+mod programs;
 mod rpc;
 mod terminal;
 
@@ -25,6 +26,7 @@ pub use ids::*;
 pub use item::*;
 pub use model::*;
 pub use phone::*;
+pub use programs::*;
 pub use rpc::*;
 pub use terminal::*;
 

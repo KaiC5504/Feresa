@@ -191,6 +191,8 @@ struct ThreadTask {
     save_waiting: bool,
     /// What the load monitor knows of this chat: whether it works, and its agent's process.
     at_work: Option<Option<u32>>,
+    /// The agent's process whose programs are followed.
+    followed: Option<u32>,
 }
 
 impl Drop for ThreadTask {
@@ -369,6 +371,7 @@ impl ThreadTask {
             unmarked: false,
             save_waiting: false,
             at_work: None,
+            followed: None,
         }
     }
 
@@ -384,12 +387,20 @@ impl ThreadTask {
                     .iter()
                     .any(|task| task.ended.is_none()));
         let pid = self.link.as_ref().map(|link| link.pid);
+        // Between turns too, so that nothing it starts is missed.
+        if let Some(agent) = pid.filter(|_| self.agent.is_some() && pid != self.followed) {
+            self.followed = pid;
+            self.core.programs.follow(&self.id, &self.session_id, agent);
+        }
         let now = works.then_some(pid);
         if now == self.at_work {
             return;
         }
         match now {
-            Some(pid) => self.core.load.working(&self.id, &self.session_id, pid),
+            Some(_) => {
+                let family = self.core.programs.family(&self.id);
+                self.core.load.working(&self.id, &self.session_id, family);
+            }
             None => self.core.load.not_working(&self.id),
         }
         self.at_work = now;
@@ -914,6 +925,7 @@ impl ThreadTask {
         let answer = match ask.point {
             HookPoint::AfterTool | HookPoint::AfterFailure => {
                 core.commands.end(&core, &self.id, workdir, &ask).await;
+                core.programs.answered(&self.id, &ask);
                 warning = self.load_warning(ask.agent_id.as_deref()).await;
                 warning
                     .clone()
@@ -927,6 +939,7 @@ impl ThreadTask {
                     core.commands
                         .begin(&core, &self.session_id, &self.id, workdir, &ask)
                         .await;
+                    core.programs.asked(&self.id, &ask);
                     HookAnswer::Nothing
                 }
             }

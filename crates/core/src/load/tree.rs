@@ -3,7 +3,12 @@
 use std::collections::HashMap;
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::ptr;
 
+use windows_sys::Wdk::System::Threading::{
+    NtQueryInformationProcess, PROCESSINFOCLASS, ProcessBasicInformation,
+    ProcessCommandLineInformation,
+};
 use windows_sys::Win32::Foundation::{FILETIME, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -11,15 +16,16 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 use windows_sys::Win32::System::Threading::{
-    GetPriorityClass, GetProcessTimes, OpenProcess, PROCESS_ACCESS_RIGHTS,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION, SetPriorityClass,
+    GetExitCodeProcess, GetPriorityClass, GetProcessTimes, OpenProcess, PROCESS_ACCESS_RIGHTS,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION, PROCESS_TERMINATE,
+    QueryFullProcessImageNameW, SetPriorityClass, TerminateProcess,
 };
 
 /// A process for good: its id, which Windows gives out again, and when it started.
-pub(super) type Key = (u32, u64);
+pub(crate) type Key = (u32, u64);
 
 /// Every process at one moment, with the one that started it.
-pub(super) struct Tree {
+pub(crate) struct Tree {
     at: u64,
     parents: HashMap<u32, u32>,
     children: HashMap<u32, Vec<u32>>,
@@ -89,7 +95,7 @@ impl Tree {
 }
 
 /// Held open, so its id cannot pass to another process meanwhile.
-pub(super) struct Process {
+pub(crate) struct Process {
     pub id: u32,
     /// As Windows gives it: 100 ns steps since 1601.
     pub started: u64,
@@ -121,6 +127,86 @@ impl Process {
 
     pub fn running(&self) -> bool {
         times(&self.handle).is_some_and(|(_, ended, _)| ended == 0)
+    }
+
+    /// When it ended, as `started` is given.
+    pub fn ended(&self) -> Option<u64> {
+        times(&self.handle)
+            .map(|(_, ended, _)| ended)
+            .filter(|&ended| ended != 0)
+    }
+
+    /// Only of one that has ended.
+    pub fn exit_code(&self) -> Option<i32> {
+        let mut code = 0;
+        // SAFETY: the handle is open with the right this needs; the out pointer is live.
+        let ok = unsafe { GetExitCodeProcess(self.handle.as_raw_handle(), &mut code) };
+        (ok != 0).then_some(code as i32)
+    }
+
+    /// The id of the process that started it, whether or not that one still runs.
+    pub fn parent(&self) -> Option<u32> {
+        // PROCESS_BASIC_INFORMATION: six fields as wide as a pointer, the last the parent's id.
+        let mut basic = [0usize; 6];
+        self.ask(ProcessBasicInformation, &mut basic)?;
+        Some(basic[5] as u32)
+    }
+
+    /// The program's file.
+    pub fn file(&self) -> Option<String> {
+        let mut name = vec![0u16; 32768];
+        let mut length = name.len() as u32;
+        // SAFETY: the handle is open with the right this needs, and `name` holds `length`
+        // characters.
+        let ok = unsafe {
+            QueryFullProcessImageNameW(
+                self.handle.as_raw_handle(),
+                0,
+                name.as_mut_ptr(),
+                &mut length,
+            )
+        };
+        (ok != 0).then(|| String::from_utf16_lossy(&name[..length as usize]))
+    }
+
+    pub fn command_line(&self) -> Option<String> {
+        // A UNICODE_STRING, its length in bytes in the lowest 16 bits, with the text behind it.
+        const HEAD: usize = 2;
+        let mut buffer = vec![0usize; HEAD + (64 << 10) / size_of::<usize>() + 1];
+        self.ask(ProcessCommandLineInformation, &mut buffer)?;
+        let length = usize::from(buffer[0] as u16) / 2;
+        let bytes = buffer[HEAD..].iter().flat_map(|part| part.to_le_bytes());
+        let bytes: Vec<u8> = bytes.take(length * 2).collect();
+        let text: Vec<u16> = bytes
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect();
+        Some(String::from_utf16_lossy(&text))
+    }
+
+    fn ask(&self, class: PROCESSINFOCLASS, into: &mut [usize]) -> Option<()> {
+        // SAFETY: the handle is open, and `into` is writable for the size given.
+        let status = unsafe {
+            NtQueryInformationProcess(
+                self.handle.as_raw_handle(),
+                class,
+                into.as_mut_ptr().cast(),
+                size_of_val(into) as u32,
+                ptr::null_mut(),
+            )
+        };
+        (status >= 0).then_some(())
+    }
+
+    /// Asks Windows to end it, which it does a moment later.
+    pub fn terminate(&self) -> io::Result<()> {
+        // `self` keeps the id from being given out again, so this opens the same process.
+        let handle = open(self.id, PROCESS_TERMINATE).ok_or_else(io::Error::last_os_error)?;
+        // SAFETY: the handle is open with the right this needs.
+        if unsafe { TerminateProcess(handle.as_raw_handle(), 1) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
     }
 
     pub fn raw(&self) -> HANDLE {
@@ -180,8 +266,14 @@ pub(crate) fn open(id: u32, rights: PROCESS_ACCESS_RIGHTS) -> Option<OwnedHandle
     (!raw.is_null()).then(|| unsafe { OwnedHandle::from_raw_handle(raw) })
 }
 
+/// A time of Windows' as the milliseconds since 1970 that the rest of Feresa counts in.
+pub(crate) fn as_ms(time: u64) -> i64 {
+    const TO_1970: i64 = 11_644_473_600_000;
+    (time / 10_000) as i64 - TO_1970
+}
+
 /// Now, by the clock Windows stamps a process's start with.
-pub(super) fn clock() -> u64 {
+pub(crate) fn clock() -> u64 {
     let mut now = FILETIME::default();
     // SAFETY: the out pointer is live.
     unsafe { GetSystemTimeAsFileTime(&mut now) };
@@ -197,7 +289,8 @@ pub(super) fn ticks(time: FILETIME) -> u64 {
     clippy::disallowed_methods,
     reason = "in a test, a pipe end one of these takes only delays a child's exit"
 )]
-pub(super) mod tests {
+pub(crate) mod tests {
+    use std::io::Write;
     use std::os::windows::process::CommandExt;
     use std::process::{Child, Command, Stdio};
     use std::time::{Duration, Instant};
@@ -247,6 +340,12 @@ pub(super) mod tests {
 
         pub fn id(&self) -> u32 {
             self.child.id()
+        }
+
+        /// Lets the script past one `set /p x=`.
+        pub fn step(&mut self) {
+            let mut stdin = self.child.stdin.as_ref().unwrap();
+            stdin.write_all(b"\r\n").unwrap();
         }
 
         pub fn go_on(&mut self) {

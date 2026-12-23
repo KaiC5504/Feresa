@@ -31,6 +31,7 @@ pub mod moves;
 pub mod paths;
 mod phone;
 mod prefs;
+mod programs;
 pub mod router;
 pub mod runs;
 mod server;
@@ -247,6 +248,7 @@ pub struct Core {
     pub(crate) load: Arc<LoadMonitor>,
     pub(crate) browser: BrowserUse,
     pub(crate) commands: made::Commands,
+    pub(crate) programs: programs::Programs,
     /// Woken by `core.shutdown`; whoever runs the core stops it with `Stop::Quit`.
     pub shutdown: Notify,
     /// Woken by `core.handover`; whoever runs the core stops it with `Stop::Handover`.
@@ -544,6 +546,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         load,
         browser: BrowserUse::default(),
         commands: made::Commands::default(),
+        programs: programs::Programs::default(),
         shutdown: Notify::new(),
         handover: Notify::new(),
         handing_over: AtomicBool::new(false),

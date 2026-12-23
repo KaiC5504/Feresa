@@ -4,21 +4,22 @@ use ts_rs::TS;
 use crate::{
     AgentKind, Bookmark, BrowserAnswerParams, BrowserAsked, BrowserForgetParams,
     BrowserHistoryParams, BrowserSetBookmarkParams, BrowserSuggestParams, BrowserUseParams,
-    BrowserVisitParams, Changes, ContextReport, Decision, DeleteCheck, DevicePairAddressParams,
-    DevicePairConfirmParams, DevicePairPickParams, DeviceRenameParams, DeviceRunEnded,
-    DeviceRunOutput, DeviceRunParams, DeviceTaskStopParams, DeviceTasks, DeviceTasksWatchParams,
-    DeviceUnpairParams, Devices, DownloadRecord, DraftCreateParams, DraftIdParams,
-    DraftUpdateParams, FileAttachment, FileDiff, FolderChecks, GithubComment, GithubCommentParams,
-    GithubCounts, GithubCreateIssueParams, GithubCreatePrParams, GithubImageParams, GithubIssue,
-    GithubItemParams, GithubLink, GithubListParams, GithubMeta, GithubPage, GithubPrPreviewParams,
-    GithubProjectParams, GithubPull, GithubPullChecks, GithubSetStateParams, GithubStatus,
-    GithubSummary, GithubSummaryParams, GithubWriteIssueParams, GithubWriteIssueStopParams,
-    IssueDraft, Item, ItemId, Load, MadeSize, Move, MoveCheck, PageAnswer, PageSuggestion,
-    PageVisit, PhoneRemoveParams, PhoneSetPushKeyParams, PhoneStatus, PrPreview, Project,
-    ProjectId, Session, SessionId, SessionMoveCancelParams, SessionMoveCheckParams,
-    SessionMoveParams, SessionTakeParams, SlashCommand, Terminal, TerminalAttach, TerminalId,
-    TerminalOutput, TerminalRemoved, Thread, ThreadAlert, ThreadEvent, ThreadId, ThreadMeta,
-    WrittenIssue,
+    BrowserVisitParams, Changes, ChatPrograms, ContextReport, Decision, DeleteCheck,
+    DevicePairAddressParams, DevicePairConfirmParams, DevicePairPickParams, DeviceRenameParams,
+    DeviceRunEnded, DeviceRunOutput, DeviceRunParams, DeviceTaskStopParams, DeviceTasks,
+    DeviceTasksWatchParams, DeviceUnpairParams, Devices, DownloadRecord, DraftCreateParams,
+    DraftIdParams, DraftUpdateParams, FileAttachment, FileDiff, FolderChecks, GithubComment,
+    GithubCommentParams, GithubCounts, GithubCreateIssueParams, GithubCreatePrParams,
+    GithubImageParams, GithubIssue, GithubItemParams, GithubLink, GithubListParams, GithubMeta,
+    GithubPage, GithubPrPreviewParams, GithubProjectParams, GithubPull, GithubPullChecks,
+    GithubSetStateParams, GithubStatus, GithubSummary, GithubSummaryParams, GithubWriteIssueParams,
+    GithubWriteIssueStopParams, IssueDraft, Item, ItemId, Load, MadeSize, Move, MoveCheck,
+    PageAnswer, PageSuggestion, PageVisit, PhoneRemoveParams, PhoneSetPushKeyParams, PhoneStatus,
+    PrPreview, ProgramStopParams, ProgramStopped, Programs, ProgramsListParams,
+    ProgramsWatchParams, Project, ProjectId, Session, SessionId, SessionMoveCancelParams,
+    SessionMoveCheckParams, SessionMoveParams, SessionTakeParams, SlashCommand, Terminal,
+    TerminalAttach, TerminalId, TerminalOutput, TerminalRemoved, Thread, ThreadAlert, ThreadEvent,
+    ThreadId, ThreadMeta, WrittenIssue,
 };
 
 pub trait Method {
@@ -785,6 +786,12 @@ methods! {
     /// Starts or stops this connection's `load.changed`. Answers the latest reading; without
     /// one, the first comes as an event.
     LoadWatch = "load.watch": LoadWatchParams => Option<Load>;
+    /// The session's programs, those it runs on other devices included.
+    ProgramsList = "programs.list": ProgramsListParams => Programs;
+    /// Turns `programs.changed` for one chat on or off for this connection.
+    ProgramsWatch = "programs.watch": ProgramsWatchParams => Empty;
+    /// Ends one and everything it started, and answers once each has ended or would not.
+    ProgramStop = "programs.stop": ProgramStopParams => ProgramStopped;
     CoreShutdown = "core.shutdown": Empty => Empty;
     /// Answers, then saves every chat and terminal and exits, leaving the agents and shells
     /// running in the helper for the next core. Requests after it answer `unavailable`.
@@ -947,6 +954,8 @@ events! {
     OnPhoneChanged = "phone.changed": PhoneStatus;
     /// Only to the connections that asked with `load.watch`.
     OnLoad = "load.changed": Load;
+    /// Only to the connections that asked with `programs.watch`, without other devices' programs.
+    OnPrograms = "programs.changed": ChatPrograms;
     /// Only to the last connection that sent `browser.serve`, which owes a `browser.answer`.
     OnBrowserAsked = "browser.asked": BrowserAsked;
 }
