@@ -194,6 +194,13 @@ async fn it_runs_on_the_files_as_they_are_now() {
     let command = r#"printf '%s|' '\\\\' "a  b" '$x' 'ä'; cmd //c "exit 7""#;
     let ran = run(&mut pc.client, &repo, command).await;
     assert_eq!((ran.out.as_str(), ran.ended), (r"\\\\|a  b|$x|ä|", Ok(7)));
+
+    // Windows programs get its own temp folder, and `/tmp` is not that one, as others share it.
+    let command = r#"cmd //c "echo %TMP%"; cygpath -w /tmp"#;
+    let ran = run(&mut pc.client, &repo, command).await;
+    let said: Vec<&str> = ran.out.lines().map(str::trim).collect();
+    assert!(said[0].ends_with(".temp"), "{}", ran.out);
+    assert!(!said[1].ends_with(".temp"), "{}", ran.out);
 }
 
 #[tokio::test]
