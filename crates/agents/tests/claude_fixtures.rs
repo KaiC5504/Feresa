@@ -1022,6 +1022,25 @@ fn background_tasks_follow_claude_codes_live_set() {
 }
 
 #[test]
+fn a_command_without_a_name_goes_by_its_code_and_says_so() {
+    let mut mapper = Mapper::new(&ThreadStart::default(), "t");
+    let mut replay = Replay::default();
+    let code = "npm run dev";
+    for line in [
+        json!({"type": "assistant", "message": {"id": "m1", "content": [
+            {"type": "tool_use", "id": "toolu_dev", "name": "Bash", "input": {"command": code, "run_in_background": true}},
+        ]}}),
+        json!({"type": "system", "subtype": "task_started", "task_id": "b1", "task_type": "local_bash", "tool_use_id": "toolu_dev", "description": code}),
+        json!({"type": "system", "subtype": "background_tasks_changed", "tasks": [
+            {"task_id": "b1", "task_type": "local_bash", "description": code},
+        ]}),
+    ] {
+        feed(&mut mapper, &mut replay, line, 1_000);
+    }
+    assert_eq!(task(&replay, code).detail.as_deref(), Some(code));
+}
+
+#[test]
 fn background_tasks_leave_out_housekeeping_and_say_how_they_ended() {
     let mut mapper = Mapper::new(&ThreadStart::default(), "t");
     let mut replay = Replay::default();
