@@ -25,6 +25,7 @@ The owner's own words for each are in §2.
 - **Normal use first** (§2): rare cases hold nothing up; they are named in the report, and go into an issue when they are to be done later.
 - **No extra apps to install** for a feature (Tailscale was rejected). Everything lives in the Windows app and the iPhone app.
 - **A session's Claude removes only what its session made** (§3, §13): "do not want accident". Feresa does the removing, never on a guess; any other folder goes only on the owner's click.
+- **Only the owner approves a skill** (§22), on its card and behind the Windows admin prompt. Nothing in a skill is ever run before that, and no tool of Claude's can approve one.
 - **Names and anything that could clash** with another product: offer only ones already checked.
 - The crafting-ui house style (`kaic-taste.md`) is optional here: drop any part that fights what a developer tool needs.
 

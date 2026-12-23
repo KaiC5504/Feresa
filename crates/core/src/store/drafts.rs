@@ -1,12 +1,9 @@
-use anyhow::anyhow;
 use feresa_protocol::{
     DraftCreateParams, DraftState, DraftUpdateParams, GithubLink, IssueDraft, ProjectId, SessionId,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::now_ms;
-
-const ID_ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
+use super::{ID_ALPHABET, now_ms, random_id};
 
 /// Why a draft was not changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -228,14 +225,8 @@ pub(crate) fn is_id(id: &str) -> bool {
         .is_some_and(|rest| rest.len() == 6 && rest.bytes().all(|b| ID_ALPHABET.contains(&b)))
 }
 
-/// `d-` and six lowercase base32 characters.
 fn new_id() -> anyhow::Result<String> {
-    let mut bytes = [0u8; 6];
-    getrandom::fill(&mut bytes).map_err(|err| anyhow!("the system gave no random bytes: {err}"))?;
-    let chars = bytes
-        .iter()
-        .map(|byte| char::from(ID_ALPHABET[usize::from(byte % 32)]));
-    Ok(format!("d-{}", chars.collect::<String>()))
+    random_id("d-")
 }
 
 #[cfg(test)]

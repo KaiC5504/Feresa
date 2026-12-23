@@ -174,6 +174,33 @@ async fn initialize_lists_the_tools_with_instructions() {
 }
 
 #[tokio::test]
+async fn a_skill_can_be_proposed_only_where_the_lock_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let lock = tempfile::tempdir().unwrap();
+    for has_script in [false, true] {
+        if has_script {
+            std::fs::write(lock.path().join("pin.ps1"), "").unwrap();
+        }
+        let mut server = Server::start_with_lock(dir.path(), &ThreadId("t-1".into()), lock.path());
+        let reply = server.initialize().await;
+        let instructions = reply["result"]["instructions"].as_str().unwrap();
+        assert_eq!(instructions.contains("propose_skill"), has_script);
+        assert!(
+            instructions.len() <= INSTRUCTIONS_KEPT,
+            "{}",
+            instructions.len()
+        );
+        let reply = server.request("tools/list", json!({})).await;
+        let tools = reply["result"]["tools"].as_array().unwrap();
+        let tool = tools.iter().find(|tool| tool["name"] == "propose_skill");
+        assert_eq!(tool.is_some(), has_script);
+        if let Some(tool) = tool {
+            assert_eq!(tool["inputSchema"]["required"], json!(["name", "source"]));
+        }
+    }
+}
+
+#[tokio::test]
 async fn move_session_is_described_as_the_owners_choice() {
     let dir = tempfile::tempdir().unwrap();
     let mut server = Server::start(dir.path(), &ThreadId("t-1".into()));

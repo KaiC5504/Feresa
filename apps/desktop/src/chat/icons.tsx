@@ -39,6 +39,9 @@ const paths = {
   // shield and branch sit in 30 px chips beside 12.5 px text, chev-d beside the panel's 12 px
   // figures: drawn smaller, on whole units.
   shield: "M12 4 6 7v5c0 3.9 2.6 6.6 6 7.9 3.4-1.3 6-4 6-7.9V7z",
+  skill: "M12 3l2.2 5.4L20 9l-4.4 3.8L17 19l-5-3.2L7 19l1.4-6.2L4 9l5.8-.6z",
+  warn: "M12 4l9 15.5H3zM12 10v4M12 17v.01",
+  forbid: "M12 20.5a8.5 8.5 0 1 0 0-17 8.5 8.5 0 0 0 0 17zM8.5 8.5l7 7M15.5 8.5l-7 7",
   "chev-d": "m7 10 5 5 5-5",
   claude: "M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6 5.6 18.4",
   folder: "M3 6h6l2 2h10v11H3z",

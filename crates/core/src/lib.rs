@@ -35,6 +35,7 @@ pub mod router;
 pub mod runs;
 mod server;
 mod session_work;
+pub mod skills;
 pub mod store;
 pub mod terminals;
 pub mod threads;
@@ -82,6 +83,7 @@ use crate::router::{Router, internal, not_found};
 pub use crate::runs::RunLimits;
 use crate::runs::Runs;
 use crate::session_work::SessionWork;
+use crate::skills::{NoSkillLock, NoSkillReviewer, SkillLock, SkillReviewer, Skills};
 use crate::store::{Store, sessions};
 use crate::terminals::Terminals;
 use crate::threads::Threads;
@@ -111,6 +113,12 @@ pub struct CoreConfig {
     pub titler: Arc<dyn Titler>,
     /// Writes an issue from the owner's words on the New issue page.
     pub issue_writer: Arc<dyn IssueWriter>,
+    /// Reviews a skill Claude proposes, before the owner approves it.
+    pub skill_reviewer: Arc<dyn SkillReviewer>,
+    /// Where an approval of a skill is kept.
+    pub skill_lock: Arc<dyn SkillLock>,
+    /// Claude Code's own folder, `~/.claude`: where the skills for all projects are.
+    pub claude_dir: PathBuf,
     /// Where chats and terminals run; `None` runs them in this process, with no tapes.
     pub host: Option<Arc<dyn ProcessHost>>,
     /// Reaching the host ended a helper with all it ran.
@@ -170,6 +178,10 @@ impl CoreConfig {
         } else {
             std::env::temp_dir().join("feresa-sessions")
         };
+        let claude_dir = match std::env::var_os("USERPROFILE") {
+            Some(home) if !dev => PathBuf::from(home).join(".claude"),
+            _ => data_dir.join("claude"),
+        };
         CoreConfig {
             data_dir,
             backup_dir: None,
@@ -179,6 +191,9 @@ impl CoreConfig {
             policy: Policy::default(),
             titler: Arc::new(NoTitler),
             issue_writer: Arc::new(NoIssueWriter),
+            skill_reviewer: Arc::new(NoSkillReviewer),
+            skill_lock: Arc::new(NoSkillLock),
+            claude_dir,
             host: None,
             ended_a_helper: false,
             lock: None,
@@ -235,6 +250,7 @@ pub struct Core {
     pub threads: Threads,
     title_calls: Arc<tokio::sync::Semaphore>,
     pub(crate) issue_runs: issue_writer::Runs,
+    pub(crate) skills: Skills,
     pub(crate) session_work: SessionWork,
     pub terminals: Terminals,
     pub host: Arc<dyn ProcessHost>,
@@ -359,6 +375,7 @@ impl RunningCore {
         }
         let _ = stop.send(true);
         core.issue_runs.close();
+        core.skills.close();
         core.threads.refuse_freezes();
         // Before the chats are let go, which would otherwise look like the end of their turns.
         core.moving.stop().await;
@@ -548,6 +565,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         threads: Threads::new(),
         title_calls: Arc::new(tokio::sync::Semaphore::new(titles::MAX_CALLS)),
         issue_runs: issue_writer::Runs::default(),
+        skills: Skills::default(),
         session_work: SessionWork::default(),
         terminals,
         host,
@@ -580,6 +598,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
     core.threads.start(&core);
     ClaudeUpdates::start(&core);
     moves::recover(&core).await;
+    skills::recover(&core).await;
     let router = Arc::new(router);
     if let Err(err) = core.phones.start(&core, router.clone()).await {
         tracing::error!("phones cannot reach this core: {err:#}");

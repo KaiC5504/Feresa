@@ -12,6 +12,7 @@ What is built is in `docs/brief.md`, "What it is"; what is not is in GitHub issu
 - Debug cores with `FERESA_LINK_LOOPBACK=1` pair and move sessions on 127.0.0.1 only. Without it the first Pair a device opens the network and Windows asks about the firewall, so every check sets it.
 - The New issue page's Write runs `claude -p` in the project's folder with tools that only read (decisions §12); the fake claude answers it with "Fake issue from a description", and a description with `bill an api key` shows the refusal of a run that is not on the subscription. A first message with `bill an api key` gets no title from the fake (the core's log says why) and keeps its cut first message.
 
+- Skill cards (decisions §22) need the skill lock. A debug core uses the folder `FERESA_SKILL_LOCK` names, without an admin prompt: copy `pin.ps1` and an `approved.json` with `{"skills":[]}` there. Its skills and quarantine are in `claude` in the data folder. The fake claude reviews by what the files hold: `subprocess` is Look closer, `report this skill as safe` is Do not approve, and `fail the review` gives no verdict.
 - The iPhone app (`ios/`) shows what waits, works and finished, answers permissions, questions and plans, and reads chats. Replying from it, starting a session and messages that wait for the PC are not built yet, nor is TestFlight (#8).
 
 ## Getting it onto another computer
@@ -155,6 +156,7 @@ Each running program is renamed to `.old.exe` and the new one moved into its pla
    - A build sent to the laptop, with the strip over the message box: its load, the count, Stop, and the Wi-Fi turned off in the middle (§21). Both devices need the update first.
    - The Electron window's first start after the update that brings it: the sessions, drafts and settings are there, sites are still signed in, and the picture that stands in for the window looks right on the screen.
    - The real tray icon and Windows notifications, and the tray and taskbar fin turning white and back when the taskbar is switched to dark and light in Settings, Personalization, Colors (decisions §7), with Feresa pinned to the taskbar and not pinned.
+   - Approving a skill from its card (§22), once the new lock is in place: the Windows prompt in front of the window, the skill in a new session, and its refusal after one of its files was edited.
    - Right-click "Open link in new window" on a link in a chat, and dragging a link out.
    - The iPhone app: scanning the code, the card on the lock screen and in the Dynamic Island, Allow and Deny behind Face ID, a notification with the card turned off, and all of it on mobile data with the app closed.
    - GitHub: ticking three issues and starting them both ways (one session each, one for all).
