@@ -8,7 +8,7 @@ import { inFrames, WORLD } from "./watch";
 /** As much as Chromium lets one site keep. */
 const MOST = 5_000_000;
 const SAVE_AFTER = 1_000;
-const TRIES_WITHIN = 60_000;
+const TRIES_WITHIN = 4_000;
 const TELL_AFTER = 50;
 
 const LOAD = `feresa-load-${randomUUID()}`;

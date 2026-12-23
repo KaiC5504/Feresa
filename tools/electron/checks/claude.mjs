@@ -107,6 +107,10 @@ async function picturesAndScripts(page) {
   const [width, height] = await page.run("scrollTo(0, 0); [innerWidth, innerHeight]");
   same("the picture's size", [picture.width, picture.height], [width, height]);
   if (picture.data.length < 5_000) fail("the picture is empty");
+  const isBare = await page.run("[document.documentElement, document.body].every((one) => getComputedStyle(one).backgroundColor === 'rgba(0, 0, 0, 0)')");
+  same("the page is without a background", isBare, true);
+  const bright = await brightness(page, picture.data);
+  if (bright < 250) fail(`a page without a background is ${bright} of 255 bright in a screenshot`);
   const at = await page.run("(() => { const at = add.getBoundingClientRect(); return `${at.x + 5},${at.y + 5}` })()");
   has(await page.act("click", at), "added 4");
   const away = await page.run("(() => { away.scrollIntoView({ block: 'center' }); const at = away.getBoundingClientRect(); return `${at.x + 40},${at.y + 25}` })()");
@@ -132,6 +136,17 @@ async function picturesAndScripts(page) {
   same("the console, told once", log.split("from the start").length, 2);
 }
 
+/** Of a corner with nothing in it, from 0 to 255. */
+const brightness = ({ app }, data) =>
+  app.page.evaluate(async (data) => {
+    const image = new Image();
+    image.src = `data:image/jpeg;base64,${data}`;
+    await image.decode();
+    const paint = new OffscreenCanvas(image.width, image.height).getContext("2d");
+    paint.drawImage(image, 0, 0);
+    return paint.getImageData(image.width - 30, image.height - 30, 1, 1).data[0];
+  }, data);
+
 async function preview(page) {
   const pictures = () => page.told("picture");
   same("pictures nobody asked for", (await pictures()).length, 0);
@@ -147,6 +162,11 @@ async function preview(page) {
     return [image.width, image.height];
   }, first.data);
   if (Math.max(...sides) > 720) fail(`a preview of ${sides}`);
+  const bright = await brightness(page, first.data);
+  if (bright < 250) fail(`a page without a background is ${bright} of 255 bright in the preview`);
+  await page.run("document.documentElement.style.colorScheme = 'dark'");
+  await page.until("a dark page's own background in the preview", async () => (await brightness(page, (await pictures()).at(-1).data)) < 60);
+  await page.run("document.documentElement.style.colorScheme = ''");
   await page.run("globalThis.moving = setInterval(() => out.textContent = Math.random(), 20); 1");
   await sleep(500);
   const before = (await pictures()).length;
