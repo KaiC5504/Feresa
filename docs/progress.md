@@ -23,17 +23,14 @@ git clone https://github.com/KaiC5504/Feresa.git D:\Repos\Apps\Feresa
 cd D:\Repos\Apps\Feresa
 cd apps\desktop
 npm install
-npm run tauri build -- --no-bundle
 cd ..\..
-cargo build --release -p feresa-core -p feresa-helper
-target\release\feresa.exe
+tools\update.ps1
+tools\install.ps1
 ```
 
 The three programs must sit side by side: `feresa.exe` (opens the window), `feresa-core.exe` (the main part) and `feresa-helper.exe` (the small part that holds the agents and terminals, so a core update does not stop them).
 
-**Installing:** run `tools\update.ps1`, then `tools\install.ps1`. It copies the three programs into `D:\Apps\Dev\Feresa` (or `-To <folder>`) and adds Feresa to the Start menu. Quit any other Feresa from its tray icon, then open Feresa from Start. It is needed once: from then on the running app swaps in every build `tools\update.ps1` stages, in its own folder.
-
-**Rebuilding the release by hand:** Quit Feresa from the tray first (it ends `feresa-core` and `feresa-helper`; closing the window stops neither), since a release build can't replace a running `feresa-core.exe`. `tools\update.ps1` (below) is the way that stops nothing.
+**Installing:** `tools\update.ps1` builds everything and stages it, and `tools\install.ps1` copies the three programs into `D:\Apps\Dev\Feresa` (or `-To <folder>`) and adds Feresa to the Start menu. The window itself, about 310 MB of Electron, goes into `%LOCALAPPDATA%\Feresa\window`. Quit any other Feresa from its tray icon, then open Feresa from Start. It is needed once: from then on the running app swaps in every build `tools\update.ps1` stages, in its own folder.
 
 Good to know:
 
@@ -46,28 +43,23 @@ Good to know:
 
 ## The browser
 
-Web pages as tabs of a session (`docs/decisions.md` §19). Each page is a WebView2 window that `feresa.exe` makes with `wry` and lays over its own interface. Where things are:
+Web pages as tabs of a session (`docs/decisions.md` §19). Each page is a `<webview>` of the interface, on the Chromium that comes with Electron. Where things are:
 
-- **The shell**, `apps/desktop/src-tauri/src/browser`: the pages, their sign-ins, questions and downloads, and the fast downloader in `fetch/`. The interface asks it through the `browser_*` commands and hears `feresa://browser/*` events; `apps/desktop/src/browser/shell.ts` is the contract.
+- **The shell**, `apps/desktop/electron` (`pages.ts`, `pages/`, `signIns.ts`, `downloads.ts`), over `crates/shell/src/browser`, which has the rules, the files on disk and the fast downloader in `fetch/`. The interface asks it through the `browser_*` commands and hears `feresa://browser/*` events; `apps/desktop/src/browser/shell.ts` is the contract.
 - **The interface**, `apps/desktop/src/browser`. `npm run dev` and its tests use the fake shell in `fake.ts`.
 - **The core** keeps history, bookmarks and ended downloads (`crates/core/src/store/browser.rs`, the `browser.*` methods).
-- **Claude's tools**: `feresa-core mcp` sends `browser.use` to the core, which asks the window that said `browser.serve` last (`crates/core/src/browser_use.rs`); `browser/claude.ts` has the shell do it (`browser/claude.rs`, `browser/claude/`, over WebView2's own DevTools calls, no port) and answers with `browser.answer`.
-- **Developer tools**: Feresa's own, in `browser/tools/`, `tools.ts` and `sending.ts` of the interface. The shell (`browser/tools.rs`) only passes on a fixed list of DevTools calls and events and hides cookies in them; `browser/changes.rs` notices a local page's changed files.
-- **On disk**, in the data folder's `browser`: WebView2's own data, `sign-ins.bin` (the cookies without an end date), `zoom.json` and `downloads.json`. The second copy of the sign-ins is `sign-ins.bin` in the backup folder. Neither the folder nor a browser process is there before the first page. The browser ends a minute after the last page closes.
+- **Claude's tools**: `feresa-core mcp` sends `browser.use` to the core, which asks the window that said `browser.serve` last (`crates/core/src/browser_use.rs`); `browser/claude.ts` has the shell do it (`electron/claude.ts`, `electron/claude/`, over the page's own DevTools calls, no port) and answers with `browser.answer`.
+- **Developer tools**: Feresa's own, in `browser/tools/`, `tools.ts` and `sending.ts` of the interface. The shell (`electron/tools.ts`) only passes on a fixed list of DevTools calls and events and hides cookies in them; `crates/shell/src/browser/changes.rs` notices a local page's changed files.
+- **On disk**: Chromium's own data is in `electron\Partitions\pages` of the data folder; its `browser` has `sign-ins.bin` (the cookies without an end date), `zoom.json` and `downloads.json`. The second copy of the sign-ins is `sign-ins.bin` in the backup folder. `browser\EBWebView` is what the Tauri window kept; the Electron one copied the pages' storage from it once.
 
-To try it, run the dev app with scratch folders and pick "Browser page" from the tab row's + menu. With `FERESA_DATA_DIR` set, downloads go to `downloads` in that folder, not to the owner's.
+To try it, run the dev app with scratch folders and pick "Browser page" from the tab row's + menu (`node tools/electron.mjs build`, then `open electron`, does the first part). With `FERESA_DATA_DIR` set, downloads go to `downloads` in that folder, not to the owner's.
 
 Its checks open real windows, but off every screen, without taking the front and without sound; they use scratch folders and the fake `claude`, and end only what they started.
 
-- **The whole app**: `node tools/browser-e2e.mjs [--no-build]`. It builds Feresa Dev into `target\next`, runs its own web server and says one line per step: nothing of the browser before the first page, links and local HTML files from a chat, Claude at work in a page with its preview, Take over and Stop, a pop-up, a download, the developer tools (docked at both sides, a phone's size, an element and an error sent to the chat, a local file that shows its change), a restart and a window-only update that keep the tabs and every kind of cookie, an update held by typed text, the page's place and corners, a menu, a dialog and cards over a page, closing with the session, Quit. A failed run leaves a picture and the logs in `%TEMP%\feresa-browser-e2e-failed`.
-- **The shell alone**, two ignored tests, one at a time (in PowerShell):
-  - `$env:FERESA_NO_FOCUS=1; cargo test -p feresa-desktop pages_in_a_real_window -- --ignored --nocapture`
-  - `$env:FERESA_STEP="tools"` before it runs that one step alone.
-  - `$env:FERESA_NO_FOCUS=1; cargo test -p feresa-desktop asks_and_downloads_in_a_real_window -- --ignored --nocapture`
-  - `$env:FERESA_STEP="files,window"` runs only the steps it names.
-- **The fast downloader's gain**: `cargo test -p feresa-desktop faster_where_each_connection_is_limited -- --ignored --nocapture`, about 40 seconds.
-
-The last run of these, on a busy PC: the whole app 15 of 15 steps in 106 s, the pages 101 s, questions and downloads 92 s. A 32 s download from a server that limits each connection took 4 s.
+- **All of it**: `node tools/electron.mjs build` once, then `node tools/electron.mjs check [names]`, side by side and about a minute long; `pack` puts in a changed window without building the core again. The names are the files in `tools/electron/checks`: `chat`, `window` (tray, icons, title bar, dropped files, the picker), `signins`, `pages`, `downloads`, `claude`, `devtools` and `update` (from the Tauri window to this one and on, and back when a window does not start).
+- **Pages through an update**: `node tools/update-e2e.mjs` ("Updating").
+- **Speed**: `node tools/electron.mjs measure [runs]` times the start and typing of both windows, with their memory and size.
+- **The fast downloader's gain**: `cargo test -p feresa-shell faster_where_each_connection_is_limited -- --ignored --nocapture`, about 40 seconds.
 
 ## Moving between devices
 
@@ -145,7 +137,7 @@ Each running program is renamed to `.old.exe` and the new one moved into its pla
 
 **The helper's own rules.** One helper runs per data folder. It starts with the first core and only talks to `feresa-core.exe` from its own folder. A core that vanishes (crashed, killed, or stopped with Ctrl+C) is started again by the helper after 1 s, at most 3 times; with no core for 30 minutes the helper ends everything and exits. Quit ends the agents, the terminals and the helper in about a second; an agent with messages it has not started on gets up to 2 s first. Closing the window ends nothing. When the helper cannot start, the core runs the agents itself, and its next update restarts them. A core that cannot reach a helper that still runs, after a second try when the helper was only slow, ends it and its agents first, then starts a new one and resumes the chats there, so no chat ever has two agents (without a readable `helper.json` it finds the helper through its pipe); if it cannot end that helper, the core does not start and `logs` in the data folder says why.
 
-**Checking it end to end.** `node tools/update-e2e.mjs` runs the window-only update and a core update beside a helper, each staged while Feresa runs and before it starts. `node tools/helper-e2e.mjs [--no-build]` runs a core update and a killed core while a turn streams, a background agent runs and a terminal is busy, then Quit. Both build Feresa Dev into `target\next`, use only scratch folders under `%TEMP%` and the fake `claude`, run beside the owner's Feresa but not beside another Feresa Dev, lie off the screen without a sound, and kill only processes they started. `node tools/browser-e2e.mjs` ("The browser") runs a window-only update with pages open. What they share is in `tools/e2e-lib.mjs`. Measured on a debug build: the screen stood still for a median 1359 ms over 5 updates (the limit is 2700 ms) and at most about 560 ms around a killed core; everything was gone about 1 s after Quit; the helper uses 1.6 MB at rest; the first word came in 7.0 ms through the helper against 6.7 ms without it.
+**Checking it end to end.** `node tools/update-e2e.mjs [--no-build]` runs the window-only update, with pages open and text typed in one, and a core update beside a helper, each staged while Feresa runs and before it starts. `node tools/helper-e2e.mjs [--no-build]` runs a core update and a killed core while a turn streams, a background agent runs and a terminal is busy, then Quit. Both build Feresa Dev into `target\next`, use only scratch folders under `%TEMP%` and the fake `claude`, run beside the owner's Feresa, lie off the screen without a sound, and kill only processes they started. What they share is in `tools/e2e-lib.mjs`. Measured on a debug build: the screen stood still for a median 1359 ms over 5 updates (the limit is 2700 ms) and at most about 560 ms around a killed core; everything was gone about 1 s after Quit; the helper uses 1.6 MB at rest; the first word came in 7.0 ms through the helper against 6.7 ms without it.
 
 ## What is next
 
@@ -153,9 +145,10 @@ Each running program is renamed to `.old.exe` and the new one moved into its pla
    - The PC and the laptop on the home Wi-Fi (§20): pair them, with the firewall question; move a scratch project with real Claude Code; shut the PC down once the card says so, and see the laptop carry on; move it back. While connected, look at the core's UDP traffic (Resource Monitor, Network): every remote address must be on the local network. If the Wi-Fi keeps the two apart, the relay on the VPS is next.
    - `npm run smoke` with the Feresa window closed (it refuses while one is open).
    - A message from the phone through Remote Control.
+   - The Electron window's first start after the update that brings it: the sessions, drafts and settings are there, sites are still signed in, and the picture that stands in for the window looks right on the screen.
    - The real tray icon and Windows notifications, and the tray and taskbar fin turning white and back when the taskbar is switched to dark and light in Settings, Personalization, Colors (decisions §7), with Feresa pinned to the taskbar and not pinned.
    - Right-click "Open link in new window" on a link in a chat, and dragging a link out.
    - The iPhone app: scanning the code, the card on the lock screen and in the Dynamic Island, Allow and Deny behind Face ID, a notification with the card turned off, and all of it on mobile data with the app closed.
    - GitHub: ticking three issues and starting them both ways (one session each, one for all).
-   - The browser, where a check cannot use the real mouse or a real answer from Windows: a click in a page moves the keyboard there and closes an open menu; a middle click opens behind; the page has the keyboard again when Feresa comes back to the front; a quick tap in the address box keeps it there. The camera and microphone questions, "Save as", WebView2's Keep or Delete for a program Windows does not know, and opening a downloaded file and a link to another program. Dragging a link or a picture out of a local page into Explorer.
+   - The browser, where a check cannot use the real mouse or a real answer from Windows: a click in a page moves the keyboard there and closes an open menu; a middle click opens behind; the page has the keyboard again when Feresa comes back to the front; a quick tap in the address box keeps it there. The camera and microphone questions, "Save as", Keep or Delete for a program Windows does not know, and opening a downloaded file and a link to another program. Dragging a link or a picture out of a local page into Explorer.
 2. **Everything else is in GitHub issues** (`gh issue list`): planned features, known bugs and rare cases left for later.
