@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createSignal, For, type JSX, on, onCleanup, onMount, Show, untrack } from "solid-js";
 import { useConnection } from "../client/connection";
-import { useMoves } from "../devices/context";
+import { useIsHere, useMoves } from "../devices/context";
+import { DeviceStrip } from "../devices/DeviceStrip";
 import { MovedBar } from "../devices/MovedBar";
 import { Button } from "../ui/Button";
 import "./ChatView.css";
@@ -8,6 +9,12 @@ import { Composer, chatDraftKey } from "./Composer";
 import { ChatIcon } from "./icons";
 import { ChatFolderContext } from "./linksContext";
 import { MessageList } from "./MessageList";
+import { Meters } from "./Meters";
+import { firstToSend, sendQueuedNow } from "./Queue";
+import { cancelEdit, editDraftKey, editIn, holdEdit, overtaken, saveEdit } from "./queueEdit";
+import { QuestionCard } from "./QuestionCard";
+import { questionState } from "./questionState";
+import type { RateLimit } from "../protocol/RateLimit";
 import type { ThreadStatus } from "../protocol/ThreadStatus";
 import { createThreadStore, type ThreadStore } from "./threadStore";
 
@@ -32,6 +39,8 @@ export function ChatView(props: {
   branch?: string;
   /** The chat's status as the session list last saw it, so Send or Stop is right from the first frame. */
   status?: ThreadStatus;
+  /** The account's usage windows as last reported by any chat, since they are not per chat. */
+  limits?: RateLimit[];
   onStore?(store: ThreadStore): () => void;
   /** The store of a chat the window holds itself, such as one the core is still making. */
   storeOf?(threadId: string): ThreadStore | undefined;
@@ -78,6 +87,7 @@ export function ChatView(props: {
             asked={() => props.threadId === threadId}
             status={props.status}
             place={() => placeOf(threadId)}
+            limits={props.limits}
             onReady={() => arrived(threadId)}
             onStore={props.onStore}
             storeOf={props.storeOf}
@@ -98,6 +108,7 @@ function OneChat(props: {
   asked: () => boolean;
   status?: ThreadStatus;
   place: () => Place;
+  limits?: RateLimit[];
   onReady(): void;
   onStore?(store: ThreadStore): () => void;
   storeOf?(threadId: string): ThreadStore | undefined;
@@ -145,6 +156,62 @@ function OneChat(props: {
       props.onLeftTyping();
     view.toggleAttribute("inert", going);
   });
+  const here = useIsHere(store);
+  const ready = () => store.phase() === "ready";
+  const asked = createMemo(() =>
+    ready() && here() ? store.questions().find((id) => !questionState(store, id).sent[0]()) : undefined,
+  );
+  createEffect(
+    on(asked, (id) => {
+      // A message being written or changed stays in front, with the question folded above it.
+      const box = document.activeElement;
+      const writing = box instanceof HTMLTextAreaElement && view.contains(box) && box.value !== "";
+      if (id !== undefined && (writing || edit() !== undefined)) questionState(store, id).folded[1](true);
+    }),
+  );
+  const boxHidden = () => {
+    const id = asked();
+    return id !== undefined && !questionState(store, id).folded[0]();
+  };
+
+  const edit = createMemo(() => (away() === undefined ? editIn(props.threadId) : undefined));
+  const hold = () => {
+    const open = edit();
+    if (open !== undefined) holdEdit(store, props.threadId, open);
+  };
+  // The core lets go of a held message when the connection drops.
+  onMount(hold);
+  createEffect(on(conn.state, (now) => now === "open" && hold(), { defer: true }));
+  createEffect(() => {
+    const open = edit();
+    if (open !== undefined && ready() && !store.queued().includes(open.itemId)) void overtaken(props.threadId, open);
+  });
+  createEffect(
+    on(
+      () => boxHidden() || edit(),
+      (now, before) => {
+        // What had the keyboard went with the card or the edit.
+        if (now || !before || props.place() !== "shown") return;
+        queueMicrotask(() => {
+          if (document.activeElement === document.body)
+            view.querySelector<HTMLElement>(".composer-input")?.focus({ preventScroll: true });
+        });
+      },
+      { defer: true },
+    ),
+  );
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key !== "Enter" || !event.ctrlKey || !event.shiftKey || event.altKey || event.metaKey) return;
+    if (props.place() !== "shown" || view.checkVisibility?.() === false) return;
+    const next = firstToSend(store);
+    if (next === undefined) return;
+    event.preventDefault();
+    if (!event.repeat && here() && store.status() !== "failed" && edit()?.itemId !== next) sendQueuedNow(store, next);
+  };
+  document.addEventListener("keydown", onKeyDown, true);
+  onCleanup(() => document.removeEventListener("keydown", onKeyDown, true));
+
   const Where = () => (
     <>
       <Show when={props.project()}>
@@ -174,6 +241,7 @@ function OneChat(props: {
       classList={{ "chat-coming": props.place() === "coming", "chat-going": props.place() === "going" }}
       ref={view}
       aria-label="Chat"
+      data-asking={boxHidden() ? "" : undefined}
       data-drop-zone
     >
       <Show
@@ -188,6 +256,8 @@ function OneChat(props: {
         <ChatFolderContext.Provider value={workdir}>
           <MessageList
             store={store}
+            threadId={props.threadId}
+            asked={asked()}
             move={moves.moveIn(props.threadId)}
             onTryMoveAgain={() => moves.tryAgain(props.threadId)}
             onUseHere={() => moves.useHere(props.threadId)}
@@ -198,23 +268,56 @@ function OneChat(props: {
         <Show
           when={away()}
           fallback={
-            <Composer
-              store={store}
-              draftKey={chatDraftKey(props.threadId)}
-              locked={locked()}
-              onSent={() => moves.wroteIn(props.threadId)}
-              where={<Where />}
-            />
+            <>
+              <Show when={asked()} keyed>
+                {(id) => <QuestionCard store={store} id={id} />}
+              </Show>
+              <DeviceStrip session={store.thread()?.session_id} />
+              <div hidden={boxHidden()}>
+                <Show
+                  when={edit()}
+                  keyed
+                  fallback={
+                    <Composer
+                      store={store}
+                      draftKey={chatDraftKey(props.threadId)}
+                      locked={locked()}
+                      onSent={() => moves.wroteIn(props.threadId)}
+                      where={<Where />}
+                      meters={<Meters store={store} limits={props.limits} />}
+                    />
+                  }
+                >
+                  {(open) => (
+                    <Composer
+                      store={store}
+                      draftKey={editDraftKey(props.threadId, open.itemId)}
+                      locked={locked()}
+                      edit={{
+                        mentions: open.mentions,
+                        onSave: (message, shown) => saveEdit(store, props.threadId, open, message, shown),
+                        onCancel: () => cancelEdit(store, props.threadId, open),
+                      }}
+                      where={<Where />}
+                      meters={<Meters store={store} limits={props.limits} />}
+                    />
+                  )}
+                </Show>
+              </div>
+            </>
           }
         >
           {(place) => (
-            <MovedBar
-              device={place().device}
-              kind={moves.kindOf(place().device_id)}
-              at={moves.movedAt(props.threadId)}
-              where={<Where />}
-              onUseHere={() => moves.useHere(props.threadId)}
-            />
+            <>
+              <DeviceStrip session={store.thread()?.session_id} />
+              <MovedBar
+                device={place().device}
+                kind={moves.kindOf(place().device_id)}
+                at={moves.movedAt(props.threadId)}
+                where={<Where />}
+                onUseHere={() => moves.useHere(props.threadId)}
+              />
+            </>
           )}
         </Show>
       </div>

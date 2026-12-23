@@ -23,16 +23,6 @@ struct Request {
 #[derive(Default)]
 pub struct Work {
     pub is_on: bool,
-    /// Counts the times Claude was sent away. What it began before that goes no further.
-    pub turn: u64,
-    /// Its window's events reach this already.
-    pub is_heard: bool,
-    /// A dialog that asks something gets a yes.
-    pub says_yes: bool,
-    /// CSS pixels to one of the last screenshot's.
-    pub picture_scale: Option<f64>,
-    /// Refs go on counting over documents, so that an old one never names something else.
-    pub next_ref: u64,
     requests: VecDeque<Request>,
     waiting: HashSet<String>,
     words: VecDeque<String>,
@@ -40,14 +30,6 @@ pub struct Work {
 }
 
 impl Work {
-    pub fn lose_view(&mut self) {
-        *self = Self {
-            next_ref: self.next_ref,
-            turn: self.turn,
-            ..Self::default()
-        };
-    }
-
     /// For Claude's next answer.
     pub fn note(&mut self, text: String) {
         if self.is_on && self.notes.len() < NOTES {

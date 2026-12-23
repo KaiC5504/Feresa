@@ -1,5 +1,5 @@
-//! What Claude's hands in a page share with today's window: the script that finds things there, the
-//! keys, and what a page keeps while Claude works in it.
+//! Claude's hands in a page: the script that finds things there, the keys, and what a page keeps
+//! while Claude works in it.
 
 use std::path::PathBuf;
 

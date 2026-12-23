@@ -73,7 +73,7 @@ impl Pc {
         let from = self.reads();
         tokio::time::timeout(TIMEOUT, async {
             while self.reads() < from + 3 {
-                tokio::time::sleep(EVERY / 4).await;
+                feresa_testing::look_again().await;
             }
         })
         .await
@@ -479,7 +479,7 @@ async fn nothing_is_read_without_a_watcher_or_a_working_chat() {
     let mut lab = Lab::new(Some(busy(40))).await;
     let mut client = lab.client().await;
     let thread = lab.chat(&mut client).await;
-    tokio::time::sleep(EVERY * 5).await;
+    feresa_testing::pause(EVERY * 5, "nothing may be read in this time").await;
     assert_eq!(lab.pc.reads(), 0);
 
     let agent = lab.work(&mut client, &thread, "t1").await;
@@ -492,7 +492,11 @@ async fn nothing_is_read_without_a_watcher_or_a_working_chat() {
     tokio::time::timeout(TIMEOUT, async {
         loop {
             let reads = lab.pc.reads();
-            tokio::time::sleep(EVERY * 10).await;
+            feresa_testing::pause(
+                EVERY * 10,
+                "no read in this time means they stopped; it looks again otherwise",
+            )
+            .await;
             if lab.pc.reads() == reads {
                 break;
             }
@@ -679,7 +683,7 @@ async fn told_in_time(agent: &mut Agent) -> String {
             if let Some(text) = agent.told(None).await {
                 return text;
             }
-            tokio::time::sleep(EVERY).await;
+            feresa_testing::look_again().await;
         }
     };
     tokio::time::timeout(TIMEOUT, told)

@@ -4,7 +4,7 @@ import type { Area, BrowserShell, Hole, OpenedPage } from "../browser/shell";
 import { freeOf } from "./freeOf";
 import type { Host } from "./host";
 import { drawBox, type PageBox } from "./pageBox";
-import { type Bridge, createShellBrowser, createShellHost, createShellSimulators } from "./shellHost";
+import { type Bridge, createShellBrowser, createShellHost } from "./shellHost";
 import "./electronHost.css";
 
 type Shell = Pick<Bridge, "invoke" | "listen" | "onFileDrag">;
@@ -192,5 +192,5 @@ export function createElectronHost({ invoke, listen, onFileDrag }: Shell): Host 
     },
     onFileDrag,
   };
-  return { ...createShellHost(bridge), browser: createElectronBrowser(bridge), simulators: createShellSimulators(bridge) };
+  return { ...createShellHost(bridge), browser: createElectronBrowser(bridge) };
 }

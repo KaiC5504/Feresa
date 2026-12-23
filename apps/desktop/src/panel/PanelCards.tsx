@@ -1,94 +1,38 @@
-import { createEffect, createMemo, createSignal, For, type JSX, onCleanup, Show } from "solid-js";
-import { useConnection } from "../client/connection";
+import { createEffect, createMemo, createSignal, For, Index, type JSX, onCleanup, Show } from "solid-js";
 import type { BackgroundTask } from "../protocol/BackgroundTask";
 import type { ItemBody } from "../protocol/ItemBody";
-import type { RateLimit } from "../protocol/RateLimit";
 import type { TaskKind } from "../protocol/TaskKind";
 import type { TaskOutcome } from "../protocol/TaskOutcome";
 import type { TodoEntry } from "../protocol/TodoEntry";
 import { ChatIcon, type ChatIconName } from "../chat/icons";
 import type { ThreadStore } from "../chat/threadStore";
-import { useDraftsEnv } from "../drafts/context";
-import type { GithubLink } from "../protocol/GithubLink";
-import type { Session } from "../protocol/Session";
 import { messageOf } from "../state/app";
-import { type ContextStore, createContextStore, headline, rows, shortTokens } from "./contextStore";
-import { IssuesCard } from "./GithubCards";
-import { PlanMark } from "../ui/PlanMark";
+import { STAR } from "../ui/PlanMark";
 import { ENDED_SHOWN_MS, elapsed, runningGroups } from "./running";
 import "./panel.css";
 
-// The plan's own limits. The other windows Claude Code reports (overage, per model) are parts of
-// these, and showing them beside the limits reads as more limits than the plan has.
-const SHOWN_LIMITS = new Set(["5-hour limit", "Weekly limit"]);
-
-export const shownLimits = (limits: RateLimit[]) => limits.filter((limit) => SHOWN_LIMITS.has(limit.label));
-
-/** The account's limits to keep after a report: a report with none of them keeps the ones before. */
-export function keepLimits(before: RateLimit[] | undefined, reported: RateLimit[]): RateLimit[] | undefined {
-  const shown = shownLimits(reported);
-  return shown.length > 0 ? shown : before;
-}
-
-/** The cards for one chat, in the owner's order: the session's issues, Plan, Running, Context, Usage. */
-/** `limits` are the account's usage windows as last reported by any chat, since they are not per chat. */
-export function PanelCards(props: {
-  store: ThreadStore;
-  limits?: RateLimit[];
-  session?: Session;
-  /** The session's turns ended so far, which read its issues again. */
-  turns?: number;
-  onOpenGithub?(link: GithubLink): void;
-}) {
+/** The cards for one chat, in the owner's order: Progress, Running. */
+export function PanelCards(props: { store: ThreadStore }) {
   const store = props.store;
-  const conn = useConnection();
-  const threadId = createMemo(() => store.thread()?.id);
-  const context = createMemo(() => {
-    const id = threadId();
-    return id === undefined ? undefined : createContextStore(conn, id);
-  });
-  const limits = () => shownLimits(props.limits ?? store.meta().rate_limits);
   const latestTodo = createMemo(() => {
     const ids = store.ids();
     for (let i = ids.length - 1; i >= 0; i--) if (store.kindOf(ids[i]!) === "todo") return ids[i];
     return undefined;
   });
-  const github = useDraftsEnv();
   return (
     <>
-      <Show when={props.session}>
-        {(session) => (
-          <IssuesCard
-            session={session()}
-            turns={props.turns ?? 0}
-            onOpen={(link) => (props.onOpenGithub ?? github.openIssue)(link)}
-          />
-        )}
-      </Show>
       <Show when={latestTodo()} keyed>
         {(id) => {
           const body = () => store.item(id)().body as Extract<ItemBody, { type: "todo" }>;
-          return <TodoCard entries={body().entries} />;
+          return <ProgressCard entries={body().entries} />;
         }}
       </Show>
       <RunningCard store={store} />
-      <Show when={headline(store.meta())}>
-        {(line) => (
-          <ContextCard
-            line={line()}
-            percent={percentOf(store.meta().context?.used_tokens, store.meta().compact_at ?? store.meta().context?.max_tokens)}
-            report={context()}
-          />
-        )}
-      </Show>
-      <Show when={limits().length > 0}>
-        <UsageCard limits={limits()} />
-      </Show>
     </>
   );
 }
 
-function PanelCard(props: { title: string; count?: number; children: JSX.Element }) {
+function PanelCard(props: { title: string; count?: number | string; children: JSX.Element }) {
   return (
     <section class="panel-card" aria-label={props.title}>
       <h2 class="panel-sec">
@@ -104,20 +48,67 @@ function PanelCard(props: { title: string; count?: number; children: JSX.Element
 
 const todoState = { done: "Done", in_progress: "Working on it", pending: "Not started" } as const;
 
-export function TodoCard(props: { entries: TodoEntry[] }) {
+/** Where each step's star sits across the sky, over and over down a long list. */
+const SKY_X = [9, 25, 14, 30, 12, 24, 8];
+/** Longer lists fold their finished steps, all but the last ones. */
+const UNFOLDED_STEPS = 12;
+const DONE_KEPT = 2;
+
+type Step = { entry: TodoEntry; x: number };
+
+function ProgressCard(props: { entries: TodoEntry[] }) {
+  const [open, setOpen] = createSignal(false);
+  const steps = createMemo(() => props.entries.map((entry, i): Step => ({ entry, x: SKY_X[i % SKY_X.length]! })));
+  const done = () => props.entries.filter((entry) => entry.status === "done").length;
+  const folded = () => (props.entries.length > UNFOLDED_STEPS ? Math.max(0, done() - DONE_KEPT) : 0);
+  const shown = createMemo(() => {
+    let toFold = open() ? 0 : folded();
+    return steps().filter((step) => step.entry.status !== "done" || toFold-- <= 0);
+  });
   return (
-    <PanelCard title="Plan" count={props.entries.length}>
-      <ul class="panel-todo">
-        <For each={props.entries}>
-          {(entry) => (
-            <li class={`panel-todo-${entry.status}`}>
-              <PlanMark status={entry.status} label={todoState[entry.status]} />
-              {entry.text}
-            </li>
-          )}
-        </For>
-      </ul>
-    </PanelCard>
+    <Show when={props.entries.length > 0}>
+      <PanelCard title="Progress" count={`${done()} of ${props.entries.length}`}>
+        <Show when={folded() > 0}>
+          <button type="button" class="panel-steps-fold" aria-expanded={open()} onClick={() => setOpen(!open())}>
+            {folded()} done
+            <ChatIcon name="chev-d" />
+          </button>
+        </Show>
+        <ul class="panel-steps">
+          <Index each={shown()}>{(step, i) => <StepRow step={step()} next={shown()[i + 1]} />}</Index>
+        </ul>
+      </PanelCard>
+    </Show>
+  );
+}
+
+/**
+ * The line to the next star is stretched to the row's own height, so it meets that star however
+ * many lines the text takes. Each star's halo in the card's colour covers the ends of the lines.
+ */
+function StepRow(props: { step: Step; next?: Step }) {
+  const status = () => props.step.entry.status;
+  const lit = () => status() === "done" && props.next?.entry.status !== "pending";
+  return (
+    <li class={`panel-step panel-step-${status()}`}>
+      <Show when={props.next}>
+        {(next) => (
+          <svg class="panel-step-line" classList={{ "panel-step-lit": lit() }} viewBox="0 0 40 30" preserveAspectRatio="none" aria-hidden="true">
+            <line x1={props.step.x} y1="0" x2={next().x} y2="30" />
+          </svg>
+        )}
+      </Show>
+      <svg class="panel-step-mark" viewBox="0 0 40 30" role="img" aria-label={todoState[status()]}>
+        <g transform={`translate(${props.step.x} 15)`}>
+          <circle r="7" class="panel-step-halo" />
+          <circle r="1.8" class="panel-step-dot" />
+          <g class="panel-step-star">
+            <path d={STAR} transform="translate(-8 -8)" />
+          </g>
+        </g>
+      </svg>
+      {props.step.entry.text}
+    </li>
   );
 }
 
@@ -244,94 +235,4 @@ function TaskRow(props: { store: ThreadStore; task: BackgroundTask; now: number 
       <Show when={problem()}>{(text) => <p class="panel-reset">{text()}</p>}</Show>
     </li>
   );
-}
-
-const percentOf = (used?: number, limit?: number) =>
-  used === undefined || limit === undefined || limit === 0 ? 0 : Math.min(100, (100 * used) / limit);
-
-export function ContextCard(props: { line: string; percent: number; report?: ContextStore }) {
-  const [open, setOpen] = createSignal(false);
-  function toggle() {
-    const opening = !open();
-    setOpen(opening);
-    if (opening) void props.report?.refresh();
-  }
-  return (
-    <PanelCard title="Context">
-      <button type="button" class="panel-use panel-context-head" aria-expanded={open()} onClick={toggle}>
-        <span>{props.line}</span>
-        <span class="panel-context-end">
-          {Math.round(props.percent)}%
-          <ChatIcon name="chev-d" class={open() ? "panel-chev-open" : ""} />
-        </span>
-      </button>
-      <div class="panel-meter" role="meter" aria-label="Context used" aria-valuenow={Math.round(props.percent)} aria-valuemin={0} aria-valuemax={100}>
-        <i style={{ width: `${props.percent}%` }} />
-      </div>
-      <Show when={open()}>
-        <Show when={props.report?.problem()}>{(text) => <p class="panel-reset">{text()}</p>}</Show>
-        <Show when={props.report?.loading() && props.report?.report() === undefined}>
-          <p class="panel-reset">Reading the context…</p>
-        </Show>
-        <Show when={props.report?.report()}>
-          {(report) => (
-            <>
-              <CategoryList label="What uses it" items={report().categories} />
-              <Show when={report().breakdown.length > 0}>
-                <CategoryList label="Messages" items={report().breakdown} />
-              </Show>
-            </>
-          )}
-        </Show>
-      </Show>
-    </PanelCard>
-  );
-}
-
-function CategoryList(props: { label: string; items: { name: string; tokens: number }[] }) {
-  return (
-    <div class="panel-categories" role="list" aria-label={props.label}>
-      <p class="panel-sub">{props.label}</p>
-      <For each={rows(props.items)}>
-        {(row) => (
-          <div class="panel-category" role="listitem">
-            <div class="panel-use">
-              <span data-truncate>{row.name}</span>
-              <span>{shortTokens(row.tokens)}</span>
-            </div>
-            <div class="panel-bar">
-              <i style={{ width: `${row.share * 100}%` }} />
-            </div>
-          </div>
-        )}
-      </For>
-    </div>
-  );
-}
-
-export function UsageCard(props: { limits: { label: string; used_percent: number; resets_ms?: number }[] }) {
-  return (
-    <PanelCard title="Usage">
-      <For each={props.limits}>
-        {(limit) => (
-          <div class="panel-limit">
-            <div class="panel-use">
-              <span>Claude · {limit.label}</span>
-              <span>{Math.round(limit.used_percent)}%</span>
-            </div>
-            <div class="panel-meter" role="meter" aria-label={`Claude · ${limit.label}`} aria-valuenow={Math.round(limit.used_percent)} aria-valuemin={0} aria-valuemax={100}>
-              <i style={{ width: `${Math.min(100, limit.used_percent)}%` }} />
-            </div>
-            <Show when={limit.resets_ms}>
-              {(at) => <p class="panel-reset">Resets {resetText(at())}</p>}
-            </Show>
-          </div>
-        )}
-      </For>
-    </PanelCard>
-  );
-}
-
-function resetText(ms: number) {
-  return new Date(ms).toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" });
 }

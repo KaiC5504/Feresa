@@ -14,10 +14,6 @@ export const target = join(repo, "target", "trial");
 /** Where the core, the helper and the fake claude are; another checkout's do as well. */
 export const release = process.env.FERESA_PROGRAMS || join(target, "release");
 export const packed = join(target, "electron");
-export const APPS = {
-  tauri: { exe: join(release, "feresa.exe"), page: "http://tauri.localhost" },
-  electron: { exe: join(packed, "feresa.exe"), page: "feresa://app" },
-};
 export const PROGRAMS = ["feresa-core.exe", "feresa-helper.exe", "feresa-fake-claude.exe"];
 
 export const fail = (why) => {
@@ -29,10 +25,9 @@ function run(line, cwd, env = {}) {
 }
 
 export async function build() {
-  // Optimised, but a dev build by name, so that neither window ever meets the owner's own Feresa.
+  // Optimised, but a dev build by name, so that it never meets the owner's own Feresa.
   const env = { CARGO_TARGET_DIR: target, CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: "true" };
   run("cargo build --release --locked -p feresa-core -p feresa-helper -p feresa-agents --bin feresa-core --bin feresa-helper --bin feresa-fake-claude", repo, env);
-  run("npm run tauri build -- --no-bundle", desktop, env);
   await pack();
 }
 
@@ -69,8 +64,7 @@ export class App {
   /** Without it Chromium measures no sound either. Whoever turns it off mutes every page. */
   isMute = true;
 
-  constructor(kind, root) {
-    this.kind = kind;
+  constructor(root) {
     this.layout = { dataDir: join(root, "data") };
     this.root = root;
     this.project = join(root, "Atlas");
@@ -83,7 +77,7 @@ export class App {
 
   spawn(env = {}, args = []) {
     this.began = Date.now();
-    this.window = spawn(APPS[this.kind].exe, args, {
+    this.window = spawn(join(packed, "feresa.exe"), args, {
       env: {
         ...process.env,
         FERESA_DATA_DIR: this.layout.dataDir,
@@ -99,17 +93,13 @@ export class App {
     });
   }
 
-  /** `more`: flags of its own for the Electron window. */
   async start(more = []) {
     const port = await freePort();
-    const flags = [`--remote-debugging-port=${port}`, ...(this.isMute ? ["--mute-audio"] : []), "--disable-features=CalculateNativeWinOcclusion"];
-    this.spawn(
-      { FERESA_NO_FOCUS: "1", FERESA_OFF_SCREEN: "1", WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: flags.join(" ") },
-      this.kind === "electron" ? [...flags, ...this.flags, ...more] : [],
-    );
+    const flags = [...this.flags, ...more, `--remote-debugging-port=${port}`, ...(this.isMute ? ["--mute-audio"] : []), "--disable-features=CalculateNativeWinOcclusion"];
+    this.spawn({ FERESA_NO_FOCUS: "1", FERESA_OFF_SCREEN: "1" }, flags);
     this.browser = await until("the debugging port", 30_000, () => chromium.connectOverCDP(`http://127.0.0.1:${port}`), 50);
     this.page = await until("the interface", 30_000, async () =>
-      this.browser.contexts().flatMap((context) => context.pages()).find((page) => page.url().startsWith(APPS[this.kind].page) && !page.url().endsWith("/empty")),
+      this.browser.contexts().flatMap((context) => context.pages()).find((page) => page.url().startsWith("feresa://app") && !page.url().endsWith("/empty")),
     );
     this.page.setDefaultTimeout(10_000);
     await this.page.locator(".sidebar-top").waitFor();
@@ -192,13 +182,13 @@ export class App {
 }
 
 /** Runs `work` with an app in a scratch folder, which is gone afterwards. */
-export async function withApp(kind, work) {
-  const root = join(tmpdir(), `feresa-trial-${kind}-${process.pid}-${Date.now()}`);
-  const app = new App(kind, root);
+export async function withApp(work) {
+  const root = join(tmpdir(), `feresa-trial-${process.pid}-${Date.now()}`);
+  const app = new App(root);
   try {
     return await work(app);
   } catch (error) {
-    await app.page?.screenshot({ path: join(target, `failed-${kind}.png`) }).catch(() => {});
+    await app.page?.screenshot({ path: join(target, "failed.png") }).catch(() => {});
     throw error;
   } finally {
     await app.stop();

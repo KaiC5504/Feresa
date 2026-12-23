@@ -238,7 +238,6 @@ describe("createWsConnection", () => {
   it("keeps_the_last_failure_and_a_waiting_request_fails_with_it", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const reason = "Cannot start the Feresa core (C:\\Feresa\\feresa-core.exe): the file is missing";
-    // A Tauri command's Err(String) arrives as the bare string.
     const connection = connect(() => Promise.reject(reason));
 
     const pending = connection.request("project.list", {}).catch((err: unknown) => err);

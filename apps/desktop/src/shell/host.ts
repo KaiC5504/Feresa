@@ -2,7 +2,6 @@ import type { BrowserShell } from "../browser/shell";
 import type { SimulatorShell } from "../simulator/shell";
 import type { WindowControls } from "./window";
 import { createElectronHost, electronShell } from "./electronHost";
-import { createTauriHost } from "./tauriHost";
 
 /** A Windows notification about one chat; `kind` is the alert's. */
 export interface Notification {
@@ -136,7 +135,7 @@ export interface PickerShell {
 export interface Host extends AppShell, UpdateShell, FileDrops, PickerShell {
   window: WindowControls;
   browser: BrowserShell;
-  simulators?: SimulatorShell;
+  simulators: SimulatorShell;
   coreEndpoint(): Promise<CoreEndpoint>;
   openExternal(url: string): Promise<void>;
   /** Windows' "Hide pointer while typing" mouse setting. */
@@ -150,6 +149,5 @@ export function detectHost(): Host | undefined {
   if (host !== undefined) return host;
   const electron = electronShell();
   if (electron !== undefined) host = createElectronHost(electron);
-  else if ("__TAURI_INTERNALS__" in window) host = createTauriHost();
   return host;
 }

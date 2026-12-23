@@ -74,7 +74,7 @@ export function createShellBrowser(bridge: Bridge): BrowserShell {
   };
 }
 
-export function createShellSimulators(bridge: Bridge): SimulatorShell {
+function createShellSimulators(bridge: Bridge): SimulatorShell {
   const command = commandsOf(bridge);
   return {
     list: () => command("simulator_list"),
@@ -94,6 +94,7 @@ export function createShellHost(bridge: Bridge): Host {
   return {
     window: bridge.window,
     browser: createShellBrowser(bridge),
+    simulators: createShellSimulators(bridge),
     coreEndpoint: () => bridge.invoke<CoreEndpoint>("core_endpoint"),
     openExternal: (url) => bridge.invoke<void>("open_external", { url }),
     hidesPointerWhileTyping: () => bridge.invoke<boolean>("hides_pointer_while_typing"),

@@ -95,7 +95,7 @@ GitHub Actions runs format, types, the window tests, clippy and the Rust tests o
 ## Repository layout
 
 ```
-apps/desktop/          the window: SolidJS interface (src), Electron's main program (electron), and the Tauri shell it replaces (src-tauri)
+apps/desktop/          the window: SolidJS interface (src), and Electron's main program (electron)
 crates/core/           feresa-core: sessions, database, git, GitHub, MCP server
 crates/agents/         drives agent CLIs (Claude Code), plus the fake claude for tests
 crates/launcher/       feresa.exe as installed: opens the window, and stands in for it during an update

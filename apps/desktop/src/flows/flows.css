@@ -40,6 +40,12 @@
   color: var(--text-2);
 }
 
+.menu-icon {
+  display: grid;
+  flex: none;
+  margin-right: 10px;
+}
+
 .menu-detail {
   flex: none;
   margin-left: auto;

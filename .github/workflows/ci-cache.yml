@@ -51,7 +51,7 @@ jobs:
           PART: ${{ matrix.part }}
         run: |
           node tools/ci/sources.mjs stamp || exit /b 1
-          if %PART%==lint-window (cargo clippy --locked -p feresa-desktop --all-targets -- -D warnings) else if %PART%==lint-rest (cargo clippy --locked --workspace --exclude feresa-desktop --all-targets -- -D warnings) else (node tools/ci/rust-tests.mjs %PART:rust-=% --build-only)
+          if %PART%==lint-window (cargo clippy --locked -p feresa-shell -p feresa-shell-node -p feresa-launcher --all-targets -- -D warnings) else if %PART%==lint-rest (cargo clippy --locked --workspace --exclude feresa-shell --exclude feresa-shell-node --exclude feresa-launcher --all-targets -- -D warnings) else (node tools/ci/rust-tests.mjs %PART:rust-=% --build-only)
           if errorlevel 1 exit /b 1
           node tools/ci/trim.mjs
       - name: Save

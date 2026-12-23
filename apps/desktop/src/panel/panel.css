@@ -28,34 +28,139 @@
   font-variant-numeric: tabular-nums;
   letter-spacing: 0;
   line-height: 19px;
+  text-transform: none;
 }
 
-.panel-todo,
+.panel-steps,
 .panel-tasks {
   display: flex;
   flex-direction: column;
-  gap: 2px;
   padding: 0;
   list-style: none;
 }
 
-.panel-todo li {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  min-height: 28px;
+.panel-tasks {
+  gap: 2px;
+}
+
+.panel-step {
+  position: relative;
+  min-height: 30px;
+  padding: 5px 0 5px 44px;
   color: var(--text-2);
   font-size: 13px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
 }
 
-.panel-todo .plan-mark {
-  width: 15px;
-  height: 15px;
-}
-
-.panel-todo .panel-todo-in_progress {
+.panel-step-in_progress {
   color: var(--text);
-  font-weight: 500;
+  font-weight: 550;
+}
+
+.panel-step-pending {
+  color: var(--text-3);
+}
+
+.panel-step-line,
+.panel-step-mark {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 40px;
+  height: 30px;
+  overflow: visible;
+}
+
+/* From the middle of this row's first line to the next row's. */
+.panel-step-line {
+  top: 15px;
+  height: 100%;
+}
+
+.panel-step-line line {
+  stroke: #fff;
+  stroke-dasharray: 1.5 3.5;
+  stroke-opacity: 0.13;
+  vector-effect: non-scaling-stroke;
+  transition: stroke-opacity 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.panel-step-lit line {
+  stroke-dasharray: none;
+  stroke-opacity: 0.45;
+}
+
+.panel-step-halo {
+  fill: var(--surface);
+}
+
+.panel-step-dot {
+  fill: var(--text-3);
+}
+
+.panel-step-star {
+  fill: var(--text);
+  transform: scale(1.05);
+  transition:
+    transform 420ms cubic-bezier(0.22, 1, 0.36, 1),
+    fill 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.panel-step-in_progress .panel-step-star {
+  fill: var(--accent-text);
+  transform: scale(1.75);
+}
+
+.panel-step-in_progress .panel-step-star path {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: panel-step-twinkle 2.6s ease-in-out infinite;
+}
+
+.panel-step-pending .panel-step-star {
+  transform: scale(0);
+}
+
+.panel-step:not(.panel-step-pending) .panel-step-dot {
+  opacity: 0;
+}
+
+@keyframes panel-step-twinkle {
+  50% {
+    opacity: 0.55;
+    scale: 0.8;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .panel-step-line line,
+  .panel-step-star {
+    transition: none;
+  }
+
+  .panel-step-in_progress .panel-step-star path {
+    animation: none;
+  }
+}
+
+.panel-steps-fold {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 30px;
+  padding-left: 44px;
+  color: var(--text-3);
+  font-size: 12.5px;
+}
+
+.panel-steps-fold:hover {
+  color: var(--text);
+}
+
+.panel-steps-fold[aria-expanded="true"] .icon {
+  transform: rotate(180deg);
 }
 
 .panel-group {
@@ -195,163 +300,7 @@
   }
 }
 
-.panel-use {
-  display: flex;
-  justify-content: space-between;
-  color: var(--text-2);
-  font-size: 12.5px;
-  font-variant-numeric: tabular-nums;
-}
-
-.panel-meter {
-  height: 6px;
-  margin: 6px 0 4px;
-  overflow: hidden;
-  border-radius: var(--r-pill);
-  background: var(--raised);
-}
-
-.panel-meter i {
-  display: block;
-  height: 100%;
-  border-radius: var(--r-pill);
-  background: var(--text-2);
-}
-
-.panel-limit + .panel-limit {
-  margin-top: 8px;
-}
-
 .panel-reset {
   color: var(--text-3);
   font-size: 12px;
-}
-
-.panel-context-head {
-  width: 100%;
-  text-align: left;
-}
-
-.panel-context-end {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-/* The 16 px box keeps the chevron sharp; the line still spaces it as 14 px. */
-.panel-context-end .icon {
-  margin: 0 -1px;
-}
-
-.panel-chev-open {
-  transform: rotate(180deg);
-}
-
-.panel-categories {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-top: 10px;
-}
-
-.panel-sub {
-  color: var(--text-3);
-  font-size: 12px;
-}
-
-.panel-category .panel-use span:first-child {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.panel-bar {
-  height: 3px;
-  margin-top: 3px;
-  overflow: hidden;
-  border-radius: var(--r-pill);
-  background: var(--raised);
-}
-
-.panel-bar i {
-  display: block;
-  height: 100%;
-  border-radius: var(--r-pill);
-  background: var(--text-3);
-}
-
-.panel-base {
-  margin-left: auto;
-  color: var(--text-3);
-  font: 400 var(--fs-code) var(--font-code);
-  letter-spacing: 0;
-  text-transform: none;
-}
-
-/* An issue, a pull request or the totals on one line; the whole line opens it. */
-.panel-gh-rows {
-  display: flex;
-  flex-direction: column;
-  margin: 0 -8px;
-}
-
-.panel-gh-row {
-  display: grid;
-  grid-template-columns: 16px minmax(0, 1fr) auto;
-  align-items: center;
-  column-gap: 10px;
-  min-height: 34px;
-  padding: 0 8px;
-  border-radius: var(--r-row);
-  text-align: left;
-  transition: background-color 160ms ease;
-}
-
-.panel-gh-row:hover {
-  background: var(--tone);
-}
-
-.panel-gh-title {
-  overflow: hidden;
-  font-weight: 550;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.panel-gh-number {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--text-3);
-  font-size: 12.5px;
-  font-weight: 500;
-}
-
-.panel-totals {
-  grid-template-columns: minmax(0, 1fr) auto;
-  font: 600 15px var(--font-code);
-}
-
-.panel-go {
-  color: var(--text-3);
-}
-
-.panel-gh-dot {
-  flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: var(--r-pill);
-  background: var(--text-3);
-}
-
-.panel-gh-dot-pending {
-  background: var(--accent-text);
-}
-
-.panel-gh-dot-success {
-  background: var(--add);
-}
-
-.panel-gh-dot-failure {
-  background: var(--del);
 }

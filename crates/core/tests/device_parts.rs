@@ -16,6 +16,7 @@ use feresa_core::store::moves::{self, MoveRow, MoveState};
 use feresa_link::memory::Network;
 use feresa_link::{LINK_VERSION, Stream, frame};
 use feresa_protocol::*;
+use feresa_testing::until;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::{Instant, pause, resume, timeout};
@@ -179,7 +180,7 @@ async fn a_part_with_a_wrong_hash_is_refused() {
     let sending = devices.send_part(&to, part, &path, |_| ());
     let unread = sending.await.unwrap_err().to_string();
     assert_eq!(unread, "A file of the move could not be read.");
-    until(|| files_in(&staging).is_empty()).await;
+    until("nothing is staged", || files_in(&staging).is_empty()).await;
 }
 
 #[tokio::test]
@@ -279,9 +280,9 @@ async fn a_part_cut_short_leaves_nothing_behind() {
 
     let mut stream = laptop.say(&pc, LINK_VERSION, half).await;
     stream.send.write_all(&[1; 40]).await.unwrap();
-    until(|| !files_in(&staging).is_empty()).await;
+    until("a file is staged", || !files_in(&staging).is_empty()).await;
     network.cut(peer(&from), laptop.id_at(&pc));
-    until(|| files_in(&staging).is_empty()).await;
+    until("nothing is staged", || files_in(&staging).is_empty()).await;
 
     network.heal(peer(&from), laptop.id_at(&pc));
     pc.client.until_online(true).await;
@@ -291,15 +292,6 @@ async fn a_part_cut_short_leaves_nothing_behind() {
         .await;
     assert!(answer["said"]["answer"]["refused"].is_string(), "{answer}");
     assert!(files_in(&staging).is_empty());
-}
-
-async fn until(wanted: impl Fn() -> bool) {
-    let waiting = async {
-        while !wanted() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    };
-    timeout(TIMEOUT, waiting).await.expect("it never came");
 }
 
 #[tokio::test]
@@ -377,7 +369,7 @@ async fn half_a_part() -> (Arc<Tapped>, Device, Stream, PathBuf) {
     let said = json!({"version": LINK_VERSION, "said": {"part": part}});
     frame::write(&mut stream.send, &said).await.unwrap();
     stream.send.write_all(&content[..50]).await.unwrap();
-    until(|| !files_in(&staging).is_empty()).await;
+    until("a file is staged", || !files_in(&staging).is_empty()).await;
     (links, pc, stream, staging)
 }
 
@@ -392,7 +384,11 @@ async fn a_stop_waits_for_work_for_another_device() {
         assert_eq!(files_in(&staging), ["work"]);
     };
     let finishing = async {
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        feresa_testing::pause(
+            Duration::from_millis(500),
+            "the stop may not end in this time",
+        )
+        .await;
         assert!(!stopped.load(Ordering::SeqCst), "it did not wait");
         stream.send.write_all(&content[50..]).await.unwrap();
     };
@@ -491,7 +487,7 @@ async fn a_device_that_says_it_is_working_is_waited_for() {
     let asking = tokio::spawn(async move { core.devices.ask(&id, ask).await });
     let (_, mut stream) = laptop.asked().await;
     for _ in 0..8 {
-        tokio::time::sleep(Duration::from_secs(8)).await;
+        feresa_testing::pause(Duration::from_secs(8), "the test's own clock moves on").await;
         reply(&mut stream, LINK_VERSION, json!("working")).await;
     }
     let installed = json!({"answer": {"installed": {"left_out": ["a.p8"]}}});
@@ -510,7 +506,7 @@ async fn a_device_that_says_it_is_working_is_waited_for() {
         tokio::spawn(async move { core.devices.send_part(&id, part, &path, |_| ()).await });
     let (_, mut stream) = laptop.asked().await;
     for _ in 0..3 {
-        tokio::time::sleep(Duration::from_secs(25)).await;
+        feresa_testing::pause(Duration::from_secs(25), "the test's own clock moves on").await;
         reply(&mut stream, LINK_VERSION, json!("working")).await;
     }
     reply(&mut stream, LINK_VERSION, json!("received")).await;
@@ -530,7 +526,7 @@ async fn a_slow_part_is_said_to_be_coming() {
     pause();
     let mut stream = laptop.say(&pc, LINK_VERSION, json!({"part": part})).await;
     for chunk in content.chunks(100 << 10) {
-        tokio::time::sleep(Duration::from_secs(20)).await;
+        feresa_testing::pause(Duration::from_secs(20), "the test's own clock moves on").await;
         stream.send.write_all(chunk).await.unwrap();
     }
     let mut said = Vec::new();

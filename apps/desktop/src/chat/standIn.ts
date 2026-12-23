@@ -88,6 +88,8 @@ export function createStandInStore(
     running: () => true,
     workdir: () => options.workdir,
     ids: () => [first.id],
+    queued: () => [],
+    questions: () => [],
     item: (id) => {
       if (id !== first.id) throw new Error("no such item");
       return () => first;
@@ -137,6 +139,17 @@ export function createStandInStore(
     },
     stop: () => later("thread.stop", (threadId) => ({ thread_id: threadId })),
     sendNow: (itemId) => later("thread.send_now", (threadId) => ({ thread_id: threadId, item_id: itemId })),
+    queueHold: (itemId, hold) =>
+      later("thread.queue_hold", (threadId) => ({ thread_id: threadId, item_id: itemId, hold })),
+    queueRemove: (itemId) => later("thread.queue_remove", (threadId) => ({ thread_id: threadId, item_id: itemId })),
+    queueMove: (itemId, before) =>
+      later("thread.queue_move", (threadId) => ({
+        thread_id: threadId,
+        item_id: itemId,
+        ...(before === undefined ? {} : { before }),
+      })),
+    queueEdit: (itemId, changed) =>
+      later("thread.queue_edit", (threadId) => ({ thread_id: threadId, item_id: itemId, ...changed })),
     stopTask: (taskId) => later("thread.stop_task", (threadId) => ({ thread_id: threadId, task_id: taskId })),
     // The agent is being started for the message already.
     prewarm() {},
@@ -171,7 +184,6 @@ export function createStandInStore(
       setMeta((now) => ({ ...now, mode }));
       return later("thread.set_mode", (threadId) => ({ thread_id: threadId, mode }));
     },
-    setRemoteControl: (enabled) => later("thread.remote_control", (threadId) => ({ thread_id: threadId, enabled })),
     reveal: (itemId) => setRevealed({ itemId }),
     revealed,
     dispose: () => options.onGone(),

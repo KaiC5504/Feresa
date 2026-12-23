@@ -429,11 +429,6 @@ impl Work {
             }
             Next::AwaitGone(path) => self.going.push(path),
             Next::Record(change) => self.record(change),
-            // This browser keeps no whole file back until the owner has decided.
-            Next::LookWhetherWhole { .. }
-            | Next::KeepWhole { .. }
-            | Next::AskAboutHeld(_)
-            | Next::OpenAgain { .. } => {}
         }
     }
 

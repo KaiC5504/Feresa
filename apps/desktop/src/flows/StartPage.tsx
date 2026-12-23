@@ -144,7 +144,6 @@ export function StartPage(props: {
         efforts: now.model_efforts?.find((m) => m.model === model)?.efforts ?? now.efforts,
       })),
     setMode: async (mode) => void setMeta((now) => ({ ...now, mode })),
-    setRemoteControl: async () => {},
   };
 
   return (
@@ -185,7 +184,6 @@ export function StartPage(props: {
         draftKey={draftKey}
         redraft={redraft()}
         placeholder="Ask Claude anything. @ for files, / for commands"
-        remote={false}
         where={
           <span class="composer-quiet" title={props.project.path}>
             <ChatIcon name="folder" />

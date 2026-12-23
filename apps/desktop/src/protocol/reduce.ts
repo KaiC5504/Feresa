@@ -1,4 +1,5 @@
 import type { DeltaField } from "./DeltaField";
+import type { Item } from "./Item";
 import type { ItemBody } from "./ItemBody";
 import type { ItemId } from "./ItemId";
 import type { ThreadEvent } from "./ThreadEvent";
@@ -20,8 +21,24 @@ export function applyEvent(
   switch (event.type) {
     case "upsert": {
       const index = indexOf(state, event.item.id);
-      if (index === -1) state.items.push(event.item);
-      else state.items[index] = event.item;
+      if (index !== -1) state.items[index] = event.item;
+      else state.items.splice(isQueued(event.item) ? state.items.length : queueStart(state), 0, event.item);
+      return "ok";
+    }
+    case "removed": {
+      const index = indexOf(state, event.item_id);
+      if (index === -1) return "unknown_item";
+      state.items.splice(index, 1);
+      return "ok";
+    }
+    case "moved": {
+      const from = indexOf(state, event.item_id);
+      const before = event.before;
+      const known = before === undefined || (before !== event.item_id && indexOf(state, before) !== -1);
+      if (from === -1 || !known) return "unknown_item";
+      const [item] = state.items.splice(from, 1);
+      const to = before === undefined ? state.items.length : indexOf(state, before);
+      if (item !== undefined) state.items.splice(to, 0, item);
       return "ok";
     }
     case "text_delta": {
@@ -42,6 +59,17 @@ export function applyEvent(
       state.meta = event.meta;
       return "ok";
   }
+}
+
+export function isQueued(item: Item): boolean {
+  return item.body.type === "user_message" && item.body.queued;
+}
+
+/** Where the queued messages at the end begin. */
+function queueStart(state: ThreadState): number {
+  let start = state.items.length;
+  for (let item = state.items[start - 1]; item !== undefined && isQueued(item); item = state.items[start - 1]) start--;
+  return start;
 }
 
 function indexOf(state: ThreadState, id: ItemId): number {

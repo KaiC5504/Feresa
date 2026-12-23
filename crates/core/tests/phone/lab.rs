@@ -185,7 +185,10 @@ impl Lab {
         let thread = self.window.new_chat(&self.project.id, title).await;
         self.window.send(&thread.id, "go").await;
         let mut agent = self.agent().await;
-        assert!(matches!(agent.answer().await, Input::Send { .. }));
+        let Input::Send { item_id, .. } = agent.answer().await else {
+            panic!("it was not given the message");
+        };
+        agent.output.send(Output::Taken(item_id)).await.unwrap();
         agent.begins("turn").await;
         (thread, agent)
     }
@@ -331,7 +334,7 @@ impl Phone {
                     return close.error_code.into_inner();
                 }
                 // A core that has just stopped can still answer at its old address.
-                tokio::time::sleep(Duration::from_millis(50)).await;
+                feresa_testing::look_again().await;
             }
         };
         within("the PC does not turn the phone away", refused).await

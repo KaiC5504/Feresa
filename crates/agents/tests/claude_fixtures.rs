@@ -1197,10 +1197,8 @@ fn stop_ends_only_the_running_command_and_stop_task_one_task() {
     );
 }
 
-/// Claude Code takes a message sent during a turn only when a tool call ends; it keeps queued
-/// messages through an interrupt and starts on them at once (checked on the real CLI).
 #[test]
-fn send_now_interrupts_only_for_a_message_claude_has_not_taken() {
+fn send_now_stops_nothing() {
     let mut mapper = Mapper::new(&ThreadStart::default(), "t");
     let mut replay = Replay::default();
     let send = |mapper: &mut Mapper, replay: &mut Replay, id: &str| {
@@ -1239,22 +1237,21 @@ fn send_now_interrupts_only_for_a_message_claude_has_not_taken() {
         item_id: ItemId("u2".into()),
     });
     let written = replay.take(effects);
-    assert_eq!(written.len(), 1, "{written:?}");
-    assert_eq!(written[0]["request"]["subtype"], "interrupt");
+    assert!(written.is_empty(), "nothing to make way: {written:?}");
 
-    let aborted = json!({"type": "result", "subtype": "error_during_execution", "is_error": true, "terminal_reason": "aborted_streaming"});
-    let effects = mapper.line(&aborted.to_string(), 7);
+    // No call ended in the rest of the turn, so it starts the next one.
+    let done = json!({"type": "result", "subtype": "success", "is_error": false, "terminal_reason": "completed"});
+    let effects = mapper.line(&done.to_string(), 7);
     replay.take(effects);
-    let effects = mapper.line(&lifecycle(&first, "cancelled"), 7);
+    let effects = mapper.line(&lifecycle(&first, "completed"), 7);
     replay.take(effects);
-    // It starts the next turn.
     let effects = mapper.line(&lifecycle(&urgent, "started"), 7);
     assert!(
         effects.contains(&Effect::Taken(ItemId("u2".into()))),
         "{effects:?}"
     );
     replay.take(effects);
-    assert_eq!(replay.turn_ends(), [TurnOutcome::Stopped]);
+    assert_eq!(replay.turn_ends(), [TurnOutcome::Completed]);
     let starts = replay
         .events
         .iter()

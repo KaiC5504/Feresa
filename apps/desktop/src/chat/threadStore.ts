@@ -11,7 +11,7 @@ import type { ThreadMeta } from "../protocol/ThreadMeta";
 import type { ThreadSnapshot } from "../protocol/ThreadSnapshot";
 import type { ThreadState } from "../protocol/ThreadState";
 import type { ThreadStatus } from "../protocol/ThreadStatus";
-import { applyEvent } from "../protocol/reduce";
+import { applyEvent, isQueued } from "../protocol/reduce";
 import { hasRow } from "./items/shared";
 import { rememberMeta, rememberPick, seedMeta } from "./metaCache";
 
@@ -30,8 +30,12 @@ export type ThreadStore = {
   running: Accessor<boolean>;
   /** The session's folder, which the chat's steps show their paths from. */
   workdir: Accessor<string | undefined>;
-  /** Top-level item ids in thread order; changes only when an item is added or the thread reopens. */
+  /** Top-level item ids in thread order, without the queued messages; an item's own updates do not change it. */
   ids: Accessor<string[]>;
+  /** The messages that wait for a turn of their own, in the order they go out. */
+  queued: Accessor<string[]>;
+  /** The questions waiting for an answer, a subagent's too, oldest first. */
+  questions: Accessor<string[]>;
   /** The item's own signal: it fires for that item's updates and no other's. */
   item(id: string): Accessor<Item>;
   /** Item kind, read without subscribing to the item's updates. */
@@ -47,8 +51,15 @@ export type ThreadStore = {
   /** `attachments` are already in `text` as `@` references; the message shows them as chips. */
   send(text: string, images: ImageInput[], mentions: string[], attachments?: FileAttachment[]): Promise<void>;
   stop(): Promise<void>;
-  /** For a queued follow-up: gets it to the agent at once, stopping the running turn if it must. */
+  /** Gets a queued message to the agent at once, ahead of the others; nothing the agent is at is stopped. */
   sendNow(itemId: string): Promise<void>;
+  /** While held, a queued message is open in the message box and does not go out. */
+  queueHold(itemId: string, hold: boolean): Promise<void>;
+  queueRemove(itemId: string): Promise<void>;
+  /** Puts a queued message in front of another one, or last. */
+  queueMove(itemId: string, before?: string): Promise<void>;
+  /** Changes a queued message and lets go of it. */
+  queueEdit(itemId: string, message: Message): Promise<void>;
   /** Stops one task of the meta's `background_tasks`; the turn and the other tasks carry on. */
   stopTask(taskId: string): Promise<void>;
   /** Asks the core to start the agent ahead of a message; at most once in five seconds, sooner after the thread fails or the connection returns. */
@@ -60,12 +71,14 @@ export type ThreadStore = {
   answerPlan(itemId: string, approve: boolean, feedback?: string): Promise<void>;
   setModel(model: string, effort?: string): Promise<void>;
   setMode(mode: string): Promise<void>;
-  setRemoteControl(enabled: boolean): Promise<void>;
   /** Asks the list to scroll to a top-level item, as when an agent's row in the panel is clicked. */
   reveal(itemId: string): void;
   revealed: Accessor<{ itemId: string } | undefined>;
   dispose(): void;
 };
+
+/** `attachments` are already in `text`, as for a message sent. */
+export type Message = { text: string; images: ImageInput[]; mentions: string[]; attachments: FileAttachment[] };
 
 type ItemSignal = [Accessor<Item>, Setter<Item>];
 
@@ -88,6 +101,8 @@ export function seedFirstMessage(threadId: string, first: { images: ImageInput[]
 const frame: (run: () => void) => void =
   typeof requestAnimationFrame === "function" ? (run) => requestAnimationFrame(run) : (run) => setTimeout(run, 16);
 
+const sameIds = (a: string[], b: string[]) => a.length === b.length && a.every((id, i) => id === b[i]);
+
 /** `initialStatus` is the chat's status as last known, shown until its snapshot arrives. */
 export function createThreadStore(
   conn: Connection,
@@ -107,7 +122,9 @@ export function createThreadStore(
     const [thread, setThread] = createSignal<Thread>();
     const [status, setStatus] = createSignal<ThreadStatus>(initialStatus);
     const [meta, setMeta] = createSignal<ThreadMeta>(state.meta);
-    const [ids, setIds] = createSignal<string[]>([]);
+    const [ids, setIds] = createSignal<string[]>([], { equals: sameIds });
+    const [queued, setQueued] = createSignal<string[]>([], { equals: sameIds });
+    const [questions, setQuestions] = createSignal<string[]>([], { equals: sameIds });
     const [firstIndex, setFirstIndex] = createSignal(0);
 
     const images = new Map<string, Promise<ImageInput>>();
@@ -144,6 +161,17 @@ export function createThreadStore(
       return undefined;
     }
 
+    function listTop() {
+      const top = state.items.filter((item) => item.parent_id === undefined && hasRow(item));
+      setIds(top.filter((item) => !isQueued(item)).map((item) => item.id));
+      setQueued(top.filter(isQueued).map((item) => item.id));
+    }
+
+    function listQuestions() {
+      const open = state.items.filter((item) => item.body.type === "question" && item.body.state === "pending");
+      setQuestions(open.map((item) => item.id));
+    }
+
     function adopt(snapshot: ThreadSnapshot) {
       const seeded = firstMessages.get(threadId);
       firstMessages.delete(threadId);
@@ -154,18 +182,17 @@ export function createThreadStore(
         snapshot.items[at] = { ...message, at_ms: Math.min(message.at_ms, seeded.sentAt) };
       }
       state = { seq: snapshot.seq, items: snapshot.items, status: snapshot.thread.status, meta: snapshot.meta };
-      const top: string[] = [];
       const byParent = new Map<string, string[]>();
       batch(() => {
         for (const item of snapshot.items) {
           track(item);
           if (!hasRow(item)) continue;
-          if (item.parent_id === undefined) top.push(item.id);
-          else byParent.set(item.parent_id, [...(byParent.get(item.parent_id) ?? []), item.id]);
+          if (item.parent_id !== undefined) byParent.set(item.parent_id, [...(byParent.get(item.parent_id) ?? []), item.id]);
         }
         for (const [parent, signal] of childSignals) signal[1](byParent.get(parent) ?? []);
         for (const [parent, list] of byParent) childrenSignal(parent)[1](list);
-        setIds(top);
+        listTop();
+        listQuestions();
         setThread(snapshot.thread);
         setStatus(snapshot.thread.status);
         setMeta(snapshot.meta);
@@ -220,6 +247,7 @@ export function createThreadStore(
       let nextStatus: ThreadStatus | undefined;
       let nextMeta: ThreadMeta | undefined;
       let broken = false;
+      let reordered = false;
       for (const { seq, event } of events) {
         if (seq <= state.seq) continue;
         const result = applyEvent(state, seq, event);
@@ -233,14 +261,18 @@ export function createThreadStore(
         } else if (event.type === "text_delta") {
           const item = touched.get(event.item_id) ?? findItem(event.item_id);
           if (item !== undefined) touched.set(item.id, item);
-        } else if (event.type === "status") nextStatus = event.status;
+        } else if (event.type === "removed" || event.type === "moved") reordered = true;
+        else if (event.type === "status") nextStatus = event.status;
         else if (event.type === "meta") nextMeta = event.meta;
       }
       batch(() => {
         for (const item of touched.values()) track(item);
         const shown = added.filter(hasRow);
         const top = shown.filter((i) => i.parent_id === undefined).map((i) => i.id);
-        if (top.length > 0) setIds((list) => [...list, ...top]);
+        // A message changes place as it goes out; anything else new goes to the end.
+        if (reordered || [...touched.values()].some((i) => i.body.type === "user_message")) listTop();
+        else if (top.length > 0) setIds((list) => [...list, ...top]);
+        if ([...touched.values()].some((i) => i.body.type === "question")) listQuestions();
         for (const child of shown) {
           if (child.parent_id === undefined) continue;
           const [, set] = childrenSignal(child.parent_id);
@@ -290,7 +322,7 @@ export function createThreadStore(
           batch(() => {
             for (const item of older) track(item);
             for (const [parent, list] of byParent) childrenSignal(parent)[1]((now) => [...list, ...now]);
-            setIds((list) => [...top, ...list]);
+            listTop();
             setFirstIndex(first - older.length);
           });
           return top.length;
@@ -336,6 +368,8 @@ export function createThreadStore(
       running: () => !["idle", "failed"].includes(status()),
       workdir,
       ids,
+      queued,
+      questions,
       item: (id) => signals.get(id)?.[0] ?? missing,
       kindOf: (id) => kinds.get(id),
       children: (id) => childrenSignal(id)[0],
@@ -361,6 +395,19 @@ export function createThreadStore(
         ),
       stop: () => done(conn.request("thread.stop", { thread_id: threadId })),
       sendNow: (itemId) => done(conn.request("thread.send_now", { thread_id: threadId, item_id: itemId })),
+      queueHold: (itemId, hold) =>
+        done(conn.request("thread.queue_hold", { thread_id: threadId, item_id: itemId, hold })),
+      queueRemove: (itemId) => done(conn.request("thread.queue_remove", { thread_id: threadId, item_id: itemId })),
+      queueMove: (itemId, before) =>
+        done(
+          conn.request("thread.queue_move", {
+            thread_id: threadId,
+            item_id: itemId,
+            ...(before === undefined ? {} : { before }),
+          }),
+        ),
+      queueEdit: (itemId, message) =>
+        done(conn.request("thread.queue_edit", { thread_id: threadId, item_id: itemId, ...message })),
       stopTask: (taskId) => done(conn.request("thread.stop_task", { thread_id: threadId, task_id: taskId })),
       prewarm: () => {
         const now = Date.now();
@@ -392,7 +439,6 @@ export function createThreadStore(
         rememberPick({ mode });
         return done(conn.request("thread.set_mode", { thread_id: threadId, mode }));
       },
-      setRemoteControl: (enabled) => done(conn.request("thread.remote_control", { thread_id: threadId, enabled })),
       reveal: (itemId) => setRevealed({ itemId }),
       revealed,
       dispose: () => {

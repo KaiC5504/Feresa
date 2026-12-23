@@ -46,6 +46,8 @@ pub(crate) type AgentPoint = Option<(String, Position)>;
 pub(crate) struct Storage {
     positions: HashMap<ItemId, u32>,
     dirty: HashSet<ItemId>,
+    /// Items the database may still hold and the chat does not.
+    gone: HashSet<ItemId>,
     saved_seq: u64,
     saved_agent: AgentPoint,
     last_save: Option<Instant>,
@@ -63,6 +65,7 @@ impl Storage {
         Storage {
             positions,
             dirty: HashSet::new(),
+            gone: HashSet::new(),
             saved_seq: state.seq,
             saved_agent: agent,
             last_save: None,
@@ -75,24 +78,44 @@ impl Storage {
         let id = match event {
             ThreadEvent::Upsert { item } => &item.id,
             ThreadEvent::TextDelta { item_id, .. } => item_id,
+            ThreadEvent::Removed { item_id } => {
+                if self.positions.remove(item_id).is_some() {
+                    self.dirty.remove(item_id);
+                    self.gone.insert(item_id.clone());
+                    self.place(state, false);
+                }
+                return;
+            }
+            ThreadEvent::Moved { .. } => return self.place(state, true),
             _ => return,
         };
         if !self.positions.contains_key(id) {
-            // Only an upsert adds an item, and it goes at the end.
-            match state.items.last() {
-                Some(last) if last.id == *id => {
-                    self.positions
-                        .insert(id.clone(), (state.items.len() - 1) as u32);
-                }
-                _ => return,
+            self.gone.remove(id);
+            self.place(state, false);
+            if !self.positions.contains_key(id) {
+                return;
             }
         }
         self.dirty.insert(id.clone());
     }
 
+    /// Notes the new places of items, looking back from the end as far as the first that kept its
+    /// own: one item that came or went shifts everything after it. `all` looks through the chat.
+    fn place(&mut self, state: &ThreadState, all: bool) {
+        for (at, item) in state.items.iter().enumerate().rev() {
+            let at = at as u32;
+            if self.positions.get(&item.id) != Some(&at) {
+                self.positions.insert(item.id.clone(), at);
+                self.dirty.insert(item.id.clone());
+            } else if !all {
+                return;
+            }
+        }
+    }
+
     /// The chat itself holds something that is not saved, wherever its agent stands.
     pub fn unsaved(&self, seq: u64) -> bool {
-        seq != self.saved_seq || !self.dirty.is_empty()
+        seq != self.saved_seq || !self.dirty.is_empty() || !self.gone.is_empty()
     }
 
     fn unchanged(&self, seq: u64, agent: &AgentPoint) -> bool {
@@ -138,18 +161,20 @@ impl Storage {
             }
         };
         let seq = state.seq;
+        let gone: Vec<ItemId> = self.gone.iter().cloned().collect();
         let thread_id = id.clone();
         let point = agent.clone();
         let saved = core
             .store
             .call(move |db| {
                 let point = point.as_ref().map(|(key, at)| (key.as_str(), *at));
-                items::save(db, &thread_id, seq, &meta_json, &rows, point)
+                items::save(db, &thread_id, seq, &meta_json, &rows, &gone, point)
             })
             .await;
         match saved {
             Ok(()) => {
                 self.dirty.clear();
+                self.gone.clear();
                 self.saved_seq = seq;
                 self.saved_agent = agent;
                 self.last_save = Some(Instant::now());

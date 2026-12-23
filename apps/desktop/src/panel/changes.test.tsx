@@ -1,4 +1,5 @@
-import { cleanup, fireEvent, render, within } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { createSignal, Show } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createFakeConnection } from "../client/fake";
 import { ConnectionContext } from "../client/connection";
@@ -6,7 +7,8 @@ import type { Changes } from "../protocol/Changes";
 import type { FileDiff } from "../protocol/FileDiff";
 import type { Thread } from "../protocol/Thread";
 import { DiffTab } from "../diff/DiffTab";
-import { ChangesCard } from "./ChangesCard";
+import { SessionMarks } from "../shell/SessionMarks";
+import type { Session } from "../protocol/Session";
 
 afterEach(() => {
   cleanup();
@@ -36,21 +38,36 @@ function setup(extra: Partial<Changes> = {}) {
   return conn;
 }
 
+const session: Session = {
+  id: "s1",
+  project_id: "p1",
+  title: "x",
+  workdir: "D:\\x",
+  position: 0,
+  pinned: false,
+  archived: false,
+  status: "idle",
+  unread: false,
+  created_ms: 0,
+  updated_ms: 0,
+};
+const Marks = (props: { onReview?(): void }) => (
+  <SessionMarks session={session} onOpen={() => {}} onReview={() => props.onReview?.()} onMenu={() => {}} />
+);
+
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 const calls = (conn: ReturnType<typeof setup>, method: string) => conn.calls.filter((c) => c.method === method);
 
-describe("changes card", () => {
-  it("the_changes_card_refreshes_when_an_agent_finishes", async () => {
+describe("changes mark", () => {
+  it("the_changes_refresh_when_an_agent_finishes", async () => {
     const conn = setup();
     const view = render(() => (
       <ConnectionContext.Provider value={conn}>
-        <ChangesCard sessionId="s1" turns={0} onOpen={() => {}} />
+        <Marks />
       </ConnectionContext.Provider>
     ));
     await settle();
-    const card = within(view.getByRole("region", { name: "Changes" }));
-    card.getByText("2");
-    card.getByText("+16");
+    view.getByRole("button", { name: "Review changes, +16 −3" });
     expect(calls(conn, "changes.list")).toHaveLength(1);
 
     const thread: Thread = { id: "t1", session_id: "s1", agent: "claude", title: "x", status: "running", unread: false, created_ms: 0, updated_ms: 0 };
@@ -67,19 +84,17 @@ describe("changes card", () => {
   });
 
 
-  it("the_card_shows_totals_and_a_file_tab_still_opens", async () => {
+  it("the_mark_shows_totals_and_a_file_tab_still_opens", async () => {
     const conn = setup();
-    const onOpen = vi.fn();
+    const onReview = vi.fn();
     const view = render(() => (
       <ConnectionContext.Provider value={conn}>
-        <ChangesCard sessionId="s1" turns={0} onOpen={onOpen} />
+        <Marks onReview={onReview} />
       </ConnectionContext.Provider>
     ));
     await settle();
     // Only the totals: no file rows and no discard buttons.
-    expect(view.container.querySelector(".panel-totals")?.textContent).toBe("+16−3");
-    expect(view.queryByRole("button", { name: /issues\.rs/ })).toBeNull();
-    expect(view.queryByRole("button", { name: /Discard/ })).toBeNull();
+    expect(view.getAllByRole("button").map((button) => button.textContent)).toEqual(["+16−3"]);
 
     cleanup();
     const tab = render(() => (
@@ -98,15 +113,15 @@ describe("changes card", () => {
 
   it("review_changes_opens_every_file_in_one_tab", async () => {
     const conn = setup();
-    const onOpen = vi.fn();
+    const onReview = vi.fn();
     const view = render(() => (
       <ConnectionContext.Provider value={conn}>
-        <ChangesCard sessionId="s1" turns={0} onOpen={onOpen} />
+        <Marks onReview={onReview} />
       </ConnectionContext.Provider>
     ));
     await settle();
     fireEvent.click(view.getByRole("button", { name: /^Review changes/ }));
-    expect(onOpen).toHaveBeenCalledWith("*");
+    expect(onReview).toHaveBeenCalledTimes(1);
 
     cleanup();
     const tab = render(() => (
@@ -123,24 +138,43 @@ describe("changes card", () => {
     expect(tab.container.querySelectorAll(".diff-file")).toHaveLength(2);
   });
 
-  it("an_empty_or_unversioned_folder_says_so", async () => {
+  it("an_empty_or_unversioned_folder_has_no_mark", async () => {
     const conn = setup({ files: [] });
     const view = render(() => (
       <ConnectionContext.Provider value={conn}>
-        <ChangesCard sessionId="s1" turns={0} onOpen={() => {}} />
+        <Marks />
       </ConnectionContext.Provider>
     ));
     await settle();
-    view.getByText("No changes");
+    expect(calls(conn, "changes.list")).toHaveLength(1);
+    expect(view.queryAllByRole("button")).toHaveLength(0);
     cleanup();
     const plain = setup({ is_git: false, files: [] });
     const other = render(() => (
       <ConnectionContext.Provider value={plain}>
-        <ChangesCard sessionId="s1" turns={0} onOpen={() => {}} />
+        <Marks />
       </ConnectionContext.Provider>
     ));
     await settle();
-    other.getByText("This folder is not a git repository");
+    expect(calls(plain, "changes.list")).toHaveLength(1);
+    expect(other.queryAllByRole("button")).toHaveLength(0);
+  });
+
+  it("a_session_seen_before_shows_its_totals_at_once", async () => {
+    const conn = setup();
+    const [open, setOpen] = createSignal(true);
+    const view = render(() => (
+      <ConnectionContext.Provider value={conn}>
+        <Show when={open()}>
+          <Marks />
+        </Show>
+      </ConnectionContext.Provider>
+    ));
+    expect(view.queryAllByRole("button")).toHaveLength(0);
+    await settle();
+    setOpen(false);
+    setOpen(true);
+    view.getByRole("button", { name: "Review changes, +16 −3" });
   });
 });
 
@@ -206,11 +240,11 @@ describe("diff tab and changes, after review", () => {
     expect(view.container.querySelectorAll(".diff-file")).toHaveLength(2);
   });
 
-  it("an_agent_that_finished_before_the_card_heard_of_it_still_refreshes_the_list", async () => {
+  it("an_agent_that_finished_before_the_mark_heard_of_it_still_refreshes_the_list", async () => {
     const conn = setup();
     render(() => (
       <ConnectionContext.Provider value={conn}>
-        <ChangesCard sessionId="s1" turns={0} onOpen={() => {}} />
+        <Marks />
       </ConnectionContext.Provider>
     ));
     await settle();

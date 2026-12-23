@@ -678,7 +678,10 @@ mod tests {
     #[test]
     fn a_later_start_is_the_greater() {
         let first = new_run().unwrap();
-        std::thread::sleep(Duration::from_millis(5));
+        feresa_testing::pause_blocking(
+            Duration::from_millis(5),
+            "the next start gets a later time",
+        );
         assert!(new_run().unwrap() > first);
     }
 

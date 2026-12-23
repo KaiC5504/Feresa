@@ -77,7 +77,7 @@ async fn eventually(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
         if Instant::now() >= deadline {
             return false;
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        feresa_testing::look_again().await;
     }
 }
 
@@ -396,7 +396,10 @@ async fn a_stopped_one_shot_question_ends_its_program() {
     within(async {
         let (install, opts) = one_shot(Duration::from_secs(60));
         let started = Instant::now();
-        let stop = tokio::time::sleep(Duration::from_millis(300));
+        let stop = feresa_testing::pause(
+            Duration::from_millis(300),
+            "the question is stopped at some time while it is out",
+        );
         let err = oneshot::ask_json(&install, "never answer", &opts, "{}", stop)
             .await
             .unwrap_err();

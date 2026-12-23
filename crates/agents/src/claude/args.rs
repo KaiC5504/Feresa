@@ -16,8 +16,9 @@ use crate::driver::{McpLaunch, ThreadStart};
 use crate::env::claude_env;
 
 pub const DEFAULT_MODE: &str = "auto";
-/// What programs, and Claude Code itself, take the folder for temporary files from.
-const TEMP: [&str; 3] = ["TEMP", "TMP", "CLAUDE_CODE_TMPDIR"];
+/// What programs, and Claude Code itself, take the folder for temporary files from. Not `TMP`: Git
+/// Bash makes that `/tmp` for all its programs at once, those of other sessions too.
+const TEMP: [&str; 2] = ["TEMP", "CLAUDE_CODE_TMPDIR"];
 
 pub fn args(spec: &ThreadStart) -> io::Result<Vec<OsString>> {
     // A session can come from another device, and with it the id that lands here.
@@ -103,11 +104,23 @@ pub fn env(
     let mut env = claude_env(parent);
     // These models get the to-do tools only when asked for them.
     env.push(("CLAUDE_CODE_ENABLE_TODO_TOOLS".into(), "1".into()));
+    // Claude is told that an option of its questions can have a preview only with this set.
+    env.push((
+        "CLAUDE_CODE_QUESTION_PREVIEW_FORMAT".into(),
+        "markdown".into(),
+    ));
     env.push(("BUN_ENABLE_CRASH_REPORTING".into(), "0".into()));
     if spec.continue_interrupted {
         env.push(("CLAUDE_CODE_RESUME_INTERRUPTED_TURN".into(), "1".into()));
     }
     if let Some(temp) = &spec.temp {
+        // Without `TMP`, Git Bash takes `TEMP`.
+        let is = |name: &OsString, other: &str| name.eq_ignore_ascii_case(other);
+        if !env.iter().any(|(name, _)| is(name, "TMP"))
+            && let Some((_, usual)) = env.iter().find(|(name, _)| is(name, "TEMP")).cloned()
+        {
+            env.push(("TMP".into(), usual));
+        }
         env.retain(|(name, _)| !TEMP.iter().any(|temp| name.eq_ignore_ascii_case(temp)));
         env.extend(TEMP.map(|name| (name.into(), temp.into())));
     }
@@ -193,41 +206,47 @@ mod tests {
     }
 
     #[test]
-    fn a_temp_folder_takes_the_place_of_the_parents() {
-        let parent = || {
-            [("Temp", "C:\\t"), ("TMP", "C:\\t"), ("PATH", "p")]
-                .map(|(name, value)| (name.into(), value.into()))
-        };
-        let temps = |spec: &ThreadStart| {
-            let mut temps: Vec<(String, String)> = env(parent(), spec)
+    fn a_temp_folder_takes_the_place_of_the_parents_but_not_as_tmp() {
+        let with = |parent: &[(&str, &str)], spec: &ThreadStart| {
+            let parent: Vec<(OsString, OsString)> = parent
+                .iter()
+                .map(|&(name, value)| (name.into(), value.into()))
+                .collect();
+            let mut temps: Vec<(String, String)> = env(parent, spec)
                 .into_iter()
                 .map(|(name, value)| (name.into_string().unwrap(), value.into_string().unwrap()))
-                .filter(|(name, _)| TEMP.iter().any(|temp| name.eq_ignore_ascii_case(temp)))
+                .filter(|(name, _)| {
+                    let name = name.to_uppercase();
+                    name == "TMP" || TEMP.contains(&name.as_str())
+                })
                 .collect();
             temps.sort();
             temps
         };
+        let usual = [("Temp", "C:\\t"), ("TMP", "C:\\t"), ("PATH", "p")];
         let pairs = |list: &[(&str, &str)]| -> Vec<(String, String)> {
             list.iter()
                 .map(|&(name, value)| (name.into(), value.into()))
                 .collect()
         };
         assert_eq!(
-            temps(&ThreadStart::default()),
+            with(&usual, &ThreadStart::default()),
             pairs(&[("TMP", "C:\\t"), ("Temp", "C:\\t")])
         );
         let own = ThreadStart {
             temp: Some(PathBuf::from("C:\\own")),
             ..ThreadStart::default()
         };
-        assert_eq!(
-            temps(&own),
-            pairs(&[
-                ("CLAUDE_CODE_TMPDIR", "C:\\own"),
-                ("TEMP", "C:\\own"),
-                ("TMP", "C:\\own")
-            ])
-        );
+        for parent in [&usual[..], &usual[..1]] {
+            assert_eq!(
+                with(parent, &own),
+                pairs(&[
+                    ("CLAUDE_CODE_TMPDIR", "C:\\own"),
+                    ("TEMP", "C:\\own"),
+                    ("TMP", "C:\\t")
+                ])
+            );
+        }
     }
 
     #[test]

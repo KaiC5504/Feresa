@@ -164,9 +164,17 @@ async fn a_phone_that_unpairs_and_goes_leaves_nothing_open() {
         let code = lab.code().await;
         lab.window.call::<PhonePairStop>(Empty {}).await.unwrap();
         link.fire(Request::Unpair {}).await;
-        tokio::time::sleep(Duration::from_micros(300)).await;
+        feresa_testing::pause(
+            Duration::from_micros(300),
+            "the link closes at some time while the request is out",
+        )
+        .await;
         link.conn.close(0u32.into(), b"");
-        tokio::time::sleep(HEARD).await;
+        feresa_testing::pause(
+            HEARD,
+            "time for the request to be heard; both outcomes are fine",
+        )
+        .await;
         if !lab.status().await.phones.is_empty()
             && let Err(err) = remove(&mut lab, &phone).await
         {

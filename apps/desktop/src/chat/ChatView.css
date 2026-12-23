@@ -44,6 +44,11 @@
   --meta-h: 62px;
 }
 
+/* A question in the message box's place has no line under it. */
+.chat-view[data-asking] {
+  --meta-h: 0px;
+}
+
 .chat-dock {
   position: absolute;
   right: 0;

@@ -59,7 +59,7 @@ code {
   outline-offset: 2px;
 }
 
-/* WebView2 is Chromium: setting scrollbar-width or scrollbar-color would switch these rules off. */
+/* Setting scrollbar-width or scrollbar-color would switch these rules off. */
 ::-webkit-scrollbar {
   width: var(--scroll-w);
   height: var(--scroll-w);

@@ -22,15 +22,16 @@ use feresa_protocol::{
     BrowserDownloads, BrowserForget, BrowserHistory, BrowserServe, BrowserSetBookmark,
     BrowserSuggest, BrowserUse, BrowserVisit, ChangesDiff, ChangesDiscard, ChangesList,
     CoreHandover, CoreShutdown, CoreTakenBack, DeviceList, DevicePairAddress, DevicePairConfirm,
-    DevicePairPick, DevicePairStart, DevicePairStop, DeviceRename, DeviceRun, DeviceUnpair,
-    DraftCreate, DraftDiscard, DraftGet, DraftList, DraftPost, DraftUpdate, FileSearch, FilesExist,
-    FolderAsk, FolderChecksGet, FolderDelete, FolderSizes, GithubCommentAdd, GithubCountsGet,
-    GithubCreateIssue, GithubCreatePr, GithubImage, GithubIssueGet, GithubList, GithubMetaGet,
-    GithubPrPreview, GithubPullChecksGet, GithubPullFiles, GithubPullGet, GithubSetState,
-    GithubStatusGet, GithubSummaryGet, GithubWriteIssue, GithubWriteIssueStop, Hello, ImageGet,
-    LoadWatch, MoveList, PhonePairStart, PhonePairStop, PhoneRemove, PhoneSetPushKey,
-    PhoneStatusGet, PhoneTestPush, PlanAnswer, ProjectAdd, ProjectCommands, ProjectList,
-    ProjectRemove, ProjectRemoveCheck, ProjectReorder, ProjectUpdate, QuestionAnswer, RpcError,
+    DevicePairPick, DevicePairStart, DevicePairStop, DeviceRename, DeviceRun, DeviceTaskStop,
+    DeviceTasksWatch, DeviceUnpair, DraftCreate, DraftDiscard, DraftGet, DraftList, DraftPost,
+    DraftUpdate, FileSearch, FilesExist, FolderAsk, FolderChecksGet, FolderDelete, FolderSizes,
+    GithubCommentAdd, GithubCountsGet, GithubCreateIssue, GithubCreatePr, GithubImage,
+    GithubIssueGet, GithubList, GithubMetaGet, GithubPrPreview, GithubPullChecksGet,
+    GithubPullFiles, GithubPullGet, GithubSetState, GithubStatusGet, GithubSummaryGet,
+    GithubWriteIssue, GithubWriteIssueStop, Hello, ImageGet, LoadWatch, MoveList, PhonePairStart,
+    PhonePairStop, PhoneRemove, PhoneSetPushKey, PhoneStatusGet, PhoneTestPush, PlanAnswer,
+    ProjectAdd, ProjectCommands, ProjectList, ProjectRemove, ProjectRemoveCheck, ProjectReorder,
+    ProjectUpdate, QuestionAnswer, QueueEdit, QueueHold, QueueMove, QueueRemove, RpcError,
     SessionCreate, SessionDelete, SessionDeleteCheck, SessionFinish, SessionList, SessionMadeSizes,
     SessionMove, SessionMoveCancel, SessionMoveCheck, SessionReorder, SessionTake, SessionUpdate,
     TerminalClose, TerminalCreate, TerminalDetach, TerminalInput, TerminalList, TerminalResize,
@@ -72,6 +73,10 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<ThreadSend, _, _>(thread_live::send);
     router.on::<ThreadStop, _, _>(thread_live::stop);
     router.on::<ThreadSendNow, _, _>(thread_live::send_now);
+    router.on::<QueueHold, _, _>(thread_live::queue_hold);
+    router.on::<QueueRemove, _, _>(thread_live::queue_remove);
+    router.on::<QueueMove, _, _>(thread_live::queue_move);
+    router.on::<QueueEdit, _, _>(thread_live::queue_edit);
     router.on::<ThreadStopTask, _, _>(thread_live::stop_task);
     router.on::<ThreadPrewarm, _, _>(thread_live::prewarm);
     router.on::<ThreadRetry, _, _>(thread_live::retry);
@@ -132,6 +137,8 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<DeviceRename, _, _>(devices::rename);
     router.on::<DeviceUnpair, _, _>(devices::unpair);
     router.on::<DeviceRun, _, _>(devices::run);
+    router.on::<DeviceTasksWatch, _, _>(devices::watch_tasks);
+    router.on::<DeviceTaskStop, _, _>(devices::stop_task);
     router.on::<SessionMoveCheck, _, _>(moves::check);
     router.on::<SessionMove, _, _>(moves::start);
     router.on::<SessionMoveCancel, _, _>(moves::cancel);

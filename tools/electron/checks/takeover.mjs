@@ -26,7 +26,7 @@ $form.Show(); $form.Mark()
 `;
 
 export default async function check(says) {
-  await withApp("electron", async (app) => {
+  await withApp(async (app) => {
     const old = spawn("pwsh", ["-NoProfile", "-Command", OLD], { stdio: ["ignore", "pipe", "inherit"] });
     let browser;
     try {

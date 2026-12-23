@@ -107,7 +107,10 @@ fn one_answer_for_the_whole_file_is_paused_truthfully() {
     let folder = TempDir::new().unwrap();
     let download = begun(&server, &folder, pace(1));
     soon(|| asked_for_the_whole(&server));
-    std::thread::sleep(Duration::from_millis(500));
+    feresa_testing::pause_blocking(
+        Duration::from_millis(500),
+        "nothing may be received in this time",
+    );
     assert_eq!(download.pause().received, 0);
     assert_eq!(unfinished(folder.path())[0].received, 0);
 
@@ -242,7 +245,7 @@ fn a_side_file_nobody_can_read_is_not_a_missing_one() {
     assert_eq!(unread.end().state, reason);
 
     let again = watched(second.into(), Arc::new(NoCookies), pace(2));
-    std::thread::sleep(Duration::from_millis(300));
+    feresa_testing::pause_blocking(Duration::from_millis(300), "the file is held for a while");
     drop(held);
     again.until(|progress| progress.received > 2 * MB as u64);
     again.pause();
@@ -266,7 +269,10 @@ fn a_held_side_file_does_not_hold_up_pause_or_cancel() {
         saved.is_some_and(|side| side.received() > 0)
     });
     let held = hold(&folder, 1);
-    std::thread::sleep(Duration::from_millis(500));
+    feresa_testing::pause_blocking(
+        Duration::from_millis(500),
+        "the download meets the held file",
+    );
     let asked = Instant::now();
     let paused = download.pause();
     // Two seconds for whoever holds it, and the rest for a busy disk.
@@ -281,14 +287,20 @@ fn a_held_side_file_does_not_hold_up_pause_or_cancel() {
     let download = begun(&server, &folder, often);
     download.until(|progress| progress.received > 0);
     let held = hold(&folder, 1);
-    std::thread::sleep(Duration::from_millis(500));
+    feresa_testing::pause_blocking(
+        Duration::from_millis(500),
+        "the download meets the held file",
+    );
     let asked = Instant::now();
     download.fetch.cancel();
     soon(|| !folder.path().join("setup.zip.part").exists());
     assert!(asked.elapsed() < Duration::from_secs(3));
     drop(held);
     emptied(&folder);
-    std::thread::sleep(Duration::from_millis(500));
+    feresa_testing::pause_blocking(
+        Duration::from_millis(500),
+        "the files may not come back in this time",
+    );
     emptied(&folder);
 }
 

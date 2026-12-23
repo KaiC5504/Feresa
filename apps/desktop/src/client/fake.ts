@@ -3,6 +3,8 @@ import { fakeCode } from "../dev/fakeCode";
 import type { Bookmark } from "../protocol/Bookmark";
 import type { Changes } from "../protocol/Changes";
 import type { Devices } from "../protocol/Devices";
+import type { DeviceTask } from "../protocol/DeviceTask";
+import type { DeviceTasks } from "../protocol/DeviceTasks";
 import type { DownloadRecord } from "../protocol/DownloadRecord";
 import type { FileDiff } from "../protocol/FileDiff";
 import type { FoundDevice } from "../protocol/FoundDevice";
@@ -130,9 +132,12 @@ export function createFakeConnection(seed: {
   phone?: Partial<PhoneStatus>;
   /** What `load.watch` answers; nothing read yet unless given. */
   load?: Load;
+  /** What runs between this device and the others; nothing unless given. */
+  deviceTasks?: DeviceTasks;
 }): FakeConnection {
   const changes = { ...seed.changes };
   let projects = [...seed.projects];
+  let deviceTasks: DeviceTasks = seed.deviceTasks ?? { devices: [], helping: [] };
   const deletedFolders = new Set<string>();
   let sessions = [...seed.sessions];
   let threads = [...seed.threads];
@@ -628,12 +633,15 @@ export function createFakeConnection(seed: {
     },
     "thread.stop": () => ({}),
     "thread.send_now": () => ({}),
+    "thread.queue_hold": () => ({}),
+    "thread.queue_remove": () => ({}),
+    "thread.queue_move": () => ({}),
+    "thread.queue_edit": () => ({}),
     "thread.stop_task": () => ({}),
     "thread.prewarm": () => ({}),
     "thread.retry": () => ({}),
     "thread.set_model": () => ({}),
     "thread.set_mode": () => ({}),
-    "thread.remote_control": () => ({}),
     "thread.context": () => ({ used: 0, categories: [], breakdown: [] }),
     "changes.list": ({ session_id }) => changes[session_id] ?? { is_git: true, base: "main", files: [] },
     "changes.diff": ({ path }) => {
@@ -876,6 +884,17 @@ export function createFakeConnection(seed: {
       if (moves.some((m) => m.device_id === device_id && movingNow(m)))
         throw new RpcFailure("conflict", `A session is moving to ${device.name}.`);
       saveDevices({ ...devices, devices: devices.devices.filter((d) => d.id !== device_id) });
+      return {};
+    },
+    "device.watch_tasks": () => deviceTasks,
+    "device.stop_task": ({ task_id }) => {
+      const stopped = (task: DeviceTask): DeviceTask =>
+        task.id === task_id ? { ...task, state: { type: "stopped" }, ended_ms: Date.now() } : task;
+      deviceTasks = {
+        ...deviceTasks,
+        devices: deviceTasks.devices.map((device) => ({ ...device, tasks: device.tasks.map(stopped) })),
+      };
+      changed("device.tasks_changed", deviceTasks);
       return {};
     },
     "device.run": ({ device }) => {

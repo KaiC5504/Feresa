@@ -38,7 +38,7 @@ const KEEP_IDLE = 60_000;
  * The cookies that keep the owner signed in on the pages. Chromium forgets those without an end date when it closes.
  *
  * They are read and set through the DevTools protocol: Electron's own `session.cookies` knows no partition, so a cookie
- * of a site inside another would come back as one of the site itself, and today's files hold what the protocol gives.
+ * of a site inside another would come back as one of the site itself, and the files hold what the protocol gives.
  */
 export class SignIns {
   /** The web pages' folder, as Chromium names it. */

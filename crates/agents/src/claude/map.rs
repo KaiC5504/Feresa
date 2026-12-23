@@ -96,6 +96,8 @@ pub(super) enum HostRequest {
     StopTask {
         task_id: String,
     },
+    /// To move a tool call the turn waits on to the background.
+    Background,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,8 +126,6 @@ pub(super) struct Turn {
     message: Option<String>,
     /// The CLI said that it started on a message in it.
     begun: bool,
-    /// An interrupt was sent in it, for the owner's stop or to get on to a message behind it.
-    pub interrupted: bool,
     /// The owner stopped it, so nobody carries it on.
     stopped: bool,
 }
@@ -137,6 +137,18 @@ pub(super) struct Waiting {
     pub item_id: ItemId,
     /// A slash command, which waits for the turn to end while texts are folded into it.
     pub command: bool,
+    /// What the turn waits on makes way for it.
+    pub urgent: bool,
+}
+
+/// A tool call of the main agent's that has no result yet.
+#[derive(Debug, Clone)]
+pub(super) struct OpenCall {
+    pub id: String,
+    /// The API message that made it, with any others of its batch.
+    pub message: String,
+    /// The CLI runs it as a task it can move to the background.
+    pub movable: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -193,6 +205,8 @@ pub struct Mapper {
     items: Vec<Item>,
     index: HashMap<String, usize>,
     tools: HashMap<String, ToolUse>,
+    /// Oldest first.
+    pub(super) open_calls: Vec<OpenCall>,
     pending: Vec<(ItemId, Pending)>,
     hooks: Vec<HookAsk>,
     /// Sub-agents started in the background that have not stopped, kept past the turn that
@@ -264,6 +278,7 @@ impl Mapper {
             items: Vec::new(),
             index: HashMap::new(),
             tools: HashMap::new(),
+            open_calls: Vec::new(),
             pending: Vec::new(),
             hooks: Vec::new(),
             background: BTreeMap::new(),
@@ -418,7 +433,6 @@ impl Mapper {
             id,
             begun: message.is_none(),
             message,
-            interrupted: false,
             stopped: false,
         });
         self.sync_status(out);
@@ -444,7 +458,6 @@ impl Mapper {
         };
         let own = turn.message.as_deref() == Some(uuid);
         if waits && !own {
-            turn.interrupted = false;
             turn.stopped = false;
         }
         turn.begun = own || waits;
@@ -666,6 +679,13 @@ impl Mapper {
                     self.settle_text(id, thinking, true, &parent, at_ms, out)
                 }
                 Block::ToolUse { id, name, input } => {
+                    if parent.is_none() && !self.tools.contains_key(&id) {
+                        self.open_calls.push(OpenCall {
+                            id: id.clone(),
+                            message: message.clone(),
+                            movable: false,
+                        });
+                    }
                     self.tool_use(id, name, input, &parent, at_ms, out)
                 }
                 // Encrypted thinking: nothing to show.
@@ -869,6 +889,8 @@ impl Mapper {
                         None
                     };
                     self.tool_result(&tool_use_id, &content, is_error, structured, at_ms, out);
+                    self.open_calls.retain(|call| call.id != tool_use_id);
+                    self.make_way(out);
                 }
                 Block::Text { text } if main => self.task_notice(&text, out),
                 _ => {}
@@ -1171,10 +1193,7 @@ impl Mapper {
         if let Some(session) = line.session_id.clone() {
             self.set_session(session, out);
         }
-        let stopped = self
-            .turn
-            .as_ref()
-            .is_some_and(|t| t.interrupted || t.stopped)
+        let stopped = self.turn.as_ref().is_some_and(|t| t.stopped)
             || line
                 .terminal_reason
                 .as_deref()
@@ -1285,6 +1304,7 @@ impl Mapper {
         self.items.clear();
         self.index.clear();
         self.tools.retain(|id, _| self.background.contains_key(id));
+        self.open_calls.clear();
         self.stream_message.clear();
         self.open_block.clear();
         self.blocks_seen.clear();
@@ -1364,6 +1384,13 @@ impl Mapper {
                 });
             }
             System::TaskStarted(task) => {
+                // Only from here on can the CLI move the call, seconds after a command began.
+                if task.is_backgrounded == Some(false)
+                    && let Some(id) = &task.tool_use_id
+                    && let Some(call) = self.open_calls.iter_mut().find(|call| call.id == *id)
+                {
+                    call.movable = true;
+                }
                 let tool = task
                     .tool_use_id
                     .as_ref()
@@ -1371,6 +1398,7 @@ impl Mapper {
                     .map(|tool| (tool.name.as_str(), &tool.input));
                 self.tasks
                     .started(&mut self.meta.background_tasks, task, tool, at_ms);
+                self.make_way(out);
             }
             System::TaskUpdated(task) => {
                 if let Some(status) = task.patch.status {
@@ -1666,7 +1694,8 @@ impl Mapper {
                     out.push(Effect::Context(None));
                     return;
                 }
-                HostRequest::Interrupt { .. } => return,
+                // The message is read once the call is over, as without it.
+                HostRequest::Interrupt { .. } | HostRequest::Background => return,
                 HostRequest::StopTask { task_id } => {
                     let task = self.meta.background_tasks.iter().find(|t| t.id == task_id);
                     let name = task.map_or("the task", |t| t.name.as_str());
@@ -1687,15 +1716,10 @@ impl Mapper {
                 }
             }
             // A stopped task leaves the live set before this reply, which says nothing more.
-            HostRequest::StopTask { .. } => {}
+            HostRequest::StopTask { .. } | HostRequest::Background => {}
             HostRequest::Interrupt { waiting } => {
                 if let Some(queued) = payload.get("still_queued").and_then(Value::as_array) {
                     let is_queued = |uuid: &String| queued.iter().any(|q| q.as_str() == Some(uuid));
-                    if let Some(turn) = self.turn.as_mut()
-                        && turn.message.as_ref().is_some_and(is_queued)
-                    {
-                        turn.interrupted = false;
-                    }
                     let missing = waiting.into_iter().filter(|uuid| !is_queued(uuid));
                     self.doubted.extend(missing);
                 }
@@ -2467,6 +2491,7 @@ fn question_prompt(question: &Value) -> QuestionPrompt {
             .map(|o| QuestionOption {
                 label: text_field(o, "label").unwrap_or_default(),
                 description: text_field(o, "description").unwrap_or_default(),
+                preview: text_field(o, "preview"),
             })
             .collect(),
     }
@@ -2825,6 +2850,114 @@ mod tests {
         }
     }
 
+    fn calls(message: &str, ids: &[&str]) -> Vec<String> {
+        ids.iter()
+            .map(|id| {
+                serde_json::json!({"type": "assistant", "parent_tool_use_id": null, "message": {
+                    "id": message,
+                    "content": [{"type": "tool_use", "id": id, "name": "Bash",
+                        "input": {"command": "npm test"}}],
+                }})
+                .to_string()
+            })
+            .collect()
+    }
+
+    fn runs(id: &str, more: Value) -> String {
+        let mut line = serde_json::json!({"type": "system", "subtype": "task_started",
+            "task_id": format!("task-{id}"), "tool_use_id": id, "task_type": "local_bash",
+            "is_backgrounded": false});
+        for (name, value) in more.as_object().unwrap() {
+            line[name] = value.clone();
+        }
+        line.to_string()
+    }
+
+    fn moved(effects: &[Effect]) -> Vec<String> {
+        effects
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::Write(line) => Some(serde_json::from_str::<Value>(line).unwrap()),
+                _ => None,
+            })
+            .map(|line| {
+                assert_eq!(line["request"]["subtype"], "background_tasks");
+                line["request"]["tool_use_id"].as_str().unwrap().to_string()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn send_now_moves_what_the_turn_waits_on_to_the_background() {
+        // Running since before the owner asked.
+        let mut mapper = in_a_turn(&["second"]);
+        mapper.line(&calls("m1", &["one"])[0], 2);
+        assert_eq!(
+            moved(&mapper.line(&runs("one", serde_json::json!({})), 2)),
+            [""; 0]
+        );
+        assert_eq!(moved(&mapper.input(send_now("second"))), ["one"]);
+        // Asked once.
+        assert_eq!(moved(&mapper.input(send_now("second"))), [""; 0]);
+
+        // Claude Code can move a command only once it says that it runs.
+        let mut mapper = in_a_turn(&["second"]);
+        mapper.line(&calls("m1", &["one"])[0], 2);
+        assert_eq!(moved(&mapper.input(send_now("second"))), [""; 0]);
+        assert_eq!(
+            moved(&mapper.line(&runs("one", serde_json::json!({})), 2)),
+            ["one"]
+        );
+        // Read by now, it hurries nothing more.
+        mapper.line(&tool_result_line("one", "Moved.", false), 3);
+        mapper.line(&lifecycle("second", "started"), 3);
+        mapper.line(&calls("m2", &["two"])[0], 4);
+        assert_eq!(
+            moved(&mapper.line(&runs("two", serde_json::json!({})), 4)),
+            [""; 0]
+        );
+    }
+
+    #[test]
+    fn a_call_with_others_of_its_batch_behind_it_is_not_moved_before_them() {
+        let mut mapper = in_a_turn(&["second"]);
+        mapper.input(send_now("second"));
+        for line in calls("m1", &["build", "test"]) {
+            mapper.line(&line, 2);
+        }
+        assert_eq!(
+            moved(&mapper.line(&runs("build", serde_json::json!({})), 2)),
+            [""; 0]
+        );
+        assert_eq!(
+            moved(&mapper.line(&runs("test", serde_json::json!({})), 2)),
+            ["test"]
+        );
+        let effects = mapper.line(&tool_result_line("test", "Moved.", false), 3);
+        assert_eq!(moved(&effects), ["build"]);
+    }
+
+    #[test]
+    fn nothing_is_moved_that_would_not_let_the_message_through() {
+        // In the background already.
+        let mut mapper = in_a_turn(&["second"]);
+        mapper.input(send_now("second"));
+        mapper.line(&calls("m1", &["one"])[0], 2);
+        let line = runs("one", serde_json::json!({"is_backgrounded": true}));
+        assert_eq!(moved(&mapper.line(&line, 2)), [""; 0]);
+        // A subagent's own command.
+        let line = runs("inner", serde_json::json!({"owned_by_subagent": true}));
+        assert_eq!(moved(&mapper.line(&line, 2)), [""; 0]);
+        // A slash command waits for the turn's end whatever makes way.
+        let mut mapper = in_a_turn(&["/compact"]);
+        mapper.input(send_now("/compact"));
+        mapper.line(&calls("m1", &["one"])[0], 2);
+        assert_eq!(
+            moved(&mapper.line(&runs("one", serde_json::json!({})), 2)),
+            [""; 0]
+        );
+    }
+
     /// Claude Code's answer to the interrupt it was just sent.
     fn still_queued(effects: &[Effect], ids: &[&str]) -> String {
         let asked = effects.iter().find_map(|effect| match effect {
@@ -2915,16 +3048,9 @@ mod tests {
     }
 
     #[test]
-    fn a_turn_an_interrupt_came_too_early_for_can_still_fail() {
-        let mut mapper = given(&["first", "second"]);
-        let asked = mapper.input(send_now("second"));
-        mapper.line(&still_queued(&asked, &["first", "second"]), 2);
-        mapper.line(&lifecycle("first", "started"), 2);
-        let effects = mapper.line(&failed_line(), 3);
-        assert_eq!(outcome(&effects), Some(TurnOutcome::Failed));
-
+    fn a_stopped_turn_that_ends_in_an_error_is_stopped() {
         let mut mapper = in_a_turn(&["second"]);
-        let asked = mapper.input(send_now("second"));
+        let asked = mapper.input(Input::Stop);
         mapper.line(&still_queued(&asked, &["second"]), 2);
         let effects = mapper.line(&failed_line(), 3);
         assert_eq!(outcome(&effects), Some(TurnOutcome::Stopped));

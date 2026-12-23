@@ -2,7 +2,7 @@
 
 use std::ffi::OsString;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -15,7 +15,7 @@ use windows_sys::Win32::System::Threading::{
     BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW, CREATE_SUSPENDED,
 };
 
-use crate::git;
+use crate::git_bash;
 
 /// Cargo's files without what only a debugger or the next edit of one file needs: less than half
 /// the size.
@@ -24,11 +24,13 @@ const SMALL_BUILDS: [(&str, &str); 3] = [
     ("CARGO_PROFILE_DEV_DEBUG", "0"),
     ("CARGO_PROFILE_TEST_DEBUG", "0"),
 ];
-const TEMP: [&str; 3] = ["TEMP", "TMP", "TMPDIR"];
+/// Without `TMP`, which every session's `/tmp` could come from.
+const TEMP: [&str; 2] = ["TEMP", "TMPDIR"];
 
 /// Git Bash reads a command line by rules of its own, which turn `\\\\` into `\\` on the way.
 const COMMAND: &str = "FERESA_COMMAND";
-const RUN_IT: &str = r#"c=$FERESA_COMMAND; unset FERESA_COMMAND; eval "$c""#;
+/// Once this Bash runs, `/tmp` is settled, and Windows programs can have the command's own `TMP`.
+const RUN_IT: &str = r#"c=$FERESA_COMMAND; unset FERESA_COMMAND; export TMP="$TEMP"; eval "$c""#;
 
 pub(super) struct Shell {
     job: Job,
@@ -40,7 +42,9 @@ pub(super) struct Shell {
 impl Shell {
     pub async fn start(command: &str, folder: &Path, temp: &Path) -> anyhow::Result<Shell> {
         std::fs::create_dir_all(temp).with_context(|| format!("making {}", temp.display()))?;
-        let bash = bash().await?;
+        let bash = git_bash::find()
+            .await?
+            .context("Git Bash is not installed")?;
         let ours = |name: &OsString| {
             let mut set = TEMP.iter().chain(SMALL_BUILDS.iter().map(|(name, _)| name));
             set.any(|it| name.eq_ignore_ascii_case(it))
@@ -57,6 +61,8 @@ impl Shell {
             .current_dir(folder)
             .env_clear()
             .envs(env)
+            // Without `TMP`, Git Bash takes `TEMP`.
+            .env("TMP", std::env::temp_dir())
             .env(COMMAND, command)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -124,16 +130,4 @@ async fn read(mut from: impl AsyncRead + Unpin, err: bool, tell: mpsc::Sender<(b
             return;
         }
     }
-}
-
-/// The Bash that belongs to the installed Git.
-async fn bash() -> anyhow::Result<PathBuf> {
-    let said = git::run(&std::env::temp_dir(), &["--exec-path"]).await?;
-    let programs = PathBuf::from(String::from_utf8_lossy(&said).trim());
-    let mut above = programs
-        .ancestors()
-        .map(|folder| folder.join("bin").join("bash.exe"));
-    above
-        .find(|bash| bash.is_file())
-        .context("Git Bash is not installed")
 }

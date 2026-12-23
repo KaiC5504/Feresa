@@ -43,17 +43,11 @@ impl ThreadTask {
             Err(err) => return Err(internal(err.context("loading a chat"))),
         };
         let moved = loaded.stored.seq != self.state.seq;
-        let id = self.id.clone();
-        let remote = self
-            .core
-            .store
-            .call(move |db| prefs::remote_choice(db, &id));
-        let remote = remote.await.unwrap_or_default();
         let mut read = ThreadTask::new(self.core.clone(), loaded);
         read.subscribers = std::mem::take(&mut self.subscribers);
         read.watchers = std::mem::take(&mut self.watchers);
-        read.remote_wanted = remote.unwrap_or(false);
         read.told = std::mem::take(&mut self.told);
+        read.editing = self.editing.take();
         *self = read;
         if moved {
             let meta = self.state.meta.clone();

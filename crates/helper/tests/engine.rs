@@ -194,7 +194,7 @@ impl Watch {
     async fn ended(&self) -> bool {
         let deadline = Instant::now() + WAIT;
         while self.alive() && Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            feresa_testing::look_again().await;
         }
         !self.alive()
     }
@@ -211,7 +211,7 @@ async fn wait_for(mut condition: impl FnMut() -> bool) {
     let deadline = Instant::now() + WAIT;
     while !condition() {
         assert!(Instant::now() < deadline, "the condition did not come true");
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        feresa_testing::look_again().await;
     }
 }
 
@@ -683,7 +683,7 @@ fn start_while_others_start(
         // Starts right after each other can keep the other thread from its first turn.
         let deadline = Instant::now() + WAIT;
         while others.count() < 2 && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(5));
+            feresa_testing::look_again_blocking();
         }
         children.extend((0..15).map(|_| start(engine)));
         children

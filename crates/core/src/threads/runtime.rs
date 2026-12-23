@@ -160,14 +160,15 @@ struct ThreadTask {
     passed_over: Option<ItemId>,
     /// The agent did not take a queued message; when to offer it again.
     clogged: Option<Instant>,
+    /// The queued message open to change, and the connection it is open through. It is not given
+    /// to the agent meanwhile, nor are those behind it.
+    editing: Option<(ConnId, ItemId)>,
     /// The message that what the agent has to know of a move went along with.
     noted: Option<ItemId>,
     resumes: u32,
     /// The turn this failed thread gave up on was cut off, and Retry carries it on.
     resumable: bool,
     idle_since: Option<Instant>,
-    /// Turned on in this chat, so Remote Control goes on again when its agent starts.
-    remote_wanted: bool,
     told: Told,
     /// The agent's last context report, kept while the thread is loaded.
     context: Option<ContextReport>,
@@ -221,18 +222,6 @@ pub(super) async fn run(
     let stored_agent = loaded.stored.agent.clone();
     let here = loaded.session.place.is_here();
     let mut task = ThreadTask::new(core.clone(), loaded);
-    let chat = id.clone();
-    task.remote_wanted = match core
-        .store
-        .call(move |db| prefs::remote_choice(db, &chat))
-        .await
-    {
-        Ok(choice) => choice.unwrap_or(false),
-        Err(err) => {
-            tracing::error!(thread = %id.0, "reading the Remote Control choice failed: {err:#}");
-            false
-        }
-    };
     let chat = id.clone();
     task.told = match core.store.call(move |db| prefs::told(db, &chat)).await {
         Ok(told) => told,
@@ -363,11 +352,11 @@ impl ThreadTask {
             unread_since: None,
             passed_over: None,
             clogged: None,
+            editing: None,
             noted: None,
             resumes: 0,
             resumable,
             idle_since: None,
-            remote_wanted: false,
             told: Told::default(),
             context: None,
             context_waiting: Vec::new(),
@@ -567,6 +556,12 @@ impl ThreadTask {
         } else {
             self.pass_waiting().await;
         }
+        if self.remote_control_on() {
+            // The window has no switch for it, so an agent taken over with it on would keep it on.
+            if let Err(err) = self.pass(Input::RemoteControl { enabled: false }) {
+                tracing::warn!("Remote Control stays on: {}", err.message);
+            }
+        }
         // Timers from the old core start again from zero.
         self.set_idle(true);
         true
@@ -628,6 +623,7 @@ impl ThreadTask {
             && self.watchers.is_empty()
             && self.agent.is_none()
             && !self.busy()
+            && !self.being_edited()
     }
 
     fn busy(&self) -> bool {
@@ -702,6 +698,11 @@ impl ThreadTask {
                 self.subscribers.remove(&conn);
                 self.watchers.remove(&conn);
             }
+            Command::Disconnected { conn } => {
+                self.subscribers.remove(&conn);
+                self.watchers.remove(&conn);
+                self.no_longer_editing(conn).await;
+            }
             Command::Items {
                 start,
                 limit,
@@ -741,8 +742,12 @@ impl ThreadTask {
                 };
                 let _ = reply.send(result);
             }
-            Command::SendNow { item_id, reply } => {
-                let _ = reply.send(self.send_now(item_id));
+            Command::Queue {
+                item_id,
+                change,
+                reply,
+            } => {
+                let _ = reply.send(self.change_queue(item_id, change).await);
             }
             Command::StopTask { task_id, reply } => {
                 let _ = reply.send(self.stop_task(task_id));
@@ -1034,7 +1039,7 @@ impl ThreadTask {
             ThreadEvent::Status { .. } => {
                 let lived_on = std::mem::take(&mut self.cut_off);
                 if lived_on {
-                    self.turn_over(TurnOutcome::Failed).await;
+                    self.turn_over().await;
                     self.set_idle(true);
                 }
             }
@@ -1045,9 +1050,6 @@ impl ThreadTask {
             self.leave_out().await;
         }
         self.emit(event).await;
-        if started {
-            self.pass_waiting().await;
-        }
         if self.remote_control_on() != remote_before {
             self.offer_to_reaper();
         }
@@ -1061,10 +1063,11 @@ impl ThreadTask {
 
     async fn turn_done(&mut self, outcome: TurnOutcome) {
         if !self.cut_off {
-            self.turn_over(outcome).await;
+            self.turn_over().await;
         }
         self.save().await;
-        if outcome == TurnOutcome::Completed {
+        // With the next message under way or in the agent's hands, the chat is not finished.
+        if outcome == TurnOutcome::Completed && !self.busy() && self.unread.is_empty() {
             let text = self.last_answer_line();
             self.alert(AlertKind::Finished, None, text).await;
         }
@@ -1108,7 +1111,7 @@ impl ThreadTask {
 
     /// The agent has nothing left to do, and ending it loses nothing.
     fn quiet(&self) -> bool {
-        self.unread.is_empty() && self.clogged.is_none() && self.resting()
+        self.unread.is_empty() && self.clogged.is_none() && !self.waits_for_edit() && self.resting()
     }
 
     /// The turn has ended, nothing waits for the owner and nothing runs in the background.
@@ -1493,12 +1496,6 @@ impl ThreadTask {
             NotStarted::Failed(unavailable(notices::cannot_start(self.kind, &cwd, &err)))
         })?;
         let listed = self.core.threads.started(&self.id, running.link.as_ref());
-        if self.remote_wanted && self.kind == AgentKind::Claude {
-            // Queued behind the agent's own start, so it goes right after initialize.
-            let _ = running
-                .input
-                .try_send(Input::RemoteControl { enabled: true });
-        }
         Ok(Agent {
             input: running.input,
             output: running.output,
@@ -1710,7 +1707,10 @@ impl ThreadTask {
         let driver = self.driver().await?;
         let refs = images::store(&self.core.config.data_dir, &self.id, &images).await?;
         let item_id = ItemId(new_id());
-        let behind = self.busy() || self.clogged.is_some();
+        let behind = self.busy()
+            || self.clogged.is_some()
+            || !self.unread.is_empty()
+            || self.waits_for_edit();
         if !behind && self.state.status == ThreadStatus::Idle {
             self.leave_out().await;
         }
@@ -1736,18 +1736,25 @@ impl ThreadTask {
             _ => &text,
         };
         self.emit(ThreadEvent::Upsert { item: message }).await;
+        if !behind {
+            // It went in ahead of the messages it leaves behind, which were written before it.
+            for left in self.ungiven() {
+                self.emit(ThreadEvent::Moved {
+                    item_id: left,
+                    before: Some(item_id.clone()),
+                })
+                .await;
+            }
+        }
         self.name_after(typed).await;
         self.no_longer_safe().await;
 
         self.set_idle(false);
-        if behind && (self.carrying_on() || self.ungiven().len() > 1) {
-            // It goes to the agent after the ones queued before it.
+        if behind {
             return Ok(ThreadSendResult { item_id });
         }
         self.unread.push(item_id.clone());
-        if !behind {
-            self.work = Work::Asked(self.unread[0].clone());
-        }
+        self.work = Work::Asked(item_id.clone());
         if self.agent.is_none() {
             self.resumes = 0;
             if !self.launch(&driver, false).await {
@@ -1762,34 +1769,20 @@ impl ThreadTask {
         };
         if let Err(err) = self.pass(input) {
             self.unread.pop();
-            if !behind {
-                self.work = Work::None;
-            }
+            self.work = Work::None;
             self.set_idle(true);
             // The owner has the text back, to send again.
             self.unqueue(Some(&item_id)).await;
             return Err(err);
         }
         // This message starts over from any that no agent took in.
-        if !behind {
-            self.leave_out().await;
-        }
+        self.leave_out().await;
         Ok(ThreadSendResult { item_id })
     }
 
     /// Starts the agent if needed; Claude Code's reply turns up as the thread's meta and a
-    /// notice. The choice is kept for the chat's next agent.
+    /// notice. The chat's next agent starts with it off.
     async fn remote_control(&mut self, enabled: bool) -> Result<Empty, RpcError> {
-        self.remote_wanted = enabled;
-        let id = self.id.clone();
-        let kept = self
-            .core
-            .store
-            .call(move |db| prefs::choose_remote(db, &id, enabled))
-            .await;
-        if let Err(err) = kept {
-            tracing::error!(thread = %self.id.0, "saving the Remote Control choice failed: {err:#}");
-        }
         if self.agent.is_none() {
             if !enabled {
                 self.remote_control_ended().await;
@@ -1799,9 +1792,6 @@ impl ThreadTask {
             let agent = self.start_agent(&driver, false).await?;
             self.set_agent(agent);
             self.set_idle(true);
-            if self.kind == AgentKind::Claude {
-                return Ok(Empty {});
-            }
         }
         self.pass(Input::RemoteControl { enabled })
     }
@@ -1899,16 +1889,6 @@ impl ThreadTask {
         let waiting = self.queued();
         self.send_again(&driver, waiting).await;
         Ok(Empty {})
-    }
-
-    fn send_now(&self, item_id: ItemId) -> Result<Empty, RpcError> {
-        let queued = self.state.items.iter().rev().any(|item| {
-            item.id == item_id && matches!(item.body, ItemBody::UserMessage { queued: true, .. })
-        });
-        if !queued || self.agent.is_none() {
-            return Err(conflict("That message is not waiting any more."));
-        }
-        self.pass(Input::SendNow { item_id })
     }
 
     fn stop_task(&self, task_id: String) -> Result<Empty, RpcError> {
@@ -2358,6 +2338,7 @@ impl ThreadTask {
             && !self.busy()
             && self.unread.is_empty()
             && self.clogged.is_none()
+            && !self.waits_for_edit()
             && self.state.meta.background_agents == 0;
         let since = idle.then(Instant::now);
         if since.is_none() && self.idle_since.is_none() {
@@ -2390,7 +2371,7 @@ impl ThreadTask {
 
     async fn close_down(&mut self) {
         self.settle().await;
-        let waits = !self.unread.is_empty() || self.clogged.is_some();
+        let waits = !self.unread.is_empty() || self.clogged.is_some() || self.waits_for_edit();
         if waits {
             // What it started on in its last moments must not go to the next agent too.
             self.end_agent(QUIT_WAIT).await;

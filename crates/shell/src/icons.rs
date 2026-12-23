@@ -146,115 +146,48 @@ fn icon_handle(size: u32, png: &'static [u8]) -> Option<isize> {
     Some(icon as isize)
 }
 
-/// The event that wakes the icon thread to redraw, once that thread runs.
-static ASKED: OnceLock<isize> = OnceLock::new();
-
-/// Asks the icon thread for a redraw; safe to call from inside any window message.
-pub fn ask_redraw() {
-    use windows_sys::Win32::System::Threading::SetEvent;
-
-    if let Some(asked) = ASKED.get() {
-        // SAFETY: the event is open for the life of the program.
-        unsafe { SetEvent(*asked as _) };
-    }
-}
-
-/// Asks for a redraw when the displays or system settings change, such as the main screen's scale
-/// while the window is on another screen, which sends the window no scale change of its own.
-pub fn follow_display_changes(window: isize) {
-    use windows_sys::Win32::UI::Shell::SetWindowSubclass;
-
-    // SAFETY: the window is live and the callback matches SUBCLASSPROC; it keeps no data.
-    if unsafe { SetWindowSubclass(window as HWND, Some(on_window_message), SUBCLASS_ID, 0) } == 0 {
-        eprintln!("cannot follow display changes");
-    }
-}
-
-const SUBCLASS_ID: usize = 1;
-
-unsafe extern "system" fn on_window_message(
-    hwnd: HWND,
-    message: u32,
-    wparam: usize,
-    lparam: isize,
-    _id: usize,
-    _data: usize,
-) -> isize {
-    use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        WM_DISPLAYCHANGE, WM_NCDESTROY, WM_SETTINGCHANGE,
-    };
-
-    match message {
-        WM_DISPLAYCHANGE | WM_SETTINGCHANGE => ask_redraw(),
-        WM_NCDESTROY => {
-            // SAFETY: removes this same subclass from the window being destroyed.
-            unsafe { RemoveWindowSubclass(hwnd, Some(on_window_message), SUBCLASS_ID) };
-        }
-        _ => {}
-    }
-    // SAFETY: passes the message on unchanged to the next handler in the chain.
-    unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
-}
-
 /// The icon thread: calls `redraw` once at the start, in case the mode changed while the window was being
-/// made, then whenever a value under the taskbar's theme key is written or a redraw is asked for.
+/// made, then whenever a value under the taskbar's theme key is written.
 pub fn watch(redraw: impl Fn() + Send + 'static) {
-    use windows_sys::Win32::System::Threading::CreateEventW;
+    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+    use windows_sys::Win32::System::Registry::{
+        REG_NOTIFY_CHANGE_LAST_SET, RegNotifyChangeKeyValue,
+    };
+    use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
 
-    // SAFETY: unnamed auto-reset events with default security; no pointers are kept.
-    let asked = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
+    // SAFETY: an unnamed auto-reset event with default security; no pointers are kept.
     let written = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
-    if asked.is_null() || written.is_null() || ASKED.set(asked as isize).is_err() {
+    if written.is_null() {
         eprintln!("cannot start the icon thread");
         return;
     }
-    let (asked, written) = (asked as isize, written as isize);
+    let written = written as isize;
     thread::spawn(move || {
-        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
-        use windows_sys::Win32::System::Registry::{
-            REG_NOTIFY_CHANGE_LAST_SET, RegNotifyChangeKeyValue,
+        let Some(key) = open_theme_key() else {
+            return redraw();
         };
-        use windows_sys::Win32::System::Threading::{INFINITE, WaitForMultipleObjects};
-
-        let key = open_theme_key();
-        let events = [asked as _, written as _];
-        let mut armed = false;
         loop {
-            if !armed && let Some(key) = key {
-                // Armed before the redraw reads the mode, so a write at any moment after this
-                // wakes the wait below.
-                // SAFETY: the key and the event stay open for the life of the program.
-                let status = unsafe {
-                    RegNotifyChangeKeyValue(
-                        key as _,
-                        0,
-                        REG_NOTIFY_CHANGE_LAST_SET,
-                        written as _,
-                        1,
-                    )
-                };
-                armed = status == 0;
-                if !armed {
-                    eprintln!("cannot watch the taskbar's mode: error {status}");
-                }
-            }
+            // Armed before the redraw reads the mode, so a write at any moment after this wakes the
+            // wait below.
+            // SAFETY: the key and the event stay open for the life of the program.
+            let status = unsafe {
+                RegNotifyChangeKeyValue(key as _, 0, REG_NOTIFY_CHANGE_LAST_SET, written as _, 1)
+            };
             redraw();
-            // SAFETY: both events stay open for the life of the program.
-            let woke = unsafe { WaitForMultipleObjects(2, events.as_ptr(), 0, INFINITE) };
-            match woke {
-                w if w == WAIT_OBJECT_0 => {}
-                w if w == WAIT_OBJECT_0 + 1 => armed = false,
-                _ => {
-                    eprintln!("the icon thread stopped");
-                    return;
-                }
+            if status != 0 {
+                eprintln!("cannot watch the taskbar's mode: error {status}");
+                return;
+            }
+            // SAFETY: the event stays open for the life of the program.
+            if unsafe { WaitForSingleObject(written as _, INFINITE) } != WAIT_OBJECT_0 {
+                eprintln!("the icon thread stopped");
+                return;
             }
         }
     });
 }
 
-/// The taskbar's theme key, opened to be watched; without it, only asked-for redraws happen.
+/// The taskbar's theme key, opened to be watched.
 fn open_theme_key() -> Option<isize> {
     use windows_sys::Win32::System::Registry::{
         HKEY_CURRENT_USER, KEY_NOTIFY, KEY_QUERY_VALUE, RegOpenKeyExW,

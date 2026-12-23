@@ -1,0 +1,182 @@
+/* The line of stars runs down the free strip on the right. */
+.queue {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-right: 30px;
+}
+
+.queue-item {
+  /* The middle of the bubble: half the row, less half of the 32 px of tools under it. */
+  --mid: calc(50% - 16px);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  min-width: 0;
+}
+
+.queue-item .user-bubble {
+  border: 1px dashed rgb(255 255 255 / 0.3);
+  background: none;
+  box-shadow: none;
+  color: var(--text-2);
+}
+
+.queue-item[data-editing] .user-bubble {
+  border: 1px solid var(--text-2);
+  color: var(--text);
+}
+
+.queue-item::before {
+  position: absolute;
+  top: 0;
+  right: -19px;
+  bottom: -10px;
+  width: 1px;
+  background: rgb(255 255 255 / 0.22);
+  content: "";
+}
+
+.queue-item:first-of-type::before {
+  top: var(--mid);
+}
+
+.queue-item:last-of-type::before {
+  bottom: calc(100% - var(--mid));
+}
+
+.queue-item::after {
+  position: absolute;
+  top: calc(var(--mid) - 3.5px);
+  right: -22px;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--r-pill);
+  background: var(--text-3);
+  box-shadow: 0 0 0 4px var(--page);
+  content: "";
+}
+
+/* The one that goes out next is the bright star. */
+.queue-item:first-of-type::after {
+  background: #fff;
+  box-shadow: 0 0 0 4px rgb(255 255 255 / 0.14);
+}
+
+.queue-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 28px;
+  color: var(--text-3);
+  font-size: 12.5px;
+}
+
+.queue-note {
+  padding-right: 8px;
+  white-space: nowrap;
+}
+
+.queue-tool {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  color: var(--text-2);
+}
+
+.queue-tool:hover:enabled {
+  background: var(--tone);
+  color: var(--text);
+}
+
+.queue-tool:disabled {
+  opacity: 0.35;
+}
+
+.queue-move,
+.queue-move:disabled {
+  opacity: 0;
+  transition: opacity 0.14s;
+}
+
+.queue-item:is(:hover, :focus-within) .queue-move:enabled {
+  opacity: 1;
+}
+
+.queue-item:is(:hover, :focus-within) .queue-move:disabled {
+  opacity: 0.35;
+}
+
+@media (hover: none) {
+  .queue-move:enabled {
+    opacity: 1;
+  }
+
+  .queue-move:disabled {
+    opacity: 0.35;
+  }
+}
+
+.queue-now {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 8px;
+  color: var(--accent-text);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.queue-now:hover {
+  background: var(--tone);
+}
+
+.queue-more {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-end;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 8px;
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.queue-more:hover {
+  background: var(--tone);
+  color: var(--text);
+}
+
+.queue-more .icon {
+  transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.queue-more[aria-expanded="true"] .icon {
+  transform: rotate(180deg);
+}
+
+@container (max-width: 640px) {
+  .queue-item .user-bubble {
+    max-width: 92%;
+  }
+
+  .queue-editing {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .queue-move,
+  .queue-more .icon {
+    transition: none;
+  }
+}

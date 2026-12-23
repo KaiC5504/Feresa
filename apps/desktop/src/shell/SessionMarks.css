@@ -1,0 +1,54 @@
+.session-marks {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  margin-right: 8px;
+}
+
+.session-mark {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: var(--r-pill);
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  transition: background-color 160ms ease;
+}
+
+.session-mark:hover {
+  background: var(--tone);
+}
+
+/* Larger than other marks, as its lines carry how the checks go. */
+.session-mark-pull .icon {
+  width: 18px;
+  height: 18px;
+}
+
+.session-mark-pending,
+.session-mark-success,
+.session-mark-failure {
+  font-weight: 600;
+}
+
+.session-mark-pending {
+  color: var(--accent-text);
+}
+
+.session-mark-success {
+  color: var(--text);
+}
+
+.session-mark-failure {
+  color: var(--del);
+}
+
+.session-mark-changes {
+  font: 600 12px var(--font-code);
+}

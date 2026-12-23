@@ -479,7 +479,9 @@ describe("a chat whose session is not here", () => {
     const items = [...snapshot.items, { id: "last", at_ms: Date.now(), body }];
     return { ...seed, snapshots: { ...fixtures.snapshots, [CHAT]: { ...snapshot, items } } };
   };
-  const item = () => within(document.querySelector<HTMLElement>('[data-item-id="last"]')!);
+  // A question is asked in the message box's place while it can be answered.
+  const item = () =>
+    within(document.querySelector<HTMLElement>('[data-item-id="last"], [data-queued-id="last"], .question-card')!);
   const live = () => item().queryAllByRole<HTMLButtonElement>("button").filter((b) => !b.matches(":disabled"));
 
   it("offers nothing on a draft issue, and does again once the session is back", async () => {

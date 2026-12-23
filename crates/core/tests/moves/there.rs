@@ -404,7 +404,7 @@ async fn until_told(device: &mut Device, chat: &ThreadId) -> u64 {
             std::time::Instant::now() < deadline,
             "the window was not told"
         );
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        feresa_testing::look_again().await;
     }
 }
 

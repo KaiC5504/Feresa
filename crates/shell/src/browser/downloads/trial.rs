@@ -111,7 +111,7 @@ mod tests {
     }
 
     #[test]
-    fn a_line_they_share_stays_with_webview2() {
+    fn a_line_they_share_stays_with_the_browser() {
         assert_eq!(after(1, 10, (10, 11), 9), Verdict::Loses);
     }
 

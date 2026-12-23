@@ -226,7 +226,10 @@ mod tests {
         put(dir.path(), "list-p-issue-open.json", b"[]").unwrap();
         put(dir.path(), "p-pull-9-files.json", b"[]").unwrap();
         for number in 2..=4 {
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            feresa_testing::pause_blocking(
+                std::time::Duration::from_millis(20),
+                "each file gets a later time",
+            );
             put(dir.path(), &format!("p-issue-{number}.json"), b"{}").unwrap();
         }
         prune(dir.path(), 2).unwrap();
@@ -251,7 +254,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         put(dir.path(), "p-issue-1.json", &[b'x'; 100]).unwrap();
         for number in 1..=4 {
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            feresa_testing::pause_blocking(
+                std::time::Duration::from_millis(20),
+                "each file gets a later time",
+            );
             put(
                 dir.path(),
                 &format!("p-pull-{number}-files.json"),

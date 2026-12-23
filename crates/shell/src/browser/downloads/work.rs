@@ -2,7 +2,6 @@
 //! note beside it: one without is no longer wanted.
 
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -10,9 +9,7 @@ use std::time::Duration;
 use std::{fs, io, process};
 
 use serde::{Deserialize, Serialize};
-use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_HIDDEN, FILE_SHARE_DELETE, FILE_SHARE_READ, SetFileAttributesW,
-};
+use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, SetFileAttributesW};
 
 use super::names;
 use crate::browser::fetch::{self, Mark, Marked, PATIENCE, patiently};
@@ -31,7 +28,8 @@ pub struct Note {
     /// Where the finished file goes.
     pub path: PathBuf,
     pub total: Option<u64>,
-    /// Every byte came, but the browser still holds the file.
+    /// Every byte came, but the browser of an older Feresa still held the file, which deletes it when it exits.
+    /// Another name of it, or a copy, is beside it then.
     #[serde(default)]
     pub held: bool,
     /// The browser is done with it: Windows has checked and marked the file.
@@ -71,43 +69,8 @@ fn note_of(own: &Path) -> PathBuf {
     own.with_extension("json")
 }
 
-/// How long the file is, unless somebody can still write to it.
-pub fn size_if_closed(own: &Path, target: &Path) -> io::Result<u64> {
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
-        .open(file_in(own, target))?;
-    Ok(file.metadata()?.len())
-}
-
 fn spare_of(own: &Path) -> PathBuf {
     own.with_extension("spare")
-}
-
-/// The browser deletes a whole file it still holds when it exits. This other name of the same file, or
-/// a copy where the disk has no such names, keeps it for the next start.
-pub fn keep_whole(own: &Path, target: &Path) -> io::Result<()> {
-    keep_by(fs::hard_link, own, target)
-}
-
-fn keep_by(
-    link: fn(PathBuf, PathBuf) -> io::Result<()>,
-    own: &Path,
-    target: &Path,
-) -> io::Result<()> {
-    let _ = change(own, |note| note.held = true);
-    let (file, spare) = (file_in(own, target), spare_of(own));
-    if link(file.clone(), spare.clone()).is_err() {
-        // Under another name first: half a copy must never pass for the file.
-        let copy = own.with_extension("copy");
-        fs::copy(file, &copy)?;
-        fs::rename(&copy, spare)?;
-    }
-    if !note_of(own).exists() {
-        // The owner decided meanwhile.
-        remove(own);
-    }
-    Ok(())
 }
 
 /// Its file, or the spare one in its place.
@@ -277,7 +240,7 @@ fn kept(note: Note, own: &Path, why: &str) -> Left {
 }
 
 /// For a whole file that the browser took along and that could not be kept.
-pub const LOST: &str = "Every byte of it came, but the browser ended before you decided, and this \
+const LOST: &str = "Every byte of it came, but the browser ended before you decided, and this \
                         disk could not keep it. It is lost. Start it again from its page.";
 
 /// For a whole file that has not got its name.
@@ -290,6 +253,10 @@ pub fn still_whole(own: &Path, why: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
     use super::*;
 
     fn note(folder: &Path, total: Option<u64>, whole: bool) -> Note {
@@ -301,6 +268,13 @@ mod tests {
             total,
             held: false,
             whole,
+        }
+    }
+
+    fn held(folder: &Path, whole: bool) -> Note {
+        Note {
+            held: true,
+            ..note(folder, Some(4), whole)
         }
     }
 
@@ -351,28 +325,11 @@ mod tests {
     }
 
     #[test]
-    fn a_file_webview2_deletes_at_its_exit_is_still_there() {
+    fn a_file_the_browser_deleted_at_its_exit_is_still_there() {
         let folder = tempfile::tempdir().unwrap();
         let folder = folder.path();
-        let own = left(folder, Some(&note(folder, Some(4), false)), "file");
-        keep_whole(&own, &folder.join("a.zip")).unwrap();
-        fs::remove_file(own.join("a.zip")).unwrap();
-        assert_eq!(taken(folder)[0].path, Ok(folder.join("a.zip")));
-        assert_eq!(fs::read(folder.join("a.zip")).unwrap(), b"file");
-        assert!(!folder.join(WORK).exists());
-    }
-
-    fn no_link(_: PathBuf, _: PathBuf) -> io::Result<()> {
-        Err(io::ErrorKind::Unsupported.into())
-    }
-
-    #[test]
-    fn a_disk_without_links_keeps_a_copy() {
-        let folder = tempfile::tempdir().unwrap();
-        let folder = folder.path();
-        let own = left(folder, Some(&note(folder, Some(4), false)), "file");
-        keep_by(no_link, &own, &folder.join("a.zip")).unwrap();
-        fs::remove_file(own.join("a.zip")).unwrap();
+        let own = left(folder, Some(&held(folder, false)), "file");
+        fs::rename(own.join("a.zip"), spare_of(&own)).unwrap();
         assert_eq!(taken(folder)[0].path, Ok(folder.join("a.zip")));
         assert_eq!(fs::read(folder.join("a.zip")).unwrap(), b"file");
         assert!(!folder.join(WORK).exists());
@@ -382,9 +339,7 @@ mod tests {
     fn a_whole_file_that_is_gone_is_said_to_be_lost() {
         let folder = tempfile::tempdir().unwrap();
         let folder = folder.path();
-        let own = left(folder, Some(&note(folder, Some(4), false)), "file");
-        fs::create_dir(own.with_extension("copy")).unwrap();
-        assert!(keep_by(no_link, &own, &folder.join("a.zip")).is_err());
+        let own = left(folder, Some(&held(folder, false)), "file");
         fs::remove_file(own.join("a.zip")).unwrap();
         let left = taken(folder);
         assert_eq!(left[0].path, Err(LOST.into()));
@@ -397,8 +352,8 @@ mod tests {
             let folder = tempfile::tempdir().unwrap();
             let folder = folder.path();
             let target = folder.join("a.zip");
-            let own = left(folder, Some(&note(folder, Some(4), true)), "file");
-            keep_whole(&own, &target).unwrap();
+            let own = left(folder, Some(&held(folder, true)), "file");
+            fs::hard_link(own.join("a.zip"), spare_of(&own)).unwrap();
             if !has_file {
                 fs::remove_file(own.join("a.zip")).unwrap();
             }
@@ -481,19 +436,6 @@ mod tests {
         fs::create_dir(&other).unwrap();
         assert!(taken(folder).is_empty());
         assert!(own.exists() && other.exists());
-    }
-
-    #[test]
-    fn a_file_somebody_writes_to_has_no_size_yet() {
-        let folder = tempfile::tempdir().unwrap();
-        let folder = folder.path();
-        let target = folder.join("a.zip");
-        let own = make(folder, &note(folder, None, false)).unwrap();
-        let file = fs::File::create(file_in(&own, &target)).unwrap();
-        assert!(size_if_closed(&own, &target).is_err());
-        file.set_len(7).unwrap();
-        drop(file);
-        assert_eq!(size_if_closed(&own, &target).unwrap(), 7);
     }
 
     #[test]

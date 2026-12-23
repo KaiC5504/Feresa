@@ -6,18 +6,19 @@ use crate::{
     BrowserHistoryParams, BrowserSetBookmarkParams, BrowserSuggestParams, BrowserUseParams,
     BrowserVisitParams, Changes, ContextReport, Decision, DeleteCheck, DevicePairAddressParams,
     DevicePairConfirmParams, DevicePairPickParams, DeviceRenameParams, DeviceRunEnded,
-    DeviceRunOutput, DeviceRunParams, DeviceUnpairParams, Devices, DownloadRecord,
-    DraftCreateParams, DraftIdParams, DraftUpdateParams, FileAttachment, FileDiff, FolderChecks,
-    GithubComment, GithubCommentParams, GithubCounts, GithubCreateIssueParams,
-    GithubCreatePrParams, GithubImageParams, GithubIssue, GithubItemParams, GithubLink,
-    GithubListParams, GithubMeta, GithubPage, GithubPrPreviewParams, GithubProjectParams,
-    GithubPull, GithubPullChecks, GithubSetStateParams, GithubStatus, GithubSummary,
-    GithubSummaryParams, GithubWriteIssueParams, GithubWriteIssueStopParams, IssueDraft, Item,
-    ItemId, Load, MadeSize, Move, MoveCheck, PageAnswer, PageSuggestion, PageVisit,
-    PhoneRemoveParams, PhoneSetPushKeyParams, PhoneStatus, PrPreview, Project, ProjectId, Session,
-    SessionId, SessionMoveCancelParams, SessionMoveCheckParams, SessionMoveParams,
-    SessionTakeParams, SlashCommand, Terminal, TerminalAttach, TerminalId, TerminalOutput,
-    TerminalRemoved, Thread, ThreadAlert, ThreadEvent, ThreadId, ThreadMeta, WrittenIssue,
+    DeviceRunOutput, DeviceRunParams, DeviceTaskStopParams, DeviceTasks, DeviceTasksWatchParams,
+    DeviceUnpairParams, Devices, DownloadRecord, DraftCreateParams, DraftIdParams,
+    DraftUpdateParams, FileAttachment, FileDiff, FolderChecks, GithubComment, GithubCommentParams,
+    GithubCounts, GithubCreateIssueParams, GithubCreatePrParams, GithubImageParams, GithubIssue,
+    GithubItemParams, GithubLink, GithubListParams, GithubMeta, GithubPage, GithubPrPreviewParams,
+    GithubProjectParams, GithubPull, GithubPullChecks, GithubSetStateParams, GithubStatus,
+    GithubSummary, GithubSummaryParams, GithubWriteIssueParams, GithubWriteIssueStopParams,
+    IssueDraft, Item, ItemId, Load, MadeSize, Move, MoveCheck, PageAnswer, PageSuggestion,
+    PageVisit, PhoneRemoveParams, PhoneSetPushKeyParams, PhoneStatus, PrPreview, Project,
+    ProjectId, Session, SessionId, SessionMoveCancelParams, SessionMoveCheckParams,
+    SessionMoveParams, SessionTakeParams, SlashCommand, Terminal, TerminalAttach, TerminalId,
+    TerminalOutput, TerminalRemoved, Thread, ThreadAlert, ThreadEvent, ThreadId, ThreadMeta,
+    WrittenIssue,
 };
 
 pub trait Method {
@@ -450,6 +451,41 @@ pub struct ThreadSendNowParams {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct QueueHoldParams {
+    pub thread_id: ThreadId,
+    pub item_id: ItemId,
+    pub hold: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct QueueRemoveParams {
+    pub thread_id: ThreadId,
+    pub item_id: ItemId,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct QueueMoveParams {
+    pub thread_id: ThreadId,
+    pub item_id: ItemId,
+    /// The queued message it goes in front of; last without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub before: Option<ItemId>,
+}
+
+/// Everything the message says from now on, as in `thread.send`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct QueueEditParams {
+    pub thread_id: ThreadId,
+    pub item_id: ItemId,
+    pub text: String,
+    pub images: Vec<ImageInput>,
+    pub mentions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<FileAttachment>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct ThreadStopTaskParams {
     pub thread_id: ThreadId,
     /// A task's `id` in the thread's `background_tasks`.
@@ -698,11 +734,18 @@ methods! {
     ThreadSend = "thread.send": ThreadSendParams => ThreadSendResult;
     /// Ends the running turn and the tool call it is in; background tasks carry on.
     ThreadStop = "thread.stop": ThreadStopParams => Empty;
-    /// For a message still marked `queued`: gets it to the agent at once. Claude Code takes a
-    /// message sent during a turn only when a tool call ends, so the running turn stops, keeping
-    /// what it wrote, and the message is answered next. A message the agent has already taken
-    /// in needs nothing. Any message not marked `queued` answers `conflict`.
+    /// For a message still marked `queued`, which otherwise goes out when the turn is over: gives
+    /// it to the agent now, ahead of the others. The agent reads it before its next step. Nothing
+    /// is stopped: a command or an agent the turn waits on carries on in the background. Any
+    /// message not marked `queued` answers `conflict`.
     ThreadSendNow = "thread.send_now": ThreadSendNowParams => Empty;
+    /// The owner has the message open to change, or no longer: it does not go out meanwhile. Also
+    /// over once it is edited, removed or sent now, or the connection ends.
+    QueueHold = "thread.queue_hold": QueueHoldParams => Empty;
+    /// These three answer `conflict` once the message was given to the agent.
+    QueueRemove = "thread.queue_remove": QueueRemoveParams => Empty;
+    QueueMove = "thread.queue_move": QueueMoveParams => Empty;
+    QueueEdit = "thread.queue_edit": QueueEditParams => Empty;
     /// Stops one task in the thread's `background_tasks`, and whatever that task started; the
     /// turn and the other tasks carry on. A task that is not running answers `conflict`.
     ThreadStopTask = "thread.stop_task": ThreadStopTaskParams => Empty;
@@ -801,6 +844,10 @@ methods! {
     /// Runs a command on a paired device with the files of a folder here as they are now, and
     /// answers once it has ended. Closing the connection stops it.
     DeviceRun = "device.run": DeviceRunParams => DeviceRunEnded;
+    /// Turns `device.tasks_changed` on or off for this connection, and answers with what there is.
+    DeviceTasksWatch = "device.watch_tasks": DeviceTasksWatchParams => DeviceTasks;
+    /// One that has ended answers `conflict`.
+    DeviceTaskStop = "device.stop_task": DeviceTaskStopParams => Empty;
     /// Stops nothing.
     SessionMoveCheck = "session.move_check": SessionMoveCheckParams => MoveCheck;
     /// Answers before the move has run; `move.changed` follows it. While the check still has
@@ -894,6 +941,8 @@ events! {
     OnDevicesChanged = "devices.changed": Devices;
     /// Only to the connection whose `device.run` it belongs to.
     OnDeviceRunOutput = "device.run_output": DeviceRunOutput;
+    /// Only to the connections that asked with `device.watch_tasks`.
+    OnDeviceTasks = "device.tasks_changed": DeviceTasks;
     OnMoveChanged = "move.changed": Move;
     OnPhoneChanged = "phone.changed": PhoneStatus;
     /// Only to the connections that asked with `load.watch`.

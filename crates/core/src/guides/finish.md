@@ -4,6 +4,7 @@
 1. Everything is committed, and pushed or merged as the project wants it.
 2. What you started (servers, background commands) is stopped, by its own id and never by name.
 3. Nothing the owner still has to decide is left open.
+4. What you wrote to `/tmp` is deleted, each file by its name: all sessions share that folder, so finish_session leaves it alone.
 
 Then call finish_session in the same turn as you say the work is done. It checks with git, removes this session's extra worktrees and temp files, and shows the owner that the session is safe to remove. If it names something left, deal with that and call it again.
 

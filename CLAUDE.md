@@ -15,7 +15,7 @@ Open work lives in GitHub issues, not in the docs. Sample pages (`docs/ui/`), sp
 ## Never touch the owner's running Feresa
 
 - It runs from `D:\Apps\Dev\Feresa` (put there by `tools\install.ps1`) with its data in `%LOCALAPPDATA%\Feresa` and backups in `%LOCALAPPDATA%\Feresa Backups`. Never read, write or point anything there (`tools\update.ps1`, below, is the one way in), and never kill `feresa`, `feresa-desktop` (the window's old name), `feresa-core` or `feresa-helper` by name: only pids you started.
-- Debug builds only in the main checkout, apart from `tools\update.ps1` as below. Never `tools\measure-start.ps1` or `npm run smoke`.
+- Debug builds only in the main checkout, apart from `tools\update.ps1` as below.
 - Run the dev app only with `FERESA_DATA_DIR` and `FERESA_BACKUP_DIR` set to fresh folders under `%TEMP%`, plus `FERESA_NO_FOCUS=1`.
 
 ## Getting a change into main
@@ -26,7 +26,14 @@ Judge each change yourself. A big or risky one (a feature, core or protocol chan
 
 **CI stays fast (the owner's rule).** When it fails, make the change pass; never slow CI down to get there: no going back to one plain `cargo test` job, no dropped shards or caches. Never skip a test to pass either.
 
-**A test that fails at random is a bug to fix (the owner's choice, `docs/decisions.md` §2).** `tools/ci/wait.ps1` runs failed jobs once more and names those that then passed. Read their log and fix the cause, in the same change when it is small, or name the test in the report. Usually the test counts on a busy machine being quick: make it wait for the state it needs, not for a time. A test that acts in the middle of a landing, an undo or a retry does it with `meanwhile` or `cut_off` (`crates/core/src/meanwhile.rs`), never from a second thread that has to hit the moment. The nightly run (`.github/workflows/nightly.yml`) repeats every Rust test on busy machines and blocks nothing: a failure there is such a bug too.
+**A test that fails at random is a bug to fix (the owner's choice, `docs/decisions.md` §2).** `tools/ci/wait.ps1` runs failed jobs once more and names those that then passed. Read their log and fix the cause, in the same change when it is small, or name the test in the report. Usually the test counts on a busy machine being quick: make it wait for the state it needs, not for a time.
+
+CI enforces it:
+
+- A Rust test may not call `sleep`: `node tools/ci/waits.mjs` (under a second) fails on it. Wait with `feresa_testing::until("what", || it_is_there).await`. Only where time itself is the point (nothing may happen, a limit runs out) use `feresa_testing::pause(time, "why a slow machine can't fail this")`, and never to give Feresa time to get something done.
+- The Rust tests a pull request adds or edits run up to 20 times on a busy machine (the `repeat` jobs; also for a push straight to `main`), and one failure means do not merge: it is the test or the code that is wrong, so do not just run the job again.
+
+A test that acts in the middle of a landing, an undo or a retry does it with `meanwhile` or `cut_off` (`crates/core/src/meanwhile.rs`), never from a second thread that has to hit the moment. The nightly run (`.github/workflows/nightly.yml`) repeats every Rust test on busy machines and blocks nothing: a failure there is such a bug too, and it opens an issue or adds to the open one.
 
 CI runs the Rust tests through `tools/ci/rust-tests.mjs`, which splits them into shards and fails when a program it expects was not built or run. A plain `cargo test` passing here does not prove that, so when you add or rename a crate, a program or a test file, also run its shard: `node tools/ci/rust-tests.mjs crates` (`core` for `crates/core`; the names are in `SHARDS`).
 

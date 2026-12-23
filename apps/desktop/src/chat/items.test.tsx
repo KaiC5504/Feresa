@@ -27,13 +27,12 @@ describe("items", () => {
       text: "Fetch the open issues",
       images: [{ id: "img-issues", media_type: "image/svg+xml", width: 480, height: 270 }],
       mentions: [],
-      queued: true,
+      queued: false,
     });
     row.getByText("Fetch the open issues");
     await settle();
     const image = row.getByRole("img", { name: "Attached image" }) as HTMLImageElement;
     expect(image.src).toMatch(/^data:image\/svg\+xml;base64,/);
-    row.getByText("Queued");
   });
 
   it("files_sent_with_a_message_show_as_chips_under_its_text", async () => {
@@ -82,49 +81,6 @@ describe("items", () => {
     expect(row("y").querySelectorAll(".file-chip")).toHaveLength(1);
     expect(row("z").querySelector(".user-text")!.textContent).toBe("See @src/lib.rs");
     expect(row("z").querySelector(".file-chip")).toBeNull();
-  });
-
-  it("a_queued_message_offers_send_now", async () => {
-    const message = (queued: boolean) =>
-      makeItem("q", { type: "user_message", text: "Use the new version number", images: [], mentions: [], queued });
-    const view = renderChat({ items: [message(true)] });
-    await settle();
-    const row = within(view.container.querySelector<HTMLElement>('[data-item-id="q"]')!);
-    row.getByText("Queued");
-    fireEvent.click(row.getByRole("button", { name: "Send now" }));
-    await settle();
-    expect(view.conn.calls.filter((c) => c.method === "thread.send_now").map((c) => c.params)).toEqual([
-      { thread_id: "chat-thread", item_id: "q" },
-    ]);
-
-    view.emit({ type: "upsert", item: message(false) });
-    await settle();
-    expect(row.queryByText("Queued")).toBeNull();
-    expect(row.queryByRole("button", { name: "Send now" })).toBeNull();
-  });
-
-  it("a_queued_message_in_a_failed_chat_leaves_sending_to_retry", async () => {
-    const view = renderChat({
-      items: [makeItem("q", { type: "user_message", text: "Hurry", images: [], mentions: [], queued: true })],
-    });
-    view.emit({ type: "status", status: "failed" });
-    await settle();
-    expect(view.queryByRole("button", { name: "Send now" })).toBeNull();
-  });
-
-  it("a_send_now_the_core_refuses_says_why", async () => {
-    const view = renderChat({
-      items: [makeItem("q", { type: "user_message", text: "Hurry", images: [], mentions: [], queued: true })],
-    });
-    await settle();
-    const request = view.conn.request.bind(view.conn);
-    view.conn.request = ((name: string, params: unknown) =>
-      name === "thread.send_now"
-        ? Promise.reject(new RpcFailure("conflict", "That message is not waiting any more."))
-        : request(name as "hello", params as never)) as typeof view.conn.request;
-    fireEvent.click(view.getByRole("button", { name: "Send now" }));
-    await settle();
-    view.getByText("That message is not waiting any more.");
   });
 
   it("assistant_text_renders_markdown_with_a_labelled_code_block", async () => {
@@ -270,186 +226,6 @@ describe("items", () => {
     row.getByRole("button", { name: "Allow once" });
     row.getByRole("button", { name: "Allow for this session" });
     row.getByRole("button", { name: "Deny" });
-  });
-
-  it("question_is_a_card_with_its_options_and_a_free_answer", async () => {
-    const { row } = await one({
-      type: "question",
-      state: "pending",
-      prompts: [
-        {
-          header: "Filter",
-          question: "Where should the filter go?",
-          multi_select: false,
-          options: [
-            { label: "Above the list", description: "A row of pills" },
-            { label: "In the panel", description: "" },
-          ],
-        },
-      ],
-    });
-    row.getByText("Question");
-    expect(row.queryByText("Filter")).toBeNull();
-    row.getByText("Where should the filter go?");
-    row.getByRole("button", { name: /Above the list/ });
-    row.getByText("A row of pills");
-    // A box that wraps a long answer onto more lines instead of scrolling sideways.
-    const box = row.getByRole("textbox", { name: "Your own answer" }) as HTMLTextAreaElement;
-    expect(box.tagName).toBe("TEXTAREA");
-    expect(box.placeholder).toBe("Type your answer");
-    // A pick sends by itself, so the button shows only once something is typed.
-    expect(row.queryByRole("button", { name: "Send answers" })).toBeNull();
-    fireEvent.input(box, { target: { value: "Both" } });
-    row.getByRole("button", { name: "Send answers" });
-  });
-
-  it("picking_the_last_single_choice_sends_the_answers", async () => {
-    const view = renderChat({
-      items: [
-        makeItem("q", {
-          type: "question",
-          state: "pending",
-          prompts: [
-            { header: "Filter", question: "Where?", multi_select: false, options: [{ label: "Above", description: "" }] },
-            {
-              header: "Count",
-              question: "Show a count?",
-              multi_select: false,
-              options: [
-                { label: "Yes", description: "" },
-                { label: "No", description: "" },
-              ],
-            },
-          ],
-        }),
-      ],
-    });
-    await settle();
-    const card = within(view.container.querySelector<HTMLElement>('[data-item-id="q"]')!);
-    const answered = () => view.conn.calls.filter((c) => c.method === "thread.answer_question").map((c) => c.params);
-    card.getByText("Question 1 of 2");
-    card.getByText("Question 2 of 2");
-
-    fireEvent.click(card.getByRole("button", { name: "Yes" }));
-    await settle();
-    expect(answered()).toEqual([]);
-
-    fireEvent.click(card.getByRole("button", { name: "Above" }));
-    await settle();
-    expect(answered()).toEqual([{ thread_id: "chat-thread", item_id: "q", answers: [["Above"], ["Yes"]] }]);
-    expect(card.queryByRole("button", { name: "Send answers" })).toBeNull();
-  });
-
-  it("a_card_with_a_several_choice_question_waits_for_send", async () => {
-    const view = renderChat({
-      items: [
-        makeItem("q", {
-          type: "question",
-          state: "pending",
-          prompts: [
-            { header: "Filter", question: "Where?", multi_select: false, options: [{ label: "Above", description: "" }] },
-            { header: "Labels", question: "Which?", multi_select: true, options: [{ label: "bug", description: "" }] },
-          ],
-        }),
-      ],
-    });
-    await settle();
-    const card = within(view.container.querySelector<HTMLElement>('[data-item-id="q"]')!);
-    const answered = () => view.conn.calls.filter((c) => c.method === "thread.answer_question").map((c) => c.params);
-    fireEvent.click(card.getByRole("button", { name: "bug" }));
-    fireEvent.click(card.getByRole("button", { name: "Above" }));
-    await settle();
-    expect(answered()).toEqual([]);
-
-    fireEvent.click(card.getByRole("button", { name: "Send answers" }));
-    await settle();
-    expect(answered()).toEqual([{ thread_id: "chat-thread", item_id: "q", answers: [["Above"], ["bug"]] }]);
-  });
-
-  it("enter_in_the_typed_answer_sends_once_every_question_has_one", async () => {
-    const view = renderChat({
-      items: [
-        makeItem("q", {
-          type: "question",
-          state: "pending",
-          prompts: [
-            { header: "Filter", question: "Where?", multi_select: false, options: [{ label: "Above", description: "" }] },
-            { header: "Labels", question: "Which?", multi_select: true, options: [{ label: "bug", description: "" }] },
-          ],
-        }),
-      ],
-    });
-    await settle();
-    const card = within(view.container.querySelector<HTMLElement>('[data-item-id="q"]')!);
-    const [first, second] = card.getAllByRole("textbox", { name: "Your own answer" }) as HTMLTextAreaElement[];
-    const answered = () => view.conn.calls.filter((c) => c.method === "thread.answer_question").map((c) => c.params);
-
-    fireEvent.input(first!, { target: { value: "Over the list" } });
-    expect(fireEvent.keyDown(first!, { key: "Enter" })).toBe(false);
-    await settle();
-    expect(answered()).toEqual([]);
-
-    // Enter on an option is the option's own: it never sends.
-    fireEvent.keyDown(card.getByRole("button", { name: "bug" }), { key: "Enter" });
-    fireEvent.input(second!, { target: { value: "docs" } });
-    expect(fireEvent.keyDown(second!, { key: "Enter", shiftKey: true })).toBe(true);
-    await settle();
-    expect(answered()).toEqual([]);
-
-    fireEvent.keyDown(second!, { key: "Enter" });
-    await settle();
-    expect(answered()).toEqual([{ thread_id: "chat-thread", item_id: "q", answers: [["Over the list"], ["docs"]] }]);
-  });
-
-  it("an_answered_question_keeps_what_was_picked_and_typed", async () => {
-    const long = "Put it above the list, and keep the panel one too for when the list is long. ".repeat(3).trim();
-    const prompts = [
-      {
-        header: "Filter",
-        question: "Where?",
-        multi_select: false,
-        options: [
-          { label: "Above", description: "" },
-          { label: "Panel", description: "" },
-        ],
-      },
-      { header: "Labels", question: "Which?", multi_select: true, options: [{ label: "bug", description: "" }] },
-    ];
-    const question = (state: "pending" | "allowed", answers?: string[][]) =>
-      makeItem("q", { type: "question", state, prompts, ...(answers === undefined ? {} : { answers }) });
-    const view = renderChat({ items: [question("pending")] });
-    await settle();
-    const card = () => within(view.container.querySelector<HTMLElement>('[data-item-id="q"]')!);
-    fireEvent.click(card().getByRole("button", { name: "Above" }));
-    fireEvent.input(card().getAllByRole("textbox", { name: "Your own answer" })[1]!, { target: { value: long } });
-    fireEvent.click(card().getByRole("button", { name: "bug" }));
-    fireEvent.click(card().getByRole("button", { name: "Send answers" }));
-    await settle();
-
-    // Sent, before the core says so: the picks and the typed text stay, read only.
-    const check = () => {
-      expect(card().getByRole("button", { name: "Above" }).getAttribute("aria-pressed")).toBe("true");
-      expect(card().getByRole("button", { name: "Panel" }).getAttribute("aria-pressed")).toBe("false");
-      expect(card().getByRole("button", { name: "bug" }).getAttribute("aria-pressed")).toBe("true");
-      expect(card().queryByRole("textbox")).toBeNull();
-      expect(card().getByLabelText("Your own answer").textContent).toBe(long);
-    };
-    check();
-
-    view.emit({ type: "upsert", item: question("allowed", [["Above"], ["bug", long]]) });
-    await settle();
-    check();
-    card().getByText("Answered");
-    cleanup();
-
-    // Opened again later, from what the core kept.
-    const reopened = renderChat({ items: [question("allowed", [["Panel"], [long]])] });
-    await settle();
-    const again = within(reopened.container.querySelector<HTMLElement>('[data-item-id="q"]')!);
-    expect(again.getByRole("button", { name: "Panel" }).getAttribute("aria-pressed")).toBe("true");
-    expect(again.getByRole("button", { name: "Above" }).getAttribute("aria-pressed")).toBe("false");
-    expect(again.getByRole("button", { name: "bug" }).getAttribute("aria-pressed")).toBe("false");
-    expect(again.getAllByLabelText("Your own answer").map((el) => el.textContent)).toEqual([long]);
   });
 
   it("plan_proposal_is_a_card_with_markdown_and_two_choices", async () => {
@@ -693,13 +469,6 @@ describe("items", () => {
     const view = renderChat({
       items: [
         makeItem("t", { type: "thinking", text: "Reusing the gh wrapper", streaming: false }),
-        makeItem("q", {
-          type: "question",
-          state: "pending",
-          prompts: [
-            { header: "Filter", question: "Where?", multi_select: false, options: [{ label: "Above", description: "" }] },
-          ],
-        }),
         makeItem("p", { type: "plan_proposal", state: "pending", markdown: "Do it" }),
         makeItem("a", { type: "approval", kind: "command", title: "Run it?", can_allow_for_session: false, state: "pending" }),
         ...filler,
@@ -716,23 +485,15 @@ describe("items", () => {
 
     await scrollTo(0);
     fireEvent.click(within(row("t")!).getByRole("button", { name: /Thinking/ }));
-    const question = within(row("q")!);
-    // Typed first: a pick on its own would send.
-    fireEvent.input(question.getByRole("textbox", { name: "Your own answer" }), { target: { value: "and the panel" } });
-    fireEvent.click(question.getByRole("button", { name: "Above" }));
     fireEvent.input(within(row("p")!).getByRole("textbox", { name: "Feedback" }), { target: { value: "Tests first" } });
     fireEvent.click(within(row("a")!).getByRole("button", { name: "Allow once" }));
     await settle();
 
     await scrollTo(100_000);
-    expect(row("q")).toBeNull();
+    expect(row("p")).toBeNull();
     await scrollTo(0);
 
     within(row("t")!).getByText("Reusing the gh wrapper");
-    expect(within(row("q")!).getByRole("button", { name: "Above" }).getAttribute("aria-pressed")).toBe("true");
-    expect((within(row("q")!).getByRole("textbox", { name: "Your own answer" }) as HTMLTextAreaElement).value).toBe(
-      "and the panel",
-    );
     expect((within(row("p")!).getByRole("textbox", { name: "Feedback" }) as HTMLTextAreaElement).value).toBe("Tests first");
     within(row("a")!).getByText("Allowed once");
     expect(within(row("a")!).queryByRole("button", { name: "Allow once" })).toBeNull();
@@ -960,52 +721,19 @@ describe("answers", () => {
     }
   });
 
-  it("question_and_plan_answers_are_sent", async () => {
+  it("a_plan_answer_is_sent", async () => {
     const view = renderChat({
       items: [
-        makeItem("q", {
-          type: "question",
-          state: "pending",
-          prompts: [
-            {
-              header: "Filter",
-              question: "Where?",
-              multi_select: false,
-              options: [
-                { label: "Above", description: "" },
-                { label: "Panel", description: "" },
-              ],
-            },
-            {
-              header: "Labels",
-              question: "Which?",
-              multi_select: true,
-              options: [
-                { label: "bug", description: "" },
-                { label: "enhancement", description: "" },
-              ],
-            },
-          ],
-        }),
         makeItem("p", { type: "plan_proposal", state: "pending", markdown: "Do it" }),
       ],
     });
     await settle();
-    const question = within(view.container.querySelector<HTMLElement>('[data-item-id="q"]')!);
-    fireEvent.click(question.getByRole("button", { name: "Above" }));
-    fireEvent.click(question.getByRole("button", { name: "bug" }));
-    fireEvent.click(question.getByRole("button", { name: "enhancement" }));
-    const free = question.getAllByRole("textbox", { name: "Your own answer" })[1]!;
-    fireEvent.input(free, { target: { value: "docs" } });
-    fireEvent.click(question.getByRole("button", { name: "Send answers" }));
-
     const plan = within(view.container.querySelector<HTMLElement>('[data-item-id="p"]')!);
     fireEvent.input(plan.getByRole("textbox", { name: "Feedback" }), { target: { value: "Add tests first" } });
     fireEvent.click(plan.getByRole("button", { name: "Keep planning" }));
     await settle();
 
     expect(view.conn.calls.filter((c) => c.method.startsWith("thread.answer_")).map((c) => [c.method, c.params])).toEqual([
-      ["thread.answer_question", { thread_id: "chat-thread", item_id: "q", answers: [["Above"], ["bug", "enhancement", "docs"]] }],
       ["thread.answer_plan", { thread_id: "chat-thread", item_id: "p", approve: false, feedback: "Add tests first" }],
     ]);
   });
@@ -1014,11 +742,6 @@ describe("answers", () => {
     const view = renderChat({
       items: [
         makeItem("a", { type: "approval", kind: "command", title: "Run it?", can_allow_for_session: false, state: "pending" }),
-        makeItem("q", {
-          type: "question",
-          state: "pending",
-          prompts: [{ header: "Filter", question: "Where?", multi_select: false, options: [{ label: "Above", description: "" }] }],
-        }),
         makeItem("p", { type: "plan_proposal", state: "pending", markdown: "Do it" }),
       ],
     });
@@ -1031,13 +754,11 @@ describe("answers", () => {
 
     const card = (id: string) => within(view.container.querySelector<HTMLElement>(`[data-item-id="${id}"]`)!);
     fireEvent.click(card("a").getByRole("button", { name: "Allow once" }));
-    fireEvent.click(card("q").getByRole("button", { name: "Above" }));
     fireEvent.click(card("p").getByRole("button", { name: "Approve" }));
     await settle();
 
-    for (const id of ["a", "q", "p"]) card(id).getByText("That did not send. Try again.");
+    for (const id of ["a", "p"]) card(id).getByText("That did not send. Try again.");
     card("a").getByRole("button", { name: "Allow once" });
-    card("q").getByRole("button", { name: "Send answers" });
     card("p").getByRole("button", { name: "Approve" });
   });
 });

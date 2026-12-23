@@ -95,7 +95,11 @@ impl FakeApple {
                                 (answers.to(&token), answers.after)
                             };
                             let _ = tell.send(Pushed { token, body });
-                            tokio::time::sleep(after).await;
+                            feresa_testing::pause(
+                                after,
+                                "a push service that takes its time to answer",
+                            )
+                            .await;
                             let head = Response::builder().status(status).body(()).unwrap();
                             // A core that stops may not wait for the answer.
                             let Ok(mut body) = reply.send_response(head, false) else {

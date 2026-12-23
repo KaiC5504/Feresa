@@ -245,33 +245,6 @@ div.fold-line {
   object-fit: cover;
 }
 
-.user-queued {
-  display: flex;
-  gap: 10px;
-  align-items: baseline;
-  color: var(--text-3);
-  font-size: 0.86em;
-}
-
-.user-send-now {
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--accent-text);
-  font: inherit;
-  cursor: pointer;
-}
-
-.user-send-now:hover {
-  text-decoration: underline;
-}
-
-.user-send-now:disabled {
-  color: var(--text-3);
-  cursor: default;
-  text-decoration: none;
-}
-
 .assistant {
   min-width: 0;
 }
@@ -353,6 +326,60 @@ div.fold-line {
   margin-top: 10px;
 }
 
+.question {
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  background: var(--surface);
+  box-shadow: var(--sh-card);
+}
+
+.question-title {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 6px;
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.question-answers {
+  display: grid;
+  grid-template-columns: minmax(0, auto) minmax(0, 1fr);
+  gap: 4px 20px;
+  margin: 0;
+}
+
+.question-answers dt {
+  grid-column: 1;
+  color: var(--text-2);
+}
+
+.question-answers dd {
+  margin: 0;
+  font-weight: 500;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.question-answers .question-skipped,
+.question-closed {
+  color: var(--text-3);
+  font-weight: 400;
+}
+
+@container (max-width: 640px) {
+  .question-answers {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+
+  .question-answers dd {
+    margin-bottom: 8px;
+  }
+}
+
 .ask {
   display: flex;
   flex-direction: column;
@@ -367,20 +394,6 @@ div.fold-line {
   text-transform: uppercase;
 }
 
-.ask-prompt {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-width: 0;
-  padding: 0;
-  border: 0;
-}
-
-.ask-prompt + .ask-prompt {
-  padding-top: 12px;
-  border-top: 1px solid var(--line);
-}
-
 .ask-detail {
   padding: 8px 12px;
   overflow-x: auto;
@@ -389,12 +402,6 @@ div.fold-line {
   color: var(--text-2);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-
-.ask-options {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
 }
 
 .ask-option {
@@ -445,32 +452,6 @@ div.fold-line {
 
 .ask-input::placeholder {
   color: var(--text-3);
-}
-
-/* One line tall at first, as tall as its text up to eight lines, then it scrolls. */
-.ask-free {
-  height: auto;
-  min-height: var(--btn-h);
-  max-height: calc(8lh + 14px);
-  padding: 6px 12px;
-  overflow-y: auto;
-  line-height: 20px;
-  field-sizing: content;
-  resize: none;
-}
-
-.ask-typed {
-  height: auto;
-  padding: 6px 12px;
-  color: var(--text-2);
-  line-height: 20px;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-/* Answered: what was picked stays lit, the rest steps back. */
-.ask-prompt:disabled .ask-option:not([aria-pressed="true"]) {
-  opacity: 0.45;
 }
 
 .ask-feedback {

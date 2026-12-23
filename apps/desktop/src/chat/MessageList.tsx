@@ -17,6 +17,7 @@ import type { Move } from "../protocol/Move";
 import { Skeleton } from "../ui/Skeleton";
 import { CompactCard, landedState } from "./CompactCard";
 import { ChatIcon } from "./icons";
+import { Queue } from "./Queue";
 import { ItemView } from "./items/ItemView";
 import { setRunOpen, StepRun } from "./items/StepRun";
 import "./MessageList.css";
@@ -32,6 +33,8 @@ const PIN_SLACK = 2;
 const COMPACTING_ROW = "live:compacting";
 /** The row that says the agent is at work while nothing at the end of its turn moves; last in the list. */
 const WAITING_ROW = "live:waiting";
+/** The queued messages, which go out one by one after the turn. */
+const QUEUE_ROW = "live:queue";
 /** The row of the session's move to another device, after everything else. */
 const MOVE_ROW = "live:move";
 
@@ -47,6 +50,9 @@ function sameIds(a: string[], b: string[]) {
  */
 export function MessageList(props: {
   store: ThreadStore;
+  threadId: string;
+  /** The question asked in the message box's place, which has no row until it is answered. */
+  asked?: string;
   move?: Move;
   onTryMoveAgain?(): Promise<void>;
   onUseHere?(): void;
@@ -67,7 +73,11 @@ export function MessageList(props: {
   const [pinned, setPinned] = createSignal(true);
   const [loadingOlder, setLoadingOlder] = createSignal(false);
 
-  const rows = createMemo(() => rowsOf(store.ids(), store.kindOf));
+  const rows = createMemo(() => {
+    const asked = props.asked;
+    const ids = store.ids();
+    return rowsOf(asked === undefined ? ids : ids.filter((id) => id !== asked), store.kindOf);
+  });
   // Not before the snapshot: a chat's remembered meta may hold a compaction that has since ended.
   const compacting = createMemo(() => (store.phase() === "ready" ? store.meta().compacting : undefined));
   const waiting = createWaiting(store, compacting);
@@ -75,6 +85,7 @@ export function MessageList(props: {
     () => {
       // A turn the move cut off keeps its status, but nothing works on it here.
       const live = compacting() ? [COMPACTING_ROW] : waiting() === undefined || !here() ? [] : [WAITING_ROW];
+      if (store.queued().length > 0) live.push(QUEUE_ROW);
       if (move() !== undefined) live.push(MOVE_ROW);
       return live.length === 0 ? rows().keys : [...rows().keys, ...live];
     },
@@ -302,7 +313,7 @@ export function MessageList(props: {
             <Skeleton width="75%" />
           </div>
         </Show>
-        <Show when={store.phase() === "ready" && store.ids().length === 0 && waiting() === undefined && move() === undefined}>
+        <Show when={store.phase() === "ready" && store.ids().length === 0 && store.queued().length === 0 && waiting() === undefined && move() === undefined}>
           <p class="chat-empty">Nothing here yet. Write to {store.thread()?.agent === "codex" ? "Codex" : "Claude"} below.</p>
         </Show>
         <div class="chat-space" ref={space} style={{ height: `${offsets()[offsets().length - 1] ?? 0}px` }}>
@@ -323,6 +334,13 @@ export function MessageList(props: {
                           <WaitingRow since={since()} agent={store.thread()?.agent === "codex" ? "Codex" : "Claude"} />
                         )}
                       </Show>
+                    </div>
+                  );
+                }
+                if (id === QUEUE_ROW) {
+                  return (
+                    <div class="chat-row" ref={row} data-row-id={id}>
+                      <Queue store={store} threadId={props.threadId} settle={settle} />
                     </div>
                   );
                 }

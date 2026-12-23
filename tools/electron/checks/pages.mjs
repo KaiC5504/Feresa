@@ -88,7 +88,7 @@ async function site() {
 export default async function check(says) {
   const web = await site();
   try {
-    await withApp("electron", async (app) => {
+    await withApp(async (app) => {
       const main = await reachMain(app);
       await app.start();
       const { page } = app;
@@ -559,7 +559,7 @@ export default async function check(says) {
       await when("Claude's click in it", () => main(() => pageAt("/clock").getTitle() === "Tapped"));
       says("Claude wakes a page that sleeps");
     });
-    await withApp("electron", async (app) => {
+    await withApp(async (app) => {
       const main = await reachMain(app);
       app.isMute = false;
       await app.start();

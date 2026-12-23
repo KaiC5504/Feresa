@@ -20,7 +20,7 @@ async function name(exe, product, version) {
   const { NtExecutable, NtExecutableResource, Resource, Data } = await load("resedit");
   const program = NtExecutable.from(readFileSync(exe), { ignoreCert: true });
   const resources = NtExecutableResource.from(program);
-  const icon = Data.IconFile.from(readFileSync(join(desktop, "src-tauri", "icons", "icon.ico")));
+  const icon = Data.IconFile.from(readFileSync(join(desktop, "icons", "icon.ico")));
   const [{ id, lang }] = Resource.IconGroupEntry.fromEntries(resources.entries);
   Resource.IconGroupEntry.replaceIconsForResource(
     resources.entries,
