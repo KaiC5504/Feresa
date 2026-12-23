@@ -81,7 +81,7 @@ pub enum State {
     Failed(String),
 }
 
-/// `None` whenever WebView2 should keep the download. Waits for the server, so never on the main
+/// `None` whenever the browser should keep the download. Waits for the server, so never on the main
 /// thread.
 pub fn probe(request: &Request, cookies: &dyn Cookies) -> Option<Ready> {
     if request.size < LEAST_SIZE {
@@ -96,7 +96,7 @@ pub fn probe(request: &Request, cookies: &dyn Cookies) -> Option<Ready> {
 }
 
 /// Whether the finished file and its working files can have this name in this folder. Ask before
-/// WebView2's download is dropped: `start` fails when it does not fit.
+/// the browser's download is dropped: `start` fails when it does not fit.
 pub fn fits(target: &Path) -> bool {
     Files::fit(target)
 }

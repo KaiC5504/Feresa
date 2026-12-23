@@ -54,4 +54,4 @@ Island (§6), dark only, plain greys, colour only for meaning, blue always means
 
 ## Still open
 
-Open work is in GitHub issues (`gh issue list`). The desktop window is Electron (#86, `docs/decisions.md` §5); the Tauri one is still in `apps/desktop/src-tauri` until it is removed, and gets no new work. Start none that only fits Windows. The owner's hand checks are in `docs/progress.md`, "What is next".
+Open work is in GitHub issues (`gh issue list`). The desktop window is Electron (#86, `docs/decisions.md` §5). Start no work that only fits Windows. The owner's hand checks are in `docs/progress.md`, "What is next".

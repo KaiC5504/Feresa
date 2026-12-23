@@ -3,7 +3,6 @@
 
 pub mod desk;
 mod entry;
-mod held;
 pub mod kept;
 pub mod names;
 pub mod steps;
@@ -138,18 +137,6 @@ pub enum Next {
     },
     /// The size of the one in this folder is known now.
     NoteTotal(PathBuf, u64),
-    /// The browser told no size, and no more bytes come.
-    LookWhetherWhole {
-        id: String,
-        work: PathBuf,
-        path: PathBuf,
-    },
-    /// The one in this folder is whole, but still the browser's.
-    KeepWhole {
-        id: String,
-        work: PathBuf,
-        path: PathBuf,
-    },
     /// The browser needs its folder no more.
     Clear(PathBuf),
     /// A second copy of a finished file.
@@ -170,13 +157,6 @@ pub enum Next {
     /// The fast downloader is taking its files away.
     AwaitGone(PathBuf),
     Record(Change),
-    /// Only WebView2 itself can ask the owner about it.
-    AskAboutHeld(String),
-    /// Makes the kept window a page again, beside the one that started its download.
-    OpenAgain {
-        host: String,
-        beside: String,
-    },
 }
 
 /// Why a whole file is not at its name yet.
@@ -605,9 +585,6 @@ impl Downloads {
     }
 
     pub fn pause(&mut self, id: &str) -> Result<(), String> {
-        if self.ask_again(id) {
-            return Err("Every byte of it is here. Its page asks whether to keep it.".into());
-        }
         let Some(entry) = self.all.get(id) else {
             return Ok(());
         };
@@ -726,29 +703,6 @@ impl Downloads {
         self.next.push(Next::Record(Change::ForgetEnded(open)));
     }
 
-    /// The browser says nothing more about any of its downloads.
-    pub fn browser_died(&mut self) {
-        const WHY: &str = "The browser stopped.";
-        let ids: Vec<String> = self.all.keys().cloned().collect();
-        for id in ids {
-            match self.all[&id].engine {
-                Engine::Browser(..) => {
-                    if !self.leave_held(&id) {
-                        self.browser_state(
-                            &id,
-                            BrowserState::Failed(Cause::Connection, WHY.into()),
-                        );
-                    }
-                }
-                // Nobody was told of it yet.
-                Engine::Starting => {
-                    self.all.remove(&id);
-                }
-                _ => {}
-            }
-        }
-    }
-
     /// Stops the fast ones where they are.
     pub fn leave(&mut self) {
         for entry in self.all.values() {
@@ -860,12 +814,6 @@ impl Downloads {
         self.all.get(id).is_some_and(|it| it.is_top)
     }
 
-    /// The window of this page is another's now.
-    pub fn rehost(&mut self, from: &str, to: &str) {
-        let hosted = self.all.values_mut().filter(|it| it.host == from);
-        hosted.for_each(|it| it.host = to.into());
-    }
-
     pub fn total(&self, id: &str) -> Option<u64> {
         self.all.get(id)?.total
     }
@@ -891,18 +839,6 @@ impl Downloads {
             Shown::Paused => !it.outlives_feresa(),
             _ => false,
         })
-    }
-
-    /// WebView2 tells nothing about a download once its page's window is gone.
-    pub fn needs_window(&self, host: &str) -> bool {
-        let mut all = self.all.values().filter(|it| it.host == host);
-        all.any(|it| it.is_unfinished() && it.is_browsers())
-    }
-
-    /// The browser's own end with it, and the fast ones ask it for cookies.
-    pub fn needs_browser(&self) -> bool {
-        let mut all = self.all.values().filter(|it| it.is_unfinished());
-        all.any(|it| it.is_browsers() || it.state == Shown::Running)
     }
 
     fn say(&mut self, id: &str, why: &str) {

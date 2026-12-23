@@ -1,4 +1,4 @@
-// What keeps the owner signed in on the pages: across restarts, from the files of today's window, from the second copy,
+// What keeps the owner signed in on the pages: across restarts, from the files of the window before, from the second copy,
 // and gone when it is cleared. It names cookies and never shows a value.
 
 import { spawnSync } from "node:child_process";
@@ -12,6 +12,15 @@ import { quit, startWithMain } from "../main.mjs";
 const SITE = "www.feresa-test.localhost";
 const PUT_BACK = "Your sign-ins were put back from their backup.";
 const SIGN_IN_AGAIN = "Some sites may ask you to sign in again.";
+
+/** Runs in the main program: a tab opened again at the start can bring a notice before the check could listen in the window. */
+const NOTICES = `globalThis.notices = []; electron.app.on("web-contents-created", (_, contents) => {
+  const send = contents.send;
+  contents.send = function (channel, event, payload) {
+    if (event === "feresa://browser/notice") notices.push(payload);
+    return send.apply(this, arguments);
+  };
+})`;
 
 /** Tells which cookies each address was sent, by name. */
 async function serveSignIns() {
@@ -37,7 +46,7 @@ async function serveSignIns() {
 export default async function check(says) {
   const web = await serveSignIns();
   try {
-    await withApp("electron", async (app) => {
+    await withApp(async (app) => {
       const sessions = join(app.root, "data", "browser", "sign-ins.bin");
       const copy = join(app.root, "backups", "sign-ins.bin");
       const profile = join(app.root, "data", "electron", "Partitions", "pages");
@@ -62,14 +71,9 @@ export default async function check(says) {
       };
 
       let main;
-      let notices;
+      const notices = () => main("notices.join()");
       const start = async () => {
-        main = await startWithMain(app);
-        await app.page.evaluate(() => {
-          window.notices = [];
-          feresaShell.listen("feresa://browser/notice", (text) => window.notices.push(text));
-        });
-        notices = () => app.page.evaluate(() => window.notices.join());
+        main = await startWithMain(app, NOTICES);
       };
       const again = async (between = () => {}) => {
         await quit(app, main);
@@ -91,7 +95,7 @@ export default async function check(says) {
       };
       const clear = (site) => app.page.evaluate((site) => feresaShell.invoke("browser_clear_cookies", { site }), site);
 
-      // As today's window leaves them: those without an end date in one file, all of them in the second copy.
+      // As the window before left them: those without an end date in one file, all of them in the second copy.
       const cookie = (name, more) => ({ name, value: "x", domain: SITE, path: "/", expires: -1, size: 2, httpOnly: true, secure: false, session: true, ...more });
       const left = [cookie("old-session"), cookie("old-dated", { session: false, expires: Date.now() / 1000 + 86400 })];
       shell(app.root, `if (!(await shell.signInsSave({ cookies: ${JSON.stringify(left)} }, true))) process.exit(1)`);
@@ -103,7 +107,7 @@ export default async function check(says) {
       await app.page.locator(".chat-row").getByText("ok", { exact: true }).first().waitFor();
       expect("a new window's first page is sent", await sentTo(SITE, "/first"), "old-dated old-session");
       expect("it says", await notices(), PUT_BACK);
-      says("the first start beside today's files signs in with them, before the first page loads");
+      says("the first start beside such files signs in with them, before the first page loads");
       await clear(null);
       if (existsSync(sessions) || existsSync(copy)) fail("a file outlives clearing all");
       expect("after clearing all a page is sent", await sentTo(SITE, "/cleared"), "");

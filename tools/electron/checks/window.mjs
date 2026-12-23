@@ -5,7 +5,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { ps, sleep, until } from "../../e2e-lib.mjs";
-import { APPS, fail, serve, withApp } from "../app.mjs";
+import { fail, serve, withApp } from "../app.mjs";
 import { startWithMain } from "../main.mjs";
 
 /** Keeps the tray, its menu, and the interface's calls for a notification. */
@@ -63,7 +63,7 @@ ConvertTo-Json -Compress @{ style = [Win.User]::GetWindowLongW($h, -16); icons =
 export default async function check(says) {
   const web = await serve();
   try {
-    await withApp("electron", async (app) => {
+    await withApp(async (app) => {
       const main = await startWithMain(app, WATCH);
       const { page } = app;
       const isVisible = () => main(`${WINDOW}.isVisible()`);
@@ -226,7 +226,7 @@ export default async function check(says) {
       }, `${web.address}clicked`);
       if ((await page.evaluate((to) => window.open(to), `${web.address}clicked`)) !== null) fail("it opened a window");
       await sleep(500);
-      if (web.clicks.length > before || !page.url().startsWith(APPS.electron.page)) fail(`the interface went to ${page.url()}`);
+      if (web.clicks.length > before || !page.url().startsWith("feresa://app")) fail(`the interface went to ${page.url()}`);
       says("the interface never leaves its own page and opens no window");
 
       // Playwright makes a page believe it is seen and in front.

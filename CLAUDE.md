@@ -15,7 +15,7 @@ Open work lives in GitHub issues, not in the docs. Sample pages (`docs/ui/`), sp
 ## Never touch the owner's running Feresa
 
 - It runs from `D:\Apps\Dev\Feresa` (put there by `tools\install.ps1`) with its data in `%LOCALAPPDATA%\Feresa` and backups in `%LOCALAPPDATA%\Feresa Backups`. Never read, write or point anything there (`tools\update.ps1`, below, is the one way in), and never kill `feresa`, `feresa-desktop` (the window's old name), `feresa-core` or `feresa-helper` by name: only pids you started.
-- Debug builds only in the main checkout, apart from `tools\update.ps1` as below. Never `tools\measure-start.ps1` or `npm run smoke`.
+- Debug builds only in the main checkout, apart from `tools\update.ps1` as below.
 - Run the dev app only with `FERESA_DATA_DIR` and `FERESA_BACKUP_DIR` set to fresh folders under `%TEMP%`, plus `FERESA_NO_FOCUS=1`.
 
 ## Getting a change into main

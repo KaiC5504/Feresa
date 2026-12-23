@@ -210,13 +210,6 @@ impl<A: Around> SignIns<A> {
         }
     }
 
-    pub fn kept(&self) -> Kept {
-        Kept {
-            sessions: self.sessions.path.clone(),
-            copy: self.copy.path.clone(),
-        }
-    }
-
     pub fn found(&mut self, found: &Found) {
         self.sessions.in_the_way = found.sessions_in_the_way;
         self.copy.in_the_way = found.copy_in_the_way;

@@ -15,7 +15,7 @@ import { changedTests } from "./changed-tests.mjs";
 // Shards with the same claims share its tests out, each taking the `part` it names.
 // `optimised` are the packages some tests mostly compute in; overflow checks and debug assertions stay on.
 const SHARDS = {
-  window: { claims: ["feresa-desktop:*", "feresa-shell:*"], threads: 8 },
+  window: { claims: ["feresa-shell:*"], threads: 8 },
   github: { claims: ["feresa-core:github", "feresa-core:phone", "feresa-core:finish"], fakeClaude: true, threads: 8 },
   "chats-1": { claims: ["feresa-core:threads"], part: "1/2", fakeClaude: true, threads: 8 },
   "chats-2": { claims: ["feresa-core:threads"], part: "2/2", fakeClaude: true, threads: 8 },

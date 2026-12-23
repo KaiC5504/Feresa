@@ -1,7 +1,6 @@
 import type { BrowserShell } from "../browser/shell";
 import type { WindowControls } from "./window";
 import { createElectronHost, electronShell } from "./electronHost";
-import { createTauriHost } from "./tauriHost";
 
 /** A Windows notification about one chat; `kind` is the alert's. */
 export interface Notification {
@@ -148,6 +147,5 @@ export function detectHost(): Host | undefined {
   if (host !== undefined) return host;
   const electron = electronShell();
   if (electron !== undefined) host = createElectronHost(electron);
-  else if ("__TAURI_INTERNALS__" in window) host = createTauriHost();
   return host;
 }

@@ -8,7 +8,7 @@ import { fail, serve, target, tree, withApp } from "../app.mjs";
 export default async function check(says) {
   const web = await serve();
   try {
-    await withApp("electron", async (app) => {
+    await withApp(async (app) => {
       await app.start();
       await app.addProject();
       await app.newSession();

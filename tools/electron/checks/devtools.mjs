@@ -10,7 +10,7 @@ const PHONE = "[screen.width, screen.height, devicePixelRatio, matchMedia('(poin
 export default async function check(says) {
   const web = await serveShop();
   try {
-    await withApp("electron", async (app) => {
+    await withApp(async (app) => {
       const port = await freePort();
       await begin(app, [`--inspect=127.0.0.1:${port}`]);
       const page = await WebPage.open(app, web.at("shop"), "Shop");

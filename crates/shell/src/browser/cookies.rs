@@ -1,4 +1,4 @@
-//! The browser's sign-ins, kept in files only this Windows account can read. WebView2 forgets every
+//! The browser's sign-ins, kept in files only this Windows account can read. Chromium forgets every
 //! cookie without an end date when it closes.
 
 use std::fmt;
@@ -41,7 +41,7 @@ impl fmt::Debug for Cookie {
 pub struct Unreadable;
 
 pub struct Kept {
-    /// The cookies WebView2 would forget.
+    /// The cookies Chromium would forget.
     pub sessions: PathBuf,
     /// Every cookie, for when the browser folder is gone.
     pub copy: PathBuf,

@@ -1,9 +1,8 @@
-// Updates: from the Tauri window to this one with what it kept, from this one to the next by itself,
-// and back when the new one does not start.
+// Updates: with a new core and a click, of the window alone by itself, and back when the new one does not start.
 
 import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { chromium, cleanUp, clickUpdate, CORE, coreFile, DESKTOP, freePort, HELPER, helperFile, leave, processes, ps, running, scratchLayout, stamp, start, until } from "../../e2e-lib.mjs";
+import { chromium, cleanUp, clickUpdate, CORE, coreFile, DESKTOP, HELPER, helperFile, leave, processes, ps, running, scratchLayout, stamp, start, until } from "../../e2e-lib.mjs";
 import { fail, launcher, packed, release, target } from "../app.mjs";
 import { look } from "../look.mjs";
 import { placeWindow } from "../place.mjs";
@@ -55,52 +54,39 @@ async function electronPage({ dataDir }, since) {
   return { browser, page };
 }
 
-const draftImage = { media_type: "image/png", data_base64: "aGk=", name: "kite.png" };
-
 export default async function update(says) {
   const layout = scratchLayout("feresa-electron-update-");
   const { install, dataDir, updateDir, started } = layout;
-  const builds = ["first", "second", "broken"].map((name) => ({ name, folder: name === "broken" ? join(target, "broken") : packed }));
+  const names = ["before", "first", "second", "broken"];
+  const builds = Object.fromEntries(names.map((name) => [name, { name, folder: name === "broken" ? join(target, "broken") : packed }]));
   let browser;
   try {
     rmSync(join(target, "broken"), { recursive: true, force: true });
     cpSync(packed, join(target, "broken"), { recursive: true });
     writeFileSync(join(target, "broken", "resources", "app", "main.cjs"), "process.exit(7);");
-    const exes = builds.map(({ name }) => launcher(name));
+    const exes = Object.fromEntries(names.map((name) => [name, launcher(name)]));
     mkdirSync(install, { recursive: true });
-    for (const name of [DESKTOP, CORE, HELPER]) copyFileSync(join(release, name), join(install, name));
+    copyFileSync(exes.before, join(install, DESKTOP));
+    for (const name of [CORE, HELPER]) copyFileSync(join(release, name), join(install, name));
+    placeWindow(builds.before.folder, "before", dataDir);
 
-    const port = await freePort();
-    const env = { WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`, FERESA_CLAUDE_EXE: join(release, "feresa-fake-claude.exe"), FERESA_LINK_LOOPBACK: "1", FERESA_PHONE_NET: "off", FERESA_TAKE_PLACE: "1" };
+    const env = { FERESA_CLAUDE_EXE: join(release, "feresa-fake-claude.exe"), FERESA_LINK_LOOPBACK: "1", FERESA_PHONE_NET: "off", FERESA_TAKE_PLACE: "1" };
     // A build staged before the start is judged as soon as the page has its core, not at the next minute.
-    stage(layout, builds[0], exes[0], true);
-    const before = start(layout, env);
+    stage(layout, builds.first, exes.first, true);
+    let since = Date.now();
+    start(layout, env);
     let page;
-    browser = await until("today's window", 60_000, () => chromium.connectOverCDP(`http://127.0.0.1:${port}`));
-    page = await until("its page", 30_000, async () =>
-      browser.contexts().flatMap((context) => context.pages()).find((one) => one.url().startsWith("http://tauri.localhost")),
-    );
+    ({ browser, page } = await electronPage(layout, since));
     await page.getByText("Add a project to start").first().waitFor({ timeout: 30_000 });
+    const before = windowOf(layout, "before") ?? fail("the installed window does not run from its folder");
+    started.add(before.pid);
     started.add(coreFile(layout).pid);
     started.add(helperFile(layout).pid);
     const helper = helperFile(layout).pid;
-    await page.evaluate(async (image) => {
-      localStorage.setItem("feresa.check", "kept");
-      const db = await new Promise((resolve) => {
-        const request = indexedDB.open("feresa-drafts", 2);
-        request.onupgradeneeded = () => ["images", "files"].forEach((name) => request.result.createObjectStore(name));
-        request.onsuccess = () => resolve(request.result);
-      });
-      await new Promise((resolve) => {
-        const work = db.transaction("images", "readwrite");
-        work.objectStore("images").put([image], "draft-check");
-        work.oncomplete = resolve;
-      });
-      db.close();
-    }, draftImage);
+    await page.evaluate(() => localStorage.setItem("feresa.check", "kept"));
 
-    let since = await clickUpdate(page);
-    await until("today's window to go", 60_000, async () => !running(before.pid));
+    since = await clickUpdate(page);
+    await until("the installed window to go", 60_000, async () => !running(before.pid));
     leave(browser);
     ({ browser, page } = await electronPage(layout, since));
     await page.getByText("Add a project to start").first().waitFor({ timeout: 30_000 });
@@ -112,27 +98,15 @@ export default async function update(says) {
       if (!seen.visible || !seen.drawn || !seen.heard) fail(`the window that took over is ${JSON.stringify(seen)}`);
     };
     await isUsable(first);
-    const kept = await page.evaluate(async () => {
-      const db = await new Promise((resolve) => {
-        const request = indexedDB.open("feresa-drafts", 2);
-        request.onsuccess = () => resolve(request.result);
-      });
-      const images = await new Promise((resolve) => {
-        const request = db.transaction("images").objectStore("images").get("draft-check");
-        request.onsuccess = () => resolve(request.result);
-      });
-      db.close();
-      return { setting: localStorage.getItem("feresa.check"), images };
-    });
-    if (kept.setting !== "kept" || kept.images?.[0]?.data_base64 !== draftImage.data_base64) fail(`it did not keep the drafts: ${JSON.stringify(kept)}`);
+    if ((await page.evaluate(() => localStorage.getItem("feresa.check"))) !== "kept") fail("the window that took over lost the settings");
     if (helperFile(layout).pid !== helper || !running(helper)) fail("the helper, with every agent, did not live through it");
     await until("the old programs to go", 20_000, async () => readdirSync(install).every((file) => !/^feresa(-core)?\.old/.test(file)));
-    says("today's window updates to this one, which is drawn, hears the mouse and has its settings and drafts, and the helper with the agents stays");
+    says("an update with a new core puts in a window that is drawn, hears the mouse and has the settings, and the helper with the agents stays");
 
     const core = coreFile(layout).pid;
     leave(browser);
     since = Date.now();
-    stage(layout, builds[1], exes[1], false);
+    stage(layout, builds.second, exes.second, false);
     await until("the next window to take over by itself", 100_000, async () => !running(first.pid));
     ({ browser, page } = await electronPage(layout, since));
     await page.getByRole("status").getByText("Updated, nothing was stopped", { exact: true }).waitFor({ timeout: 15_000 });
@@ -146,20 +120,20 @@ export default async function update(says) {
 
     leave(browser);
     since = Date.now();
-    stage(layout, builds[2], exes[2], false);
+    stage(layout, builds.broken, exes.broken, false);
     await until("the broken window's turn", 100_000, async () => !running(second.pid));
     ({ browser, page } = await electronPage(layout, since));
     await page.getByText("Add a project to start").first().waitFor({ timeout: 30_000 });
     const back = windowOf(layout, "second") ?? fail("the window from before is not back");
     started.add(back.pid);
-    if (stamp(join(install, DESKTOP)).sha256 !== stamp(exes[1]).sha256) fail("the program from before is not back in place");
+    if (stamp(join(install, DESKTOP)).sha256 !== stamp(exes.second).sha256) fail("the program from before is not back in place");
     if (existsSync(updateDir)) fail("the broken build is offered again");
     says("a window that does not start gives its place back to the one before");
 
     leave(browser);
     since = Date.now();
     // It ends at once, as it is given no folder of a helper's.
-    stage(layout, builds[1], exes[1], true, join(release, "feresa-fake-claude.exe"));
+    stage(layout, builds.second, exes.second, true, join(release, "feresa-fake-claude.exe"));
     ({ browser, page } = await electronPage(layout, back.created - 1));
     since = await clickUpdate(page);
     await until("the window with a core that does not start", 60_000, async () => !running(back.pid));

@@ -101,7 +101,7 @@ fn from_page(host: &str) -> Start {
     }
 }
 
-/// A download that WebView2 has, as `a.zip`.
+/// A download that the browser has, as `a.zip`.
 pub fn begun() -> (Downloads, Heard) {
     let (mut downloads, heard) = (Downloads::default(), Heard::default());
     assert!(downloads.start("d", from_page("p")));
@@ -190,7 +190,7 @@ fn states(downloads: &mut Downloads) -> Vec<Shown> {
 }
 
 #[test]
-fn a_download_the_probe_refuses_stays_with_webview2() {
+fn a_download_the_probe_refuses_stays_with_the_browser() {
     let (mut downloads, heard) = begun();
     let next = downloads.take_next();
     let probe = Next::Probe {
@@ -222,7 +222,7 @@ fn taking_over_shows_one_download_not_two() {
     has_tried_for(&mut downloads, 1);
     downloads.fast_report("d", 1, at(1_000_000, State::Running));
     assert_eq!(heard.take(), ["browser's cancelled"]);
-    // WebView2 still says how its own ended.
+    // The browser still says how its own ended.
     downloads.browser_state("d", failed(Cause::Connection));
     downloads.browser_progress("d", 5);
     downloads.fast_report("d", 1, at(5_000_000, State::Running));
@@ -248,7 +248,7 @@ fn taking_over_shows_one_download_not_two() {
 }
 
 #[test]
-fn only_webview2s_own_download_ends_when_it_is_cancelled_there() {
+fn only_the_browsers_own_download_ends_when_it_is_cancelled_there() {
     let (mut downloads, heard) = taken_over();
     downloads.browser_state("d", BrowserState::Cancelled);
     assert_eq!(heard.take(), [""; 0]);
@@ -405,7 +405,7 @@ fn only_a_lost_connection_is_taken_over() {
 }
 
 #[test]
-fn one_that_has_every_byte_is_webview2s_alone() {
+fn one_that_has_every_byte_is_the_browsers_alone() {
     let whole = || {
         let (downloads, heard) = on_trial();
         heard.received.set(SIZE);
@@ -423,16 +423,6 @@ fn one_that_has_every_byte_is_webview2s_alone() {
     let (mut downloads, heard) = whole();
     downloads.browser_progress("d", SIZE);
     assert_eq!(heard.take(), ["fast cancelled"]);
-    let (mut downloads, heard) = whole();
-    downloads.look_for_held(None, |_| true);
-    assert_eq!(
-        heard.take(),
-        ["fast cancelled"],
-        "its last bytes were not told"
-    );
-    let (mut downloads, heard) = whole();
-    downloads.browser_died();
-    assert_eq!(heard.take(), ["fast cancelled"]);
     let (mut downloads, heard) = begun();
     heard.received.set(SIZE);
     downloads.try_fast("d", 1, Box::new(Ours(heard.clone())));
@@ -440,7 +430,7 @@ fn one_that_has_every_byte_is_webview2s_alone() {
 }
 
 #[test]
-fn a_pause_in_webview2s_own_window_ends_the_trial() {
+fn a_pause_in_the_browser_itself_ends_the_trial() {
     let (mut downloads, heard) = on_trial();
     downloads.browser_state("d", BrowserState::Paused);
     assert_eq!(heard.take(), ["fast cancelled"]);
@@ -558,31 +548,6 @@ fn one_on_trial_that_gives_up_changes_nothing() {
 }
 
 #[test]
-fn a_browser_that_dies_ends_its_downloads_and_leaves_the_fast_ones() {
-    let (mut downloads, _) = begun();
-    downloads.take_next();
-    downloads.browser_died();
-    assert_eq!(states(&mut downloads), [Shown::Failed]);
-
-    let mut downloads = Downloads::default();
-    downloads.start("d", from_page("p"));
-    downloads.browser_died();
-    assert_eq!(
-        (downloads.take_next(), downloads.state("d")),
-        (vec![], None)
-    );
-
-    let (mut downloads, _) = on_trial();
-    downloads.browser_died();
-    assert_eq!(states(&mut downloads), [Shown::Running]);
-    assert!(downloads.unfinished()[0].resumes, "the one on trial has it");
-
-    let (mut downloads, _) = taken_over();
-    downloads.browser_died();
-    assert_eq!(states(&mut downloads), []);
-}
-
-#[test]
 fn after_a_cancel_only_a_finished_file_is_told() {
     let (mut downloads, heard) = taken_over();
     downloads.cancel("d").unwrap();
@@ -596,7 +561,7 @@ fn after_a_cancel_only_a_finished_file_is_told() {
 }
 
 #[test]
-fn a_pause_while_the_server_is_asked_keeps_it_with_webview2_until_it_goes_on() {
+fn a_pause_while_the_server_is_asked_keeps_it_with_the_browser_until_it_goes_on() {
     let (mut downloads, heard) = begun();
     downloads.pause("d").unwrap();
     downloads.browser_state("d", BrowserState::Paused);
@@ -726,7 +691,6 @@ fn what_an_earlier_feresa_left_keeps_its_id_and_shows_once() {
     assert_eq!((new[1].page.as_str(), new[1].resumes), ("", true));
     assert_eq!(downloads.found(found(), &known), []);
     assert_eq!(downloads.unfinished().len(), 2);
-    assert!(!downloads.needs_browser());
 }
 
 #[test]

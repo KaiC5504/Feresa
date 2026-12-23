@@ -12,8 +12,8 @@ import { finPaths } from "../apps/desktop/src/shell/fin.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const masters = join(root, "docs", "icon");
-const out = join(root, "apps", "desktop", "src-tauri", "icons");
-/** The tray and window icons, which both windows take from the shell they share. */
+const out = join(root, "apps", "desktop", "icons");
+/** The tray and window icons. */
 const shared = join(root, "crates", "shell", "icons");
 
 const INKS = { black: "#111", white: "#fff" };
@@ -38,9 +38,6 @@ for (const ink of Object.keys(INKS)) {
 }
 // The program file's own icon cannot follow the theme, so it is the black fin (decisions §7).
 for (const size of ICO_SIZES) job(`ico-${size}`, size, "black");
-for (const [file, size] of [["32x32.png", 32], ["128x128.png", 128], ["128x128@2x.png", 256], ["icon.png", 512]]) {
-  job(file, size, "black");
-}
 
 function browser() {
   const found = [
@@ -126,7 +123,7 @@ try {
   const png = (key) => Buffer.from(done[key], "base64");
 
   for (const { key } of jobs.filter(({ key }) => key.endsWith(".png"))) {
-    writeFileSync(join(key.startsWith("fin-") ? shared : out, key), png(key));
+    writeFileSync(join(shared, key), png(key));
   }
   writeFileSync(join(out, "icon.ico"), ico(ICO_SIZES.map((size) => ({ size, data: png(`ico-${size}`) }))));
   for (const ink of Object.keys(INKS)) writeFileSync(join(masters, `feresa-fin-${POSTER}-${ink}.png`), png(`poster-${ink}`));
