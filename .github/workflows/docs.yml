@@ -3,6 +3,7 @@ name: Docs
 # main takes only what has "CI passed" (a ruleset), and ci.yml does not run when only docs change.
 on:
   pull_request:
+    branches: [main]
     paths: ["docs/**", "**/*.md"]
 
 permissions:
@@ -23,6 +24,8 @@ jobs:
         run: |
           files=$(gh api --paginate "$PULL" --jq '.[] | .filename, (.previous_filename // empty)')
           echo "$files"
-          if [ -n "$files" ] && ! grep -qvE '^docs/|\.md$' <<< "$files"; then
+          # The same split as in ci.yml.
+          code=$(grep -vE '^docs/|\.md$' <<< "$files"; grep '^crates/' <<< "$files") || true
+          if [ -n "$files" ] && [ -z "$code" ]; then
             gh api "$STATUS" -f state=success -f context="CI passed" -f description="Only docs changed" --silent
           fi

@@ -234,7 +234,7 @@ async fn an_answer_gets_through_when_its_connection_has_died_without_a_word() {
     far.shutdown_background();
     feresa_testing::pause(
         Duration::from_millis(500),
-        "the phone finds the link gone, which it need not show",
+        "the phone hears nothing more; it need not know yet",
     )
     .await;
     let pc = pc.again().await;

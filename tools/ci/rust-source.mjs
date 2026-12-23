@@ -17,10 +17,26 @@ export const lineOf = (code, at) => code.slice(0, at).split("\n").length;
 
 /** Each test CI runs, with its first and last line. */
 export function testsIn(code) {
+  return [...writtenTests(code), ...testsOfMacros(code)];
+}
+
+/** The functions a file hands to a macro of its own that makes tests of them. */
+function testsOfMacros(code) {
+  const makers = [...code.matchAll(/\bmacro_rules!\s*(\w+)/g)].filter((m) => code.slice(m.index, endOf(code, m.index)).match(TEST));
+  const handed = makers.flatMap(([, maker]) =>
+    [...code.matchAll(new RegExp(`\\b${maker}!\\s*[({[]([^)}\\]]*)`, "g"))].flatMap((use) => use[1].match(/\w+/g) ?? []),
+  );
+  return [...new Set(handed)].flatMap((name) => {
+    const at = code.search(new RegExp(`\\bfn\\s+${name}\\b`));
+    return at < 0 ? [] : [{ name, from: lineOf(code, at), to: lineOf(code, endOf(code, at)) }];
+  });
+}
+
+function writtenTests(code) {
   return [...code.matchAll(TEST)].flatMap((found) => {
-    const name = /\bfn\s+(\w+)/.exec(code.slice(found.index));
-    if (!name) return [];
-    const before = /(?:^[ \t]*#\[[^\n]*\n)*[^\n]*$/m.exec(code.slice(0, found.index).split("\n").slice(-6).join("\n"))?.[0] ?? "";
+    const name = /\bfn\s+(\$?\w+)/.exec(code.slice(found.index));
+    if (!name || name[1].startsWith("$")) return [];
+    const before = /(?:(?<=\n)[ \t]*#\[[^\n]*\n)*[^\n]*$/.exec(`\n${code.slice(0, found.index)}`)[0];
     const attributes = before + code.slice(found.index, found.index + name.index);
     if (/#\[(?:\w+::)*ignore\b/.test(attributes)) return [];
     return [{ name: name[1], from: lineOf(code, found.index - before.length), to: lineOf(code, endOf(code, found.index + name.index)) }];

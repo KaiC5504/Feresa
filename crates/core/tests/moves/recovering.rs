@@ -30,11 +30,7 @@ async fn start(lab: &mut Lab) {
 /// Up to where the session is the laptop's, which has not heard of it and cannot be reached.
 async fn hand_over_unheard(lab: &mut Lab) {
     // What the devices say to each other as they meet must not count.
-    feresa_testing::pause(
-        Duration::from_millis(300),
-        "what the devices say as they meet is over; the cut counts only the go",
-    )
-    .await;
+    until_quiet(&lab.network).await;
     let (pc, _) = lab.peers();
     lab.network.cut_at_open(pc, BEFORE_THE_GO);
     start(lab).await;
@@ -166,11 +162,7 @@ async fn the_go_is_repeated_until_answered() {
 #[tokio::test]
 async fn a_go_whose_answer_was_lost_is_said_again() {
     let mut lab = answered_once().await;
-    feresa_testing::pause(
-        Duration::from_millis(300),
-        "what the devices say after the answer is over",
-    )
-    .await;
+    until_quiet(&lab.network).await;
     let (_, laptop) = lab.peers();
     lab.network.drop_replies(laptop, BEFORE_THE_GO, 1);
     start(&mut lab).await;

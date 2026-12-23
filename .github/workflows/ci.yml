@@ -1,12 +1,13 @@
 name: CI
 
-# A pull request that this skips gets its "CI passed" from docs.yml.
+# A pull request that this skips gets its "CI passed" from docs.yml. The core holds some of the
+# Markdown under crates.
 on:
   pull_request:
-    paths-ignore: ["docs/**", "**/*.md"]
+    paths: &code ["**", "!docs/**", "!**/*.md", "crates/**/*.md"]
   push:
     branches: [main]
-    paths-ignore: ["docs/**", "**/*.md"]
+    paths: *code
 
 # A newer push to a pull request ends its older run; every commit on main keeps its own.
 concurrency:

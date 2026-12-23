@@ -209,6 +209,7 @@ struct BreakableHost {
     inner: Arc<LocalHost>,
     /// To hand over a child that still runs.
     refuses_attach: AtomicBool,
+    refused: AtomicBool,
     unreachable: AtomicBool,
 }
 
@@ -230,6 +231,7 @@ impl ProcessHost for BreakableHost {
         if self.refuses_attach.load(Ordering::SeqCst)
             && children.any(|info| info.alive && info.key == key.0)
         {
+            self.refused.store(true, Ordering::SeqCst);
             return Box::pin(async { Err(unreachable_host()) });
         }
         self.inner.attach(key, from_seq)
@@ -412,6 +414,7 @@ impl Lab {
         let host = Arc::new(BreakableHost {
             inner: LocalHost::new(Some(dir.path().join("data").join(TAPES_DIR))),
             refuses_attach: AtomicBool::new(false),
+            refused: AtomicBool::new(false),
             unreachable: AtomicBool::new(false),
         });
         let (titler, titles) = mpsc::unbounded_channel();
@@ -2032,11 +2035,8 @@ async fn freeze_gives_up_on_a_chat_that_does_not_load() {
     running.stop(Stop::Handover).await;
     let running = lab.start().await;
     // The first load finds the host of no use; later ones find the chat unreadable.
-    feresa_testing::pause(
-        Duration::from_millis(300),
-        "the first load is over, which nothing shows",
-    )
-    .await;
+    let refused = || lab.host.refused.load(Ordering::SeqCst);
+    until("the first load asks the host", refused).await;
     lab.host.refuses_attach.store(false, Ordering::SeqCst);
     lab.sql(&running, BREAK_CHATS).await;
     for _ in 0..2 {

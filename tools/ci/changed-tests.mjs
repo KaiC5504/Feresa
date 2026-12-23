@@ -2,7 +2,7 @@
 import { execFileSync } from "node:child_process";
 import { readRust, testsIn } from "./rust-source.mjs";
 
-/** `{ file, name }` of each, with the file as git names it. Moving a test does not count. */
+/** `{ file, name }` of each, with the file as git names it. */
 export function changedTests(commit) {
   const git = (...args) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 1 << 28 });
   const root = git("rev-parse", "--show-toplevel").trim();

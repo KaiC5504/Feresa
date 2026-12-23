@@ -11,6 +11,8 @@ export function makeBusy() {
     const child = spawn(process.execPath, ["-e", "for(;;);"], { stdio: "ignore" });
     // A child starts below normal on a runner, as this does, and would then give way to the tests.
     setPriority(child.pid, constants.priority.PRIORITY_NORMAL);
+    // Or it would keep this process from ending.
+    child.unref();
     return child;
   });
   process.on("exit", () => programs.forEach((child) => child.kill()));

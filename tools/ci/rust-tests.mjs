@@ -140,9 +140,13 @@ async function repeat() {
   if (!wanted.length) return [];
   makeBusy();
   const results = [];
-  let [rounds, bad] = [0, 0];
-  while (rounds < ROUNDS && Date.now() < running + REPEAT_MS && bad < 3) {
+  let [rounds, bad, longest] = [0, 0, 0];
+  // After a long build there may be no time for another round before CI's own limit.
+  const time = () => Math.min(running + REPEAT_MS, started + JOB_MS - 2 * longest) - Date.now();
+  while (!rounds || (rounds < ROUNDS && bad < 3 && time() > 0)) {
+    const from = Date.now();
     const round = await runAll(wanted);
+    longest = Math.max(longest, Date.now() - from);
     rounds++;
     if (round.some((r) => !r.ok)) bad++;
     results.push(...round);

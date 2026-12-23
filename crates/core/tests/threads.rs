@@ -5850,7 +5850,7 @@ async fn a_turn_of_the_message_behind_a_stopped_one_is_carried_on() {
 #[tokio::test]
 async fn an_agent_at_work_keeps_the_messages_it_has_not_started_on() {
     let mut h = Harness::with(|config| {
-        config.policy.unread_timeout = Duration::from_secs(1);
+        config.policy.unread_timeout = Duration::from_secs(4);
     })
     .await;
     let mut a = h.client().await;
@@ -5862,10 +5862,10 @@ async fn an_agent_at_work_keeps_the_messages_it_has_not_started_on() {
     let behind = a.send(&thread_id, "Then test it").await;
     assert_eq!(agent.message().await.0, behind);
     turn_ends(&agent, "t2").await;
-    for at in 0..6 {
+    for at in 0..10 {
         feresa_testing::pause(
-            Duration::from_millis(250),
-            "an agent that takes its time between reports",
+            Duration::from_millis(500),
+            "between reports; together longer than the limit, and each far shorter",
         )
         .await;
         agent

@@ -425,14 +425,14 @@ async fn only_a_few_devices_can_pair_at_once() {
             .is_err()
     );
     drop(stream);
-    feresa_testing::pause(
-        Duration::from_millis(200),
-        "the place is free again, which nothing shows",
-    )
-    .await;
-    greet_by_hand(&stranger, &laptop, "feresa/pair/1")
-        .await
-        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while let Err(refused) = greet_by_hand(&stranger, &laptop, "feresa/pair/1").await {
+        assert!(
+            Instant::now() < deadline,
+            "its place stays taken: {refused:?}"
+        );
+        feresa_testing::look_again().await;
+    }
 }
 
 /// Real time: it waits out the 10 seconds a dropped stream has to arrive, which must end before
@@ -567,7 +567,7 @@ async fn news_of_a_device_does_not_put_off_reaching_it() {
     let news = async {
         loop {
             pc.set_paired(vec![(laptop.id(), laptop.addresses())]);
-            feresa_testing::look_again().await;
+            feresa_testing::pause(Duration::from_millis(1), "news that never stops").await;
         }
     };
     tokio::select! {
