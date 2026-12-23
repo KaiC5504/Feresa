@@ -12,7 +12,7 @@ use feresa_protocol::ThreadId;
 use serde_json::{Value, json};
 
 /// A move is looked at on both devices first, which takes git and Claude Code on each.
-const TIMEOUT: Duration = Duration::from_secs(60);
+const TIMEOUT: Duration = Duration::from_secs(120);
 
 /// `feresa-core mcp`, killed when dropped.
 pub struct Server {

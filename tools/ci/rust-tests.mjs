@@ -12,12 +12,12 @@ import path from "node:path";
 // `optimised` are the packages some tests mostly compute in; overflow checks and debug assertions stay on.
 const SHARDS = {
   window: { claims: ["feresa-desktop:*"], threads: 8 },
-  github: { claims: ["feresa-core:github", "feresa-core:phone"], fakeClaude: true, threads: 8 },
+  github: { claims: ["feresa-core:github", "feresa-core:phone", "feresa-core:finish"], fakeClaude: true, threads: 8 },
   "chats-1": { claims: ["feresa-core:threads"], part: "1/2", fakeClaude: true, threads: 8 },
   "chats-2": { claims: ["feresa-core:threads"], part: "2/2", fakeClaude: true, threads: 8 },
   terminals: { claims: ["feresa-core:terminals"], threads: 8 },
-  server: { claims: ["feresa-core:server", "feresa-core:mcp", "feresa-core:drafts", "feresa-core:order", "feresa-core:save_point"], threads: 8 },
-  reattach: { claims: ["feresa-core:reattach", "feresa-core:backups", "feresa-core:changes"], fakeClaude: true, threads: 8 },
+  server: { claims: ["feresa-core:server", "feresa-core:mcp", "feresa-core:drafts", "feresa-core:order", "feresa-core:save_point", "feresa-core:runs"], threads: 8 },
+  reattach: { claims: ["feresa-core:reattach", "feresa-core:backups", "feresa-core:changes", "feresa-core:made"], fakeClaude: true, threads: 8 },
   moves: { claims: ["feresa-core:moves", "feresa-core:locked", "feresa-core:carry_rest"], fakeClaude: true, threads: 8 },
   "carry-1": { claims: ["feresa-core:carry_work"], part: "1/3", threads: 8 },
   "carry-2": { claims: ["feresa-core:carry_work"], part: "2/3", threads: 8 },

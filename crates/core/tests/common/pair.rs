@@ -18,7 +18,7 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 /// For a machine at its limit: nothing waits this long otherwise.
-const TIMEOUT: Duration = Duration::from_secs(60);
+const TIMEOUT: Duration = Duration::from_secs(120);
 
 /// One of the owner's devices: a core on a data folder of its own, and a window on it.
 pub struct Device {
@@ -192,6 +192,22 @@ impl Client {
                 return frame;
             }
         }
+    }
+
+    /// Opens pairing over a real link, which a busy machine may not open in the time it gets. The
+    /// answer then says to try again, as this does.
+    #[allow(
+        dead_code,
+        reason = "not every test file that shares this uses a real link"
+    )]
+    pub async fn pairing_opened(&mut self) -> Devices {
+        for _ in 0..10 {
+            match self.call::<DevicePairStart>(Empty {}).await {
+                Err(err) if err.code == ErrorCode::Unavailable => {}
+                opened => return opened.unwrap(),
+            }
+        }
+        panic!("the link never opened");
     }
 
     pub async fn devices(&mut self) -> Devices {

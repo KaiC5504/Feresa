@@ -1,3 +1,4 @@
+use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Output, Stdio};
 
 use feresa_protocol::SessionPlace;
@@ -198,10 +199,16 @@ fn a_running_build_is_left_alone_and_one_that_starts_meanwhile_waits() {
         "pub fn all() -> u32 { 2 }\n",
     );
     let mut build = cargo(&app, &["build"]);
-    std::thread::sleep(Duration::from_secs(2));
+    // It says so as soon as it has to wait, and says nothing more until it may go on.
+    let mut said = String::new();
+    let mut lines = BufReader::new(build.stderr.as_mut().unwrap());
+    while !said.contains("Blocking") {
+        let read = lines.read_line(&mut said).unwrap();
+        assert!(read > 0, "it did not wait: {said}");
+    }
     assert!(build.try_wait().unwrap().is_none());
     drop(locks);
-    assert!(succeeded(build).contains("Blocking"));
+    succeeded(build);
 
     let Outcome::Done(Some(aside)) = clear_all(&app, &target).unwrap() else {
         panic!("nothing was cleared");

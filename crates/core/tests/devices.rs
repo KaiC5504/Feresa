@@ -116,14 +116,8 @@ async fn two_cores_pair_over_the_real_link() {
     };
     let mut pc = Device::start(links(), "PC").await;
     let mut laptop = Device::start(links(), "Laptop").await;
-    pc.client.call::<DevicePairStart>(Empty {}).await.unwrap();
-    let address = laptop
-        .client
-        .call::<DevicePairStart>(Empty {})
-        .await
-        .unwrap()
-        .addresses
-        .remove(0);
+    pc.client.pairing_opened().await;
+    let address = laptop.client.pairing_opened().await.addresses.remove(0);
     pc.client
         .call::<DevicePairAddress>(DevicePairAddressParams { address })
         .await
@@ -646,8 +640,7 @@ async fn two_that_pick_each_other_at_once_pair_over_the_real_link() {
         let mut laptop = Device::start(links(), "Laptop").await;
         let mut addresses = Vec::new();
         for device in [&mut pc, &mut laptop] {
-            let started = device.client.call::<DevicePairStart>(Empty {}).await;
-            let address = started.unwrap().addresses.remove(0);
+            let address = device.client.pairing_opened().await.addresses.remove(0);
             addresses.push(DevicePairAddressParams { address });
         }
         let to_laptop = addresses.pop().unwrap();

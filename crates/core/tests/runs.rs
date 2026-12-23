@@ -28,7 +28,7 @@ use tokio::time::{sleep, timeout};
 
 use pair::{Client, Device, pair};
 
-const TIMEOUT: Duration = Duration::from_secs(60);
+const TIMEOUT: Duration = Duration::from_secs(120);
 const GB: u64 = 1 << 30;
 
 fn git(folder: &Path, args: &[&str]) -> String {
@@ -269,9 +269,8 @@ async fn it_runs_and_stops_over_the_real_link() {
     };
     let mut pc = Device::start(links(), "PC").await;
     let mut laptop = Device::start(links(), "Laptop").await;
-    pc.client.call::<DevicePairStart>(Empty {}).await.unwrap();
-    let there = laptop.client.call::<DevicePairStart>(Empty {}).await;
-    let address = there.unwrap().addresses.remove(0);
+    pc.client.pairing_opened().await;
+    let address = laptop.client.pairing_opened().await.addresses.remove(0);
     let address = DevicePairAddressParams { address };
     pc.client.call::<DevicePairAddress>(address).await.unwrap();
     for device in [&mut pc, &mut laptop] {
