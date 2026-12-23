@@ -1,19 +1,17 @@
 import { cleanup, fireEvent, render, within } from "@solidjs/testing-library";
-import { createSignal, type JSX, Show } from "solid-js";
+import { createSignal, Show } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConnectionContext } from "../client/connection";
 import { createFakeConnection, type FakeConnection } from "../client/fake";
-import type { ThreadStore } from "../chat/threadStore";
+import { Menu, type MenuEntry, type Point } from "../flows/Menu";
 import type { Changes } from "../protocol/Changes";
+import type { CheckState } from "../protocol/CheckState";
 import type { GithubLink } from "../protocol/GithubLink";
 import type { GithubSummary } from "../protocol/GithubSummary";
 import type { Session } from "../protocol/Session";
 import type { Thread } from "../protocol/Thread";
-import type { ThreadMeta } from "../protocol/ThreadMeta";
-import { ChangesCard } from "./ChangesCard";
-import { createPanelTurns, IssuesCard } from "./GithubCards";
-import { PanelCards } from "./PanelCards";
-import { summariesFor } from "./summaries";
+import { summariesFor } from "../panel/summaries";
+import { SessionMarks } from "./SessionMarks";
 
 afterEach(() => {
   cleanup();
@@ -74,11 +72,26 @@ const changes: Changes = {
   files: [{ path: "crates/core/src/terminals/pty.rs", change: "modified", added: 12, removed: 3, binary: false, uncommitted: false }],
 };
 
-/** The panel's one turn counter for session `s1`, as the app makes it beside the cards. */
-function Turns(props: { session: () => Session | undefined; children: (turns: () => number) => JSX.Element }) {
-  const turns = createPanelTurns("s1", props.session);
-  return <>{props.children(turns)}</>;
+/** The marks as the app has them at the end of the tab row, with whatever each one does left out unless given. */
+function Marks(props: { session: Session; onOpen?(link: GithubLink): void; onReview?(): void; onMenu?(at: Point, entries: MenuEntry[]): void }) {
+  return (
+    <SessionMarks
+      session={props.session}
+      onOpen={(link) => props.onOpen?.(link)}
+      onReview={() => props.onReview?.()}
+      onMenu={(at, entries) => props.onMenu?.(at, entries)}
+    />
+  );
 }
+
+const show = (conn: FakeConnection, shown: () => Session, more: Omit<Parameters<typeof Marks>[0], "session"> = {}) =>
+  render(() => (
+    <ConnectionContext.Provider value={conn}>
+      <Marks session={shown()} {...more} />
+    </ConnectionContext.Provider>
+  ));
+
+const checksAre = (state: CheckState) => ({ checks: { state, passed: 0, failed: 0, pending: 0 } });
 
 function connect(issues: GithubSummary[] = [summary(issueLink)], pulls: GithubSummary[] = []) {
   return createFakeConnection({
@@ -91,82 +104,59 @@ function connect(issues: GithubSummary[] = [summary(issueLink)], pulls: GithubSu
   });
 }
 
-describe("GitHub in the right panel", () => {
-  it("an_issue_is_one_line_that_opens_it", async () => {
+describe("the session's marks in the tab row", () => {
+  it("an_issue_is_its_mark_and_number_and_a_click_opens_it", async () => {
     const conn = connect();
     const onOpen = vi.fn();
-    const view = render(() => (
-      <ConnectionContext.Provider value={conn}>
-        <IssuesCard session={session({ issue: issueLink })} turns={0} onOpen={onOpen} />
-      </ConnectionContext.Provider>
-    ));
-    const card = within(view.getByRole("region", { name: "Issue" }));
-    // The link's own title shows before GitHub answers, with a grey mark.
-    card.getByText("Terminal loses its scrollback after a core update");
-    card.getByText("#58");
-    expect(card.queryByRole("img", { name: "Open" })).toBeNull();
+    const view = show(conn, () => session({ issue: issueLink }), { onOpen });
+    // The link's own title is said before GitHub answers, with a grey mark.
+    const mark = view.getByRole("button", { name: `Issue #58: ${issueLink.title}` });
+    expect(mark.textContent).toBe("#58");
+    expect(mark.querySelector(".issue-mark-draft")).not.toBeNull();
     await settle();
-    expect(card.getByRole("img", { name: "Open" })).toBeTruthy();
-    // No words beyond the title and no button of its own: the line is the button.
-    expect(card.queryByText(/comment/)).toBeNull();
-    expect(card.getAllByRole("button")).toHaveLength(1);
-    expect(called(conn, "github.summary").map((c) => c.params)).toEqual([
-      { project_id: "feresa", kind: "issue", number: 58 },
-    ]);
-    fireEvent.click(card.getByRole("button", { name: /Terminal loses its scrollback/ }));
+    expect(mark.getAttribute("aria-label")).toBe(`Issue #58: ${issueLink.title}, Open`);
+    expect(mark.querySelector(".issue-mark-open")).not.toBeNull();
+    expect(called(conn, "github.summary").map((c) => c.params)).toEqual([{ project_id: "feresa", kind: "issue", number: 58 }]);
+    fireEvent.click(mark);
     expect(onOpen).toHaveBeenCalledWith(issueLink);
   });
 
-  it("several_issues_share_one_card", async () => {
+  it("several_issues_are_one_mark_with_a_list", async () => {
     const more = (number: number): GithubLink => ({
       kind: "issue",
       number,
       title: `Issue ${number}`,
       url: `https://github.com/KaiC5504/Feresa/issues/${number}`,
     });
-    const conn = connect([summary(issueLink), summary(more(60), { state: "completed" }), summary(more(61))], [summary(pullLink)]);
+    const conn = connect([summary(issueLink, { state: "completed" }), summary(more(60)), summary(more(61), { state: "completed" })], [summary(pullLink)]);
+    const onOpen = vi.fn();
+    const [menu, setMenu] = createSignal<MenuEntry[]>();
+    const linked = session({ issue: issueLink, more_issues: [more(60), more(61)], pull: pullLink });
     const view = render(() => (
       <ConnectionContext.Provider value={conn}>
-        <IssuesCard session={session({ issue: issueLink, more_issues: [more(60), more(61)], pull: pullLink })} turns={0} onOpen={() => {}} />
+        <Marks session={linked} onOpen={onOpen} onMenu={(_, entries) => setMenu(entries)} />
+        <Show when={menu()}>{(entries) => <Menu at={{ x: 0, y: 0 }} label="Issues" entries={entries()} onClose={() => setMenu()} />}</Show>
       </ConnectionContext.Provider>
     ));
     await settle();
-    expect(view.getAllByRole("region").map((r) => r.getAttribute("aria-label"))).toEqual(["Issues"]);
-    const card = within(view.getByRole("region", { name: "Issues" }));
-    card.getByText("3");
-    expect(card.getAllByRole("button").map((row) => within(row).getByText(/^#\d+$/).textContent)).toEqual(["#58", "#60", "#61"]);
-    expect(card.getAllByRole("img").map((mark) => mark.getAttribute("aria-label"))).toEqual(["Open", "Closed", "Open"]);
+    expect(view.getAllByRole("button").map((button) => button.textContent)).toEqual(["3", "#59"]);
+    const mark = view.getByRole("button", { name: "3 issues" });
+    // One of the three is still open.
+    expect(mark.querySelector(".issue-mark-open")).not.toBeNull();
+    fireEvent.click(mark);
+    const list = within(view.getByRole("menu", { name: "Issues" }));
+    expect(list.getAllByRole("menuitem").map((row) => row.textContent)).toEqual([`${issueLink.title}#58`, "Issue 60#60", "Issue 61#61"]);
+    expect(list.getAllByRole("img").map((state) => state.getAttribute("aria-label"))).toEqual(["Closed", "Open", "Closed"]);
+    fireEvent.click(list.getByRole("menuitem", { name: /Issue 61/ }));
+    expect(onOpen).toHaveBeenCalledWith(more(61));
   });
 
-  it("a_session_without_issues_has_no_issue_card", async () => {
-    const conn = connect();
-    const view = render(() => (
-      <ConnectionContext.Provider value={conn}>
-        <IssuesCard session={session({ pull: pullLink })} turns={0} onOpen={() => {}} />
-      </ConnectionContext.Provider>
-    ));
-    await settle();
-    expect(view.queryAllByRole("region")).toHaveLength(0);
-  });
-
-  it("the_panel_counts_turns_once_and_only_for_issues_or_a_pull_request", async () => {
+  it("turns_are_counted_once_and_only_for_issues_or_a_pull_request", async () => {
     const conn = connect([summary(issueLink)], [summary(pullLink)]);
     const [shown, setShown] = createSignal(session());
-    render(() => (
-      <ConnectionContext.Provider value={conn}>
-        <Turns session={shown}>
-          {(turns) => (
-            <>
-              <IssuesCard session={shown()} turns={turns()} onOpen={() => {}} />
-              <ChangesCard sessionId="s1" session={shown()} turns={turns()} onOpen={() => {}} />
-            </>
-          )}
-        </Turns>
-      </ConnectionContext.Provider>
-    ));
+    show(conn, shown);
     await settle();
     expect(called(conn, "thread.list")).toHaveLength(0);
-    // Both cards read GitHub again on the same turns, so one counter asks for the chats once.
     setShown(session({ issue: issueLink, pull: pullLink }));
     await settle();
     expect(called(conn, "thread.list")).toHaveLength(1);
@@ -176,66 +166,81 @@ describe("GitHub in the right panel", () => {
   });
 
   it("a_pull_request_takes_the_place_of_the_changes", async () => {
-    const conn = connect(
-      [],
-      [summary(pullLink, { checks: { state: "pending", passed: 2, failed: 0, pending: 1 }, review: "changes_requested" })],
-    );
-    const onOpenGithub = vi.fn();
+    const conn = connect([], [summary(pullLink)]);
     const onOpen = vi.fn();
+    const onReview = vi.fn();
     const [shown, setShown] = createSignal<Session>(session());
-    const view = render(() => (
-      <ConnectionContext.Provider value={conn}>
-        <ChangesCard sessionId="s1" session={shown()} turns={0} onOpen={onOpen} onOpenGithub={onOpenGithub} />
-      </ConnectionContext.Provider>
-    ));
+    const view = show(conn, shown, { onOpen, onReview });
     await settle();
-    // No pull request yet: the totals, which review the changes, and nothing to make one with.
-    const changes = within(view.getByRole("region", { name: "Changes" }));
-    expect(changes.getAllByRole("button")).toHaveLength(1);
-    fireEvent.click(changes.getByRole("button", { name: /^Review changes/ }));
-    expect(onOpen).toHaveBeenCalledWith("*");
+    expect(view.getAllByRole("button")).toHaveLength(1);
+    fireEvent.click(view.getByRole("button", { name: "Review changes, +12 −3" }));
+    expect(onReview).toHaveBeenCalledTimes(1);
 
     setShown(session({ pull: { ...pullLink, state: "open" } }));
     await settle();
-    expect(view.queryByRole("region", { name: "Changes" })).toBeNull();
-    expect(view.queryByText("+12")).toBeNull();
-    const card = within(view.getByRole("region", { name: "Pull request" }));
-    card.getByText("Fix #58: keep terminal scrollback through a swap");
-    card.getByText("#59");
-    card.getByRole("img", { name: "Checks running" });
-    card.getByRole("img", { name: "Open" });
-    expect(card.queryByText(/Changes requested/)).toBeNull();
-    fireEvent.click(card.getByRole("button", { name: /keep terminal scrollback/ }));
-    expect(onOpenGithub).toHaveBeenCalledWith({ ...pullLink, state: "open" });
+    expect(view.getAllByRole("button").map((button) => button.textContent)).toEqual(["#59"]);
+    fireEvent.click(view.getByRole("button", { name: `Pull request #59: ${pullLink.title}, Open` }));
+    expect(onOpen).toHaveBeenCalledWith({ ...pullLink, state: "open" });
+  });
+
+  it("the_pull_requests_own_mark_says_how_its_checks_go", async () => {
+    const cases: [Partial<GithubSummary>, string, string][] = [
+      [{}, "open", "Open"],
+      [checksAre("neutral"), "open", "Open"],
+      [checksAre("pending"), "checks-pending", "Open, Checks running"],
+      [checksAre("success"), "checks-success", "Open, Checks passed"],
+      [checksAre("failure"), "checks-failure", "Open, Checks failed"],
+      [{ ...checksAre("failure"), state: "merged" }, "merged", "Merged"],
+    ];
+    for (const [extra, tone, words] of cases) {
+      localStorage.clear();
+      const view = show(connect([], [summary(pullLink, extra)]), () => session({ pull: pullLink }));
+      await settle();
+      const mark = view.getByRole("button", { name: `Pull request #59: ${pullLink.title}, ${words}` });
+      expect(mark.querySelector(`.issue-mark-${tone}`), words).not.toBeNull();
+      expect(mark.querySelectorAll(".issue-mark-light"), words).toHaveLength(tone === "checks-pending" ? 1 : 0);
+      expect(mark.querySelectorAll(".issue-mark-cross"), words).toHaveLength(tone === "checks-failure" ? 1 : 0);
+      cleanup();
+    }
+  });
+
+  it("running_checks_are_asked_about_each_minute_until_they_end", async () => {
+    vi.useFakeTimers();
+    try {
+      const conn = connect([], [summary(pullLink, checksAre("pending"))]);
+      const request = conn.request.bind(conn);
+      let ended = false;
+      conn.request = (async (method: string, params: never) => {
+        const answer = await request(method as "github.summary", params);
+        return ended && method === "github.summary" ? { ...answer, ...checksAre("success") } : answer;
+      }) as typeof conn.request;
+      const view = show(conn, () => session({ pull: pullLink }));
+      await vi.advanceTimersByTimeAsync(0);
+      view.getByRole("button", { name: /Checks running$/ });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(called(conn, "github.summary")).toHaveLength(2);
+      ended = true;
+      await vi.advanceTimersByTimeAsync(60_000);
+      view.getByRole("button", { name: /Checks passed$/ });
+      expect(called(conn, "github.summary")).toHaveLength(3);
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(called(conn, "github.summary")).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("a_pull_request_shows_its_stored_state_before_github_answers", async () => {
-    const conn = connect([], []);
-    const view = render(() => (
-      <ConnectionContext.Provider value={conn}>
-        <ChangesCard sessionId="s1" session={session({ pull: { ...pullLink, state: "merged" } })} turns={0} onOpen={() => {}} />
-      </ConnectionContext.Provider>
-    ));
+    const view = show(connect([], []), () => session({ pull: { ...pullLink, state: "merged" } }));
     await settle();
     // The fake has no such pull request, so only the stored link speaks.
-    within(view.getByRole("region", { name: "Pull request" })).getByRole("img", { name: "Merged" });
+    view.getByRole("button", { name: /^Pull request #59: .*, Merged$/ });
   });
 
-  it("rows_refresh_when_a_turn_ends", async () => {
-    const conn = connect([summary(issueLink)], [summary(pullLink, { checks: { state: "success", passed: 3, failed: 0, pending: 0 } })]);
+  it("the_marks_refresh_when_a_turn_ends", async () => {
+    const conn = connect([summary(issueLink)], [summary(pullLink, checksAre("success"))]);
     const [shown, setShown] = createSignal(session({ issue: issueLink }));
-    const view = render(() => (
-      <ConnectionContext.Provider value={conn}>
-        <Turns session={shown}>
-          {(turns) => (
-            <>
-              <IssuesCard session={shown()} turns={turns()} onOpen={() => {}} />
-              <ChangesCard sessionId="s1" session={shown()} turns={turns()} onOpen={() => {}} />
-            </>
-          )}
-        </Turns>
-      </ConnectionContext.Provider>
-    ));
+    const view = show(conn, shown);
     await settle();
     expect(called(conn, "github.summary")).toHaveLength(1);
 
@@ -255,7 +260,7 @@ describe("GitHub in the right panel", () => {
     // The session gains its pull request: it comes in place of the changes and reads its summary.
     setShown(session({ issue: issueLink, pull: pullLink }));
     await settle();
-    within(view.getByRole("region", { name: "Pull request" })).getByRole("img", { name: "Checks passed" });
+    view.getByRole("button", { name: /Checks passed$/ });
     expect(called(conn, "github.summary").map((c) => (c.params as { kind: string }).kind)).toEqual(["issue", "issue", "pull"]);
     // A session update that changes neither link reads nothing again.
     setShown(session({ issue: issueLink, pull: { ...pullLink }, status: "running" }));
@@ -268,38 +273,33 @@ describe("GitHub in the right panel", () => {
     expect(called(conn, "github.summary").map((c) => (c.params as { kind: string }).kind).slice(3).sort()).toEqual(["issue", "pull"]);
   });
 
-  it("opening_the_rows_again_shows_what_was_seen_without_asking_github", async () => {
+  it("coming_back_shows_what_was_seen_without_asking_github", async () => {
     const conn = connect([summary(issueLink)], [summary(pullLink, { state: "merged" })]);
     const linked = session({ issue: issueLink, pull: pullLink });
     const [open, setOpen] = createSignal(true);
     const view = render(() => (
       <ConnectionContext.Provider value={conn}>
         <Show when={open()}>
-          <IssuesCard session={linked} turns={0} onOpen={() => {}} />
-          <ChangesCard sessionId="s1" session={linked} turns={0} onOpen={() => {}} />
+          <Marks session={linked} />
         </Show>
       </ConnectionContext.Provider>
     ));
     await settle();
     expect(called(conn, "github.summary")).toHaveLength(2);
 
-    // Another session or tab, then back: the marks are coloured at once and GitHub is not asked.
+    // Another session, then back: the marks are coloured at once and GitHub is not asked.
     setOpen(false);
     setOpen(true);
-    within(view.getByRole("region", { name: "Issue" })).getByRole("img", { name: "Open" });
-    within(view.getByRole("region", { name: "Pull request" })).getByRole("img", { name: "Merged" });
+    view.getByRole("button", { name: /^Issue #58: .*, Open$/ });
+    view.getByRole("button", { name: /^Pull request #59: .*, Merged$/ });
     await settle();
     expect(called(conn, "github.summary")).toHaveLength(2);
 
     // A new window on the same storage starts from the kept copies too.
     cleanup();
     const next = connect([summary(issueLink)], [summary(pullLink, { state: "merged" })]);
-    const again = render(() => (
-      <ConnectionContext.Provider value={next}>
-        <IssuesCard session={linked} turns={0} onOpen={() => {}} />
-      </ConnectionContext.Provider>
-    ));
-    within(again.getByRole("region", { name: "Issue" })).getByRole("img", { name: "Open" });
+    const again = show(next, () => linked);
+    again.getByRole("button", { name: /^Issue #58: .*, Open$/ });
     await settle();
     expect(called(next, "github.summary")).toHaveLength(0);
   });
@@ -307,14 +307,10 @@ describe("GitHub in the right panel", () => {
   it("a_kept_pull_request_is_asked_again_when_the_core_says_its_state_moved", async () => {
     const conn = connect([], [summary(pullLink, { state: "merged" })]);
     const [shown, setShown] = createSignal(session({ pull: { ...pullLink, state: "open" } }));
-    const view = render(() => (
-      <ConnectionContext.Provider value={conn}>
-        <ChangesCard sessionId="s1" session={shown()} turns={0} onOpen={() => {}} />
-      </ConnectionContext.Provider>
-    ));
+    const view = show(conn, shown);
     await settle();
     // GitHub's answer wins over the stored state, and is kept.
-    within(view.getByRole("region", { name: "Pull request" })).getByRole("img", { name: "Merged" });
+    view.getByRole("button", { name: /^Pull request #59: .*, Merged$/ });
     expect(called(conn, "github.summary")).toHaveLength(1);
     setShown(session({ pull: { ...pullLink, state: "merged" } }));
     await settle();
@@ -331,23 +327,16 @@ describe("GitHub in the right panel", () => {
       JSON.stringify(seen.map((s) => [`feresa/${s.kind}/${s.number}`, { summary: s, at: Date.now() - minutes * 60_000 }])),
     );
 
-  const pullCard = (conn: FakeConnection, shown: () => Session) =>
-    render(() => (
-      <ConnectionContext.Provider value={conn}>
-        <ChangesCard sessionId="s1" session={shown()} turns={0} onOpen={() => {}} />
-      </ConnectionContext.Provider>
-    ));
-
   it("the_cores_word_ahead_of_its_answer_asks_nothing_more", async () => {
     keep(11, summary(pullLink));
     const conn = connect([], [summary(pullLink, { state: "merged" })]);
     const [shown, setShown] = createSignal(session({ pull: { ...pullLink, state: "open" } }));
-    const view = pullCard(conn, shown);
+    const view = show(conn, shown);
     expect(called(conn, "github.summary")).toHaveLength(1);
     // The core stores GitHub's answer on the link and broadcasts it before replying.
     setShown(session({ pull: { ...pullLink, state: "merged" } }));
     await settle();
-    within(view.getByRole("region", { name: "Pull request" })).getByRole("img", { name: "Merged" });
+    view.getByRole("button", { name: /^Pull request #59: .*, Merged$/ });
     expect(called(conn, "github.summary")).toHaveLength(1);
   });
 
@@ -355,7 +344,7 @@ describe("GitHub in the right panel", () => {
     keep(11, summary(pullLink));
     const conn = connect([], [summary(pullLink, { state: "merged" })]);
     const [shown, setShown] = createSignal(session({ pull: { ...pullLink, state: "open" } }));
-    pullCard(conn, shown);
+    show(conn, shown);
     setShown(session({ pull: { ...pullLink, state: "closed" } }));
     await settle();
     // The answer says merged but the core now says closed: asked once more, and only once.
@@ -366,12 +355,12 @@ describe("GitHub in the right panel", () => {
     keep(11, summary(pullLink));
     const conn = connect([], [summary(pullLink, { state: "merged" })]);
     const [shown, setShown] = createSignal(session({ pull: { ...pullLink, state: "open" } }));
-    const view = pullCard(conn, shown);
+    const view = show(conn, shown);
     // The link moves while GitHub is asked, then goes before the answer lands.
     setShown(session({ pull: { ...pullLink, state: "closed" } }));
     setShown(session());
     await settle();
-    view.getByRole("region", { name: "Changes" });
+    view.getByRole("button", { name: /^Review changes/ });
     expect(called(conn, "github.summary")).toHaveLength(1);
     expect(summariesFor(conn).get("feresa", "pull", 59)?.summary.state).toBe("merged");
   });
@@ -381,16 +370,16 @@ describe("GitHub in the right panel", () => {
     const renamed = "Keep terminal scrollback through a swap";
     const conn = connect([], [summary(pullLink, { title: renamed })]);
     const [shown, setShown] = createSignal(session({ pull: { ...pullLink, state: "open" } }));
-    const view = pullCard(conn, shown);
+    const view = show(conn, shown);
     await settle();
     expect(called(conn, "github.summary")).toHaveLength(0);
     setShown(session({ pull: { ...pullLink, title: renamed, state: "open" } }));
     await settle();
     expect(called(conn, "github.summary")).toHaveLength(1);
-    within(view.getByRole("region", { name: "Pull request" })).getByText(renamed);
+    view.getByRole("button", { name: `Pull request #59: ${renamed}, Open` });
   });
 
-  it("a_turn_already_running_when_the_rows_open_refreshes_them_when_it_ends", async () => {
+  it("a_turn_already_running_when_the_marks_show_refreshes_them_when_it_ends", async () => {
     const thread: Thread = { id: "t1", session_id: "s1", agent: "claude", title: "x", status: "running", unread: false, created_ms: 0, updated_ms: 0 };
     const conn = createFakeConnection({
       projects: [],
@@ -399,45 +388,11 @@ describe("GitHub in the right panel", () => {
       snapshots: {},
       github: { pages: { issue: [summary(issueLink)] } },
     });
-    const shown = () => session({ issue: issueLink });
-    render(() => (
-      <ConnectionContext.Provider value={conn}>
-        <Turns session={shown}>{(turns) => <IssuesCard session={shown()} turns={turns()} onOpen={() => {}} />}</Turns>
-      </ConnectionContext.Provider>
-    ));
+    show(conn, () => session({ issue: issueLink }));
     await settle();
     expect(called(conn, "github.summary")).toHaveLength(1);
     conn.emit("thread.changed", { ...thread, status: "idle" });
     await settle();
     expect(called(conn, "github.summary")).toHaveLength(2);
-  });
-
-  it("the_issues_sit_at_the_top_of_the_panel", async () => {
-    const conn = connect();
-    const meta: ThreadMeta = {
-      models: [],
-      efforts: [],
-      modes: [],
-      slash_commands: [],
-      mcp_servers: [],
-      rate_limits: [],
-    };
-    const store = {
-      thread: () => ({ id: "t" }),
-      ids: () => ["todo"],
-      kindOf: () => "todo",
-      item: () => () => ({ id: "todo", at_ms: 0, body: { type: "todo", entries: [{ text: "Look", status: "pending" }] } }),
-      meta: () => meta,
-    } as unknown as ThreadStore;
-    const onOpen = vi.fn();
-    const view = render(() => (
-      <ConnectionContext.Provider value={conn}>
-        <PanelCards store={store} session={session({ issue: issueLink })} onOpenGithub={onOpen} />
-      </ConnectionContext.Provider>
-    ));
-    await settle();
-    expect(view.getAllByRole("region").map((r) => r.getAttribute("aria-label"))).toEqual(["Issue", "Progress"]);
-    fireEvent.click(within(view.getByRole("region", { name: "Issue" })).getByRole("button"));
-    expect(onOpen).toHaveBeenCalledWith(issueLink);
   });
 });

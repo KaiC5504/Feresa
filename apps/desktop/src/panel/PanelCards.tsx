@@ -6,41 +6,21 @@ import type { TaskOutcome } from "../protocol/TaskOutcome";
 import type { TodoEntry } from "../protocol/TodoEntry";
 import { ChatIcon, type ChatIconName } from "../chat/icons";
 import type { ThreadStore } from "../chat/threadStore";
-import { useDraftsEnv } from "../drafts/context";
-import type { GithubLink } from "../protocol/GithubLink";
-import type { Session } from "../protocol/Session";
 import { messageOf } from "../state/app";
-import { IssuesCard } from "./GithubCards";
 import { STAR } from "../ui/PlanMark";
 import { ENDED_SHOWN_MS, elapsed, runningGroups } from "./running";
 import "./panel.css";
 
-/** The cards for one chat, in the owner's order: the session's issues, Progress, Running. */
-export function PanelCards(props: {
-  store: ThreadStore;
-  session?: Session;
-  /** The session's turns ended so far, which read its issues again. */
-  turns?: number;
-  onOpenGithub?(link: GithubLink): void;
-}) {
+/** The cards for one chat, in the owner's order: Progress, Running. */
+export function PanelCards(props: { store: ThreadStore }) {
   const store = props.store;
   const latestTodo = createMemo(() => {
     const ids = store.ids();
     for (let i = ids.length - 1; i >= 0; i--) if (store.kindOf(ids[i]!) === "todo") return ids[i];
     return undefined;
   });
-  const github = useDraftsEnv();
   return (
     <>
-      <Show when={props.session}>
-        {(session) => (
-          <IssuesCard
-            session={session()}
-            turns={props.turns ?? 0}
-            onOpen={(link) => (props.onOpenGithub ?? github.openIssue)(link)}
-          />
-        )}
-      </Show>
       <Show when={latestTodo()} keyed>
         {(id) => {
           const body = () => store.item(id)().body as Extract<ItemBody, { type: "todo" }>;

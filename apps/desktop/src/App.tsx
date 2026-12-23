@@ -41,8 +41,6 @@ import { githubItemOf } from "./github/links";
 import { createGithubStore } from "./github/store";
 import { createRestoredNotice } from "./flows/restored";
 import { pickedAgent, type Start, StartPage, startDraftKey } from "./flows/StartPage";
-import { ChangesCard } from "./panel/ChangesCard";
-import { createPanelTurns } from "./panel/GithubCards";
 import { LoadRings } from "./panel/LoadRings";
 import { PanelCards } from "./panel/PanelCards";
 import { PhonePage } from "./phone/PhonePage";
@@ -63,6 +61,7 @@ import { createPanelMotion, prefersReducedMotion, ToggleSlot } from "./shell/pan
 import { PanelToggle } from "./shell/PanelToggle";
 import { createPanelSize, RightPanel } from "./shell/RightPanel";
 import { Sidebar } from "./shell/Sidebar";
+import { SessionMarks } from "./shell/SessionMarks";
 import { type TabStatus, TabStrip } from "./shell/TabStrip";
 import { TitleBar } from "./shell/TitleBar";
 import { createAppState, type DeleteOptions, holdSends, messageOf, StartFailed, type TabRef } from "./state/app";
@@ -184,8 +183,7 @@ export function App(props: {
   const [chatStore, setChatStore] = createSignal<ThreadStore>();
   /** Whether something else has the tabs' place. */
   const tabsCovered = () => state.covered() || isArriving(state.selectedSession());
-  // The panel shows for any tab of a session once its tabs are up: chat cards with a chat in front, Changes always.
-  // Hidden while a page covers the tabs: a click on its Changes card would open a diff behind the page.
+  // The panel shows for any tab of a session once its tabs are up, with the chat's cards while a chat is in front.
   // A session still arriving has no tabs yet, and a web page has the island to itself.
   const panelSession = () =>
     shownKey() === undefined || tabsCovered() || pages.front() !== undefined
@@ -854,6 +852,21 @@ export function App(props: {
               />
             </Show>
             <TitleBar>
+              <Show when={tabsCovered() ? undefined : state.selectedSession()?.id} keyed>
+                {(sessionId) => (
+                  <Show when={sessionNamed(sessionId)}>
+                    {(session) => (
+                      <SessionMarks
+                        session={session()}
+                        making={state.standIn(sessionId)}
+                        onOpen={(link) => openGithubLink(link, session().project_id)}
+                        onReview={() => state.openDiff(sessionId, "*")}
+                        onMenu={(at, entries) => setMenu({ at, label: "Issues", entries })}
+                      />
+                    )}
+                  </Show>
+                )}
+              </Show>
               <ToggleSlot side="end" open={panelRowShown()} moving={panelMotion.moving()}>
                 <PanelToggle panel="right" hidden={panelHidden()} onToggle={togglePanel} ref={panelRowButton} />
                 <span class="titlebar-sep" aria-hidden="true" />
@@ -1050,7 +1063,7 @@ export function App(props: {
               </Switch>
             </main>
             <Show when={panelMotion.mounted()}>
-              {/* Keyed on the session, so switching chats or tabs inside it keeps the Changes card as it is. */}
+              {/* Keyed on the session, so switching chats or tabs inside it keeps the panel as it is. */}
               <RightPanel
                 size={panelSize}
                 motion={panelMotion}
@@ -1064,36 +1077,18 @@ export function App(props: {
                   </>
                 }
               >
-                {(sessionId) => {
-                  const turns = createPanelTurns(sessionId, () => sessionNamed(sessionId));
-                  return (
-                    <>
-                      <Show when={claudePages}>
-                        {(claude) => (
-                          <ClaudePreview claude={claude()} pages={pages} onOpen={(id) => state.selectTab({ kind: "page", id })} />
-                        )}
-                      </Show>
-                      <Show when={chatStore()} keyed>
-                        {(store) => (
-                          <PanelCards
-                            store={store}
-                            session={sessionNamed(sessionId)}
-                            turns={turns()}
-                            onOpenGithub={(link) => openGithubLink(link, sessionNamed(sessionId)?.project_id)}
-                          />
-                        )}
-                      </Show>
-                      <ChangesCard
-                        sessionId={sessionId}
-                        making={state.standIn(sessionId)}
-                        session={sessionNamed(sessionId)}
-                        turns={turns()}
-                        onOpen={(path) => state.openDiff(sessionId, path)}
-                        onOpenGithub={(link) => openGithubLink(link, sessionNamed(sessionId)?.project_id)}
-                      />
-                    </>
-                  );
-                }}
+                {() => (
+                  <>
+                    <Show when={claudePages}>
+                      {(claude) => (
+                        <ClaudePreview claude={claude()} pages={pages} onOpen={(id) => state.selectTab({ kind: "page", id })} />
+                      )}
+                    </Show>
+                    <Show when={chatStore()} keyed>
+                      {(store) => <PanelCards store={store} />}
+                    </Show>
+                  </>
+                )}
               </RightPanel>
             </Show>
           </div>
