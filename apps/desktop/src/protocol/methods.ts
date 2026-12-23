@@ -49,6 +49,7 @@ import type { GithubPage } from "./GithubPage";
 import type { GithubPrPreviewParams } from "./GithubPrPreviewParams";
 import type { GithubProjectParams } from "./GithubProjectParams";
 import type { GithubPull } from "./GithubPull";
+import type { GithubPullChecks } from "./GithubPullChecks";
 import type { GithubSetStateParams } from "./GithubSetStateParams";
 import type { GithubStatus } from "./GithubStatus";
 import type { GithubSummary } from "./GithubSummary";
@@ -201,6 +202,7 @@ export interface Methods {
   "github.list": { params: GithubListParams; result: GithubPage };
   "github.issue": { params: GithubItemParams; result: GithubIssue };
   "github.pull": { params: GithubItemParams; result: GithubPull };
+  "github.pull_checks": { params: GithubItemParams; result: GithubPullChecks };
   "github.pull_files": { params: GithubItemParams; result: Array<FileDiff> };
   "github.summary": { params: GithubSummaryParams; result: GithubSummary };
   "github.create_issue": { params: GithubCreateIssueParams; result: GithubLink };

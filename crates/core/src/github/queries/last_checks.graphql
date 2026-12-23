@@ -1,0 +1,28 @@
+fragment LastChecks on PullRequest {
+  lastCommit: commits(last: 1) {
+    nodes {
+      commit {
+        statusCheckRollup {
+          contexts(first: 100) {
+            checkRunCountsByState { state count }
+            statusContextCountsByState { state count }
+            pageInfo { hasNextPage }
+            nodes {
+              __typename
+              ... on CheckRun {
+                name
+                status
+                conclusion
+                startedAt
+                completedAt
+                detailsUrl
+                checkSuite { workflowRun { workflow { name } } }
+              }
+              ... on StatusContext { context state createdAt targetUrl }
+            }
+          }
+        }
+      }
+    }
+  }
+}

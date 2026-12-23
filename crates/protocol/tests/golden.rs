@@ -620,6 +620,7 @@ fn method_names_are_unique_and_match_the_table() {
         "github.list",
         "github.issue",
         "github.pull",
+        "github.pull_checks",
         "github.pull_files",
         "github.summary",
         "github.create_issue",

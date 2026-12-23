@@ -1707,6 +1707,87 @@ async fn an_issue_and_a_pull_are_kept_and_fresh_answers_replace_them() {
 }
 
 #[tokio::test]
+async fn pull_checks_are_asked_alone() {
+    let gh = FakeGh::new();
+    let answer = json!({ "data": { "repository": { "pullRequest": { "lastCommit": { "nodes": [
+        { "commit": { "statusCheckRollup": { "contexts": {
+            "checkRunCountsByState": [
+                { "state": "SUCCESS", "count": 1 },
+                { "state": "IN_PROGRESS", "count": 1 },
+            ],
+            "statusContextCountsByState": [],
+            "pageInfo": { "hasNextPage": false },
+            "nodes": [
+                {
+                    "__typename": "CheckRun",
+                    "name": "lint",
+                    "status": "COMPLETED",
+                    "conclusion": "SUCCESS",
+                    "startedAt": "2026-12-01T10:00:00Z",
+                    "completedAt": "2026-12-01T10:01:00Z",
+                },
+                {
+                    "__typename": "CheckRun",
+                    "name": "test",
+                    "status": "IN_PROGRESS",
+                    "startedAt": "2026-12-01T10:00:00Z",
+                },
+            ],
+        } } } },
+    ] } } } } });
+    gh.reply("query PullChecks(", answer.to_string());
+    let mut core = TestCore::start(gh.clone()).await;
+    let project = core.github_project().await;
+    let params = GithubItemParams {
+        project_id: project.id.clone(),
+        number: 7,
+        cached: None,
+    };
+
+    let answer = core
+        .client
+        .call::<GithubPullChecksGet>(params.clone())
+        .await
+        .unwrap();
+    assert_eq!(gh.calls().len(), 1);
+    assert_eq!(
+        answer.summary,
+        Some(ChecksSummary {
+            state: CheckState::Pending,
+            passed: 1,
+            failed: 0,
+            pending: 1
+        })
+    );
+    let checks: Vec<_> = answer
+        .checks
+        .iter()
+        .map(|check| {
+            (
+                check.name.as_str(),
+                check.state,
+                check.completed_ms.is_some(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        checks,
+        [
+            ("lint", CheckState::Success, true),
+            ("test", CheckState::Pending, false),
+        ]
+    );
+
+    let none = json!({ "data": { "repository": { "pullRequest": null } } });
+    gh.reply("query PullChecks(", none.to_string());
+    assert_code(
+        core.client.call::<GithubPullChecksGet>(params).await,
+        ErrorCode::NotFound,
+    );
+    core.stop().await;
+}
+
+#[tokio::test]
 async fn gh_missing_reports_missing() {
     let gh = FakeGh::new();
     gh.fail("", GhError::Missing);

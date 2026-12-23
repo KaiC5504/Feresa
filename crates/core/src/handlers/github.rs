@@ -2,9 +2,9 @@ use feresa_protocol::{
     Empty, FileDiff, GithubComment, GithubCommentParams, GithubCounts, GithubCreateIssueParams,
     GithubCreatePrParams, GithubImageParams, GithubIssue, GithubItemParams, GithubLink,
     GithubListParams, GithubMeta, GithubPage, GithubPrPreviewParams, GithubProjectParams,
-    GithubPull, GithubSetStateParams, GithubStatus, GithubSummary, GithubSummaryParams,
-    GithubWriteIssueParams, GithubWriteIssueStopParams, ImageInput, PrPreview, RpcError,
-    WrittenIssue,
+    GithubPull, GithubPullChecks, GithubSetStateParams, GithubStatus, GithubSummary,
+    GithubSummaryParams, GithubWriteIssueParams, GithubWriteIssueStopParams, ImageInput, PrPreview,
+    RpcError, WrittenIssue,
 };
 
 use crate::router::Ctx;
@@ -35,6 +35,13 @@ pub(super) async fn issue(ctx: Ctx, params: GithubItemParams) -> Result<GithubIs
 
 pub(super) async fn pull(ctx: Ctx, params: GithubItemParams) -> Result<GithubPull, RpcError> {
     github::pull(&ctx.core, &params).await
+}
+
+pub(super) async fn pull_checks(
+    ctx: Ctx,
+    params: GithubItemParams,
+) -> Result<GithubPullChecks, RpcError> {
+    github::pull_checks(&ctx.core, &params).await
 }
 
 pub(super) async fn pull_files(
