@@ -48,6 +48,22 @@ test("moving_inside_the_element_keeps_the_box", () => {
   expect(tip().hidden).toBe(false);
 });
 
+test("a_title_set_again_while_hovered_stays_out_of_the_system_box", async () => {
+  over("inner");
+  vi.advanceTimersByTime(500);
+  row.setAttribute("title", "cargo test --workspace");
+  await Promise.resolve();
+  expect(row.hasAttribute("title")).toBe(false);
+  expect(tip().textContent).toBe("cargo test --workspace");
+  row.setAttribute("title", "cargo build");
+  await Promise.resolve();
+  expect(row.hasAttribute("title")).toBe(false);
+  expect(tip().textContent).toBe("cargo build");
+  out("inner", "plain");
+  expect(tip().hidden).toBe(true);
+  expect(row.getAttribute("title")).toBe("cargo build");
+});
+
 test("a_click_closes_the_box", () => {
   over("inner");
   vi.advanceTimersByTime(500);
