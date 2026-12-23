@@ -641,11 +641,17 @@ async fn only_attached_connections_get_output() {
     attached.drain(Duration::from_millis(300)).await;
     let seen = attached.output[&terminal.id].len();
     attached.type_line(&terminal.id, "'second' + '-line'").await;
-    attached.drain(Duration::from_secs(2)).await;
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let attach = other.attach(&terminal.id).await;
+        if plain(&attach.scrollback).contains("second-line") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{:?}", attach.scrollback);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    attached.drain(Duration::from_millis(300)).await;
     assert_eq!(attached.output[&terminal.id].len(), seen);
-
-    let attach = other.attach(&terminal.id).await;
-    assert!(plain(&attach.scrollback).contains("second-line"));
     core.stop().await;
 }
 
