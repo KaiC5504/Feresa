@@ -9,7 +9,14 @@ export default defineConfig({
     projects: [
       {
         extends: true,
-        test: { name: "unit", environment: "jsdom", pool: "vmThreads", include: ["{src,electron}/**/*.test.{ts,tsx}"] },
+        test: {
+          name: "unit",
+          environment: "jsdom",
+          pool: "vmThreads",
+          include: ["{src,electron}/**/*.test.{ts,tsx}"],
+          // Only for a test that hangs: a busy CI machine took over 5 s for ones that take a moment here.
+          testTimeout: 30_000,
+        },
       },
       {
         test: {
