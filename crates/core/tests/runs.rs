@@ -555,6 +555,13 @@ fn only(tasks: &DeviceTasks) -> Option<&DeviceTask> {
     tasks.devices.first()?.tasks.first()
 }
 
+/// All Git Bashes share the first one's `/tmp`, so one can miss it once another test's folder is gone.
+fn printed(task: &DeviceTask) -> Vec<&str> {
+    let of_bash = |it: &&str| it.starts_with("bash.exe: warning: could not find /tmp");
+    let lines = task.lines.iter().map(String::as_str);
+    lines.filter(|it| !of_bash(it)).collect()
+}
+
 /// Runs the command in a window of its own, as a session's Claude does.
 async fn in_background(
     pc: &Device,
@@ -582,8 +589,7 @@ async fn a_window_sees_a_command_until_some_time_after_it_ended() {
 
     let is_busy = |it: &DeviceTasks| {
         it.devices.first().is_some_and(|it| it.load.is_some())
-            && only(it)
-                .is_some_and(|it| it.progress.is_some_and(|it| it.unit == ProgressUnit::Tests))
+            && only(it).is_some_and(|it| printed(it).len() == 2)
     };
     let seen = tasks(&mut pc.client, is_busy).await;
     assert_eq!(seen.devices[0].name, "Laptop");
@@ -593,7 +599,7 @@ async fn a_window_sees_a_command_until_some_time_after_it_ended() {
         (task.command.as_str(), &task.state),
         (command, &DeviceTaskState::Running)
     );
-    assert_eq!(task.lines, ["running 3 tests", "test a ... ok"]);
+    assert_eq!(printed(task), ["running 3 tests", "test a ... ok"]);
     assert_eq!(task.progress.map(|it| (it.done, it.total)), Some((1, 3)));
     assert!(seen.helping.is_empty());
     let there = tasks(&mut laptop.client, |it| !it.helping.is_empty()).await;
@@ -623,7 +629,7 @@ async fn the_owner_stops_a_command_from_a_window() {
     let (mut pc, laptop, _reads, _network) = watched(Duration::from_secs(600)).await;
     let (_dir, repo) = project();
     let running = in_background(&pc, &repo, "echo begun; sleep 1000", None).await;
-    let begun = |it: &DeviceTasks| only(it).is_some_and(|it| it.lines == ["begun"]);
+    let begun = |it: &DeviceTasks| only(it).is_some_and(|it| printed(it) == ["begun"]);
     let task_id = only(&tasks(&mut pc.client, begun).await)
         .unwrap()
         .id
@@ -654,7 +660,7 @@ async fn a_command_waits_for_the_one_before_and_ends_with_the_window_that_sent_i
     let (mut pc, _laptop, _reads, _network) = watched(Duration::from_secs(600)).await;
     let (_dir, repo) = project();
     let first = in_background(&pc, &repo, "echo begun; sleep 1000", None).await;
-    let begun = |it: &DeviceTasks| only(it).is_some_and(|it| it.lines == ["begun"]);
+    let begun = |it: &DeviceTasks| only(it).is_some_and(|it| printed(it) == ["begun"]);
     tasks(&mut pc.client, begun).await;
     let second = in_background(&pc, &repo, "echo after", None).await;
     let states = |it: &DeviceTasks| -> Vec<DeviceTaskState> {
@@ -668,7 +674,7 @@ async fn a_command_waits_for_the_one_before_and_ends_with_the_window_that_sent_i
     assert_eq!(second.await.unwrap().unwrap().code, 0);
     let ended = [DeviceTaskState::Stopped, DeviceTaskState::Done];
     let seen = tasks(&mut pc.client, |it| states(it) == ended).await;
-    assert_eq!(seen.devices[0].tasks[1].lines, ["after"]);
+    assert_eq!(printed(&seen.devices[0].tasks[1]), ["after"]);
 }
 
 #[tokio::test]
@@ -678,7 +684,7 @@ async fn a_device_that_goes_quiet_is_not_shown_as_live() {
     let running = in_background(&pc, &repo, "echo begun; sleep 1000", None).await;
     let live = |it: &DeviceTasks| {
         it.devices.first().is_some_and(|it| it.load.is_some())
-            && only(it).is_some_and(|it| it.lines == ["begun"])
+            && only(it).is_some_and(|it| printed(it) == ["begun"])
     };
     tasks(&mut pc.client, live).await;
     let peer = |id: DeviceId| id.0.parse::<feresa_link::PeerId>().unwrap();

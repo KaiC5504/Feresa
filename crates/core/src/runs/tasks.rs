@@ -43,6 +43,8 @@ struct Entry {
     task: DeviceTask,
     printed: Printed,
     ended: Option<Instant>,
+    /// The windows were told that it ended.
+    end_told: bool,
     stop: Arc<Notify>,
 }
 
@@ -123,6 +125,7 @@ impl Tasks {
             },
             printed: Printed::default(),
             ended: None,
+            end_told: false,
             stop: stop.clone(),
         });
         self.changed.notify_one();
@@ -155,7 +158,7 @@ impl Tasks {
     /// one is due to go.
     fn publish(&self, kept_for: Duration) -> Option<Instant> {
         let mut state = self.state();
-        let gone = |it: &Entry| it.ended.is_some_and(|at| at.elapsed() >= kept_for);
+        let gone = |it: &Entry| it.end_told && it.ended.is_some_and(|at| at.elapsed() >= kept_for);
         state.tasks.retain(|it| !gone(it));
         let now = state.shown();
         if state.sent.as_ref() != Some(&now) {
@@ -163,6 +166,9 @@ impl Tasks {
                 conn.send::<OnDeviceTasks>(&now);
             }
             state.sent = Some(now);
+        }
+        for entry in &mut state.tasks {
+            entry.end_told = entry.ended.is_some();
         }
         let ended = state.tasks.iter().filter_map(|it| it.ended).min();
         ended.map(|at| at + kept_for)
