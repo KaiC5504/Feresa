@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use feresa_core::store::{sessions, threads};
 use feresa_core::updates::wire::{Entry, Offer, Said, system};
 use feresa_core::{CoreConfig, Stop, UpdateTimes};
 use feresa_link::memory::Network;
@@ -292,12 +293,9 @@ async fn the_newest_replaces_one_that_waits_there() {
     until("the first is there", || first.is_staged(&both.laptop)).await;
     second.stage(&both.pc);
     until("the second is there", || second.is_staged(&both.laptop)).await;
+    // The first may be going in at that moment.
     let window = both.laptop.data_dir().join("window");
-    until("the first one's window is gone", || {
-        !window.join("w2000").exists()
-    })
-    .await;
-    assert!(window.join("w1000").join("whole").is_file());
+    assert!(window.join("w2000").join("whole").is_file());
 }
 
 #[tokio::test]
@@ -343,7 +341,7 @@ const OTHER: u32 = LINK_VERSION + 1;
 impl Offered {
     async fn start(installed: Option<&Made>) -> Offered {
         let network = Network::new();
-        let (install, mut core) = device(&network, DeviceKind::Desktop, installed, plenty).await;
+        let (install, mut core) = device(&network, DeviceKind::Laptop, installed, plenty).await;
         // Its name is what `Played` expects of a core.
         core.client.rename(None, "PC").await.unwrap();
         let sender = Played::paired(&network, &mut core, hello("Laptop")).await;
@@ -450,7 +448,7 @@ async fn a_pc_offers_to_a_laptop_of_another_link_version() {
 
 #[tokio::test]
 async fn one_that_is_cut_off_or_changed_on_the_way_leaves_nothing() {
-    let offered = Offered::start(None).await;
+    let mut offered = Offered::start(None).await;
     let new = made(2000, "new");
     let first = new.content("programs/feresa.exe").to_owned();
 
@@ -458,6 +456,8 @@ async fn one_that_is_cut_off_or_changed_on_the_way_leaves_nothing() {
     assert_eq!(wanted(said).len(), new.files.len());
     stream.send.write_all(&first).await.unwrap();
     stream.send.write_all(b"half of").await.unwrap();
+    let work = offered.core.client.call::<CoreAtWork>(Empty {}).await;
+    assert!(work.unwrap().arriving);
     let incoming = offered.core.data_dir().join("update.incoming");
     until("some of it is there", || {
         incoming.join("programs").join(PROGRAMS[1]).exists()
@@ -471,9 +471,7 @@ async fn one_that_is_cut_off_or_changed_on_the_way_leaves_nothing() {
     })
     .await;
     offered.network.heal(peer(&id), own);
-    let mut core = offered.core;
-    core.client.until_online(true).await;
-    let offered = Offered { core, ..offered };
+    offered.core.client.until_online(true).await;
 
     let (said, mut stream) = offered.offer(&new.offer()).await;
     wanted(said);
@@ -483,6 +481,90 @@ async fn one_that_is_cut_off_or_changed_on_the_way_leaves_nothing() {
     let why = why_not(heard(&mut stream).await);
     assert_eq!(why, "What was sent arrived damaged.");
     assert_eq!(leftovers(&offered.core), Vec::<PathBuf>::new());
+}
+
+#[tokio::test]
+async fn one_put_in_on_the_pc_while_it_is_sent_goes_on_from_there() {
+    let network = Network::new();
+    let old = made(1000, "old");
+    let (install, mut pc) = device(&network, DeviceKind::Desktop, Some(&old), plenty).await;
+    let new = made(2000, "new");
+    new.stage(&pc);
+    let mut laptop = Played::paired(&network, &mut pc, hello("Laptop")).await;
+    let mut greeting = hello("Laptop");
+    greeting["built_ms"] = json!(500);
+    let greeting = json!({"ask": {"hello": greeting}});
+    laptop.ask(&pc, OTHER, greeting).await;
+    let offered = |asked: &Value| asked["said"]["update"]["manifest"]["built_ms"] == 2000;
+    let mut stream = loop {
+        let (asked, stream) = laptop.asked().await;
+        if offered(&asked) {
+            break stream;
+        }
+    };
+
+    new.write_programs(install.path(), "feresa-build.json");
+    std::fs::remove_dir_all(pc.data_dir().join("update")).unwrap();
+    let want = json!({"want": {"files": ["programs/feresa.exe"]}});
+    reply(&mut stream, OTHER, want).await;
+    let mut stream = loop {
+        let (asked, stream) = laptop.asked().await;
+        if offered(&asked) {
+            break stream;
+        }
+    };
+    let work = AtWork::default();
+    let waits = json!({"waits": {"built_ms": 2000, "work": work}});
+    reply(&mut stream, OTHER, waits).await;
+    pc.client.until(waits_idle(2000)).await;
+    let failed = |(_, data): &(String, Value)| {
+        let state = &data["devices"][0]["update"]["state"];
+        state["type"] == "failed"
+    };
+    assert!(!pc.client.heard.iter().any(failed));
+}
+
+#[tokio::test]
+async fn a_chat_that_works_or_waits_for_an_answer_counts_as_work() {
+    let network = Network::new();
+    let (_install, mut laptop) = device(&network, DeviceKind::Laptop, None, plenty).await;
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().to_str().unwrap().to_owned();
+    let added = laptop.client.call::<ProjectAdd>(ProjectAddParams { path });
+    let project = added.await.unwrap().id;
+    let store = &laptop.core().store;
+    let session = store
+        .call(move |db| {
+            let place = sessions::Place::Folder { branch: None };
+            Ok(sessions::create(db, &project, None, place)?.unwrap())
+        })
+        .await
+        .unwrap();
+    let thread = laptop
+        .client
+        .call::<ThreadCreate>(ThreadCreateParams {
+            session_id: session.id,
+            agent: AgentKind::Claude,
+        })
+        .await
+        .unwrap()
+        .id;
+    for (status, agents) in [
+        (ThreadStatus::Idle, 0),
+        (ThreadStatus::Running, 1),
+        (ThreadStatus::NeedsAnswer, 1),
+        (ThreadStatus::NeedsApproval, 1),
+        (ThreadStatus::Idle, 0),
+    ] {
+        let id = thread.clone();
+        let store = &laptop.core().store;
+        store
+            .call(move |db| threads::set_status(db, &id, status).map(drop))
+            .await
+            .unwrap();
+        let work = laptop.client.call::<CoreAtWork>(Empty {}).await.unwrap();
+        assert_eq!(work.agents, agents, "{status:?}");
+    }
 }
 
 #[tokio::test]

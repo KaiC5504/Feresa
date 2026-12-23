@@ -68,6 +68,7 @@ pub(crate) async fn at_work(core: &Core) -> anyhow::Result<AtWork> {
         agents,
         moves,
         commands: core.runs.tasks.under_way(),
+        arriving: core.updates.receiving.try_lock().is_err(),
     })
 }
 
@@ -106,8 +107,10 @@ pub(crate) async fn keep_sending(core: Arc<Core>) {
                         }
                     },
                 };
-                read = Some((found.clone(), build.clone()));
-                send::offer(&core, &to, &build).await;
+                // One that changed on the disk is looked at anew.
+                read = send::offer(&core, &to, &build)
+                    .await
+                    .then(|| (found.clone(), build));
             }
         }
         tokio::select! {

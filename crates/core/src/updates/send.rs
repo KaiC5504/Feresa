@@ -18,14 +18,19 @@ use crate::moves::wire::{self, NotSent, Opening, STANDSTILL};
 /// How often the windows hear how much is sent.
 const TOLD_EVERY: Duration = Duration::from_millis(500);
 
-pub(super) async fn offer(core: &Arc<Core>, to: &DeviceId, build: &Build) {
+/// `false` when the build is not all there any more, as it is once it was put in here.
+pub(super) async fn offer(core: &Arc<Core>, to: &DeviceId, build: &Build) -> bool {
     let state = match offering(core, to, build).await {
-        Ok(Said::Has { built_ms }) => return versions::has(core, to, built_ms).await,
+        Ok(Said::Has { built_ms }) => {
+            versions::has(core, to, built_ms).await;
+            return true;
+        }
         Ok(Said::Waits { work, .. }) => DeviceUpdateState::Waiting { work },
         Ok(Said::Refused(why)) => DeviceUpdateState::Failed {
             why: wire::one_line(&why),
         },
         Ok(Said::Working | Said::Want { .. }) => unreachable!("neither is an end"),
+        Err(err) if err.kind() == ErrorKind::NotFound => return false,
         Err(err) => {
             tracing::warn!("a new version did not reach another device: {err}");
             DeviceUpdateState::Failed {
@@ -34,6 +39,7 @@ pub(super) async fn offer(core: &Arc<Core>, to: &DeviceId, build: &Build) {
         }
     };
     versions::on_its_way(core, to, build.built_ms(), state).await;
+    true
 }
 
 /// The last thing the device says about it.
@@ -60,7 +66,7 @@ async fn heard(stream: &mut Stream) -> io::Result<Said> {
     timeout(STANDSTILL, wire::read_any(stream)).await?
 }
 
-/// `None` once all is on its way, and otherwise why it is not.
+/// `None` once all is on its way, and otherwise why it is not. `NotFound` is a file missing here.
 async fn send_all(
     core: &Arc<Core>,
     to: &DeviceId,
@@ -98,9 +104,8 @@ async fn send_all(
     match done {
         Ok(()) => Ok(None),
         Err(NotSent::Unread(err)) => {
-            tracing::error!("cannot read a file of the new version: {err}");
-            let why = "A file of it could not be read on this device.";
-            Ok(Some(Said::Refused(why.into())))
+            tracing::warn!("cannot read a file of the new version: {err}");
+            Err(ErrorKind::NotFound.into())
         }
         // One that gives up says why before it stops reading.
         Err(NotSent::Stopped(err)) => loop {

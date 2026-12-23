@@ -15,4 +15,8 @@ moves: number,
 /**
  * Commands run for another device, or by one for this device.
  */
-commands: number, };
+commands: number, 
+/**
+ * A newer version is being taken in, which a new core would cut off.
+ */
+arriving: boolean, };

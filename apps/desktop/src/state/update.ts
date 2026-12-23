@@ -39,6 +39,8 @@ const LOOK_EVERY_MS = 500;
 const QUIET_EVERY_MS = 2_000;
 /** How long an update waits for a page before it offers its button. */
 const PAGE_WAIT_MS = 10 * 60_000;
+/** How long after a sent version could not be put in place it is tried again. */
+const AGAIN_MS = 10 * 60_000;
 /** How long the pages get to save their sign-ins and scroll positions. */
 const SETTLE_MS = 3_000;
 
@@ -299,8 +301,8 @@ export function createUpdater(
     if (!build.with_core) return true;
     if (conn.state() !== "open" || moving().length > 0) return false;
     try {
-      const { agents, moves, commands } = await conn.request("core.at_work", {});
-      return agents + moves + commands === 0 && (build.seamless || (await running()) === "");
+      const { agents, moves, commands, arriving } = await conn.request("core.at_work", {});
+      return agents + moves + commands === 0 && !arriving && (build.seamless || (await running()) === "");
     } catch {
       return false;
     }
@@ -321,7 +323,7 @@ export function createUpdater(
       const offered = ready();
       if (applying || offered === undefined || !waiting() || !disturbsNothing()) return;
       if (offered.built_ms !== found.built_ms || !covers(found, offered)) return;
-      void attempt("Feresa could not update itself.", async () => {
+      const putIn = async () => {
         try {
           // The swap checks files and backs up the data, long enough for something to start.
           await once(() => apply(offered, true, async () => costsSomething() || !(await stopsNothing(offered))));
@@ -329,6 +331,12 @@ export function createUpdater(
           setFailedBuild(offered.built_ms);
           throw error;
         }
+      };
+      if (offered.sent_from === undefined) return void attempt("Feresa could not update itself.", putIn);
+      // Nobody may be there to dismiss a notice, which would hold back the next version too.
+      void putIn().catch((error: unknown) => {
+        console.warn("the version another device sent did not go in", error);
+        if (error instanceof NotSwapped) setTimeout(() => setFailedBuild(undefined), AGAIN_MS);
       });
     }, LOOK_EVERY_MS);
     onCleanup(() => clearInterval(timer));
@@ -345,7 +353,7 @@ export function createUpdater(
         return await apply(now, failedBuild() === undefined, () => now.with_core && now.seamless && !agreed && breaksMove());
       } catch (error) {
         // While a page holds it no automatic try follows, whose failure would lead to the plain relaunch.
-        if (!offered.with_core && held()) setFailedBuild(now.built_ms);
+        if (goesInByItself(offered) && held()) setFailedBuild(now.built_ms);
         throw error;
       }
     });

@@ -47,7 +47,7 @@ describe("devices", () => {
       await settle();
       return document.querySelector(".device-update")!.textContent;
     };
-    const idle = { agents: 0, moves: 0, commands: 0 };
+    const idle = { agents: 0, moves: 0, commands: 0, arriving: false };
     expect(await told({ type: "off" }, false)).toBe("Gets the version of today, 00:42 once it is on.");
     expect(await told({ type: "sending", sent: 118_000_000, total: 236_000_000 })).toBe(
       "Getting the version of today, 00:42, 118 of 236 MB",

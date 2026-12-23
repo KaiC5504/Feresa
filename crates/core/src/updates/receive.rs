@@ -7,15 +7,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use feresa_link::Stream;
-use feresa_protocol::{DeviceId, PROTOCOL_VERSION};
+use feresa_protocol::{DeviceId, DeviceKind, PROTOCOL_VERSION};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::time::timeout;
 
 use super::at_work;
 use super::build::{
-    MANIFEST, Manifest, PROGRAMS, WHOLE, WINDOW, installed, installed_ms, staged, update_dir,
-    windows,
+    MANIFEST, Manifest, PROGRAMS, WHOLE, WINDOW, installed_ms, staged, update_dir, windows,
 };
 use super::wire::{Entry, Offer, Said, system};
 use crate::Core;
@@ -50,7 +49,9 @@ async fn taking(
     stream: &mut Stream,
 ) -> Result<Said, String> {
     let install_dir = core.config.install_dir.clone();
-    let install_dir = install_dir.ok_or("It takes no versions from other devices.")?;
+    let install_dir = install_dir
+        .filter(|_| core.config.device_kind == DeviceKind::Laptop)
+        .ok_or("Only a laptop takes in versions from other devices.")?;
     let data_dir = core.config.data_dir.clone();
     let coming = Coming::of(offer, from)?;
 
@@ -71,7 +72,7 @@ async fn taking(
     {
         return Err("It was built from older code than the one that runs there.".into());
     }
-    let Ok(_only) = core.updates.receiving.try_lock() else {
+    let Ok(only) = core.updates.receiving.try_lock() else {
         return Err("Another version is arriving there.".into());
     };
 
@@ -103,12 +104,13 @@ async fn taking(
 
     let built_ms = coming.manifest.built_ms;
     let staging = tokio::task::spawn_blocking(move || {
-        let staged = coming.stage(&incoming.0, &data_dir, &install_dir);
+        let staged = coming.stage(&incoming.0, &data_dir);
         drop(incoming);
         staged
     });
     let staged = wire::while_working(stream, staging).await.map_err(broke)?;
     staged.map_err(not_saved)?;
+    drop(only);
     tracing::info!(built_ms, "staged a version from {from}");
     waits(core, built_ms).await
 }
@@ -238,10 +240,10 @@ impl Coming {
     }
 
     /// Moves what is put together in `from` to where the window looks for it. The manifest goes
-    /// last, and without it nothing is offered.
-    fn stage(&self, from: &Path, data_dir: &Path, install_dir: &Path) -> anyhow::Result<()> {
+    /// last, and without it nothing is offered. The window of one that waited here until now stays:
+    /// that one may be going in, and the next that runs clears it away.
+    fn stage(&self, from: &Path, data_dir: &Path) -> anyhow::Result<()> {
         let update = update_dir(data_dir);
-        let before = staged(data_dir);
         if !self.window_is_here(data_dir) {
             let window = windows(data_dir).join(&self.manifest.window);
             if window.exists() {
@@ -262,28 +264,7 @@ impl Coming {
         let unfinished = update.join(format!("{MANIFEST}.tmp"));
         fs::write(&unfinished, serde_json::to_vec_pretty(&self.raw)?)?;
         rename(&unfinished, &manifest)?;
-        if let Some(before) = before {
-            self.remove_window_of(&before.manifest, data_dir, install_dir);
-        }
         Ok(())
-    }
-
-    /// Deletes the window of a version that never went in. Only where the installed one is known
-    /// to have another window, as that one is what Feresa starts next.
-    fn remove_window_of(&self, before: &Manifest, data_dir: &Path, install_dir: &Path) {
-        let Some(installed) = installed(install_dir) else {
-            return;
-        };
-        let needed = [&installed.manifest.window, &self.manifest.window];
-        if needed.contains(&&before.window) || !is_plain_name(&before.window) {
-            return;
-        }
-        let window = windows(data_dir).join(&before.window);
-        // The window's program clears away folders of that name too, should one stay.
-        let going = windows(data_dir).join(format!("{}.old", before.window));
-        if fs::rename(&window, &going).is_ok() {
-            let _ = fs::remove_dir_all(going);
-        }
     }
 }
 

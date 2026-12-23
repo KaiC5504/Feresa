@@ -67,7 +67,7 @@ function show(
   });
   if (rolledBack) Object.assign(conn, { rolledBack: () => true });
   const steps: string[] = [];
-  const work = { agents: sessions.filter((s) => s.status === "running").length, moves: 0, commands: 0 };
+  const work = { agents: sessions.filter((s) => s.status === "running").length, moves: 0, commands: 0, arriving: false };
   const request = conn.request.bind(conn);
   conn.request = async (method, params) => {
     if (method === "core.at_work") return { ...work } as Awaited<ReturnType<typeof conn.request<typeof method>>>;
@@ -1044,6 +1044,31 @@ describe("an update with pages open", () => {
     onSwap(updates, () => (work.agents = 1));
     await vi.advanceTimersByTimeAsync(20_000);
     expect(steps).toEqual(["settled", "swap with core", "undo"]);
+  });
+
+  it("a_sent_one_waits_while_the_next_one_arrives", async () => {
+    const { steps, work } = show(sent, { sessions: [session("s2", "idle")] });
+    work.arriving = true;
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(steps).toEqual(["settled"]);
+  });
+
+  it("a_sent_one_that_fails_holds_back_neither_the_next_nor_another_try", async () => {
+    const { view, steps, updates, stage } = show(sent, { sessions: [session("s2", "idle")] });
+    const swap = updates.swapUpdate;
+    const failing = vi.fn(async () => Promise.reject(new Error("The staged build is still being written.")));
+    updates.swapUpdate = failing;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(failing).toHaveBeenCalledTimes(1);
+    expect(view.queryByRole("alert")).toBeNull();
+    view.getByText("Update ready");
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(failing).toHaveBeenCalledTimes(2);
+
+    updates.swapUpdate = swap;
+    stage({ ...sent, built_ms: 2 });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(steps).toEqual(["settled", "swap with core", "handover", "take over"]);
   });
 
   const REFUSED = "The update changed since it was offered. Look at it again, then update.";

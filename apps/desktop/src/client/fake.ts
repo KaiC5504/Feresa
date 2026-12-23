@@ -596,6 +596,7 @@ export function createFakeConnection(seed: {
       agents: sessions.filter((s) => s.place === undefined && (s.status === "running" || s.status === "needs_you")).length,
       moves: 0,
       commands: deviceTasks.helping.length,
+      arriving: false,
     }),
     "thread.mark_read": ({ thread_id }) => {
       const found = threads.find((t) => t.id === thread_id);

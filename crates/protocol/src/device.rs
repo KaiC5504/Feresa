@@ -76,12 +76,9 @@ pub struct AtWork {
     /// Commands run for another device, or by one for this device.
     #[serde(default)]
     pub commands: u32,
-}
-
-impl AtWork {
-    pub fn is_idle(&self) -> bool {
-        *self == Self::default()
-    }
+    /// A newer version is being taken in, which a new core would cut off.
+    #[serde(default)]
+    pub arriving: bool,
 }
 
 /// A device on the network that has Pair a device open too.
