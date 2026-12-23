@@ -31,6 +31,7 @@ import {
   helperFile,
   installDev,
   launch,
+  leave,
   processes,
   refuseBesideFeresaDev,
   running,
@@ -59,7 +60,7 @@ let browser;
 async function startWithStaged(window, change) {
   const pids = [window, coreFile(layout).pid, helperFile(layout).pid];
   const core = await Core.open(layout);
-  await browser.close().catch(() => {});
+  leave(browser);
   process.kill(window);
   await core.request("core.shutdown", {});
   await until("Feresa to quit", 30_000, async () => pids.every((pid) => !running(pid)));
@@ -70,7 +71,7 @@ async function startWithStaged(window, change) {
 /** The window that took over, with its page, once `old` has gone. */
 async function nextWindow(old) {
   await until("the old window to exit", 30_000, async () => !running(old));
-  await browser?.close().catch(() => {});
+  leave(browser);
   const attached = await attach(layout);
   browser = attached.browser;
   const next = windowOf(layout);
@@ -103,7 +104,7 @@ try {
     return gone;
   });
   if (offered) throw new Error("a window-only update showed Update ready instead of putting itself in");
-  await browser.close().catch(() => {});
+  leave(browser);
   ({ browser, page } = await attach(layout));
   const second = windowOf(layout);
   started.add(second.pid);
@@ -145,7 +146,7 @@ try {
   await until("the old core to exit", 30_000, async () => !running(firstCore));
   const snapshots = existsSync(backupDir) ? readdirSync(backupDir).filter((f) => /^feresa-\d{8}-\d{6}Z\.db$/.test(f)) : [];
   if (snapshots.length === 0) throw new Error("the core update made no backup of the data");
-  await browser.close().catch(() => {});
+  leave(browser);
   ({ browser, page } = await attach(layout));
   const third = windowOf(layout);
   started.add(third.pid);
@@ -189,7 +190,7 @@ try {
   failed = true;
   console.error(`[update-e2e] FAILED: ${error.message}`);
 } finally {
-  await browser?.close().catch(() => {});
+  leave(browser);
   await cleanUp(layout);
   process.exit(failed ? 1 : 0);
 }

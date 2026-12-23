@@ -3,11 +3,23 @@
 //
 //   node tools/electron/place.mjs <packed folder> <name> <data folder>
 
+import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 
 /** Written last; a folder without it is not used. */
 const WHOLE = "whole";
+
+/** The name of a packed window, which changes with anything in it. */
+export function nameOf(folder) {
+  const all = createHash("sha256");
+  const files = readdirSync(folder, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile());
+  for (const path of files.map((entry) => join(entry.parentPath, entry.name)).sort()) {
+    all.update(relative(folder, path).split(sep).join("/"));
+    all.update(createHash("sha256").update(readFileSync(path)).digest());
+  }
+  return all.digest("hex").slice(0, 16);
+}
 
 export function placeWindow(from, name, dataDir) {
   const all = join(dataDir, "window");

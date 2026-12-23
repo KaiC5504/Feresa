@@ -41,6 +41,7 @@ import {
   helperFile,
   installDev,
   launch,
+  leave,
   ps,
   refuseBesideFeresaDev,
   running,
@@ -311,6 +312,7 @@ function keepLogs(run, name) {
   const logs = join(tmpdir(), `feresa-helper-e2e-${name}-logs`);
   rmSync(logs, { recursive: true, force: true });
   if (existsSync(join(run.layout.dataDir, "logs"))) cpSync(join(run.layout.dataDir, "logs"), logs, { recursive: true });
+  if (existsSync(join(run.layout.scratch, "window.log"))) cpSync(join(run.layout.scratch, "window.log"), join(logs, "window.log"));
   return logs;
 }
 
@@ -351,27 +353,30 @@ async function updateRun(built) {
     let oldTimes = [];
     let oldLast = lastBefore;
     let dialog = false;
-    await until("the old window to go", 60_000, async () => {
-      if (!alive(run.window)) return (oldGone = Date.now());
-      const [times, shown, dialogs] = await answered(
-        Promise.all([shownAt(old), lastShown(old), old.getByRole("dialog").count()]),
-        [oldTimes, oldLast, 0],
-      );
-      [oldTimes, oldLast] = [times, shown];
-      dialog ||= dialogs > 0;
-      return undefined;
-    }, 50);
+    void (async () => {
+      while (oldGone === undefined) {
+        const [times, shown, dialogs] = await answered(
+          Promise.all([shownAt(old), lastShown(old), old.getByRole("dialog").count()]),
+          [oldTimes, oldLast, 0],
+        );
+        [oldTimes, oldLast] = [times, shown];
+        dialog ||= dialogs > 0;
+        await sleep(50);
+      }
+    })();
+    // Apart from what the page is asked, which takes long to fail once the window is gone.
+    await until("the old window to go", 60_000, async () => (alive(run.window) ? undefined : (oldGone = Date.now())), 20);
     if (dialog) fail("a seamless update showed a dialog");
-    const sent = await gapSent;
-    log(`update: no dialog${sent ? ", a message sent in the old window right after the click" : ""}`);
-    await run.browser.close().catch(() => {});
-    ({ browser: run.browser, page: run.page } = await attach(run.layout, null));
+    leave(run.browser);
+    ({ browser: run.browser, page: run.page } = await attach(run.layout, null, clickedAt));
     const began = await run.page.evaluate(() => performance.timeOrigin);
     log(`update: after the click the old window went at ${oldGone - clickedAt} ms, the new page began at ${Math.round(began - clickedAt)} ms`);
     const onScreen = oldTimes.filter((t) => t < oldGone);
     onScreen.push(await until("the next number", 30_000, async () => ((await lastShown(run.page)) > oldLast ? Date.now() : undefined), 50));
     const gap = longestPause(onScreen, clickedAt);
     log(`update: the numbers on screen stood still for at most ${gap} ms around the swap`);
+    const sent = await gapSent;
+    log(`update: no dialog${sent ? ", a message sent in the old window right after the click" : ""}`);
     // Looked for at once: it goes after 5 s in front, and the debugging connection counts as in front.
     const pill = run.page
       .getByRole("status")
@@ -390,7 +395,7 @@ async function updateRun(built) {
     throw error;
   } finally {
     keepLogs(run, "update");
-    await run.browser?.close().catch(() => {});
+    leave(run.browser);
     run.core?.close();
     await cleanUp(run.layout);
   }
@@ -437,7 +442,7 @@ async function crashRun(built) {
     log("restart: the dialog lists 1 agent working, 1 terminal");
     await until("the old core to exit", 60_000, async () => !running(restartBefore.core));
     await until("the old window to exit", 60_000, async () => !alive(run.window));
-    await run.browser.close().catch(() => {});
+    leave(run.browser);
     ({ browser: run.browser, page: run.page } = await attach(layout, null));
     const restarted = await reopen(layout, restartBefore.core);
     run.core.close();
@@ -476,7 +481,7 @@ async function crashRun(built) {
     await keepEvidence(run, "crash");
     throw error;
   } finally {
-    await run.browser?.close().catch(() => {});
+    leave(run.browser);
     run.core?.close();
     await cleanUp(layout);
   }
@@ -519,7 +524,7 @@ async function speedRun(built, helper) {
     if (helper) memory.helper = privateBytes(helperFile(layout).pid);
     return { times, memory };
   } finally {
-    await run.browser?.close().catch(() => {});
+    leave(run.browser);
     core.close();
     await cleanUp(layout);
   }

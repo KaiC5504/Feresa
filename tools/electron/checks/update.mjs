@@ -3,7 +3,7 @@
 
 import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { attach, chromium, cleanUp, clickUpdate, CORE, coreFile, DESKTOP, freePort, HELPER, helperFile, launch, processes, ps, running, scratchLayout, stamp, until } from "../../e2e-lib.mjs";
+import { chromium, cleanUp, clickUpdate, CORE, coreFile, DESKTOP, freePort, HELPER, helperFile, leave, processes, ps, running, scratchLayout, stamp, start, until } from "../../e2e-lib.mjs";
 import { fail, launcher, packed, release, target } from "../app.mjs";
 import { placeWindow } from "../place.mjs";
 
@@ -69,12 +69,16 @@ export default async function update(says) {
     for (const name of [DESKTOP, CORE, HELPER]) copyFileSync(join(release, name), join(install, name));
 
     const port = await freePort();
-    const env = { FERESA_DEBUG_PORT: "0", FERESA_CLAUDE_EXE: join(release, "feresa-fake-claude.exe"), FERESA_LINK_LOOPBACK: "1", FERESA_PHONE_NET: "off" };
+    const env = { WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`, FERESA_CLAUDE_EXE: join(release, "feresa-fake-claude.exe"), FERESA_LINK_LOOPBACK: "1", FERESA_PHONE_NET: "off" };
     // A build staged before the start is judged as soon as the page has its core, not at the next minute.
     stage(layout, builds[0], exes[0], true);
-    const before = launch(layout, port, env);
+    const before = start(layout, env);
     let page;
-    ({ browser, page } = await attach(port));
+    browser = await until("today's window", 60_000, () => chromium.connectOverCDP(`http://127.0.0.1:${port}`));
+    page = await until("its page", 30_000, async () =>
+      browser.contexts().flatMap((context) => context.pages()).find((one) => one.url().startsWith("http://tauri.localhost")),
+    );
+    await page.getByText("Add a project to start").first().waitFor({ timeout: 30_000 });
     started.add(coreFile(layout).pid);
     started.add(helperFile(layout).pid);
     const helper = helperFile(layout).pid;
@@ -95,7 +99,7 @@ export default async function update(says) {
 
     let since = await clickUpdate(page);
     await until("today's window to go", 60_000, async () => !running(before.pid));
-    await browser.close().catch(() => {});
+    leave(browser);
     ({ browser, page } = await electronPage(layout, since));
     await page.getByText("Add a project to start").first().waitFor({ timeout: 30_000 });
     const first = windowOf(layout, "first") ?? fail("the new window does not run from its folder");
@@ -119,7 +123,7 @@ export default async function update(says) {
     says("today's window updates to this one, which has its settings and drafts, and the helper with the agents stays");
 
     const core = coreFile(layout).pid;
-    await browser.close();
+    leave(browser);
     since = Date.now();
     stage(layout, builds[1], exes[1], false);
     await until("the next window to take over by itself", 100_000, async () => !running(first.pid));
@@ -132,7 +136,7 @@ export default async function update(says) {
     await until("the first window's files to go", 20_000, async () => !existsSync(join(dataDir, "window", "first")));
     says("a window alone updates by itself, with the settings, and the core goes on");
 
-    await browser.close();
+    leave(browser);
     since = Date.now();
     stage(layout, builds[2], exes[2], false);
     await until("the broken window's turn", 100_000, async () => !running(second.pid));
@@ -147,7 +151,7 @@ export default async function update(says) {
     const log = join(layout.scratch, "window.log");
     throw new Error(`${error.message}\n${existsSync(log) ? readFileSync(log, "utf8").slice(-2000) : ""}`);
   } finally {
-    await browser?.close().catch(() => {});
+    leave(browser);
     await cleanUp(layout);
   }
 }

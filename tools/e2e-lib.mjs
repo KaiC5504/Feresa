@@ -8,7 +8,7 @@ import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { placeWindow } from "./electron/place.mjs";
+import { nameOf, placeWindow } from "./electron/place.mjs";
 
 export const repo = resolve(import.meta.dirname, "..");
 const require = createRequire(join(repo, "apps/desktop/package.json"));
@@ -71,7 +71,7 @@ class Started {
 export async function until(what, ms, attempt, every = 250) {
   const deadline = Date.now() + ms;
   for (;;) {
-    const value = await attempt().catch(() => undefined);
+    const value = await Promise.resolve().then(attempt).catch(() => undefined);
     if (value !== undefined && value !== false) return value;
     if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
     await new Promise((r) => setTimeout(r, every));
@@ -83,6 +83,9 @@ export async function until(what, ms, attempt, every = 250) {
  * sockets too, so a question to a page that is gone would wait for ever.
  */
 export const answered = (question, fallback) => Promise.race([question.catch(() => fallback), sleep(2_000).then(() => fallback)]);
+
+/** Lets go of a page, without waiting: a window that is gone never says it closed. */
+export const leave = (browser) => void browser?.close().catch(() => {});
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -146,7 +149,9 @@ export function buildFakeClaude() {
 /** Copies the built programs from `built` into the scratch install folder, and their window beside the data; `helper: false` leaves the helper out. */
 export function installDev(layout, from, { helper = true } = {}) {
   const windows = join(from, "..", "window");
-  for (const name of readdirSync(windows)) placeWindow(join(windows, name), name, layout.dataDir);
+  // Beside a staged build there is one folder for each window; beside target\next's programs, the last one packed.
+  if (existsSync(join(windows, DESKTOP))) placeWindow(windows, nameOf(windows), layout.dataDir);
+  else for (const name of readdirSync(windows)) placeWindow(join(windows, name), name, layout.dataDir);
   mkdirSync(layout.install, { recursive: true });
   for (const name of [DESKTOP, CORE, HELPER]) {
     const built = join(from, name);
@@ -261,8 +266,8 @@ export const windowOf = ({ dataDir }) =>
     .filter(({ path }) => path.toLowerCase().startsWith(join(dataDir, "window").toLowerCase()))
     .sort((one, other) => one.created - other.created)[0];
 
-/** Starts the installed window on the scratch folders; what it says goes to `window.log`. */
-export async function launch(layout, env = {}) {
+/** Starts the installed `feresa.exe` on the scratch folders; what it says goes to `window.log`. */
+export function start(layout, env = {}) {
   const said = openSync(join(layout.scratch, "window.log"), "a");
   const app = spawn(join(layout.install, DESKTOP), [], {
     env: {
@@ -280,17 +285,23 @@ export async function launch(layout, env = {}) {
   });
   closeSync(said);
   layout.started.add(app.pid);
+  return app;
+}
+
+/** Starts Feresa and gives its window's process. */
+export async function launch(layout, env = {}) {
+  start(layout, env);
   const window = await until("the window", 30_000, async () => windowOf(layout));
   layout.started.add(window.pid);
   return window;
 }
 
-/** The app's page once it shows `ready`, which an empty data folder shows once the lists came back; `null` waits for nothing. */
-export async function attach(layout, ready = "Add a project to start") {
+/** The app's page once it shows `ready`, which an empty data folder shows once the lists came back; `null` waits for nothing. `since` is a time before the window began, when it is known. */
+export async function attach(layout, ready = "Add a project to start", since = undefined) {
   const file = join(layout.dataDir, "electron", "DevToolsActivePort");
   const browser = await until("the page's debugging port", 60_000, async () => {
     // The port of a window that is gone can still take a connection, and never answers.
-    if (statSync(file).mtimeMs < windowOf(layout).created) return undefined;
+    if (statSync(file).mtimeMs < (since ?? windowOf(layout).created)) return undefined;
     const at = `http://127.0.0.1:${readFileSync(file, "utf8").split("\n")[0]}`;
     const answer = await fetch(`${at}/json/version`, { signal: AbortSignal.timeout(1_000) });
     return answer.ok ? chromium.connectOverCDP(at) : undefined;

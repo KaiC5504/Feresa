@@ -4,12 +4,12 @@
 //   node tools/electron/pack.mjs <native module> <folder> [--dev]    prints the build's name
 
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { copyFileSync, cpSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { join, relative, sep } from "node:path";
+import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { repo } from "../e2e-lib.mjs";
+import { nameOf } from "./place.mjs";
 
 const desktop = join(repo, "apps", "desktop");
 const own = createRequire(join(desktop, "package.json"));
@@ -46,26 +46,17 @@ async function name(exe, product, version) {
 }
 
 /** What a program could do with Electron besides being Feresa, off. */
-async function harden(exe) {
+async function harden(exe, dev) {
   const { flipFuses, FuseV1Options: Fuse, FuseVersion } = await load("@electron/fuses");
   await flipFuses(exe, {
     version: FuseVersion.V1,
     [Fuse.RunAsNode]: false,
     [Fuse.EnableNodeOptionsEnvironmentVariable]: false,
-    [Fuse.EnableNodeCliInspectArguments]: false,
+    // The checks look into the main program with it.
+    [Fuse.EnableNodeCliInspectArguments]: dev,
     [Fuse.EnableCookieEncryption]: true,
     [Fuse.GrantFileProtocolExtraPrivileges]: false,
   });
-}
-
-function nameOf(folder) {
-  const all = createHash("sha256");
-  const files = readdirSync(folder, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile());
-  for (const path of files.map((entry) => join(entry.parentPath, entry.name)).sort()) {
-    all.update(relative(folder, path).split(sep).join("/"));
-    all.update(createHash("sha256").update(readFileSync(path)).digest());
-  }
-  return all.digest("hex").slice(0, 16);
 }
 
 /** Gives the name of the build, which changes with anything in it. */
@@ -81,7 +72,7 @@ export async function packWindow(native, folder, dev) {
   for (const file of readdirSync(join(folder, "locales"))) if (file !== "en-US.pak") rmSync(join(folder, "locales", file));
   const { version } = JSON.parse(readFileSync(join(desktop, "package.json"), "utf8"));
   await name(exe, dev ? "Feresa Dev" : "Feresa", version);
-  await harden(exe);
+  await harden(exe, dev);
   const app = join(folder, "resources", "app");
   cpSync(join(desktop, "dist-electron"), app, { recursive: true });
   cpSync(join(desktop, "dist"), join(app, "page"), { recursive: true });
