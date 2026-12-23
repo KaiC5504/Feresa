@@ -494,6 +494,9 @@ fn what_a_try_of_the_drive_left_behind_is_cleared_away() {
 #[cfg(windows)]
 fn saved_while_held(root: &Path, env: &'static str) -> std::thread::JoinHandle<()> {
     use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
+    };
 
     let mut held = File::options()
         .write(true)
@@ -502,7 +505,12 @@ fn saved_while_held(root: &Path, env: &'static str) -> std::thread::JoinHandle<(
         .unwrap();
     let first = root.join(".env");
     std::thread::spawn(move || {
+        // On a busy machine it could wait for its turn longer than an install keeps trying.
+        // SAFETY: the handle stands for this very thread and needs no closing.
+        unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
+        let from = std::time::Instant::now();
         while !fs::read_to_string(&first).is_ok_and(|text| text == env) {
+            assert!(from.elapsed().as_secs() < 60, "{env} never came");
             std::thread::sleep(PAUSE / 10);
         }
         std::thread::sleep(PAUSE * 3);
