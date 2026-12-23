@@ -5,6 +5,7 @@ import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, readdirSyn
 import { join } from "node:path";
 import { chromium, cleanUp, clickUpdate, CORE, coreFile, DESKTOP, freePort, HELPER, helperFile, leave, processes, ps, running, scratchLayout, stamp, start, until } from "../../e2e-lib.mjs";
 import { fail, launcher, packed, release, target } from "../app.mjs";
+import { look } from "../look.mjs";
 import { placeWindow } from "../place.mjs";
 
 const version = (core) => {
@@ -70,7 +71,7 @@ export default async function update(says) {
     for (const name of [DESKTOP, CORE, HELPER]) copyFileSync(join(release, name), join(install, name));
 
     const port = await freePort();
-    const env = { WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`, FERESA_CLAUDE_EXE: join(release, "feresa-fake-claude.exe"), FERESA_LINK_LOOPBACK: "1", FERESA_PHONE_NET: "off" };
+    const env = { WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`, FERESA_CLAUDE_EXE: join(release, "feresa-fake-claude.exe"), FERESA_LINK_LOOPBACK: "1", FERESA_PHONE_NET: "off", FERESA_TAKE_PLACE: "1" };
     // A build staged before the start is judged as soon as the page has its core, not at the next minute.
     stage(layout, builds[0], exes[0], true);
     const before = start(layout, env);
@@ -106,6 +107,11 @@ export default async function update(says) {
     const first = windowOf(layout, "first") ?? fail("the new window does not run from its folder");
     started.add(first.pid);
     started.add(coreFile(layout).pid);
+    const isUsable = async ({ pid }) => {
+      const seen = await look(page, pid);
+      if (!seen.visible || !seen.drawn || !seen.heard) fail(`the window that took over is ${JSON.stringify(seen)}`);
+    };
+    await isUsable(first);
     const kept = await page.evaluate(async () => {
       const db = await new Promise((resolve) => {
         const request = indexedDB.open("feresa-drafts", 2);
@@ -121,7 +127,7 @@ export default async function update(says) {
     if (kept.setting !== "kept" || kept.images?.[0]?.data_base64 !== draftImage.data_base64) fail(`it did not keep the drafts: ${JSON.stringify(kept)}`);
     if (helperFile(layout).pid !== helper || !running(helper)) fail("the helper, with every agent, did not live through it");
     await until("the old programs to go", 20_000, async () => readdirSync(install).every((file) => !/^feresa(-core)?\.old/.test(file)));
-    says("today's window updates to this one, which has its settings and drafts, and the helper with the agents stays");
+    says("today's window updates to this one, which is drawn, hears the mouse and has its settings and drafts, and the helper with the agents stays");
 
     const core = coreFile(layout).pid;
     leave(browser);
@@ -132,6 +138,7 @@ export default async function update(says) {
     await page.getByRole("status").getByText("Updated, nothing was stopped", { exact: true }).waitFor({ timeout: 15_000 });
     const second = windowOf(layout, "second") ?? fail("the second window does not run from its folder");
     started.add(second.pid);
+    await isUsable(second);
     if ((await page.evaluate(() => localStorage.getItem("feresa.check"))) !== "kept") fail("the second window lost the settings");
     if (coreFile(layout).pid !== core || !running(core)) fail("the core did not live through a window's update");
     await until("the first window's files to go", 20_000, async () => !existsSync(join(dataDir, "window", "first")));

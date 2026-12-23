@@ -1,0 +1,46 @@
+// What Windows shows of a window under test, and whether its page hears the mouse.
+
+import { ps, sleep } from "../e2e-lib.mjs";
+
+/** How it stands, and the colour near its middle after a click there. */
+const seen = (handle) =>
+  ps(`
+Add-Type -Namespace Win -Name Seen -MemberDefinition @'
+[DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+[DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr to, uint how);
+[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+[DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
+[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out Box b);
+[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+public struct Box { public int Left, Top, Right, Bottom; }
+'@
+$h = [IntPtr]${handle}
+$at = [IntPtr](600 -bor (400 -shl 16))
+[void][Win.Seen]::PostMessageW($h, 0x200, [IntPtr]0, $at)
+[void][Win.Seen]::PostMessageW($h, 0x201, [IntPtr]1, $at)
+[void][Win.Seen]::PostMessageW($h, 0x202, [IntPtr]0, $at)
+$box = New-Object Win.Seen+Box; [void][Win.Seen]::GetWindowRect($h, [ref]$box)
+$picture = New-Object System.Drawing.Bitmap 1000, 700
+$g = [System.Drawing.Graphics]::FromImage($picture); $to = $g.GetHdc(); [void][Win.Seen]::PrintWindow($h, $to, 2); $g.ReleaseHdc($to)
+"$([Win.Seen]::IsWindowVisible($h)) $([Win.Seen]::IsZoomed($h)) $([Win.Seen]::GetForegroundWindow() -eq $h) $($box.Left -lt -10000) $($picture.GetPixel(600, 400).Name)"`);
+
+/** Covers the page in one colour, and says how its window stands and whether it was drawn and heard a click. */
+export async function look(page, pid) {
+  await page.evaluate(() => {
+    window.presses = 0;
+    addEventListener("mousedown", () => window.presses++, true);
+    const sheet = document.createElement("div");
+    sheet.id = "look";
+    sheet.style = "position:fixed;inset:0;background:#0a64c8;z-index:99999;-webkit-app-region:no-drag";
+    document.body.append(sheet);
+  });
+  await sleep(1_500);
+  const [visible, maximized, front, beyond, colour] = seen(ps(`(Get-Process -Id ${pid}).MainWindowHandle`)).split(" ");
+  await sleep(300);
+  const presses = await page.evaluate(() => {
+    document.getElementById("look").remove();
+    return window.presses;
+  });
+  const is = (text) => text === "True";
+  return { visible: is(visible), maximized: is(maximized), front: is(front), beyond: is(beyond), drawn: colour === "ff0a64c8", heard: presses === 1 };
+}

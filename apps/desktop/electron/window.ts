@@ -71,7 +71,7 @@ export class Window {
     window.removeMenu();
     if (this.takeOver === undefined) window.once("ready-to-show", () => this.appear());
     setTimeout(() => this.appear(), this.takeOver === undefined ? SHOW_ANYWAY_AFTER : TAKE_OVER_ANYWAY_AFTER);
-    if (shell.noFocus) window.showInactive();
+    if (shell.noFocus && !(this.takeOver !== undefined && shell.takesPlace)) window.showInactive();
     const told = () => shell.emit("window", window.isMaximized());
     window.on("maximize", told);
     window.on("unmaximize", told);

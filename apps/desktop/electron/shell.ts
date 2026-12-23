@@ -13,6 +13,8 @@ export class Shell {
   readonly noFocus = env("FERESA_NO_FOCUS") === "1";
   /** It lies beyond every screen too, and no notification shows or sounds. */
   readonly offScreen = this.noFocus && env("FERESA_OFF_SCREEN") === "1";
+  /** One that takes over stands where the older window did. A test asks for that by itself, and still gets no focus. */
+  readonly takesPlace = !this.noFocus || (this.program.dev && env("FERESA_TAKE_PLACE") === "1");
   window: BrowserWindow | undefined;
   private readonly heard = new Map<string, ((payload: never) => void)[]>();
   private readonly last: (() => unknown)[] = [];

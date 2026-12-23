@@ -62,7 +62,7 @@ export class Updates {
       this.shell.window?.setAppDetails({ appId, appIconPath: relaunch, appIconIndex: 0, relaunchCommand: `"${relaunch}"`, relaunchDisplayName: name });
     }
     const { window } = this.shell;
-    if (started.takesOver === null || window === undefined || this.shell.noFocus) return;
+    if (started.takesOver === null || window === undefined || !this.shell.takesPlace) return;
     // Chromium shows a page only in a window that it showed itself once, and `showInPlace` goes past it.
     window.setPosition(...BEYOND_EVERY_SCREEN);
     window.showInactive();
@@ -74,7 +74,8 @@ export class Updates {
   readonly takeOver = started.takesOver === null ? undefined : (window: BrowserWindow) => this.show(window, started.takesOver!);
 
   private async show(window: BrowserWindow, from: { pid: number; window: number }) {
-    if (!this.shell.noFocus && native.showInPlace(this.handle()!, from.window)) window.focus();
+    const isInFront = this.shell.takesPlace && native.showInPlace(this.handle()!, from.window);
+    if (isInFront && !this.shell.noFocus) window.focus();
     native.signalReady(from.pid);
     await native.waitForExit(from.pid, PREDECESSOR_GOES_WITHIN);
     await native.updatesPredecessorGone();
