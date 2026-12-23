@@ -683,7 +683,7 @@ fn tools() -> Value {
         paged("browser_log", "A page's console messages and network requests."),
         {
             "name": "guide",
-            "description": "How to do longer work with Feresa's tools well. browser: using, testing and showing pages. issues: writing GitHub issues. finish: ending the session and cleaning up. Read a topic once, before its first use in a chat.",
+            "description": "How to do longer work with Feresa's tools well. browser: using, testing and showing pages. issues: writing GitHub issues. finish: ending the session and cleaning up. Read a topic once before work of several steps, not for a single one.",
             "inputSchema": {
                 "type": "object",
                 "properties": {"topic": {"type": "string", "enum": topics}},

@@ -8,7 +8,7 @@ use crate::commands::{Command, Shell, Word, is_shell, program, split, worktree_a
 use crate::worktrees::path_key;
 
 /// Stands for text the command does not say, such as a variable set elsewhere.
-const UNKNOWN: char = '\0';
+pub(super) const UNKNOWN: char = '\0';
 /// A command in a command in a command is read this deep.
 const NESTED: usize = 4;
 /// The values read from one word with several variables in it.
