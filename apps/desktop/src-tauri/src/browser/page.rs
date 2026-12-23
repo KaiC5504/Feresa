@@ -16,10 +16,12 @@ use wry::dpi::{PhysicalPosition, PhysicalSize};
 use wry::{Rect, WebView, WebViewExtWindows};
 
 use super::area::{Cut, Rounded};
+use super::changes::Files;
 use super::claude::Work;
 use super::cookies::is_same_site;
 use super::files::Servers;
 use super::find::Finder;
+use super::tools::{self, Tools};
 use super::view::{Name, flag, text};
 use super::watch::Watched;
 use super::{Holds, PageState};
@@ -117,6 +119,9 @@ pub struct Page {
     /// It is where the owner can see it.
     pub is_seen: bool,
     pub work: Work,
+    pub tools: Tools,
+    /// What the local page that shows was made from.
+    pub files: Files,
     hidden_since: Option<Instant>,
     laid: Option<(windows::Win32::Foundation::RECT, Cut)>,
     /// As the interface last heard it.
@@ -219,6 +224,13 @@ impl Page {
             self.navigation = Some(ASKED);
             let _ = self.navigate(BLANK);
         }
+    }
+
+    /// Whether going to `address` loads the same document again.
+    pub fn is_at(&self, address: &str) -> bool {
+        let shown = Url::parse(&self.source()).ok();
+        let next = Url::parse(address).ok();
+        shown.zip(next).is_some_and(|(shown, next)| whole(&shown) == whole(&next))
     }
 
     pub fn navigation_started(&mut self, navigation: u64) {
@@ -366,6 +378,7 @@ impl Page {
         self.visible = false;
         self.is_seen = false;
         self.work.lose_view();
+        self.tools.lose_view();
         self.laid = None;
         self.looking = None;
         self.scroll_to = Some(self.scroll());
@@ -474,8 +487,18 @@ impl Page {
     }
 
     /// True when the owner could not see it until now.
-    pub fn show(&mut self, area: &Rounded, holes: &[Rounded], scale: f64) -> bool {
-        self.lay(area, Cut::new(area, holes, scale), scale);
+    pub fn show(
+        &mut self,
+        area: &Rounded,
+        holes: &[Rounded],
+        scale: f64,
+        is_joined: bool,
+    ) -> bool {
+        let mut cut = Cut::new(area, holes, scale);
+        cut.is_round = self.tools.screen.is_some();
+        cut.is_joined = is_joined && !cut.is_round;
+        self.lay(area, cut, scale);
+        self.draw_screen(area);
         let is_new = self.visible && !self.is_seen;
         if is_new && let Some(view) = &self.view {
             let raise = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
@@ -483,6 +506,20 @@ impl Page {
             self.is_seen = true;
         }
         is_new
+    }
+
+    /// The interface gives a phone's page an area of the phone's own shape.
+    fn draw_screen(&mut self, area: &Rounded) {
+        let wanted = self.tools.screen.map(|screen| {
+            let (width, height) = (f64::from(screen.width), f64::from(screen.height));
+            (screen, (area.width / width).min(area.height / height).max(0.01))
+        });
+        if self.tools.drawn != wanted
+            && let Some(core) = self.core()
+        {
+            tools::draw(&core, wanted);
+            self.tools.drawn = wanted;
+        }
     }
 
     /// Out of the owner's sight, yet as live as in front: a hidden page paints nothing.

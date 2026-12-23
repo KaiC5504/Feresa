@@ -8,6 +8,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2;
 use super::{Pages, here};
 use crate::browser::claude::{HAND, call_hand};
 use crate::browser::main_thread::after;
+use crate::browser::tools::Level;
 use crate::browser::view::Name;
 use crate::browser::{CLOSED, PICTURE_EVENT, PagePicture, cdp, tell};
 
@@ -39,6 +40,8 @@ impl Pages {
         if !std::mem::replace(&mut page.work.is_heard, true) {
             hear(&core, &page.name);
         }
+        // The owner's tools have it on already, and keep what comes.
+        let is_told = page.tools.level == Level::All;
         for (method, params) in [
             // Only what is told of a request is wanted, not what came.
             (
@@ -50,7 +53,9 @@ impl Pages {
                 json!({ "enabled": true }),
             ),
         ] {
-            cdp::call(&core, method, params, |_| ());
+            if method != "Network.enable" || !is_told {
+                cdp::call(&core, method, params, |_| ());
+            }
         }
         self.lay_out();
         self.refresh(id);
@@ -66,6 +71,7 @@ impl Pages {
             return;
         }
         page.work.turn += 1;
+        let is_told = page.tools.level == Level::All;
         if let Some(core) = page.core() {
             call_hand(&core, page.work.next_ref, "rest()", |_| ());
             for (method, params) in [
@@ -80,7 +86,9 @@ impl Pages {
                     json!({ "enabled": false }),
                 ),
             ] {
-                cdp::call(&core, method, params, |_| ());
+                if method != "Network.disable" || !is_told {
+                    cdp::call(&core, method, params, |_| ());
+                }
             }
         }
         self.lay_out();

@@ -5,6 +5,7 @@ mod answer;
 mod area;
 mod asks;
 mod cdp;
+mod changes;
 pub mod claude;
 mod container;
 mod cookies;
@@ -23,6 +24,7 @@ mod process;
 mod real_window;
 mod shell;
 mod sign_ins;
+pub mod tools;
 mod view;
 mod watch;
 mod zoom;
@@ -51,6 +53,7 @@ const ASK_EVENT: &str = "feresa://browser/ask";
 const ASK_GONE_EVENT: &str = "feresa://browser/ask_gone";
 const DOWNLOAD_EVENT: &str = "feresa://browser/download";
 const PICTURE_EVENT: &str = "feresa://browser/picture";
+const TOOL_EVENT: &str = "feresa://browser/tool";
 
 const CLOSED: &str = "The page is closed.";
 
@@ -106,6 +109,21 @@ struct PageKey {
     ctrl: bool,
     shift: bool,
     alt: bool,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub struct PageArea {
+    #[serde(flatten)]
+    at: Rounded,
+    /// The developer tools stand at its right, where its corner is then square.
+    #[serde(default)]
+    joined: bool,
+}
+
+impl From<Rounded> for PageArea {
+    fn from(at: Rounded) -> Self {
+        Self { at, joined: false }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
@@ -193,8 +211,13 @@ pub fn browser_go(app: AppHandle, id: String, typed: String) -> Answer<()> {
 }
 
 #[tauri::command]
-pub fn browser_place(app: AppHandle, id: Option<String>, area: Option<Rounded>) {
-    pages::with(&app, move |pages| pages.place(id, area));
+pub fn browser_place(app: AppHandle, id: Option<String>, area: Option<PageArea>) {
+    pages::with(&app, move |pages| {
+        if let Some(area) = &area {
+            pages.is_joined = area.joined;
+        }
+        pages.place(id, area.map(|area| area.at));
+    });
 }
 
 #[tauri::command]
