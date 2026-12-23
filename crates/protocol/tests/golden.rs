@@ -301,6 +301,12 @@ fn core_handover() {
 }
 
 #[test]
+fn core_taken_back() {
+    let (Empty {}, taken) = method::<CoreTakenBack>("method_core_taken_back.json");
+    assert_eq!(taken, TakenBack { all: true });
+}
+
+#[test]
 fn session_create_in_a_worktree() {
     let (params, session) = method::<SessionCreate>("method_session_create.json");
     assert!(params.worktree);
@@ -597,6 +603,7 @@ fn method_names_are_unique_and_match_the_table() {
         "image.get",
         "core.shutdown",
         "core.handover",
+        "core.taken_back",
         "thread.mark_read",
         "thread.remote_control",
         "thread.context",
@@ -620,6 +627,7 @@ fn method_names_are_unique_and_match_the_table() {
         "github.list",
         "github.issue",
         "github.pull",
+        "github.pull_checks",
         "github.pull_files",
         "github.summary",
         "github.create_issue",

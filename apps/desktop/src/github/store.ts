@@ -150,6 +150,7 @@ export function createGithubStore(conn: Connection) {
   const issues = cache<GithubIssue>();
   const pulls = cache<GithubPull>();
   const files = cache<FileDiff[]>();
+  const checking = new Set<string>();
   const previews = cache<PrPreview>();
   const [lists, setLists] = createSignal<Record<string, List>>({});
   const [filters, setFilters] = createSignal<Record<string, ListFilter>>({});
@@ -224,9 +225,9 @@ export function createGithubStore(conn: Connection) {
     );
   }
 
-  /** Puts a changed summary everywhere it shows in its project; another project's #12 is another item. */
-  function replaceSummary(projectId: string, summary: GithubSummary) {
-    const same = (s: GithubSummary) => s.kind === summary.kind && s.number === summary.number;
+  /** Changes an item's summary everywhere it shows in its project; another project's #12 is another item. */
+  function changeSummary(projectId: string, kind: GithubKind, number: number, change: (summary: GithubSummary) => GithubSummary) {
+    const same = (s: GithubSummary) => s.kind === kind && s.number === number;
     const mine = `${projectId}
 `;
     batch(() => {
@@ -234,15 +235,17 @@ export function createGithubStore(conn: Connection) {
         Object.fromEntries(
           Object.entries(now).map(([key, list]) => [
             key,
-            key.startsWith(mine) ? { ...list, items: list.items.map((s) => (same(s) ? summary : s)) } : list,
+            key.startsWith(mine) ? { ...list, items: list.items.map((s) => (same(s) ? change(s) : s)) } : list,
           ]),
         ),
       );
-      const key = itemKey(projectId, summary.number);
-      if (summary.kind === "issue") issues.update(key, (issue) => ({ ...issue, summary }));
-      else pulls.update(key, (pull) => ({ ...pull, summary }));
+      const key = itemKey(projectId, number);
+      if (kind === "issue") issues.update(key, (issue) => ({ ...issue, summary: change(issue.summary) }));
+      else pulls.update(key, (pull) => ({ ...pull, summary: change(pull.summary) }));
     });
   }
+  const replaceSummary = (projectId: string, summary: GithubSummary) =>
+    changeSummary(projectId, summary.kind, summary.number, () => summary);
 
   const itemCache = (kind: GithubKind) => (kind === "issue" ? issues : pulls);
   /** Asking GitHub for an item, and asking the core for its kept copy. */
@@ -442,6 +445,29 @@ export function createGithubStore(conn: Connection) {
     pull: (projectId: string, number: number) => pulls.get(itemKey(projectId, number)),
     openPull: (projectId: string, number: number) => openItem("pull", projectId, number),
     loadPull: (projectId: string, number: number) => void loadItem("pull", projectId, number),
+    /** Asks for the checks alone, unless they are being asked already. A failed ask changes nothing. */
+    async refreshChecks(projectId: string, number: number) {
+      const key = itemKey(projectId, number);
+      if (checking.has(key)) return;
+      checking.add(key);
+      try {
+        const fresh = await conn.request("github.pull_checks", { project_id: projectId, number });
+        const pull = pulls.get(key)?.value;
+        if (pull === undefined) return;
+        const checks = keepSame(pull.checks, fresh.checks);
+        if (checks === pull.checks) return;
+        batch(() => {
+          pulls.update(key, (now) => ({ ...now, checks }));
+          changeSummary(projectId, "pull", number, ({ checks: _, ...summary }) =>
+            fresh.summary === undefined ? summary : { ...summary, checks: fresh.summary },
+          );
+        });
+      } catch {
+        // The page keeps the checks it has; the next ask may be answered.
+      } finally {
+        checking.delete(key);
+      }
+    },
     files: (projectId: string, number: number) => files.get(itemKey(projectId, number)),
     loadFiles: (projectId: string, number: number) => void fileAsks(projectId, number).load(),
     /**

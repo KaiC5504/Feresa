@@ -1,4 +1,4 @@
-import { createSignal, For, Match, onMount, Show, Switch } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Match, onCleanup, onMount, Show, Switch } from "solid-js";
 import type { GithubCommit } from "../protocol/GithubCommit";
 import type { GithubLink } from "../protocol/GithubLink";
 import type { Project } from "../protocol/Project";
@@ -13,6 +13,11 @@ import { CommentBox, Crumb, ItemHead, Problem, SkeletonRows } from "./parts";
 import { PullFiles } from "./PullFiles";
 import type { GithubStore } from "./store";
 import { Timeline } from "./Timeline";
+
+/** How often a running check is asked about. */
+const CHECKS_MS = 5000;
+/** How long the asks go on once none runs: GitHub lists new checks some seconds after a push, or after the jobs they wait for. */
+const SETTLE_MS = 30_000;
 
 type Tab = "conversation" | "commits" | "checks" | "files";
 
@@ -52,6 +57,19 @@ export function PullPage(props: {
     props.store.openFiles(projectId(), props.number);
     props.store.ensureMeta(projectId());
   });
+
+  const running = createMemo(() => pull()?.checks.some((c) => c.state === "pending") ?? false);
+  createEffect((ran: boolean) => {
+    const runs = running();
+    if (!runs && !ran) return false;
+    const timer = setInterval(() => void props.store.refreshChecks(projectId(), props.number), CHECKS_MS);
+    onCleanup(() => clearInterval(timer));
+    if (!runs) {
+      const settled = setTimeout(() => clearInterval(timer), SETTLE_MS);
+      onCleanup(() => clearTimeout(settled));
+    }
+    return runs;
+  }, false);
 
   const tabButton = (id: Tab, label: string, count?: number) => (
     <button type="button" role="tab" aria-selected={tab() === id} onClick={() => setTab(id)}>

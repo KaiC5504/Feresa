@@ -6,8 +6,8 @@ use anyhow::Context;
 use feresa_protocol::{
     CheckState, ChecksSummary, FileChange, FileDiff, GithubCheck, GithubComment, GithubCommit,
     GithubCounts, GithubEvent, GithubEventKind, GithubIssue, GithubKind, GithubLabel, GithubLink,
-    GithubMeta, GithubPage, GithubPull, GithubReview, GithubReviewComment, GithubState,
-    GithubSummary, ReviewDecision, ReviewState, TimelineEntry,
+    GithubMeta, GithubPage, GithubPull, GithubPullChecks, GithubReview, GithubReviewComment,
+    GithubState, GithubSummary, ReviewDecision, ReviewState, TimelineEntry,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -842,6 +842,8 @@ struct CheckRollup {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ContextPage {
+    #[serde(flatten)]
+    counts: RollupCounts,
     page_info: PageInfo,
     nodes: Vec<Option<CheckContext>>,
 }
@@ -1010,6 +1012,55 @@ fn threads(page: ThreadPage) -> (HashMap<String, Vec<GithubReviewComment>>, bool
     (by_review, cut)
 }
 
+fn contexts(last_commit: Nodes<CheckCommit>) -> Option<ContextPage> {
+    let commit = last_commit.all().next()?.commit;
+    Some(commit.status_check_rollup?.contexts)
+}
+
+fn checks(nodes: Vec<Option<CheckContext>>) -> Vec<GithubCheck> {
+    nodes
+        .into_iter()
+        .flatten()
+        .filter_map(CheckContext::check)
+        .collect()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChecksData {
+    repository: Option<ChecksRepo>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChecksRepo {
+    pull_request: Option<ChecksNode>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChecksNode {
+    last_commit: Nodes<CheckCommit>,
+}
+
+/// `None` when the repository has no pull request of that number.
+pub(super) fn pull_checks(data: Value) -> anyhow::Result<Option<GithubPullChecks>> {
+    let ChecksData { repository: repo } = read(data)?;
+    let Some(node) = repository(repo)?.pull_request else {
+        return Ok(None);
+    };
+    Ok(Some(match contexts(node.last_commit) {
+        Some(page) => GithubPullChecks {
+            summary: checks_summary(page.counts),
+            checks: checks(page.nodes),
+        },
+        None => GithubPullChecks {
+            summary: None,
+            checks: Vec::new(),
+        },
+    }))
+}
+
 /// `None` when the repository has no pull request of that number.
 pub(super) fn pull(data: Value) -> anyhow::Result<Option<GithubPull>> {
     let PullData { repository: repo } = read(data)?;
@@ -1023,25 +1074,11 @@ pub(super) fn pull(data: Value) -> anyhow::Result<Option<GithubPull>> {
     };
     let (threads, threads_cut) = threads(node.review_threads);
     let timeline = timeline(node.timeline_items.nodes, &item, threads);
-    let contexts = node
-        .last_commit
-        .all()
-        .next()
-        .and_then(|commit| commit.commit.status_check_rollup)
-        .map(|rollup| rollup.contexts);
+    let contexts = contexts(node.last_commit);
     let checks_cut = contexts
         .as_ref()
         .is_some_and(|contexts| contexts.page_info.has_next_page);
-    let checks = contexts
-        .map(|contexts| {
-            contexts
-                .nodes
-                .into_iter()
-                .flatten()
-                .filter_map(CheckContext::check)
-                .collect()
-        })
-        .unwrap_or_default();
+    let checks = contexts.map(|page| checks(page.nodes)).unwrap_or_default();
     let more_on_github = node.timeline_items.page_info.has_next_page
         || node.all_commits.page_info.has_next_page
         || checks_cut

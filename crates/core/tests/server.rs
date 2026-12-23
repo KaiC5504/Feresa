@@ -2379,12 +2379,29 @@ async fn core_json_says_whether_the_helper_holds_the_children() {
 }
 
 #[tokio::test]
+async fn a_core_that_ended_a_helper_says_not_all_was_taken_back() {
+    for ended in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = CoreConfig::new(dir.path().to_path_buf(), true);
+        config.ended_a_helper = ended;
+        let running = start(config, base_router()).await.unwrap();
+        let mut client = client(running.port, &running.token).await;
+        let taken = client.call::<CoreTakenBack>(Empty {}).await.unwrap();
+        assert_eq!(taken.all, !ended);
+        drop(client);
+        running.stop(Stop::Quit).await;
+    }
+}
+
+#[tokio::test]
 async fn a_core_that_cannot_start_the_helper_runs_children_itself() {
     let dir = tempfile::tempdir().unwrap();
     let missing = dir.path().join("not here").join("feresa-helper.exe");
-    let host = open_host(helper_options(dir.path(), missing))
+    let opened = open_host(helper_options(dir.path(), missing))
         .await
         .unwrap();
+    assert!(!opened.ended_a_helper);
+    let host = opened.host;
     assert_eq!(host.kind(), HostKind::Local);
     let mut config = CoreConfig::new(dir.path().to_path_buf(), true);
     config.host = Some(host.clone());

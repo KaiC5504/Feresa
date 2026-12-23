@@ -21,22 +21,22 @@ use feresa_protocol::{
     ApprovalAnswer, AttachTerminal, BrowserAddDownload, BrowserAnswer, BrowserBookmarks,
     BrowserDownloads, BrowserForget, BrowserHistory, BrowserServe, BrowserSetBookmark,
     BrowserSuggest, BrowserUse, BrowserVisit, ChangesDiff, ChangesDiscard, ChangesList,
-    CoreHandover, CoreShutdown, DeviceList, DevicePairAddress, DevicePairConfirm, DevicePairPick,
-    DevicePairStart, DevicePairStop, DeviceRename, DeviceUnpair, DraftCreate, DraftDiscard,
-    DraftGet, DraftList, DraftPost, DraftUpdate, FileSearch, FilesExist, FolderAsk,
+    CoreHandover, CoreShutdown, CoreTakenBack, DeviceList, DevicePairAddress, DevicePairConfirm,
+    DevicePairPick, DevicePairStart, DevicePairStop, DeviceRename, DeviceUnpair, DraftCreate,
+    DraftDiscard, DraftGet, DraftList, DraftPost, DraftUpdate, FileSearch, FilesExist, FolderAsk,
     FolderChecksGet, FolderDelete, FolderSizes, GithubCommentAdd, GithubCountsGet,
     GithubCreateIssue, GithubCreatePr, GithubImage, GithubIssueGet, GithubList, GithubMetaGet,
-    GithubPrPreview, GithubPullFiles, GithubPullGet, GithubSetState, GithubStatusGet,
-    GithubSummaryGet, GithubWriteIssue, GithubWriteIssueStop, Hello, ImageGet, LoadWatch, MoveList,
-    PhonePairStart, PhonePairStop, PhoneRemove, PhoneSetPushKey, PhoneStatusGet, PhoneTestPush,
-    PlanAnswer, ProjectAdd, ProjectCommands, ProjectList, ProjectRemove, ProjectRemoveCheck,
-    ProjectReorder, ProjectUpdate, QuestionAnswer, RpcError, SessionCreate, SessionDelete,
-    SessionDeleteCheck, SessionFinish, SessionList, SessionMadeSizes, SessionMove,
-    SessionMoveCancel, SessionMoveCheck, SessionReorder, SessionTake, SessionUpdate, TerminalClose,
-    TerminalCreate, TerminalDetach, TerminalInput, TerminalList, TerminalResize, ThreadClose,
-    ThreadContext, ThreadCreate, ThreadGet, ThreadItems, ThreadList, ThreadMarkRead, ThreadOpen,
-    ThreadPrewarm, ThreadRemoteControl, ThreadRename, ThreadRetry, ThreadSend, ThreadSendNow,
-    ThreadSetMode, ThreadSetModel, ThreadStop, ThreadStopTask,
+    GithubPrPreview, GithubPullChecksGet, GithubPullFiles, GithubPullGet, GithubSetState,
+    GithubStatusGet, GithubSummaryGet, GithubWriteIssue, GithubWriteIssueStop, Hello, ImageGet,
+    LoadWatch, MoveList, PhonePairStart, PhonePairStop, PhoneRemove, PhoneSetPushKey,
+    PhoneStatusGet, PhoneTestPush, PlanAnswer, ProjectAdd, ProjectCommands, ProjectList,
+    ProjectRemove, ProjectRemoveCheck, ProjectReorder, ProjectUpdate, QuestionAnswer, RpcError,
+    SessionCreate, SessionDelete, SessionDeleteCheck, SessionFinish, SessionList, SessionMadeSizes,
+    SessionMove, SessionMoveCancel, SessionMoveCheck, SessionReorder, SessionTake, SessionUpdate,
+    TerminalClose, TerminalCreate, TerminalDetach, TerminalInput, TerminalList, TerminalResize,
+    ThreadClose, ThreadContext, ThreadCreate, ThreadGet, ThreadItems, ThreadList, ThreadMarkRead,
+    ThreadOpen, ThreadPrewarm, ThreadRemoteControl, ThreadRename, ThreadRetry, ThreadSend,
+    ThreadSendNow, ThreadSetMode, ThreadSetModel, ThreadStop, ThreadStopTask,
 };
 
 use crate::router::{Router, bad_request};
@@ -45,6 +45,7 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<Hello, _, _>(hello::hello);
     router.on::<CoreShutdown, _, _>(core::shutdown);
     router.on::<CoreHandover, _, _>(core::handover);
+    router.on::<CoreTakenBack, _, _>(core::taken_back);
     router.on::<LoadWatch, _, _>(load::watch);
     router.on::<ProjectList, _, _>(projects::list);
     router.on::<ProjectAdd, _, _>(projects::add);
@@ -100,6 +101,7 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<GithubList, _, _>(github::list);
     router.on::<GithubIssueGet, _, _>(github::issue);
     router.on::<GithubPullGet, _, _>(github::pull);
+    router.on::<GithubPullChecksGet, _, _>(github::pull_checks);
     router.on::<GithubPullFiles, _, _>(github::pull_files);
     router.on::<GithubSummaryGet, _, _>(github::summary);
     router.on::<GithubCreateIssue, _, _>(github::create_issue);

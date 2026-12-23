@@ -49,6 +49,7 @@ function show(
     relaunchFails = 0,
     sessions = [session("s1", "running"), session("s2", "idle")],
     olderCore = false,
+    takenBack = undefined as (() => Promise<{ all: boolean }>) | undefined,
     rolledBack = false,
     browser = undefined as FakeBrowser | undefined,
     threads = [] as Thread[],
@@ -77,6 +78,7 @@ function show(
       steps.push("shutdown");
       if (shutdownFails) throw new Error("The core did not answer.");
     }
+    if (method === "core.taken_back" && takenBack !== undefined) return takenBack() as ReturnType<typeof conn.request<typeof method>>;
     return request(method, params);
   };
   let asked = () => {};
@@ -93,7 +95,10 @@ function show(
       asked = handler;
       return () => {};
     },
-    swapUpdate: async ({ with_core }) => void steps.push(with_core ? "swap with core" : "swap window"),
+    swapUpdate: async ({ with_core, seamless }) => {
+      steps.push(with_core ? "swap with core" : "swap window");
+      return seamless;
+    },
     undoUpdate: async () => void steps.push("undo"),
     relaunch: async (takeOver) => {
       steps.push(takeOver ? "take over" : "relaunch");
@@ -342,7 +347,7 @@ describe("update", () => {
     expect(takeHandover(1_000 + 3 * 60_000)).toBeUndefined();
     expect(localStorage.getItem("feresa.handover")).toBeNull();
     localStorage.setItem("feresa.handover", JSON.stringify({ sidebarHidden: true, startIn: "p1", at: 1_000 }));
-    expect(takeHandover(2_000)).toEqual({ sidebarHidden: true, startIn: "p1", nothingStopped: false });
+    expect(takeHandover(2_000)).toEqual({ sidebarHidden: true, startIn: "p1", nothingStopped: false, handedOver: false });
   });
 
   it("an_update_with_the_core_waits_for_the_owner_and_says_chats_restart", async () => {
@@ -487,6 +492,49 @@ describe("update", () => {
     expect(second.view.queryByText("Feresa updated.")).toBeNull();
     await vi.advanceTimersByTimeAsync(5_000);
     expect(second.view.queryByText("Updated, nothing was stopped")).toBeNull();
+  });
+
+  it("after_a_handed_over_update_whose_core_stopped_something_the_pill_does_not_say_otherwise", async () => {
+    const first = show(seamless);
+    await settle();
+    fireEvent.click(within(first.view.getByRole("status")).getByRole("button", { name: "Update" }));
+    await settle();
+    cleanup();
+
+    let answer = (_: { all: boolean }) => {};
+    const second = show(null, { takenBack: () => new Promise((resolve) => (answer = resolve)) });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(second.view.queryByRole("status")).toBeNull();
+    answer({ all: false });
+    await settle();
+    within(second.view.getByRole("status")).getByText("Feresa updated.");
+    expect(second.view.queryByText("Updated, nothing was stopped")).toBeNull();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(second.view.queryByText("Feresa updated.")).toBeNull();
+  });
+
+  it("a_window_only_update_says_nothing_was_stopped_without_asking_the_core", async () => {
+    localStorage.setItem("feresa.handover", JSON.stringify({ nothingStopped: true, at: Date.now() }));
+    const takenBack = vi.fn(async () => ({ all: false }));
+    const { view } = show(null, { takenBack });
+    await settle();
+    within(view.getByRole("status")).getByText("Updated, nothing was stopped");
+    expect(takenBack).not.toHaveBeenCalled();
+  });
+
+  it("a_restart_that_turns_out_seamless_hands_over", async () => {
+    const { view, steps, updates } = show(withCore);
+    const swap = updates.swapUpdate;
+    updates.swapUpdate = async (offered) => {
+      await swap(offered);
+      return true;
+    };
+    await settle();
+    fireEvent.click(within(view.getByRole("status")).getByRole("button", { name: "Update" }));
+    await settle();
+    fireEvent.click(view.getByRole("button", { name: "Update and restart" }));
+    await settle();
+    expect(steps).toEqual(["settled", "swap with core", "handover", "take over"]);
   });
 
   it("after_a_restart_update_the_pill_says_feresa_updated", async () => {
@@ -909,8 +957,9 @@ describe("an update with pages open", () => {
     const { steps, view, updates, goTo } = await showPages("Chat", windowOnly);
     const swap = updates.swapUpdate;
     updates.swapUpdate = async (offered) => {
-      await swap(offered);
+      const seamless = await swap(offered);
       goTo("Page a");
+      return seamless;
     };
     await vi.advanceTimersByTimeAsync(MINUTE);
     expect(steps).toEqual(["settled", "swap window", "undo"]);
@@ -961,16 +1010,17 @@ describe("an update with pages open", () => {
         stage(staged);
         throw new Error(REFUSED);
       }
-      await swap(offered);
+      return swap(offered);
     };
   }
   /** Runs `then` once, when the programs have been swapped. */
   function onSwap(updates: UpdateShell, then: () => unknown) {
     const swap = updates.swapUpdate;
     updates.swapUpdate = async (offered) => {
-      await swap(offered);
+      const seamless = await swap(offered);
       updates.swapUpdate = swap;
       await then();
+      return seamless;
     };
   }
 
@@ -1108,8 +1158,9 @@ describe("an update with pages open", () => {
     const { steps, view, updates, goTo } = await leftUntilQuiet("Chat");
     const swap = updates.swapUpdate;
     updates.swapUpdate = async (offered) => {
-      await swap(offered);
+      const seamless = await swap(offered);
       goTo("Page a");
+      return seamless;
     };
     await vi.advanceTimersByTimeAsync(MINUTE);
     expect(steps).toEqual(["settled", "swap with core", "undo"]);

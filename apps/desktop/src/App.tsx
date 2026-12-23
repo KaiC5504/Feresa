@@ -67,7 +67,7 @@ import { createDevices, underWay } from "./state/devices";
 import { createActivity } from "./state/idle";
 import { createNotifier } from "./state/notify";
 import { countWorking, isArriving, movesUnderWay } from "./state/sessions";
-import { createUpdater, takeHandover } from "./state/update";
+import { createNothingStopped, createUpdater, takeHandover } from "./state/update";
 import { parseTabKey, tabKey } from "./state/tabs";
 import { Button } from "./ui/Button";
 import { Icon } from "./ui/Icon";
@@ -159,10 +159,11 @@ export function App(props: {
   const newChat = createNewChat(state, notice.attempt);
   const newTerminal = createNewTerminal(state, notice.attempt);
   const [updated, setUpdated] = createSignal(handover !== undefined);
+  const nothingStopped = handover && createNothingStopped(conn, state, handover);
   if (handover !== undefined) {
     let seen = 0;
     const timer = setInterval(() => {
-      if (document.hasFocus()) seen += UPDATED_TICK_MS;
+      if (document.hasFocus() && nothingStopped?.() !== undefined) seen += UPDATED_TICK_MS;
       if (seen < UPDATED_FOR_MS) return;
       setUpdated(false);
       clearInterval(timer);
@@ -864,9 +865,9 @@ export function App(props: {
                   message={rolledBack?.() && !rollbackDismissed() ? ROLLED_BACK : undefined}
                   onDismiss={() => setRollbackDismissed(true)}
                 />
-                <Show when={updated()}>
+                <Show when={updated() && nothingStopped?.() !== undefined}>
                   <div class="banner" role="status">
-                    {handover?.nothingStopped ? "Updated, nothing was stopped" : "Feresa updated."}
+                    {nothingStopped?.() ? "Updated, nothing was stopped" : "Feresa updated."}
                   </div>
                 </Show>
                 <Show when={updater?.waitingForQuiet() && !updater.heldByPages() && updater.ready()}>

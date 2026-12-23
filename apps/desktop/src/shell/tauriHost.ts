@@ -104,7 +104,7 @@ export function createTauriHost(): Host {
     updateStatus: () => command<UpdateReady | null>("update_status"),
     onUpdateReady: (handler) => subscribe<UpdateReady | null>("feresa://update", handler),
     onUpdateAsked: (handler) => subscribe<null>("feresa://update-asked", () => handler()),
-    swapUpdate: ({ with_core, seamless }) => command<void>("update_swap", { withCore: with_core, seamless }),
+    swapUpdate: ({ with_core, seamless }) => command<boolean>("update_swap", { withCore: with_core, seamless }),
     undoUpdate: () => command<void>("update_undo"),
     relaunch: (takeOver) => command<void>("update_relaunch", { takeOver }),
     updateSettled: () => command<void>("update_settled"),

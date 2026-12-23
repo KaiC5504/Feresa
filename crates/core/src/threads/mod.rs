@@ -375,6 +375,7 @@ impl Threads {
                 }
             }
             core.threads.load_all(&core, ids).await;
+            core.done_taking_back();
         });
         *lock(&self.registry.recovery) = Some(recovery);
     }
