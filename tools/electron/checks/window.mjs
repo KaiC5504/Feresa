@@ -2,6 +2,7 @@
 // page may not do.
 
 import { mkdirSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { join } from "node:path";
 import { ps, sleep, until } from "../../e2e-lib.mjs";
 import { APPS, fail, serve, withApp } from "../app.mjs";
@@ -110,6 +111,20 @@ export default async function check(says) {
         fail(`the interface has ${rights}`);
       if (await page.evaluate(() => navigator.mediaDevices.getUserMedia({ audio: true }).then(() => true, () => false))) fail("it may listen");
       says("the interface gets no right but the clipboard");
+
+      const server = createServer();
+      const from = new Promise((done) =>
+        server.on("upgrade", ({ headers }, socket) => {
+          socket.destroy();
+          done(headers.origin);
+        }),
+      );
+      await new Promise((done) => server.listen(0, "127.0.0.1", done));
+      await page.evaluate((port) => void new WebSocket(`ws://127.0.0.1:${port}`), server.address().port);
+      const origin = await from;
+      server.close();
+      if (origin !== "http://tauri.localhost") fail(`it asks the core as ${origin}`);
+      says("it asks the core by a name that older cores know too");
 
       await app.addProject();
       await app.newSession();

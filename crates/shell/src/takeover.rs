@@ -17,10 +17,10 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, GWL_STYLE, GetForegroundWindow, GetWindowLongW, GetWindowPlacement,
-    GetWindowRect, IsIconic, IsWindowVisible, IsZoomed, SW_HIDE, SW_SHOWMAXIMIZED,
-    SW_SHOWMINNOACTIVE, SW_SHOWNORMAL, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_SHOWWINDOW, SetWindowLongW, SetWindowPlacement, SetWindowPos, ShowWindow, WINDOWPLACEMENT,
-    WS_MAXIMIZE,
+    GetWindowRect, IsIconic, IsWindowVisible, IsZoomed, SET_WINDOW_POS_FLAGS, SW_HIDE,
+    SW_SHOWMAXIMIZED, SW_SHOWMINNOACTIVE, SW_SHOWNORMAL, SWP_FRAMECHANGED, SWP_HIDEWINDOW,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowLongW, SetWindowPlacement,
+    SetWindowPos, ShowWindow, WINDOWPLACEMENT, WS_MAXIMIZE,
 };
 
 use crate::update::DESKTOP_EXE;
@@ -220,6 +220,33 @@ pub fn copy_place(new: isize, old: isize) -> Option<WINDOWPLACEMENT> {
     Some(place)
 }
 
+/// Windows has no maximize that leaves the window behind or hidden: the style marks it maximized,
+/// restoring to the place `copy_place` gave it, and the old window's own rectangle gives the size.
+///
+/// # Safety
+/// `new` is a window of this process.
+unsafe fn mark_maximized(new: HWND, old: HWND, how: SET_WINDOW_POS_FLAGS) {
+    // SAFETY: plain calls, with a struct of plain data, and Windows checks the old handle.
+    unsafe {
+        let mut rect: RECT = std::mem::zeroed();
+        GetWindowRect(old, &mut rect);
+        SetWindowLongW(
+            new,
+            GWL_STYLE,
+            GetWindowLongW(new, GWL_STYLE) | WS_MAXIMIZE as i32,
+        );
+        SetWindowPos(
+            new,
+            old,
+            rect.left,
+            rect.top,
+            rect.right - rect.left,
+            rect.bottom - rect.top,
+            SWP_NOACTIVATE | SWP_FRAMECHANGED | how,
+        );
+    }
+}
+
 static TELL_ON_FOCUS: AtomicBool = AtomicBool::new(false);
 
 /// Shows the new window as the old one is shown, straight above it when in front and straight
@@ -235,6 +262,7 @@ pub fn show_in_place(new: isize, old: isize) -> Shown {
     // SAFETY: plain calls on this process's window, placed relative to the old one.
     unsafe {
         match state {
+            Shown::Hidden if IsZoomed(old) != 0 => mark_maximized(new, old, SWP_HIDEWINDOW),
             Shown::Hidden => {}
             Shown::Minimized => {
                 place.showCmd = SW_SHOWMINNOACTIVE as u32;
@@ -250,26 +278,7 @@ pub fn show_in_place(new: isize, old: isize) -> Shown {
                     },
                 );
             }
-            Shown::Behind if IsZoomed(old) != 0 => {
-                // Windows has no inactive maximize: the style marks it maximized, restoring to
-                // the place copied above, and the old window's own rectangle gives the size.
-                let mut rect: RECT = std::mem::zeroed();
-                GetWindowRect(old, &mut rect);
-                SetWindowLongW(
-                    new,
-                    GWL_STYLE,
-                    GetWindowLongW(new, GWL_STYLE) | WS_MAXIMIZE as i32,
-                );
-                SetWindowPos(
-                    new,
-                    old,
-                    rect.left,
-                    rect.top,
-                    rect.right - rect.left,
-                    rect.bottom - rect.top,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
-                );
-            }
+            Shown::Behind if IsZoomed(old) != 0 => mark_maximized(new, old, SWP_SHOWWINDOW),
             Shown::Behind => {
                 SetWindowPos(
                     new,

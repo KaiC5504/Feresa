@@ -63,16 +63,7 @@ updates.onOffered = (ready) => tray.setUpdateReady(ready !== null);
 const pages = new Pages(shell);
 const tools = new Tools(shell, pages);
 const claude = new Claude(shell, pages, tools);
-const core = async () => {
-  const endpoint = await native.coreEndpoint(coreExe, afterUpdate);
-  // The core from before the update came back, which may only know the window it had then.
-  if (endpoint.rolled_back) {
-    session.defaultSession.webRequest.onBeforeSendHeaders({ urls: ["ws://127.0.0.1/*"] }, ({ requestHeaders }, answer) =>
-      answer({ requestHeaders: { ...requestHeaders, Origin: "http://tauri.localhost" } }),
-    );
-  }
-  return endpoint;
-};
+const core = () => native.coreEndpoint(coreExe, afterUpdate);
 
 const commands: Commands = {
   core_endpoint: core,
@@ -146,8 +137,12 @@ if (app.requestSingleInstanceLock()) {
   });
   void app.whenReady().then(async () => {
     protocol.handle("feresa", serve);
+    // An update that failed leaves the core from before it, which only knows the window it had then.
+    session.defaultSession.webRequest.onBeforeSendHeaders({ urls: ["ws://127.0.0.1/*"] }, ({ requestHeaders }, answer) =>
+      answer({ requestHeaders: { ...requestHeaders, Origin: "http://tauri.localhost" } }),
+    );
     // Without it the window opens as new, which is better than not at all.
-    await moveIn(shell, `${ORIGIN}${EMPTY}`, PARTITION).catch((error: Error) => console.error(error.message));
+    await moveIn(shell, `${ORIGIN}${EMPTY}`, signIns.folder, signIns.hasProfile).catch((error: Error) => console.error(error.message));
     window.open(`${ORIGIN}/`);
     updates.prepare();
     tray.build();

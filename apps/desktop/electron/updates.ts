@@ -5,6 +5,7 @@ import { nativeAs } from "./native";
 import type { Commands, Shell } from "./shell";
 
 const PREDECESSOR_GOES_WITHIN = 60_000;
+const BEYOND_EVERY_SCREEN = [-20_000, 100] as const;
 
 interface Native {
   updatesWatch(installDir: string, window: string | null, takingOver: boolean): void;
@@ -60,8 +61,13 @@ export class Updates {
       const relaunch = join(installDir, `feresa${exe}`);
       this.shell.window?.setAppDetails({ appId, appIconPath: relaunch, appIconIndex: 0, relaunchCommand: `"${relaunch}"`, relaunchDisplayName: name });
     }
-    const window = this.handle();
-    if (started.takesOver !== null && window !== undefined && !this.shell.noFocus) native.copyPlace(window, started.takesOver.window);
+    const { window } = this.shell;
+    if (started.takesOver === null || window === undefined || this.shell.noFocus) return;
+    // Chromium shows a page only in a window that it showed itself once, and `showInPlace` goes past it.
+    window.setPosition(...BEYOND_EVERY_SCREEN);
+    window.showInactive();
+    native.copyPlace(this.handle()!, started.takesOver.window);
+    if (window.isVisible()) window.center();
   }
 
   /** In place of the window's first showing, when it takes over from another. */

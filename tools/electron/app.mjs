@@ -107,7 +107,7 @@ export class App {
     );
     this.browser = await until("the debugging port", 30_000, () => chromium.connectOverCDP(`http://127.0.0.1:${port}`), 50);
     this.page = await until("the interface", 30_000, async () =>
-      this.browser.contexts().flatMap((context) => context.pages()).find((page) => page.url().startsWith(APPS[this.kind].page)),
+      this.browser.contexts().flatMap((context) => context.pages()).find((page) => page.url().startsWith(APPS[this.kind].page) && !page.url().endsWith("/empty")),
     );
     this.page.setDefaultTimeout(10_000);
     await this.page.locator(".sidebar-top").waitFor();

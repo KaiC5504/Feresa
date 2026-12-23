@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { app, session, webContents, WebContentsView, type WebPreferences } from "electron";
@@ -40,8 +41,12 @@ const KEEP_IDLE = 60_000;
  * of a site inside another would come back as one of the site itself, and today's files hold what the protocol gives.
  */
 export class SignIns {
-  /** Read before anything makes the folder: without it the second copy goes in. */
-  private readonly hasProfile = existsSync(join(app.getPath("userData"), "Partitions", PARTITION.replace("persist:", "")));
+  /** The web pages' folder, as Chromium names it. */
+  readonly folder = join(app.getPath("userData"), "Partitions", PARTITION.replace("persist:", ""));
+  /** In that folder once the sign-ins are: Chromium makes the folder itself before any page is open. */
+  private readonly mark = join(this.folder, "has-sign-ins");
+  /** Without it the second copy goes in. */
+  readonly hasProfile = existsSync(this.mark);
   private back: Promise<void> | undefined;
   private isBack = false;
   private keeper: { view: WebContentsView; cdp: Cdp; ready: Promise<void> } | undefined;
@@ -116,6 +121,7 @@ export class SignIns {
     };
     if (!(await Promise.race([put(), sleep(RESTORES_WITHIN, false)]))) throw new Error("The browser did not answer.");
     if (files.signInsAreBack()) this.notice(PUT_BACK);
+    await writeFile(this.mark, "");
     this.isBack = true;
   }
 
