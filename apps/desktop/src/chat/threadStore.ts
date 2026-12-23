@@ -71,7 +71,6 @@ export type ThreadStore = {
   answerPlan(itemId: string, approve: boolean, feedback?: string): Promise<void>;
   setModel(model: string, effort?: string): Promise<void>;
   setMode(mode: string): Promise<void>;
-  setRemoteControl(enabled: boolean): Promise<void>;
   /** Asks the list to scroll to a top-level item, as when an agent's row in the panel is clicked. */
   reveal(itemId: string): void;
   revealed: Accessor<{ itemId: string } | undefined>;
@@ -440,7 +439,6 @@ export function createThreadStore(
         rememberPick({ mode });
         return done(conn.request("thread.set_mode", { thread_id: threadId, mode }));
       },
-      setRemoteControl: (enabled) => done(conn.request("thread.remote_control", { thread_id: threadId, enabled })),
       reveal: (itemId) => setRevealed({ itemId }),
       revealed,
       dispose: () => {

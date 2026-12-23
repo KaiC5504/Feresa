@@ -122,9 +122,10 @@
 
 /* Where the chat works on the left, how it runs on the right: quiet, outside the box. */
 .composer-under {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
   height: 32px;
   padding: 6px 8px 0;
   color: var(--text-3);
@@ -170,6 +171,15 @@ button.composer-quiet:hover,
   text-overflow: ellipsis;
 }
 
+.composer-under .composer-quiet {
+  padding: 0 6px;
+}
+
+/* Short of room, the names are cut before the figures and the mode are. */
+.composer-where .composer-quiet {
+  min-width: 28px;
+}
+
 .composer-where-sep {
   flex: none;
   width: 1px;
@@ -191,28 +201,6 @@ button.composer-quiet:hover,
 .composer-attach:hover {
   background: var(--tone);
   color: var(--text);
-}
-
-
-.composer-remote[aria-pressed="true"] .icon {
-  fill: currentColor;
-  fill-opacity: 0.25;
-}
-
-/* The link is live: the phone can reach the chat now. */
-.composer-remote {
-  position: relative;
-}
-
-.composer-remote[data-live]::after {
-  position: absolute;
-  top: 4px;
-  right: 2px;
-  width: 5px;
-  height: 5px;
-  border-radius: var(--r-pill);
-  background: var(--accent-text);
-  content: "";
 }
 
 .composer-chip {

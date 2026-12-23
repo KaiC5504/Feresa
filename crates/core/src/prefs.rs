@@ -87,23 +87,6 @@ pub fn pick_mode(db: &Connection, mode: String) -> anyhow::Result<()> {
     prefs::set(db, PICKS, &picks)
 }
 
-fn remote_key(id: &ThreadId) -> String {
-    format!("remote.{}", id.0)
-}
-
-/// Whether the owner turned Remote Control on or off in this chat; `None` before they chose.
-pub fn remote_choice(db: &Connection, id: &ThreadId) -> anyhow::Result<Option<bool>> {
-    prefs::get(db, &remote_key(id))
-}
-
-pub fn choose_remote(db: &Connection, id: &ThreadId, on: bool) -> anyhow::Result<()> {
-    prefs::set(db, &remote_key(id), &on)
-}
-
-pub fn forget_remote(db: &Connection, id: &ThreadId) -> anyhow::Result<()> {
-    prefs::remove(db, &remote_key(id))
-}
-
 fn note_key(id: &ThreadId) -> String {
     format!("note.{}", id.0)
 }

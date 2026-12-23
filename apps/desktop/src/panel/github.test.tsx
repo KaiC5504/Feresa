@@ -420,13 +420,13 @@ describe("GitHub in the right panel", () => {
       modes: [],
       slash_commands: [],
       mcp_servers: [],
-      rate_limits: [{ label: "Weekly limit", used_percent: 42 }],
+      rate_limits: [],
     };
     const store = {
       thread: () => ({ id: "t" }),
-      ids: () => [],
-      kindOf: () => undefined,
-      item: () => () => undefined,
+      ids: () => ["todo"],
+      kindOf: () => "todo",
+      item: () => () => ({ id: "todo", at_ms: 0, body: { type: "todo", entries: [{ text: "Look", status: "pending" }] } }),
       meta: () => meta,
     } as unknown as ThreadStore;
     const onOpen = vi.fn();
@@ -436,7 +436,7 @@ describe("GitHub in the right panel", () => {
       </ConnectionContext.Provider>
     ));
     await settle();
-    expect(view.getAllByRole("region").map((r) => r.getAttribute("aria-label"))).toEqual(["Issue", "Usage"]);
+    expect(view.getAllByRole("region").map((r) => r.getAttribute("aria-label"))).toEqual(["Issue", "Progress"]);
     fireEvent.click(within(view.getByRole("region", { name: "Issue" })).getByRole("button"));
     expect(onOpen).toHaveBeenCalledWith(issueLink);
   });
