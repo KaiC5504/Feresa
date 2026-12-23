@@ -56,7 +56,7 @@ export function ToolsPanel(props: { page: string; tools: Tools; onEdge(): void; 
             )}
           </For>
         </div>
-        <ToolButton icon="program" label="Open Edge's tools" onClick={() => props.onEdge()} />
+        <ToolButton icon="program" label={`Open ${props.tools.engine}'s tools`} onClick={() => props.onEdge()} />
         <ToolButton
           icon={isRight() ? "dock-bottom" : "dock-right"}
           label={isRight() ? "Move to the bottom" : "Move to the right"}

@@ -18,6 +18,23 @@ function createElectronBrowser(bridge: Bridge): BrowserShell {
   const pages = new Map<string, Kept>();
   let front: string | undefined;
   let last: Area | undefined;
+  const onScreens = new Set<string>();
+  let focused: Element | null = null;
+  bridge.listen<{ ask: number; page: string; how: "look" | "give" | "check" }>("feresa://browser/focus", async ({ ask, page, how }) => {
+    const view = pages.get(page)?.view;
+    if (how === "look") focused = document.activeElement;
+    // The press may be known here a little later than the word of it.
+    for (let tries = how === "give" ? 40 : 1; tries > 0 && view !== undefined && focused !== view; tries--) {
+      if (document.activeElement === view) {
+        view.blur();
+        if (focused?.isConnected) (focused as HTMLElement).focus({ preventScroll: true });
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    const holder = [...pages].find(([, kept]) => kept.view === focused)?.[0] ?? "";
+    await bridge.invoke("browser_focus_told", { ask, holder: view === undefined ? null : holder });
+  });
 
   function made(id: string): Promise<void> {
     const kept = pages.get(id);
@@ -53,6 +70,7 @@ function createElectronBrowser(bridge: Bridge): BrowserShell {
 
   return {
     ...shell,
+    engine: "Chromium",
     inDocument: true,
     async open(id, address, scroll) {
       await made(id);
@@ -67,17 +85,28 @@ function createElectronBrowser(bridge: Bridge): BrowserShell {
       front = id ?? undefined;
       for (const [of, { box }] of pages) {
         box.classList.toggle("is-front", of === front);
-        lay(box, last);
+        // One on a phone's screen keeps the size it is drawn in.
+        if (of === front || !onScreens.has(of)) lay(box, last);
       }
+      if (id !== null && area?.screen) {
+        const { x, y, width, height } = area;
+        await bridge.invoke("browser_area", { id, area: { x, y, width, height } });
+      } else if (onScreens.size > 0) await bridge.invoke("browser_area", { id: null });
     },
     async focus(id) {
       if (id !== null) pages.get(id)?.view.focus();
       else if (document.activeElement?.localName === "webview") (document.activeElement as HTMLElement).blur();
     },
     holes: async () => {},
+    screen(id, screen) {
+      if (screen === null) onScreens.delete(id);
+      else onScreens.add(id);
+      return shell.screen(id, screen);
+    },
     async close(id) {
       pages.get(id)?.box.remove();
       pages.delete(id);
+      onScreens.delete(id);
       await shell.close(id);
     },
     use(id, task) {

@@ -11,6 +11,7 @@ import { PARTITION, Pages } from "./pages";
 import { type Commands, Shell } from "./shell";
 import { SignIns } from "./signIns";
 import { toasts } from "./toasts";
+import { Tools } from "./tools";
 import { FeresaTray } from "./tray";
 import { afterUpdate, coreExe, Updates } from "./updates";
 import { Window } from "./window";
@@ -58,7 +59,8 @@ const tray = new FeresaTray(shell, window);
 const signIns = new SignIns(shell);
 updates.onOffered = (ready) => tray.setUpdateReady(ready !== null);
 const pages = new Pages(shell);
-const claude = new Claude(shell, pages);
+const tools = new Tools(shell, pages);
+const claude = new Claude(shell, pages, tools);
 const core = () => native.coreEndpoint(coreExe, afterUpdate);
 
 const commands: Commands = {
@@ -67,6 +69,7 @@ const commands: Commands = {
   ...window.commands,
   ...toasts(shell, window),
   ...pages.commands,
+  ...tools.commands,
   ...claude.commands,
   ...signIns.commands,
   ...signIns.around(pages.commands),

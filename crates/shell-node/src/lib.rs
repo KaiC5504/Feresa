@@ -4,6 +4,7 @@
 // The macro leaves its registrations out of a test build, and then nothing calls these.
 #![cfg_attr(test, allow(dead_code))]
 
+mod claude;
 mod files;
 mod program;
 mod signins;

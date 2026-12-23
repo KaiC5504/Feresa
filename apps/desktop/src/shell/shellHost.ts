@@ -32,6 +32,7 @@ const commandsOf =
 export function createShellBrowser(bridge: Bridge): BrowserShell {
   const command = commandsOf(bridge);
   return {
+    engine: "Edge",
     open: (id, address, scroll) => command("browser_open", { id, address, scroll }),
     place: (id, area) => command("browser_place", { id, area }),
     focus: (id) => command("browser_focus", { id }),

@@ -76,6 +76,7 @@ export function createFakeBrowser(files: Record<string, string> = {}): FakeBrows
   }
 
   return {
+    engine: "Edge",
     calls,
     answers,
     emit: {
