@@ -20,9 +20,9 @@ use feresa_helper_protocol::read_tape;
 use feresa_protocol::{
     AgentKind, AlertKind, Compacted, ContextReport, Decision, Empty, FileAttachment, ImageInput,
     Item, ItemBody, ItemId, NoticeKind, OnSessionChanged, OnThreadAlert, OnThreadChanged,
-    OnThreadEvent, ProjectId, RpcError, SessionId, SlashCommand, ThreadAlert, ThreadEvent,
-    ThreadEventData, ThreadId, ThreadMeta, ThreadSendResult, ThreadSnapshot, ThreadState,
-    ThreadStatus, TurnId, TurnOutcome,
+    OnThreadEvent, ProjectId, RpcError, SessionId, SlashCommand, StepStatus, ThreadAlert,
+    ThreadEvent, ThreadEventData, ThreadId, ThreadMeta, ThreadSendResult, ThreadSnapshot,
+    ThreadState, ThreadStatus, ToolKind, TurnId, TurnOutcome,
 };
 use rusqlite::Connection;
 use tokio::sync::mpsc;
@@ -40,6 +40,7 @@ use crate::handlers::{images, sessions as session_handlers};
 use crate::live::Owner;
 use crate::load::warn::Told;
 use crate::prefs::{self, Catalog};
+use crate::programs::Earlier;
 use crate::router::{agent_busy, agent_missing, conflict, internal, not_found, unavailable};
 use crate::store::{new_id, now_ms, sessions, threads};
 use crate::titles;
@@ -191,6 +192,8 @@ struct ThreadTask {
     save_waiting: bool,
     /// What the load monitor knows of this chat: whether it works, and its agent's process.
     at_work: Option<Option<u32>>,
+    /// The agent's process whose programs are followed.
+    followed: Option<u32>,
 }
 
 impl Drop for ThreadTask {
@@ -369,7 +372,30 @@ impl ThreadTask {
             unmarked: false,
             save_waiting: false,
             at_work: None,
+            followed: None,
         }
+    }
+
+    fn commands_running(&self) -> Vec<Earlier> {
+        let tasks = &self.state.meta.background_tasks;
+        let in_background = |id: &ItemId| {
+            let mut tasks = tasks.iter().filter(|it| it.ended.is_none());
+            tasks.any(|it| it.item_id.as_ref() == Some(id))
+        };
+        let commands = self.state.items.iter().filter_map(|item| {
+            let ItemBody::ToolStep(step) = &item.body else {
+                return None;
+            };
+            let runs = step.status == StepStatus::Running || in_background(&item.id);
+            let text = |field: &str| Some(step.input.get(field)?.as_str()?.to_owned());
+            (runs && step.kind == ToolKind::Command).then_some(())?;
+            Some(Earlier {
+                call: item.id.clone(),
+                command: text("command")?,
+                description: text("description"),
+            })
+        });
+        commands.collect()
     }
 
     /// A chat works while its turn runs, and while a command or an agent of it runs in the
@@ -384,12 +410,23 @@ impl ThreadTask {
                     .iter()
                     .any(|task| task.ended.is_none()));
         let pid = self.link.as_ref().map(|link| link.pid);
+        // Between turns too, so that nothing it starts is missed.
+        if let Some(agent) = pid.filter(|_| self.agent.is_some() && pid != self.followed) {
+            self.followed = pid;
+            let earlier = self.commands_running();
+            self.core
+                .programs
+                .follow(&self.id, &self.session_id, agent, &earlier);
+        }
         let now = works.then_some(pid);
         if now == self.at_work {
             return;
         }
         match now {
-            Some(pid) => self.core.load.working(&self.id, &self.session_id, pid),
+            Some(_) => {
+                let family = self.core.programs.family(&self.id);
+                self.core.load.working(&self.id, &self.session_id, family);
+            }
             None => self.core.load.not_working(&self.id),
         }
         self.at_work = now;
@@ -914,6 +951,7 @@ impl ThreadTask {
         let answer = match ask.point {
             HookPoint::AfterTool | HookPoint::AfterFailure => {
                 core.commands.end(&core, &self.id, workdir, &ask).await;
+                core.programs.answered(&self.id, &ask);
                 warning = self.load_warning(ask.agent_id.as_deref()).await;
                 warning
                     .clone()
@@ -927,6 +965,7 @@ impl ThreadTask {
                     core.commands
                         .begin(&core, &self.session_id, &self.id, workdir, &ask)
                         .await;
+                    core.programs.asked(&self.id, &ask);
                     HookAnswer::Nothing
                 }
             }

@@ -15,6 +15,8 @@ pub const MOVE_TOOL: &str = "mcp__feresa__move_session";
 pub const FINISH_TOOL: &str = "mcp__feresa__finish_session";
 pub const GUIDE_TOOL: &str = "mcp__feresa__guide";
 pub const ASK_DELETE_TOOL: &str = "mcp__feresa__ask_to_delete";
+pub const PROGRAMS_TOOL: &str = "mcp__feresa__list_programs";
+pub const STOP_PROGRAM_TOOL: &str = "mcp__feresa__stop_program";
 
 const DRAFTED: &str = "Drafted ";
 

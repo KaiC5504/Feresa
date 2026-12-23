@@ -1,5 +1,6 @@
 //! This device's session has the command, and another device runs it.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::pin::pin;
 use std::sync::{Arc, PoisonError};
@@ -10,19 +11,21 @@ use base64::engine::general_purpose::STANDARD;
 use feresa_link::{Stream, frame};
 use feresa_protocol::{
     Device, DeviceRunEnded, DeviceRunOutput, DeviceRunParams, DeviceTaskState, OnDeviceRunOutput,
-    RpcError, SessionId,
+    ProgramLeft, RpcError, SessionId,
 };
+use tokio::io::AsyncRead;
+use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep, timeout};
 
-use super::tasks::Shown;
-use super::{Load, Run, Said, SmallFile, copy, say};
+use super::tasks::{Asked, By, Shown};
+use super::{Load, Run, Said, SmallFile, Wanted, What, copy, say};
 use crate::Core;
 use crate::devices::SILENCE;
 use crate::events::Conn;
 use crate::git;
 use crate::made;
 use crate::moves::ignored;
-use crate::moves::wire::{Answer, Ask, one_line};
+use crate::moves::wire::{Answer, Ask, STANDSTILL, one_line};
 use crate::moves::work::{Snapshot, snapshot};
 use crate::router::{bad_request, conflict, internal, unavailable};
 use crate::store::sessions;
@@ -38,6 +41,15 @@ const PATIENT: Duration = Duration::from_secs(2 * 60);
 /// A device at work says so every three seconds.
 const QUIET: Duration = Duration::from_secs(5);
 
+/// How a command there ended.
+enum Went {
+    Ended(i32),
+    /// It was asked to stop; with something left, not all of it ended.
+    Stopped(Vec<ProgramLeft>),
+    /// The link was cut to stop it.
+    Cut,
+}
+
 /// Runs the command there and passes its output on to `conn`. Dropping this stops it.
 pub(crate) async fn run(
     core: &Arc<Core>,
@@ -51,26 +63,63 @@ pub(crate) async fn run(
         None => None,
     };
     let shown = core.runs.tasks.begin(&device, session, &params.command);
-    let ran = tokio::select! {
-        ran = send(core, conn, &device, place, params.command, &shown) => ran,
-        () = shown.stopped() => {
-            shown.end(DeviceTaskState::Stopped);
-            return Err(conflict(
-                "The owner stopped this command in Feresa. Do not run it again, there or here, \
-                 unless they ask.",
-            ));
+    let waited = shown.waited();
+    // Apart from this, so that a command nobody waits for any more is still seen to end.
+    let (core, conn) = (core.clone(), conn.clone());
+    let ran = tokio::spawn(async move {
+        let went = tokio::select! {
+            went = send(&core, &conn, &device, place, params.command, &shown) => went,
+            () = shown.hung_up() => Ok(Went::Cut),
+        };
+        settle(&device, &shown, went)
+    });
+    let ran = ran.await.map_err(|err| internal(err.into()));
+    drop(waited);
+    ran?
+}
+
+/// Shows how it went, and says it to whoever ran the command.
+fn settle(
+    device: &Device,
+    shown: &Shown,
+    went: Result<Went, RpcError>,
+) -> Result<DeviceRunEnded, RpcError> {
+    let failed = |why: String| DeviceTaskState::Failed { why };
+    let left = match went {
+        Ok(Went::Ended(code)) => {
+            shown.code(code);
+            shown.end(match code {
+                0 => DeviceTaskState::Done,
+                code => failed(format!("Exit code {code}")),
+            });
+            return Ok(DeviceRunEnded { code });
+        }
+        Err(err) => {
+            shown.end(failed(err.message.clone()));
+            return Err(err);
+        }
+        Ok(Went::Stopped(left)) => left.first().map(|it| it.why.clone()),
+        Ok(Went::Cut) => shown.runs().then(|| {
+            let name = &device.name;
+            format!("Cut off here, but {name} did not say that it ended there.")
+        }),
+    };
+    let who = match shown.stopped_by() {
+        Some(By::Claude) => "This command was stopped with stop_program.",
+        Some(By::Left) => "The command was stopped.",
+        Some(By::Owner) | None => {
+            "The owner stopped this command in Feresa. Do not run it again, there or here, unless \
+             they ask."
         }
     };
-    shown.end(match &ran {
-        Ok(DeviceRunEnded { code: 0 }) => DeviceTaskState::Done,
-        Ok(DeviceRunEnded { code }) => DeviceTaskState::Failed {
-            why: format!("Exit code {code}"),
-        },
-        Err(err) => DeviceTaskState::Failed {
-            why: err.message.clone(),
-        },
+    shown.end(match &left {
+        Some(why) => failed(why.clone()),
+        None => DeviceTaskState::Stopped,
     });
-    ran
+    Err(conflict(match left {
+        Some(why) => format!("{who} It may still run: {why}"),
+        None => who.to_owned(),
+    }))
 }
 
 /// The session whose Claude was given the folder `temp` for its temporary files.
@@ -88,9 +137,9 @@ async fn session_of(core: &Core, temp: &str) -> Option<SessionId> {
 }
 
 /// The next thing the device says besides how busy it is.
-async fn hear(stream: &mut Stream, shown: &Shown) -> std::io::Result<Said> {
+async fn hear(from: &mut (impl AsyncRead + Unpin), shown: &Shown) -> std::io::Result<Said> {
     loop {
-        let mut said = pin!(frame::read(&mut stream.recv));
+        let mut said = pin!(frame::read(from));
         let said = tokio::select! {
             said = &mut said => said?,
             () = sleep(QUIET) => {
@@ -114,7 +163,7 @@ async fn send(
     place: Place,
     command: String,
     shown: &Shown,
-) -> Result<DeviceRunEnded, RpcError> {
+) -> Result<Went, RpcError> {
     let name = &device.name;
     let Place {
         top,
@@ -136,7 +185,7 @@ async fn send(
     let note = |text: String| tell(conn, true, format!("feresa: {text}\n").as_bytes());
     let mut waiting = false;
     let have = loop {
-        match hear(&mut stream, shown).await {
+        match hear(&mut stream.recv, shown).await {
             Ok(Said::Ready { have }) => break have,
             Ok(Said::Failed(why)) => return Err(conflict(one_line(&why))),
             Ok(Said::Waiting) if !waiting => {
@@ -202,13 +251,54 @@ async fn send(
     shown.state(DeviceTaskState::Running);
     note(format!("sent {:.1} MB to {name}", bytes as f64 / MB as f64));
 
+    let Stream { send, recv } = &mut stream;
+    let mut asks: Option<mpsc::Receiver<Asked>> = None;
+    let mut unanswered: HashMap<u32, Asked> = HashMap::new();
+    let mut last_ask = 0;
     loop {
-        match hear(&mut stream, shown).await {
+        let mut next = pin!(hear(recv, shown));
+        let said = loop {
+            let ask = async {
+                match &mut asks {
+                    Some(asks) => asks.recv().await,
+                    None => None,
+                }
+            };
+            tokio::select! {
+                // What is asked goes first: output may never stop coming.
+                biased;
+                Some(asked) = ask => {
+                    last_ask += 1;
+                    let wanted = Wanted { ask: last_ask, what: asked.what.clone() };
+                    let written = timeout(STANDSTILL, frame::write(send, &wanted)).await;
+                    written.map_err(std::io::Error::from).flatten().map_err(lost)?;
+                    unanswered.insert(last_ask, asked);
+                }
+                said = &mut next => break said,
+            }
+        };
+        match said {
             Ok(Said::Output { err, data }) => {
                 shown.printed(err, &data);
                 tell(conn, err, &data);
             }
-            Ok(Said::Ended { code }) => return Ok(DeviceRunEnded { code }),
+            Ok(Said::Started) => asks = Some(shown.answers()),
+            Ok(said @ (Said::Listed { ask, .. } | Said::Stopped { ask, .. })) => {
+                let Some(asked) = unanswered.remove(&ask) else {
+                    continue;
+                };
+                let all = match &said {
+                    Said::Stopped { went, .. } if asked.what == What::StopAll => {
+                        Some(went.as_ref().map(|it| it.left.clone()).unwrap_or_default())
+                    }
+                    _ => None,
+                };
+                let _ = asked.answer.send(said);
+                if let Some(left) = all {
+                    return Ok(Went::Stopped(left));
+                }
+            }
+            Ok(Said::Ended { code }) => return Ok(Went::Ended(code)),
             Ok(Said::Failed(why)) => return Err(conflict(one_line(&why))),
             Ok(_) => {}
             Err(err) => return Err(lost(err)),

@@ -139,7 +139,8 @@ impl<'a> Reader<'a> {
             .filter(|before| before.pipeline == command.pipeline)
             .flat_map(|before| self.listed(&before.words))
             .collect();
-        self.command(&command.words, &fed)
+        self.stops_by_name(commands, at)
+            .or_else(|| self.command(&command.words, &fed))
     }
 
     /// The worktrees the commands add, as far as their text and the variables they set tell.
@@ -421,7 +422,7 @@ impl<'a> Reader<'a> {
         all
     }
 
-    fn without_prefix<'w>(&self, words: &'w [Word]) -> Vec<Word> {
+    pub(super) fn without_prefix<'w>(&self, words: &'w [Word]) -> Vec<Word> {
         let mut words: &'w [Word] = words;
         while let Some((first, rest)) = words.split_first() {
             let name = program(first);

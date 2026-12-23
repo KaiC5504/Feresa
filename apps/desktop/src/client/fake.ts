@@ -33,6 +33,8 @@ import type { PageVisit } from "../protocol/PageVisit";
 import type { PairedPhone } from "../protocol/PairedPhone";
 import type { PhoneStatus } from "../protocol/PhoneStatus";
 import type { PrPreview } from "../protocol/PrPreview";
+import type { ProgramLeft } from "../protocol/ProgramLeft";
+import type { Programs } from "../protocol/Programs";
 import type { Project } from "../protocol/Project";
 import type { Session } from "../protocol/Session";
 import type { SessionPlace } from "../protocol/SessionPlace";
@@ -137,12 +139,16 @@ export function createFakeConnection(seed: {
   phone?: Partial<PhoneStatus>;
   /** What `load.watch` answers; nothing read yet unless given. */
   load?: Load;
+  /** What each chat has running; `left` of a program is what a stop of it does not end. */
+  programs?: Record<string, Programs>;
+  programsLeft?: Record<string, ProgramLeft[]>;
   /** What runs between this device and the others; nothing unless given. */
   deviceTasks?: DeviceTasks;
 }): FakeConnection {
   const changes = { ...seed.changes };
   let projects = [...seed.projects];
   let deviceTasks: DeviceTasks = seed.deviceTasks ?? { devices: [], helping: [] };
+  const programs = structuredClone(seed.programs ?? {});
   const deletedFolders = new Set<string>();
   let sessions = [...seed.sessions];
   let threads = [...seed.threads];
@@ -609,6 +615,25 @@ export function createFakeConnection(seed: {
       return changed("thread.changed", renamed);
     },
     "load.watch": ({ on }) => (on ? (seed.load ?? null) : null),
+    "programs.list": ({ thread_id }) => programs[thread_id] ?? { programs: [], unsure: [] },
+    "programs.watch": ({ thread_id }) => {
+      if (thread_id !== undefined) emit("programs.changed", { thread_id, programs: [], unsure: [], ...programs[thread_id] });
+      return {};
+    },
+    "programs.stop": ({ thread_id, program: id }) => {
+      const all = programs[thread_id];
+      const program = all?.programs.find((p) => p.id === id);
+      if (all === undefined || program === undefined)
+        throw new RpcFailure("not_found", `${id} is no program of this session that Feresa follows, so nothing was stopped.`);
+      const left = seed.programsLeft?.[id] ?? [];
+      if (left.length === 0) {
+        const ended = { at_ms: Date.now(), code: 1 };
+        const programsNow = all.programs.map((p) => (p.id === id ? { ...p, cpu: undefined, ram: 0, inside: [], ended } : p));
+        programs[thread_id] = { ...all, programs: programsNow };
+        emit("programs.changed", { thread_id, ...programs[thread_id] });
+      }
+      return { name: program.name, ended: program.inside.length - left.length, left };
+    },
     "core.shutdown": () => ({}),
     "core.handover": () => ({}),
     "core.taken_back": () => ({ all: true }),
@@ -663,7 +688,17 @@ export function createFakeConnection(seed: {
     "thread.queue_remove": () => ({}),
     "thread.queue_move": () => ({}),
     "thread.queue_edit": () => ({}),
-    "thread.stop_task": () => ({}),
+    "thread.stop_task": ({ thread_id, task_id }) => {
+      const snapshot = snapshots[thread_id];
+      const tasks = snapshot?.meta.background_tasks;
+      if (snapshot === undefined || !tasks?.some((task) => task.id === task_id)) return {};
+      const ended = { outcome: "stopped" as const, at_ms: Date.now() };
+      const background_tasks = tasks.map((task) => (task.id === task_id ? { ...task, ended } : task));
+      const next = { ...snapshot, seq: snapshot.seq + 1, meta: { ...snapshot.meta, background_tasks } };
+      snapshots[thread_id] = next;
+      emit("thread.event", { thread_id, seq: next.seq, event: { type: "meta", meta: next.meta } });
+      return {};
+    },
     "thread.prewarm": () => ({}),
     "thread.retry": () => ({}),
     "thread.set_model": () => ({}),

@@ -6,7 +6,7 @@ mod limits;
 mod priority;
 mod read;
 mod shares;
-mod tree;
+pub(crate) mod tree;
 pub(crate) mod warn;
 
 use std::collections::{HashMap, HashSet};
@@ -27,9 +27,10 @@ pub use family::Family;
 pub use limits::{High, Limits};
 use priority::Lowered;
 pub use read::SystemLoad;
+pub(crate) use read::cpu_time;
 use shares::Shares;
 pub use shares::Use;
-pub(crate) use tree::open as open_process;
+pub(crate) use tree::{Key, Process, Tree, as_ms, clock, open as open_process};
 use warn::{Cause, Full};
 
 /// How often the other devices are asked for their room while this one is overloaded.
@@ -110,8 +111,6 @@ struct State {
     /// How many hold a `Lent`.
     lent: usize,
     working: HashMap<ThreadId, (SessionId, Option<Arc<Family>>)>,
-    /// Kept while the agent runs, also between its turns, so that nothing it starts is missed.
-    families: HashMap<ThreadId, (u32, Arc<Family>)>,
     load: Option<Load>,
     shares: Shares,
     /// What each session's folders take of each drive and when that was counted, only while a
@@ -178,6 +177,12 @@ impl LoadMonitor {
         core.events.on_disconnect(move |conn| {
             monitor.state().watchers.remove(&conn);
         });
+        let of_programs = Arc::downgrade(core);
+        core.events.on_disconnect(move |conn| {
+            if let Some(core) = of_programs.upgrade() {
+                core.programs.left(conn);
+            }
+        });
         tokio::spawn(self.clone().run(core.clone()))
     }
 
@@ -203,23 +208,13 @@ impl LoadMonitor {
         self.state().load.clone()
     }
 
-    pub fn working(&self, chat: &ThreadId, session: &SessionId, agent: Option<u32>) {
+    pub fn working(&self, chat: &ThreadId, session: &SessionId, agent: Option<Arc<Family>>) {
         if self.source.is_none() {
             return;
         }
-        let mut state = self.state();
-        state.families.retain(|_, (_, family)| !family.ended());
-        let family = agent.and_then(|agent| match state.families.get(chat) {
-            Some((id, family)) if *id == agent => Some(family.clone()),
-            _ => {
-                let family = Arc::new(Family::of(agent)?);
-                state.families.insert(chat.clone(), (agent, family.clone()));
-                Some(family)
-            }
-        });
-        state
+        self.state()
             .working
-            .insert(chat.clone(), (session.clone(), family));
+            .insert(chat.clone(), (session.clone(), agent));
         self.wake.notify_one();
     }
 
@@ -315,6 +310,7 @@ impl LoadMonitor {
                     let spaces = drives.as_ref().map_or(&[][..], |(_, spaces)| spaces);
                     self.publish(self.load(&sample, spaces, &high));
                     self.count_folders(&core, &high, &mut counting);
+                    core.programs.show().await;
                     if high.cpu {
                         let families: Vec<Arc<Family>> = self.families();
                         self.prioritise(move |lowered| lowered.lower(&families))
@@ -474,6 +470,7 @@ mod tests {
         let agent = Agent::run(WAIT);
         let family = Family::of(agent.id()).unwrap();
         let all = |class: u32| {
+            let family = Family::of(agent.id()).unwrap();
             let members = family.members(&Tree::read().unwrap());
             members.len() == 2 && members.iter().all(|(p, _)| p.priority() == class)
         };
@@ -487,7 +484,8 @@ mod tests {
         let running = crate::start(config, base_router()).await.unwrap();
         let chat = ThreadId("a".into());
         let session = SessionId("s".into());
-        running.core.load.working(&chat, &session, Some(agent.id()));
+        let family = Some(Arc::new(family));
+        running.core.load.working(&chat, &session, family.clone());
         wait_until("the command is lowered", || {
             all(BELOW_NORMAL_PRIORITY_CLASS)
         });

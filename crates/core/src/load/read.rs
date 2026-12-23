@@ -161,6 +161,11 @@ impl SystemLoad {
     }
 }
 
+/// Time so far of all the PC's threads together, idle or not, as a process's CPU time is given.
+pub(crate) fn cpu_time() -> Option<u64> {
+    system_times().ok().map(|times| times.total)
+}
+
 fn system_times() -> io::Result<Times> {
     let [mut idle, mut kernel, mut user] = [FILETIME::default(); 3];
     // SAFETY: three out pointers to live FILETIMEs.
