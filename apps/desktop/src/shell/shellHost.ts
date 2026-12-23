@@ -1,0 +1,103 @@
+import type { BrowserShell } from "../browser/shell";
+import type {
+  CoreEndpoint,
+  DiskListing,
+  DroppedFile,
+  DroppedImage,
+  FileDrag,
+  Host,
+  OpenedPicker,
+  ToastAction,
+  UpdateReady,
+} from "./host";
+import type { WindowControls } from "./window";
+
+/** How the page reaches the program around it: commands by name, and events back. */
+export interface Bridge {
+  /** Refused with a plain string. */
+  invoke<T>(command: string, args?: Record<string, unknown>): Promise<T>;
+  listen<T>(event: string, handler: (payload: T) => void): () => void;
+  window: WindowControls;
+  onFileDrag(handler: (drag: FileDrag) => void): () => void;
+}
+
+/** The shell refuses with a plain string; an Error carries it to the owner's notice. */
+const commandsOf =
+  (bridge: Bridge) =>
+  <T>(name: string, args?: Record<string, unknown>): Promise<T> =>
+    bridge.invoke<T>(name, args).catch((reason: unknown) => {
+      throw new Error(String(reason));
+    });
+
+export function createShellBrowser(bridge: Bridge): BrowserShell {
+  const command = commandsOf(bridge);
+  return {
+    open: (id, address, scroll) => command("browser_open", { id, address, scroll }),
+    place: (id, area) => command("browser_place", { id, area }),
+    focus: (id) => command("browser_focus", { id }),
+    holes: (holes) => command("browser_holes", { holes }),
+    still: async (id) => (await command<string | null>("browser_still", { id })) ?? undefined,
+    go: (id, typed) => command("browser_go", { id, typed }),
+    act: (id, action) => command("browser_act", { id, action }),
+    find: (id, text, back) => command("browser_find", { id, text, back }),
+    endFind: (id) => command("browser_end_find", { id }),
+    close: (id) => command("browser_close", { id }),
+    localPages: (workdir, paths) => command("browser_local_pages", { workdir, paths }),
+    answer: (ask, allow) => command("browser_answer", { ask, allow }),
+    permissions: (site) => command("browser_permissions", { site }),
+    setPermission: (site, permission, allowed) => command("browser_set_permission", { site, permission, allowed }),
+    downloads: () => command("browser_downloads"),
+    downloadAct: (id, action) => command("browser_download_act", { id, action }),
+    forgetDownloads: () => command("browser_forget_downloads"),
+    clearCookies: (site) => command("browser_clear_cookies", { site }),
+    settle: () => command("browser_settle"),
+    address: (workdir, written) => command("browser_address", { workdir, written }),
+    use: (id, task) => command("browser_use", { id, task }),
+    rest: (id) => command("browser_rest", { id }),
+    picture: (id) => command("browser_picture", { id }),
+    tools: (id, level) => command("browser_tools", { id, level }),
+    tool: (id, method, params) => command("browser_tool", { id, method, params }),
+    screen: (id, screen) => command("browser_screen", { id, screen }),
+    onTool: (handler) => bridge.listen("feresa://browser/tool", handler),
+    onState: (handler) => bridge.listen("feresa://browser/state", handler),
+    onOpened: (handler) => bridge.listen("feresa://browser/opened", handler),
+    onClosed: (handler) => bridge.listen("feresa://browser/closed", handler),
+    onKey: (handler) => bridge.listen("feresa://browser/key", handler),
+    onPressed: (handler) => bridge.listen<null>("feresa://browser/pressed", () => handler()),
+    onAsk: (handler) => bridge.listen("feresa://browser/ask", handler),
+    onAskGone: (handler) => bridge.listen("feresa://browser/ask_gone", handler),
+    onDownload: (handler) => bridge.listen("feresa://browser/download", handler),
+    onNotice: (handler) => bridge.listen("feresa://browser/notice", handler),
+    onPicture: (handler) => bridge.listen("feresa://browser/picture", handler),
+  };
+}
+
+export function createShellHost(bridge: Bridge): Host {
+  const command = commandsOf(bridge);
+  return {
+    window: bridge.window,
+    browser: createShellBrowser(bridge),
+    coreEndpoint: () => bridge.invoke<CoreEndpoint>("core_endpoint"),
+    openExternal: (url) => bridge.invoke<void>("open_external", { url }),
+    hidesPointerWhileTyping: () => bridge.invoke<boolean>("hides_pointer_while_typing"),
+    notify: (n) => bridge.invoke<void>("notify", { n }),
+    exit: () => bridge.invoke<void>("exit_app"),
+    onToast: (handler) => bridge.listen<ToastAction>("feresa://toast", handler),
+    onQuit: (handler) => bridge.listen<null>("feresa://quit", () => handler()),
+    updateStatus: () => command<UpdateReady | null>("update_status"),
+    onUpdateReady: (handler) => bridge.listen<UpdateReady | null>("feresa://update", handler),
+    onUpdateAsked: (handler) => bridge.listen<null>("feresa://update-asked", () => handler()),
+    swapUpdate: ({ with_core, seamless }) => command<boolean>("update_swap", { withCore: with_core, seamless }),
+    undoUpdate: () => command<void>("update_undo"),
+    relaunch: (takeOver) => command<void>("update_relaunch", { takeOver }),
+    updateSettled: () => command<void>("update_settled"),
+    pageReady: () => command<void>("page_ready"),
+    onFileDrag: (handler) => bridge.onFileDrag(handler),
+    readDroppedImage: (path, maxBytes) => command<DroppedImage>("read_dropped_image", { path, maxBytes }),
+    describeDropped: (path) => command<DroppedFile>("describe_dropped", { path }),
+    openPicker: (kind) => command<OpenedPicker>("picker_open", { kind }),
+    listFolder: (id, path) => command<DiskListing>("picker_list", { id, path }),
+    finishPicker: (id, paths) => command<void>("picker_finish", { id, paths }),
+    closePicker: (id) => command<void>("picker_close", { id }),
+  };
+}

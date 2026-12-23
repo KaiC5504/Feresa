@@ -76,6 +76,8 @@ export type Screen = { width: number; height: number; density: number };
 export type PageKey = { page: string; code: string; ctrl: boolean; shift: boolean; alt: boolean };
 
 export interface BrowserShell {
+  /** Pages are drawn as part of the interface, which can lie over them: they need no holes and no picture. */
+  inDocument?: true;
   /** For a remembered or a linked address. */
   open(id: string, address: string, scroll?: number): Promise<void>;
   /**
