@@ -1,18 +1,20 @@
 import { mkdirSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { basename, dirname, extname, join, normalize, sep } from "node:path";
+import { basename, extname, join, normalize, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { app, ipcMain, protocol } from "electron";
 import { Claude } from "./claude";
 import { files } from "./files";
+import { moveIn } from "./moved";
 import { native } from "./native";
-import { Pages } from "./pages";
+import { PARTITION, Pages } from "./pages";
 import { type Commands, Shell } from "./shell";
 import { signIns } from "./signIns";
-import { updates } from "./updates";
+import { afterUpdate, coreExe, Updates } from "./updates";
 import { Window } from "./window";
 
 const ORIGIN = "feresa://app";
+const EMPTY = "/empty";
 const PAGE = join(__dirname, "page");
 /** What is still to be saved gets this long when the program ends. */
 const ENDS_WITHIN = 5_000;
@@ -36,8 +38,6 @@ const TYPES: Record<string, string> = {
 
 const shell = new Shell();
 const { program } = shell;
-const exe = process.platform === "win32" ? ".exe" : "";
-const coreExe = process.env.FERESA_CORE_EXE || join(dirname(process.execPath), `feresa-core${exe}`);
 mkdirSync(program.data, { recursive: true });
 app.setName(program.name);
 app.setAppUserModelId(program.appId);
@@ -48,10 +48,11 @@ protocol.registerSchemesAsPrivileged([
   { scheme: "feresa", privileges: { standard: true, secure: true, supportFetchAPI: true, codeCache: true } },
 ]);
 
-const window = new Window(shell);
+const updates = new Updates(shell);
+const window = new Window(shell, updates.takeOver);
 const pages = new Pages(shell);
 const claude = new Claude(shell, pages);
-const core = () => native.coreEndpoint(coreExe, false);
+const core = () => native.coreEndpoint(coreExe, afterUpdate);
 
 const commands: Commands = {
   core_endpoint: core,
@@ -60,7 +61,7 @@ const commands: Commands = {
   ...pages.commands,
   ...claude.commands,
   ...signIns,
-  ...updates,
+  ...updates.commands,
 };
 
 ipcMain.handle("command", async (event, name: string, args: unknown) => {
@@ -75,6 +76,7 @@ ipcMain.handle("command", async (event, name: string, args: unknown) => {
 
 async function serve(request: Request): Promise<Response> {
   const { host, pathname } = new URL(request.url);
+  if (host === "app" && pathname === EMPTY) return new Response("", { headers: { "content-type": TYPES[".html"]! } });
   const path = normalize(join(PAGE, pathname === "/" ? "index.html" : decodeURIComponent(pathname)));
   if (host !== "app" || !path.startsWith(PAGE + sep)) return new Response(null, { status: 404 });
   try {
@@ -102,9 +104,12 @@ if (app.requestSingleInstanceLock()) {
   // Starts the core while the window and page load; the page's first ask waits for it.
   core().catch((error: Error) => console.error(error.message));
   app.on("window-all-closed", () => app.quit());
-  void app.whenReady().then(() => {
+  void app.whenReady().then(async () => {
     protocol.handle("feresa", serve);
+    // Without it the window opens as new, which is better than not at all.
+    await moveIn(shell, `${ORIGIN}${EMPTY}`, PARTITION).catch((error: Error) => console.error(error.message));
     window.open(`${ORIGIN}/`);
+    updates.prepare();
   });
 } else {
   ended = true;

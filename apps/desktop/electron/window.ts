@@ -18,7 +18,11 @@ function place({ noFocus, offScreen }: Shell): BrowserWindowConstructorOptions {
 
 /** Feresa's window. */
 export class Window {
-  constructor(private readonly shell: Shell) {}
+  /** `takeOver` shows it the first time when it takes the place of another. */
+  constructor(
+    private readonly shell: Shell,
+    private readonly takeOver?: () => void,
+  ) {}
 
   open(address: string) {
     const { shell } = this;
@@ -57,6 +61,7 @@ export class Window {
   private appear() {
     const { noFocus, window } = this.shell;
     if (window === undefined || window.isDestroyed() || window.isVisible()) return;
+    if (this.takeOver !== undefined) return this.takeOver();
     if (noFocus) return window.showInactive();
     window.maximize();
     window.focus();

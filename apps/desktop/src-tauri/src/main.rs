@@ -16,6 +16,7 @@ use std::time::Duration;
 use feresa_shell::core_link::{Endpoint, Link};
 use feresa_shell::places::{self, DEV, app_name, data_dir, env_var};
 use feresa_shell::takeover::{Predecessor, Shown};
+use feresa_shell::updates::Updates;
 use feresa_shell::{dropped, links, picker, takeover, update};
 use tauri::async_runtime;
 use tauri::plugin::TauriPlugin;
@@ -134,13 +135,13 @@ fn take_over(window: &WebviewWindow, from: Predecessor) {
             if let Err(err) = tray::build(&handle, app_name()) {
                 eprintln!("cannot make the tray icon: {err}");
             }
-            if let Some(updates) = handle.try_state::<updater::Updates>() {
-                tray::set_update_ready(&handle, updates.offered());
+            if let Some(updates) = handle.try_state::<Arc<Updates>>() {
+                tray::set_update_ready(&handle, updates.offered().is_some());
             }
         });
         browser::predecessor_gone(&app);
         // Last, as the cleanup may wait for a file another program holds.
-        if let Some(updates) = app.try_state::<updater::Updates>() {
+        if let Some(updates) = app.try_state::<Arc<Updates>>() {
             updates.predecessor_gone();
         }
     });
@@ -288,13 +289,6 @@ fn main() {
     }
 
     let mut builder = tauri::Builder::default();
-    if let Some(install_dir) = install_dir.clone() {
-        builder = builder.manage(updater::Updates::new(
-            data_dir(),
-            install_dir,
-            taking_over.is_some(),
-        ));
-    }
     // A window taking over runs beside the one it replaces until it is on screen, so it takes the
     // single-instance lock only once that one has gone.
     if taking_over.is_none() {
@@ -378,8 +372,8 @@ fn main() {
             if taking_over.is_none() {
                 tray::build(app.handle(), app_name())?;
             }
-            if install_dir.is_some() {
-                updater::watch(app.handle().clone());
+            if let Some(dir) = install_dir {
+                updater::watch(app.handle(), data_dir(), dir, taking_over.is_some());
             }
             // Starts the core while the window and page load; the page's first ask waits for it.
             let warm = link.clone();
