@@ -1,5 +1,6 @@
-import { Index, Show } from "solid-js";
+import { For, Index, Show } from "solid-js";
 import { useIsHere } from "../../devices/context";
+import type { QuestionPrompt } from "../../protocol/QuestionPrompt";
 import { ChatIcon } from "../icons";
 import { answersOf, labelOf, questionState } from "../questionState";
 import { bodyOf, type ItemProps, NOT_ANSWERED } from "./shared";
@@ -27,21 +28,41 @@ export function Question(props: ItemProps) {
           </Show>
           {title()}
         </p>
-        <dl class="question-answers">
-          <Index each={body().prompts}>
-            {(prompt, i) => (
-              <>
-                <dt>{prompt().question}</dt>
-                <Show when={answered()}>
-                  <dd classList={{ "question-skipped": !answers()[i]?.length }}>
-                    {(answers()[i] ?? []).map((answer) => labelOf(answer).text).join(", ") || "Skipped"}
-                  </dd>
-                </Show>
-              </>
-            )}
-          </Index>
-        </dl>
+        <Show when={answered()} fallback={<For each={body().prompts}>{(prompt) => <p class="question-asked">{prompt.question}</p>}</For>}>
+          <div class="question-answers">
+            <Index each={body().prompts}>
+              {(prompt, i) => <Answer {...props} prompt={prompt()} index={i} answer={answers()[i] ?? []} />}
+            </Index>
+          </div>
+        </Show>
       </div>
     </Show>
+  );
+}
+
+/** One line, the question's topic and its answer; the question itself unfolds under it. */
+function Answer(props: ItemProps & { prompt: QuestionPrompt; index: number; answer: string[] }) {
+  const [open, setOpen] = props.store.local(props.item().id, `asked-${props.index}`, false);
+  let topic!: HTMLButtonElement;
+  const toggle = (event: MouseEvent) => {
+    // Letting go after selecting the answer's text is a click too.
+    const selecting = !topic.contains(event.target as Node) && getSelection()?.isCollapsed === false;
+    if (!selecting) setOpen((now) => !now);
+  };
+  return (
+    <>
+      <div class="question-line" onClick={toggle}>
+        <button ref={topic} type="button" class="question-topic" aria-expanded={open()}>
+          <ChatIcon name="chevron" class="fold-chevron" />
+          <span>{props.prompt.header || "Question"}</span>
+        </button>
+        <span class="question-answer" classList={{ "question-skipped": props.answer.length === 0 }}>
+          {props.answer.map((answer) => labelOf(answer).text).join(", ") || "Skipped"}
+        </span>
+      </div>
+      <Show when={open()}>
+        <p class="question-asked">{props.prompt.question}</p>
+      </Show>
+    </>
   );
 }

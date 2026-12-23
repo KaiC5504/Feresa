@@ -346,38 +346,60 @@ div.fold-line {
 
 .question-answers {
   display: grid;
-  grid-template-columns: minmax(0, auto) minmax(0, 1fr);
-  gap: 4px 20px;
-  margin: 0;
+  grid-template-columns: fit-content(40%) minmax(0, 1fr);
+  column-gap: 20px;
 }
 
-.question-answers dt {
-  grid-column: 1;
+.question-line {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: start;
+  padding: 4px 0;
+  cursor: pointer;
+}
+
+.question-topic {
+  display: flex;
+  gap: 8px;
   color: var(--text-2);
+  text-align: left;
 }
 
-.question-answers dd {
-  margin: 0;
+.question-topic .fold-chevron {
+  flex: none;
+  margin-top: 2.5px;
+}
+
+.question-topic[aria-expanded="true"] .fold-chevron {
+  transform: rotate(90deg);
+}
+
+.question-line:hover .question-topic {
+  color: var(--text);
+}
+
+.question-answer {
   font-weight: 500;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.question-asked {
+  color: var(--text-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.question-answers .question-asked {
+  grid-column: 1 / -1;
+  padding: 0 0 8px 24px;
 }
 
 .question-answers .question-skipped,
 .question-closed {
   color: var(--text-3);
   font-weight: 400;
-}
-
-@container (max-width: 640px) {
-  .question-answers {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 0;
-  }
-
-  .question-answers dd {
-    margin-bottom: 8px;
-  }
 }
 
 .ask {

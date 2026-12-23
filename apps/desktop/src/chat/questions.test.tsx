@@ -58,6 +58,26 @@ describe("questions", () => {
     row.getByText("Panel");
   });
 
+  it("an_answered_question_shows_its_topic_and_answer_and_unfolds_the_question", async () => {
+    const prompts = [{ ...one("Where should it go?", ["Above", "Panel"]), header: "Place" }, one("Which?", ["bug"])];
+    const view = renderChat({ items: [asked(prompts, "allowed", [["Panel"], []])] });
+    await settle();
+    const topic = view.getByRole("button", { name: "Place" });
+    view.getByText("Skipped");
+    expect(view.queryByText("Where should it go?")).toBeNull();
+    fireEvent.click(topic);
+    view.getByText("Where should it go?");
+    expect(topic.getAttribute("aria-expanded")).toBe("true");
+    expect(view.queryByText("Which?")).toBeNull();
+
+    getSelection()!.selectAllChildren(view.getByText("Panel"));
+    fireEvent.click(view.getByText("Panel"));
+    view.getByText("Where should it go?");
+    getSelection()!.removeAllRanges();
+    fireEvent.click(view.getByText("Panel"));
+    expect(view.queryByText("Where should it go?")).toBeNull();
+  });
+
   it("goes_through_several_by_itself_and_stops_at_the_ones_that_take_more_than_a_pick", async () => {
     const t = await ask(one("Where?", ["Above", "Panel"]), any("Which?", ["bug", "docs"]), one("How?", ["Bar", "Dots"], "[##--]"));
     t.card().getByText("1 of 3");
