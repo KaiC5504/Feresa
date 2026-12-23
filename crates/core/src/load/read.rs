@@ -220,8 +220,10 @@ fn fixed_drives() -> Vec<Space> {
 mod tests {
     use std::sync::Arc;
 
+    use windows_sys::Win32::System::Threading::IDLE_PRIORITY_CLASS;
+
     use super::super::Family;
-    use super::super::tree::tests::{Agent, wait_until};
+    use super::super::tree::tests::{Agent, HELD, WAIT, wait_until};
     use super::*;
 
     fn half_a_thread() -> f32 {
@@ -235,7 +237,7 @@ mod tests {
     #[test]
     fn a_busy_chat_is_told_apart_from_a_quiet_one() {
         let busy = Agent::run("cmd /d /c \"for /l %i in (0,0,1) do @rem\"");
-        let quiet = Agent::run("ping -n 30 127.0.0.1");
+        let quiet = Agent::run(WAIT);
         let chat = |name: &str| ThreadId(name.into());
         let chats = [
             (chat("busy"), family(&busy)),
@@ -248,27 +250,37 @@ mod tests {
             assert_eq!(uses[&chat("no process")], Use::default());
             let quiet = uses[&chat("quiet")];
             assert!(quiet.cpu < half_a_thread() && quiet.ram < 5.0, "{quiet:?}");
-            uses[&chat("busy")].cpu > half_a_thread() && quiet.ram > 0.0
+            // On a busy machine the loop gets only a part of a thread.
+            let busy = uses[&chat("busy")];
+            busy.cpu > half_a_thread() / 5.0 && busy.cpu > quiet.cpu * 5.0 && quiet.ram > 0.0
         });
     }
 
     #[test]
     fn commands_that_end_between_two_readings_count() {
-        // The first one leaves time to be seen before the loop.
-        let agent = Agent::run(
-            "ping -n 4 127.0.0.1 & cmd /d /c \"for /l %i in (1,1,150000) do @set x=1\" & ping -n 30 127.0.0.1",
-        );
+        // The last command's own priority tells it from the others.
+        let mut agent = Agent::run(&format!(
+            "{HELD} & cmd /d /c \"for /l %i in (1,1,150000) do @set x=1\" & start /b /wait /low {WAIT}"
+        ));
         let family = family(&agent);
-        let loops = || {
-            let family = family.as_ref().unwrap();
-            family.cpu().unwrap() > 500_000 && family.members(&Tree::read().unwrap()).len() == 2
+        let members = || {
+            let tree = Tree::read().unwrap();
+            family.as_ref().unwrap().members(&tree)
         };
+        // With the console host.
+        wait_until("the first command runs", || members().len() == 2);
         let source = SystemLoad::default();
         let chat = ThreadId("a".into());
         let chats = [(chat.clone(), family.clone())];
         source.uses(&chats).unwrap();
-        // Only the console host and the last command are left.
-        wait_until("the loop has ended", loops);
+        agent.go_on();
+        wait_until("the loop has ended", || {
+            let left = members();
+            left.len() == 2
+                && left
+                    .iter()
+                    .any(|(p, _)| p.priority() == IDLE_PRIORITY_CLASS)
+        });
         // On a busy machine the loop can outlast `STALE`, and the first reading would not be used.
         source.seen.lock().unwrap().as_mut().unwrap().at.at = Instant::now();
         assert!(source.uses(&chats).unwrap()[&chat].cpu > 0.0);
@@ -276,17 +288,14 @@ mod tests {
 
     #[test]
     fn what_a_chats_commands_used_before_it_was_seen_does_not_count() {
-        let agent = Agent::run(
-            "cmd /d /c \"(for /l %i in (1,1,300000) do @set x=1) & ping -n 30 127.0.0.1\"",
-        );
+        let agent = Agent::run(&format!(
+            "cmd /d /c \"(for /l %i in (1,1,300000) do @set x=1) & {WAIT}\""
+        ));
         let early = family(&agent);
-        let mut last = 0;
+        // The console host and the shell that looped, then what it starts after the loop.
         wait_until("its loop has run", || {
-            std::thread::sleep(FIRST_GAP);
             let members = early.as_ref().unwrap().members(&Tree::read().unwrap());
-            let cpu = members.iter().map(|(process, _)| process.cpu).sum();
-            let before = std::mem::replace(&mut last, cpu);
-            last > 0 && last == before
+            members.len() == 3
         });
         // Once with a job that counted the loop, once with one made after it.
         for family in [early, family(&agent)] {

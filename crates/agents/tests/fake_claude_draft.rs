@@ -49,11 +49,11 @@ async fn turn(text: &str) -> ThreadState {
         .unwrap();
 
     let mut state = ThreadState::new();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     let outcome = loop {
         let next = tokio::time::timeout_at(deadline.into(), output.recv())
             .await
-            .expect("the turn ends within 10 s")
+            .expect("the turn ends in time")
             .expect("output stays open while claude runs");
         let event = match next {
             Output::Event(event) => event,

@@ -12,12 +12,12 @@ import path from "node:path";
 // `optimised` are the packages some tests mostly compute in; overflow checks and debug assertions stay on.
 const SHARDS = {
   window: { claims: ["feresa-desktop:*"], threads: 8 },
-  github: { claims: ["feresa-core:github", "feresa-core:phone"], fakeClaude: true, threads: 8 },
+  github: { claims: ["feresa-core:github", "feresa-core:phone", "feresa-core:finish"], fakeClaude: true, threads: 8 },
   "chats-1": { claims: ["feresa-core:threads"], part: "1/2", fakeClaude: true, threads: 8 },
   "chats-2": { claims: ["feresa-core:threads"], part: "2/2", fakeClaude: true, threads: 8 },
   terminals: { claims: ["feresa-core:terminals"], threads: 8 },
-  server: { claims: ["feresa-core:server", "feresa-core:mcp", "feresa-core:drafts", "feresa-core:order", "feresa-core:save_point"], threads: 8 },
-  reattach: { claims: ["feresa-core:reattach", "feresa-core:backups", "feresa-core:changes"], fakeClaude: true, threads: 8 },
+  server: { claims: ["feresa-core:server", "feresa-core:mcp", "feresa-core:drafts", "feresa-core:order", "feresa-core:save_point", "feresa-core:runs"], threads: 8 },
+  reattach: { claims: ["feresa-core:reattach", "feresa-core:backups", "feresa-core:changes", "feresa-core:made"], fakeClaude: true, threads: 8 },
   moves: { claims: ["feresa-core:moves", "feresa-core:locked", "feresa-core:carry_rest"], fakeClaude: true, threads: 8 },
   "carry-1": { claims: ["feresa-core:carry_work"], part: "1/3", threads: 8 },
   "carry-2": { claims: ["feresa-core:carry_work"], part: "2/3", threads: 8 },
@@ -29,9 +29,11 @@ const SHARDS = {
 const SLOW = ["feresa-helper:server", "feresa-agents:claude_driver", "feresa-helper:engine", "feresa-agents:process"];
 // Fills every core by itself, and others have time limits, so it runs after them.
 const ALONE = ["feresa-agents:replay"];
-// Several times what the slowest program needs, as a runner can be that slow. A test that hangs would otherwise use up the job's
-// own limit, which ends it without the output that names the test.
-const LIMIT_MS = 10 * 60_000;
+// Twice what the slowest program needs. A test that hangs would otherwise use up the job's own
+// limit, which ends it without the output that names the test.
+const LIMIT_MS = 5 * 60_000;
+// How far into this script CI's own limit of 10 minutes is close.
+const JOB_MS = 8.5 * 60_000;
 // The program of feresa-agents some core tests start. Cargo builds a package's programs only for
 // its own integration tests, so a shard that needs it also builds this small one.
 const FAKE_CLAUDE = { pkg: "feresa-agents", bin: "feresa-fake-claude", via: "fake_claude_draft" };
@@ -126,10 +128,12 @@ function ownersOf(target) {
 
 /** A shard missing from the workflow, or a claimed test that was renamed, would go unrun. */
 function checkWorkflow() {
-  const workflow = readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
-  const listed = /rust-shards: \[(.*)\]/.exec(workflow)?.[1].split(",").map((s) => s.trim()) ?? [];
-  const missing = Object.keys(SHARDS).filter((s) => !listed.includes(s));
-  if (missing.length) fail(`ci.yml does not run ${missing.join(", ")}`);
+  for (const file of ["ci.yml", "nightly.yml"]) {
+    const workflow = readFileSync(new URL(`../../.github/workflows/${file}`, import.meta.url), "utf8");
+    const listed = /rust-shards: \[(.*)\]/.exec(workflow)?.[1].split(",").map((s) => s.trim()) ?? [];
+    const missing = Object.keys(SHARDS).filter((s) => !listed.includes(s));
+    if (missing.length) fail(`${file} does not run ${missing.join(", ")}`);
+  }
   for (const claim of Object.values(SHARDS).flatMap((s) => s.claims)) {
     const [pkg, target] = claim.split(":");
     if (claim !== "*" && !targets.some((t) => t.pkg === pkg && (target === "*" || t.name === target))) {
@@ -227,7 +231,7 @@ function run(label, exe, args, cwd, childEnv, summaries = 1) {
     const limit = setTimeout(() => {
       hung = true;
       endTree(child);
-    }, LIMIT_MS);
+    }, process.env.CI ? Math.max(0, Math.min(LIMIT_MS, started + JOB_MS - Date.now())) : LIMIT_MS);
     const done = (code) => {
       clearTimeout(limit);
       const out = readFileSync(log, "utf8");

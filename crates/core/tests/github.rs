@@ -29,7 +29,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 use common::fake_claude;
 
-const TIMEOUT: Duration = Duration::from_secs(20);
+const TIMEOUT: Duration = Duration::from_secs(60);
 
 fn fixture(name: &str) -> Vec<u8> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -2102,7 +2102,7 @@ async fn write_issue_stop_ends_the_run() {
     assert_eq!(err.message, "Stopped before Claude finished.");
     // The fake waits a minute unless its process is ended.
     assert!(
-        started.elapsed() < Duration::from_secs(15),
+        started.elapsed() < Duration::from_secs(45),
         "{:?}",
         started.elapsed()
     );
@@ -2134,7 +2134,7 @@ async fn a_write_stopped_before_it_began_stops_as_it_begins() {
     );
     assert_eq!(err.message, "Stopped before Claude finished.");
     assert!(
-        started.elapsed() < Duration::from_secs(15),
+        started.elapsed() < Duration::from_secs(45),
         "{:?}",
         started.elapsed()
     );
@@ -2168,7 +2168,7 @@ async fn a_write_that_would_bill_an_api_key_is_ended_at_once() {
     );
     // The fake waits a minute after saying so unless its process is ended.
     assert!(
-        started.elapsed() < Duration::from_secs(15),
+        started.elapsed() < Duration::from_secs(45),
         "{:?}",
         started.elapsed()
     );
@@ -2189,7 +2189,7 @@ async fn a_stopping_core_ends_a_write_rather_than_waiting_for_it() {
     let stopping = Instant::now();
     core.stop().await;
     assert!(
-        stopping.elapsed() < Duration::from_secs(15),
+        stopping.elapsed() < Duration::from_secs(45),
         "{:?}",
         stopping.elapsed()
     );

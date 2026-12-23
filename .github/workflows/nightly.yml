@@ -1,0 +1,51 @@
+name: Nightly
+
+# Looks for tests that fail now and then. It holds nothing up: a merge asks for ci.yml alone.
+on:
+  schedule:
+    - cron: "30 19 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    name: rust (${{ matrix.rust-shards }})
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      # Leaves room for CI in what GitHub runs at once.
+      max-parallel: 8
+      matrix:
+        # The shards of tools/ci/rust-tests.mjs, which fails when one is missing here.
+        rust-shards: [window, github, chats-1, chats-2, terminals, server, reattach, moves, carry-1, carry-2, carry-3, core, crates]
+    steps:
+      - id: image
+        shell: cmd
+        run: echo version=%ImageVersion%>>"%GITHUB_OUTPUT%"
+      - uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/toolchain
+          key: toolchain-
+          restore-keys: toolchain-
+      - uses: actions/cache/restore@v6
+        with:
+          path: |
+            target
+            ${{ runner.temp }}/cargo/registry
+          key: rust-${{ matrix.rust-shards }}-${{ steps.image.outputs.version }}-
+          restore-keys: rust-${{ matrix.rust-shards }}-
+      - name: Checkout and setup
+        shell: cmd
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q . || exit /b 1
+          git -c protocol.version=2 fetch -q --no-tags --depth=1 https://x-access-token:%TOKEN%@github.com/%GITHUB_REPOSITORY% %GITHUB_SHA% || exit /b 1
+          git -c advice.detachedHead=false checkout -q FETCH_HEAD || exit /b 1
+          node tools/ci/setup.mjs rust
+      - name: Rust tests, over and over
+        shell: cmd
+        run: node tools/ci/sources.mjs restore && node tools/ci/nightly.mjs ${{ matrix.rust-shards }} 12

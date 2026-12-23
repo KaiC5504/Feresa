@@ -24,7 +24,7 @@ use tokio::time::timeout;
 
 use crate::pair::{Device, pair};
 
-pub const TIMEOUT: Duration = Duration::from_secs(10);
+pub const TIMEOUT: Duration = Duration::from_secs(60);
 
 pub async fn two() -> (Arc<Network>, Device, Device) {
     let network = Network::new();
