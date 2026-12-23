@@ -749,13 +749,13 @@ async fn a_log_on_its_way_does_not_follow_the_phone_out_of_the_network() {
     let phone = TestPhone::connected(dir.path(), &key, &pc).await;
     let hellos = |pc: &Pc| pc.count(|r| matches!(r, Request::Hello { .. }));
     let logs = |pc: &Pc| pc.count(|r| matches!(r, Request::Log { .. }));
-    pc.said().holds_log = true;
+    pc.said().holds_log = Some("one".into());
     note(&phone, "one");
     until("it is on its way", || logged(&pc) == ["one"]).await;
     let (hellos_before, logs_before) = (hellos(&pc), logs(&pc));
     phone.far.send_replace(true);
     until("the phone connects anew", || hellos(&pc) > hellos_before).await;
-    pc.said().holds_log = false;
+    pc.said().holds_log = None;
     soon(phone.open_chat("chat".into())).await.unwrap();
     feresa_testing::pause(
         Duration::from_secs(1),

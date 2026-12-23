@@ -75,7 +75,7 @@ pub fn told(phones: &[PairedPhone], page: &PhoneLogPage) -> Result<String, Strin
         let link = match phone.link {
             PhoneLink::SameNetwork => "connected on this network, so its log is up to date".into(),
             PhoneLink::Internet | PhoneLink::Relay => {
-                "connected from another network, so its log comes once it is back".into()
+                "not on this network right now, so its log comes once it is back".into()
             }
             PhoneLink::Away => match phone.last_seen_ms {
                 Some(seen) => format!("not connected since {}", clock.write(seen)?),

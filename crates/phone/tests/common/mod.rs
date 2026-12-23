@@ -43,8 +43,8 @@ pub struct Said {
     pub on_answer: OnAnswer,
     pub lets_go: bool,
     pub takes_log: bool,
-    /// Leaves a log without a reply.
-    pub holds_log: bool,
+    /// Leaves a batch with this line without a reply.
+    pub holds_log: Option<String>,
     /// Keeps the batch with this line, but the connection breaks before the reply is out.
     pub breaks_on_log: Option<String>,
     /// Each line once.
@@ -79,7 +79,7 @@ impl Pc {
             on_answer: OnAnswer::Confirm,
             lets_go: true,
             takes_log: true,
-            holds_log: false,
+            holds_log: None,
             breaks_on_log: None,
             log: Vec::new(),
             out: None,
@@ -276,6 +276,8 @@ impl Pc {
             Request::Unpair {} if !said.lets_go => failed(Failure::Unavailable),
             Request::Log { .. } if !said.takes_log => failed(Failure::Unsupported),
             Request::Log { lines } => {
+                let held = said.holds_log.clone();
+                let holds = held.is_some_and(|text| lines.iter().any(|line| line.text == text));
                 let same =
                     |line: &LogLine, had: &LogLine| line.run == had.run && line.seq == had.seq;
                 for line in lines {
@@ -288,7 +290,7 @@ impl Pc {
                     said.breaks_on_log = None;
                     return Some(failed(Failure::Other));
                 }
-                if said.holds_log {
+                if holds {
                     return None;
                 }
                 Reply::Done {}
