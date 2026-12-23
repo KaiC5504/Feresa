@@ -1190,7 +1190,11 @@ async fn an_open_message_outlives_its_agent() {
     while tokio::time::Instant::now() < deadline {
         a.sync().await;
         h.no_new_agent();
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        feresa_testing::pause(
+            Duration::from_millis(20),
+            "no agent may start, and a slow machine only starts one later",
+        )
+        .await;
     }
     let hold = QueueHoldParams {
         thread_id,
