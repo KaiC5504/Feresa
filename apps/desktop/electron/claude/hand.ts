@@ -23,6 +23,8 @@ const STILL_FOR = 250;
 /** In characters, a quarter to a third as many tokens. */
 const READS = 12_000;
 const NEWS = 4_000;
+/** It is about to be reloaded, so little is lost with one that was only busy. */
+const HANGS_AFTER = 3_000;
 /** Claude sees no more detail in a wider picture. */
 const PICTURE_WIDTH = 1400;
 
@@ -102,6 +104,10 @@ export class Hand {
     if (this.page.state().gone) {
       if (!comesBack) throw new Error(HAS_STOPPED);
       if (task.tool === "act" && task.action === "reload") await this.revive();
+    } else if (task.tool === "act" && task.action === "reload" && !this.page.prints && !(await this.isAnswering())) {
+      this.check();
+      this.page.hangs();
+      await this.revive();
     }
     if (task.tool === "act" && task.action === "close") {
       this.check();
@@ -118,9 +124,13 @@ export class Hand {
     return { ...done.used, text: without(done.used.text) };
   }
 
-  /** A page without a process answers nothing until it has a new one. */
+  private isAnswering(): Promise<boolean> {
+    return Promise.race([this.page.cdp.send("Runtime.evaluate", { expression: "0" }).then(() => true, () => true), sleep(HANGS_AFTER, false)]);
+  }
+
+  /** A page without a process, or whose process hangs, answers nothing until it has a new one. */
   private async revive() {
-    this.page.contents.reload();
+    this.page.reload();
     for (let waited = 0; this.page.state().gone && waited < ANSWERS_WITHIN; waited += 50) await sleep(50);
   }
 

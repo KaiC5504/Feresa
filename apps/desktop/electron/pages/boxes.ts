@@ -2,6 +2,7 @@ import { BlockList } from "node:net";
 import { app, type Certificate } from "electron";
 import type { Commands, Shell } from "../shell";
 import type { OpenPage } from "./page";
+import { isOfStores, type Stores } from "./stores";
 import { isOfPrinting } from "./watch";
 import type { BoxAnswer, PageBox } from "../../src/shell/pageBox";
 
@@ -45,6 +46,7 @@ export class Boxes {
   constructor(
     private readonly shell: Shell,
     private readonly pageOf: (contents: Electron.WebContents) => OpenPage | undefined,
+    private readonly stores: Stores,
   ) {
     app.on("login", (event, contents, _details, { host, realm, isProxy }, answer) => {
       const page = contents && pageOf(contents);
@@ -98,7 +100,7 @@ export class Boxes {
   /** `alert`, `confirm`, `prompt`, and the question before it is left. */
   listen(page: OpenPage) {
     const { contents } = page;
-    type Dialog = { frame?: { origin?: string } | null; dialogType: string; messageText: string; defaultPromptText: string };
+    type Dialog = { frame?: { origin?: string; url?: string } | null; dialogType: string; messageText: string; defaultPromptText: string };
     const internal = contents as unknown as {
       removeAllListeners(event: string): void;
       on(event: "-run-dialog", handler: (dialog: Dialog, answer: (accept: boolean, text: string) => void) => void): void;
@@ -110,6 +112,10 @@ export class Boxes {
       if (isOfPrinting(messageText)) {
         page.prints = defaultPromptText !== "";
         return answer(true, "");
+      }
+      if (isOfStores(messageText)) {
+        const kept = this.stores.answer(page, frame?.url, messageText, defaultPromptText);
+        return answer(kept !== undefined, kept ?? "");
       }
       // Claude's own tools answer it over the page's line.
       if (page.claude) return;
