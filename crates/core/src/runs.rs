@@ -7,8 +7,10 @@
 
 pub mod cli;
 mod here;
+mod printed;
 mod room;
 mod shell;
+mod tasks;
 mod there;
 
 use std::collections::HashMap;
@@ -25,6 +27,7 @@ use tokio::time::{Instant, timeout};
 
 pub(crate) use here::serve;
 pub(crate) use room::{keep_small, spare};
+pub(crate) use tasks::show as show_tasks;
 pub(crate) use there::{look_for_room, run};
 
 use crate::moves::wire::STANDSTILL;
@@ -43,6 +46,8 @@ pub struct RunLimits {
     /// How long a project's files stay without another command.
     pub kept_for: Duration,
     pub look_every: Duration,
+    /// How long a command that has ended still shows.
+    pub shown_for: Duration,
 }
 
 impl Default for RunLimits {
@@ -53,6 +58,7 @@ impl Default for RunLimits {
             kept: 6 * GB,
             kept_for: Duration::from_secs(60 * 60),
             look_every: Duration::from_secs(60),
+            shown_for: Duration::from_secs(60),
         }
     }
 }
@@ -63,6 +69,7 @@ pub(crate) struct Runs {
     folders: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// The devices with room for a heavy command, and when they said so.
     spare: Mutex<Option<(Instant, Vec<String>)>>,
+    pub(crate) tasks: Arc<tasks::Tasks>,
 }
 
 impl Runs {
@@ -104,6 +111,8 @@ struct SmallFile {
 enum Said {
     /// Nothing new, but still at it.
     Working,
+    /// As `Working`, with how busy the device is.
+    Busy(Box<feresa_protocol::Load>),
     /// Another command uses the project's files there.
     Waiting,
     /// Send the files; `have` is the commit that is there from the last time.
@@ -141,11 +150,13 @@ async fn say<T: Serialize>(stream: &mut Stream, said: &T) -> io::Result<()> {
     timeout(STANDSTILL, frame::write(&mut stream.send, said)).await?
 }
 
-/// Copies exactly `bytes`, and fails once nothing has moved for a while.
+/// Copies exactly `bytes`, telling `moved` how many are through, and fails once nothing has moved
+/// for a while.
 async fn copy(
     from: &mut (impl tokio::io::AsyncRead + Unpin),
     to: &mut (impl tokio::io::AsyncWrite + Unpin),
     bytes: u64,
+    moved: impl Fn(u64),
 ) -> io::Result<()> {
     use tokio::io::AsyncReadExt;
 
@@ -159,6 +170,7 @@ async fn copy(
         }
         timeout(STANDSTILL, to.write_all(&chunk[..read])).await??;
         left -= read as u64;
+        moved(bytes - left);
     }
     timeout(STANDSTILL, to.flush()).await?
 }

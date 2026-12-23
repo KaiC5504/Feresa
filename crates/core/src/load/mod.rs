@@ -1,4 +1,5 @@
-//! How busy the PC is: read only while a chat works or a window shows it.
+//! How busy the PC is: read only while a chat works, a window shows it or another device's
+//! command runs here.
 
 mod family;
 mod limits;
@@ -106,6 +107,8 @@ pub(crate) struct LoadMonitor {
 #[derive(Default)]
 struct State {
     watchers: HashMap<ConnId, Conn>,
+    /// How many hold a `Lent`.
+    lent: usize,
     working: HashMap<ThreadId, (SessionId, Option<Arc<Family>>)>,
     /// Kept while the agent runs, also between its turns, so that nothing it starts is missed.
     families: HashMap<ThreadId, (u32, Arc<Family>)>,
@@ -144,7 +147,16 @@ impl State {
     }
 
     fn wanted(&self) -> bool {
-        !self.watchers.is_empty() || !self.working.is_empty()
+        !self.watchers.is_empty() || !self.working.is_empty() || self.lent > 0
+    }
+}
+
+/// Has the load read for as long as it is held.
+pub(crate) struct Lent(Arc<LoadMonitor>);
+
+impl Drop for Lent {
+    fn drop(&mut self) {
+        self.0.state().lent -= 1;
     }
 }
 
@@ -179,6 +191,16 @@ impl LoadMonitor {
         state.watchers.insert(conn.id(), conn);
         self.wake.notify_one();
         state.load.clone()
+    }
+
+    pub fn lend(self: &Arc<Self>) -> Lent {
+        self.state().lent += 1;
+        self.wake.notify_one();
+        Lent(self.clone())
+    }
+
+    pub fn latest(&self) -> Option<Load> {
+        self.state().load.clone()
     }
 
     pub fn working(&self, chat: &ThreadId, session: &SessionId, agent: Option<u32>) {
@@ -281,7 +303,8 @@ impl LoadMonitor {
                     self.weigh(&source, &sample).await;
                     // Before a limit is passed too, so the answer is there by then.
                     let over = sample.cpu >= limits::OVER || sample.ram() >= limits::OVER;
-                    if over && asked.is_none_or(|at| at.elapsed() >= DEVICES_EVERY) {
+                    let due = asked.is_none_or(|at| at.elapsed() >= DEVICES_EVERY);
+                    if over && due && !self.state().working.is_empty() {
                         asked = Some(Instant::now());
                         asking.abort_all();
                         asking.spawn(runs::look_for_room(core.clone()));

@@ -144,7 +144,7 @@ Each running program is renamed to `.old.exe` and the new one moved into its pla
 1. **The owner's hand checks**, where not done yet.
    - The PC and the laptop on the home Wi-Fi (§20): pair them, with the firewall question; move a scratch project with real Claude Code; shut the PC down once the card says so, and see the laptop carry on; move it back. While connected, look at the core's UDP traffic (Resource Monitor, Network): every remote address must be on the local network. If the Wi-Fi keeps the two apart, the relay on the VPS is next.
    - `npm run smoke` with the Feresa window closed (it refuses while one is open).
-   - A message from the phone through Remote Control.
+   - A build sent to the laptop, with the strip over the message box: its load, the count, Stop, and the Wi-Fi turned off in the middle (§21). Both devices need the update first.
    - The Electron window's first start after the update that brings it: the sessions, drafts and settings are there, sites are still signed in, and the picture that stands in for the window looks right on the screen.
    - The real tray icon and Windows notifications, and the tray and taskbar fin turning white and back when the taskbar is switched to dark and light in Settings, Personalization, Colors (decisions §7), with Feresa pinned to the taskbar and not pinned.
    - Right-click "Open link in new window" on a link in a chat, and dragging a link out.

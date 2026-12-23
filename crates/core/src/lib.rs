@@ -307,6 +307,7 @@ pub struct RunningCore {
     leftovers: JoinHandle<()>,
     build_files: JoinHandle<()>,
     run_files: JoinHandle<()>,
+    run_tasks: JoinHandle<()>,
     load: JoinHandle<()>,
     lock: InstanceLock,
 }
@@ -334,6 +335,7 @@ impl RunningCore {
             leftovers,
             build_files,
             run_files,
+            run_tasks,
             load,
             lock,
             ..
@@ -384,6 +386,8 @@ impl RunningCore {
         let _ = build_files.await;
         run_files.abort();
         let _ = run_files.await;
+        run_tasks.abort();
+        let _ = run_tasks.await;
         if let Some(backups) = backups {
             backups.abort();
             let _ = backups.await;
@@ -585,6 +589,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
     let leftovers = tokio::spawn(leftovers::keep_sweeping(core.clone()));
     let build_files = tokio::spawn(build_files::keep_small(core.clone()));
     let run_files = tokio::spawn(runs::keep_small(core.clone()));
+    let run_tasks = tokio::spawn(runs::show_tasks(core.clone()));
     let load = core.load.start(&core);
     let of_browser = Arc::downgrade(&core);
     core.events.on_disconnect(move |conn| {
@@ -608,6 +613,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         leftovers,
         build_files,
         run_files,
+        run_tasks,
         load,
         lock,
     })

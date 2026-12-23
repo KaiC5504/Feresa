@@ -2,8 +2,8 @@ import { Match, Show, Switch } from "solid-js";
 import type { TodoStatus } from "../protocol/TodoStatus";
 import "./PlanMark.css";
 
-// A four-pointed star about the centre of the 16 box.
-const STAR =
+/** A four-pointed star about the centre of the 16 box. */
+export const STAR =
   "M8 3.2C8.45 6.5 9.5 7.55 12.8 8C9.5 8.45 8.45 9.5 8 12.8C7.55 9.5 6.5 8.45 3.2 8C6.5 7.55 7.55 6.5 8 3.2Z";
 
 /** A plan step's ring: empty to do, a Frost star while working, filled with a star when done. */

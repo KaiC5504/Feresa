@@ -169,8 +169,6 @@ struct ThreadTask {
     /// The turn this failed thread gave up on was cut off, and Retry carries it on.
     resumable: bool,
     idle_since: Option<Instant>,
-    /// Turned on in this chat, so Remote Control goes on again when its agent starts.
-    remote_wanted: bool,
     told: Told,
     /// The agent's last context report, kept while the thread is loaded.
     context: Option<ContextReport>,
@@ -224,18 +222,6 @@ pub(super) async fn run(
     let stored_agent = loaded.stored.agent.clone();
     let here = loaded.session.place.is_here();
     let mut task = ThreadTask::new(core.clone(), loaded);
-    let chat = id.clone();
-    task.remote_wanted = match core
-        .store
-        .call(move |db| prefs::remote_choice(db, &chat))
-        .await
-    {
-        Ok(choice) => choice.unwrap_or(false),
-        Err(err) => {
-            tracing::error!(thread = %id.0, "reading the Remote Control choice failed: {err:#}");
-            false
-        }
-    };
     let chat = id.clone();
     task.told = match core.store.call(move |db| prefs::told(db, &chat)).await {
         Ok(told) => told,
@@ -371,7 +357,6 @@ impl ThreadTask {
             resumes: 0,
             resumable,
             idle_since: None,
-            remote_wanted: false,
             told: Told::default(),
             context: None,
             context_waiting: Vec::new(),
@@ -570,6 +555,12 @@ impl ThreadTask {
             self.nothing_to_carry_on().await;
         } else {
             self.pass_waiting().await;
+        }
+        if self.remote_control_on() {
+            // The window has no switch for it, so an agent taken over with it on would keep it on.
+            if let Err(err) = self.pass(Input::RemoteControl { enabled: false }) {
+                tracing::warn!("Remote Control stays on: {}", err.message);
+            }
         }
         // Timers from the old core start again from zero.
         self.set_idle(true);
@@ -1505,12 +1496,6 @@ impl ThreadTask {
             NotStarted::Failed(unavailable(notices::cannot_start(self.kind, &cwd, &err)))
         })?;
         let listed = self.core.threads.started(&self.id, running.link.as_ref());
-        if self.remote_wanted && self.kind == AgentKind::Claude {
-            // Queued behind the agent's own start, so it goes right after initialize.
-            let _ = running
-                .input
-                .try_send(Input::RemoteControl { enabled: true });
-        }
         Ok(Agent {
             input: running.input,
             output: running.output,
@@ -1796,18 +1781,8 @@ impl ThreadTask {
     }
 
     /// Starts the agent if needed; Claude Code's reply turns up as the thread's meta and a
-    /// notice. The choice is kept for the chat's next agent.
+    /// notice. The chat's next agent starts with it off.
     async fn remote_control(&mut self, enabled: bool) -> Result<Empty, RpcError> {
-        self.remote_wanted = enabled;
-        let id = self.id.clone();
-        let kept = self
-            .core
-            .store
-            .call(move |db| prefs::choose_remote(db, &id, enabled))
-            .await;
-        if let Err(err) = kept {
-            tracing::error!(thread = %self.id.0, "saving the Remote Control choice failed: {err:#}");
-        }
         if self.agent.is_none() {
             if !enabled {
                 self.remote_control_ended().await;
@@ -1817,9 +1792,6 @@ impl ThreadTask {
             let agent = self.start_agent(&driver, false).await?;
             self.set_agent(agent);
             self.set_idle(true);
-            if self.kind == AgentKind::Claude {
-                return Ok(Empty {});
-            }
         }
         self.pass(Input::RemoteControl { enabled })
     }

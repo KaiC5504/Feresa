@@ -1,26 +1,31 @@
 //! This device's session has the command, and another device runs it.
 
 use std::path::Path;
+use std::pin::pin;
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use feresa_link::frame;
+use feresa_link::{Stream, frame};
 use feresa_protocol::{
-    Device, DeviceRunEnded, DeviceRunOutput, DeviceRunParams, OnDeviceRunOutput, RpcError,
+    Device, DeviceRunEnded, DeviceRunOutput, DeviceRunParams, DeviceTaskState, OnDeviceRunOutput,
+    RpcError, SessionId,
 };
-use tokio::time::{Instant, timeout};
+use tokio::time::{Instant, sleep, timeout};
 
+use super::tasks::Shown;
 use super::{Load, Run, Said, SmallFile, copy, say};
 use crate::Core;
 use crate::devices::SILENCE;
 use crate::events::Conn;
 use crate::git;
+use crate::made;
 use crate::moves::ignored;
 use crate::moves::wire::{Answer, Ask, one_line};
 use crate::moves::work::{Snapshot, snapshot};
 use crate::router::{bad_request, conflict, internal, unavailable};
+use crate::store::sessions;
 
 const MB: u64 = 1 << 20;
 /// The ignored files a command may need are settings, which are small.
@@ -30,6 +35,8 @@ const IN_ALL: u64 = 5 * MB;
 const FRESH: Duration = Duration::from_secs(90);
 /// Runs are for when this PC is overloaded, where git's usual limit is soon over.
 const PATIENT: Duration = Duration::from_secs(2 * 60);
+/// A device at work says so every three seconds.
+const QUIET: Duration = Duration::from_secs(5);
 
 /// Runs the command there and passes its output on to `conn`. Dropping this stops it.
 pub(crate) async fn run(
@@ -38,13 +45,82 @@ pub(crate) async fn run(
     params: DeviceRunParams,
 ) -> Result<DeviceRunEnded, RpcError> {
     let device = named(core, &params.device)?;
+    let place = git::with_limit(PATIENT, place_of(Path::new(&params.folder))).await?;
+    let session = match &params.temp {
+        Some(temp) => session_of(core, temp).await,
+        None => None,
+    };
+    let shown = core.runs.tasks.begin(&device, session, &params.command);
+    let ran = tokio::select! {
+        ran = send(core, conn, &device, place, params.command, &shown) => ran,
+        () = shown.stopped() => {
+            shown.end(DeviceTaskState::Stopped);
+            return Err(conflict(
+                "The owner stopped this command in Feresa. Do not run it again, there or here, \
+                 unless they ask.",
+            ));
+        }
+    };
+    shown.end(match &ran {
+        Ok(DeviceRunEnded { code: 0 }) => DeviceTaskState::Done,
+        Ok(DeviceRunEnded { code }) => DeviceTaskState::Failed {
+            why: format!("Exit code {code}"),
+        },
+        Err(err) => DeviceTaskState::Failed {
+            why: err.message.clone(),
+        },
+    });
+    ran
+}
+
+/// The session whose Claude was given the folder `temp` for its temporary files.
+async fn session_of(core: &Core, temp: &str) -> Option<SessionId> {
+    let sessions = core.store.call(|db| sessions::list(db, None)).await;
+    let sessions = sessions
+        .inspect_err(|err| tracing::warn!("cannot tell whose command this is: {err:#}"))
+        .ok()?;
+    let of_session = |id: &SessionId| {
+        let folder = made::temp_dir(core, id);
+        let name = folder.file_name();
+        Path::new(temp).iter().any(|part| Some(part) == name)
+    };
+    sessions.into_iter().map(|it| it.id).find(of_session)
+}
+
+/// The next thing the device says besides how busy it is.
+async fn hear(stream: &mut Stream, shown: &Shown) -> std::io::Result<Said> {
+    loop {
+        let mut said = pin!(frame::read(&mut stream.recv));
+        let said = tokio::select! {
+            said = &mut said => said?,
+            () = sleep(QUIET) => {
+                shown.silent(true);
+                let said = timeout(SILENCE - QUIET, said).await??;
+                shown.silent(false);
+                said
+            }
+        };
+        match said {
+            Said::Busy(load) => shown.load(*load),
+            said => return Ok(said),
+        }
+    }
+}
+
+async fn send(
+    core: &Arc<Core>,
+    conn: &Conn,
+    device: &Device,
+    place: Place,
+    command: String,
+    shown: &Shown,
+) -> Result<DeviceRunEnded, RpcError> {
     let name = &device.name;
-    let cwd = Path::new(&params.folder);
     let Place {
         top,
         project,
         folder,
-    } = git::with_limit(PATIENT, place_of(cwd)).await?;
+    } = place;
     let top = Path::new(&top);
 
     let lost = |err: std::io::Error| {
@@ -60,19 +136,22 @@ pub(crate) async fn run(
     let note = |text: String| tell(conn, true, format!("feresa: {text}\n").as_bytes());
     let mut waiting = false;
     let have = loop {
-        match timeout(SILENCE, frame::read(&mut stream.recv)).await {
-            Ok(Ok(Said::Ready { have })) => break have,
-            Ok(Ok(Said::Failed(why))) => return Err(conflict(one_line(&why))),
-            Ok(Ok(Said::Waiting)) if !waiting => {
+        match hear(&mut stream, shown).await {
+            Ok(Said::Ready { have }) => break have,
+            Ok(Said::Failed(why)) => return Err(conflict(one_line(&why))),
+            Ok(Said::Waiting) if !waiting => {
                 waiting = true;
+                shown.state(DeviceTaskState::Waiting);
                 note(format!("waiting for another command on {name}"));
             }
-            Ok(Ok(_)) => {}
+            Ok(_) => {}
             // A build without runs drops the stream, as one that went away does.
-            Ok(Err(err)) => return Err(lost(err)),
-            Err(err) => return Err(lost(err.into())),
+            Err(err) => return Err(lost(err)),
         }
     };
+    shown.state(DeviceTaskState::Sending);
+    // It says nothing until it has the files.
+    shown.no_load();
 
     let dir = std::env::temp_dir().join(format!("feresa-run-{}", uuid::Uuid::now_v7()));
     std::fs::create_dir(&dir).map_err(|err| internal(err.into()))?;
@@ -107,7 +186,7 @@ pub(crate) async fn run(
         .map_err(|err| internal(err.into()))?
         .len();
     let load = Load {
-        command: params.command,
+        command,
         folder,
         commit,
         reference,
@@ -115,20 +194,24 @@ pub(crate) async fn run(
         files,
     };
     say(&mut stream, &load).await.map_err(lost)?;
-    copy(&mut file, &mut stream.send, bytes)
+    let moved = |done| shown.sent(done, bytes);
+    copy(&mut file, &mut stream.send, bytes, moved)
         .await
         .map_err(lost)?;
     drop(file);
+    shown.state(DeviceTaskState::Running);
     note(format!("sent {:.1} MB to {name}", bytes as f64 / MB as f64));
 
     loop {
-        match timeout(SILENCE, frame::read(&mut stream.recv)).await {
-            Ok(Ok(Said::Output { err, data })) => tell(conn, err, &data),
-            Ok(Ok(Said::Ended { code })) => return Ok(DeviceRunEnded { code }),
-            Ok(Ok(Said::Failed(why))) => return Err(conflict(one_line(&why))),
-            Ok(Ok(_)) => {}
-            Ok(Err(err)) => return Err(lost(err)),
-            Err(err) => return Err(lost(err.into())),
+        match hear(&mut stream, shown).await {
+            Ok(Said::Output { err, data }) => {
+                shown.printed(err, &data);
+                tell(conn, err, &data);
+            }
+            Ok(Said::Ended { code }) => return Ok(DeviceRunEnded { code }),
+            Ok(Said::Failed(why)) => return Err(conflict(one_line(&why))),
+            Ok(_) => {}
+            Err(err) => return Err(lost(err)),
         }
     }
 }

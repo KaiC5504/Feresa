@@ -68,6 +68,7 @@ pub fn run(device: String, data_dir: Option<PathBuf>, words: &[String]) -> i32 {
         device,
         folder,
         command: line(words),
+        temp: Some(std::env::temp_dir().to_string_lossy().into_owned()),
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

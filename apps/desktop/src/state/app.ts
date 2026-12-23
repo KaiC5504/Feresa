@@ -265,7 +265,6 @@ export class StartFailed extends Error {
 const SENDS: ReadonlySet<keyof Methods> = new Set<keyof Methods>([
   "thread.send",
   "thread.send_now",
-  "thread.remote_control",
   "thread.stop",
   "thread.stop_task",
   "thread.retry",
