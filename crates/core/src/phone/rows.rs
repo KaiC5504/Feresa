@@ -116,6 +116,10 @@ fn single(item: &Item, place: &Place) -> Row {
             };
             (title, RowBody::Unknown)
         }
+        ItemBody::SkillCard { name, .. } => (
+            cut(&format!("Skill to approve on the PC: {name}"), TITLE_CHARS),
+            RowBody::Unknown,
+        ),
         _ => match ask(item, place) {
             Some(ask) => (ask_title(&ask.kind), RowBody::Ask { ask }),
             None => (String::new(), RowBody::Unknown),

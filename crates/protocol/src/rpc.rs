@@ -16,9 +16,10 @@ use crate::{
     IssueDraft, Item, ItemId, Load, MadeSize, Move, MoveCheck, PageAnswer, PageSuggestion,
     PageVisit, PhoneRemoveParams, PhoneSetPushKeyParams, PhoneStatus, PrPreview, Project,
     ProjectId, Session, SessionId, SessionMoveCancelParams, SessionMoveCheckParams,
-    SessionMoveParams, SessionTakeParams, SlashCommand, Terminal, TerminalAttach, TerminalId,
-    TerminalOutput, TerminalRemoved, Thread, ThreadAlert, ThreadEvent, ThreadId, ThreadMeta,
-    WrittenIssue,
+    SessionMoveParams, SessionTakeParams, SkillApproveParams, SkillFileParams, SkillFileShown,
+    SkillIdParams, SkillProposal, SkillProposeParams, SlashCommand, Terminal, TerminalAttach,
+    TerminalId, TerminalOutput, TerminalRemoved, Thread, ThreadAlert, ThreadEvent, ThreadId,
+    ThreadMeta, WrittenIssue,
 };
 
 pub trait Method {
@@ -828,6 +829,18 @@ methods! {
     DraftDiscard = "draft.discard": DraftIdParams => IssueDraft;
     /// Posts the draft as it is now, edits included.
     DraftPost = "draft.post": DraftIdParams => IssueDraft;
+    /// Copies the skill out of the quarantine, scans the copy and has it reviewed, for a card in the
+    /// chat. The same files again answer with the card they are on already.
+    SkillPropose = "skill.propose": SkillProposeParams => SkillProposal;
+    SkillGet = "skill.get": SkillIdParams => SkillProposal;
+    SkillFileGet = "skill.file": SkillFileParams => SkillFileShown;
+    /// Has the files reviewed once more, after a review that gave no verdict.
+    SkillReviewAgain = "skill.review": SkillIdParams => SkillProposal;
+    /// On the owner's click only. Waits for the Windows admin prompt, then installs the files. A
+    /// prompt the owner declines, or files that are no longer the ones shown, answer `conflict`.
+    SkillApprove = "skill.approve": SkillApproveParams => SkillProposal;
+    /// Deletes the skill's files, those in the quarantine too.
+    SkillReject = "skill.reject": SkillIdParams => SkillProposal;
     DeviceList = "device.list": Empty => Devices;
     /// Looks for other devices for two minutes. The first one ever opens the link on the network.
     DevicePairStart = "device.pair_start": Empty => Devices;
@@ -938,6 +951,7 @@ events! {
     OnTerminalRemoved = "terminal.removed": TerminalRemoved;
     OnThreadAlert = "thread.alert": ThreadAlert;
     OnDraftChanged = "draft.changed": IssueDraft;
+    OnSkillChanged = "skill.changed": SkillProposal;
     OnDevicesChanged = "devices.changed": Devices;
     /// Only to the connection whose `device.run` it belongs to.
     OnDeviceRunOutput = "device.run_output": DeviceRunOutput;

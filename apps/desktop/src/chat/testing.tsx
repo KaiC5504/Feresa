@@ -7,6 +7,8 @@ import type { FolderCheck } from "../protocol/FolderCheck";
 import type { Item } from "../protocol/Item";
 import type { ItemBody } from "../protocol/ItemBody";
 import type { MadeSize } from "../protocol/MadeSize";
+import type { SkillFileShown } from "../protocol/SkillFileShown";
+import type { SkillProposal } from "../protocol/SkillProposal";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
 import type { ThreadMeta } from "../protocol/ThreadMeta";
 import { ChatView } from "./ChatView";
@@ -63,6 +65,8 @@ export function renderChat(
     drafts?: DraftsEnv;
     folders?: FolderCheck[];
     folderSizes?: MadeSize[];
+    skills?: SkillProposal[];
+    skillFiles?: Record<string, SkillFileShown>;
   } = {},
 ) {
   const seed = chatFixtures({ count: options.count ?? 40 });
@@ -74,7 +78,13 @@ export function renderChat(
   }
   const snapshot = seed.snapshots[CHAT_THREAD_ID]!;
   snapshot.meta = { ...snapshot.meta, ...options.meta };
-  const conn: FakeConnection = createFakeConnection({ ...seed, folders: options.folders, folderSizes: options.folderSizes });
+  const conn: FakeConnection = createFakeConnection({
+    ...seed,
+    folders: options.folders,
+    folderSizes: options.folderSizes,
+    skills: options.skills,
+    skillFiles: options.skillFiles,
+  });
   let seq = 0;
   let store: ThreadStore | undefined;
   const hold = (open: ThreadStore) => {

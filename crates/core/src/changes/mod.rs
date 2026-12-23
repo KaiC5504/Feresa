@@ -99,6 +99,67 @@ pub(crate) async fn diff(session: &Session, path: &str) -> Result<FileDiff, RpcE
     })
 }
 
+/// How `new` differs from `old`, two files outside any repository; without `new` the file is
+/// deleted. Both are shown under `name`.
+pub(crate) async fn between(
+    dir: &Path,
+    old: &Path,
+    new: Option<&Path>,
+    name: &str,
+) -> anyhow::Result<FileDiff> {
+    let Some(new) = new else {
+        let (old, name) = (old.to_owned(), name.to_owned());
+        let mut diff = tokio::task::spawn_blocking(move || untracked_diff(&old, name)).await??;
+        diff.change = FileChange::Deleted;
+        (diff.added, diff.removed) = (0, diff.added);
+        for hunk in &mut diff.hunks {
+            (hunk.old_start, hunk.new_start) = (hunk.new_start, 0);
+            (hunk.old_lines, hunk.new_lines) = (hunk.new_lines, 0);
+            for line in &mut hunk.lines {
+                line.kind = LineKind::Del;
+            }
+        }
+        return Ok(diff);
+    };
+    let (old, new) = (old.to_string_lossy(), new.to_string_lossy());
+    let args = [
+        "diff",
+        "--no-index",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--ignore-cr-at-eol",
+        "--default-prefix",
+        "-U3",
+        "--",
+        &old,
+        &new,
+    ];
+    let out = git::output(dir, &args).await?;
+    // 1 says that they differ.
+    anyhow::ensure!(
+        matches!(out.status.code(), Some(0 | 1)),
+        "git cannot compare them: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
+    let found = parse::parse(&String::from_utf8_lossy(&out.stdout), LIMIT);
+    let empty = FileDiff {
+        path: String::new(),
+        old_path: None,
+        change: FileChange::Modified,
+        added: 0,
+        removed: 0,
+        hunks: Vec::new(),
+        truncated: false,
+    };
+    Ok(FileDiff {
+        path: name.to_owned(),
+        old_path: None,
+        change: FileChange::Modified,
+        ..found.into_iter().next().unwrap_or(empty)
+    })
+}
+
 /// The hunks of one file's patch as GitHub sends it (hunks only, no headers), kept within the
 /// same limit as a diff here, and whether they were cut.
 pub(crate) fn patch_hunks(patch: &str) -> (Vec<Hunk>, bool) {

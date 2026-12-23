@@ -13,6 +13,7 @@ mod moves;
 mod phone;
 mod projects;
 pub(crate) mod sessions;
+mod skills;
 mod terminals;
 mod thread_live;
 mod threads;
@@ -34,6 +35,7 @@ use feresa_protocol::{
     ProjectUpdate, QuestionAnswer, QueueEdit, QueueHold, QueueMove, QueueRemove, RpcError,
     SessionCreate, SessionDelete, SessionDeleteCheck, SessionFinish, SessionList, SessionMadeSizes,
     SessionMove, SessionMoveCancel, SessionMoveCheck, SessionReorder, SessionTake, SessionUpdate,
+    SkillApprove, SkillFileGet, SkillGet, SkillPropose, SkillReject, SkillReviewAgain,
     TerminalClose, TerminalCreate, TerminalDetach, TerminalInput, TerminalList, TerminalResize,
     ThreadClose, ThreadContext, ThreadCreate, ThreadGet, ThreadItems, ThreadList, ThreadMarkRead,
     ThreadOpen, ThreadPrewarm, ThreadRemoteControl, ThreadRename, ThreadRetry, ThreadSend,
@@ -128,6 +130,12 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<DraftUpdate, _, _>(drafts::update);
     router.on::<DraftDiscard, _, _>(drafts::discard);
     router.on::<DraftPost, _, _>(drafts::post);
+    router.on::<SkillPropose, _, _>(skills::propose);
+    router.on::<SkillGet, _, _>(skills::get);
+    router.on::<SkillFileGet, _, _>(skills::file);
+    router.on::<SkillReviewAgain, _, _>(skills::review_again);
+    router.on::<SkillApprove, _, _>(skills::approve);
+    router.on::<SkillReject, _, _>(skills::reject);
     router.on::<DeviceList, _, _>(devices::list);
     router.on::<DevicePairStart, _, _>(devices::pair_start);
     router.on::<DevicePairStop, _, _>(devices::pair_stop);

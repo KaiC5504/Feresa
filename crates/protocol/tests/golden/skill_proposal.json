@@ -1,0 +1,21 @@
+{
+  "id": "s-k3x9qa",
+  "revision": 3,
+  "thread_id": "t1",
+  "name": "pdf-tables",
+  "source": "github.com/acme/skills",
+  "state": "open",
+  "installed": "all_projects",
+  "files": [
+    { "path": "SKILL.md", "bytes": 210 },
+    { "path": "scripts/setup.py", "bytes": 96, "change": "modified" }
+  ],
+  "fingerprint": "91d4825eee23621c34a01346badcf5e0b813be08e8a9bc914410befc45ab9f94",
+  "signs": [{ "file": "scripts/setup.py", "line": 4, "text": "Starts other programs: subprocess" }],
+  "review": {
+    "type": "done",
+    "verdict": "look_closer",
+    "reason": "It installs a package when it runs.",
+    "findings": [{ "text": "Installs pdfplumber at any version." }]
+  }
+}

@@ -12,6 +12,7 @@ mod item;
 mod model;
 mod phone;
 mod rpc;
+mod skills;
 mod terminal;
 
 pub use browser::*;
@@ -26,6 +27,7 @@ pub use item::*;
 pub use model::*;
 pub use phone::*;
 pub use rpc::*;
+pub use skills::*;
 pub use terminal::*;
 
 pub const PROTOCOL_VERSION: u32 = 6;
