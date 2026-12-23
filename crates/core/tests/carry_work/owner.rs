@@ -171,18 +171,18 @@ async fn a_file_saved_while_a_landing_waits_for_it_is_kept() {
             .unwrap();
         let (gone, file) = (session.join(first), session.join(held));
         let save = std::thread::spawn(move || {
-            while gone.exists() {
-                std::thread::sleep(Duration::from_millis(1));
-            }
+            wait_until("the first change", Duration::from_millis(1), || {
+                !gone.exists()
+            });
             std::thread::sleep(Duration::from_millis(150));
             std::fs::write(file, "the owner's\n").unwrap();
             drop(holder);
         });
         let refused = devices
             .land(&work, &devices.pc, back(&session, &last))
-            .await;
-        save.join().unwrap();
-        assert!(refused.is_err());
+            .await
+            .unwrap_err();
+        assert!(save.join().is_ok(), "{refused:#}");
         assert_eq!(files(&session)[held], b"the owner's\n");
         assert_eq!(files(&session)["here.txt"], b"here\n");
     }

@@ -211,16 +211,15 @@ fn hold_lock(
         // SAFETY: the handle stands for this very thread and needs no closing.
         unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
         ready.send(()).unwrap();
-        let held = loop {
+        let mut held = None;
+        wait_until("the lock", std::time::Duration::from_micros(200), || {
             let open = std::fs::File::options()
                 .access_mode(0x8000_0000)
                 .share_mode(share)
                 .open(&lock);
-            match open {
-                Ok(held) => break held,
-                Err(_) => std::thread::sleep(std::time::Duration::from_micros(200)),
-            }
-        };
+            held = open.ok();
+            held.is_some()
+        });
         until();
         drop(held);
     });
@@ -238,9 +237,9 @@ async fn a_lock_held_for_a_moment_goes_all_the_same() {
     let git_dir = git_dir(&session);
     let mark = git_dir.join("feresa-landing");
     let landed = move || {
-        while !std::fs::read_to_string(&mark).is_ok_and(|mark| mark.contains("landed")) {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
+        wait_until("the mark", std::time::Duration::from_millis(5), || {
+            std::fs::read_to_string(&mark).is_ok_and(|mark| mark.contains("landed"))
+        });
         std::thread::sleep(std::time::Duration::from_millis(400));
     };
     let holder = hold_lock(&git_dir, 3, landed);
@@ -248,10 +247,10 @@ async fn a_lock_held_for_a_moment_goes_all_the_same() {
         .land(&work, &devices.pc, back(&session, &last))
         .await
         .unwrap();
+    assert_eq!(home.folder, session);
     holder.join().unwrap();
     assert!(!git_dir.join("index.lock").exists());
     git(&session, &["commit", "-q", "--allow-empty", "-m", "mine"]);
-    assert_eq!(home.folder, session);
 }
 
 #[cfg(windows)]
