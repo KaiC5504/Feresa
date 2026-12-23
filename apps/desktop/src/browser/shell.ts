@@ -73,6 +73,9 @@ export type ToolEvent = { page: string; event: string; told: unknown };
 /** A phone's or a tablet's, in CSS pixels, with `density` of its own to each. */
 export type Screen = { width: number; height: number; density: number };
 
+/** How many of Chrome's cookies are in the browser now, and how many are not. */
+export type Copied = { came: number; missed: number };
+
 export type PageKey = { page: string; code: string; ctrl: boolean; shift: boolean; alt: boolean };
 
 export interface BrowserShell {
@@ -115,6 +118,8 @@ export interface BrowserShell {
    * every site, and the second copy.
    */
   clearCookies(site: string | null): Promise<void>;
+  /** Makes Feresa's extension for Chrome ready and gives its folder, for the owner to load there. */
+  fromChrome(): Promise<string>;
   /** Scroll positions, for the window an update starts; also saves the sign-ins. */
   settle(): Promise<Record<string, number>>;
   /** The address of what Claude wants to open; refused when a chat may not open it. */
@@ -145,6 +150,8 @@ export interface BrowserShell {
   onAskGone(handler: (ask: number) => void): () => void;
   onDownload(handler: (download: Download) => void): () => void;
   onNotice(handler: (text: string) => void): () => void;
+  /** Cookies came from Chrome. It waits until the owner is back in Feresa. */
+  onCopied(handler: (copied: Copied) => void): () => void;
   /** `data` is a JPEG in base64. */
   onPicture(handler: (picture: { id: string; data: string }) => void): () => void;
 }

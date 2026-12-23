@@ -98,6 +98,17 @@ export class SignIns {
     },
   };
 
+  /** Sets each, over one that is there, and gives what the browser then has. One it refuses stops no other. */
+  async putIn(cookies: () => object[]): Promise<object> {
+    await this.areBack();
+    return this.inLine(async () => {
+      await Promise.all(cookies().map((cookie) => this.ask("Network.setCookie", cookie).catch(() => {})));
+      const answer = await this.all();
+      await files.signInsSave(answer, false);
+      return answer;
+    });
+  }
+
   private notice(text: string) {
     this.shell.emit("feresa://browser/notice", text);
   }

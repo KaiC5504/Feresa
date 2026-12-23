@@ -9,14 +9,14 @@ import type { Pages } from "./pages";
 import { createPictures } from "./pictures";
 import { createRecords } from "./records";
 import { createSending } from "./sending";
-import type { BrowserShell, PageAsk, SitePermission } from "./shell";
+import type { BrowserShell, Copied, PageAsk, SitePermission } from "./shell";
 import { pageOf, siteOf } from "./site";
 import { createTools } from "./tools";
 import { keepVisits } from "./visits";
 
 export type Popup = "menu" | "history" | "bookmarks" | "downloads" | "site" | "send" | "size";
 /** `site` is the one of the page in front, when it has one. */
-export type BrowserQuestion = { kind: "forget" } | { kind: "cookies"; site?: string };
+export type BrowserQuestion = { kind: "forget" } | { kind: "cookies"; site?: string } | { kind: "chrome"; folder: string };
 
 /** Everything around the pages: what is kept of them, their questions, downloads and Find. Call inside a reactive root. */
 export function createBrowsing(
@@ -45,6 +45,8 @@ export function createBrowsing(
   onCleanup(shell.onAsk((ask) => setAsks((all) => [...all, ask])));
   onCleanup(shell.onAskGone(askGone));
   onCleanup(shell.onNotice(tell));
+  const [copied, setCopied] = createSignal<Copied>();
+  onCleanup(shell.onCopied(setCopied));
   createEffect(on(pages.front, () => setPopup(), { defer: true }));
 
   /** Hands the keyboard back to the page, or to the address of one that is still new. */
@@ -126,6 +128,17 @@ export function createBrowsing(
       await Promise.all([pictures.stills.forget(() => true), pictures.icons.forget((site) => !starred.has(site))]);
     },
     clearCookies: (site: string | null) => shell.clearCookies(site),
+    /** Shows how to bring them over: the copy itself starts in Chrome. */
+    fromChrome() {
+      setPopup();
+      void attempt("Chrome's cookies cannot be copied.", async () => {
+        const folder = await shell.fromChrome();
+        setQuestion({ kind: "chrome", folder });
+      });
+    },
+    /** What the last copy brought, until its card goes. */
+    copied,
+    hideCopied: () => setCopied(),
 
     /** The questions of one page, oldest first. */
     asksOf: (page: string) => asks().filter((ask) => ask.page === page),
