@@ -224,6 +224,71 @@ describe.each(SCALES)("flows at display scale %s", (scale) => {
     }
   });
 
+  it("keeps the delete dialog's buttons in place while the size of the temp files loads", async () => {
+    await page.evaluate(() => {
+      const w = window as unknown as {
+        feresaFake: { request(name: string, params: unknown): Promise<unknown> };
+        answer: Record<string, () => void>;
+        putBack(): void;
+      };
+      const request = w.feresaFake.request;
+      const path = "D:\\Temp\\toast";
+      const answers: Record<string, (given: object) => unknown> = {
+        "session.delete_check": (given) => ({
+          ...given,
+          made: [{ path, kind: "temp", uncommitted: 0, unbranched: 0 }],
+        }),
+        "session.made_sizes": () => [{ path, bytes: 671_088_640 }],
+      };
+      w.answer = {};
+      w.putBack = () => (w.feresaFake.request = request);
+      w.feresaFake.request = async (name, params) => {
+        const given = (await request.call(w.feresaFake, name, params)) as object;
+        const change = answers[name];
+        if (change === undefined) return given;
+        await new Promise<void>((resolve) => (w.answer[name] = resolve));
+        return change(given);
+      };
+      const row = [...document.querySelectorAll(".sidebar-row")].find((r) =>
+        r.textContent?.includes("Windows toast when done"),
+      )!;
+      row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 120, clientY: 300 }));
+    });
+    await click(".menu-item", "Delete session");
+    await page.locator(".dialog").waitFor();
+    const place = () =>
+      page.evaluate(() =>
+        [...document.querySelectorAll(".dialog, .dialog-actions .btn, .dialog-made li")].map((el) => {
+          const box = el.getBoundingClientRect();
+          return [box.left, box.top, box.width, box.height].map((v) => Math.round(v * 100) / 100);
+        }),
+      );
+    const button = page.locator(".dialog-danger .btn");
+    const opened = await place();
+    expect(opened).toHaveLength(4);
+    expect(await button.isDisabled()).toBe(true);
+    await shot("dialog-delete-counting");
+    await page.waitForFunction(() => "session.made_sizes" in (window as unknown as { answer: object }).answer);
+    await fake('window.answer["session.delete_check"]()');
+    expect(await place()).toEqual(opened);
+    expect(await button.isDisabled()).toBe(true);
+    await fake('window.answer["session.made_sizes"]()');
+    await page.locator('.dialog [aria-label="640 MB"]').waitFor();
+    await page.evaluate(() =>
+      Promise.all(
+        document
+          .querySelector(".dialog")!
+          .getAnimations({ subtree: true })
+          .map((a) => a.finished),
+      ),
+    );
+    expect(await place()).toEqual(opened);
+    expect(await button.isDisabled()).toBe(false);
+    await shot("dialog-delete-counted");
+    await fake("window.putBack()");
+    await click(".dialog .btn", "Cancel");
+  });
+
   it("shows the reconnecting banner centred over the chat while the core is away", async () => {
     await fake('window.feresaFake.setState("connecting")');
     await page.locator(".banner").waitFor();

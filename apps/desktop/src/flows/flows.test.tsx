@@ -180,6 +180,7 @@ describe("flows", () => {
     fireEvent.contextMenu(row()!);
     fireEvent.click(view.getByRole("menuitem", { name: "Delete session" }));
     dialog = view.getByRole("dialog", { name: /Lock again after sleep/ });
+    await settle();
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete session" }));
     await settle();
     expect(called(conn, "session.delete")).toEqual([{ method: "session.delete", params: { session_id: "lock-after-sleep" } }]);
@@ -1037,6 +1038,14 @@ describe("deleting a worktree session", () => {
     return within(view.getByRole("dialog", { name: title }));
   };
 
+  const extra = (name: string, more: Partial<MadeCheck> = {}): MadeCheck => ({
+    path: `D:\\Repos\\Apps\\${name}`,
+    kind: "worktree",
+    uncommitted: 0,
+    unbranched: 0,
+    ...more,
+  });
+
   it("deleting_a_worktree_session_shows_what_would_be_lost", async () => {
     const check = { path: "D:\\wt\\notify", branch: "notify", uncommitted: 3, unbranched: 0, unpushed: 2, merged: false, branch_kept: false };
     const { conn, view } = show({ ...fixtures, deleteChecks: { toast: check } });
@@ -1169,16 +1178,59 @@ describe("deleting a worktree session", () => {
     dialog.getByRole("button", { name: "Delete session" });
   });
 
-  it("a_press_before_the_check_answers_deletes_at_once_and_agrees_to_no_loss", async () => {
-    const check = { path: "D:\\wt\\notify", branch: "notify", uncommitted: 3, unbranched: 0, unpushed: 0, merged: true, branch_kept: false };
-    const { conn, view } = show({ ...fixtures, deleteChecks: { toast: check } });
-    hold(conn, "session.delete_check");
+  it("delete_waits_for_the_check_and_the_size_and_cancel_does_not", async () => {
+    const temp = extra("temp", { kind: "temp" });
+    const made = { toast: [temp] };
+    const { conn, view } = show({ ...fixtures, made, madeSizes: { toast: [{ path: temp.path, bytes: 671_088_640 }] } });
+    const checked = hold(conn, "session.delete_check");
+    const sized = hold(conn, "session.made_sizes");
     await settle();
     const dialog = await ask(view, /Windows toast when done/);
-    fireEvent.click(dialog.getByRole("button", { name: "Delete session" }));
+    const button = () => dialog.getByRole("button", { name: "Delete session" }) as HTMLButtonElement;
+    const row = dialog.getByRole("listitem");
+    expect(row.textContent).toBe("Temp files");
+    within(row).getByRole("img", { name: "Counting the size" });
+    expect(button().disabled).toBe(true);
+    checked();
+    await settle();
+    await settle();
+    within(row).getByRole("img", { name: "Counting the size" });
+    expect(button().disabled).toBe(true);
+    expect((dialog.getByRole("button", { name: "Cancel" }) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(button());
+    expect(called(conn, "session.delete")).toHaveLength(0);
+    sized();
+    await settle();
+    await settle();
+    expect(dialog.getByRole("listitem")).toBe(row);
+    within(row).getByRole("img", { name: "640 MB" });
+    fireEvent.click(button());
     expect(view.queryByRole("dialog")).toBeNull();
     await settle();
     expect(called(conn, "session.delete").map((c) => c.params)).toEqual([{ session_id: "toast", delete_branch: true }]);
+  });
+
+  it("a_session_without_temp_files_says_none_and_waits_for_no_size", async () => {
+    const { conn, view } = show(fixtures);
+    hold(conn, "session.made_sizes");
+    await settle();
+    const dialog = await ask(view, /Windows toast when done/);
+    await settle();
+    expect(dialog.getByRole("listitem").textContent).toBe("Temp filesNone");
+    expect((dialog.getByRole("button", { name: "Delete session" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it.each(["not counted in time", "not answered"])("a_size_%s_keeps_no_session_from_being_deleted", async (why) => {
+    const temp = extra("temp", { kind: "temp" });
+    const { conn, view } = show({ ...fixtures, made: { toast: [temp] }, madeSizes: { toast: [{ path: temp.path }] } });
+    if (why === "not answered") fail(conn, "session.made_sizes", "The core is busy.");
+    await settle();
+    const dialog = await ask(view, /Windows toast when done/);
+    await settle();
+    expect(dialog.getByRole("listitem").textContent).toBe("Temp filesUnknown");
+    fireEvent.click(dialog.getByRole("button", { name: "Delete session" }));
+    await settle();
+    expect(called(conn, "session.delete")).toHaveLength(1);
   });
 
   it("a_press_aimed_at_delete_session_does_not_land_on_delete_anyway", async () => {
@@ -1290,14 +1342,6 @@ describe("deleting a worktree session", () => {
     expect(called(conn, "session.delete").map((c) => c.params)).toEqual([{ session_id: "toast" }]);
   });
 
-  const extra = (name: string, more: Partial<MadeCheck> = {}): MadeCheck => ({
-    path: `D:\\Repos\\Apps\\${name}`,
-    kind: "worktree",
-    uncommitted: 0,
-    unbranched: 0,
-    ...more,
-  });
-
   it("what_the_session_made_is_listed_and_its_sizes_come_later", async () => {
     const temp = extra("temp", { kind: "temp" });
     const made = { toast: [extra("feresa-core"), extra("feresa-old", { stays: "it is locked, or a program works in it" }), temp] };
@@ -1314,15 +1358,15 @@ describe("deleting a worktree session", () => {
     const dialog = await ask(view, /Windows toast when done/);
     await settle();
     const rows = () => dialog.getAllByRole("listitem").map((row) => row.textContent);
-    expect(rows()).toEqual(["feresa-core", "feresa-old stays: it is locked, or a program works in it", "Temp files"]);
+    expect(rows()).toEqual(["Temp files", "feresa-core", "feresa-old stays: it is locked, or a program works in it"]);
     expect(dialog.queryAllByRole("checkbox")).toHaveLength(1);
     release();
     await settle();
     await settle();
     expect(rows()).toEqual([
+      "Temp files640 MB",
       "feresa-core9.1 GB",
       "feresa-old stays: it is locked, or a program works in it",
-      "Temp files640 MB",
     ]);
     fireEvent.click(dialog.getByRole("button", { name: "Delete session" }));
     await settle();

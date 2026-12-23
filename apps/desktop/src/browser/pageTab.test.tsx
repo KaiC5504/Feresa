@@ -467,6 +467,7 @@ describe("page tabs", () => {
         : request(method, params);
     fireEvent.contextMenu(app.getByRole("option", { name: /Issue view for GitHub/ }));
     fireEvent.click(app.getByRole("menuitem", { name: "Delete session" }));
+    await settle();
     fireEvent.click(within(app.getByRole("dialog")).getByRole("button", { name: /^Delete/ }));
     await settle();
     expect(app.calls("close")).toEqual([["close", "a"]]);

@@ -296,7 +296,7 @@ p + .dialog-lead {
   display: none;
 }
 
-.dialog-made-label {
+.dialog-body > .dialog-made-label {
   margin-top: 12px;
 }
 
@@ -304,8 +304,9 @@ p + .dialog-lead {
   display: grid;
   gap: 6px;
   max-height: 180px;
-  margin: 6px 0 0;
-  padding: 0;
+  /* It scrolls, so it clips: room at the sides for the blurred size. */
+  margin: 6px -10px 0;
+  padding: 0 10px;
   overflow-y: auto;
   color: var(--text);
   list-style: none;
@@ -319,11 +320,6 @@ p + .dialog-lead {
 
 .dialog-made-name {
   overflow-wrap: anywhere;
-}
-
-.dialog-made-size {
-  color: var(--text-3);
-  font-variant-numeric: tabular-nums;
 }
 
 .dialog-made-stays {

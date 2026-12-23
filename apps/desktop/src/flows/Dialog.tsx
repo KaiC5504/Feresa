@@ -1,12 +1,14 @@
 import { createEffect, createResource, createSignal, createUniqueId, For, type JSX, on, onCleanup, Show } from "solid-js";
 import { shownSize } from "../picker/listing";
 import type { DeleteCheck } from "../protocol/DeleteCheck";
+import type { MadeCheck } from "../protocol/MadeCheck";
 import type { MadeSize } from "../protocol/MadeSize";
 import type { Session } from "../protocol/Session";
 import { type DeleteOptions, messageOf } from "../state/app";
 import { Button } from "../ui/Button";
 import { count, lostIn, nameOf } from "./losses";
 import { Modal } from "./Modal";
+import { SizeText } from "./SizeText";
 import "./flows.css";
 
 /** A titled box over the dimmed page, with what it asks and its buttons; `class` adds to the box's own. */
@@ -273,13 +275,13 @@ export function RemoveProjectDialog(props: {
 }
 
 /**
- * Deleting a session: says what goes with it and what would be lost. A press before the check
- * answers agrees to no loss, so the core refuses if there is any.
+ * Deleting a session: says what goes with it and what would be lost. The temp files have their row
+ * from the start and also when there are none, so the buttons do not move under the pointer.
  */
 export function DeleteSessionDialog(props: {
   session: Session;
   check(): Promise<DeleteCheck>;
-  /** Of what the check says the session made. */
+  /** Of what the session made. */
   sizes(): Promise<MadeSize[]>;
   onDelete(options: DeleteOptions): void;
   onClose(): void;
@@ -289,13 +291,19 @@ export function DeleteSessionDialog(props: {
   const tickId = createUniqueId();
   const ownWorktree = () => props.session.worktree?.made_by_feresa === true;
   const made = () => (check.state === "ready" ? (check().made ?? []) : []);
-  const [sizes] = createResource(
-    () => made().length > 0,
-    // Only a hint beside each folder, so one that fails is left out.
-    () => props.sizes().catch(() => []),
-  );
+  // Only a hint beside each folder, so failing to count them holds nothing up.
+  const [sizes, { refetch: recount }] = createResource(() => props.sizes().catch(() => []));
+  const checking = () => check.state !== "ready" && check.state !== "errored";
+  const counting = () => checking() || (sizes.loading && made().some((one) => one.stays === undefined));
+  /** Undefined while it is being counted. */
   const sizeOf = (path: string) =>
-    sizes.state === "ready" ? shownSize(sizes().find((one) => one.path === path)?.bytes) : "";
+    sizes.loading ? undefined : shownSize(sizes()?.find((one) => one.path === path)?.bytes) || "Unknown";
+  const temp = () => made().find((one) => one.kind === "temp");
+  const tempSize = () => {
+    if (checking()) return undefined;
+    if (unchecked()) return "Unknown";
+    return temp() === undefined ? "None" : sizeOf(temp()!.path);
+  };
   const worktree = () => (check.state === "ready" ? check().worktree : undefined);
   const unreadable = () => (check.state === "ready" ? check().unreadable : undefined);
   /** The check itself did not get through, so nothing is known to agree to. */
@@ -337,9 +345,18 @@ export function DeleteSessionDialog(props: {
           <span class="dialog-danger">
             <Show
               when={!unchecked()}
-              fallback={<Button onClick={() => void refetch()}>Check again</Button>}
+              fallback={
+                <Button
+                  onClick={() => {
+                    void refetch();
+                    void recount();
+                  }}
+                >
+                  Check again
+                </Button>
+              }
             >
-              <Button disabled={reread()} onClick={confirm}>
+              <Button disabled={counting() || reread()} onClick={confirm}>
                 {wouldLose() ? "Delete anyway" : "Delete session"}
               </Button>
             </Show>
@@ -377,25 +394,13 @@ export function DeleteSessionDialog(props: {
           </ul>
         )}
       </Show>
-      <Show when={made().length > 0}>
-        <p class="dialog-made-label">Also removed, as the session made them:</p>
-        <ul class="dialog-made">
-          <For each={made()}>
-            {(one) => (
-              <li title={one.path}>
-                <span class="dialog-made-name">
-                  {one.kind === "temp" ? "Temp files" : nameOf(one.path)}
-                  <Show when={one.stays}>{(why) => <span class="dialog-made-stays"> stays: {why()}</span>}</Show>
-                </span>
-                <Show when={one.stays === undefined}>
-                  <span class="dialog-made-size">{sizeOf(one.path)}</span>
-                </Show>
-                <Show when={lostIn(one)}>{(lost) => <span class="dialog-made-lost">{lost()}</span>}</Show>
-              </li>
-            )}
-          </For>
-        </ul>
-      </Show>
+      <p class="dialog-made-label">Also removed, as the session made them:</p>
+      <ul class="dialog-made">
+        <MadeRow name="Temp files" size={tempSize()} made={temp()} />
+        <For each={made().filter((one) => one.kind !== "temp")}>
+          {(one) => <MadeRow name={nameOf(one.path)} size={sizeOf(one.path)} made={one} />}
+        </For>
+      </ul>
       <Show when={!unknown() && branch() !== ""}>
         <Show
           when={!worktree()?.branch_kept}
@@ -413,5 +418,20 @@ export function DeleteSessionDialog(props: {
         </Show>
       </Show>
     </Dialog>
+  );
+}
+
+function MadeRow(props: { name: string; size?: string; made?: MadeCheck }) {
+  return (
+    <li title={props.made?.path}>
+      <span class="dialog-made-name">
+        {props.name}
+        <Show when={props.made?.stays}>{(why) => <span class="dialog-made-stays"> stays: {why()}</span>}</Show>
+      </span>
+      <Show when={props.made?.stays === undefined}>
+        <SizeText text={props.size} />
+      </Show>
+      <Show when={props.made && lostIn(props.made)}>{(lost) => <span class="dialog-made-lost">{lost()}</span>}</Show>
+    </li>
   );
 }

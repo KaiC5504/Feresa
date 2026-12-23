@@ -281,6 +281,7 @@ describe("update", () => {
     await settle();
     fireEvent.contextMenu(view.getByRole("option", { name: /Session s2/ }));
     fireEvent.click(view.getByRole("menuitem", { name: "Delete session" }));
+    await settle();
     fireEvent.click(within(view.getByRole("dialog")).getByRole("button", { name: "Delete session" }));
     await vi.advanceTimersByTimeAsync(10_000);
     expect(view.queryByRole("dialog")).toBeNull();
@@ -943,9 +944,10 @@ describe("an update with pages open", () => {
       if (method === "session.delete") await new Promise<void>((resolve) => (done = resolve));
       return request(method as "session.delete", params);
     }) as typeof conn.request;
-    onSwap(updates, () => {
+    onSwap(updates, async () => {
       fireEvent.contextMenu(view.getByRole("option", { name: /Session s2/ }));
       fireEvent.click(view.getByRole("menuitem", { name: "Delete session" }));
+      await settle();
       fireEvent.click(within(view.getByRole("dialog")).getByRole("button", { name: "Delete session" }));
     });
     await vi.advanceTimersByTimeAsync(MINUTE);
@@ -1203,6 +1205,7 @@ describe("an update with pages open", () => {
     }) as typeof conn.request;
     fireEvent.contextMenu(view.getByRole("option", { name: /Session s2/ }));
     fireEvent.click(view.getByRole("menuitem", { name: "Delete session" }));
+    await settle();
     fireEvent.click(within(view.getByRole("dialog")).getByRole("button", { name: "Delete session" }));
     await vi.advanceTimersByTimeAsync(MINUTE);
     expect(steps).toEqual(["settled"]);
