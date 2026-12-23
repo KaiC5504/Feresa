@@ -5,16 +5,17 @@ use std::sync::Arc;
 
 use feresa_phone_protocol::ChatPage;
 use feresa_protocol::{
-    Item, Project, RpcError, Session, SessionId, ThreadId, ThreadItems, ThreadItemsParams,
-    ThreadOpen, ThreadOpenParams, ThreadSnapshot,
+    Item, Project, RpcError, Session, SessionId, Thread, ThreadId, ThreadItems, ThreadItemsParams,
+    ThreadOpen, ThreadOpenParams, ThreadSnapshot, TodoEntry,
 };
 
+use super::about::plan_in;
 use super::chat;
 use super::rows::{self, Place};
 use crate::Core;
 use crate::events::Conn;
 use crate::router::{internal, not_found};
-use crate::store::{projects, sessions, threads};
+use crate::store::{items, projects, sessions, threads};
 
 /// The most items one page is made from, however few of them have rows.
 const PAGE_ITEMS: u32 = 1000;
@@ -26,6 +27,10 @@ pub(super) struct Opened {
     pub snapshot: ThreadSnapshot,
     pub session: Session,
     pub project: Option<Project>,
+    /// The session's chats, oldest first.
+    pub chats: Vec<Thread>,
+    /// The latest list of steps, which can be older than the page.
+    pub plan: Vec<TodoEntry>,
 }
 
 /// Opens a chat for `conn`, which hears of its events from then on. Asked for when this returns.
@@ -52,10 +57,24 @@ pub(super) fn open(
             snapshot = ask(&core, tail).await?;
         }
         let (session, project) = placed(&core, snapshot.thread.session_id.clone()).await?;
+        let (session_id, thread_id) = (session.id.clone(), snapshot.thread.id.clone());
+        let known = plan_in(&snapshot.items).map(<[TodoEntry]>::to_vec);
+        let more = core.store.call(move |db| {
+            let plan = match known {
+                Some(plan) => plan,
+                None => items::last_plan(db, &thread_id)?
+                    .and_then(|item| plan_in(&[item]).map(<[TodoEntry]>::to_vec))
+                    .unwrap_or_default(),
+            };
+            Ok((threads::list(db, &session_id)?, plan))
+        });
+        let (chats, plan) = more.await.map_err(internal)?;
         Ok(Opened {
             snapshot,
             session,
             project,
+            chats,
+            plan,
         })
     }
 }

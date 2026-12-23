@@ -1,5 +1,6 @@
 //! Images sent in a chat, kept under `<data_dir>\images\<thread>\<image id>`.
 
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
@@ -163,6 +164,34 @@ pub(super) async fn get(ctx: Ctx, params: ImageGetParams) -> Result<ImageInput, 
         media_type: media_type.into(),
         data_base64: BASE64.encode(bytes),
     })
+}
+
+/// How long an image is, and up to `most` bytes of it from `at` on.
+pub(crate) async fn part(
+    data_dir: &Path,
+    thread: &ThreadId,
+    id: &str,
+    at: u64,
+    most: usize,
+) -> Result<(u64, Vec<u8>), RpcError> {
+    if media_type(id).is_none() || !is_id(&thread.0) {
+        return Err(bad_request("That is not an image id."));
+    }
+    let path = folder(data_dir, thread).join(id);
+    let read = move || {
+        let mut file = std::fs::File::open(path)?;
+        let size = file.metadata()?.len();
+        file.seek(SeekFrom::Start(at))?;
+        let mut bytes = Vec::new();
+        file.take(most as u64).read_to_end(&mut bytes)?;
+        Ok((size, bytes))
+    };
+    blocking(read)
+        .await?
+        .map_err(|err: std::io::Error| match err.kind() {
+            std::io::ErrorKind::NotFound => not_found("There is no such image."),
+            _ => internal(anyhow::anyhow!("reading an image: {err}")),
+        })
 }
 
 #[cfg(test)]

@@ -197,6 +197,7 @@ fn a_message_leaves_out_the_references_its_files_were_sent_as() {
         RowBody::You {
             text: "Read this".into(),
             pictures: 0,
+            picture_ids: Vec::new(),
             files: vec!["notes.txt".into()],
             queued: true,
         }

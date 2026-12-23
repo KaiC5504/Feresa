@@ -13,6 +13,32 @@ pub trait Listener: Send + Sync {
     fn link_changed(&self, link: LinkState);
     /// An answer that was kept and sent again is lost: the PC would not take it.
     fn answer_refused(&self, thread_id: String, item_id: String, error: PhoneError);
+    /// The PC would not take a message; it is among the chat's `waiting_messages` still.
+    fn message_refused(&self, thread_id: String, error: PhoneError);
+}
+
+/// A picture to send, already as small as it should go.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct NewPicture {
+    pub media_type: String,
+    pub data: Vec<u8>,
+}
+
+/// A message the chat's page does not show yet.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct WaitingMessage {
+    pub send_id: String,
+    pub text: String,
+    pub pictures: u32,
+    /// Why the PC would not take it; it is not sent again by itself.
+    pub refused: Option<String>,
+}
+
+/// A refused message, to be changed and sent again.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct TakenBack {
+    pub text: String,
+    pub pictures: Vec<NewPicture>,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]

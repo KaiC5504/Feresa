@@ -111,6 +111,21 @@ pub fn last(db: &Connection, thread_id: &ThreadId, count: u32) -> anyhow::Result
     Ok(items)
 }
 
+/// The main agent's latest list of steps.
+pub fn last_plan(db: &Connection, thread_id: &ThreadId) -> anyhow::Result<Option<Item>> {
+    let json: Option<String> = db
+        .prepare_cached(
+            "SELECT json FROM items WHERE thread_id = ?1
+             AND json_extract(json, '$.body.type') = 'todo'
+             AND json_extract(json, '$.parent_id') IS NULL
+             ORDER BY pos DESC LIMIT 1",
+        )?
+        .query_row([&thread_id.0], |row| row.get(0))
+        .optional()?;
+    json.map(|json| serde_json::from_str(&json).context("reading a stored plan"))
+        .transpose()
+}
+
 /// Writes the changed items, deletes the `gone` ones, and writes the seq they are current at and
 /// where the agent stands in its child's records, all at once. A stored chat with a higher seq went
 /// on without this one, on another device: it stays as it is and gains only the items it lacks.

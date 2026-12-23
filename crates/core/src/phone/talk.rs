@@ -21,8 +21,9 @@ use iroh::endpoint::{Connection, ConnectionError, RecvStream, SendStream};
 use tokio::sync::{OwnedSemaphorePermit, mpsc, oneshot, watch};
 use tokio::time::Instant;
 
+use super::acts::{self, Pictures};
 use super::answers::{self, Given, refused};
-use super::chat::{self, Chat, Missed};
+use super::chat::{Chat, Missed};
 use super::home::{self, Home};
 use super::link::read_frame;
 use super::out::{Behind, Out};
@@ -89,6 +90,7 @@ struct Talk {
     work: FuturesUnordered<BoxFuture<'static, Done>>,
     chats: HashMap<ThreadId, Open>,
     opened: u64,
+    pictures: Pictures,
     /// Home as it was last sent, once it is watched.
     home: Home,
     home_changes: watch::Receiver<Home>,
@@ -150,6 +152,7 @@ impl Talk {
             work: FuturesUnordered::new(),
             chats: HashMap::new(),
             opened: 0,
+            pictures: Pictures::default(),
             home: None,
             home_changes: core.phones.home(),
             home_changed: false,
@@ -309,6 +312,24 @@ impl Talk {
                     Done::Reply(id, Reply::Done {})
                 });
             }
+            Request::PicturePart {
+                picture_id,
+                at,
+                data,
+            } => {
+                let added = self.pictures.add(picture_id, at, &data);
+                self.reply(id, added)?;
+            }
+            Request::Send {
+                send_id,
+                thread_id,
+                text,
+                pictures,
+            } => {
+                let held = &mut self.pictures;
+                let sent = acts::send(&self.core, held, send_id, thread_id, text, &pictures);
+                self.work(id, sent);
+            }
             Request::Unpair {} => {
                 let (core, phone, conn) =
                     (self.core.clone(), self.phone.clone(), self.conn.clone());
@@ -326,8 +347,17 @@ impl Talk {
                     core.phones.announce(&core).await;
                 });
             }
+            request => match acts::act(&self.core, &self.client.conn, request) {
+                Some(done) => self.work(id, done),
+                None => self.fail(id, Failure::Unsupported, "Update Feresa on your PC.")?,
+            },
         }
         Ok(())
+    }
+
+    fn work(&mut self, id: u64, reply: BoxFuture<'static, Reply>) {
+        self.work
+            .push(Box::pin(async move { Done::Reply(id, reply.await) }));
     }
 
     fn greeted(&self, app: AppInfo) {
@@ -438,11 +468,7 @@ impl Talk {
                 false
             }
         };
-        let Opened {
-            snapshot,
-            session,
-            project,
-        } = match opened {
+        let opened = match opened {
             Ok(opened) => *opened,
             Err(err) => {
                 if mine {
@@ -451,8 +477,7 @@ impl Talk {
                 return self.reply(id, refused(err));
             }
         };
-        let place = chat::place_of(&snapshot.thread, &session, project.as_ref());
-        let (mut chat, page) = Chat::new(snapshot, &session, place);
+        let (mut chat, page) = Chat::new(opened);
         self.reply(id, Reply::Chat { page })?;
         if !mine {
             return Ok(());
@@ -488,6 +513,15 @@ impl Talk {
                 None => {}
             },
             Heard::Thread(now) => {
+                for (id, open) in &mut self.chats {
+                    if let Open::Ready(chat) = open
+                        && chat.hear_of(&now)
+                        && *id != now.id
+                    {
+                        chat.changed = true;
+                        self.due.get_or_insert_with(|| Instant::now() + GATHER);
+                    }
+                }
                 let id = now.id.clone();
                 match self.chats.get_mut(&id) {
                     Some(Open::Asked { thread, .. }) => *thread = Some(now),
@@ -646,7 +680,25 @@ fn is_brief(request: &Request) -> bool {
         Request::Hello { app, .. } => is_short(app),
         Request::OpenChat { thread_id, .. }
         | Request::OlderRows { thread_id, .. }
-        | Request::CloseChat { thread_id } => are_short([thread_id]),
+        | Request::CloseChat { thread_id }
+        | Request::Stop { thread_id }
+        | Request::Retry { thread_id }
+        | Request::Changes { thread_id }
+        | Request::Send { thread_id, .. }
+        | Request::Diff { thread_id, .. } => are_short([thread_id]),
+        Request::PicturePart { picture_id, .. } => are_short([picture_id]),
+        Request::SendNow { thread_id, item_id } => are_short([thread_id, item_id]),
+        Request::SetModel {
+            thread_id,
+            model,
+            effort,
+        } => are_short([thread_id, model].into_iter().chain(effort)),
+        Request::SetMode { thread_id, mode } => are_short([thread_id, mode]),
+        Request::Picture {
+            thread_id,
+            picture_id,
+            ..
+        } => are_short([thread_id, picture_id]),
         Request::Answer {
             answer_id,
             thread_id,

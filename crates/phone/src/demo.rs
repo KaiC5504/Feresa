@@ -264,6 +264,7 @@ fn page(mark: Mark, rows: Vec<Row>) -> ChatPage {
         mark,
         first_item: 0,
         rows,
+        about: None,
     }
 }
 
@@ -309,6 +310,7 @@ fn before_the_ask(now: i64) -> Vec<Row> {
             RowBody::You {
                 text: asked.into(),
                 pictures: 1,
+                picture_ids: Vec::new(),
                 files: vec!["uploads/queue.rs".into()],
                 queued: false,
             },

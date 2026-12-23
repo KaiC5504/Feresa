@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use feresa_phone_protocol::{Request, RequestFrame, VERSION, encode};
+use feresa_phone_protocol::{Reply, Request, RequestFrame, VERSION, encode};
 use iroh::TransportAddr;
 use iroh::endpoint::{Connection, Path};
 use tokio::sync::{mpsc, oneshot};
@@ -35,6 +35,10 @@ pub enum What {
     },
     Answer(String),
     Push(u64),
+    /// A message, or a part of a picture that goes with it.
+    Message(String),
+    /// Anything asked for once, whose reply is all there is to it.
+    Call(oneshot::Sender<Result<Reply, PhoneError>>),
     Unpair(oneshot::Sender<bool>),
     Nothing,
 }

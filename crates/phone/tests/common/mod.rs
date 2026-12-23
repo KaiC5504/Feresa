@@ -1,17 +1,21 @@
 //! A PC that speaks the contract and nothing more, and a phone that writes down what it is told.
 
+#![allow(dead_code, reason = "no test program uses all of it")]
+
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use feresa_phone::{HomeView, LinkState, Listener, Phone, PhoneError, Surroundings, new_key};
 use feresa_phone_protocol::{
     Answer, Answered, AppInfo, AppleService, Ask, AskKind, AskState, CLOSE_NOT_PAIRED, ChatPage,
-    Event, Failure, Group, HomeSession, Mark, PAIR_ALPN, PHONE_ALPN, PairCode, PairReply,
-    PairRequest, PcFrame, Reply, Request, RequestFrame, Row, RowBody, VERSION, body_length, decode,
-    encode,
+    Event, Failure, Group, HomeSession, Mark, PAIR_ALPN, PHONE_ALPN, PICTURE_PART, PairCode,
+    PairReply, PairRequest, PcFrame, Reply, Request, RequestFrame, Row, RowBody, SentPicture,
+    VERSION, body_length, decode, encode,
 };
 use iroh::endpoint::{Connection, RecvStream, SendStream, VarInt, presets};
 use iroh::{Endpoint, EndpointId, RelayMode, SecretKey};
@@ -41,6 +45,15 @@ pub struct Said {
     /// How many times an answer decided something.
     pub decided: u32,
     pub on_answer: OnAnswer,
+    /// The parts of pictures that came over the connection there is.
+    pub parts: HashMap<String, Vec<u8>>,
+    /// Each message once, by its id, with its pictures.
+    pub messages: Vec<(String, String, Vec<Vec<u8>>)>,
+    pub on_send: OnAnswer,
+    /// The connection breaks at the next `Stop`.
+    pub breaks_on_stop: bool,
+    /// What `Picture` gives.
+    pub picture: Vec<u8>,
     pub lets_go: bool,
     out: Option<mpsc::UnboundedSender<PcFrame>>,
 }
@@ -70,6 +83,11 @@ impl Pc {
             answers: HashMap::new(),
             decided: 0,
             on_answer: OnAnswer::Confirm,
+            parts: HashMap::new(),
+            messages: Vec::new(),
+            on_send: OnAnswer::Confirm,
+            breaks_on_stop: false,
+            picture: Vec::new(),
             lets_go: true,
             out: None,
         };
@@ -184,6 +202,7 @@ impl Pc {
             let mut said = self.said();
             said.connections += 1;
             said.open_now += 1;
+            said.parts.clear();
             said.out = Some(out.clone());
             said.connections
         };
@@ -263,9 +282,70 @@ impl Pc {
                 Reply::Answered(said.answers[&answer_id].clone())
             }
             Request::Unpair {} if !said.lets_go => failed(Failure::Unavailable),
-            Request::CloseChat { .. } | Request::SetPush { .. } | Request::Unpair {} => {
+            Request::PicturePart {
+                picture_id,
+                at,
+                data,
+            } => {
+                let picture = said.parts.entry(picture_id).or_default();
+                if at == 0 {
+                    picture.clear();
+                }
+                assert_eq!(picture.len() as u64, at, "a part is missing");
+                picture.extend(BASE64.decode(data).unwrap());
                 Reply::Done {}
             }
+            Request::Send {
+                send_id,
+                text,
+                pictures,
+                ..
+            } => {
+                match said.on_send {
+                    OnAnswer::Nothing => return None,
+                    OnAnswer::Refuse => return Some(failed(Failure::NotFound)),
+                    OnAnswer::Busy => {
+                        said.on_send = OnAnswer::Confirm;
+                        return Some(failed(Failure::Unavailable));
+                    }
+                    OnAnswer::Confirm | OnAnswer::DecideThenBreak => {}
+                }
+                let whole = |picture: SentPicture| {
+                    let bytes = said.parts.remove(&picture.picture_id).unwrap();
+                    assert_eq!(bytes.len() as u64, picture.size);
+                    bytes
+                };
+                let pictures = pictures.into_iter().map(whole).collect();
+                if said.messages.iter().all(|(id, ..)| *id != send_id) {
+                    said.messages.push((send_id, text, pictures));
+                }
+                if said.on_send == OnAnswer::DecideThenBreak {
+                    said.on_send = OnAnswer::Confirm;
+                    return Some(failed(Failure::Other));
+                }
+                Reply::Sent {}
+            }
+            Request::Picture { at, .. } => {
+                let (at, size) = (at as usize, said.picture.len());
+                Reply::Picture {
+                    size: size as u64,
+                    data: BASE64.encode(&said.picture[at..size.min(at + PICTURE_PART)]),
+                }
+            }
+            Request::Stop { .. } if said.breaks_on_stop => {
+                said.breaks_on_stop = false;
+                failed(Failure::Other)
+            }
+            Request::Changes { .. } => Reply::Changes { files: Vec::new() },
+            Request::Diff { .. } => failed(Failure::NotFound),
+            Request::Stop { .. }
+            | Request::Retry { .. }
+            | Request::SendNow { .. }
+            | Request::SetModel { .. }
+            | Request::SetMode { .. }
+            | Request::CloseChat { .. }
+            | Request::SetPush { .. }
+            | Request::Unpair {} => Reply::Done {},
         })
     }
 }
@@ -279,6 +359,7 @@ fn page(thread_id: &str, rows: &[Row], first: usize) -> ChatPage {
         mark: Mark::Running,
         first_item: first as u32,
         rows: rows[first..].to_vec(),
+        about: None,
     }
 }
 
@@ -349,6 +430,7 @@ pub struct Ears {
     pub gone: Mutex<Vec<String>>,
     pub links: Mutex<Vec<LinkState>>,
     pub refused: Mutex<Vec<(String, PhoneError)>>,
+    pub unsent: Mutex<Vec<(String, PhoneError)>>,
 }
 
 impl Listener for Ears {
@@ -363,6 +445,9 @@ impl Listener for Ears {
     }
     fn link_changed(&self, link: LinkState) {
         self.links.lock().unwrap().push(link);
+    }
+    fn message_refused(&self, thread_id: String, error: PhoneError) {
+        self.unsent.lock().unwrap().push((thread_id, error));
     }
     fn answer_refused(&self, _: String, item_id: String, error: PhoneError) {
         self.refused.lock().unwrap().push((item_id, error));

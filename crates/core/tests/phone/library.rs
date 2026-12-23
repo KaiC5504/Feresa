@@ -11,7 +11,7 @@ use feresa_testing::until;
 
 use super::lab::{Lab, app, permission, text, within};
 
-struct NoEars;
+pub struct NoEars;
 
 impl Listener for NoEars {
     fn home_changed(&self, _: HomeView) {}
@@ -19,6 +19,7 @@ impl Listener for NoEars {
     fn chat_gone(&self, _: String) {}
     fn link_changed(&self, _: LinkState) {}
     fn answer_refused(&self, _: String, _: String, _: PhoneError) {}
+    fn message_refused(&self, _: String, _: PhoneError) {}
 }
 
 #[tokio::test]

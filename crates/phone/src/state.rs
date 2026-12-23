@@ -16,16 +16,17 @@ use uuid::Uuid;
 
 use crate::chat::{Chat, ITEMS};
 use crate::link::{Link, What};
+use crate::messages::Outgoing;
 use crate::saved::{self, Pairing, Saved, SavedAnswer, SavedHome, SavedPush, Unsaved};
 use crate::{HomeView, LinkPath, LinkState, PhoneError, UnsentAnswer, home};
 
 /// An answer older than this no longer says what the owner wants now.
-const KEPT_FOR_MS: i64 = 24 * 60 * 60 * 1000;
+pub const KEPT_FOR_MS: i64 = 24 * 60 * 60 * 1000;
 /// How long to wait when the PC says that something may work soon.
 const SOON: Duration = Duration::from_secs(1);
 
 pub type Clock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
-type Tell<T> = oneshot::Sender<Result<T, PhoneError>>;
+pub type Tell<T> = oneshot::Sender<Result<T, PhoneError>>;
 
 /// Where something that must reach the PC stands on the present connection.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -34,6 +35,16 @@ pub enum Due {
     After(Instant),
     Sent,
     Done,
+}
+
+impl Due {
+    pub fn is_ready(self, now: Instant) -> bool {
+        match self {
+            Due::Now => true,
+            Due::After(at) => at <= now,
+            Due::Sent | Due::Done => false,
+        }
+    }
 }
 
 struct Kept {
@@ -61,6 +72,8 @@ pub struct News {
     pub gone: Vec<String>,
     /// Answers nobody waits for any more, by chat and item, and why the PC would not take them.
     pub refused: Vec<(String, String, PhoneError)>,
+    /// Messages the PC would not take, by chat, and why.
+    pub unsent: Vec<(String, PhoneError)>,
 }
 
 pub struct State {
@@ -86,6 +99,7 @@ pub struct State {
     home_told: bool,
     chats: HashMap<String, Chat>,
     outbox: Vec<Kept>,
+    pub messages: Vec<Outgoing>,
     push: Option<Push>,
     pushes: u64,
 }
@@ -217,6 +231,7 @@ impl State {
             home_told: false,
             chats: HashMap::new(),
             outbox: Vec::new(),
+            messages: Vec::new(),
             push: saved.push.map(|saved| Push {
                 saved,
                 due: Due::Now,
@@ -240,6 +255,11 @@ impl State {
                     sent: false,
                     waiters: Vec::new(),
                 })
+                .collect();
+            state.messages = saved
+                .messages
+                .into_iter()
+                .map(|(message, pictures)| Outgoing::new(message, pictures))
                 .collect();
         }
         state
@@ -319,6 +339,7 @@ impl State {
         for kept in self.outbox.drain(..) {
             tell(kept.waiters, &Err(PhoneError::NotPaired));
         }
+        self.messages.clear();
         for (_, chat) in self.chats.drain() {
             tell(chat.waiters, &Err(PhoneError::NotPaired));
         }
@@ -348,6 +369,7 @@ impl State {
         self.link = Some(link);
         self.home_told = false;
         self.drop_old_answers(now_ms);
+        self.start_messages(now_ms);
         self.send_due();
         self.ask(Request::WatchHome {}, What::Home);
     }
@@ -378,6 +400,7 @@ impl State {
         let chats = self.chats.values().map(|chat| chat.due);
         kept.chain(push)
             .chain(chats)
+            .chain(self.messages_due())
             .filter_map(|due| match due {
                 Due::After(at) => Some(at),
                 _ => None,
@@ -391,11 +414,7 @@ impl State {
             return;
         };
         let now = Instant::now();
-        let ready = |due: Due| match due {
-            Due::Now => true,
-            Due::After(at) => at <= now,
-            Due::Sent | Due::Done => false,
-        };
+        let ready = |due: Due| due.is_ready(now);
         for kept in &mut self.outbox {
             if ready(kept.due) {
                 kept.due = Due::Sent;
@@ -436,6 +455,7 @@ impl State {
                 link.ask(request, What::Chat(thread_id.clone()));
             }
         }
+        self.send_messages(&link);
     }
 
     // Answers
@@ -648,6 +668,7 @@ impl State {
             return;
         };
         chat.close();
+        self.drop_shown_messages(thread_id);
         self.unsaved.chat(thread_id);
         self.unsaved.urgent = true;
         let request = Request::CloseChat {
@@ -726,6 +747,7 @@ impl State {
                 rows,
             } => {
                 self.change_chat(&thread_id, |chat| chat.take_rows(after.as_deref(), rows));
+                self.drop_shown_messages(&thread_id);
                 self.drop_settled_answers();
             }
             Event::Append {
@@ -745,6 +767,12 @@ impl State {
                 true
             }),
             Event::ChatGone { thread_id } => self.chat_gone(&thread_id),
+            Event::ChatAbout { thread_id, about } => self.change_chat(&thread_id, |chat| {
+                if let Some(page) = &mut chat.page {
+                    page.about = Some(about);
+                }
+                true
+            }),
         }
     }
 
@@ -807,6 +835,7 @@ impl State {
                     tell(std::mem::take(&mut chat.waiters), &Ok(()));
                     self.news.chat(&thread_id);
                     self.unsaved.chat(&thread_id);
+                    self.drop_taken_messages(&thread_id);
                     self.drop_settled_answers();
                 }
             }
@@ -853,6 +882,12 @@ impl State {
                 }
                 None => self.settle(&answer_id, Err(failed.unwrap_or_else(other))),
             },
+            (What::Message(send_id), reply) => {
+                self.message_replied(&send_id, &reply, soon, failed);
+            }
+            (What::Call(tell), reply) => {
+                let _ = tell.send(failed.map_or(Ok(reply), Err));
+            }
             (What::Push(version), reply) => {
                 let same = |push: &&mut Push| push.version == version;
                 if let Some(push) = self.push.as_mut().filter(same) {
@@ -935,16 +970,17 @@ impl News {
             || !self.chats.is_empty()
             || !self.gone.is_empty()
             || !self.refused.is_empty()
+            || !self.unsent.is_empty()
     }
 
-    fn chat(&mut self, thread_id: &str) {
+    pub fn chat(&mut self, thread_id: &str) {
         if !self.chats.iter().any(|id| id == thread_id) {
             self.chats.push(thread_id.to_owned());
         }
     }
 }
 
-fn tell<T: Clone>(waiters: Vec<Tell<T>>, result: &Result<T, PhoneError>) {
+pub fn tell<T: Clone>(waiters: Vec<Tell<T>>, result: &Result<T, PhoneError>) {
     for waiter in waiters {
         let _ = waiter.send(result.clone());
     }

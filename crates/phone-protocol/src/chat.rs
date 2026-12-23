@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{Ask, Mark};
+use crate::{About, Ask, Mark};
 
 /// A chat's rows from item `first_item` on; earlier ones are asked for with `OlderRows`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -13,6 +13,9 @@ pub struct ChatPage {
     pub mark: Mark,
     pub first_item: u32,
     pub rows: Vec<Row>,
+    /// Absent from an older PC, and from a page of earlier rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<About>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -34,6 +37,9 @@ pub enum RowBody {
         text: String,
         #[serde(default)]
         pictures: u32,
+        /// The same pictures by id, for `Picture`.
+        #[serde(default)]
+        picture_ids: Vec<String>,
         /// Files and folders sent along, by path.
         #[serde(default)]
         files: Vec<String>,

@@ -69,6 +69,7 @@ fn single(item: &Item, place: &Place) -> Row {
             let body = RowBody::You {
                 text: cut(text, TEXT_CHARS),
                 pictures: images.len() as u32,
+                picture_ids: images.iter().map(|image| image.id.clone()).collect(),
                 files: attachments.iter().map(|file| file.path.clone()).collect(),
                 queued: *queued,
             };

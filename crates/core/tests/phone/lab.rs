@@ -85,6 +85,11 @@ impl Agent {
         self.emit(ThreadEvent::Status { status }).await;
     }
 
+    pub async fn takes(&self, item: &str) {
+        let taken = Output::Taken(ItemId(item.into()));
+        self.output.send(taken).await.unwrap();
+    }
+
     pub async fn begins(&self, turn: &str) {
         let turn_id = TurnId(turn.into());
         self.emit(ThreadEvent::TurnStarted { turn_id }).await;

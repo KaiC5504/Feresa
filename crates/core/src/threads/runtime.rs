@@ -711,14 +711,21 @@ impl ThreadTask {
                 let _ = reply.send(Ok(self.items(start, limit)));
             }
             Command::Send {
+                id,
                 text,
                 images,
                 mentions,
                 attachments,
                 reply,
             } => {
+                let known = |id: &ItemId| self.state.items.iter().any(|item| item.id == *id);
+                if let Some(item_id) = id.clone().filter(known) {
+                    let _ = reply.send(Ok(ThreadSendResult { item_id }));
+                    return;
+                }
                 self.stays_for_the_owner().await;
-                let _ = reply.send(self.send(text, images, mentions, attachments).await);
+                let id = id.unwrap_or_else(|| ItemId(new_id()));
+                let _ = reply.send(self.send(id, text, images, mentions, attachments).await);
             }
             Command::Prewarm { reply } => {
                 let _ = reply.send(self.prewarm().await);
@@ -1699,6 +1706,7 @@ impl ThreadTask {
 
     async fn send(
         &mut self,
+        item_id: ItemId,
         text: String,
         images: Vec<ImageInput>,
         mentions: Vec<String>,
@@ -1706,7 +1714,6 @@ impl ThreadTask {
     ) -> Result<ThreadSendResult, RpcError> {
         let driver = self.driver().await?;
         let refs = images::store(&self.core.config.data_dir, &self.id, &images).await?;
-        let item_id = ItemId(new_id());
         let behind = self.busy()
             || self.clogged.is_some()
             || !self.unread.is_empty()
