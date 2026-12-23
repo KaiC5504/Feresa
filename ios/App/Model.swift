@@ -41,6 +41,15 @@ enum Page: Hashable {
     private(set) var refusals: [String: String] = [:]
     /// Picked and typed but not sent yet, by item, so that leaving the page loses nothing.
     var drafts: [String: Draft] = [:]
+    /// Written but not sent yet, by chat.
+    var written: [String: Written] = [:]
+    /// The owner's messages a chat's page does not show yet, oldest first.
+    var waiting: [String: [WaitingMessage]] = [:]
+    /// Why the last thing asked of a chat did not work.
+    var chatTrouble: [String: String] = [:]
+    /// The picture that is open large.
+    var shownPicture: PictureLink?
+    @ObservationIgnored let pictures = NSCache<NSString, UIImage>()
     /// Unpaired without the PC knowing, so it still lists this iPhone.
     var pcNotTold = false
     /// Why nothing works at all, in words for the owner.
@@ -52,7 +61,7 @@ enum Page: Hashable {
     let cards = Cards()
     let lock = Lock()
     @ObservationIgnored private var going: [String: Task<Outcome, Never>] = [:]
-    @ObservationIgnored private var phone: Phone?
+    @ObservationIgnored private(set) var phone: Phone?
     @ObservationIgnored private var inFront = false
 
     var away: Bool { home.link == .away }
@@ -158,6 +167,11 @@ enum Page: Hashable {
         Secrets.stopSharingWithCard()
         refusals = [:]
         drafts = [:]
+        written = [:]
+        waiting = [:]
+        chatTrouble = [:]
+        shownPicture = nil
+        pictures.removeAllObjects()
         path = []
         chats = [:]
         answering = [:]
@@ -171,11 +185,20 @@ enum Page: Hashable {
 
     // MARK: Chats
 
-    func chat(_ thread: String) -> ChatPage? { chats[thread] ?? phone?.savedChat(threadId: thread) }
+    func chat(_ thread: String) -> ChatPage? {
+        #if DEBUG
+        if let lateChats { return chats[thread] ?? lateChats.saved(thread) }
+        #endif
+        return chats[thread] ?? phone?.savedChat(threadId: thread)
+    }
 
     /// Nil once it is open, or why it is not.
     func open(_ thread: String) async -> String? {
+        #if DEBUG
+        if let lateChats { return await open(thread, in: lateChats) }
+        #endif
         guard let phone else { return nil }
+        readWaiting(thread)
         do {
             chats[thread] = try await phone.openChat(threadId: thread)
             return nil
@@ -189,14 +212,31 @@ enum Page: Hashable {
     }
 
     func older(_ thread: String) async {
+        #if DEBUG
+        if let lateChats {
+            guard let page = chats[thread] else { return }
+            let more = await lateChats.older(page)
+            if let now = chats[thread], now.firstItem == page.firstItem {
+                let last = now.rows.suffix(1)
+                chats[thread] = ChatPage(
+                    threadId: more.threadId, sessionId: more.sessionId, title: more.title, project: more.project,
+                    mark: more.mark, firstItem: more.firstItem, rows: more.rows.dropLast() + last, about: nil)
+            }
+            return
+        }
+        #endif
         if let page = try? await phone?.older(threadId: thread) { chats[thread] = page }
     }
 
     func close(_ thread: String) {
         // The question page and the chat over it are the same chat.
         if shows(thread) { return }
+        #if DEBUG
+        lateChats?.close()
+        #endif
         phone?.closeChat(threadId: thread)
         chats[thread] = nil
+        chatTrouble[thread] = nil
     }
 
     private func shows(_ thread: String) -> Bool { path.contains { $0.isAbout(thread) } }
@@ -229,6 +269,8 @@ enum Page: Hashable {
         var picked: [Int: [String]] = [:]
         var typed: [Int: String] = [:]
         var feedback = ""
+        /// The question that shows, of several.
+        var at = 0
     }
 
     @discardableResult
@@ -256,6 +298,7 @@ enum Page: Hashable {
         do {
             outcome = .answered(try await phone.answer(threadId: thread, itemId: item, answer: answer, withinMs: 15_000))
             drafts[item] = nil
+            feel()
         } catch PhoneError.OutOfReach {
             outcome = .kept
         } catch {
@@ -313,7 +356,9 @@ enum Page: Hashable {
     }
 
     fileprivate func chatChanged(_ page: ChatPage) {
-        if shows(page.threadId) { chats[page.threadId] = page }
+        guard shows(page.threadId) else { return }
+        chats[page.threadId] = page
+        readWaiting(page.threadId)
     }
 
     fileprivate func chatGone(_ thread: String) {
@@ -334,7 +379,24 @@ enum Page: Hashable {
         if !inFront { Task { await note("Your PC did not take your answer", why, thread: thread, item: item) } }
     }
 
-    /// A notification of the app's own, about an answer. One that is `final` stays when its item no longer waits.
+    fileprivate func messageRefused(_ thread: String, _ error: PhoneError) {
+        readWaiting(thread)
+        if error == .NotFound {
+            // With its chat gone, there is nowhere else to read it.
+            for message in waiting[thread] ?? [] where message.refused != nil {
+                discard(message, in: thread)
+                Task {
+                    await note(
+                        "That chat is gone, so this was not sent", message.text.isEmpty ? "Pictures" : message.text, thread: thread, item: message.sendId)
+                }
+            }
+        } else if !inFront || path.last?.isAbout(thread) != true {
+            let why = error.localizedDescription
+            Task { await note("Your PC did not take your message", why, thread: thread, item: thread) }
+        }
+    }
+
+    /// A notification of the app's own, about an answer or a message. One that is `final` stays when its item no longer waits.
     func note(_ title: String, _ body: String, thread: String, item: String, final: Bool = true) async {
         let note = UNMutableNotificationContent()
         note.title = title
@@ -361,7 +423,30 @@ enum Page: Hashable {
     }
 
     #if DEBUG
+    @ObservationIgnored private(set) var demo: Demo?
+    @ObservationIgnored private var lateChats: LateChats?
+
+    func showLateChats() {
+        lateChats = LateChats()
+        home = LateChats.home()
+        paired = true
+    }
+
+    private func open(_ thread: String, in late: LateChats) async -> String? {
+        chats[thread] = await late.open(thread) { grown in
+            guard self.shows(thread), var page = self.chats[thread], let last = grown.rows.last else { return }
+            if grown.rows.count > 1 { return self.chatChanged(grown) }
+            page.rows[page.rows.count - 1] = last
+            self.chatChanged(page)
+        }
+        // The PC has the chat read by now and says so, which Home takes in with an animation.
+        homeChanged(LateChats.home(read: [thread]))
+        return nil
+    }
+
     func show(_ demo: Demo, card: Bool) {
+        self.demo = demo
+        waiting[demo.chat.threadId] = demo.waiting
         home = demo.home
         paired = true
         chats[demo.chat.threadId] = demo.chat
@@ -378,6 +463,9 @@ private nonisolated final class Ears: Listener {
     func linkChanged(link: LinkState) { Task { @MainActor in Model.shared.linkChanged(link) } }
     func answerRefused(threadId: String, itemId: String, error: PhoneError) {
         Task { @MainActor in Model.shared.answerRefused(threadId, itemId, error.localizedDescription) }
+    }
+    func messageRefused(threadId: String, error: PhoneError) {
+        Task { @MainActor in Model.shared.messageRefused(threadId, error) }
     }
 }
 

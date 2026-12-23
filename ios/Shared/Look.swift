@@ -21,6 +21,8 @@ nonisolated extension Color {
     static let frost = Color(hex: 0xc2e4ff)
     static let moon = Color(hex: 0xffca16)
     static let failed = Color(hex: 0xff9592)
+    static let added = Color(hex: 0x3dd68c)
+    static let merged = Color(hex: 0xb9a7ff)
 }
 
 /// The night-sky marks from the PC's sidebar, on its 16 point grid.

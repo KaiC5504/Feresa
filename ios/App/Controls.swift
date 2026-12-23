@@ -25,6 +25,34 @@ extension View {
     }
 }
 
+extension View {
+    /// Copied whole with a press and hold.
+    func copies(_ text: String, as name: String = "Copy", radius: CGFloat = 12) -> some View {
+        contentShape(.contextMenuPreview, .rect(cornerRadius: radius, style: .continuous))
+            .contextMenu { Button(name, systemImage: "doc.on.doc") { UIPasteboard.general.string = text } }
+    }
+
+    /// Text that scrolls up melts into the page behind the title, and is gone before the clock.
+    func fadesUnderTitle() -> some View {
+        scrollEdgeEffectHidden(true, for: .top)
+            .overlay(alignment: .top) {
+                Color.clear.frame(height: 10)
+                    .background {
+                        VStack(spacing: 0) {
+                            Color.page
+                            LinearGradient(
+                                stops: [.init(color: .page, location: 0), .init(color: .page.opacity(0.86), location: 0.5),
+                                        .init(color: .page.opacity(0), location: 1)],
+                                startPoint: .top, endPoint: .bottom)
+                                .frame(height: ChatBar.height + 10)
+                        }
+                        .ignoresSafeArea(edges: .top)
+                    }
+                    .allowsHitTesting(false)
+            }
+    }
+}
+
 struct PillButton: ButtonStyle {
     var main = false
     @Environment(\.isEnabled) private var enabled
@@ -147,18 +175,24 @@ struct SectionTitle: View {
                 .type(13, .semibold)
                 .tracking(0.8)
                 .accessibilityLabel(text)
-            if count > 1 {
-                Text(count, format: .number)
-                    .type(12.5, .semibold)
-                    .monospacedDigit()
-                    .padding(.horizontal, 8)
-                    .frame(height: 20)
-                    .background(Color.raised, in: .capsule)
-            }
+            if count > 1 { CountPill(count: count) }
         }
         .foregroundStyle(Color.text2)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
+    }
+}
+
+struct CountPill: View {
+    let count: Int
+
+    var body: some View {
+        Text(count, format: .number)
+            .type(12.5, .semibold)
+            .monospacedDigit()
+            .padding(.horizontal, 8)
+            .frame(height: 20)
+            .background(Color.raised, in: .capsule)
     }
 }
 

@@ -85,6 +85,11 @@ impl Agent {
         self.emit(ThreadEvent::Status { status }).await;
     }
 
+    pub async fn takes(&self, item: &str) {
+        let taken = Output::Taken(ItemId(item.into()));
+        self.output.send(taken).await.unwrap();
+    }
+
     pub async fn begins(&self, turn: &str) {
         let turn_id = TurnId(turn.into());
         self.emit(ThreadEvent::TurnStarted { turn_id }).await;
@@ -111,6 +116,11 @@ impl Agent {
     /// Leaves once the core lets it go, which otherwise waits for it.
     pub async fn leaves_when_let_go(mut self) {
         while self.input.recv().await.is_some() {}
+    }
+
+    /// Its input is closed, but the core has not heard of its end while the rest is held.
+    pub fn stops_listening(self) -> impl Sized {
+        self.output
     }
 
     pub fn has_no_answer(&mut self) {

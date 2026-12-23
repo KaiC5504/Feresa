@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{Ask, Mark};
+use crate::{About, Ask, Mark};
 
 /// A chat's rows from item `first_item` on; earlier ones are asked for with `OlderRows`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -13,6 +13,9 @@ pub struct ChatPage {
     pub mark: Mark,
     pub first_item: u32,
     pub rows: Vec<Row>,
+    /// Absent from an older PC, and from a page of earlier rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<About>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -34,6 +37,9 @@ pub enum RowBody {
         text: String,
         #[serde(default)]
         pictures: u32,
+        /// The same pictures by id, for `Picture`.
+        #[serde(default)]
+        picture_ids: Vec<String>,
         /// Files and folders sent along, by path.
         #[serde(default)]
         files: Vec<String>,
@@ -59,9 +65,46 @@ pub enum RowBody {
         #[serde(default)]
         error: bool,
     },
+    /// Something Claude put to the owner that is decided on the PC, and only read here.
+    Card {
+        card: PcCard,
+    },
     /// Drawn as its row's title.
     #[serde(other)]
     Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct PcCard {
+    pub kind: PcCardKind,
+    /// What it is ("Draft issue"); the row's title says it with what it is about.
+    pub label: String,
+    pub title: String,
+    /// Markdown.
+    #[serde(default)]
+    pub text: String,
+    /// Folders, facts or labels, each on a line of its own.
+    #[serde(default)]
+    pub lines: Vec<String>,
+    /// How it stands, or where it is decided.
+    #[serde(default)]
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[serde(rename_all = "snake_case")]
+pub enum PcCardKind {
+    DraftIssue,
+    IssueBatch,
+    SafeToRemove,
+    /// Asked to be removed, but something would be lost.
+    NotSafe,
+    Folders,
+    Skill,
+    #[serde(other)]
+    Other,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

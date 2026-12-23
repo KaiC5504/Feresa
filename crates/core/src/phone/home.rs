@@ -16,6 +16,7 @@ use futures_util::stream::FuturesUnordered;
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
+use super::pulls::{self, Checks};
 use super::rows::{self, Place};
 use super::{Client, GATHER, Heard};
 use crate::Core;
@@ -65,6 +66,8 @@ async fn follow(core: &Arc<Core>, home: &watch::Sender<Home>) -> anyhow::Result<
             Model::read(db)
         })
         .await?;
+    let mut checks = core.phones.pulls.checks();
+    model.checks.clone_from(&checks.borrow_and_update());
     let mut asked = FuturesUnordered::<BoxFuture<Answer>>::new();
     let mut again = FuturesUnordered::<BoxFuture<(ThreadId, u64)>>::new();
     let mut watches = 0;
@@ -93,6 +96,9 @@ async fn follow(core: &Arc<Core>, home: &watch::Sender<Home>) -> anyhow::Result<
         tokio::select! {
             message = queue.recv() => {
                 let Some(heard) = message.as_ref().and_then(Heard::parse) else { continue };
+                if model.is_new_pull(&heard) {
+                    core.phones.pulls.look_again();
+                }
                 let Some(changed) = model.hear(heard) else { continue };
                 for id in changed {
                     let at_work = model.threads.get(&id).is_some_and(|thread| model.works(thread));
@@ -102,9 +108,11 @@ async fn follow(core: &Arc<Core>, home: &watch::Sender<Home>) -> anyhow::Result<
                         // A subscriber keeps a chat loaded.
                         let conn = client.conn.id();
                         core.threads.tell(&id, Command::Unsubscribe { conn });
+                        core.phones.pulls.look_again();
                     }
                 }
             }
+            Ok(()) = checks.changed() => model.checks.clone_from(&checks.borrow_and_update()),
             Some((id, watch, snapshot)) = asked.next(), if !asked.is_empty() => {
                 let watched = model.watched.get_mut(&id).filter(|watched| watched.watch == watch);
                 match (watched, snapshot) {
@@ -154,6 +162,7 @@ struct Model {
     watched: HashMap<ThreadId, Watched>,
     /// How chats that stopped ended, as far as it is known.
     endings: HashMap<ThreadId, String>,
+    checks: Checks,
 }
 
 /// What a chat at work asks and does, from its own events.
@@ -180,6 +189,11 @@ fn is_going_on(item: &Item) -> bool {
     rows::ask_state(&item.body) == Some(AskState::Pending) || doing(item).is_some()
 }
 
+fn issues(session: &Session) -> Vec<u32> {
+    let links = session.issue.iter().chain(&session.more_issues);
+    links.map(|link| link.number).collect()
+}
+
 fn is_at_work(thread: &Thread) -> bool {
     UNDER_WAY.contains(&thread.status) || thread.background_agents > 0
 }
@@ -203,6 +217,7 @@ impl Model {
             threads: by(threads, |thread| thread.id.clone()),
             watched: HashMap::new(),
             endings,
+            checks: Checks::new(),
         })
     }
 
@@ -220,6 +235,16 @@ impl Model {
 
     /// `None` when nothing on Home can have changed; else the chats that may have begun or
     /// stopped working.
+    /// A pull request is linked some time after the turn that opened it has ended.
+    fn is_new_pull(&self, heard: &Heard) -> bool {
+        let Heard::Session(session) = heard else {
+            return false;
+        };
+        let number = |session: &Session| session.pull.as_ref().map(|pull| pull.number);
+        let known = self.sessions.get(&session.id).and_then(number);
+        number(session).is_some_and(|number| known != Some(number))
+    }
+
     fn hear(&mut self, heard: Heard) -> Option<Vec<ThreadId>> {
         match heard {
             Heard::Event(data) => {
@@ -253,6 +278,7 @@ impl Model {
                 self.drop_strays();
                 Some(Vec::new())
             }
+            Heard::Draft(_) => None,
             Heard::Ended { thread_id, text } => {
                 self.endings.insert(thread_id, text);
                 Some(Vec::new())
@@ -308,6 +334,8 @@ impl Model {
                     session_title: session.title.clone(),
                     project: project.clone(),
                     runs: session.place.clone(),
+                    drafts: Vec::new(),
+                    issue_titles: Vec::new(),
                 };
                 let asks = watched.waiting.iter();
                 asks.filter_map(move |item| rows::ask(item, &place))
@@ -320,7 +348,6 @@ impl Model {
             of.max_by_key(|thread| (thread.updated_ms, &thread.id))
                 .copied()
         };
-        let at_ms = session.updated_ms;
         let elsewhere = match &session.place {
             SessionPlace::Here => None,
             SessionPlace::Moving { device } => {
@@ -331,20 +358,30 @@ impl Model {
                 Some((Group::Quiet, Mark::Idle, None))
             }
         };
+        let base = HomeSession {
+            session_id: session.id.0.clone(),
+            title: session.title.clone(),
+            project: project.clone(),
+            at_ms: session.updated_ms,
+            branch: session.branch.clone(),
+            issues: issues(session),
+            pull: pulls::mark(session, &self.checks),
+            moved_to: match &session.place {
+                SessionPlace::Moved { device, .. } => Some(device.clone()),
+                _ => None,
+            },
+            ..HomeSession::default()
+        };
         if let Some((group, mark, line)) = elsewhere {
             if group == Group::Quiet && session.archived {
                 return None;
             }
             return Some(HomeSession {
-                session_id: session.id.0.clone(),
                 thread_id: newest(&|_| true)?.id.0.clone(),
-                title: session.title.clone(),
-                project,
                 group,
                 mark,
                 line,
-                asks: Vec::new(),
-                at_ms,
+                ..base
             });
         }
         let (status, thread) = match asks.first() {
@@ -389,15 +426,12 @@ impl Model {
             Mark::Finished => ending("Finished"),
         };
         Some(HomeSession {
-            session_id: session.id.0.clone(),
             thread_id: thread.id.0.clone(),
-            title: session.title.clone(),
-            project,
             group,
             mark,
             line,
             asks,
-            at_ms,
+            ..base
         })
     }
 

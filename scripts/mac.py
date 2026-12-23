@@ -4,6 +4,8 @@
     mac.py sim [screen ...]   pictures of the debug app's made-up screens, into ios/build/ (all of them by default)
     mac.py sim --pair CODE    the debug app against a PC by the text of its code: pairs, allows the first command that
                               waits and opens its chat
+    mac.py sim --chats [N]    opens long chats that arrive late N times each, and checks that they stand at their end
+    mac.py sim --home         scrolls Home, checks that its title stays and films it (home.mp4)
     mac.py phone              the development app, installed on the iPhone
     mac.py build              the same without installing it
     mac.py stop               shut the simulator down
@@ -30,7 +32,8 @@ SIMULATOR = "Feresa iPhone"
 DEVICE = "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max"
 # Its pictures are worth having all the same.
 CHECK_FAILED = 9
-SCREENS = ["home", "working", "quiet", "away", "chat", "question", "plan", "settings", "pair", "joined"]
+SCREENS = ["home", "working", "quiet", "away", "chat", "question", "plan", "settings", "pair", "joined",
+           "unsent", "sheet", "diff", "cards"]
 
 BUILD = r"""
 set -euo pipefail
@@ -131,17 +134,41 @@ shot() { xcrun simctl io "$udid" screenshot "$HERE/shots/$1.png" > /dev/null 2>&
 open_app() { xcrun simctl launch --terminate-running-process "$udid" __APP_ID__ "$@" > /dev/null; }
 """
 
-PAIR = r"""
+CHECK = r"""
+check() {
+  local name=$1 passed=$2
+  if nice -n 10 xcodebuild -project Feresa.xcodeproj -scheme Feresa -destination "id=$udid" \
+      -derivedDataPath "$HERE/DerivedData" -only-testing:"FeresaCheck/$name" CODE_SIGNING_ALLOWED=NO \
+      COMPILER_INDEX_STORE_ENABLE=NO test > "$LOGS/check.log" 2>&1; then
+    grep -E "^(CHATS|HOME) " "$LOGS/check.log" || true
+    echo "$passed"
+  else
+    grep -E "^(CHATS|HOME) " "$LOGS/check.log" || true
+    grep -E "error:" "$LOGS/check.log" | sort -u | sed "s|$PWD/||" | head -20 || true
+    echo "the check failed"
+    exit __CHECK_FAILED__
+  fi
+}
+export TEST_RUNNER_SHOTS="$HERE/shots"
+"""
+
+PAIR = CHECK + r"""
 xcrun simctl uninstall "$udid" __APP_ID__
-if ! TEST_RUNNER_PAIR_CODE=__CODE__ TEST_RUNNER_SHOTS="$HERE/shots" nice -n 10 xcodebuild -project Feresa.xcodeproj \
-    -scheme Feresa -destination "id=$udid" -derivedDataPath "$HERE/DerivedData" CODE_SIGNING_ALLOWED=NO \
-    COMPILER_INDEX_STORE_ENABLE=NO test > "$LOGS/check.log" 2>&1; then
-  grep -E "error:" "$LOGS/check.log" | sort -u | sed "s|$PWD/||" | head -20 || true
-  echo "the check failed"
-  exit __CHECK_FAILED__
-else
-  echo "paired, allowed and followed"
-fi
+export TEST_RUNNER_PAIR_CODE=__CODE__
+check PairCheck "paired, allowed and followed"
+"""
+
+CHATS = CHECK + r"""
+export TEST_RUNNER_ROUNDS=__ROUNDS__
+: > "$HERE/shots/times.txt"
+check ChatCheck "every chat stood at its end"
+"""
+
+HOME_PAGE = CHECK + r"""
+xcrun simctl io "$udid" recordVideo --codec h264 --force "$HERE/shots/home.mp4" > /dev/null 2>&1 &
+film=$!
+trap 'kill -INT $film 2>/dev/null; wait $film || true' EXIT
+check HomeCheck "the title stood still and the section's name followed"
 """
 
 STOP = r"""
@@ -186,6 +213,8 @@ def main() -> None:
     sim.add_argument("screens", nargs="*", metavar="screen", help=", ".join(SCREENS))
     sim.add_argument("--text-size", default="large", help="a simctl content size, such as accessibility-large")
     sim.add_argument("--pair", metavar="CODE")
+    sim.add_argument("--chats", metavar="N", type=int, nargs="?", const=5)
+    sim.add_argument("--home", action="store_true")
     commands.add_parser("phone")
     commands.add_parser("build")
     commands.add_parser("stop")
@@ -206,16 +235,23 @@ def main() -> None:
     must_on_mac("sim", "true")
     push()
     if args.pair:
-        steps = PAIR.replace("__CODE__", shlex.quote(args.pair)).replace("__CHECK_FAILED__", str(CHECK_FAILED))
+        steps = PAIR.replace("__CODE__", shlex.quote(args.pair))
+    elif args.chats:
+        steps = CHATS.replace("__ROUNDS__", str(args.chats))
+    elif args.home:
+        steps = HOME_PAGE
     else:
-        steps = "".join(f"open_app -Screen {name}\nsleep 3\nshot {name}\n" for name in args.screens or SCREENS)
+        # The first start of a new build takes the longest.
+        steps = "open_app -Screen home\nsleep 10\n"
+        steps += "".join(f"open_app -Screen {name}\nsleep 4\nshot {name}\n" for name in args.screens or SCREENS)
     script = BUILD + SIM.replace("__TEXT_SIZE__", args.text_size) + steps
+    script = script.replace("__CHECK_FAILED__", str(CHECK_FAILED))
     code = on_mac("sim", "RUST_TARGET=aarch64-apple-ios-sim\n" + script)
     if code not in (0, CHECK_FAILED):
         sys.exit(code)
     shots = ROOT / "ios" / "build"
     shots.mkdir(exist_ok=True)
-    subprocess.run(["scp", "-q", "-o", "BatchMode=yes", f"mac:{HOME}/shots/*.png", str(shots)], check=True)
+    subprocess.run(["scp", "-q", "-r", "-o", "BatchMode=yes", f"mac:{HOME}/shots/.", str(shots)], check=True)
     print(f"pictures in {shots}")
     sys.exit(code)
 

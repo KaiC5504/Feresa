@@ -1,0 +1,449 @@
+//! What the owner does in a chat from the phone: messages with pictures, stopping, changing how
+//! it goes on, and the changed files. The app's own library, a real core and the fake claude.
+
+use std::io;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::SystemTime;
+
+use feresa_agents::host::{LocalHost, ProcessHost};
+use feresa_agents::{AgentDriver, ClaudeDriver, Input, Running, ThreadStart, find_claude};
+use feresa_core::TAPES_DIR;
+use feresa_phone::{NewPicture, Phone, PhoneError, Surroundings, new_key};
+use feresa_phone_protocol::{
+    About, ChatPage, Failure, FileChange, LineKind, Mark, PICTURE_PART, PlanState, Reply, Request,
+    RowBody,
+};
+use feresa_protocol::*;
+use feresa_testing::until;
+use futures_util::future::BoxFuture;
+
+use super::common::fake_claude;
+use super::lab::{Lab, Link, app, item, within};
+use super::library::NoEars;
+
+/// The app's library, paired with a core whose agent is the fake claude.
+struct Desk {
+    lab: Lab,
+    phone: Arc<Phone>,
+    thread: Thread,
+    _dir: tempfile::TempDir,
+}
+
+impl Desk {
+    async fn new() -> Desk {
+        Desk::with(|claude| Arc::new(claude)).await
+    }
+
+    async fn with(driver: impl FnOnce(ClaudeDriver) -> Arc<dyn AgentDriver>) -> Desk {
+        let install = find_claude(Some(fake_claude())).await.unwrap();
+        let mut lab = Lab::with(move |config| {
+            let host: Arc<dyn ProcessHost> = LocalHost::new(Some(config.data_dir.join(TAPES_DIR)));
+            config.host = Some(host.clone());
+            config
+                .drivers
+                .register(driver(ClaudeDriver { install, host }));
+        })
+        .await;
+        let thread = lab.window.new_chat(&lab.project.id, "Queue").await;
+        let (phone, dir) = library(&mut lab).await;
+        let opened = phone.open_chat(thread.id.0.clone());
+        within("the chat", opened).await.unwrap();
+        Desk {
+            lab,
+            phone,
+            thread,
+            _dir: dir,
+        }
+    }
+
+    fn id(&self) -> String {
+        self.thread.id.0.clone()
+    }
+
+    fn page(&self) -> ChatPage {
+        self.phone.saved_chat(self.id()).unwrap()
+    }
+
+    fn about(&self) -> About {
+        self.page().about.unwrap()
+    }
+
+    async fn says(&self, text: &str, pictures: Vec<NewPicture>) {
+        let sent = self.phone.send(self.id(), text.into(), pictures, 20_000);
+        within("the message", sent).await.unwrap();
+    }
+
+    /// The owner's own messages, and whether each still waits for the agent.
+    fn said(&self) -> Vec<(String, bool)> {
+        let rows = self.page().rows.into_iter();
+        rows.filter_map(|row| match row.body {
+            RowBody::You { text, queued, .. } => Some((text, queued)),
+            _ => None,
+        })
+        .collect()
+    }
+
+    fn is_told(&self, wanted: &str) -> bool {
+        let rows = self.page().rows;
+        rows.iter()
+            .any(|row| matches!(&row.body, RowBody::Reply { text, .. } if text.contains(wanted)))
+    }
+}
+
+async fn library(lab: &mut Lab) -> (Arc<Phone>, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let surroundings = Surroundings {
+        local: true,
+        clock: Arc::new(SystemTime::now),
+        far: tokio::sync::watch::channel(false).1,
+    };
+    let folder = dir.path().to_str().unwrap().to_owned();
+    let ears = Arc::new(NoEars);
+    let phone = Phone::within(surroundings, folder, new_key(), new_key(), app(), ears).unwrap();
+    let code = lab.code().await.to_text();
+    let pairing = phone.pair(code, "Test phone".into());
+    within("pairing", pairing).await.unwrap();
+    phone.connect().await;
+    (phone, dir)
+}
+
+#[tokio::test]
+async fn a_message_with_a_picture_is_answered_and_the_picture_comes_back() {
+    let desk = Desk::new().await;
+    let data: Vec<u8> = (0..PICTURE_PART + 9).map(|n| (n % 251) as u8).collect();
+    let picture = NewPicture {
+        media_type: "image/jpeg".into(),
+        data: data.clone(),
+    };
+    desk.says("look at this", vec![picture]).await;
+    until("it is answered", || desk.is_told("ok")).await;
+    assert!(desk.phone.waiting_messages(desk.id()).is_empty());
+    assert_eq!(desk.said(), [("look at this".to_owned(), false)]);
+
+    let ids = desk.page().rows.into_iter().find_map(|row| match row.body {
+        RowBody::You { picture_ids, .. } => Some(picture_ids),
+        _ => None,
+    });
+    let [id] = &ids.unwrap()[..] else {
+        panic!("one picture was sent");
+    };
+    let picture = desk.phone.picture(desk.id(), id.clone());
+    assert!(within("the picture", picture).await.unwrap() == data);
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_turn_is_stopped_from_the_phone() {
+    let desk = Desk::new().await;
+    desk.says("count to 9000 slowly", Vec::new()).await;
+    until("it counts", || desk.is_told("3")).await;
+    assert!(desk.about().can_stop);
+    let stopping = desk.phone.stop(desk.id());
+    within("stopping", stopping).await.unwrap();
+    until("it has stopped", || {
+        !desk.about().can_stop && desk.page().mark != Mark::Running
+    })
+    .await;
+    desk.says("hello", Vec::new()).await;
+    until("it goes on", || desk.is_told("ok")).await;
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_queued_message_is_sent_now() {
+    let desk = Desk::new().await;
+    // Its command ends by itself only after the test has given up.
+    desk.says("run a long command", Vec::new()).await;
+    until("the command runs", || {
+        let rows = desk.page().rows;
+        rows.iter()
+            .any(|row| matches!(row.body, RowBody::Steps { .. }))
+    })
+    .await;
+    desk.says("and this", Vec::new()).await;
+    let queued = ("and this".to_owned(), true);
+    until("it waits", || desk.said().contains(&queued)).await;
+    let rows = desk.page().rows;
+    let row = rows
+        .iter()
+        .find(|row| matches!(row.body, RowBody::You { queued: true, .. }));
+    let now = desk.phone.send_now(desk.id(), row.unwrap().id.clone());
+    within("sending now", now).await.unwrap();
+    until("the agent has it", || {
+        desk.said().contains(&("and this".to_owned(), false))
+    })
+    .await;
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
+async fn the_model_and_the_mode_are_changed_from_the_phone() {
+    let desk = Desk::new().await;
+    desk.says("hello", Vec::new()).await;
+    until("its models are known", || !desk.about().models.is_empty()).await;
+    let model = desk.about().models[0].clone();
+    let effort = model.efforts.last().unwrap().id.clone();
+    let set = desk
+        .phone
+        .set_model(desk.id(), model.id.clone(), Some(effort.clone()));
+    within("the model", set).await.unwrap();
+    until("the model is set", || {
+        let about = desk.about();
+        (about.model, about.effort) == (Some(model.id.clone()), Some(effort.clone()))
+    })
+    .await;
+    let mode = desk.about().modes.last().unwrap().id.clone();
+    assert_ne!(desk.about().mode.as_ref(), Some(&mode));
+    let set = desk.phone.set_mode(desk.id(), mode.clone());
+    within("the mode", set).await.unwrap();
+    until("the mode is set", || {
+        desk.about().mode.as_ref() == Some(&mode)
+    })
+    .await;
+    desk.lab.stop().await;
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "in a test, a pipe end one of these takes only delays a child's exit"
+)]
+pub async fn git(folder: &Path, args: &[&str]) {
+    let done = tokio::process::Command::new("git")
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+        .args([
+            "-c",
+            "init.defaultBranch=main",
+            "-c",
+            "maintenance.auto=false",
+        ])
+        .args(args)
+        .current_dir(folder)
+        .env("GIT_CONFIG_GLOBAL", folder.join("no.gitconfig"))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .stdin(std::process::Stdio::null())
+        .status();
+    assert!(within("git", done).await.unwrap().success());
+}
+
+#[tokio::test]
+async fn changed_files_and_their_diffs_are_read_on_the_phone() {
+    let mut lab = Lab::new().await;
+    let folder = lab.folders.path().join("app");
+    std::fs::write(folder.join("a.txt"), "one\ntwo\n").unwrap();
+    git(&folder, &["init", "-q"]).await;
+    git(&folder, &["add", "-A"]).await;
+    git(&folder, &["commit", "-q", "-m", "first"]).await;
+    let thread = lab.window.new_chat(&lab.project.id, "Edits").await;
+    std::fs::write(folder.join("a.txt"), "one\n2\n").unwrap();
+    std::fs::write(folder.join("b.txt"), "new\n").unwrap();
+
+    let (phone, _dir) = library(&mut lab).await;
+    let files = phone.changes(thread.id.0.clone());
+    let files = within("the files", files).await.unwrap();
+    let told: Vec<_> = files
+        .iter()
+        .map(|file| (file.path.as_str(), file.change, file.added, file.removed))
+        .collect();
+    let (changed, added) = (FileChange::Modified, FileChange::Added);
+    assert_eq!(told, [("a.txt", changed, 1, 1), ("b.txt", added, 1, 0)]);
+
+    let diff = phone.diff(thread.id.0.clone(), "a.txt".into());
+    let diff = within("the diff", diff).await.unwrap();
+    let lines: Vec<_> = diff.hunks[0]
+        .lines
+        .iter()
+        .map(|line| (line.kind, line.text.as_str()))
+        .collect();
+    let (same, del, add) = (LineKind::Context, LineKind::Del, LineKind::Add);
+    assert_eq!(lines, [(same, "one"), (del, "two"), (add, "2")]);
+    assert!(!diff.cut);
+    let outside = phone.diff(thread.id.0.clone(), "..\\secret.txt".into());
+    assert!(within("a diff outside", outside).await.is_err());
+    lab.stop().await;
+}
+
+fn message(thread: &Thread, send_id: &str) -> Request {
+    Request::Send {
+        send_id: send_id.into(),
+        thread_id: thread.id.0.clone(),
+        text: "and this".into(),
+        pictures: Vec::new(),
+    }
+}
+
+#[tokio::test]
+async fn the_same_message_twice_reaches_the_agent_once() {
+    const SEND_ID: &str = "0197a5b2-6c1e-7a50-9d5e-3f1d2c4b5a69";
+    let mut lab = Lab::new().await;
+    let (thread, mut agent) = lab.chat("Twice").await;
+    let (mut phone, mut link) = lab.phone().await;
+    agent.ends("turn").await;
+    let idle = |changed: &Thread| changed.status == ThreadStatus::Idle;
+    lab.window.event::<OnThreadChanged>(idle).await;
+    assert_eq!(link.ask(message(&thread, SEND_ID)).await, Reply::Sent {});
+    drop(link);
+    let mut link = phone.link().await;
+    assert_eq!(link.ask(message(&thread, SEND_ID)).await, Reply::Sent {});
+    let given = agent.answer().await;
+    assert!(
+        matches!(&given, Input::Send { item_id, .. } if item_id.0 == SEND_ID),
+        "{given:?}"
+    );
+    agent.takes(SEND_ID).await;
+    agent.begins("second").await;
+    agent.ends("second").await;
+    lab.window.event::<OnThreadChanged>(idle).await;
+    assert_eq!(link.ask(message(&thread, SEND_ID)).await, Reply::Sent {});
+    const NEXT: &str = "0197a5b2-6c1e-7a50-9d5e-3f1d2c4b5a70";
+    assert_eq!(link.ask(message(&thread, NEXT)).await, Reply::Sent {});
+    let given = agent.answer().await;
+    assert!(
+        matches!(&given, Input::Send { item_id, .. } if item_id.0 == NEXT),
+        "{given:?}"
+    );
+    agent.takes(NEXT).await;
+    let page = link.open(&thread.id).await;
+    let copies = page.rows.iter().filter(|row| row.id == SEND_ID).count();
+    assert_eq!(copies, 1);
+
+    // A chat read back from disk knows it too.
+    let mut lab = lab.restart().await;
+    phone.moved_to(&lab.code().await);
+    let mut link = phone.link().await;
+    assert_eq!(link.ask(message(&thread, SEND_ID)).await, Reply::Sent {});
+    let page = link.open(&thread.id).await;
+    let copies = page.rows.iter().filter(|row| row.id == SEND_ID).count();
+    assert_eq!(copies, 1);
+
+    let odd = link.fails(message(&thread, "not an id")).await;
+    assert_eq!(odd, Failure::Other);
+    lab.stop().await;
+}
+
+/// The fake claude, which cannot be started the first time.
+struct FailsFirst {
+    claude: ClaudeDriver,
+    failed: AtomicBool,
+}
+
+impl AgentDriver for FailsFirst {
+    fn kind(&self) -> AgentKind {
+        AgentKind::Claude
+    }
+
+    fn start(&self, thread: ThreadStart, tape: &str) -> BoxFuture<'static, io::Result<Running>> {
+        if self.failed.swap(true, Ordering::Relaxed) {
+            self.claude.start(thread, tape)
+        } else {
+            Box::pin(async { Err(io::Error::other("it is out today")) })
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_failed_chat_is_retried_from_the_phone() {
+    let desk = Desk::with(|claude| {
+        let failed = AtomicBool::new(false);
+        Arc::new(FailsFirst { claude, failed })
+    })
+    .await;
+    desk.says("hello", Vec::new()).await;
+    until("it has failed", || desk.about().can_retry).await;
+    assert_eq!(desk.page().mark, Mark::Failed);
+    assert!(!desk.about().can_stop);
+    let retrying = desk.phone.retry(desk.id());
+    within("retrying", retrying).await.unwrap();
+    until("it is answered", || desk.is_told("ok")).await;
+    assert!(!desk.about().can_retry);
+    let retrying = desk.phone.retry(desk.id());
+    let again = within("retrying what has not failed", retrying).await;
+    assert!(matches!(again, Err(PhoneError::Failed { .. })), "{again:?}");
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_message_the_agent_missed_is_not_taken_for_sent() {
+    const SEND_ID: &str = "0197a5b2-6c1e-7a50-9d5e-3f1d2c4b5a71";
+    let mut lab = Lab::new().await;
+    let (thread, agent) = lab.chat("Missed").await;
+    let (_phone, mut link) = lab.phone().await;
+    agent.ends("turn").await;
+    let idle = |changed: &Thread| changed.status == ThreadStatus::Idle;
+    lab.window.event::<OnThreadChanged>(idle).await;
+    let ending = agent.stops_listening();
+    for _ in 0..2 {
+        let reply = link.ask(message(&thread, SEND_ID)).await;
+        let soon = Failure::Unavailable;
+        assert!(
+            matches!(&reply, Reply::Failed { code, .. } if *code == soon),
+            "{reply:?}"
+        );
+    }
+    drop(ending);
+    until_sent(&mut link, &thread, SEND_ID).await;
+    let given = lab.agent().await.answer().await;
+    assert!(
+        matches!(&given, Input::Send { item_id, .. } if item_id.0 == SEND_ID),
+        "{given:?}"
+    );
+    lab.stop().await;
+}
+
+/// Asks again for as long as the core says that it may work soon, as the app does.
+async fn until_sent(link: &mut Link, thread: &Thread, send_id: &str) {
+    while link.ask(message(thread, send_id)).await != (Reply::Sent {}) {}
+}
+
+fn steps(states: [TodoStatus; 2]) -> Item {
+    let entries = ["Read", "Write"].iter().zip(states);
+    let entries = entries.map(|(text, status)| TodoEntry {
+        text: (*text).into(),
+        status,
+    });
+    let entries = entries.collect();
+    item("plan", ItemBody::Todo { entries })
+}
+
+#[tokio::test]
+async fn the_sheet_tells_the_steps_and_the_sessions_other_chats() {
+    let mut lab = Lab::new().await;
+    let (thread, agent) = lab.chat("Steps").await;
+    agent
+        .put(steps([TodoStatus::Done, TodoStatus::InProgress]))
+        .await;
+    // Far more than the page holds.
+    for n in 0..80 {
+        let said = super::lab::text(&format!("said-{n}"), "line", false);
+        agent.put(said).await;
+    }
+    agent.ends("turn").await;
+    let idle = |changed: &Thread| changed.status == ThreadStatus::Idle;
+    lab.window.event::<OnThreadChanged>(idle).await;
+    let (_phone, mut link) = lab.phone().await;
+    let page = link.open(&thread.id).await;
+    assert!(page.first_item > 1);
+    let about = page.about.unwrap();
+    let states: Vec<PlanState> = about.plan.iter().map(|step| step.state).collect();
+    assert_eq!(states, [PlanState::Done, PlanState::Working]);
+    assert_eq!(about.chats.len(), 1);
+
+    let second = ThreadCreateParams {
+        session_id: thread.session_id.clone(),
+        agent: AgentKind::Claude,
+    };
+    let second = lab.window.call::<ThreadCreate>(second).await.unwrap();
+    let told = loop {
+        if let feresa_phone_protocol::Event::ChatAbout { about, .. } = link.event().await {
+            break about;
+        }
+    };
+    let ids: Vec<&str> = told
+        .chats
+        .iter()
+        .map(|chat| chat.thread_id.as_str())
+        .collect();
+    assert_eq!(ids, [thread.id.0.as_str(), second.id.0.as_str()]);
+    lab.stop().await;
+}

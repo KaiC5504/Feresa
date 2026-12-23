@@ -1,11 +1,13 @@
 //! A chat a phone has open: its items as they stand, and the rows the phone was last sent.
 
-use feresa_phone_protocol::{ChatPage, Event, MAX_FRAME, Mark, Row, RowBody};
+use feresa_phone_protocol::{About, ChatPage, Event, MAX_FRAME, Mark, Row, RowBody};
 use feresa_protocol::{
-    Item, Project, ProjectId, Session, Thread, ThreadEvent, ThreadEventData, ThreadSnapshot,
-    ThreadState,
+    IssueDraft, Item, Project, ProjectId, Session, Thread, ThreadEvent, ThreadEventData,
+    ThreadSnapshot, ThreadState, TodoEntry,
 };
 
+use super::about;
+use super::pages::Opened;
 use super::rows::{self, Place};
 
 const PAGE_BYTES: usize = MAX_FRAME / 2;
@@ -26,6 +28,11 @@ pub(super) struct Chat {
     above: Option<String>,
     sent: Vec<Row>,
     told: (String, Mark),
+    /// The session's chats, this one included.
+    chats: Vec<Thread>,
+    /// The latest list of steps, which may be older than the items here.
+    plan: Vec<TodoEntry>,
+    told_about: About,
 }
 
 /// An event was missed, so what the phone sees can no longer be kept right.
@@ -40,6 +47,8 @@ pub(super) fn place_of(thread: &Thread, session: &Session, project: Option<&Proj
             .map(|project| project.name.clone())
             .unwrap_or_default(),
         runs: session.place.clone(),
+        drafts: Vec::new(),
+        issue_titles: Vec::new(),
     }
 }
 
@@ -66,12 +75,25 @@ pub(super) fn page(
         mark: rows::mark(thread, &place.runs),
         first_item,
         rows,
+        about: None,
     };
     (page, items)
 }
 
 impl Chat {
-    pub fn new(snapshot: ThreadSnapshot, session: &Session, place: Place) -> (Chat, ChatPage) {
+    pub fn new(opened: Opened) -> (Chat, ChatPage) {
+        let Opened {
+            snapshot,
+            session,
+            project,
+            chats,
+            plan,
+            drafts,
+            issue_titles,
+        } = opened;
+        let mut place = place_of(&snapshot.thread, &session, project.as_ref());
+        place.drafts = drafts;
+        place.issue_titles = issue_titles;
         let ThreadSnapshot {
             thread,
             seq,
@@ -80,8 +102,8 @@ impl Chat {
             meta,
             ..
         } = snapshot;
-        let (page, items) = page(&thread, &place, first_index, items);
-        let chat = Chat {
+        let (mut page, items) = page(&thread, &place, first_index, items);
+        let mut chat = Chat {
             state: ThreadState {
                 seq,
                 items,
@@ -98,7 +120,12 @@ impl Chat {
             project_id: session.project_id.clone(),
             thread,
             place,
+            chats,
+            plan,
+            told_about: About::default(),
         };
+        chat.told_about = chat.about();
+        page.about = Some(chat.told_about.clone());
         (chat, page)
     }
 
@@ -127,6 +154,42 @@ impl Chat {
         Ok(())
     }
 
+    /// Whether this changes what is said of the session's chats.
+    pub fn hear_of(&mut self, chat: &Thread) -> bool {
+        if chat.session_id != self.thread.session_id {
+            return false;
+        }
+        match self.chats.iter_mut().find(|known| known.id == chat.id) {
+            Some(known) => *known = chat.clone(),
+            None => self.chats.push(chat.clone()),
+        }
+        true
+    }
+
+    /// Whether the chat shows this draft, or is about to.
+    pub fn hear_of_draft(&mut self, draft: IssueDraft) -> bool {
+        let known = self.place.drafts.iter_mut().find(|d| d.id == draft.id);
+        match known {
+            Some(known) => *known = draft,
+            None if draft.thread_id.as_ref() == Some(&self.thread.id) => {
+                self.place.drafts.push(draft);
+            }
+            None => return false,
+        }
+        true
+    }
+
+    fn about(&self) -> About {
+        let plan = about::plan_in(&self.state.items).unwrap_or(&self.plan);
+        about::about(
+            &self.thread,
+            &self.place,
+            &self.state.meta,
+            plan,
+            &self.chats,
+        )
+    }
+
     /// Rows older than the ones here were sent, the last of them with this id.
     pub fn older_sent(&mut self, before: u32, last: Option<&Row>) {
         if before <= self.first_item && self.above.is_none() {
@@ -151,6 +214,14 @@ impl Chat {
                 mark: told.1,
             });
             self.told = told;
+        }
+        let about = self.about();
+        if about != self.told_about {
+            events.push(Event::ChatAbout {
+                thread_id: thread_id.clone(),
+                about: about.clone(),
+            });
+            self.told_about = about;
         }
         events
     }

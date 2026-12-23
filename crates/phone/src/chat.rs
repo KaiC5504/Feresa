@@ -144,6 +144,7 @@ impl Chat {
             project: page.project.clone(),
             mark: page.mark,
             first_item: page.first_item,
+            about: page.about.clone(),
         })
     }
 }
@@ -175,6 +176,7 @@ mod tests {
             mark: Mark::Idle,
             first_item,
             rows: ids.iter().map(|id| reply(id)).collect(),
+            about: None,
         }
     }
 

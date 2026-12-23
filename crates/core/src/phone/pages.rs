@@ -5,16 +5,18 @@ use std::sync::Arc;
 
 use feresa_phone_protocol::ChatPage;
 use feresa_protocol::{
-    Item, Project, RpcError, Session, SessionId, ThreadId, ThreadItems, ThreadItemsParams,
-    ThreadOpen, ThreadOpenParams, ThreadSnapshot,
+    IssueDraft, Item, ItemBody, Project, RpcError, Session, SessionId, Thread, ThreadId,
+    ThreadItems, ThreadItemsParams, ThreadOpen, ThreadOpenParams, ThreadSnapshot, TodoEntry,
 };
 
+use super::about::plan_in;
 use super::chat;
 use super::rows::{self, Place};
 use crate::Core;
 use crate::events::Conn;
+use crate::github;
 use crate::router::{internal, not_found};
-use crate::store::{projects, sessions, threads};
+use crate::store::{drafts, items, projects, sessions, threads};
 
 /// The most items one page is made from, however few of them have rows.
 const PAGE_ITEMS: u32 = 1000;
@@ -26,6 +28,12 @@ pub(super) struct Opened {
     pub snapshot: ThreadSnapshot,
     pub session: Session,
     pub project: Option<Project>,
+    /// The session's chats, oldest first.
+    pub chats: Vec<Thread>,
+    /// The latest list of steps, which can be older than the page.
+    pub plan: Vec<TodoEntry>,
+    pub drafts: Vec<IssueDraft>,
+    pub issue_titles: Vec<(u32, String)>,
 }
 
 /// Opens a chat for `conn`, which hears of its events from then on. Asked for when this returns.
@@ -52,10 +60,32 @@ pub(super) fn open(
             snapshot = ask(&core, tail).await?;
         }
         let (session, project) = placed(&core, snapshot.thread.session_id.clone()).await?;
+        let (session_id, thread_id) = (session.id.clone(), snapshot.thread.id.clone());
+        let project_id = session.project_id.clone();
+        let known = plan_in(&snapshot.items).map(<[TodoEntry]>::to_vec);
+        let drafts = draft_ids(&snapshot.items);
+        let more = core.store.call(move |db| {
+            let plan = match known {
+                Some(plan) => plan,
+                None => items::last_plan(db, &thread_id)?
+                    .and_then(|item| plan_in(&[item]).map(<[TodoEntry]>::to_vec))
+                    .unwrap_or_default(),
+            };
+            Ok((
+                threads::list(db, &session_id)?,
+                plan,
+                read_drafts(db, &drafts)?,
+            ))
+        });
+        let (chats, plan, drafts) = more.await.map_err(internal)?;
         Ok(Opened {
             snapshot,
             session,
             project,
+            chats,
+            plan,
+            drafts,
+            issue_titles: github::known_titles(&core, &project_id).await,
         })
     }
 }
@@ -89,7 +119,11 @@ pub(super) fn older(
         let thread = core.store.call(move |db| threads::get(db, &thread_id));
         let thread = thread.await.map_err(internal)?.ok_or_else(gone)?;
         let (session, project) = placed(&core, thread.session_id.clone()).await?;
-        let place = chat::place_of(&thread, &session, project.as_ref());
+        let mut place = chat::place_of(&thread, &session, project.as_ref());
+        let ids = draft_ids(&items);
+        let drafts = core.store.call(move |db| read_drafts(db, &ids));
+        place.drafts = drafts.await.map_err(internal)?;
+        place.issue_titles = github::known_titles(&core, &session.project_id).await;
         Ok(chat::page(&thread, &place, start, items).0)
     }
 }
@@ -106,6 +140,20 @@ async fn placed(
         Ok(Some((session, project)))
     });
     placed.await.map_err(internal)?.ok_or_else(gone)
+}
+
+fn draft_ids(items: &[Item]) -> Vec<String> {
+    let id = |item: &Item| match &item.body {
+        ItemBody::IssueDraft { draft_id, .. } => draft_id.clone(),
+        _ => None,
+    };
+    items.iter().filter_map(id).collect()
+}
+
+fn read_drafts(db: &rusqlite::Connection, ids: &[String]) -> anyhow::Result<Vec<IssueDraft>> {
+    ids.iter()
+        .filter_map(|id| drafts::get(db, id).transpose())
+        .collect()
 }
 
 fn gone() -> RpcError {

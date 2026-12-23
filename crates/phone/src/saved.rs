@@ -14,6 +14,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::log::Unwritten;
+use crate::messages::SavedMessage;
 use crate::state::{Shared, State};
 
 const PAIRING: &str = "pairing.json";
@@ -22,7 +23,13 @@ const OUTBOX: &str = "outbox.json";
 const PUSH: &str = "push.json";
 const LOG: &str = "log.jsonl";
 const CHATS: &str = "chats";
+const MESSAGES: &str = "messages.json";
+/// Pictures of messages that are not with the PC yet.
+const OUTGOING: &str = "outgoing";
+/// Pictures in chats, as the PC sent them.
+const PICTURES: &str = "pictures";
 const SAVED_CHATS: usize = 20;
+const SAVED_PICTURES: usize = 100;
 /// How long a change that can be asked for again waits for more to be written with it.
 const SOON: Duration = Duration::from_secs(2);
 
@@ -65,6 +72,8 @@ pub struct Saved {
     pub home: SavedHome,
     pub outbox: Vec<SavedAnswer>,
     pub push: Option<SavedPush>,
+    /// With their pictures, unless some could not be read.
+    pub messages: Vec<(SavedMessage, Option<Vec<Vec<u8>>>)>,
     pub log: Vec<u8>,
 }
 
@@ -83,8 +92,50 @@ pub fn load(dir: &Path) -> Saved {
             .filter_map(|kept| serde_json::from_value(kept).ok())
             .collect(),
         push: read(&dir.join(PUSH)),
+        messages: load_messages(dir),
         log: fs::read(dir.join(LOG)).unwrap_or_default(),
     }
+}
+
+fn load_messages(dir: &Path) -> Vec<(SavedMessage, Option<Vec<Vec<u8>>>)> {
+    let messages: Vec<Value> = read(&dir.join(MESSAGES)).unwrap_or_default();
+    let messages = messages.into_iter();
+    messages
+        .filter_map(|message| serde_json::from_value(message).ok())
+        .map(|message: SavedMessage| {
+            let pictures = message.pictures.iter().map(|picture| {
+                let bytes = fs::read(outgoing_path(dir, &picture.picture_id)).ok()?;
+                (bytes.len() as u64 == picture.size).then_some(bytes)
+            });
+            let pictures = pictures.collect();
+            (message, pictures)
+        })
+        .collect()
+}
+
+fn outgoing_path(dir: &Path, picture_id: &str) -> PathBuf {
+    named(&dir.join(OUTGOING), picture_id, "bin")
+}
+
+/// Before its message is kept, so that a kept message always has its pictures.
+pub fn put_outgoing(dir: &Path, picture_id: &str, bytes: &[u8]) -> std::io::Result<()> {
+    fs::create_dir_all(dir.join(OUTGOING))?;
+    fs::write(outgoing_path(dir, picture_id), bytes)
+}
+
+pub fn load_picture(dir: &Path, picture_id: &str) -> Option<Vec<u8>> {
+    fs::read(named(&dir.join(PICTURES), picture_id, "bin")).ok()
+}
+
+pub fn put_picture(dir: &Path, picture_id: &str, bytes: &[u8]) {
+    let pictures = dir.join(PICTURES);
+    let path = named(&pictures, picture_id, "bin");
+    let beside = path.with_extension("tmp");
+    let _ = fs::create_dir_all(&pictures);
+    if fs::write(&beside, bytes).is_ok() {
+        let _ = fs::rename(&beside, path);
+    }
+    keep_the_newest(&pictures, SAVED_PICTURES);
 }
 
 /// Removes everything a pairing left.
@@ -94,12 +145,14 @@ pub fn erase(dir: &Path) {
 
 fn erase_all_but(dir: &Path, kept: &[&str]) {
     // The log first: what is left of it once the pairing is gone counts as written since.
-    for file in [LOG, PAIRING, HOME, OUTBOX, PUSH] {
+    for file in [LOG, PAIRING, HOME, OUTBOX, PUSH, MESSAGES] {
         if !kept.contains(&file) {
             let _ = fs::remove_file(dir.join(file));
         }
     }
-    let _ = fs::remove_dir_all(dir.join(CHATS));
+    for folder in [CHATS, OUTGOING, PICTURES] {
+        let _ = fs::remove_dir_all(dir.join(folder));
+    }
 }
 
 pub fn load_chat(dir: &Path, thread_id: &str) -> Option<ChatPage> {
@@ -114,15 +167,19 @@ fn read<T: DeserializeOwned>(path: &Path) -> Option<T> {
 /// Ids come from the PC: one that could leave the folder, or differs from another only by
 /// case, goes by its hash.
 fn chat_path(dir: &Path, thread_id: &str) -> PathBuf {
+    named(&dir.join(CHATS), thread_id, "json")
+}
+
+fn named(folder: &Path, id: &str, extension: &str) -> PathBuf {
     let plain = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-' || c == b'_';
-    let name = if (16..=64).contains(&thread_id.len()) && thread_id.bytes().all(plain) {
-        thread_id.to_owned()
+    let name = if (16..=64).contains(&id.len()) && id.bytes().all(plain) {
+        id.to_owned()
     } else {
-        let hash = Sha256::digest(thread_id);
+        let hash = Sha256::digest(id);
         let hex: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
         format!("id-{hex}")
     };
-    dir.join(CHATS).join(format!("{name}.json"))
+    folder.join(format!("{name}.{extension}"))
 }
 
 /// What has changed since it was last written.
@@ -134,6 +191,7 @@ pub struct Unsaved {
     pub home: bool,
     pub outbox: bool,
     pub push: bool,
+    pub messages: bool,
     pub log: bool,
     pub chats: Vec<String>,
     /// Must not be lost if iOS ends the app right now.
@@ -147,6 +205,7 @@ impl Unsaved {
             || self.home
             || self.outbox
             || self.push
+            || self.messages
             || self.log
             || !self.chats.is_empty()
     }
@@ -192,6 +251,7 @@ struct Work {
     home: Option<SavedHome>,
     outbox: Option<Vec<SavedAnswer>>,
     push: Option<Option<SavedPush>>,
+    messages: Option<Vec<SavedMessage>>,
     log: Option<Unwritten>,
     chats: Vec<(String, Option<ChatPage>)>,
 }
@@ -205,6 +265,7 @@ impl Work {
             home: unsaved.home.then(|| state.home_to_save(now_ms)),
             outbox: unsaved.outbox.then(|| state.outbox_to_save()),
             push: unsaved.push.then(|| state.push_to_save()),
+            messages: unsaved.messages.then(|| state.messages_to_save()),
             log: unsaved.log.then(|| state.log_unwritten()),
             chats: unsaved
                 .chats
@@ -233,6 +294,10 @@ impl Work {
         if let Some(push) = &self.push {
             put(&dir.join(PUSH), push.as_ref());
         }
+        if let Some(messages) = &self.messages {
+            put(&dir.join(MESSAGES), Some(messages));
+            drop_sent_pictures(dir, messages);
+        }
         if let Some(log) = &self.log {
             write_log(&dir.join(LOG), log);
         }
@@ -240,7 +305,7 @@ impl Work {
             put(&chat_path(dir, id), page.as_ref());
         }
         if !self.chats.is_empty() {
-            keep_the_newest(&dir.join(CHATS));
+            keep_the_newest(&dir.join(CHATS), SAVED_CHATS);
         }
     }
 }
@@ -279,8 +344,24 @@ fn put_bytes(path: &Path, bytes: &[u8]) {
     }
 }
 
-fn keep_the_newest(chats: &Path) {
-    let Ok(files) = fs::read_dir(chats) else {
+fn drop_sent_pictures(dir: &Path, messages: &[SavedMessage]) {
+    let kept: Vec<PathBuf> = messages
+        .iter()
+        .flat_map(|message| &message.pictures)
+        .map(|picture| outgoing_path(dir, &picture.picture_id))
+        .collect();
+    let Ok(files) = fs::read_dir(dir.join(OUTGOING)) else {
+        return;
+    };
+    for file in files.flatten().map(|file| file.path()) {
+        if !kept.contains(&file) {
+            let _ = fs::remove_file(file);
+        }
+    }
+}
+
+fn keep_the_newest(folder: &Path, most: usize) {
+    let Ok(files) = fs::read_dir(folder) else {
         return;
     };
     let mut files: Vec<(SystemTime, PathBuf)> = files
@@ -288,7 +369,7 @@ fn keep_the_newest(chats: &Path) {
         .filter_map(|file| Some((file.metadata().ok()?.modified().ok()?, file.path())))
         .collect();
     files.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
-    for (_, path) in files.iter().skip(SAVED_CHATS) {
+    for (_, path) in files.iter().skip(most) {
         let _ = fs::remove_file(path);
     }
 }
@@ -308,6 +389,7 @@ mod tests {
             mark: Mark::Idle,
             first_item: 0,
             rows: Vec::new(),
+            about: None,
         }
     }
 
@@ -346,7 +428,7 @@ mod tests {
             file.set_modified(start + Duration::from_secs(n as u64))
                 .unwrap();
         }
-        keep_the_newest(&dir.path().join(CHATS));
+        keep_the_newest(&dir.path().join(CHATS), SAVED_CHATS);
         let kept =
             |n: usize| load_chat(dir.path(), &format!("0193a7f0-0000-7000-8000-{n:012}")).is_some();
         assert!(!kept(0) && !kept(2) && kept(3) && kept(SAVED_CHATS + 2));
@@ -355,11 +437,12 @@ mod tests {
     #[test]
     fn a_file_that_makes_no_sense_counts_as_missing() {
         let dir = tempfile::tempdir().unwrap();
-        for file in [PAIRING, HOME, OUTBOX, PUSH] {
+        for file in [PAIRING, HOME, OUTBOX, PUSH, MESSAGES] {
             fs::write(dir.path().join(file), b"{\"half").unwrap();
         }
         let saved = load(dir.path());
         assert!(saved.pairing.is_none() && saved.push.is_none());
         assert!(saved.home.sessions.is_empty() && saved.outbox.is_empty());
+        assert!(saved.messages.is_empty());
     }
 }

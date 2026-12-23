@@ -128,6 +128,11 @@ private struct QuestionForm: View {
     private var typed: [Int: String] { model.drafts[ask.itemId]?.typed ?? [:] }
 
     private var open: Bool { ask.state == .pending && model.answering[ask.itemId] == nil }
+    /// The question that shows while they are answered one by one.
+    private var at: Int { min(model.drafts[ask.itemId]?.at ?? 0, prompts.count - 1) }
+    @State private var forward = true
+    @State private var movingOn: Task<Void, Never>?
+    @Environment(\.accessibilityReduceMotion) private var still
 
     private var answers: [[String]] {
         prompts.indices.map { i in
@@ -138,15 +143,33 @@ private struct QuestionForm: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
-            ForEach(prompts.indices, id: \.self) { i in prompt(i) }
+            if open, prompts.count > 1 {
+                ZStack(alignment: .topLeading) {
+                    prompt(at).id(at).transition(
+                        .asymmetric(
+                            insertion: still ? .opacity : .offset(x: forward ? 36 : -36).combined(with: .opacity),
+                            removal: .identity))
+                }
+            } else {
+                ForEach(prompts.indices, id: \.self) { i in prompt(i) }
+            }
             if open {
                 VStack(alignment: .leading, spacing: 6) {
                     UnsentLine(item: ask.itemId)
-                    Button(prompts.count > 1 ? "Send answers" : "Send answer") {
-                        Task { await model.answer(ask, .question(answers: answers)) }
+                    HStack(spacing: 10) {
+                        if at > 0 { Button("Back") { go(to: at - 1) }.buttonStyle(PillButton()) }
+                        if at < prompts.count - 1 {
+                            Button("Next") { go(to: at + 1) }
+                                .buttonStyle(PillButton(main: true))
+                                .disabled(answers[at].isEmpty)
+                        } else {
+                            Button(prompts.count > 1 ? "Send answers" : "Send answer") {
+                                Task { await model.answer(ask, .question(answers: answers)) }
+                            }
+                            .buttonStyle(PillButton(main: true))
+                            .disabled(model.away || answers.contains(where: \.isEmpty))
+                        }
                     }
-                    .buttonStyle(PillButton(main: true))
-                    .disabled(model.away || answers.contains(where: \.isEmpty))
                 }
             } else {
                 AskOutcome(
@@ -173,7 +196,7 @@ private struct QuestionForm: View {
                     .accessibilityAddTraits(isOn(option.label, in: i) ? .isSelected : [])
             }
             if open {
-                Field(prompt: "Type your answer", text: Binding { typed[i] ?? "" } set: { model.drafts[ask.itemId, default: .init()].typed[i] = $0 })
+                Field(prompt: "Type your answer", text: Binding { typed[i] ?? "" } set: { type($0, in: i) })
             } else if let own = own(i) {
                 Text(own).foregroundStyle(Color.text1)
             }
@@ -196,6 +219,28 @@ private struct QuestionForm: View {
         let now = picked[i] ?? []
         let next = now.contains(label) ? now.filter { $0 != label } : prompts[i].multiSelect ? now + [label] : [label]
         model.drafts[ask.itemId, default: .init()].picked[i] = next
+        movingOn?.cancel()
+        if prompts[i].multiSelect || next.isEmpty { return }
+        model.drafts[ask.itemId]?.typed[i] = nil
+        if i == prompts.count - 1 { return }
+        movingOn = Task {
+            // Long enough to see what was picked.
+            try? await Task.sleep(for: .milliseconds(260))
+            if !Task.isCancelled { go(to: i + 1) }
+        }
+    }
+
+    private func type(_ text: String, in i: Int) {
+        movingOn?.cancel()
+        model.drafts[ask.itemId, default: .init()].typed[i] = text
+        // One answer to a question that takes one.
+        if !prompts[i].multiSelect, !text.isEmpty { model.drafts[ask.itemId]?.picked[i] = nil }
+    }
+
+    private func go(to i: Int) {
+        movingOn?.cancel()
+        forward = i > at
+        withAnimation(.glide) { model.drafts[ask.itemId, default: .init()].at = i }
     }
 }
 
@@ -304,6 +349,7 @@ struct AskPage: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .background(Color.page)
+        .fadesUnderTitle()
         .chatBar(
             title: model.ask(thread: thread, item: item)?.sessionTitle ?? "",
             project: model.ask(thread: thread, item: item)?.project ?? "", mark: nil)

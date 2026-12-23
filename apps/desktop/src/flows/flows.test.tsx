@@ -412,7 +412,7 @@ describe("new session", () => {
     page.getByRole("heading", { name: "New session" });
     page.getByText("CanvasAlert", { selector: ".start-project" });
     const box = page.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement;
-    expect(box.placeholder).toBe("Ask Claude anything. @ for files, / for commands");
+    expect(box.placeholder).toBe("Type / for commands");
     expect(document.activeElement).toBe(box);
     expect(view.queryByRole("tab")).toBeNull();
 

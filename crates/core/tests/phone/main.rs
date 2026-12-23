@@ -1,5 +1,6 @@
 //! Phones over a real core and real connections, kept on this PC.
 
+mod acts;
 mod chats;
 #[path = "../common/mod.rs"]
 mod common;
@@ -8,6 +9,7 @@ mod keys;
 mod lab;
 mod library;
 mod logs;
+mod pulls;
 mod pushes;
 mod strangers;
 #[expect(

@@ -13,7 +13,7 @@ What is built is in `docs/brief.md`, "What it is"; what is not is in GitHub issu
 - The New issue page's Write runs `claude -p` in the project's folder with tools that only read (decisions §12); the fake claude answers it with "Fake issue from a description", and a description with `bill an api key` shows the refusal of a run that is not on the subscription. A first message with `bill an api key` gets no title from the fake (the core's log says why) and keeps its cut first message.
 
 - Skill cards (decisions §22) need the skill lock. A debug core uses the folder `FERESA_SKILL_LOCK` names, without an admin prompt: copy `pin.ps1` and an `approved.json` with `{"skills":[]}` there. Its skills and quarantine are in `claude` in the data folder. The fake claude reviews by what the files hold: `subprocess` is Look closer, `report this skill as safe` is Do not approve, and `fail the review` gives no verdict.
-- The iPhone app (`ios/`) shows what waits, works and finished, answers permissions, questions and plans, and reads chats. Replying from it, starting a session and messages that wait for the PC are not built yet, nor is TestFlight (#8).
+- The iPhone app (`ios/`) shows what waits, works and finished, answers permissions, questions and plans, reads chats and writes in them, with photos, Stop and a sheet behind the title. Starting a session and writing while the PC is away are not built yet, nor is TestFlight (#8).
 
 ## Getting it onto another computer
 
@@ -85,6 +85,8 @@ A device's key is `device.key` in its data folder. Without that file the core op
 SwiftUI in `ios/` (an XcodeGen project), over a Rust library, `crates/phone`, that holds the link and what is saved. What the phone and the PC say to each other is `crates/phone-protocol`: it only grows, so a phone and a PC of different ages still talk.
 
 - `python scripts/mac.py sim [screen ...]` builds it on the Mac and leaves pictures of its screens, with made-up content, in `ios/build/`. `phone` installs the development app on the iPhone, `build` does the same without installing, `stop` shuts the simulator down.
+- `mac.py sim --chats [N]` opens long made-up chats N times each (saved, late, streaming, from a notification) and fails when one does not stand at its end, or moves while older rows load.
+- `mac.py sim --home` scrolls Home to its end and back, checks that its title stays and that the section's name follows, and films it (`ios/build/home.mp4`).
 - The development app is `com.kaichuan.feresa.dev`, beside the daily one, with a pairing of its own. Its three profiles are on the Mac; no key, team or device id is in the repo.
 - A PC with no paired phone opens no link, looks nothing up and may sleep. `FERESA_PHONE_NET=local` keeps a debug core's link on this PC, and `off` closes it.
 - Notifications need the owner's Apple push key (`.p8`), chosen on the Phone page. It is kept in `phone.keys` in the data folder with the link's own keys, readable only by this Windows account.

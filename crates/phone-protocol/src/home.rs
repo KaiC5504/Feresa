@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::{Ask, AskState};
 
 /// One session on Home. A session is in the first group that fits it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct HomeSession {
     pub session_id: String,
@@ -21,6 +21,39 @@ pub struct HomeSession {
     pub asks: Vec<Ask>,
     /// When its latest activity was.
     pub at_ms: i64,
+    /// The branch its folder is on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// The issues it was started from.
+    #[serde(default)]
+    pub issues: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull: Option<PullMark>,
+    /// The device it went to, by name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_to: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct PullMark {
+    pub number: u32,
+    pub state: PullState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[serde(rename_all = "snake_case")]
+pub enum PullState {
+    /// Its checks are running.
+    Checking,
+    Passed,
+    Failed,
+    Merged,
+    Closed,
+    /// Without checks, or not known to have any.
+    #[serde(other)]
+    Open,
 }
 
 impl HomeSession {
@@ -31,7 +64,7 @@ impl HomeSession {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[serde(rename_all = "snake_case")]
 pub enum Group {
@@ -39,11 +72,12 @@ pub enum Group {
     Working,
     /// Finished or failed since the owner last looked.
     Unread,
+    #[default]
     #[serde(other)]
     Quiet,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[serde(rename_all = "snake_case")]
 pub enum Mark {
@@ -51,6 +85,7 @@ pub enum Mark {
     Running,
     Finished,
     Failed,
+    #[default]
     #[serde(other)]
     Idle,
 }

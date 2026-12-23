@@ -183,7 +183,7 @@ export function StartPage(props: {
         store={store}
         draftKey={draftKey}
         redraft={redraft()}
-        placeholder="Ask Claude anything. @ for files, / for commands"
+        placeholder="Type / for commands"
         where={
           <span class="composer-quiet" title={props.project.path}>
             <ChatIcon name="folder" />

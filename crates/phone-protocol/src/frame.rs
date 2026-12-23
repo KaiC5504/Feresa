@@ -6,7 +6,10 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Answer, Answered, AppInfo, ChatPage, HomeSession, LogLine, Mark, PushSetup, Row};
+use crate::{
+    About, Answer, Answered, AppInfo, ChangedFile, ChatPage, Diff, HomeSession, LogLine, Mark,
+    PushSetup, Row,
+};
 
 /// The most one frame may hold.
 pub const MAX_FRAME: usize = 4 << 20;
@@ -46,6 +49,60 @@ pub enum Request {
         item_id: String,
         answer: Answer,
     },
+    /// A part of a picture that goes along with a message sent after it on this connection, from
+    /// byte `at` on; 0 starts it over. Answers `Done`.
+    PicturePart {
+        picture_id: String,
+        at: u64,
+        /// Base64.
+        data: String,
+    },
+    /// Answers `Sent`. The same `send_id`, a UUID, again is the same message: the agent gets it once.
+    Send {
+        send_id: String,
+        thread_id: String,
+        text: String,
+        #[serde(default)]
+        pictures: Vec<SentPicture>,
+    },
+    /// Ends the agent's turn; answers `Done`, as those below do.
+    Stop {
+        thread_id: String,
+    },
+    /// Carries on a chat that failed.
+    Retry {
+        thread_id: String,
+    },
+    /// Gives the agent a queued message without waiting for its turn to end.
+    SendNow {
+        thread_id: String,
+        item_id: String,
+    },
+    SetModel {
+        thread_id: String,
+        model: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
+    },
+    SetMode {
+        thread_id: String,
+        mode: String,
+    },
+    /// What the chat's session changed; answers `Changes`.
+    Changes {
+        thread_id: String,
+    },
+    /// One changed file; answers `Diff`.
+    Diff {
+        thread_id: String,
+        path: String,
+    },
+    /// A picture in a message of the chat, from byte `at` on; answers `Picture`.
+    Picture {
+        thread_id: String,
+        picture_id: String,
+        at: u64,
+    },
     SetPush {
         push: PushSetup,
     },
@@ -57,8 +114,17 @@ pub enum Request {
     Unpair {},
 }
 
+/// A picture whose parts were sent before.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SentPicture {
+    pub picture_id: String,
+    pub media_type: String,
+    pub size: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "reply", content = "data", rename_all = "snake_case")]
+#[expect(clippy::large_enum_variant, reason = "one is made, sent and gone")]
 pub enum Reply {
     Welcome {
         version: u32,
@@ -72,6 +138,20 @@ pub enum Reply {
         page: ChatPage,
     },
     Answered(Answered),
+    /// The message is in the chat, as the item with its `send_id`.
+    Sent {},
+    Changes {
+        files: Vec<ChangedFile>,
+    },
+    Diff {
+        diff: Diff,
+    },
+    Picture {
+        /// How long the whole picture is.
+        size: u64,
+        /// Base64.
+        data: String,
+    },
     Done {},
     Failed {
         code: Failure,
@@ -121,6 +201,11 @@ pub enum Event {
     },
     ChatGone {
         thread_id: String,
+    },
+    /// Replaces what the chat's page said of it.
+    ChatAbout {
+        thread_id: String,
+        about: About,
     },
 }
 

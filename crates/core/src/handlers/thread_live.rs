@@ -77,6 +77,7 @@ pub(super) fn send(
     ctx.core
         .threads
         .ask(&ctx.core, &thread_id, move |reply| Command::Send {
+            id: None,
             text: text.clone(),
             images: images.clone(),
             mentions: mentions.clone(),

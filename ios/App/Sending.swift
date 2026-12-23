@@ -1,0 +1,164 @@
+import FeresaLink
+import ImageIO
+import SwiftUI
+import UIKit
+
+/// What is written in a chat but not sent yet.
+struct Written {
+    var text = ""
+    var photos: [Photo] = []
+    var isEmpty: Bool { photos.isEmpty && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+}
+
+struct Photo: Identifiable {
+    let id = UUID()
+    let picture: NewPicture
+    let image: UIImage
+
+    init?(_ picture: NewPicture) {
+        guard let image = UIImage(data: picture.data) else { return nil }
+        self.picture = picture
+        self.image = image
+    }
+
+    /// As big as Claude reads a picture, and drawn anew, which leaves behind where it was taken.
+    @concurrent nonisolated static func shrink(_ data: Data) async -> NewPicture? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        var smallest: Data?
+        for (side, quality) in [(2048, 0.8), (2048, 0.6), (1600, 0.6), (1200, 0.5)] as [(Int, CGFloat)] {
+            let options = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: side,
+            ] as [CFString: Any]
+            guard let small = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
+                  let jpeg = UIImage(cgImage: small).jpegData(compressionQuality: quality) else { return nil }
+            smallest = jpeg
+            if jpeg.count <= mostBytes { break }
+        }
+        return smallest.map { NewPicture(mediaType: "image/jpeg", data: $0) }
+    }
+
+    /// Ten of them fit in one message.
+    private nonisolated static let mostBytes = 1_000_000
+}
+
+/// A picture in a chat, by where it is.
+struct PictureLink: Identifiable, Hashable {
+    let thread: String
+    let id: String
+}
+
+extension Model {
+    /// Out of the box and into the chat at once; the library brings it to the PC, once, however long that takes.
+    func send(_ thread: String) {
+        guard let phone, let mine = written[thread], !mine.isEmpty else { return }
+        written[thread] = nil
+        chatTrouble[thread] = nil
+        Task {
+            // iOS would otherwise pause the app halfway through.
+            let time = UIApplication.shared.beginBackgroundTask()
+            defer { UIApplication.shared.endBackgroundTask(time) }
+            do {
+                try await phone.send(
+                    threadId: thread, text: mine.text, pictures: mine.photos.map(\.picture), withinMs: 25_000)
+                feel()
+            } catch PhoneError.OutOfReach {
+                if !isInFront {
+                    await note(
+                        "Your message has not reached your PC", "Open Feresa to send it.", thread: thread, item: thread,
+                        final: false)
+                }
+            } catch {
+                readWaiting(thread)
+                // One the library did not take in would be lost with the box.
+                if !(waiting[thread] ?? []).contains(where: { $0.refused != nil && $0.text == mine.text }) {
+                    if written[thread]?.isEmpty ?? true { written[thread] = mine }
+                    chatTrouble[thread] = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    func readWaiting(_ thread: String) {
+        guard let phone else { return }
+        let now = phone.waitingMessages(threadId: thread)
+        if now != waiting[thread] ?? [] { waiting[thread] = now }
+    }
+
+    /// A refused message back into the box, in front of what is written there by now.
+    func takeBack(_ message: WaitingMessage, in thread: String) {
+        guard let back = phone?.takeBack(sendId: message.sendId) else { return }
+        var mine = written[thread] ?? Written()
+        mine.text = mine.text.isEmpty ? back.text : back.text + "\n" + mine.text
+        mine.photos = back.pictures.compactMap(Photo.init) + mine.photos
+        written[thread] = mine
+        readWaiting(thread)
+    }
+
+    func discard(_ message: WaitingMessage, in thread: String) {
+        _ = phone?.takeBack(sendId: message.sendId)
+        readWaiting(thread)
+    }
+
+    /// Asks the PC once; what it says against it shows over the message box.
+    @discardableResult
+    func act(_ thread: String, _ work: (Phone) async throws -> Void) async -> Bool {
+        guard let phone else { return false }
+        chatTrouble[thread] = nil
+        do {
+            try await work(phone)
+            return true
+        } catch {
+            chatTrouble[thread] = error.localizedDescription
+            return false
+        }
+    }
+
+    func stop(_ thread: String) async {
+        if await act(thread, { try await $0.stop(threadId: thread) }) { feel() }
+    }
+
+    /// A small tap in the hand: the PC has it.
+    func feel() {
+        if isInFront { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+    }
+
+    func changes(_ thread: String) async throws -> [ChangedFile] {
+        #if DEBUG
+        if let demo { return demo.files }
+        #endif
+        guard let phone else { throw PhoneError.NotPaired }
+        return try await phone.changes(threadId: thread)
+    }
+
+    func diff(_ thread: String, _ path: String) async throws -> Diff {
+        #if DEBUG
+        if let demo { return demo.diff }
+        #endif
+        guard let phone else { throw PhoneError.NotPaired }
+        return try await phone.diff(threadId: thread, path: path)
+    }
+
+    /// Nil when it can't be had now.
+    func picture(_ link: PictureLink) async -> UIImage? {
+        if let known = pictures.object(forKey: link.id as NSString) { return known }
+        #if DEBUG
+        if demo != nil { return Self.demoPicture }
+        #endif
+        guard let data = try? await phone?.picture(threadId: link.thread, pictureId: link.id),
+              let image = await UIImage(data: data)?.byPreparingForDisplay() else { return nil }
+        pictures.setObject(image, forKey: link.id as NSString)
+        return image
+    }
+
+    #if DEBUG
+    private static let demoPicture = UIGraphicsImageRenderer(size: CGSize(width: 900, height: 1200)).image { canvas in
+        UIColor(Color(hex: 0x24384a)).setFill()
+        canvas.fill(CGRect(x: 0, y: 0, width: 900, height: 1200))
+        for row in 0..<7 {
+            UIColor.white.withAlphaComponent(row == 2 ? 0.5 : 0.14).setFill()
+            UIBezierPath(roundedRect: CGRect(x: 70, y: 110 + row * 150, width: 760, height: 96), cornerRadius: 26).fill()
+        }
+    }
+    #endif
+}

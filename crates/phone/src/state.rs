@@ -1,32 +1,33 @@
 //! Everything the phone knows, behind one lock that is held only for a moment. What the PC sends
 //! is applied here, in the order it came; the listener and the disk are told afterwards.
 
+mod answers;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use feresa_phone_protocol::{
-    Answer, Answered, AskState, ChatPage, Event, Failure, Group, HomeSession, LogLevel, Mark,
-    PushSetup, Reply, Request, VERSION,
+    Answered, ChatPage, Event, Failure, HomeSession, LogLevel, PushSetup, Reply, Request, VERSION,
 };
 use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
-use uuid::Uuid;
 
 use crate::chat::{Chat, ITEMS};
 use crate::link::{Link, What};
 use crate::log::{Log, Unwritten};
+use crate::messages::Outgoing;
 use crate::saved::{self, Pairing, Saved, SavedAnswer, SavedHome, SavedPush, Unsaved};
-use crate::{HomeView, LinkPath, LinkState, PhoneError, UnsentAnswer, home};
+use crate::{HomeView, LinkPath, LinkState, PhoneError, home};
 
 /// An answer older than this no longer says what the owner wants now.
-const KEPT_FOR_MS: i64 = 24 * 60 * 60 * 1000;
+pub const KEPT_FOR_MS: i64 = 24 * 60 * 60 * 1000;
 /// How long to wait when the PC says that something may work soon.
 const SOON: Duration = Duration::from_secs(1);
 
 pub type Clock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
-type Tell<T> = oneshot::Sender<Result<T, PhoneError>>;
+pub type Tell<T> = oneshot::Sender<Result<T, PhoneError>>;
 
 /// Where something that must reach the PC stands on the present connection.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -35,6 +36,16 @@ pub enum Due {
     After(Instant),
     Sent,
     Done,
+}
+
+impl Due {
+    pub fn is_ready(self, now: Instant) -> bool {
+        match self {
+            Due::Now => true,
+            Due::After(at) => at <= now,
+            Due::Sent | Due::Done => false,
+        }
+    }
 }
 
 struct Kept {
@@ -62,6 +73,8 @@ pub struct News {
     pub gone: Vec<String>,
     /// Answers nobody waits for any more, by chat and item, and why the PC would not take them.
     pub refused: Vec<(String, String, PhoneError)>,
+    /// Messages the PC would not take, by chat, and why.
+    pub unsent: Vec<(String, PhoneError)>,
 }
 
 pub struct State {
@@ -87,6 +100,7 @@ pub struct State {
     home_told: bool,
     chats: HashMap<String, Chat>,
     outbox: Vec<Kept>,
+    pub messages: Vec<Outgoing>,
     push: Option<Push>,
     pushes: u64,
     pub log: Log,
@@ -222,6 +236,7 @@ impl State {
             home_told: false,
             chats: HashMap::new(),
             outbox: Vec::new(),
+            messages: Vec::new(),
             push: saved.push.map(|saved| Push {
                 saved,
                 due: Due::Now,
@@ -246,6 +261,11 @@ impl State {
                     sent: false,
                     waiters: Vec::new(),
                 })
+                .collect();
+            state.messages = saved
+                .messages
+                .into_iter()
+                .map(|(message, pictures)| Outgoing::new(message, pictures))
                 .collect();
         }
         state
@@ -357,6 +377,7 @@ impl State {
         for kept in self.outbox.drain(..) {
             tell(kept.waiters, &Err(PhoneError::NotPaired));
         }
+        self.messages.clear();
         for (_, chat) in self.chats.drain() {
             tell(chat.waiters, &Err(PhoneError::NotPaired));
         }
@@ -387,6 +408,7 @@ impl State {
         self.log.link_up();
         self.home_told = false;
         self.drop_old_answers(now_ms);
+        self.start_messages(now_ms);
         self.send_due();
         self.ask(Request::WatchHome {}, What::Home);
     }
@@ -417,6 +439,7 @@ impl State {
         let chats = self.chats.values().map(|chat| chat.due);
         kept.chain(push)
             .chain(chats)
+            .chain(self.messages_due())
             .chain([self.log.due()])
             .filter_map(|due| match due {
                 Due::After(at) => Some(at),
@@ -431,11 +454,7 @@ impl State {
             return;
         };
         let now = Instant::now();
-        let ready = |due: Due| match due {
-            Due::Now => true,
-            Due::After(at) => at <= now,
-            Due::Sent | Due::Done => false,
-        };
+        let ready = |due: Due| due.is_ready(now);
         for kept in &mut self.outbox {
             if ready(kept.due) {
                 kept.due = Due::Sent;
@@ -476,174 +495,13 @@ impl State {
                 link.ask(request, What::Chat(thread_id.clone()));
             }
         }
+        self.send_messages(&link);
         if ready(self.log.due()) {
             if self.is_near() {
                 let lines = self.log.batch();
                 link.ask(Request::Log { lines }, What::Log);
             } else {
                 self.log.wait();
-            }
-        }
-    }
-
-    // Answers
-
-    /// Keeps the answer until the PC confirms it. The same answer to the same item again waits
-    /// for the first; another one takes its place.
-    pub fn keep_answer(
-        &mut self,
-        thread_id: String,
-        item_id: String,
-        answer: Answer,
-        now_ms: i64,
-    ) -> oneshot::Receiver<Result<Answered, PhoneError>> {
-        let (tx, rx) = oneshot::channel();
-        let of_item = item_id.clone();
-        let same_item = |kept: &Kept| kept.saved.item_id == item_id;
-        match self.outbox.iter().position(same_item) {
-            Some(at) if self.outbox[at].saved.answer == answer => {
-                self.outbox[at].waiters.push(tx);
-                if let Due::After(_) = self.outbox[at].due {
-                    self.outbox[at].due = Due::Now;
-                }
-            }
-            place => {
-                if let Some(at) = place {
-                    let replaced = Err(PhoneError::Failed {
-                        message: "You gave another answer after this one.".into(),
-                    });
-                    tell(self.outbox.remove(at).waiters, &replaced);
-                }
-                self.outbox.push(Kept {
-                    saved: SavedAnswer {
-                        answer_id: Uuid::now_v7().to_string(),
-                        thread_id,
-                        item_id,
-                        answer,
-                        at_ms: now_ms,
-                    },
-                    due: Due::Now,
-                    sent: false,
-                    waiters: vec![tx],
-                });
-                self.unsaved.outbox = true;
-                self.unsaved.urgent = true;
-                self.note(LogLevel::Info, "answer", &format!("kept for {of_item}"));
-            }
-        }
-        self.drop_settled_answers();
-        self.send_due();
-        rx
-    }
-
-    pub fn unsent(&self) -> Vec<UnsentAnswer> {
-        self.outbox
-            .iter()
-            .map(|kept| UnsentAnswer {
-                thread_id: kept.saved.thread_id.clone(),
-                item_id: kept.saved.item_id.clone(),
-                answer: kept.saved.answer.clone(),
-            })
-            .collect()
-    }
-
-    fn settle(&mut self, answer_id: &str, result: Result<Answered, PhoneError>) {
-        let of_it = |kept: &Kept| kept.saved.answer_id == answer_id;
-        let Some(at) = self.outbox.iter().position(of_it) else {
-            return;
-        };
-        let kept = self.outbox.remove(at);
-        self.unsaved.outbox = true;
-        self.unsaved.urgent = true;
-        let item = &kept.saved.item_id;
-        match &result {
-            Ok(Answered { state, yours }) => {
-                let text = format!("settled {item}: {state:?}, ours: {yours}");
-                self.note(LogLevel::Info, "answer", &text);
-            }
-            Err(error) => {
-                let text = format!("refused {item}: {}", error.name());
-                self.note(LogLevel::Warn, "answer", &text);
-            }
-        }
-        if let Ok(answered) = &result {
-            self.set_ask_state(&kept.saved.item_id, answered.state);
-        }
-        if let Err(error) = &result
-            && kept.waiters.iter().all(oneshot::Sender::is_closed)
-        {
-            let SavedAnswer {
-                thread_id, item_id, ..
-            } = kept.saved;
-            self.news.refused.push((thread_id, item_id, error.clone()));
-        }
-        tell(kept.waiters, &result);
-    }
-
-    fn drop_old_answers(&mut self, now_ms: i64) {
-        let old =
-            |kept: &mut Kept| kept.waiters.is_empty() && now_ms - kept.saved.at_ms >= KEPT_FOR_MS;
-        if self.outbox.extract_if(.., old).count() > 0 {
-            self.unsaved.outbox = true;
-        }
-    }
-
-    /// Answers that never went out, to items that somebody else has answered since.
-    fn drop_settled_answers(&mut self) {
-        let settled: Vec<(String, AskState)> = self
-            .outbox
-            .iter()
-            .filter(|kept| !kept.sent)
-            .filter_map(|kept| {
-                let state = self.ask_state(&kept.saved.item_id)?;
-                (state != AskState::Pending).then(|| (kept.saved.answer_id.clone(), state))
-            })
-            .collect();
-        for (answer_id, state) in settled {
-            let answered = Answered {
-                state,
-                yours: false,
-            };
-            self.settle(&answer_id, Ok(answered));
-        }
-    }
-
-    fn ask_state(&self, item_id: &str) -> Option<AskState> {
-        let on_home = self
-            .home
-            .iter()
-            .flat_map(|session| &session.asks)
-            .find(|ask| ask.item_id == item_id)
-            .map(|ask| ask.state);
-        let in_chats = || self.chats.values().find_map(|chat| chat.ask_state(item_id));
-        on_home
-            .filter(|state| *state != AskState::Pending)
-            .or_else(in_chats)
-            .or(on_home)
-    }
-
-    /// The PC's own event says the same a moment later, but a card is drawn from this before.
-    fn set_ask_state(&mut self, item_id: &str, state: AskState) {
-        if state == AskState::Pending {
-            return;
-        }
-        for session in &mut self.home {
-            let Some(ask) = session.asks.iter_mut().find(|ask| ask.item_id == item_id) else {
-                continue;
-            };
-            ask.state = state;
-            if state != AskState::Expired && session.waiting().next().is_none() {
-                session.group = Group::Working;
-                session.mark = Mark::Running;
-            }
-            self.news.home = true;
-            self.unsaved.home = true;
-        }
-        home::sort(&mut self.home);
-        for (thread_id, chat) in &mut self.chats {
-            if chat.set_ask_state(item_id, state) {
-                self.news.chat(thread_id);
-                self.unsaved.chat(thread_id);
             }
         }
     }
@@ -712,6 +570,7 @@ impl State {
             return;
         };
         chat.close();
+        self.drop_shown_messages(thread_id);
         self.note(LogLevel::Info, "chat", &format!("close {thread_id}"));
         self.unsaved.chat(thread_id);
         self.unsaved.urgent = true;
@@ -794,6 +653,7 @@ impl State {
                 rows,
             } => {
                 self.change_chat(&thread_id, |chat| chat.take_rows(after.as_deref(), rows));
+                self.drop_shown_messages(&thread_id);
                 self.drop_settled_answers();
             }
             Event::Append {
@@ -813,6 +673,12 @@ impl State {
                 true
             }),
             Event::ChatGone { thread_id } => self.chat_gone(&thread_id),
+            Event::ChatAbout { thread_id, about } => self.change_chat(&thread_id, |chat| {
+                if let Some(page) = &mut chat.page {
+                    page.about = Some(about);
+                }
+                true
+            }),
         }
     }
 
@@ -895,6 +761,7 @@ impl State {
                     tell(std::mem::take(&mut chat.waiters), &Ok(()));
                     self.news.chat(&thread_id);
                     self.unsaved.chat(&thread_id);
+                    self.drop_taken_messages(&thread_id);
                     self.drop_settled_answers();
                 }
             }
@@ -941,6 +808,12 @@ impl State {
                 }
                 None => self.settle(&answer_id, Err(failed.unwrap_or_else(other))),
             },
+            (What::Message(send_id), reply) => {
+                self.message_replied(&send_id, &reply, soon, failed);
+            }
+            (What::Call(tell), reply) => {
+                let _ = tell.send(failed.map_or(Ok(reply), Err));
+            }
             (What::Push(version), reply) => {
                 let same = |push: &&mut Push| push.version == version;
                 if let Some(push) = self.push.as_mut().filter(same) {
@@ -1033,16 +906,17 @@ impl News {
             || !self.chats.is_empty()
             || !self.gone.is_empty()
             || !self.refused.is_empty()
+            || !self.unsent.is_empty()
     }
 
-    fn chat(&mut self, thread_id: &str) {
+    pub fn chat(&mut self, thread_id: &str) {
         if !self.chats.iter().any(|id| id == thread_id) {
             self.chats.push(thread_id.to_owned());
         }
     }
 }
 
-fn tell<T: Clone>(waiters: Vec<Tell<T>>, result: &Result<T, PhoneError>) {
+pub fn tell<T: Clone>(waiters: Vec<Tell<T>>, result: &Result<T, PhoneError>) {
     for waiter in waiters {
         let _ = waiter.send(result.clone());
     }

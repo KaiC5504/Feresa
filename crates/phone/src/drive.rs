@@ -132,9 +132,10 @@ impl Driver {
     }
 
     async fn connection(&self, epoch: u64, pairing: &Pairing) -> End {
+        // The link goes in the same moment, or the next act could be given one that is closing.
         let unwanted = || {
             self.shared
-                .until(|state| (!state.wants(epoch)).then_some(()))
+                .until(|state| (!state.wants(epoch)).then(|| state.link = None))
         };
         let dialled = tokio::select! {
             dialled = timeout(DIAL, self.dial(pairing)) => dialled,

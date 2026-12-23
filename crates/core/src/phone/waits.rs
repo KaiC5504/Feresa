@@ -9,6 +9,8 @@ pub struct PhoneWaits {
     pub answer: Duration,
     /// The first try again of a push that did not go; each one after waits twice as long.
     pub push_again: Duration,
+    /// Between two looks at a pull request whose checks run.
+    pub checks: Duration,
 }
 
 impl Default for PhoneWaits {
@@ -17,6 +19,7 @@ impl Default for PhoneWaits {
             first_home: Duration::from_secs(3),
             answer: Duration::from_secs(10),
             push_again: Duration::from_secs(5),
+            checks: Duration::from_secs(60),
         }
     }
 }

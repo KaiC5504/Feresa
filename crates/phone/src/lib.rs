@@ -7,6 +7,7 @@ mod drive;
 mod home;
 mod link;
 mod log;
+mod messages;
 mod saved;
 mod state;
 mod view;
@@ -14,12 +15,15 @@ mod view;
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use feresa_phone_protocol::{
-    Answer, Answered, AppInfo, ChatPage, LogLevel, PushSetup, Request,
+    Answer, Answered, AppInfo, ChangedFile, ChatPage, Diff, LogLevel, MOST_PICTURE_BYTES,
+    MOST_PICTURES, PushSetup, Reply, Request, SentPicture,
     card::{self, Card},
 };
 use futures_util::FutureExt;
@@ -27,9 +31,11 @@ use iroh::SecretKey;
 use tokio::runtime::Runtime;
 use tokio::sync::{oneshot, watch};
 use tokio::time::{sleep, timeout};
+use uuid::Uuid;
 
 use drive::Driver;
 use link::What;
+use messages::SavedMessage;
 use state::{Clock, Shared};
 
 pub use demo::{Demo, demo};
@@ -37,9 +43,13 @@ pub use view::*;
 
 uniffi::setup_scaffolding!();
 
+/// A longer one would not fit one frame.
+const MOST_TEXT: usize = 1 << 20;
 /// How long a call waits for the PC when the caller does not say.
 const PATIENCE: Duration = Duration::from_secs(10);
 const GOODBYE: Duration = Duration::from_secs(3);
+/// A changed file can take git a while to compare.
+const LONG_PATIENCE: Duration = Duration::from_secs(30);
 /// How long the connection may outlast the app's leaving the front, for the rest of its log.
 const LAST_LOG: Duration = Duration::from_secs(2);
 /// The listener is told at most this often; what changes in between is told as one.
@@ -254,6 +264,132 @@ impl Phone {
         safely(|| self.shared.lock().unsent()).unwrap_or_default()
     }
 
+    /// Returns once the PC has the message, or with `OutOfReach` after `within_ms`: it then goes
+    /// again by itself on every connection until the PC has it, once.
+    pub async fn send(
+        &self,
+        thread_id: String,
+        text: String,
+        pictures: Vec<NewPicture>,
+        within_ms: u64,
+    ) -> Result<(), PhoneError> {
+        let shared = self.shared.clone();
+        self.run(async move {
+            let size: usize = pictures.iter().map(|picture| picture.data.len()).sum();
+            if pictures.len() > MOST_PICTURES || size > MOST_PICTURE_BYTES {
+                let message = "Those pictures are too big to send at once.".into();
+                return Err(PhoneError::Failed { message });
+            }
+            if text.len() > MOST_TEXT {
+                let message = "That message is too long to send.".into();
+                return Err(PhoneError::Failed { message });
+            }
+            let _need = shared.need();
+            let sent = keep_message(&shared, thread_id, text, pictures)?;
+            within(Duration::from_millis(within_ms), sent).await
+        })
+        .await
+        .unwrap_or_else(|| Err(broken()))
+    }
+
+    /// The chat's messages its page does not show yet, oldest first.
+    pub fn waiting_messages(&self, thread_id: String) -> Vec<WaitingMessage> {
+        safely(|| self.shared.lock().waiting_messages(&thread_id)).unwrap_or_default()
+    }
+
+    /// Takes a refused message out of the chat, to be written anew.
+    pub fn take_back(&self, send_id: String) -> Option<TakenBack> {
+        safely(|| self.shared.with(|state| state.take_back(&send_id))).flatten()
+    }
+
+    /// Ends the agent's turn.
+    pub async fn stop(&self, thread_id: String) -> Result<(), PhoneError> {
+        self.act(Request::Stop { thread_id }).await
+    }
+
+    pub async fn retry(&self, thread_id: String) -> Result<(), PhoneError> {
+        self.act(Request::Retry { thread_id }).await
+    }
+
+    pub async fn send_now(&self, thread_id: String, item_id: String) -> Result<(), PhoneError> {
+        self.act(Request::SendNow { thread_id, item_id }).await
+    }
+
+    pub async fn set_model(
+        &self,
+        thread_id: String,
+        model: String,
+        effort: Option<String>,
+    ) -> Result<(), PhoneError> {
+        let request = Request::SetModel {
+            thread_id,
+            model,
+            effort,
+        };
+        self.act(request).await
+    }
+
+    pub async fn set_mode(&self, thread_id: String, mode: String) -> Result<(), PhoneError> {
+        self.act(Request::SetMode { thread_id, mode }).await
+    }
+
+    /// The files the chat's session changed.
+    pub async fn changes(&self, thread_id: String) -> Result<Vec<ChangedFile>, PhoneError> {
+        match self.call(Request::Changes { thread_id }).await? {
+            Reply::Changes { files } => Ok(files),
+            _ => Err(broken()),
+        }
+    }
+
+    pub async fn diff(&self, thread_id: String, path: String) -> Result<Diff, PhoneError> {
+        match self.call(Request::Diff { thread_id, path }).await? {
+            Reply::Diff { diff } => Ok(diff),
+            _ => Err(broken()),
+        }
+    }
+
+    /// A picture in a chat, kept on the phone once it has come.
+    pub async fn picture(
+        &self,
+        thread_id: String,
+        picture_id: String,
+    ) -> Result<Vec<u8>, PhoneError> {
+        let shared = self.shared.clone();
+        self.run(async move {
+            if let Some(kept) = saved::load_picture(&shared.dir, &picture_id) {
+                return Ok(kept);
+            }
+            let mut picture = Vec::new();
+            loop {
+                let request = Request::Picture {
+                    thread_id: thread_id.clone(),
+                    picture_id: picture_id.clone(),
+                    at: picture.len() as u64,
+                };
+                let Reply::Picture { size, data } = call(&shared, request).await? else {
+                    return Err(broken());
+                };
+                let part = BASE64.decode(data).map_err(|_| broken())?;
+                let ends = part.is_empty();
+                picture.extend(part);
+                if picture.len() as u64 >= size {
+                    break;
+                }
+                if ends {
+                    return Err(broken());
+                }
+            }
+            let _disk = shared.disk.lock().unwrap_or_else(PoisonError::into_inner);
+            // Not into the folder of a pairing that ended meanwhile.
+            if shared.lock().pairing.is_some() {
+                saved::put_picture(&shared.dir, &picture_id, &picture);
+            }
+            Ok(picture)
+        })
+        .await
+        .unwrap_or_else(|| Err(broken()))
+    }
+
     /// Connects if need be. Kept, and sent again on each connection until the PC has it; also
     /// when there is no PC yet.
     pub async fn set_push(&self, push: PushSetup) -> Result<(), PhoneError> {
@@ -311,6 +447,17 @@ impl Phone {
 }
 
 impl Phone {
+    async fn call(&self, request: Request) -> Result<Reply, PhoneError> {
+        let shared = self.shared.clone();
+        self.run(async move { call(&shared, request).await })
+            .await
+            .unwrap_or_else(|| Err(broken()))
+    }
+
+    async fn act(&self, request: Request) -> Result<(), PhoneError> {
+        self.call(request).await.map(|_| ())
+    }
+
     #[doc(hidden)]
     pub fn within(
         surroundings: Surroundings,
@@ -401,6 +548,58 @@ fn safely<T>(work: impl FnOnce() -> T) -> Option<T> {
     catch_unwind(AssertUnwindSafe(work)).ok()
 }
 
+/// Keeps the message, on disk first, and starts it on its way.
+fn keep_message(
+    shared: &Shared,
+    thread_id: String,
+    text: String,
+    pictures: Vec<NewPicture>,
+) -> Result<oneshot::Receiver<Result<(), PhoneError>>, PhoneError> {
+    // Held throughout, so that the saver does not take the pictures for left ones.
+    let _disk = shared.disk.lock().unwrap_or_else(PoisonError::into_inner);
+    if shared.lock().pairing.is_none() {
+        return Err(PhoneError::NotPaired);
+    }
+    let mut sent = Vec::new();
+    let mut bytes = Vec::new();
+    for picture in pictures {
+        let picture_id = Uuid::now_v7().to_string();
+        saved::put_outgoing(&shared.dir, &picture_id, &picture.data).map_err(|err| {
+            PhoneError::Failed {
+                message: format!("The picture could not be kept: {err}"),
+            }
+        })?;
+        sent.push(SentPicture {
+            picture_id,
+            media_type: picture.media_type,
+            size: picture.data.len() as u64,
+        });
+        bytes.push(picture.data);
+    }
+    let message = SavedMessage {
+        send_id: Uuid::now_v7().to_string(),
+        thread_id,
+        text,
+        pictures: sent,
+        at_ms: shared.now_ms(),
+        refused: None,
+    };
+    Ok(shared.with(|state| state.keep_message(message, bytes)))
+}
+
+/// Asks the PC once, on the connection there is or the next one.
+async fn call(shared: &Arc<Shared>, request: Request) -> Result<Reply, PhoneError> {
+    if shared.lock().pairing.is_none() {
+        return Err(PhoneError::NotPaired);
+    }
+    let _need = shared.need();
+    let link = timeout(PATIENCE, shared.until(|state| state.link.clone()));
+    let link = link.await.map_err(|_| PhoneError::OutOfReach)?;
+    let (tx, rx) = oneshot::channel();
+    link.ask(request, What::Call(tx));
+    within(LONG_PATIENCE, rx).await
+}
+
 fn broken() -> PhoneError {
     PhoneError::Failed {
         message: "Something went wrong in Feresa. Try again.".into(),
@@ -444,6 +643,9 @@ async fn tell_news(shared: Arc<Shared>, listener: Arc<dyn Listener>) {
         }
         for (thread_id, item_id, error) in news.refused {
             safely(|| listener.answer_refused(thread_id, item_id, error));
+        }
+        for (thread_id, error) in news.unsent {
+            safely(|| listener.message_refused(thread_id, error));
         }
         if news.home {
             let home = shared.lock().home_view(shared.now_ms());

@@ -464,6 +464,7 @@ pub(super) mod samples {
             line: None,
             asks,
             at_ms: 0,
+            ..HomeSession::default()
         }
     }
 }

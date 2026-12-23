@@ -295,6 +295,18 @@ pub async fn list(core: &Core, params: &GithubListParams) -> Result<GithubPage, 
     Ok(page)
 }
 
+/// The titles of the project's newest open issues, as last read, without asking GitHub.
+pub(crate) async fn known_titles(core: &Core, project_id: &ProjectId) -> Vec<(u32, String)> {
+    let key = Key::List {
+        project: project_id,
+        kind: GithubKind::Issue,
+        closed: false,
+    };
+    let page: Option<GithubPage> = remembered::read(core, key).await;
+    let items = page.map(|page| page.items).unwrap_or_default();
+    items.into_iter().map(|i| (i.number, i.title)).collect()
+}
+
 pub async fn issue(core: &Core, params: &GithubItemParams) -> Result<GithubIssue, RpcError> {
     let (project_id, number) = (&params.project_id, params.number);
     let (_, repo) = repo_of(core, project_id).await?;

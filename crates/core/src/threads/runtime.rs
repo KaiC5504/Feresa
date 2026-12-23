@@ -772,14 +772,32 @@ impl ThreadTask {
                 let _ = reply.send(Ok(self.items(start, limit)));
             }
             Command::Send {
+                id,
                 text,
                 images,
                 mentions,
                 attachments,
                 reply,
             } => {
+                let known = |id: &ItemId| self.state.items.iter().any(|item| item.id == *id);
+                if let Some(item_id) = id.clone().filter(known) {
+                    let _ = reply.send(Ok(ThreadSendResult { item_id }));
+                    return;
+                }
                 self.stays_for_the_owner().await;
-                let _ = reply.send(self.send(text, images, mentions, attachments).await);
+                let given = id.clone();
+                let id = id.unwrap_or_else(|| ItemId(new_id()));
+                let sent = self.send(id, text, images, mentions, attachments).await;
+                if let Some(item_id) = given {
+                    if sent.is_ok() {
+                        // Whoever sent it lets go of it now, and may ask again after a crash.
+                        self.save().await;
+                    } else if self.state.items.iter().any(|item| item.id == item_id) {
+                        // It comes again under this id, which would then pass for sent.
+                        self.emit(ThreadEvent::Removed { item_id }).await;
+                    }
+                }
+                let _ = reply.send(sent);
             }
             Command::Prewarm { reply } => {
                 let _ = reply.send(self.prewarm().await);
@@ -1782,6 +1800,7 @@ impl ThreadTask {
 
     async fn send(
         &mut self,
+        item_id: ItemId,
         text: String,
         images: Vec<ImageInput>,
         mentions: Vec<String>,
@@ -1789,7 +1808,6 @@ impl ThreadTask {
     ) -> Result<ThreadSendResult, RpcError> {
         let driver = self.driver().await?;
         let refs = images::store(&self.core.config.data_dir, &self.id, &images).await?;
-        let item_id = ItemId(new_id());
         let behind = self.busy()
             || self.clogged.is_some()
             || !self.unread.is_empty()

@@ -128,6 +128,8 @@ pub(crate) enum Command {
         reply: Reply<Vec<Item>>,
     },
     Send {
+        /// Made by a phone, which may send the same message again; the chat takes it once.
+        id: Option<ItemId>,
         text: String,
         images: Vec<ImageInput>,
         mentions: Vec<String>,
