@@ -24,6 +24,8 @@ export interface Handover {
   startIn?: string;
   /** No agent or terminal was stopped: the update changed only the window, or the core handed them over. */
   nothingStopped?: boolean;
+  /** The core was swapped too, so the new one knows whether it took back all the old one left running. */
+  handedOver?: boolean;
   /** How far down each web page was, by its id. */
   scroll?: Record<string, number>;
 }
@@ -71,11 +73,12 @@ export function takeHandover(now = Date.now()): Handover | undefined {
   }
   dropHandover();
   if (saved === null || typeof saved !== "object") return undefined;
-  const { at, sidebarHidden, startIn, nothingStopped, scroll } = saved as {
+  const { at, sidebarHidden, startIn, nothingStopped, handedOver, scroll } = saved as {
     at?: unknown;
     sidebarHidden?: unknown;
     startIn?: unknown;
     nothingStopped?: unknown;
+    handedOver?: unknown;
     scroll?: unknown;
   };
   if (typeof at !== "number" || now - at > HANDOVER_FRESH_MS || at > now) return undefined;
@@ -83,8 +86,23 @@ export function takeHandover(now = Date.now()): Handover | undefined {
     sidebarHidden: sidebarHidden === true,
     startIn: typeof startIn === "string" ? startIn : undefined,
     nothingStopped: nothingStopped === true,
+    handedOver: handedOver === true,
     scroll: asScroll(scroll),
   };
+}
+
+/** Whether the update that started this window stopped nothing; undefined until the new core can tell. */
+export function createNothingStopped(conn: Connection, state: AppState, handover: Handover): Accessor<boolean | undefined> {
+  const asks = handover.nothingStopped === true && handover.handedOver === true;
+  const [nothing, setNothing] = createSignal(asks ? undefined : handover.nothingStopped === true);
+  createEffect(() => {
+    if (!state.everOpen() || nothing() !== undefined) return;
+    conn.request("core.taken_back", {}).then(
+      ({ all }) => setNothing(all),
+      () => setNothing(false),
+    );
+  });
+  return nothing;
 }
 
 export interface Updater {
@@ -205,11 +223,11 @@ export function createUpdater(
 
   /** `calledOff` is asked once the programs are swapped; false when it was. */
   async function apply(offered: UpdateReady, takeOver: boolean, calledOff?: () => boolean | Promise<boolean>): Promise<boolean> {
-    const { with_core: withCore, seamless } = offered;
+    const { with_core: withCore } = offered;
     // A core that cannot be asked to stop would still hold the data folder when the new one starts.
     if (withCore && conn.state() !== "open")
       throw new Error("Feresa's core is not answering. Update once it is back.");
-    await shell.swapUpdate(offered).catch((error: unknown) => {
+    const seamless = await shell.swapUpdate(offered).catch((error: unknown) => {
       throw new NotSwapped(messageOf(error));
     });
     if (calledOff !== undefined && (await calledOff())) {
@@ -227,7 +245,7 @@ export function createUpdater(
         throw error;
       }
     }
-    leaveHandover({ ...options.keep?.(), nothingStopped: !withCore || (handedOver && !broke) });
+    leaveHandover({ ...options.keep?.(), nothingStopped: !withCore || (handedOver && !broke), handedOver });
     try {
       await shell.relaunch(takeOver);
     } catch (error) {

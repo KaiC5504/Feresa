@@ -126,7 +126,38 @@ impl LiveChildren {
     }
 }
 
+/// How taking back what the last core left running goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TakingBack {
+    Going,
+    All,
+    /// Something was stopped.
+    NotAll,
+}
+
 impl Core {
+    /// Something the last core left running was stopped, not taken back.
+    pub(crate) fn not_taken_back(&self) {
+        self.taking_back.send_replace(TakingBack::NotAll);
+    }
+
+    pub(crate) fn done_taking_back(&self) {
+        self.taking_back.send_if_modified(|now| {
+            let going = *now == TakingBack::Going;
+            if going {
+                *now = TakingBack::All;
+            }
+            going
+        });
+    }
+
+    pub(crate) async fn all_taken_back(&self) -> bool {
+        let mut taking = self.taking_back.subscribe();
+        // Fails only when the sender is gone, and `self` holds it.
+        let done = taking.wait_for(|now| *now != TakingBack::Going).await;
+        done.is_ok_and(|now| *now == TakingBack::All)
+    }
+
     /// Whether the last core left a child running for `owner` that is still nobody's.
     pub(crate) fn left_running(&self, owner: &Owner) -> bool {
         lock(&self.live)

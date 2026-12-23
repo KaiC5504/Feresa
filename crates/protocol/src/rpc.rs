@@ -11,13 +11,13 @@ use crate::{
     GithubComment, GithubCommentParams, GithubCounts, GithubCreateIssueParams,
     GithubCreatePrParams, GithubImageParams, GithubIssue, GithubItemParams, GithubLink,
     GithubListParams, GithubMeta, GithubPage, GithubPrPreviewParams, GithubProjectParams,
-    GithubPull, GithubSetStateParams, GithubStatus, GithubSummary, GithubSummaryParams,
-    GithubWriteIssueParams, GithubWriteIssueStopParams, IssueDraft, Item, ItemId, Load, MadeSize,
-    Move, MoveCheck, PageAnswer, PageSuggestion, PageVisit, PhoneRemoveParams,
-    PhoneSetPushKeyParams, PhoneStatus, PrPreview, Project, ProjectId, Session, SessionId,
-    SessionMoveCancelParams, SessionMoveCheckParams, SessionMoveParams, SessionTakeParams,
-    SlashCommand, Terminal, TerminalAttach, TerminalId, TerminalOutput, TerminalRemoved, Thread,
-    ThreadAlert, ThreadEvent, ThreadId, ThreadMeta, WrittenIssue,
+    GithubPull, GithubPullChecks, GithubSetStateParams, GithubStatus, GithubSummary,
+    GithubSummaryParams, GithubWriteIssueParams, GithubWriteIssueStopParams, IssueDraft, Item,
+    ItemId, Load, MadeSize, Move, MoveCheck, PageAnswer, PageSuggestion, PageVisit,
+    PhoneRemoveParams, PhoneSetPushKeyParams, PhoneStatus, PrPreview, Project, ProjectId, Session,
+    SessionId, SessionMoveCancelParams, SessionMoveCheckParams, SessionMoveParams,
+    SessionTakeParams, SlashCommand, Terminal, TerminalAttach, TerminalId, TerminalOutput,
+    TerminalRemoved, Thread, ThreadAlert, ThreadEvent, ThreadId, ThreadMeta, WrittenIssue,
 };
 
 pub trait Method {
@@ -133,6 +133,12 @@ pub struct HelloResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub restored_from_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct TakenBack {
+    /// None of them was stopped.
+    pub all: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -740,6 +746,9 @@ methods! {
     /// Answers, then saves every chat and terminal and exits, leaving the agents and shells
     /// running in the helper for the next core. Requests after it answer `unavailable`.
     CoreHandover = "core.handover": Empty => Empty;
+    /// What became of the agents and shells the last core left running. Answers once each was
+    /// taken back, or as soon as one was not.
+    CoreTakenBack = "core.taken_back": Empty => TakenBack;
     GithubStatusGet = "github.status": Empty => GithubStatus;
     /// Open issues and pull requests.
     GithubCountsGet = "github.counts": GithubProjectParams => GithubCounts;
@@ -748,6 +757,9 @@ methods! {
     GithubList = "github.list": GithubListParams => GithubPage;
     GithubIssueGet = "github.issue": GithubItemParams => GithubIssue;
     GithubPullGet = "github.pull": GithubItemParams => GithubPull;
+    /// Only the checks, small enough to ask every few seconds while they run. Never kept, so
+    /// `cached` changes nothing.
+    GithubPullChecksGet = "github.pull_checks": GithubItemParams => GithubPullChecks;
     GithubPullFiles = "github.pull_files": GithubItemParams => Vec<FileDiff>;
     GithubSummaryGet = "github.summary": GithubSummaryParams => GithubSummary;
     GithubCreateIssue = "github.create_issue": GithubCreateIssueParams => GithubLink;

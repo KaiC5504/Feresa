@@ -302,6 +302,16 @@ pub struct GithubPull {
     pub checks: Vec<GithubCheck>,
 }
 
+/// A pull request's checks on its last commit, as `GithubPull` and its summary hold them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct GithubPullChecks {
+    /// Absent when no checks ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub summary: Option<ChecksSummary>,
+    pub checks: Vec<GithubCheck>,
+}
+
 /// What the forms pick from.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct GithubMeta {

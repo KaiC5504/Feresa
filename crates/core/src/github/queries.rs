@@ -30,7 +30,15 @@ pub(super) const PULL: &str = concat!(
 );
 
 /// Asked beside `PULL`: GitHub answers the two halves together sooner than the whole.
-pub(super) const PULL_COMMITS: &str = include_str!("queries/pull_commits.graphql");
+pub(super) const PULL_COMMITS: &str = concat!(
+    include_str!("queries/pull_commits.graphql"),
+    include_str!("queries/last_checks.graphql"),
+);
+
+pub(super) const PULL_CHECKS: &str = concat!(
+    include_str!("queries/pull_checks.graphql"),
+    include_str!("queries/last_checks.graphql"),
+);
 
 pub(super) const PULL_SIZE: &str = include_str!("queries/pull_size.graphql");
 

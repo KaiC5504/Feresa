@@ -52,8 +52,11 @@ export interface UpdateShell {
   onUpdateReady(handler: (ready: UpdateReady | null) => void): () => void;
   /** "Update Feresa" in the tray menu. */
   onUpdateAsked(handler: () => void): () => void;
-  /** Refused when the staged build would do more than was offered, such as restart a core that was to hand over. */
-  swapUpdate(offered: Pick<UpdateReady, "with_core" | "seamless">): Promise<void>;
+  /**
+   * Refused when the staged build would do more than was offered, such as restart a core that was to hand over.
+   * Answers whether the build put in is seamless, which it may be where a restart was offered.
+   */
+  swapUpdate(offered: Pick<UpdateReady, "with_core" | "seamless">): Promise<boolean>;
   undoUpdate(): Promise<void>;
   /**
    * Starts the new window and exits this one. Taking over, the new window paints while this one

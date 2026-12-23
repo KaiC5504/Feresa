@@ -70,7 +70,7 @@ use crate::github::{GhRunner, SystemGh};
 use crate::instance::InstanceFile;
 pub use crate::instance::InstanceLock;
 use crate::issue_writer::{IssueWriter, NoIssueWriter};
-use crate::live::LiveChildren;
+use crate::live::{LiveChildren, TakingBack};
 use crate::load::{LoadMonitor, LoadSource};
 use crate::moves::Moving;
 use crate::phone::Phones;
@@ -107,6 +107,8 @@ pub struct CoreConfig {
     pub issue_writer: Arc<dyn IssueWriter>,
     /// Where chats and terminals run; `None` runs them in this process, with no tapes.
     pub host: Option<Arc<dyn ProcessHost>>,
+    /// Reaching the host ended a helper with all it ran.
+    pub ended_a_helper: bool,
     /// The data folder's lock, when it was taken before the host was reached; `start` takes it
     /// otherwise.
     pub lock: Option<InstanceLock>,
@@ -164,6 +166,7 @@ impl CoreConfig {
             titler: Arc::new(NoTitler),
             issue_writer: Arc::new(NoIssueWriter),
             host: None,
+            ended_a_helper: false,
             lock: None,
             gh: Arc::new(SystemGh::new()),
             claude_releases: None,
@@ -220,6 +223,7 @@ pub struct Core {
     /// The children the host still ran at start whose chat or terminal is still here, until
     /// those take them back.
     pub live: Mutex<Option<LiveChildren>>,
+    taking_back: watch::Sender<TakingBack>,
     pub github_images: github::Images,
     pub(crate) pull_lookups: github::PullLookups,
     /// The last delete checks by id, newest first: what "Delete anyway" agrees to.
@@ -430,17 +434,29 @@ impl From<anyhow::Error> for StartError {
     }
 }
 
+/// Where this core's agents and shells run.
+pub struct OpenedHost {
+    pub host: Arc<dyn ProcessHost>,
+    /// For `CoreConfig::ended_a_helper`.
+    pub ended_a_helper: bool,
+}
+
 /// The data folder's helper, started when none runs. With no helper to be had this core runs the
 /// children in its own process, where they end with it. It must not start while a helper it
 /// cannot reach still runs them: it would resume their chats a second time.
-pub async fn open_host(opts: HelperOptions) -> Result<Arc<dyn ProcessHost>, StartError> {
-    match take_over(opts).await.context("taking over the helper")? {
-        Some(helper) => Ok(helper),
+pub async fn open_host(opts: HelperOptions) -> Result<OpenedHost, StartError> {
+    let taken = take_over(opts).await.context("taking over the helper")?;
+    let host: Arc<dyn ProcessHost> = match taken.host {
+        Some(helper) => helper,
         None => {
             tracing::error!("no helper can be started, so agents and terminals run in the core");
-            Ok(LocalHost::new(None))
+            LocalHost::new(None)
         }
-    }
+    };
+    Ok(OpenedHost {
+        host,
+        ended_a_helper: taken.ended_one,
+    })
 }
 
 /// Takes the data folder's lock. A core takes it before it reaches the helper: connecting takes
@@ -487,6 +503,11 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         config.apple_push.clone(),
     );
     let load = LoadMonitor::new(config.load_source.clone(), &config.policy);
+    let taking_back = if config.ended_a_helper {
+        TakingBack::NotAll
+    } else {
+        TakingBack::Going
+    };
     let core = Arc::new(Core {
         config,
         store,
@@ -498,6 +519,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         terminals,
         host,
         live: Mutex::new(Some(live)),
+        taking_back: watch::Sender::new(taking_back),
         github_images,
         pull_lookups: github::PullLookups::default(),
         told_losses: Mutex::default(),

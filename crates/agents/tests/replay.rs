@@ -617,8 +617,13 @@ fn a_tampered_write_diverges() {
         let RecordBody::In { bytes, .. } = &mut records[at].body else {
             unreachable!()
         };
-        let middle = bytes.len() / 2;
-        bytes[middle] ^= 1;
+        let mut line: Value = serde_json::from_slice(bytes).unwrap();
+        for id in ["/uuid", "/request_id", "/response/request_id"] {
+            if let Some(id) = line.pointer_mut(id) {
+                *id = "another".into();
+            }
+        }
+        *bytes = format!("{line}\n").into_bytes();
         assert_eq!(
             replay(&run.tag, &records, Position::default()).err(),
             Some(ReplayFailure::Diverged {
@@ -626,6 +631,40 @@ fn a_tampered_write_diverges() {
             })
         );
     }
+}
+
+/// An update must not end a working agent because the new build words a line differently.
+#[test]
+fn a_write_another_build_worded_differently_still_replays() {
+    let cuts = Cuts {
+        echo: usize::MAX,
+        ..SMALL
+    };
+    let run = run(&text_turn(), cuts);
+    let mut records = run.records.clone();
+    let mut reworded = 0;
+    for record in &mut records {
+        let RecordBody::In { bytes, .. } = &mut record.body else {
+            continue;
+        };
+        let Ok(mut line) = serde_json::from_slice::<Value>(bytes) else {
+            continue;
+        };
+        if let Some(request) = line.get_mut("request") {
+            request["another_builds"] = "field".into();
+            request.as_object_mut().unwrap().remove("hooks");
+        } else if let Some(answer) = line.pointer_mut("/response/response") {
+            answer["another_builds"] = "field".into();
+        } else {
+            continue;
+        }
+        *bytes = format!("{line}\n").into_bytes();
+        reworded += 1;
+    }
+    assert!(reworded >= 2, "only {reworded} writes were reworded");
+    let rebuilt = replay(&run.tag, &records, Position::default()).unwrap();
+    assert!(rebuilt.unsent.is_empty());
+    same(&rebuilt.live, &run.effects, "reworded");
 }
 
 #[test]

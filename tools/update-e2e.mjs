@@ -9,7 +9,10 @@
 //      window started while the old one still ran, kept the page's storage and said "Updated,
 //      nothing was stopped", the core kept running and the helper's file was swapped;
 //   2. stages a build whose core differs too, clicks Update, confirms "Update and restart", and
-//      checks the data was backed up, both were replaced and the new window reached the new core.
+//      checks the data was backed up, both were replaced and the new window reached the new core;
+//   3. quits, stages a build whose window differs and starts Feresa: it puts itself in, unasked;
+//   4. quits, stages a build whose core differs too and starts Feresa: it is offered as one that
+//      stops nothing, and hands over once Update is clicked.
 // It only ever stops processes it started, by pid. It refuses to run beside another Feresa Dev,
 // which the new window would hand itself over to.
 
@@ -21,6 +24,7 @@ import {
   cleanUp,
   clickUpdate,
   CORE,
+  Core,
   coreFile,
   DESKTOP,
   freePort,
@@ -53,6 +57,34 @@ const leftoverGone = (file) =>
 const desktopsFromInstall = () => runsFromInstall(layout, DESKTOP);
 
 let browser;
+
+/** Quits this run's Feresa, stages a build and starts Feresa again with it waiting. */
+async function startWithStaged(window, change) {
+  const pids = [window, coreFile(layout).pid, helperFile(layout).pid];
+  const core = await Core.open(layout);
+  await browser.close().catch(() => {});
+  process.kill(window);
+  await core.request("core.shutdown", {});
+  await until("Feresa to quit", 30_000, async () => pids.every((pid) => !running(pid)));
+  stage(layout, change);
+  const port = await freePort();
+  const app = launch(layout, port);
+  return { app, port };
+}
+
+/** The window that took over, with its page, once `old` has gone. */
+async function nextWindow(old, port) {
+  await until("the old window to exit", 30_000, async () => !running(old));
+  await browser?.close().catch(() => {});
+  const attached = await attach(port);
+  browser = attached.browser;
+  const [next] = desktopsFromInstall();
+  if (next === undefined) throw new Error("no new window runs from the install folder");
+  started.add(next.pid);
+  await attached.page.getByRole("status").getByText("Updated, nothing was stopped", { exact: true }).waitFor({ timeout: 10_000 });
+  return next.pid;
+}
+
 let failed = false;
 try {
   refuseBesideFeresaDev();
@@ -138,7 +170,33 @@ try {
     readdirSync(install).every((f) => (!f.includes(".old.") && !f.endsWith(".failed")) || leftoverGone(f)),
   );
   log(`update with the core${asked ? " after the dialog" : ", handed over"}: new window ${third.pid}, new core ${secondCore}`);
-  log("both update kinds passed");
+
+  if (firstHelper !== undefined) {
+    // 3. The window alone, staged before the start.
+    const alone = await startWithStaged(third.pid, { desktop: true, core: false });
+    const fourth = await nextWindow(alone.app.pid, alone.port);
+    const kept = coreFile(layout).pid;
+    started.add(kept);
+    log(`window-only update staged before the start: went in by itself, new window ${fourth}`);
+
+    // 4. The core too, staged before the start.
+    const both = await startWithStaged(fourth, { desktop: true, core: true });
+    ({ browser, page } = await attach(both.port));
+    const [before, helper] = [coreFile(layout).pid, helperFile(layout).pid];
+    started.add(before);
+    started.add(helper);
+    await page.getByRole("status").getByText("Update ready").waitFor({ timeout: 20_000 });
+    if ((await page.getByText("Running chats restart and pick up again.").count()) > 0) {
+      throw new Error("an update staged before the start was offered as a restart");
+    }
+    await clickUpdate(page);
+    const fifth = await nextWindow(both.app.pid, both.port);
+    started.add(coreFile(layout).pid);
+    if (coreFile(layout).pid === before) throw new Error("the core was not replaced");
+    if (helperFile(layout).pid !== helper) throw new Error("the helper did not live through the update");
+    log(`core update staged before the start: handed over, new window ${fifth}`);
+  }
+  log("every update passed");
 } catch (error) {
   failed = true;
   console.error(`[update-e2e] FAILED: ${error.message}`);

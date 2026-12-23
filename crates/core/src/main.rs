@@ -177,7 +177,7 @@ async fn run(args: Args) -> ExitCode {
     config.links = Some(Arc::new(IrohLinks {
         bind: config.link_bind,
     }));
-    let host = match open_host(HelperOptions {
+    let opened = match open_host(HelperOptions {
         data_dir: data_dir.clone(),
         helper_exe: helper_exe(),
         dev: args.dev,
@@ -186,10 +186,12 @@ async fn run(args: Args) -> ExitCode {
     })
     .await
     {
-        Ok(host) => host,
+        Ok(opened) => opened,
         Err(err) => return not_started(err),
     };
+    let host = opened.host;
     config.host = Some(host.clone());
+    config.ended_a_helper = opened.ended_a_helper;
     // Without it the core still runs: Claude chats answer `agent_missing` and look again.
     let finder_host = host.clone();
     config

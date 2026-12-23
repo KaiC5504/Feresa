@@ -586,6 +586,7 @@ export function createFakeConnection(seed: {
     "load.watch": ({ on }) => (on ? (seed.load ?? null) : null),
     "core.shutdown": () => ({}),
     "core.handover": () => ({}),
+    "core.taken_back": () => ({ all: true }),
     "thread.mark_read": ({ thread_id }) => {
       const found = threads.find((t) => t.id === thread_id);
       if (found === undefined) throw new RpcFailure("not_found", "That chat does not exist.");
@@ -731,6 +732,12 @@ export function createFakeConnection(seed: {
       const pull = github.pulls?.[number];
       if (pull === undefined) throw new RpcFailure("not_found", `Pull request #${number} is not on GitHub.`);
       return pull;
+    },
+    "github.pull_checks": ({ number }) => {
+      const pull = github.pulls?.[number];
+      if (pull === undefined) throw new RpcFailure("not_found", `Pull request #${number} is not on GitHub.`);
+      const { checks } = pull.summary;
+      return { checks: pull.checks, ...(checks === undefined ? {} : { summary: checks }) };
     },
     "github.pull_files": ({ number, cached }) => (cached ? keptOr(github.kept?.files?.[number]) : (github.files?.[number] ?? [])),
     "github.summary": ({ kind, number }) => summaryOf(kind, number),

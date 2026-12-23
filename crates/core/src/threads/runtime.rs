@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use feresa_agents::claude::map::newest_of_family;
 use feresa_agents::claude::{Position, SpawnTag};
-use feresa_agents::driver::Output;
+use feresa_agents::driver::{Output, reattach};
 use feresa_agents::host::{ChildInfo, ChildKey, tape_path};
 use feresa_agents::{
     AgentDriver, ChildLink, Exit, HookAnswer, HookAsk, HookPoint, Input, McpLaunch, Reattach,
@@ -413,12 +413,21 @@ impl ThreadTask {
         let lifted = self.core.threads.lifted(&self.id);
         let cut = match live {
             Some((info, tag)) => {
+                let alive = info.alive;
                 if self.reattach(info, tag, stored).await {
                     return;
                 }
+                if alive {
+                    self.core.not_taken_back();
+                }
                 Cut::Updated
             }
-            None => lifted.map_or(Cut::CoreClosed, Cut::from),
+            None => {
+                if stored.is_some() && threads::UNDER_WAY.contains(&self.state.status) {
+                    self.core.not_taken_back();
+                }
+                lifted.map_or(Cut::CoreClosed, Cut::from)
+            }
         };
         self.pick_up(cut).await;
     }
@@ -472,9 +481,6 @@ impl ThreadTask {
                 return self.end_left_agent(&tape).await;
             }
         };
-        let Ok(driver) = self.driver().await else {
-            return self.end_left_agent(&tape).await;
-        };
         let from_seq = records.last().map_or(0, |record| record.seq) + 1;
         let child = match self.core.host.attach(&key, from_seq).await {
             Ok(child) => child,
@@ -488,15 +494,18 @@ impl ThreadTask {
         };
         let control = child.control.clone();
         let resumed = tag.start.continue_interrupted;
-        let reattached = driver
-            .reattach(Reattach {
-                child,
-                tag,
-                tape: records,
-                saved,
-                last_seq: info.last_seq,
-            })
-            .await;
+        let agent = Reattach {
+            child,
+            tag,
+            tape: records,
+            saved,
+            last_seq: info.last_seq,
+        };
+        // Not looked for when there is none yet: only a start needs the program.
+        let reattached = match self.core.config.drivers.get(self.kind) {
+            Some(driver) => driver.reattach(agent).await,
+            None => reattach(self.kind, self.core.host.clone(), agent).await,
+        };
         let Reattached {
             running,
             silent,
