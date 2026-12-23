@@ -68,13 +68,15 @@ struct Agent {
 enum NotStarted {
     /// The session does not run on this device.
     NotHere(RpcError),
+    /// The core stops before the start could be made.
+    Stopping(RpcError),
     Failed(RpcError),
 }
 
 impl From<NotStarted> for RpcError {
     fn from(err: NotStarted) -> RpcError {
         match err {
-            NotStarted::NotHere(err) | NotStarted::Failed(err) => err,
+            NotStarted::NotHere(err) | NotStarted::Stopping(err) | NotStarted::Failed(err) => err,
         }
     }
 }
@@ -1422,6 +1424,8 @@ impl ThreadTask {
                 self.wait_for_session().await;
                 false
             }
+            // The status stays, so the next core makes the start.
+            Err(NotStarted::Stopping(_)) => false,
             Err(NotStarted::Failed(err)) => {
                 self.fail(err.message, continue_interrupted).await;
                 false
@@ -1470,6 +1474,9 @@ impl ThreadTask {
             },
         };
         if !self.earlier_agents_ended().await {
+            if self.core.threads.registry.stopping.load(Ordering::SeqCst) {
+                return Err(NotStarted::Stopping(unavailable("Feresa is stopping.")));
+            }
             return Err(NotStarted::Failed(unavailable(
                 notices::earlier_agent_alive(),
             )));

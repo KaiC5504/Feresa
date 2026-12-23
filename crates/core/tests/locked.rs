@@ -1220,6 +1220,34 @@ async fn a_chat_carries_on_once_an_agent_that_ends_late_is_gone() {
     running.stop(Stop::Quit).await;
 }
 
+/// The next core makes the start, and the chat does not end as failed.
+#[tokio::test]
+async fn a_chat_waiting_for_its_earlier_agent_as_the_core_stops_carries_on_after_it() {
+    let (lab, mut script, running, mut client) = Lab::scripted().await;
+    client.send(&lab.thread, "Take your time").await;
+    let mut agent = script.agent().await;
+    agent.turn_starts().await;
+    lab.put(&running, moving()).await;
+    let freezing = lab.freezing(&running);
+    agent.until_input(|input| *input == Input::Kill).await;
+    freezing.await.unwrap().unwrap_err();
+
+    lab.put(&running, SessionPlace::Here).await;
+    let thread = lab.thread.clone();
+    let opening = tokio::spawn(async move { client.open(&thread).await });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    running.stop(Stop::Quit).await;
+    opening.abort();
+    script.no_new_agent();
+    drop(agent);
+
+    let running = lab.start().await;
+    let next = script.agent().await;
+    assert!(next.spec.continue_interrupted);
+    next.obey();
+    running.stop(Stop::Quit).await;
+}
+
 /// The start saw the session unlocked, and its agent runs only after the freeze began.
 #[tokio::test]
 async fn an_agent_starting_as_the_session_is_locked_is_ended() {

@@ -11,7 +11,7 @@ use super::*;
 /// Commits without a branch in a landed worktree, which leaves only its own log to know it.
 fn commit_detached(folder: &Path) -> Option<String> {
     let run = |args: &[&str]| {
-        // Run from beside it, as the folder can be out of reach.
+        // Run from beside it, as Windows cannot move a folder git works in.
         let folder = ["-C", folder.to_str().unwrap()];
         let output = git_output(&std::env::temp_dir(), &[&folder, args].concat());
         let said = String::from_utf8(output.stdout).unwrap();
