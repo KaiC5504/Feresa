@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use ts_rs::TS;
 
 use crate::{
-    AgentKind, Bookmark, BrowserAnswerParams, BrowserAsked, BrowserForgetParams,
+    AgentKind, AtWork, Bookmark, BrowserAnswerParams, BrowserAsked, BrowserForgetParams,
     BrowserHistoryParams, BrowserSetBookmarkParams, BrowserSuggestParams, BrowserUseParams,
     BrowserVisitParams, Changes, ContextReport, Decision, DeleteCheck, DevicePairAddressParams,
     DevicePairConfirmParams, DevicePairPickParams, DeviceRenameParams, DeviceRunEnded,
@@ -792,6 +792,8 @@ methods! {
     /// What became of the agents and shells the last core left running. Answers once each was
     /// taken back, or as soon as one was not.
     CoreTakenBack = "core.taken_back": Empty => TakenBack;
+    /// What a version another device sent waits for before it puts itself in.
+    CoreAtWork = "core.at_work": Empty => AtWork;
     GithubStatusGet = "github.status": Empty => GithubStatus;
     /// Open issues and pull requests.
     GithubCountsGet = "github.counts": GithubProjectParams => GithubCounts;

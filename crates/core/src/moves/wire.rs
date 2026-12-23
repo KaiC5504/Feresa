@@ -3,7 +3,8 @@
 //! it is still working on the answer.
 //!
 //! Every message goes with the version of the link it is written in. Of another version only a
-//! `Hello` is understood, so its JSON must stay readable to every version.
+//! `Hello` and the offer of a newer Feresa (`crate::updates`) are understood, so their JSON must
+//! stay readable to every version.
 
 use std::fmt;
 use std::fs::{self, File};
@@ -25,6 +26,7 @@ use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
 use super::work::Work;
 use crate::runs::Run;
 use crate::store::moves::MoveState;
+use crate::updates::wire::Offer;
 
 /// The most JSON bytes of one message.
 const MAX_MESSAGE: u64 = 4 << 20;
@@ -93,6 +95,9 @@ pub struct Hello {
     pub name: String,
     #[serde(default, deserialize_with = "kind_or_default")]
     pub kind: DeviceKind,
+    /// When its Feresa was built. One that says so takes newer ones in.
+    #[serde(default)]
+    pub built_ms: Option<i64>,
     /// Where it can be reached.
     #[serde(default)]
     pub addresses: Vec<SocketAddr>,
@@ -198,25 +203,31 @@ pub struct Part {
 impl Part {
     /// Reads the whole file, so it is not for the async threads.
     pub fn of(move_id: MoveId, name: &str, file: &Path) -> io::Result<Part> {
-        let mut file = File::open(file)?;
-        let mut hash = Sha256::new();
-        let mut bytes = 0;
-        let mut chunk = vec![0; CHUNK];
-        loop {
-            let read = file.read(&mut chunk)?;
-            if read == 0 {
-                break;
-            }
-            hash.update(&chunk[..read]);
-            bytes += read as u64;
-        }
+        let (bytes, sha256) = hash_of(file)?;
         Ok(Part {
             move_id,
             name: name.to_owned(),
             bytes,
-            sha256: hex(&hash.finalize()),
+            sha256,
         })
     }
+}
+
+/// The size of the file and its hash in hex.
+pub(crate) fn hash_of(file: &Path) -> io::Result<(u64, String)> {
+    let mut file = File::open(file)?;
+    let mut hash = Sha256::new();
+    let mut bytes = 0;
+    let mut chunk = vec![0; CHUNK];
+    loop {
+        let read = file.read(&mut chunk)?;
+        if read == 0 {
+            break;
+        }
+        hash.update(&chunk[..read]);
+        bytes += read as u64;
+    }
+    Ok((bytes, hex(&hash.finalize())))
 }
 
 /// Where the parts of an incoming move are kept; `None` for an id no move of ours would have.
@@ -252,6 +263,8 @@ pub(crate) enum Opening {
     Part(Part),
     /// The rest of the stream is the run's own.
     Run(Run),
+    /// The answers are `crate::updates::wire::Said`.
+    Update(Box<Offer>),
 }
 
 /// What comes back. Anything but `Working` is the last.
@@ -292,7 +305,12 @@ fn cut_short(kind: ErrorKind, err: impl fmt::Display) -> io::Error {
     io::Error::new(kind, one_line(&err.to_string()))
 }
 
-/// `None` for something other than a `Hello` in another version.
+/// Reads what stays the same in every version.
+pub(crate) async fn read_any<T: DeserializeOwned>(stream: &mut Stream) -> io::Result<T> {
+    understand(read(stream).await?.said)
+}
+
+/// `None` for something of another version that is not the same in every one.
 pub(crate) async fn read_opening(stream: &mut Stream) -> io::Result<Option<Opening>> {
     let Message { version, said } = read(stream).await?;
     if version == LINK_VERSION {
@@ -320,7 +338,8 @@ pub(crate) async fn read_opening(stream: &mut Stream) -> io::Result<Option<Openi
         return Ok(Some(opening));
     }
     let opening = understand(said).ok();
-    Ok(opening.filter(|it| matches!(it, Opening::Ask(Ask::Hello(_)))))
+    let in_every = |it: &Opening| matches!(it, Opening::Ask(Ask::Hello(_)) | Opening::Update(_));
+    Ok(opening.filter(in_every))
 }
 
 /// The next reply of the device called `device`.
@@ -395,10 +414,10 @@ pub(crate) enum NotSent {
     Stopped(io::Error),
 }
 
-/// Sends the file, telling `progress` how many of its bytes are on their way.
-pub(crate) async fn send_part(
+/// Sends that many bytes of the file, telling `progress` how many are on their way.
+pub(crate) async fn send_file(
     stream: &mut Stream,
-    part: &Part,
+    bytes: u64,
     file: &Path,
     progress: impl Fn(u64),
 ) -> Result<(), NotSent> {
@@ -406,8 +425,8 @@ pub(crate) async fn send_part(
     let opening = blocking(move || File::open(opened)).await;
     let mut file = opening.map_err(NotSent::Unread)?;
     let mut sent = 0;
-    while sent < part.bytes {
-        let want = chunk(part.bytes - sent);
+    while sent < bytes {
+        let want = chunk(bytes - sent);
         let reading = blocking(move || {
             let mut chunk = vec![0; want];
             file.read_exact(&mut chunk)?;
@@ -450,14 +469,27 @@ pub(crate) async fn receive_part(
     }
     // No name of a part has a tilde.
     let unfinished = Unfinished(staging.join(format!("{}~{}", part.name, uuid::Uuid::now_v7())));
-    match write_down(from, part, &unfinished.0, progress).await {
-        Ok(sha256) if sha256.eq_ignore_ascii_case(&part.sha256) => Ok(Arrived {
-            unfinished,
-            path: staging.join(&part.name),
-        }),
+    receive_file(from, part.bytes, &part.sha256, &unfinished.0, progress).await?;
+    Ok(Arrived {
+        unfinished,
+        path: staging.join(&part.name),
+    })
+}
+
+/// Takes the next `bytes` into a new file at `path`. One that is not what `sha256` says, or not
+/// all there, stays for the caller to delete.
+pub(crate) async fn receive_file(
+    from: &mut Stream,
+    bytes: u64,
+    sha256: &str,
+    path: &Path,
+    progress: impl Fn(u64),
+) -> Result<(), String> {
+    match write_down(from, bytes, path, progress).await {
+        Ok(arrived) if arrived.eq_ignore_ascii_case(sha256) => Ok(()),
         Ok(_) => Err("What was sent arrived damaged.".into()),
         Err(err) => {
-            tracing::warn!("a part of {} bytes did not arrive: {err}", part.bytes);
+            tracing::warn!("a file of {bytes} bytes did not arrive: {err}");
             Err(match err.kind() {
                 ErrorKind::StorageFull | ErrorKind::FileTooLarge => {
                     "There is not enough room on the other device.".into()
@@ -472,11 +504,10 @@ pub(crate) async fn receive_part(
 /// keep coming: the sender only sees them leave, and much can be on its way when the last has.
 async fn write_down(
     from: &mut Stream,
-    part: &Part,
+    bytes: u64,
     path: &Path,
     progress: impl Fn(u64),
 ) -> io::Result<String> {
-    let bytes = part.bytes;
     let path = path.to_owned();
     let mut writing = blocking(move || {
         let file = File::create_new(path)?;

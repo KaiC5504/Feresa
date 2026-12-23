@@ -29,7 +29,7 @@ pub(super) async fn patiently(
 }
 
 /// `patiently` for a thread that may block.
-pub(super) fn patiently_blocking(
+pub(crate) fn patiently_blocking(
     check: impl Fn() -> anyhow::Result<()>,
     mut attempt: impl FnMut() -> std::io::Result<()>,
 ) -> anyhow::Result<()> {

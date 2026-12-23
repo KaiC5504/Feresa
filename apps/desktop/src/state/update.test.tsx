@@ -67,8 +67,10 @@ function show(
   });
   if (rolledBack) Object.assign(conn, { rolledBack: () => true });
   const steps: string[] = [];
+  const work = { agents: sessions.filter((s) => s.status === "running").length, moves: 0, commands: 0 };
   const request = conn.request.bind(conn);
   conn.request = async (method, params) => {
+    if (method === "core.at_work") return { ...work } as Awaited<ReturnType<typeof conn.request<typeof method>>>;
     if (method === "core.handover") {
       steps.push("handover");
       // A core from before protocol 4 answers an unknown method this way.
@@ -126,7 +128,7 @@ function show(
     ready = build;
     staged(build);
   };
-  return { view, steps, conn, updates, stage, trayAsks: () => asked(), quit: () => quit(), pageReady };
+  return { view, steps, work, conn, updates, stage, trayAsks: () => asked(), quit: () => quit(), pageReady };
 }
 
 const chat: Thread = {
@@ -999,6 +1001,49 @@ describe("an update with pages open", () => {
     answer();
     await settle();
     expect(steps).toEqual(["settled", "swap with core", "shutdown", "take over"]);
+  });
+
+  const sent: UpdateReady = { ...seamless, sent_from: "Desk PC" };
+
+  it("one_another_device_sent_goes_in_by_itself_once_nothing_works_here", async () => {
+    const { view, steps, work } = show(sent);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(steps).toEqual(["settled"]);
+    expect(view.queryByText("Update ready")).toBeNull();
+
+    // The other session has a terminal open, which the helper keeps.
+    work.agents = 0;
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(steps).toEqual(["settled", "swap with core", "handover", "take over"]);
+  });
+
+  it("a_sent_one_waits_for_a_command_of_another_device_and_for_the_owner", async () => {
+    const { steps, work } = show(sent, { sessions: [session("s2", "idle")] });
+    work.commands = 1;
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(steps).toEqual(["settled"]);
+
+    work.commands = 0;
+    for (let typed = 0; typed < 5; typed++) {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
+      await vi.advanceTimersByTimeAsync(4_000);
+    }
+    expect(steps).toEqual(["settled"]);
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(steps).toEqual(["settled", "swap with core", "handover", "take over"]);
+  });
+
+  it("a_sent_one_that_restarts_the_core_waits_for_an_open_terminal", async () => {
+    const { steps } = show({ ...sent, seamless: false }, { sessions: [session("s2", "idle")] });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(steps).toEqual(["settled"]);
+  });
+
+  it("an_agent_that_starts_during_the_swap_calls_a_sent_one_off", async () => {
+    const { steps, work, updates } = show(sent, { sessions: [session("s2", "idle")] });
+    onSwap(updates, () => (work.agents = 1));
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(steps).toEqual(["settled", "swap with core", "undo"]);
   });
 
   const REFUSED = "The update changed since it was offered. Look at it again, then update.";

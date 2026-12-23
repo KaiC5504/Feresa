@@ -51,6 +51,9 @@ pub struct Manifest {
     /// The name of the folder with the window's files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window: Option<String>,
+    /// The device that sent the build; `None` when it was staged here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_from: Option<String>,
 }
 
 pub fn parse_manifest(text: &[u8]) -> Result<Manifest, String> {
@@ -174,8 +177,11 @@ pub struct Ready {
     pub seamless: bool,
     /// The helper's file is swapped too; a running helper carries on from the old one.
     pub helper_changed: bool,
+    /// The device that sent it. Such a build puts itself in once nothing runs, a new core too.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sent_from: Option<String>,
     #[serde(skip)]
-    pub manifest: Manifest,
+    pub manifest: Box<Manifest>,
 }
 
 impl Ready {
@@ -233,7 +239,8 @@ pub fn compare(
         with_core,
         seamless: with_core && hands_over(staged, installed),
         helper_changed,
-        manifest: staged.clone(),
+        sent_from: staged.sent_from.clone(),
+        manifest: Box::new(staged.clone()),
     })
 }
 
@@ -402,7 +409,7 @@ pub fn swap(update_dir: &Path, install_dir: &Path, ready: &Ready) -> Result<Swap
     }
     let mut swap = Swap {
         with_core: ready.with_core,
-        manifest: Some(manifest.clone()),
+        manifest: Some(Manifest::clone(manifest)),
         ..Swap::default()
     };
     for (name, _) in &names {
@@ -720,6 +727,7 @@ mod tests {
             helper: None,
             helper_protocol: None,
             window: None,
+            sent_from: None,
         }
     }
 
@@ -972,6 +980,23 @@ mod tests {
             assert!(update.with_core && !update.seamless, "{range:?}");
             assert!(update.helper_changed);
         }
+    }
+
+    #[test]
+    fn a_build_another_device_sent_says_so_to_the_page() {
+        let here = manifest_for("w", "c", 2, 2_000);
+        let sent = Manifest {
+            sent_from: Some("Desk PC".into()),
+            ..here.clone()
+        };
+        let told = |staged: &Manifest| {
+            let text = serde_json::to_vec(staged).unwrap();
+            let staged = parse_manifest(&text).unwrap();
+            let update = ready(compare(&staged, &installed(2), false, true, false));
+            serde_json::to_value(update).unwrap()["sent_from"].clone()
+        };
+        assert_eq!(told(&sent), "Desk PC");
+        assert!(told(&here).is_null());
     }
 
     #[test]
@@ -1304,7 +1329,8 @@ mod tests {
                 with_core: false,
                 seamless: false,
                 helper_changed: true,
-                manifest,
+                sent_from: None,
+                manifest: Box::new(manifest),
             };
             swap(update.path(), install.path(), &ready).unwrap();
             remove_leftovers(install.path());

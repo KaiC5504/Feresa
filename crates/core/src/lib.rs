@@ -39,6 +39,7 @@ pub mod store;
 pub mod terminals;
 pub mod threads;
 pub mod titles;
+pub mod updates;
 mod worktrees;
 
 pub use phone::{PhoneNet, PhoneWaits};
@@ -57,7 +58,7 @@ use anyhow::Context;
 use feresa_agents::host::{HelperOptions, HostKind, LocalHost, ProcessHost, take_over};
 use feresa_link::Links;
 use feresa_link::net::Bind;
-use feresa_protocol::{PROTOCOL_VERSION, RpcError, Session, SessionId};
+use feresa_protocol::{DeviceKind, PROTOCOL_VERSION, RpcError, Session, SessionId};
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
@@ -85,6 +86,8 @@ use crate::store::{Store, sessions};
 use crate::terminals::Terminals;
 use crate::threads::Threads;
 use crate::titles::{NoTitler, Titler};
+pub use crate::updates::UpdateTimes;
+use crate::updates::Updates;
 
 pub const DB_FILE: &str = "feresa.db";
 const TERMINALS_DIR: &str = "terminals";
@@ -129,6 +132,11 @@ pub struct CoreConfig {
     pub free_space: fn(&Path) -> io::Result<u64>,
     /// What the commands of other devices may take of this one's disk.
     pub run_limits: RunLimits,
+    /// Whether this is the owner's PC, which sends new versions, or a laptop, which gets them.
+    pub device_kind: DeviceKind,
+    /// Where Feresa's programs are; `None` neither sends versions nor takes them in.
+    pub install_dir: Option<PathBuf>,
+    pub update_times: UpdateTimes,
     /// Where paired phones reach this core from.
     pub phone_net: PhoneNet,
     /// How long a code to pair a phone with may be used.
@@ -181,6 +189,9 @@ impl CoreConfig {
             claude_home: Arc::new(NoClaudeHome),
             free_space: paths::free_space,
             run_limits: RunLimits::default(),
+            device_kind: devices::kind_of_this_device(),
+            install_dir: None,
+            update_times: UpdateTimes::default(),
             phone_net: PhoneNet::Off,
             phone_code_life: PHONE_CODE_LIFE,
             phone_waits: PhoneWaits::default(),
@@ -243,6 +254,7 @@ pub struct Core {
     pub devices: Devices,
     pub(crate) moving: Moving,
     pub(crate) runs: Runs,
+    pub(crate) updates: Updates,
     pub(crate) phones: Phones,
     pub(crate) load: Arc<LoadMonitor>,
     pub(crate) browser: BrowserUse,
@@ -308,6 +320,7 @@ pub struct RunningCore {
     build_files: JoinHandle<()>,
     run_files: JoinHandle<()>,
     run_tasks: JoinHandle<()>,
+    versions: JoinHandle<()>,
     load: JoinHandle<()>,
     lock: InstanceLock,
 }
@@ -336,6 +349,7 @@ impl RunningCore {
             build_files,
             run_files,
             run_tasks,
+            versions,
             load,
             lock,
             ..
@@ -388,6 +402,8 @@ impl RunningCore {
         let _ = run_files.await;
         run_tasks.abort();
         let _ = run_tasks.await;
+        versions.abort();
+        let _ = versions.await;
         if let Some(backups) = backups {
             backups.abort();
             let _ = backups.await;
@@ -506,7 +522,13 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
     let strays = live.unknown.clone();
     let terminals = Terminals::new(config.data_dir.join(TERMINALS_DIR));
     let github_images = github::Images::new(config.data_dir.join("cache").join("github-images"));
-    let devices = store.call(|db| Ok(Devices::load(db))).await?;
+    let (kind, install_dir) = (config.device_kind, config.install_dir.clone());
+    let devices = store
+        .call(move |db| {
+            let built_ms = install_dir.as_deref().and_then(updates::installed_ms);
+            Ok(Devices::load(db, kind, built_ms))
+        })
+        .await?;
     let claude_updates = ClaudeUpdates::new(config.claude_releases.clone());
     let phones = Phones::new(
         config.phone_net,
@@ -540,6 +562,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         devices,
         moving: Moving::default(),
         runs: Runs::default(),
+        updates: Updates::default(),
         phones,
         load,
         browser: BrowserUse::default(),
@@ -590,6 +613,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
     let build_files = tokio::spawn(build_files::keep_small(core.clone()));
     let run_files = tokio::spawn(runs::keep_small(core.clone()));
     let run_tasks = tokio::spawn(runs::show_tasks(core.clone()));
+    let versions = tokio::spawn(updates::keep_sending(core.clone()));
     let load = core.load.start(&core);
     let of_browser = Arc::downgrade(&core);
     core.events.on_disconnect(move |conn| {
@@ -614,6 +638,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         build_files,
         run_files,
         run_tasks,
+        versions,
         load,
         lock,
     })
