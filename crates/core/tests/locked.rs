@@ -28,7 +28,7 @@ use feresa_core::github::FakeGh;
 use feresa_core::store::sessions;
 use feresa_core::threads::Frozen;
 use feresa_core::titles::Titler;
-use feresa_core::{CoreConfig, RunningCore, Stop, TAPES_DIR, base_router, start};
+use feresa_core::{CoreConfig, Policy, RunningCore, Stop, TAPES_DIR, base_router, start};
 use feresa_protocol::*;
 use futures_util::future::BoxFuture;
 use futures_util::{SinkExt, StreamExt};
@@ -336,7 +336,7 @@ struct Lab {
     titler: Arc<SlowTitler>,
     claude: Claude,
     gh: Arc<FakeGh>,
-    idle_timeout: Duration,
+    policy: Policy,
     folder: PathBuf,
     project: ProjectId,
     session: SessionId,
@@ -379,23 +379,31 @@ impl Script {
     }
 }
 
+/// Lets an agent go once it has had nothing to do for this long.
+fn idle_for(ms: u64) -> Policy {
+    Policy {
+        idle_timeout: Duration::from_millis(ms),
+        ..Policy::default()
+    }
+}
+
 impl Lab {
     async fn scripted() -> (Lab, Script, RunningCore, Client) {
-        Lab::scripted_with(Duration::from_secs(1800)).await
+        Lab::scripted_with(Policy::default()).await
     }
 
-    async fn scripted_with(idle_timeout: Duration) -> (Lab, Script, RunningCore, Client) {
+    async fn scripted_with(policy: Policy) -> (Lab, Script, RunningCore, Client) {
         let (driver, script) = Script::new();
-        let (lab, running, client) = Lab::with(Claude::Scripted(driver), idle_timeout).await;
+        let (lab, running, client) = Lab::with(Claude::Scripted(driver), policy).await;
         (lab, script, running, client)
     }
 
     async fn fake() -> (Lab, RunningCore, Client) {
         let install = find_claude(Some(fake_claude())).await.unwrap();
-        Lab::with(Claude::Fake(install), Duration::from_secs(1800)).await
+        Lab::with(Claude::Fake(install), Policy::default()).await
     }
 
-    async fn with(claude: Claude, idle_timeout: Duration) -> (Lab, RunningCore, Client) {
+    async fn with(claude: Claude, policy: Policy) -> (Lab, RunningCore, Client) {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join("app");
         std::fs::create_dir_all(&folder).unwrap();
@@ -413,7 +421,7 @@ impl Lab {
             titler: Arc::new(SlowTitler(titler)),
             claude,
             gh: FakeGh::new(),
-            idle_timeout,
+            policy,
             folder,
             project: ProjectId(String::new()),
             session: SessionId(String::new()),
@@ -476,7 +484,7 @@ impl Lab {
         config.host = Some(self.host.clone());
         config.gh = self.gh.clone();
         config.titler = self.titler.clone();
-        config.policy.idle_timeout = self.idle_timeout;
+        config.policy = self.policy.clone();
         match &self.claude {
             Claude::Scripted(driver) => config.drivers.register(driver.clone()),
             Claude::Fake(install) => config.drivers.register(Arc::new(ClaudeDriver {
@@ -1138,7 +1146,11 @@ async fn freeze_saves_a_cut_off_turn_and_ends_the_agent() {
 
 #[tokio::test]
 async fn freeze_reports_an_agent_that_does_not_exit() {
-    let (lab, mut script, running, mut client) = Lab::scripted().await;
+    let policy = Policy {
+        earlier_timeout: Duration::from_millis(500),
+        ..Policy::default()
+    };
+    let (lab, mut script, running, mut client) = Lab::scripted_with(policy).await;
     client.send(&lab.thread, "Take your time").await;
     let mut agent = script.agent().await;
     agent.turn_starts().await;
@@ -1172,6 +1184,34 @@ async fn freeze_reports_an_agent_that_does_not_exit() {
         })
         .await
         .unwrap();
+    let next = script.agent().await;
+    assert!(next.spec.continue_interrupted);
+    next.obey();
+    lab.put(&running, moving()).await;
+    lab.freeze(&running).await.unwrap();
+    running.stop(Stop::Quit).await;
+}
+
+/// On a busy PC a killed process can take many seconds to end.
+#[tokio::test]
+async fn a_chat_carries_on_once_an_agent_that_ends_late_is_gone() {
+    let (lab, mut script, running, mut client) = Lab::scripted().await;
+    client.send(&lab.thread, "Take your time").await;
+    let mut agent = script.agent().await;
+    agent.turn_starts().await;
+    lab.put(&running, moving()).await;
+    let freezing = lab.freezing(&running);
+    agent.until_input(|input| *input == Input::Kill).await;
+    freezing.await.unwrap().unwrap_err();
+
+    lab.put(&running, SessionPlace::Here).await;
+    // Opening the chat starts it again.
+    tokio::join!(client.open(&lab.thread), async {
+        // Longer than a chat waits for the agent it kills itself.
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        script.no_new_agent();
+        agent.exits().await;
+    });
     let next = script.agent().await;
     assert!(next.spec.continue_interrupted);
     next.obey();
@@ -1220,7 +1260,7 @@ async fn a_session_locked_while_a_start_is_prepared_starts_no_agent() {
         looking: looking.clone(),
         found: found.clone(),
     };
-    let (lab, running, mut client) = Lab::with(claude, Duration::from_secs(1800)).await;
+    let (lab, running, mut client) = Lab::with(claude, Policy::default()).await;
     let thread = lab.thread.clone();
     let warming = tokio::spawn(async move {
         client
@@ -1242,8 +1282,7 @@ async fn a_session_locked_while_a_start_is_prepared_starts_no_agent() {
 /// An idle agent that was let go has a few seconds to leave, with no chat holding it.
 #[tokio::test]
 async fn freeze_waits_for_an_agent_let_go_before_it() {
-    let (lab, mut script, running, mut client) =
-        Lab::scripted_with(Duration::from_millis(50)).await;
+    let (lab, mut script, running, mut client) = Lab::scripted_with(idle_for(50)).await;
     client
         .call::<ThreadPrewarm>(ThreadPrewarmParams {
             thread_id: lab.thread.clone(),
@@ -1984,7 +2023,7 @@ async fn freeze_waits_for_the_agent_of_a_chat_whose_task_broke() {
     let install = find_claude(Some(fake_claude())).await.unwrap();
     let panics = Arc::new(AtomicBool::new(false));
     let claude = Claude::Breaking(install, panics.clone());
-    let (lab, running, mut client) = Lab::with(claude, Duration::from_secs(1800)).await;
+    let (lab, running, mut client) = Lab::with(claude, Policy::default()).await;
     client.send(&lab.thread, "count to 500 slowly").await;
     client
         .chat_until(&lab.thread, "the count shows", |chat| {
@@ -2014,8 +2053,7 @@ async fn freeze_gives_up_while_the_host_cannot_be_reached_again() {
 
 #[tokio::test]
 async fn a_chat_starts_no_agent_beside_one_it_let_go_of() {
-    let (lab, mut script, running, mut client) =
-        Lab::scripted_with(Duration::from_millis(50)).await;
+    let (lab, mut script, running, mut client) = Lab::scripted_with(idle_for(50)).await;
     client
         .call::<ThreadPrewarm>(ThreadPrewarmParams {
             thread_id: lab.thread.clone(),
@@ -2044,7 +2082,7 @@ async fn caught_by_the_lock() -> (Lab, Script, RunningCore, ItemId) {
         looking: looking.clone(),
         found: found.clone(),
     };
-    let (lab, running, mut client) = Lab::with(claude, Duration::from_secs(1800)).await;
+    let (lab, running, mut client) = Lab::with(claude, Policy::default()).await;
     let thread = lab.thread.clone();
     let sending = tokio::spawn(async move { client.send(&thread, "Fix the crash").await });
     looking.acquire().await.unwrap().forget();

@@ -299,23 +299,23 @@ async fn only_locks_left_behind_are_cleared() {
     assert!(pc.join(".git/index.lock").exists());
 }
 
-/// Runs the work until this long after it locked the index, then drops it.
-async fn cut_short(work: impl Future, lock: &Path, after: u64) {
-    let locked = async {
-        while !lock.exists() {
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+/// Drops the work this many moments after it locked the index; `false` when it ended before.
+async fn cut_short<T>(work: impl Future<Output = T>, lock: &Path, mut after: u32) -> bool {
+    let lock = lock.to_path_buf();
+    let here = move |_| {
+        if !lock.exists() {
+            return false;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(after)).await;
+        after = after.wrapping_sub(1);
+        after == u32::MAX
     };
-    tokio::select! {
-        _ = work => {}
-        () = locked => {}
-    }
+    cut_off(here, work).await.is_none()
 }
 
 #[tokio::test]
 async fn a_landing_and_an_undo_dropped_half_way_leave_no_lock_and_are_undone() {
-    for (round, after) in [0, 250, 700, 1500].into_iter().enumerate() {
+    let mut undos_cut = 0;
+    for (round, after) in [0, 4, 8, 12].into_iter().enumerate() {
         let devices = Devices::set(LINE_ENDS[round % 2]);
         let session = devices.worktree("topic");
         write(&session, "here.txt", "here\n");
@@ -334,10 +334,10 @@ async fn a_landing_and_an_undo_dropped_half_way_leave_no_lock_and_are_undone() {
         let landing = owner::land_while(&devices, &work, &devices.pc, place, |undo| {
             record = Some(undo.clone());
         });
-        cut_short(landing, &lock, after).await;
+        assert!(cut_short(landing, &lock, after).await, "{after}");
         assert!(!lock.exists(), "landing, {after}");
         let record = record.unwrap();
-        cut_short(undo(&record), &lock, after).await;
+        undos_cut += u32::from(cut_short(undo(&record), &lock, after).await);
         assert!(!lock.exists(), "undo, {after}");
         assert_eq!(undo(&record).await.unwrap(), Undone::default(), "{after}");
         assert_eq!(state(), before, "{after}");
@@ -345,4 +345,5 @@ async fn a_landing_and_an_undo_dropped_half_way_leave_no_lock_and_are_undone() {
         let ours = ours.filter(|it| it.file_name().to_string_lossy().contains("feresa"));
         assert_eq!(ours.count(), 0, "{after}");
     }
+    assert!(undos_cut > 1, "{undos_cut}");
 }

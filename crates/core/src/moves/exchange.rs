@@ -6,7 +6,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 use std::time::Duration;
 
-use crate::meanwhile::{Moment, reached};
+use crate::meanwhile::{Moment, reached, reached_blocking};
 
 /// A virus scanner or an indexer opens a file for a moment after it is written.
 const ATTEMPTS: u32 = 10;
@@ -23,7 +23,7 @@ pub(super) async fn patiently(
             return done;
         }
         tokio::time::sleep(RETRY_PAUSE).await;
-        reached(Moment::Retry);
+        reached(Moment::Retry).await;
     }
     unreachable!("the last attempt is always done")
 }
@@ -38,7 +38,7 @@ pub(super) fn patiently_blocking(
             return done;
         }
         std::thread::sleep(RETRY_PAUSE);
-        reached(Moment::Retry);
+        reached_blocking(Moment::Retry);
     }
     unreachable!("the last attempt is always done")
 }

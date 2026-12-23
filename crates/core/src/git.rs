@@ -161,7 +161,7 @@ pub(crate) async fn output_with(
     args: &[&str],
     extra: &Extra<'_>,
 ) -> anyhow::Result<Output> {
-    reached(Moment::Git);
+    reached(Moment::Git).await;
     let mut command = command(folder, args);
     command.envs(extra.env.iter().copied());
     if !extra.stdin.is_empty() {

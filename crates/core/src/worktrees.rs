@@ -1115,7 +1115,7 @@ pub(crate) async fn move_aside(folder: &Path) -> Option<PathBuf> {
             }
             Err(_) => {
                 tokio::time::sleep(RETRY_PAUSE).await;
-                reached(Moment::Retry);
+                reached(Moment::Retry).await;
             }
         }
     }

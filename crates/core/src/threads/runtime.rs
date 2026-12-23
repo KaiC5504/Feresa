@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use feresa_agents::claude::map::newest_of_family;
@@ -1507,9 +1508,19 @@ impl ThreadTask {
             self.core.threads.registry.agents.end(&self.id).await;
             self.core.end_left(&Owner::Chat(self.id.clone())).await
         };
-        tokio::time::timeout(KILL_WAIT, ended)
-            .await
-            .unwrap_or(false)
+        let mut ended = std::pin::pin!(ended);
+        let until = Instant::now() + self.core.config.policy.earlier_timeout;
+        loop {
+            let look_again = until.min(Instant::now() + KILL_WAIT);
+            if let Ok(ended) = tokio::time::timeout_at(look_again, &mut ended).await {
+                return ended;
+            }
+            // A stopping core waits for its chats only for so long.
+            let stopping = self.core.threads.registry.stopping.load(Ordering::SeqCst);
+            if stopping || look_again == until {
+                return false;
+            }
+        }
     }
 
     /// Holds the start while Claude Code is checked or updated, so the chat starts on the newest

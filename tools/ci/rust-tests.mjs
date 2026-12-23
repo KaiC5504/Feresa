@@ -128,10 +128,12 @@ function ownersOf(target) {
 
 /** A shard missing from the workflow, or a claimed test that was renamed, would go unrun. */
 function checkWorkflow() {
-  const workflow = readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
-  const listed = /rust-shards: \[(.*)\]/.exec(workflow)?.[1].split(",").map((s) => s.trim()) ?? [];
-  const missing = Object.keys(SHARDS).filter((s) => !listed.includes(s));
-  if (missing.length) fail(`ci.yml does not run ${missing.join(", ")}`);
+  for (const file of ["ci.yml", "nightly.yml"]) {
+    const workflow = readFileSync(new URL(`../../.github/workflows/${file}`, import.meta.url), "utf8");
+    const listed = /rust-shards: \[(.*)\]/.exec(workflow)?.[1].split(",").map((s) => s.trim()) ?? [];
+    const missing = Object.keys(SHARDS).filter((s) => !listed.includes(s));
+    if (missing.length) fail(`${file} does not run ${missing.join(", ")}`);
+  }
   for (const claim of Object.values(SHARDS).flatMap((s) => s.claims)) {
     const [pkg, target] = claim.split(":");
     if (claim !== "*" && !targets.some((t) => t.pkg === pkg && (target === "*" || t.name === target))) {
