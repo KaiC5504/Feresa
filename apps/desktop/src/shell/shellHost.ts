@@ -1,4 +1,5 @@
 import type { BrowserShell } from "../browser/shell";
+import type { SimulatorShell } from "../simulator/shell";
 import type {
   CoreEndpoint,
   DiskListing,
@@ -73,11 +74,27 @@ export function createShellBrowser(bridge: Bridge): BrowserShell {
   };
 }
 
+function createShellSimulators(bridge: Bridge): SimulatorShell {
+  const command = commandsOf(bridge);
+  return {
+    list: () => command("simulator_list"),
+    show: (udid) => command("simulator_show", { udid }),
+    rest: (udid) => command("simulator_rest", { udid }),
+    leave: (udid) => command("simulator_leave", { udid }),
+    shut: (udid) => command("simulator_shut", { udid }),
+    order: (udid, order) => command("simulator_order", { udid, order }),
+    save: (udid, name) => command("simulator_save", { udid, name }),
+    onState: (handler) => bridge.listen("feresa://simulator/state", handler),
+    onPart: (handler) => bridge.listen("feresa://simulator/part", handler),
+  };
+}
+
 export function createShellHost(bridge: Bridge): Host {
   const command = commandsOf(bridge);
   return {
     window: bridge.window,
     browser: createShellBrowser(bridge),
+    simulators: createShellSimulators(bridge),
     coreEndpoint: () => bridge.invoke<CoreEndpoint>("core_endpoint"),
     openExternal: (url) => bridge.invoke<void>("open_external", { url }),
     hidesPointerWhileTyping: () => bridge.invoke<boolean>("hides_pointer_while_typing"),

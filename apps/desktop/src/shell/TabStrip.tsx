@@ -1,7 +1,7 @@
 import { createMemo, For, Show } from "solid-js";
 import { ClaudeMark } from "../chat/ClaudeMark";
 import type { DeviceKind } from "../protocol/DeviceKind";
-import { Icon } from "../ui/Icon";
+import { Icon, type IconName } from "../ui/Icon";
 import { StatusMark } from "../ui/StatusMark";
 import "./TabStrip.css";
 
@@ -20,6 +20,7 @@ export function TabStrip(props: {
     device?: DeviceKind;
     /** A web page, with its site's icon once that is known. */
     page?: { icon?: string };
+    icon?: IconName;
   }[];
   selected?: string;
   onSelect(id: string): void;
@@ -72,7 +73,10 @@ export function TabStrip(props: {
                     props.onMenu(id, fromKey ? { x: box.left, y: box.bottom + 4 } : { x: event.clientX, y: event.clientY });
                   }}
                 >
-                  <Show when={tabOf(id)?.claude}>
+                  <Show
+                    when={tabOf(id)?.claude}
+                    fallback={<Show when={tabOf(id)?.icon}>{(icon) => <Icon name={icon()} />}</Show>}
+                  >
                     <ClaudeMark />
                   </Show>
                   <Show

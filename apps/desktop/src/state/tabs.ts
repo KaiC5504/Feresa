@@ -6,6 +6,8 @@ export type TabRef =
   | { kind: "chat"; id: string }
   | { kind: "terminal"; id: string }
   | { kind: "page"; id: string }
+  /** The session's own, whichever simulator is in it. */
+  | { kind: "simulator"; id: string }
   | { kind: "diff"; path: string };
 
 export function tabKey(tab: TabRef): string {
@@ -17,7 +19,7 @@ export function parseTabKey(key: string): TabRef | undefined {
   const kind = key.slice(0, colon);
   const rest = key.slice(colon + 1);
   if (colon < 0 || rest === "") return undefined;
-  if (kind === "chat" || kind === "terminal" || kind === "page") return { kind, id: rest };
+  if (kind === "chat" || kind === "terminal" || kind === "page" || kind === "simulator") return { kind, id: rest };
   if (kind === "diff") return { kind, path: rest };
   return undefined;
 }
@@ -31,8 +33,11 @@ export const sameTab = (a: TabRef | undefined, b: TabRef | undefined) =>
  */
 export type PageEntry = { id: string; url: string; title: string; after?: string };
 
-/** One session's tabs as remembered: the front tab's key, the closed chats' keys, the open diffs' paths and the pages. */
-export type TabEntry = { front?: string; closed: string[]; diffs: string[]; pages: PageEntry[] };
+/**
+ * One session's tabs as remembered: the front tab's key, the closed chats' keys, the open diffs' paths, the pages, and
+ * whether it has a Simulator tab.
+ */
+export type TabEntry = { front?: string; closed: string[]; diffs: string[]; pages: PageEntry[]; simulator?: boolean };
 type TabMemory = Record<string, TabEntry>;
 
 const TABS_KEY = "feresa.tabs";
@@ -72,18 +77,22 @@ export function readTabMemory(): TabMemory {
   const memory: TabMemory = {};
   for (const [sessionId, entry] of Object.entries(saved)) {
     if (entry === null || typeof entry !== "object") continue;
-    const { front, closed, diffs, pages } = entry as Record<string, unknown>;
+    const { front, closed, diffs, pages, simulator } = entry as Record<string, unknown>;
     if (!Array.isArray(closed) || !closed.every(isText)) continue;
     const paths = Array.isArray(diffs) ? diffs.filter(isText) : [];
     const kept = Array.isArray(pages) ? pages.map(asPage).filter((page) => page !== undefined) : [];
     memory[sessionId] = { closed: closed.map(asKey), diffs: paths, pages: kept };
     if (isText(front)) memory[sessionId].front = asKey(front);
+    if (simulator === true) memory[sessionId].simulator = true;
   }
   return memory;
 }
 
-/** Chats and terminals by when they were made, then diffs in the order they were opened, each with the pages behind it. */
-export function orderTabs(chats: Thread[], terminals: Terminal[], entry: TabEntry | undefined): TabRef[] {
+/**
+ * Chats and terminals by when they were made, then diffs in the order they were opened, then the simulator, each with
+ * the pages behind it.
+ */
+export function orderTabs(sessionId: string, chats: Thread[], terminals: Terminal[], entry: TabEntry | undefined): TabRef[] {
   const closed = new Set(entry?.closed ?? []);
   const pages = entry?.pages ?? [];
   const made: { ref: TabRef; at: number }[] = [
@@ -104,7 +113,9 @@ export function orderTabs(chats: Thread[], terminals: Terminal[], entry: TabEntr
   };
 
   placeBehind(undefined);
-  for (const ref of [...made.map((m) => m.ref), ...(entry?.diffs ?? []).map((path): TabRef => ({ kind: "diff", path }))]) {
+  const diffs = (entry?.diffs ?? []).map((path): TabRef => ({ kind: "diff", path }));
+  const simulator: TabRef[] = entry?.simulator ? [{ kind: "simulator", id: sessionId }] : [];
+  for (const ref of [...made.map((m) => m.ref), ...diffs, ...simulator]) {
     // A closed chat still holds the place of the pages behind it.
     if (!closed.has(tabKey(ref))) order.push(ref);
     placeBehind(tabKey(ref));
@@ -159,7 +170,7 @@ export function createTabMemory() {
     setFront(sessionId: string, front: TabRef | undefined) {
       remember(sessionId, (entry) => ({ ...entry, front: front === undefined ? undefined : tabKey(front) }));
     },
-    /** Puts `tab` in front, reopening it if it is a closed chat or adding it if it is a new diff. */
+    /** Puts `tab` in front, reopening it if it is a closed chat or adding it if it is a new diff or simulator. */
     show(sessionId: string, tab: TabRef) {
       const key = tabKey(tab);
       remember(sessionId, (entry) => ({
@@ -167,6 +178,7 @@ export function createTabMemory() {
         front: key,
         closed: entry.closed.filter((k) => k !== key),
         diffs: tab.kind === "diff" && !entry.diffs.includes(tab.path) ? [...entry.diffs, tab.path] : entry.diffs,
+        simulator: entry.simulator || tab.kind === "simulator" || undefined,
       }));
     },
     /** `front` takes the front; `before` is the tab just before `tab` in the strip. */
@@ -177,6 +189,7 @@ export function createTabMemory() {
         closed: tab.kind === "chat" ? [...entry.closed.filter((k) => k !== key), key] : entry.closed,
         diffs: tab.kind === "diff" ? entry.diffs.filter((p) => p !== tab.path) : entry.diffs,
         pages: pagesWithout(entry.pages, tab, before),
+        simulator: (entry.simulator && tab.kind !== "simulator") || undefined,
       }));
     },
     page(id: string): (PageEntry & { sessionId: string }) | undefined {

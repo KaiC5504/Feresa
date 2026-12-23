@@ -50,7 +50,7 @@ describe("tabs", () => {
   });
 
   it("chats_and_terminals_are_ordered_by_creation_then_diffs", () => {
-    const tabs = orderTabs([chat("c1", 10), chat("c2", 30), chat("gone", 5)], [terminal("x", 20), terminal("y", 40)], {
+    const tabs = orderTabs("s", [chat("c1", 10), chat("c2", 30), chat("gone", 5)], [terminal("x", 20), terminal("y", 40)], {
       closed: ["chat:gone"],
       diffs: ["b.ts", "a.ts"],
       pages: [],
@@ -76,7 +76,7 @@ describe("tabs", () => {
     const memory = createTabMemory();
     memory.show("s", { kind: "diff", path: "a.ts" });
     for (const each of pages) memory.addPage("s", each, each.id === "p3");
-    const strip = (chats = [chat("c1", 10), chat("c2", 30)]) => orderTabs(chats, [], readTabMemory().s).map(tabKey);
+    const strip = (chats = [chat("c1", 10), chat("c2", 30)]) => orderTabs("s", chats, [], readTabMemory().s).map(tabKey);
 
     const [p1, p2, p3, p4] = pages;
     expect(readTabMemory().s).toEqual({ front: "page:p3", closed: [], diffs: ["a.ts"], pages: [p1, p4, p2, p3] });
@@ -94,7 +94,7 @@ describe("tabs", () => {
     // Behind a tab that is gone they come last, and pages behind each other are still all there.
     expect(strip([chat("c2", 30)])).toEqual(["chat:c2", "page:p2", "page:p3", "page:p4"]);
     const ring = { closed: [], diffs: [], pages: [page("a", "page:b"), page("b", "page:a")] };
-    expect(orderTabs([chat("c1", 10)], [], ring).map(tabKey)).toEqual(["chat:c1", "page:a", "page:b"]);
+    expect(orderTabs("s", [chat("c1", 10)], [], ring).map(tabKey)).toEqual(["chat:c1", "page:a", "page:b"]);
   });
 
   it("a_page_opened_from_a_tab_stands_right_after_it", () => {
@@ -103,7 +103,7 @@ describe("tabs", () => {
     memory.addPage("s", page("b", "page:a"), true);
     memory.addPage("s", page("c", "page:b"), true);
     memory.addPage("s", page("pop", "page:a"), true);
-    const strip = () => orderTabs([chat("c1", 10)], [], memory.entry("s")).map(tabKey);
+    const strip = () => orderTabs("s", [chat("c1", 10)], [], memory.entry("s")).map(tabKey);
     expect(strip()).toEqual(["chat:c1", "page:a", "page:pop", "page:b", "page:c"]);
     memory.hide("s", { kind: "page", id: "a" }, undefined, { kind: "chat", id: "c1" });
     expect(strip()).toEqual(["chat:c1", "page:pop", "page:b", "page:c"]);
@@ -111,7 +111,7 @@ describe("tabs", () => {
 
   it("pages_opened_behind_keep_their_order_and_one_in_front_goes_right_after_its_opener", () => {
     const memory = createTabMemory();
-    const strip = () => orderTabs([chat("c1", 10)], [], memory.entry("s")).map(tabKey);
+    const strip = () => orderTabs("s", [chat("c1", 10)], [], memory.entry("s")).map(tabKey);
     memory.addPage("s", page("a", "chat:c1"), true);
     memory.addPage("s", page("next", "page:a"), true);
     for (const id of ["one", "two"]) memory.addPage("s", page(id, "page:a"), false);
@@ -155,7 +155,7 @@ describe("tabs", () => {
   it("memory_from_before_pages_still_reads", () => {
     localStorage.setItem("feresa.tabs", JSON.stringify({ s: { front: "chat:t2", closed: [], diffs: ["a.ts"] } }));
     expect(readTabMemory()).toEqual({ s: { front: "chat:t2", closed: [], diffs: ["a.ts"], pages: [] } });
-    expect(orderTabs([chat("t2", 1)], [], readTabMemory().s).map(tabKey)).toEqual(["chat:t2", "diff:a.ts"]);
+    expect(orderTabs("s", [chat("t2", 1)], [], readTabMemory().s).map(tabKey)).toEqual(["chat:t2", "diff:a.ts"]);
   });
 
   it("a_damaged_page_entry_is_dropped_alone", () => {
@@ -169,5 +169,19 @@ describe("tabs", () => {
       s: { ...saved, pages: [page("p1", "chat:t2")] },
       t: { closed: [], diffs: [], pages: [] },
     });
+  });
+});
+
+describe("the Simulator tab", () => {
+  it("stands_after_the_diffs_is_remembered_and_goes_when_closed", () => {
+    localStorage.clear();
+    const memory = createTabMemory();
+    memory.show("s", { kind: "diff", path: "a.ts" });
+    memory.show("s", { kind: "simulator", id: "s" });
+    const strip = () => orderTabs("s", [chat("c1", 10)], [], readTabMemory().s).map(tabKey);
+    expect(strip()).toEqual(["chat:c1", "diff:a.ts", "simulator:s"]);
+    expect(readTabMemory().s?.front).toBe("simulator:s");
+    memory.hide("s", { kind: "simulator", id: "s" }, undefined, undefined);
+    expect(strip()).toEqual(["chat:c1", "diff:a.ts"]);
   });
 });

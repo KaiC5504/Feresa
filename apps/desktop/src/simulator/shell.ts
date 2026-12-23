@@ -1,0 +1,53 @@
+/** One of the Mac's simulators. */
+export type Simulator = {
+  udid: string;
+  name: string;
+  /** Such as "iOS 27.2". */
+  system: string;
+  pad: boolean;
+  /** Running already, whoever started it. */
+  on: boolean;
+};
+
+/** What a start is at. The Mac makes Feresa's program for it on the first one. */
+export type SimulatorStep = "reaching" | "making" | "starting";
+
+export type SimulatorState =
+  | { udid: string; state: "starting"; step: SimulatorStep }
+  | { udid: string; state: "running" }
+  /** `why` is there when nobody asked for it. */
+  | { udid: string; state: "off"; why?: string };
+
+/** `config` is an avcC record, which comes before a key frame; both kinds of frame are in AVCC form. */
+export type SimulatorPart = {
+  udid: string;
+  kind: "size" | "config" | "key" | "delta";
+  data: Uint8Array;
+};
+
+/** Places are parts of the upright screen, from its top left corner. */
+export type SimulatorOrder =
+  | { do: "touch"; phase: "down" | "move" | "up"; x: number; y: number; edge?: number }
+  /** A key by its number on a USB keyboard. */
+  | { do: "key"; usage: number; down: boolean }
+  | { do: "button"; button: number; down: boolean }
+  /** A `UIDeviceOrientation`. */
+  | { do: "turn"; to: number };
+
+/** The iOS simulators of the Mac at `ssh mac`. */
+export interface SimulatorShell {
+  list(): Promise<Simulator[]>;
+  /** Shows its screen, starting it when it is off; what comes of that is told by `onState`. */
+  show(udid: string): Promise<void>;
+  /** Out of view: it runs on for a while, without its picture being sent. */
+  rest(udid: string): Promise<void>;
+  /** Shuts it down if Feresa started it. */
+  leave(udid: string): Promise<void>;
+  /** Shuts it down, whoever started it. */
+  shut(udid: string): Promise<void>;
+  order(udid: string, order: SimulatorOrder): Promise<void>;
+  /** A full-size picture of the screen in the Downloads folder; answers the file's name. */
+  save(udid: string, name: string): Promise<string>;
+  onState(handler: (state: SimulatorState) => void): () => void;
+  onPart(handler: (part: SimulatorPart) => void): () => void;
+}

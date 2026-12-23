@@ -1,0 +1,281 @@
+.sim-tab {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.sim-stage {
+  --rail-w: 42px;
+  --gap: 26px;
+  --bezel: 10px;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  container-type: size;
+}
+
+/* `--a` is the upright screen's width over its height. */
+.sim-row {
+  --room-h: calc(100cqh - 56px);
+  --room-w: calc(100cqw - var(--rail-w) - var(--gap) - 60px);
+  --w: min(var(--room-w), var(--room-h) * var(--a));
+  --h: calc(var(--w) / var(--a));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--gap);
+  height: 100%;
+}
+
+.sim-row.is-turned {
+  --h: min(var(--room-w), var(--room-h) / var(--a));
+  --w: calc(var(--h) * var(--a));
+}
+
+/* What the phone takes up as it stands; the phone itself turns inside it. */
+.sim-room {
+  position: relative;
+  flex: none;
+  width: var(--w);
+  height: var(--h);
+}
+
+.is-turned > .sim-room {
+  width: var(--h);
+  height: var(--w);
+}
+
+.sim-phone {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: var(--w);
+  height: var(--h);
+  border-radius: calc(var(--w) * var(--round));
+  background: #000;
+  box-shadow:
+    0 0 0 var(--bezel) #0a0a0a,
+    0 0 0 calc(var(--bezel) + 1.5px) #4a4a4a,
+    0 24px 44px -14px #000;
+  outline: none;
+  translate: -50% -50%;
+}
+
+.is-turned .sim-phone {
+  rotate: -90deg;
+}
+
+.sim-phone:focus-visible {
+  box-shadow:
+    0 0 0 var(--bezel) #0a0a0a,
+    0 0 0 calc(var(--bezel) + 1.5px) #7a7a7a,
+    0 24px 44px -14px #000;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .sim-phone {
+    transition: rotate 420ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+}
+
+.sim-phone > canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  touch-action: none;
+}
+
+.sim-starting {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 20px;
+  border-radius: inherit;
+  background: #000;
+  color: var(--text-2);
+  text-align: center;
+  text-wrap: balance;
+}
+
+.sim-rail {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 2px;
+  width: var(--rail-w);
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-pill);
+  background: var(--surface);
+}
+
+.sim-rail > hr {
+  width: 16px;
+  margin: 3px auto;
+  border: 0;
+  border-top: 1px solid var(--line-2);
+}
+
+.sim-tool {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--r-pill);
+  color: var(--text-2);
+}
+
+.sim-tool:hover:enabled {
+  background: var(--tone);
+  color: var(--text);
+}
+
+.sim-tool:disabled {
+  opacity: 0.4;
+}
+
+.sim-pick {
+  flex: 1;
+  min-width: 0;
+  padding: 0 28px 28px;
+  overflow: auto;
+}
+
+.sim-pick-column {
+  display: grid;
+  gap: 26px;
+  max-width: 760px;
+  margin: 0 auto;
+  padding-top: 26px;
+}
+
+.sim-ended {
+  padding: 10px 14px;
+  border-radius: var(--r-row);
+  background: var(--tone);
+  color: var(--text-2);
+}
+
+.sim-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.sim-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  text-align: left;
+}
+
+.sim-card:hover {
+  border-color: var(--line-2);
+}
+
+.sim-card-picture {
+  display: grid;
+  place-items: center;
+  height: 190px;
+  overflow: hidden;
+  background: var(--raised);
+  color: var(--text-3);
+}
+
+.sim-card-picture > img {
+  align-self: start;
+  width: 130px;
+  margin-top: 20px;
+  border-radius: 17px;
+  box-shadow: 0 0 0 1px var(--line-2);
+}
+
+.sim-card-picture > .icon {
+  scale: 2;
+}
+
+.sim-card-name,
+.sim-card-when {
+  padding: 10px 14px 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sim-card-when {
+  padding: 0 14px 11px;
+  color: var(--text-3);
+}
+
+.sim-line {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 38px;
+  padding: 5px 10px;
+  border-radius: var(--r-row);
+  text-align: left;
+}
+
+.sim-line:hover {
+  background: var(--tone);
+}
+
+.sim-line:focus-visible {
+  outline-offset: -2px;
+}
+
+.sim-line > .icon {
+  color: var(--text-2);
+}
+
+.sim-line-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sim-line-system,
+.sim-line-on,
+.sim-none {
+  flex: none;
+  color: var(--text-3);
+}
+
+.sim-line-on {
+  margin-left: auto;
+}
+
+.sim-none,
+.sim-problem {
+  padding: 5px 10px;
+}
+
+.sim-problem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  color: var(--text-2);
+}
+
+.sim-looking {
+  display: grid;
+  gap: 22px;
+  padding: 12px 10px;
+}

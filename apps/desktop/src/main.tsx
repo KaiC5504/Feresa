@@ -43,6 +43,7 @@ const app = () => (
       shell={host}
       updates={host}
       browser={browser}
+      simulators={host?.simulators}
     />
   </ConnectionContext.Provider>
 );

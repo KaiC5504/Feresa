@@ -3,6 +3,7 @@ import type { Connection } from "../client/connection";
 import type { createNotice } from "../flows/Notice";
 import type { ImageInput } from "../protocol/ImageInput";
 import type { AppState } from "../state/app";
+import { parseTabKey } from "../state/tabs";
 import type { Pages } from "./pages";
 import type { BrowserShell } from "./shell";
 import { plain, shownAddress } from "./site";
@@ -115,7 +116,8 @@ export function createSending(
 
   /** Where it goes: the open chat the owner was in last, or the session's first. */
   function chatOf(page: string) {
-    const session = state.page(page)?.sessionId;
+    const tab = parseTabKey(page);
+    const session = tab?.kind === "simulator" ? tab.id : state.page(page)?.sessionId;
     if (session === undefined) return undefined;
     const chats = state.tabs().flatMap((tab) => (tab.kind === "chat" ? [tab.id] : []));
     const id = chats.find((chat) => chat === lastChats.get(session)) ?? chats[0];
@@ -181,6 +183,8 @@ export function createSending(
     setWords: (page: string, text: string) => setWords((all) => ({ ...all, [page]: text })),
     sending,
     chatOf,
+    /** Takes something from a Simulator tab, which stands under its tab's key here. */
+    offer: hold,
     drop(page: string) {
       hold(page);
       pages.focusFront();
