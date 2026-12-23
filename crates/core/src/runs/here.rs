@@ -220,7 +220,7 @@ fn answer(ask: u32, what: What, follower: Option<&Follower>) -> Said {
     match what {
         What::Stop(id) => Said::Stopped {
             ask,
-            went: follower.and_then(|it| it.stop(id)),
+            went: follower.and_then(|it| it.stop(&id)),
         },
         What::List | What::StopAll => {
             let unknown = || Programs {

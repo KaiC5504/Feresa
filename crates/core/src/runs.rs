@@ -151,14 +151,14 @@ struct Wanted {
     what: What,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum What {
     List,
     /// All of the command ends.
     StopAll,
-    /// The one with this process id, and what it started.
-    Stop(u32),
+    /// The one the list gave this id, and what it started.
+    Stop(String),
 }
 
 mod as_base64 {

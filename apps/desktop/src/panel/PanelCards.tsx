@@ -151,16 +151,23 @@ function RunningCard(props: { store: ThreadStore }) {
   const threadId = () => props.store.thread()?.id;
   const programs = createPrograms(conn, threadId);
   const [now, setNow] = createSignal(Date.now());
-  /** What a stop did not end, by the program's id. */
-  const [left, setLeft] = createSignal<ReadonlyMap<string, ProgramLeft>>(new Map());
-  const groups = createMemo(() => runningGroups(props.store.meta().background_tasks, now()));
+  /** What a stop did not end, by its process id. */
+  const [left, setLeft] = createSignal<ReadonlyMap<number, ProgramLeft>>(new Map());
+  /** Tasks whose programs are being ended, which still run whatever the agent says of the task. */
+  const [stoppingTasks, setStoppingTasks] = createSignal<ReadonlySet<string>>(new Set());
+  const tasks = () =>
+    props.store
+      .meta()
+      .background_tasks?.map((task) => (stoppingTasks().has(task.id) ? { ...task, ended: undefined } : task));
+  const groups = createMemo(() => runningGroups(tasks(), now()));
+  const leftOf = ({ pid }: Program) => (pid === undefined ? undefined : left().get(pid));
   const seen = new Set<string>();
   const stopped = new Set<string>();
   const background = createMemo(() => {
     const all = programs()?.programs;
     const list = backgroundPrograms(all, seen, now());
     // Its command outlived the task that was stopped, so no other row has it.
-    const kept = (all ?? []).filter((p) => p.kind === "command" && p.ended === undefined && left().has(p.id));
+    const kept = (all ?? []).filter((p) => p.kind === "command" && p.ended === undefined && leftOf(p) !== undefined);
     for (const program of list) seen.add(program.id);
     return [...list, ...kept];
   });
@@ -201,21 +208,27 @@ function RunningCard(props: { store: ThreadStore }) {
       throw error;
     }
     if (answer.left.length > 0) stopped.delete(id);
-    const named = answer.left.flatMap((it) => (it.pid === null ? [] : [[String(it.pid), it] as const]));
+    const named = answer.left.flatMap((it) => (it.pid === null ? [] : [[it.pid, it] as const]));
     if (named.length > 0) setLeft((before) => new Map([...before, ...named]));
     return answer.left;
   }
 
   async function stopTask(task: BackgroundTask): Promise<ProgramLeft[]> {
     const program = programOf(task);
-    await props.store.stopTask(task.id);
-    if (program === undefined) return [];
+    if (program === undefined) {
+      await props.store.stopTask(task.id);
+      return [];
+    }
+    setStoppingTasks((before) => new Set([...before, task.id]));
     try {
+      await props.store.stopTask(task.id);
       return await stopProgram(program.id);
     } catch (error) {
       // Claude Code has ended all of it already.
       if (error instanceof RpcFailure && error.code === "not_found") return [];
       throw error;
+    } finally {
+      setStoppingTasks((before) => new Set([...before].filter((id) => id !== task.id)));
     }
   }
 
@@ -274,7 +287,7 @@ function RunningCard(props: { store: ThreadStore }) {
                       ended={endOf(program())}
                       now={now()}
                       program={program()}
-                      left={left().get(id)}
+                      left={leftOf(program())}
                       runs={runs}
                       stop={() => stopProgram(id)}
                     />

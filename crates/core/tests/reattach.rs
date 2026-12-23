@@ -271,7 +271,6 @@ impl Client {
         }
     }
 
-    /// The lab's one session, as the core lists it.
     /// Another session of the same project.
     async fn session_of_its_own(&mut self) -> SessionId {
         let params = SessionCreateParams {
@@ -284,6 +283,7 @@ impl Client {
         self.call::<SessionCreate>(params).await.unwrap().id
     }
 
+    /// The lab's one session, as the core lists it.
     async fn session(&mut self) -> Session {
         self.call::<SessionList>(SessionListParams { project_id: None })
             .await
@@ -1182,13 +1182,22 @@ async fn a_chats_programs_are_listed_and_stopped_also_after_an_update() {
         running(now, "ping").is_some_and(|it| it.from.as_deref() == Some("Start it"))
     })
     .await;
+    a.send(&lab.thread, "start ping -n 602 127.0.0.1").await;
+    a.programs(&lab.thread, |now| running(now, "start it").is_some())
+        .await;
+    a.until(&mut chat, |s| idle(s) && s.meta.background_tasks.len() == 2)
+        .await;
     lab.hand_over(first).await;
 
     let second = lab.start().await;
     let mut b = Client::connect(&second).await;
-    let now = b
-        .programs(&lab.thread, |now| running(now, "cmd").is_some())
-        .await;
+    let done = |now: &Programs| now.unsure.is_empty() && running(now, "cmd").is_some();
+    let now = b.programs(&lab.thread, done).await;
+    let whole = running(&now, "start it").unwrap();
+    assert_eq!(whole.kind, ProgramKind::Command);
+    assert_eq!(whole.item_id, chat.meta.background_tasks[1].item_id);
+    let stopped = b.stop_program(&lab.thread, &whole.id).await.unwrap();
+    assert!(stopped.ended >= 2, "{stopped:?}");
     let (ping, nested) = (
         running(&now, "ping").unwrap(),
         running(&now, "cmd").unwrap(),

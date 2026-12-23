@@ -265,15 +265,16 @@ async fn send(
                 }
             };
             tokio::select! {
+                // What is asked goes first: output may never stop coming.
                 biased;
-                said = &mut next => break said,
                 Some(asked) = ask => {
                     last_ask += 1;
-                    let wanted = Wanted { ask: last_ask, what: asked.what };
+                    let wanted = Wanted { ask: last_ask, what: asked.what.clone() };
                     let written = timeout(STANDSTILL, frame::write(send, &wanted)).await;
                     written.map_err(std::io::Error::from).flatten().map_err(lost)?;
                     unanswered.insert(last_ask, asked);
                 }
+                said = &mut next => break said,
             }
         };
         match said {

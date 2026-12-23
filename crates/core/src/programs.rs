@@ -14,18 +14,19 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use feresa_agents::driver::HookAsk;
 use feresa_protocol::{
     ChatPrograms, OnPrograms, ProgramId, ProgramStopped, Programs as Listed, RpcError, SessionId,
-    ThreadId,
+    Thread, ThreadId,
 };
 use serde_json::Value;
 
 use crate::Core;
 use crate::commands::Shell;
 use crate::events::{Conn, ConnId};
+use crate::live::Owner;
 use crate::load::{Family, Lent};
-use crate::router::{conflict, internal, not_found};
+use crate::router::{conflict, internal, not_found, unavailable};
 use crate::runs::By;
 use crate::store::threads;
-pub(crate) use follow::Follower;
+pub(crate) use follow::{Earlier, Follower};
 
 #[derive(Default)]
 pub(crate) struct Programs {
@@ -49,8 +50,9 @@ struct Watcher {
 
 impl Programs {
     /// The chat's agent runs as this process from now on.
-    pub fn follow(&self, chat: &ThreadId, session: &SessionId, agent: u32) {
-        let follower = Follower::of(agent);
+    /// `earlier` are the commands it has running already.
+    pub fn follow(&self, chat: &ThreadId, session: &SessionId, agent: u32, earlier: &[Earlier]) {
+        let follower = Follower::of(agent, earlier);
         if follower.is_none() {
             tracing::warn!(thread = %chat.0, "the programs of a chat cannot be followed");
         }
@@ -198,7 +200,20 @@ pub(crate) async fn of_session(core: &Core, chat: &ThreadId) -> Result<Listed, R
     if some_missing {
         all.unsure.extend(cannot_follow().unsure);
     }
+    if being_taken_back(core, &session).await? {
+        all.unsure
+            .push("Feresa was just updated and has not looked at all of this session yet.".into());
+    }
     Ok(all)
+}
+
+/// Whether a chat of the session still runs from before this core started, not followed yet.
+async fn being_taken_back(core: &Core, session: &SessionId) -> Result<bool, RpcError> {
+    let session = session.clone();
+    let chats = core.store.call(move |db| threads::list(db, &session)).await;
+    let chats = chats.map_err(internal)?;
+    let left = |it: &Thread| core.left_running(&Owner::Chat(it.id.clone()));
+    Ok(chats.iter().any(left))
 }
 
 /// Ends one of the session's own programs with all it started.
@@ -218,16 +233,22 @@ pub(crate) async fn stop(
         return stopped;
     }
     let (followers, _) = core.programs.of_session(&session);
+    let not_all = being_taken_back(core, &session).await?;
     let unknown = || {
+        if not_all {
+            return unavailable(
+                "Feresa was just updated and has not looked at all of this session yet. Nothing was stopped; try again.",
+            );
+        }
         not_found(format!(
             "{} is no program of this session that Feresa follows, so nothing was stopped.",
             program.0
         ))
     };
-    let id: u32 = program.0.trim().parse().map_err(|_| unknown())?;
+    let id = program.0.trim().to_owned();
     let end = move || {
-        let its = followers.into_iter().find(|it| it.knows(id))?;
-        Some(its.stop(id))
+        let its = followers.into_iter().find(|it| it.knows(&id))?;
+        Some(its.stop(&id))
     };
     let stopped = tokio::task::spawn_blocking(end).await;
     let stopped = stopped.map_err(|err| internal(err.into()))?;

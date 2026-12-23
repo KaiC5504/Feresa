@@ -8,6 +8,7 @@ import type { BackgroundTask } from "../protocol/BackgroundTask";
 import type { Item } from "../protocol/Item";
 import type { Program } from "../protocol/Program";
 import type { ProgramLeft } from "../protocol/ProgramLeft";
+import type { ProgramStopped } from "../protocol/ProgramStopped";
 import type { ThreadMeta } from "../protocol/ThreadMeta";
 import { PanelCards } from "./PanelCards";
 import { elapsed, ENDED_SHOWN_MS, FADE_MS, runningGroups } from "./running";
@@ -240,7 +241,7 @@ describe("the programs of the running card", () => {
     });
     const made = stubStore(tasks);
     const view = render(() => (
-      <ConnectionContext.Provider value={{ ...conn, ...over }}>
+      <ConnectionContext.Provider value={Object.assign(conn, over)}>
         <PanelCards store={made.store} />
       </ConnectionContext.Provider>
     ));
@@ -330,6 +331,19 @@ describe("the programs of the running card", () => {
     setTasks([]);
     expect(card().getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual(["Background"]);
     card().getByText("Still running: npm run dev (10). It did not end in time.");
+  });
+
+  it("a_task_is_not_called_stopped_before_its_programs_ended", async () => {
+    const { conn, setTasks, card, row } = await show([build], [program(10, { item_id: "call" })]);
+    let end = (_: ProgramStopped) => {};
+    conn.request = (() => new Promise((done) => (end = done))) as typeof conn.request;
+    fireEvent.click(card().getByRole("button", { name: "Stop Serve" }));
+    await settle();
+    setTasks([{ ...build, ended: { outcome: "stopped", at_ms: Date.now() } }]);
+    expect(row("Serve").textContent).toContain("stopping");
+    end({ name: "Serve", ended: 1, left: [] });
+    await settle();
+    expect(row("Serve").textContent).toContain("stopped");
   });
 
   it("a_program_claude_code_ended_itself_is_no_problem", async () => {

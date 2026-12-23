@@ -265,7 +265,7 @@ impl Tasks {
                             };
                             program.ram += it.ram;
                             program.inside.extend(it.inside.into_iter().map(|mut it| {
-                                it.id = ProgramId(format!("{id}/{}", it.pid));
+                                it.id = ProgramId(format!("{id}/{}", it.id.0));
                                 it
                             }));
                         }
@@ -313,7 +313,7 @@ impl Tasks {
         let Some(inside) = inside else {
             return Some(self.stop(&id, by).await);
         };
-        let what = What::Stop(inside.parse().ok()?);
+        let what = What::Stop(inside.to_owned());
         match ask(asks, what, STOPPING).await {
             Some(Said::Stopped { went, .. }) => went.map(Ok),
             _ => Some(Err(unavailable(format!(

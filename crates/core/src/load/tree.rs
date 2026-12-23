@@ -9,7 +9,9 @@ use windows_sys::Wdk::System::Threading::{
     NtQueryInformationProcess, PROCESSINFOCLASS, ProcessBasicInformation,
     ProcessCommandLineInformation,
 };
-use windows_sys::Win32::Foundation::{FILETIME, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{
+    FILETIME, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
@@ -17,8 +19,9 @@ use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_ME
 use windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 use windows_sys::Win32::System::Threading::{
     GetExitCodeProcess, GetPriorityClass, GetProcessTimes, OpenProcess, PROCESS_ACCESS_RIGHTS,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION, PROCESS_TERMINATE,
-    QueryFullProcessImageNameW, SetPriorityClass, TerminateProcess,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION, PROCESS_SYNCHRONIZE,
+    PROCESS_TERMINATE, QueryFullProcessImageNameW, SetPriorityClass, TerminateProcess,
+    WaitForSingleObject,
 };
 
 /// A process for good: its id, which Windows gives out again, and when it started.
@@ -107,7 +110,8 @@ pub(crate) struct Process {
 impl Process {
     /// `None` for one that has ended or that this program may not look at.
     pub fn open(id: u32) -> Option<Process> {
-        let handle = open(id, PROCESS_QUERY_LIMITED_INFORMATION)?;
+        let handle = open(id, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE)
+            .or_else(|| open(id, PROCESS_QUERY_LIMITED_INFORMATION))?;
         let (started, _, cpu) = times(&handle)?;
         Some(Process {
             id,
@@ -125,15 +129,24 @@ impl Process {
         times(&self.handle).map(|(_, _, cpu)| cpu)
     }
 
+    /// Until Windows has closed its files and ports and freed its memory, which for a big one is
+    /// well after its exit time is set.
     pub fn running(&self) -> bool {
-        times(&self.handle).is_some_and(|(_, ended, _)| ended == 0)
+        // SAFETY: the handle is open; a wait of no time only asks.
+        match unsafe { WaitForSingleObject(self.handle.as_raw_handle(), 0) } {
+            WAIT_TIMEOUT => true,
+            WAIT_OBJECT_0 => false,
+            // Not opened with the right to wait for it.
+            _ => times(&self.handle).is_none_or(|(_, ended, _)| ended == 0),
+        }
     }
 
     /// When it ended, as `started` is given.
     pub fn ended(&self) -> Option<u64> {
-        times(&self.handle)
-            .map(|(_, ended, _)| ended)
-            .filter(|&ended| ended != 0)
+        if self.running() {
+            return None;
+        }
+        times(&self.handle).map(|(_, ended, _)| ended)
     }
 
     /// Only of one that has ended.

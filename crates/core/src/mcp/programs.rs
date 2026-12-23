@@ -41,7 +41,7 @@ fn program(it: &Program, at_ms: i64) -> String {
     if it.kind == ProgramKind::Background {
         line += &match &it.from {
             Some(from) => format!(", left in the background by \"{from}\""),
-            None => ", in the background; the command that started it has ended".into(),
+            None => ", in the background; Feresa did not see which command started it".into(),
         };
     }
     match it.ended {
