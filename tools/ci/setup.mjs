@@ -74,7 +74,8 @@ if (job === "web") {
     version,
     ...compilers(),
     JSON.stringify(env),
-    git("ls-tree", "-r", "HEAD", "tools/ci/", ".cargo/"),
+    // Not rust-tests.mjs: cargo itself sees when it is asked for another build.
+    git("ls-tree", "-r", "HEAD", ...["setup", "sources", "toolchain", "trim"].map((it) => `tools/ci/${it}.mjs`), ".cargo/"),
     // How files land on disk, which their git ids say nothing about.
     git("config", "--default", "", "--get", "core.autocrlf"),
   ]);
