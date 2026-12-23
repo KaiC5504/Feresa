@@ -107,6 +107,12 @@ pub fn show_in_place(window: i64, old: i64) -> bool {
     takeover::show_in_place(window as isize, old as isize) == Shown::Front
 }
 
+/// For a program that is ending: it is gone by then, whatever holds it up.
+#[napi]
+pub fn end_within(at_most_ms: u32) {
+    takeover::end_within(Duration::from_millis(at_most_ms.into()));
+}
+
 /// Tells the program this window takes over from that it shows.
 #[napi]
 pub fn signal_ready(pid: u32) {

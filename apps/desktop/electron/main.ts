@@ -21,6 +21,7 @@ const EMPTY = "/empty";
 const PAGE = join(__dirname, "page");
 /** What is still to be saved gets this long when the program ends. */
 const ENDS_WITHIN = 5_000;
+const GONE_WITHIN = 3_000;
 
 const POLICY = [
   "default-src 'self'",
@@ -64,7 +65,10 @@ const claude = new Claude(shell, pages, tools);
 const core = () => native.coreEndpoint(coreExe, afterUpdate);
 
 const commands: Commands = {
-  core_endpoint: core,
+  core_endpoint: () => {
+    if (updates.isLeaving) throw new Error("Feresa is updating.");
+    return core();
+  },
   ...files,
   ...window.commands,
   ...toasts(shell, window),
@@ -110,6 +114,9 @@ async function serve(request: Request): Promise<Response> {
     return new Response(`${basename(path)} is not there.`, { status: 404 });
   }
 }
+
+/** A program that hangs while it ends would keep its data from the next one. */
+app.on("will-quit", () => native.endWithin(GONE_WITHIN));
 
 let ended = false;
 app.on("before-quit", (event) => {

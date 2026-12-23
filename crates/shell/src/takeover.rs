@@ -7,11 +7,13 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::path::Path;
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{HWND, RECT, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, EVENT_MODIFY_STATE, OpenEventW, SetEvent, WaitForMultipleObjects,
+    CreateEventW, EVENT_MODIFY_STATE, GetCurrentProcess, OpenEventW, SetEvent, TerminateProcess,
+    WaitForMultipleObjects,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, GWL_STYLE, GetForegroundWindow, GetWindowLongW, GetWindowPlacement,
@@ -22,6 +24,15 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::update::DESKTOP_EXE;
+
+/// Ends this program after `at_most`, should it still be here: the next window waits for it to go.
+pub fn end_within(at_most: Duration) {
+    thread::spawn(move || {
+        thread::sleep(at_most);
+        // SAFETY: the pseudo handle of this process needs no closing.
+        unsafe { TerminateProcess(GetCurrentProcess(), 0) };
+    });
+}
 
 /// The flag a taking-over window gets, with the pid and window handle of the one it replaces.
 pub const TAKE_OVER: &str = "--take-over";

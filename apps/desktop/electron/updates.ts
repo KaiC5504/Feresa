@@ -68,8 +68,17 @@ export class Updates {
     await native.updatesPredecessorGone();
   }
 
+  /** The next core is for the next window to start: one started here can hold up this program's end. */
+  isLeaving = false;
+
   private async relaunch(takeOver: boolean) {
-    await native.updatesRelaunch(takeOver ? (this.handle() ?? null) : null);
+    this.isLeaving = true;
+    try {
+      await native.updatesRelaunch(takeOver ? (this.handle() ?? null) : null);
+    } catch (error) {
+      this.isLeaving = false;
+      throw error;
+    }
     this.shell.window?.hide();
     app.quit();
   }
