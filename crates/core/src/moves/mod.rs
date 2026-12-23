@@ -4,7 +4,7 @@ mod arrival;
 mod carried;
 mod check;
 pub mod conversations;
-mod exchange;
+pub(crate) mod exchange;
 pub mod ignored;
 mod plan;
 mod receive;

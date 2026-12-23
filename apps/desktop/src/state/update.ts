@@ -33,12 +33,14 @@ export interface Handover {
 const HANDOVER_KEY = "feresa.handover";
 /** Older than this, a handover is from an update that never finished, not from this start. */
 const HANDOVER_FRESH_MS = 2 * 60_000;
-/** How often a waiting window-only update looks for its moment. */
+/** How often an update that puts itself in looks for its moment. */
 const LOOK_EVERY_MS = 500;
 /** How often an update waiting for quiet asks what runs; each look asks the core for every session's terminals. */
 const QUIET_EVERY_MS = 2_000;
 /** How long an update waits for a page before it offers its button. */
 const PAGE_WAIT_MS = 10 * 60_000;
+/** How long after a sent version could not be put in place it is tried again. */
+const AGAIN_MS = 10 * 60_000;
 /** How long the pages get to save their sign-ins and scroll positions. */
 const SETTLE_MS = 3_000;
 
@@ -107,7 +109,7 @@ export function createNothingStopped(conn: Connection, state: AppState, handover
 
 export interface Updater {
   ready: Accessor<UpdateReady | undefined>;
-  /** A window-only update waiting for a quiet moment to put itself in; nothing is shown for it. */
+  /** A window-only update, or any another device sent, waiting for a quiet moment to put itself in; nothing is shown for it. */
   waiting: Accessor<boolean>;
   /** A page alone has kept the update waiting long enough to offer its button, and still does. */
   heldByPages: Accessor<boolean>;
@@ -130,6 +132,8 @@ export interface Updater {
 const covers = (agreed: UpdateReady, now: UpdateReady) =>
   agreed.with_core === now.with_core && (now.seamless || !agreed.seamless);
 
+const goesInByItself = (build: UpdateReady) => !build.with_core || build.sent_from !== undefined;
+
 /** The staged programs were not put in place, so nothing has changed. */
 class NotSwapped extends Error {}
 
@@ -147,7 +151,7 @@ export function createUpdater(
     keep?: () => Handover;
     /** The page shows what it is for, with the lists and the chat in front loaded. */
     contentReady?: () => boolean;
-    /** Reports a window-only update that failed to put itself in. */
+    /** Reports an update that failed to put itself in. */
     attempt?: Attempt;
     activity?: Activity;
     /** The sessions on their way to another device or from one. */
@@ -190,7 +194,7 @@ export function createUpdater(
   const [failedBuild, setFailedBuild] = createSignal<number>();
   const waiting = () => {
     const status = ready();
-    return status !== undefined && !status.with_core && failedBuild() !== status.built_ms;
+    return status !== undefined && goesInByItself(status) && failedBuild() !== status.built_ms;
   };
 
   const moving = () => options.moving?.() ?? [];
@@ -289,22 +293,50 @@ export function createUpdater(
     }
   }
 
+  /**
+   * Whether an update with a new core finds this device idle: the owner may be away from it, so
+   * it waits even for what the helper would carry over, but for a terminal only when that would end.
+   */
+  async function stopsNothing(build: UpdateReady): Promise<boolean> {
+    if (!build.with_core) return true;
+    if (conn.state() !== "open" || moving().length > 0) return false;
+    try {
+      const { agents, moves, commands, arriving } = await conn.request("core.at_work", {});
+      return agents + moves + commands === 0 && !arriving && (build.seamless || (await running()) === "");
+    } catch {
+      return false;
+    }
+  }
+
+  let lookedAt = 0;
   createEffect(() => {
     if (!waiting()) return;
     const timer = setInterval(async () => {
-      if (applying || settling || !disturbsNothing()) return;
+      const found = ready();
+      if (applying || settling || found === undefined || !disturbsNothing()) return;
+      if (found.with_core && Date.now() - lookedAt < QUIET_EVERY_MS) return;
       settling = true;
-      await settlePages();
+      lookedAt = Date.now();
+      if (await stopsNothing(found)) await settlePages();
+      else return void (settling = false);
       settling = false;
       const offered = ready();
       if (applying || offered === undefined || !waiting() || !disturbsNothing()) return;
-      void attempt("Feresa could not update itself.", async () => {
+      if (offered.built_ms !== found.built_ms || !covers(found, offered)) return;
+      const putIn = async () => {
         try {
-          await once(() => apply(offered, true, costsSomething));
+          // The swap checks files and backs up the data, long enough for something to start.
+          await once(() => apply(offered, true, async () => costsSomething() || !(await stopsNothing(offered))));
         } catch (error) {
           setFailedBuild(offered.built_ms);
           throw error;
         }
+      };
+      if (offered.sent_from === undefined) return void attempt("Feresa could not update itself.", putIn);
+      // Nobody may be there to dismiss a notice, which would hold back the next version too.
+      void putIn().catch((error: unknown) => {
+        console.warn("the version another device sent did not go in", error);
+        if (error instanceof NotSwapped) setTimeout(() => setFailedBuild(undefined), AGAIN_MS);
       });
     }, LOOK_EVERY_MS);
     onCleanup(() => clearInterval(timer));
@@ -321,7 +353,7 @@ export function createUpdater(
         return await apply(now, failedBuild() === undefined, () => now.with_core && now.seamless && !agreed && breaksMove());
       } catch (error) {
         // While a page holds it no automatic try follows, whose failure would lead to the plain relaunch.
-        if (!offered.with_core && held()) setFailedBuild(now.built_ms);
+        if (goesInByItself(offered) && held()) setFailedBuild(now.built_ms);
         throw error;
       }
     });

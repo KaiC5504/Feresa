@@ -95,6 +95,38 @@
   font-variant-numeric: tabular-nums;
 }
 
+.device-row:has(.device-update) {
+  padding: 9px 0;
+}
+
+.device-update {
+  margin-top: 3px;
+  color: var(--text-3);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.device-update[data-failed] {
+  color: var(--del);
+}
+
+.device-update-bar {
+  display: block;
+  height: 4px;
+  margin: 5px 0 3px;
+  overflow: hidden;
+  border-radius: var(--r-pill);
+  background: var(--raised);
+}
+
+.device-update-bar i {
+  display: block;
+  height: 100%;
+  border-radius: var(--r-pill);
+  background: var(--accent-text);
+  transition: width 0.8s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
 /* No colour: blue only ever means working. */
 .device-point {
   flex: none;

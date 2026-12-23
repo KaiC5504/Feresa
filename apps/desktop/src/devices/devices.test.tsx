@@ -6,6 +6,7 @@ import { chatDraftKey } from "../chat/drafts";
 import { ConnectionContext } from "../client/connection";
 import { createFakeConnection } from "../client/fake";
 import { fixtures } from "../dev/fixtures";
+import type { DeviceUpdateState } from "../protocol/DeviceUpdateState";
 import type { Move } from "../protocol/Move";
 import type { MovePhase } from "../protocol/MovePhase";
 import type { SessionPlace } from "../protocol/SessionPlace";
@@ -23,6 +24,46 @@ afterEach(() => {
 });
 
 describe("devices", () => {
+  it("each_device_says_its_version_and_how_its_update_goes", async () => {
+    const at = (hours: number, minutes: number) => new Date().setHours(hours, minutes, 0, 0);
+    const [old, next] = [at(0, 10), at(0, 42)];
+    const laptop = { id: LAPTOP, name: "Laptop", kind: "laptop" as const, online: true, built_ms: old };
+    const list = (more: object = {}) => ({
+      name: "PC",
+      kind: "desktop" as const,
+      linked: true,
+      built_ms: next,
+      addresses: [],
+      devices: [{ ...laptop, ...more }],
+    });
+    const { conn, view } = await open({ devices: list() });
+    fireEvent.click(view.getByRole("button", { name: "Devices" }));
+    await settle();
+    const rows = () => [...document.querySelectorAll(".device-row")].map((it) => it.querySelector(".device-who")!.textContent);
+    expect(rows()).toEqual(["PCThis device · version of today, 00:42", "LaptopOn · version of today, 00:10"]);
+
+    const told = async (state: DeviceUpdateState, online = true) => {
+      conn.emit("devices.changed", list({ online, update: { built_ms: next, state } }));
+      await settle();
+      return document.querySelector(".device-update")!.textContent;
+    };
+    const idle = { agents: 0, moves: 0, commands: 0, arriving: false };
+    expect(await told({ type: "off" }, false)).toBe("Gets the version of today, 00:42 once it is on.");
+    expect(await told({ type: "sending", sent: 118_000_000, total: 236_000_000 })).toBe(
+      "Getting the version of today, 00:42, 118 of 236 MB",
+    );
+    expect(document.querySelector<HTMLElement>(".device-update-bar i")!.style.width).toBe("50%");
+    const there = "The version of today, 00:42 is there and goes in once";
+    expect(await told({ type: "waiting", work: idle })).toBe(`${there} it is idle.`);
+    expect(await told({ type: "waiting", work: { ...idle, agents: 1 } })).toBe(`${there} 1 agent is done.`);
+    expect(await told({ type: "waiting", work: { ...idle, agents: 2, commands: 1 } })).toBe(
+      `${there} 2 agents and 1 command are done.`,
+    );
+    expect(await told({ type: "failed", why: "It stopped answering." })).toBe(
+      "The version of today, 00:42 could not be sent. It stopped answering.",
+    );
+  });
+
   it("the_card_follows_the_phases", async () => {
     const { conn } = await open({ sessions: resting() });
     expect(card()).toBeNull();

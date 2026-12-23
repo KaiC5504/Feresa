@@ -1,3 +1,5 @@
+import type { AtWork } from "../protocol/AtWork";
+import type { DeviceUpdate } from "../protocol/DeviceUpdate";
 import type { RunningThing } from "../protocol/RunningThing";
 import type { Going } from "../state/sessions";
 
@@ -17,6 +19,32 @@ export function dayAndTime(ms: number, now = Date.now()): string {
 /** Whole megabytes as a transfer counts them; what is there but smaller is still 1. */
 export function megabytes(bytes: number): number {
   return bytes === 0 ? 0 : Math.max(1, Math.round(bytes / 1_000_000));
+}
+
+function doneFirst({ agents, moves, commands }: AtWork): string {
+  const counted = [
+    [agents, "agent"],
+    [moves, "move"],
+    [commands, "command"],
+  ] as const;
+  const parts = counted.flatMap(([n, what]) => (n === 0 ? [] : [`${n} ${what}${n === 1 ? "" : "s"}`]));
+  if (parts.length === 0) return "it is idle";
+  return `${parts.join(" and ")} ${agents + moves + commands === 1 ? "is" : "are"} done`;
+}
+
+/** Where a newer version for another device stands. */
+export function updateWords({ built_ms, state }: DeviceUpdate, now = Date.now()): string {
+  const version = `version of ${dayAndTime(built_ms, now)}`;
+  switch (state.type) {
+    case "off":
+      return `Gets the ${version} once it is on.`;
+    case "sending":
+      return `Getting the ${version}, ${megabytes(state.sent)} of ${megabytes(state.total)} MB`;
+    case "waiting":
+      return `The ${version} is there and goes in once ${doneFirst(state.work)}.`;
+    case "failed":
+      return `The ${version} could not be sent. ${state.why}`;
+  }
 }
 
 export function minutesLeft(until: number, now: number): string {

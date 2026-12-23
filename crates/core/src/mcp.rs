@@ -796,6 +796,7 @@ mod tests {
                 name: "PC".into(),
                 kind: DeviceKind::default(),
                 linked: true,
+                built_ms: None,
                 addresses: Vec::new(),
                 devices: vec![Device {
                     id: DeviceId("ab12".into()),
@@ -803,6 +804,8 @@ mod tests {
                     kind: DeviceKind::default(),
                     online: true,
                     last_seen_ms: None,
+                    built_ms: None,
+                    update: None,
                 }],
                 pairing: None,
             })

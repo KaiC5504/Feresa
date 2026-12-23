@@ -307,6 +307,29 @@ fn core_taken_back() {
 }
 
 #[test]
+fn core_at_work() {
+    let (Empty {}, work) = method::<CoreAtWork>("method_core_at_work.json");
+    assert_eq!((work.agents, work.commands), (2, 1));
+}
+
+#[test]
+fn a_device_with_an_update_on_its_way() {
+    for (state, wanted) in [
+        (json!({ "type": "off" }), DeviceUpdateState::Off),
+        (
+            json!({ "type": "sending", "sent": 1, "total": 2 }),
+            DeviceUpdateState::Sending { sent: 1, total: 2 },
+        ),
+    ] {
+        let device: Device = round_trip(&json!({
+            "id": "5f0c", "name": "Laptop", "kind": "laptop", "online": true, "built_ms": 1000,
+            "update": { "built_ms": 2000, "state": state },
+        }));
+        assert_eq!(device.update.unwrap().state, wanted);
+    }
+}
+
+#[test]
 fn session_create_in_a_worktree() {
     let (params, session) = method::<SessionCreate>("method_session_create.json");
     assert!(params.worktree);
@@ -608,6 +631,7 @@ fn method_names_are_unique_and_match_the_table() {
         "core.shutdown",
         "core.handover",
         "core.taken_back",
+        "core.at_work",
         "thread.mark_read",
         "thread.remote_control",
         "thread.context",
