@@ -1,16 +1,17 @@
 //! What the owner does to branches, commits and settings around a landing, which its files alone
 //! do not show.
 
+use std::cell::RefCell;
 use std::path::Path;
-use std::time::Duration;
+use std::rc::Rc;
 
 use super::owner::{git_dir, land_while, on, said};
 use super::*;
 
 /// Commits without a branch in a landed worktree, which leaves only its own log to know it.
 fn commit_detached(folder: &Path) -> Option<String> {
-    // Run from beside it, as the folder can be out of reach for a moment.
     let run = |args: &[&str]| {
+        // Run from beside it, as the folder can be out of reach.
         let folder = ["-C", folder.to_str().unwrap()];
         let output = git_output(&std::env::temp_dir(), &[&folder, args].concat());
         let said = String::from_utf8(output.stdout).unwrap();
@@ -18,73 +19,88 @@ fn commit_detached(folder: &Path) -> Option<String> {
     };
     run(&["switch", "-q", "--detach"])?;
     run(&["commit", "-q", "--allow-empty", "-m", "the owner's"])?;
-    let head = (0..100).find_map(|_| {
-        std::thread::sleep(Duration::from_millis(100));
-        run(&["rev-parse", "HEAD"])
-    });
-    Some(head.expect("the folder with the commit is back"))
+    Some(run(&["rev-parse", "HEAD"]).unwrap())
+}
+
+/// Commits as other programs do, without git's lock on the index.
+fn commit_past_the_lock(landed: &Landed) -> Option<String> {
+    let tree = format!("{}^{{tree}}", landed.branch);
+    let repo = landed.folder.join(".git");
+    let folder = ["-C", landed.folder.to_str().unwrap()];
+    let run = |args: &[&str]| {
+        let output = git_output(&std::env::temp_dir(), &[&folder[..], args].concat());
+        let said = String::from_utf8(output.stdout).unwrap();
+        output.status.success().then(|| said.trim().to_owned())
+    };
+    repo.exists().then_some(())?;
+    let made = run(&[
+        "commit-tree",
+        "-m",
+        "the owner's",
+        "-p",
+        &landed.branch,
+        &tree,
+    ])?;
+    run(&["update-ref", "--no-deref", "HEAD", &made])?;
+    Some(made)
 }
 
 fn logged(folder: &Path, commit: &str) -> bool {
     folder.exists() && git(folder, &["log", "-g", "--format=%H"]).contains(commit)
 }
 
-/// The owner commits `round` fifths of a second into the undo.
-async fn a_commit_during_an_undo_is_kept(round: u64) {
-    // Both ways to commit under both settings.
-    let autocrlf = LINE_ENDS[round as usize / 2 % 2];
-    let devices = Devices::with(
-        |repo| {
-            for n in 0..1500 {
-                write(repo, &format!("many/{n}.txt"), format!("{n}\n"));
-            }
-        },
-        autocrlf,
-        autocrlf,
-    );
+pub(super) type Check = Box<dyn FnOnce(&Undone)>;
+
+/// Undoes a landing in a new worktree over and over, with `act` at a later moment each time, until
+/// the folder is out of reach by then. What `act` did, it answers with a check of the undo.
+pub(super) async fn at_each_moment(
+    autocrlf: &str,
+    act: impl Fn(&Landed) -> Option<Check> + Clone + 'static,
+) {
+    let devices = Devices::set(autocrlf);
     let session = devices.worktree("topic");
-    let (_, landed) = devices.move_new(&session, "topic").await;
-    let folder = landed.folder.clone();
-    let tree = format!("{}^{{tree}}", landed.branch);
-    let args = ["commit-tree", "-m", "the owner's", "-p", "topic", &tree];
-    let made = git(&devices.laptop, &args);
-    let commit = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(200 * round));
-        if round % 2 == 1 {
-            return commit_detached(&folder);
-        }
-        // As other programs do it, without git's lock on the index.
-        let folder = ["-C", folder.to_str().unwrap()];
-        let args = ["update-ref", "--no-deref", "HEAD", &made];
-        let moved = git_output(&std::env::temp_dir(), &[&folder[..], &args].concat());
-        moved.status.success().then_some(made)
-    });
-    let undone = undo(&landed.undo).await.unwrap();
-    if let Some(commit) = commit.join().unwrap() {
-        assert!(logged(&landed.folder, &commit), "round {round}");
-        assert!(undone.left.contains(&the_folder(&landed.folder)));
+    for n in 0.. {
+        let (_, landed) = devices.move_new(&session, &format!("topic-{n}")).await;
+        let landed = Rc::new(landed);
+        let came = Rc::new(RefCell::new(None));
+        let (mut moment, act, to, slot) = (0, act.clone(), landed.clone(), came.clone());
+        let at_nth = move |_| {
+            if moment == n {
+                slot.replace(to.folder.exists().then(|| act(&to)));
+            }
+            moment += 1;
+        };
+        let undone = meanwhile(at_nth, undo(&landed.undo)).await.unwrap();
+        let Some(did) = came.take() else {
+            assert!(n > 3, "only {n} moments");
+            return;
+        };
+        did.expect("nothing kept it from acting")(&undone);
     }
 }
 
-/// Each round takes long, as it needs a folder that takes long to undo, so they run side by side.
-macro_rules! a_commit_made_while_a_new_worktree_is_undone_is_never_lost {
-    ($($name:ident: $round:literal,)*) => {
-        mod a_commit_made_while_a_new_worktree_is_undone_is_never_lost {
-            $(#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-            async fn $name() {
-                super::a_commit_during_an_undo_is_kept($round).await;
-            })*
-        }
+async fn commit_at_each_moment(autocrlf: &str) {
+    let commit = |landed: &Landed| {
+        let refused = commit_detached(&landed.folder).is_none();
+        assert!(refused, "git has no lock on the index");
+        let commit = commit_past_the_lock(landed)?;
+        let folder = landed.folder.clone();
+        Some(Box::new(move |undone: &Undone| {
+            assert!(logged(&folder, &commit));
+            assert!(undone.left.contains(&the_folder(&folder)));
+        }) as Check)
     };
+    at_each_moment(autocrlf, commit).await;
 }
 
-a_commit_made_while_a_new_worktree_is_undone_is_never_lost! {
-    round_1: 1,
-    round_2: 2,
-    round_3: 3,
-    round_4: 4,
-    round_5: 5,
-    round_6: 6,
+#[tokio::test]
+async fn a_commit_made_while_a_new_worktree_is_undone_is_never_lost() {
+    commit_at_each_moment("false").await;
+}
+
+#[tokio::test]
+async fn a_commit_made_while_a_new_worktree_is_undone_is_never_lost_with_autocrlf() {
+    commit_at_each_moment("true").await;
 }
 
 #[tokio::test]

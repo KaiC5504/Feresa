@@ -2,12 +2,10 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::rc::Rc;
-use std::time::Duration;
 
 use super::*;
-
-/// Well within the time a file is tried again.
-const PAUSE: Duration = Duration::from_millis(100);
+#[cfg(windows)]
+use crate::meanwhile::{Moment, meanwhile_blocking};
 
 thread_local! {
     static STEPS_LEFT: Cell<Option<u32>> = const { Cell::new(None) };
@@ -489,34 +487,28 @@ fn what_a_try_of_the_drive_left_behind_is_cleared_away() {
     assert_eq!(snapshot(&place.root()), before);
 }
 
-/// Holds the notes so that they cannot be renamed, saves to them a little after the `.env`
-/// before them has come to be `env`, and lets go.
+/// Does `work` with the notes held so that they cannot be renamed, then saved to and let go between
+/// two tries, once the `.env` before them has come to be `env`.
 #[cfg(windows)]
-fn saved_while_held(root: &Path, env: &'static str) -> std::thread::JoinHandle<()> {
+fn saved_while_held<T>(root: &Path, env: &'static str, work: impl FnOnce() -> T) -> T {
     use std::os::windows::fs::OpenOptionsExt;
-    use windows_sys::Win32::System::Threading::{
-        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
-    };
 
-    let mut held = File::options()
+    let held = File::options()
         .write(true)
         .share_mode(1)
         .open(root.join("notes.txt"))
         .unwrap();
-    let first = root.join(".env");
-    std::thread::spawn(move || {
-        // On a busy machine it could wait for its turn longer than an install keeps trying.
-        // SAFETY: the handle stands for this very thread and needs no closing.
-        unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
-        let from = std::time::Instant::now();
-        while !fs::read_to_string(&first).is_ok_and(|text| text == env) {
-            assert!(from.elapsed().as_secs() < 60, "{env} never came");
-            std::thread::sleep(PAUSE / 10);
+    let (mut held, first) = (Some(held), root.join(".env"));
+    let save = move |moment| {
+        if moment == Moment::Retry
+            && fs::read_to_string(&first).is_ok_and(|text| text == env)
+            && let Some(mut held) = held.take()
+        {
+            held.set_len(0).unwrap();
+            held.write_all(b"saved").unwrap();
         }
-        std::thread::sleep(PAUSE * 3);
-        held.set_len(0).unwrap();
-        held.write_all(b"saved").unwrap();
-    })
+    };
+    meanwhile_blocking(save, work)
 }
 
 #[cfg(windows)]
@@ -524,9 +516,8 @@ fn saved_while_held(root: &Path, env: &'static str) -> std::thread::JoinHandle<(
 fn a_file_saved_between_two_tries_is_not_lost() {
     let place = Place::new();
     let before = snapshot(&place.root());
-    let saving = saved_while_held(&place.root(), "KEY=new");
-    let err = format!("{:#}", place.install().unwrap_err());
-    saving.join().unwrap();
+    let refused = saved_while_held(&place.root(), "KEY=new", || place.install().unwrap_err());
+    let err = format!("{refused:#}");
     assert!(err.contains("notes.txt was changed"), "{err}");
     let mut expected = before;
     expected.insert(place.root().join("notes.txt"), Some("saved".into()));
@@ -534,9 +525,7 @@ fn a_file_saved_between_two_tries_is_not_lost() {
 
     let place = Place::new();
     let undo = place.install().unwrap();
-    let saving = saved_while_held(&place.root(), "KEY=old");
-    let undone = undo.undo().unwrap();
-    saving.join().unwrap();
+    let undone = saved_while_held(&place.root(), "KEY=old", || undo.undo().unwrap());
     assert_eq!(undone.left, ["notes.txt"]);
     assert_eq!(read(&place, "notes.txt"), "saved");
     assert_eq!(read(&place, ".env"), "KEY=old");
@@ -720,7 +709,7 @@ fn a_folder_that_cannot_be_looked_at_is_not_taken_for_a_change() {
 fn undo_puts_the_modified_time_back() {
     let place = Place::new();
     let env = place.root().join(".env");
-    let then = std::time::SystemTime::now() - Duration::from_secs(86_400);
+    let then = std::time::SystemTime::now() - std::time::Duration::from_secs(86_400);
     let file = File::options().write(true).open(&env).unwrap();
     file.set_modified(then).unwrap();
     drop(file);

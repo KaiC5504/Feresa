@@ -1,8 +1,8 @@
 //! The owner at work in the same repository while a session lands there or a landing is undone.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
+use super::meanwhile::{Check, at_each_moment};
 use super::*;
 
 /// Lands with something happening between the plan and the first change.
@@ -37,35 +37,26 @@ pub(super) fn said(undone: &Undone) -> String {
     undone.left.join("; ")
 }
 
-#[tokio::test(flavor = "multi_thread")]
+async fn save_at_each_moment(autocrlf: &str) {
+    let save = |landed: &Landed| {
+        let file = landed.folder.join("mine.txt");
+        std::fs::write(&file, "mine\n").ok()?;
+        Some(Box::new(move |undone: &Undone| {
+            assert!(file.exists());
+            assert!(!undone.left.is_empty());
+        }) as Check)
+    };
+    at_each_moment(autocrlf, save).await;
+}
+
+#[tokio::test]
 async fn a_file_saved_while_a_new_worktree_is_undone_is_never_lost() {
-    let mut rounds = tokio::task::JoinSet::new();
-    for round in 0..10u64 {
-        rounds.spawn(async move {
-            let autocrlf = LINE_ENDS[round as usize % 2];
-            let devices = Devices::with(
-                |repo| {
-                    for n in 0..150 {
-                        write(repo, &format!("many/{n}.txt"), format!("{n}\n"));
-                    }
-                },
-                autocrlf,
-                autocrlf,
-            );
-            let session = devices.worktree("topic");
-            let (_, landed) = devices.move_new(&session, "topic").await;
-            let file = landed.folder.join("mine.txt");
-            let save = std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(150 * (round + 1)));
-                std::fs::write(file, "mine\n").is_ok()
-            });
-            let undone = undo(&landed.undo).await.unwrap();
-            if save.join().unwrap() && undone.left.is_empty() {
-                assert!(landed.folder.join("mine.txt").exists(), "round {round}");
-            }
-        });
-    }
-    rounds.join_all().await;
+    save_at_each_moment("false").await;
+}
+
+#[tokio::test]
+async fn a_file_saved_while_a_new_worktree_is_undone_is_never_lost_with_autocrlf() {
+    save_at_each_moment("true").await;
 }
 
 #[tokio::test]
@@ -148,7 +139,7 @@ async fn a_worktree_a_program_works_in_stays() {
 
 /// A program holds the file, so the landing keeps trying, and the owner saves in between.
 #[cfg(windows)]
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn a_file_saved_while_a_landing_waits_for_it_is_kept() {
     use std::os::windows::fs::OpenOptionsExt;
     const SHARE_READ_AND_WRITE: u32 = 3;
@@ -170,20 +161,22 @@ async fn a_file_saved_while_a_landing_waits_for_it_is_kept() {
             .open(session.join(held))
             .unwrap();
         let (gone, file) = (session.join(first), session.join(held));
-        let save = std::thread::spawn(move || {
-            go_first();
-            wait_until("the first change", Duration::from_millis(1), || {
-                !gone.exists()
-            });
-            std::thread::sleep(Duration::from_millis(150));
-            std::fs::write(file, "the owner's\n").unwrap();
-            drop(holder);
-        });
-        let refused = devices
-            .land(&work, &devices.pc, back(&session, &last))
-            .await
-            .unwrap_err();
-        assert!(save.join().is_ok(), "{refused:#}");
+        let mut holder = Some(holder);
+        let save = move |moment| {
+            if moment == Moment::Retry
+                && !gone.exists()
+                && let Some(holder) = holder.take()
+            {
+                std::fs::write(&file, "the owner's\n").unwrap();
+                drop(holder);
+            }
+        };
+        let landing = devices.land(&work, &devices.pc, back(&session, &last));
+        let refused = format!("{:#}", meanwhile(save, landing).await.unwrap_err());
+        assert!(
+            refused.contains(&format!("{held} was changed")),
+            "{refused}"
+        );
         assert_eq!(files(&session)[held], b"the owner's\n");
         assert_eq!(files(&session)["here.txt"], b"here\n");
     }

@@ -13,6 +13,7 @@ use feresa_protocol::{
 };
 
 use crate::git;
+use crate::meanwhile::{Moment, reached};
 use crate::router::{conflict, unavailable};
 
 const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
@@ -1112,7 +1113,10 @@ pub(crate) async fn move_aside(folder: &Path) -> Option<PathBuf> {
             Err(err) if attempt == ATTEMPTS => {
                 tracing::info!("{} could not be set aside: {err}", folder.display());
             }
-            Err(_) => tokio::time::sleep(RETRY_PAUSE).await,
+            Err(_) => {
+                tokio::time::sleep(RETRY_PAUSE).await;
+                reached(Moment::Retry);
+            }
         }
     }
     None
@@ -1437,6 +1441,8 @@ fn slug(title: &str) -> String {
 #[expect(clippy::disallowed_methods, reason = "no engine runs in these tests")]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    use crate::meanwhile::meanwhile;
 
     #[test]
     fn slugs_keep_latin_letters_and_digits() {
@@ -2209,15 +2215,18 @@ mod tests {
         // Let go during the delete: the folder is set aside once the process has ended.
         let brief = worktree_session(&project).await;
         let workdir = PathBuf::from(&brief.workdir);
-        let mut sitter = sit_in(&workdir);
-        let ender = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(500));
-            sitter.kill().unwrap();
-            sitter.wait().unwrap();
-        });
-        let left = remove(&brief, false, true).await.unwrap().left.unwrap();
+        let mut sitter = Some(sit_in(&workdir));
+        let let_go = move |moment| {
+            if moment == Moment::Retry
+                && let Some(mut sitter) = sitter.take()
+            {
+                sitter.kill().unwrap();
+                sitter.wait().unwrap();
+            }
+        };
+        let removed = meanwhile(let_go, remove(&brief, false, true)).await;
+        let left = removed.unwrap().left.unwrap();
         assert!(is_set_aside(&left));
-        ender.join().unwrap();
         assert!(!workdir.exists());
         assert!(!listed(repo, &workdir).await.unwrap());
     }

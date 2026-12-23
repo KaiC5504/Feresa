@@ -193,38 +193,32 @@ async fn rules_that_cannot_be_read_are_not_no_rules() {
     assert!(refuse_reason(pc).await.is_err());
 }
 
-/// Opens the lock as soon as it is there, so that nobody can delete it, until told to let go.
+/// The lock, held open so that nobody can delete it.
 #[cfg(windows)]
-fn hold_lock(
-    git_dir: &Path,
-    share: u32,
-    until: impl FnOnce() + Send + 'static,
-) -> std::thread::JoinHandle<()> {
+type HeldLock = std::rc::Rc<std::cell::RefCell<Option<std::fs::File>>>;
+
+/// Opens the lock in the middle of the work that took it.
+#[cfg(windows)]
+fn hold_lock(git_dir: &Path, share: u32) -> (HeldLock, impl FnMut(Moment) + 'static) {
     use std::os::windows::fs::OpenOptionsExt;
-    let lock = git_dir.join("index.lock");
-    let (ready, started) = std::sync::mpsc::channel();
-    let holder = std::thread::spawn(move || {
-        // The lock is there only for a moment, which a busy machine would let pass.
-        go_first();
-        ready.send(()).unwrap();
-        let mut held = None;
-        wait_until("the lock", std::time::Duration::from_micros(200), || {
+    let held = HeldLock::default();
+    let (slot, lock) = (held.clone(), git_dir.join("index.lock"));
+    let mut taken = false;
+    let hold = move |_| {
+        if !taken && lock.exists() {
+            taken = true;
             let open = std::fs::File::options()
                 .access_mode(0x8000_0000)
                 .share_mode(share)
                 .open(&lock);
-            held = open.ok();
-            held.is_some()
-        });
-        until();
-        drop(held);
-    });
-    started.recv().unwrap();
-    holder
+            slot.replace(Some(open.unwrap()));
+        }
+    };
+    (held, hold)
 }
 
 #[cfg(windows)]
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn a_lock_held_for_a_moment_goes_all_the_same() {
     let devices = Devices::new();
     let session = devices.worktree("topic");
@@ -232,25 +226,30 @@ async fn a_lock_held_for_a_moment_goes_all_the_same() {
     let (last, work, _) = there_and_worked(&devices, &session, "topic").await;
     let git_dir = git_dir(&session);
     let mark = git_dir.join("feresa-landing");
-    let landed = move || {
-        wait_until("the mark", std::time::Duration::from_millis(5), || {
-            std::fs::read_to_string(&mark).is_ok_and(|mark| mark.contains("landed"))
-        });
-        std::thread::sleep(std::time::Duration::from_millis(400));
+    let (held, mut hold) = hold_lock(&git_dir, 3);
+    let (lock, let_go) = (held.clone(), std::rc::Rc::new(std::cell::Cell::new(false)));
+    let gone = let_go.clone();
+    let mut tries = 0;
+    let act = move |moment| {
+        hold(moment);
+        let landed = || std::fs::read_to_string(&mark).is_ok_and(|mark| mark.contains("landed"));
+        if moment == Moment::Retry && landed() {
+            tries += 1;
+            if tries == 4 {
+                gone.set(lock.take().is_some());
+            }
+        }
     };
-    let holder = hold_lock(&git_dir, 3, landed);
-    let home = devices
-        .land(&work, &devices.pc, back(&session, &last))
-        .await
-        .unwrap();
+    let home = devices.land(&work, &devices.pc, back(&session, &last));
+    let home = meanwhile(act, home).await.unwrap();
+    assert!(let_go.get(), "the lock was held until the fourth try");
     assert_eq!(home.folder, session);
-    holder.join().unwrap();
     assert!(!git_dir.join("index.lock").exists());
     git(&session, &["commit", "-q", "--allow-empty", "-m", "mine"]);
 }
 
 #[cfg(windows)]
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn a_lock_that_will_not_go_is_named_and_cleared_later() {
     // With and without others being able to read it.
     for share in [3, 0] {
@@ -265,34 +264,23 @@ async fn a_lock_that_will_not_go_is_named_and_cleared_later() {
         let lock = format!("the lock {}", lock.display());
         let commit = ["commit", "-q", "--allow-empty", "-m", "mine"];
 
-        let hold = || {
-            let (let_go, told) = std::sync::mpsc::channel::<()>();
-            let (has_it, held) = std::sync::mpsc::channel::<()>();
-            let holder = hold_lock(&git_dir, share, move || {
-                has_it.send(()).unwrap();
-                told.recv().unwrap();
-            });
-            (let_go, holder, held)
-        };
-        let (let_go, holder, held) = hold();
-        let home = devices.land(&work, pc, back(&session, &last)).await;
-        let home = home.unwrap();
-        held.try_recv().expect("the lock was held");
+        let (held, hold) = hold_lock(&git_dir, share);
+        let home = devices.land(&work, pc, back(&session, &last));
+        let home = meanwhile(hold, home).await.unwrap();
+        assert!(held.borrow().is_some(), "the lock was held");
         assert_eq!(home.left, [&*lock]);
         assert!(!git_output(&session, &commit).status.success());
         assert_eq!(clear_locks(pc).await.unwrap(), [&*lock]);
         assert!(undo(&home.undo).await.is_err());
-        let_go.send(()).unwrap();
-        holder.join().unwrap();
+        held.take();
         assert_eq!(clear_locks(pc).await.unwrap(), [""; 0]);
 
-        let (let_go, holder, held) = hold();
-        let undone = undo(&home.undo).await.unwrap();
-        held.try_recv().expect("the lock was held");
+        let (held, hold) = hold_lock(&git_dir, share);
+        let undone = meanwhile(hold, undo(&home.undo)).await.unwrap();
+        assert!(held.borrow().is_some(), "the lock was held");
         assert_eq!(undone.left, [&*lock]);
         assert_eq!(files(&session), before);
-        let_go.send(()).unwrap();
-        holder.join().unwrap();
+        held.take();
         assert_eq!(clear_locks(pc).await.unwrap(), [""; 0]);
         git(&session, &commit);
     }

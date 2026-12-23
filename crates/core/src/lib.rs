@@ -24,6 +24,8 @@ pub mod load;
 pub mod made;
 pub mod mcp;
 #[doc(hidden)]
+pub mod meanwhile;
+#[doc(hidden)]
 pub mod moves;
 pub mod paths;
 mod phone;

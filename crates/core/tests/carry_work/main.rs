@@ -14,32 +14,12 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+use feresa_core::meanwhile::{Moment, meanwhile};
 use feresa_core::moves::work::{
     Landed, Landing, LandingPlace, Undone, Work, WorkUndo, clear_locks, install, install_recording,
     pack, refuse_reason, saved_as, set_up_project, tips, undo,
 };
 use feresa_protocol::SessionId;
-
-/// For a thread that has to act within the second a landing keeps trying: on a busy machine it could
-/// wait longer than that for its turn.
-#[cfg(windows)]
-fn go_first() {
-    use windows_sys::Win32::System::Threading::{
-        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
-    };
-    // SAFETY: the handle stands for this very thread and needs no closing.
-    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
-}
-
-/// For a thread that waits for a landing's next step, which one that went another way never takes.
-#[cfg(windows)]
-fn wait_until(what: &str, pause: std::time::Duration, mut done: impl FnMut() -> bool) {
-    let from = std::time::Instant::now();
-    while !done() {
-        assert!(from.elapsed().as_secs() < 60, "{what} never came");
-        std::thread::sleep(pause);
-    }
-}
 
 fn git_output(folder: &Path, args: &[&str]) -> Output {
     let mut command = Command::new("git");
