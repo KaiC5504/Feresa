@@ -409,7 +409,7 @@ async function openByHand(kind) {
   if (kind === "tauri") refuseBesideFeresaDev();
   const app = new App(kind, join(tmpdir(), `feresa-trial-by-hand-${kind}`));
   app.spawn();
-  await until("the core", 20_000, () => app.addProject());
+  await app.addProject();
   app.window.unref();
   console.log(`${kind} is open. Its answers come from the fake claude: try "count to 900 slowly" and type meanwhile.`);
 }
