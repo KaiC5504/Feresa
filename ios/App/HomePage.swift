@@ -265,9 +265,11 @@ private struct PullBadge: View {
 
     var body: some View {
         HStack(spacing: 3) {
-            Image(systemName: "arrow.triangle.pull")
-                .type(12, .medium)
-                .symbolEffect(.pulse, options: .repeating, isActive: pull.state == .checking && !still)
+            PullShape().stroke(style: StrokeStyle(lineWidth: 1.3, lineCap: .round, lineJoin: .round))
+                .frame(width: 14, height: 14)
+                .phaseAnimator(pull.state == .checking && !still ? [1, 0.4] : [1]) { mark, light in
+                    mark.opacity(light)
+                } animation: { _ in .easeInOut(duration: 0.9) }
             Text("#\(pull.number)").monospacedDigit()
         }
         .type(13.5)
@@ -296,6 +298,29 @@ private struct PullBadge: View {
         case .closed: "closed"
         case .open: "open"
         }
+    }
+}
+
+/// The PC's pull request mark, on its 16 point grid.
+private nonisolated struct PullShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let unit = rect.width / 16
+        func at(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x * unit, y: y * unit) }
+        var path = Path()
+        for centre in [at(4, 3.5), at(4, 12.5), at(12, 12.5)] {
+            let reach = 1.7 * unit
+            path.addEllipse(in: CGRect(x: centre.x - reach, y: centre.y - reach, width: 2 * reach, height: 2 * reach))
+        }
+        path.move(to: at(4, 5.2))
+        path.addLine(to: at(4, 10.8))
+        path.move(to: at(12, 10.8))
+        path.addLine(to: at(12, 6.5))
+        path.addQuadCurve(to: at(10, 4.5), control: at(12, 4.5))
+        path.addLine(to: at(7.5, 4.5))
+        path.move(to: at(9.3, 2.5))
+        path.addLine(to: at(7.3, 4.5))
+        path.addLine(to: at(9.3, 6.5))
+        return path
     }
 }
 
