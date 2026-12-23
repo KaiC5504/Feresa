@@ -3,11 +3,12 @@
 
 use feresa_phone_protocol::card::visible;
 use feresa_phone_protocol::{
-    Ask, AskKind, AskState, Mark, Prompt, PromptOption, Row, RowBody, Step, StepState,
+    Ask, AskKind, AskState, Mark, PcCard, PcCardKind, Prompt, PromptOption, Row, RowBody, Step,
+    StepState,
 };
 use feresa_protocol::{
-    Approval, Decision, FileAttachment, Item, ItemBody, NoticeKind, SessionPlace, StepStatus,
-    Thread, ThreadStatus, ToolKind, ToolStep,
+    Approval, Decision, DraftState, FileAttachment, GithubLink, IssueDraft, Item, ItemBody,
+    NoticeKind, SessionPlace, StepStatus, Thread, ThreadStatus, ToolKind, ToolStep,
 };
 
 const TITLE_CHARS: usize = 120;
@@ -24,6 +25,8 @@ pub(super) struct Place {
     pub project: String,
     /// The device its session runs on.
     pub runs: SessionPlace,
+    /// The issue drafts its chat shows, as they stand now.
+    pub drafts: Vec<IssueDraft>,
 }
 
 /// The rows of `items`, oldest first. Steps a sub-agent took are its own business, but what it
@@ -89,38 +92,13 @@ fn single(item: &Item, place: &Place) -> Row {
                 error: *kind == NoticeKind::Error,
             },
         ),
-        ItemBody::IssueDraft { title, .. } => (
-            cut(&format!("Draft issue: {title}"), TITLE_CHARS),
-            RowBody::Unknown,
-        ),
-        ItemBody::IssueBatch { issues, .. } => {
-            let numbers: Vec<String> = issues.iter().map(|n| format!("#{n}")).collect();
-            let title = format!("Issues for one session: {}", numbers.join(", "));
-            (cut(&title, TITLE_CHARS), RowBody::Unknown)
-        }
-        ItemBody::SafeToRemove { status, .. } => {
-            let title = match status {
-                StepStatus::Pending | StepStatus::Running => "Checking whether this session can go",
-                StepStatus::Done => "Found safe to remove",
-                _ => "Not safe to remove yet",
+        body if let Some(card) = pc_card(body, place) => {
+            let title = match card.title.as_str() {
+                "" => card.label.clone(),
+                title => format!("{}: {title}", card.label),
             };
-            (title.into(), RowBody::Unknown)
+            (cut(&title, TITLE_CHARS), RowBody::Card { card })
         }
-        ItemBody::DeleteAsk { folders, status } => {
-            let title = match (status, folders.len()) {
-                (StepStatus::Pending | StepStatus::Running, _) => {
-                    "Looking at the folders to delete".into()
-                }
-                (StepStatus::Done, 1) => "Asks to delete a folder".into(),
-                (StepStatus::Done, n) if n > 1 => format!("Asks to delete {n} folders"),
-                _ => "No folder to delete was shown".into(),
-            };
-            (title, RowBody::Unknown)
-        }
-        ItemBody::SkillCard { name, .. } => (
-            cut(&format!("Skill to approve on the PC: {name}"), TITLE_CHARS),
-            RowBody::Unknown,
-        ),
         _ => match ask(item, place) {
             Some(ask) => (ask_title(&ask.kind), RowBody::Ask { ask }),
             None => (String::new(), RowBody::Unknown),
@@ -132,6 +110,130 @@ fn single(item: &Item, place: &Place) -> Row {
         title,
         body,
     }
+}
+
+/// What Claude put to the owner that only the PC decides; `None` for any other item.
+fn pc_card(body: &ItemBody, place: &Place) -> Option<PcCard> {
+    let is_open = |status: &StepStatus| matches!(status, StepStatus::Pending | StepStatus::Running);
+    let numbered = |link: &GithubLink| format!("Posted as #{}", link.number);
+    let (kind, label, title, text, lines, note) = match body {
+        ItemBody::IssueDraft {
+            draft_id,
+            title,
+            status,
+        } => {
+            let same = |draft: &&IssueDraft| Some(&draft.id) == draft_id.as_ref();
+            let draft = place.drafts.iter().find(same);
+            let note = match draft {
+                Some(draft) => match (draft.state, &draft.posted) {
+                    (DraftState::Draft, _) => "Edit and post it on your PC".into(),
+                    (DraftState::Posted, Some(link)) => numbered(link),
+                    (DraftState::Posted, None) => "Posted".into(),
+                    (DraftState::Discarded, _) => "Discarded".into(),
+                },
+                None if is_open(status) => "Being drafted".into(),
+                None => "This draft is gone".into(),
+            };
+            let title = draft.map_or(title, |draft| &draft.title).clone();
+            let text = draft.map(|draft| draft.body.clone()).unwrap_or_default();
+            let lines = draft.map(|draft| draft.labels.clone()).unwrap_or_default();
+            (
+                PcCardKind::DraftIssue,
+                "Draft issue",
+                title,
+                text,
+                lines,
+                note,
+            )
+        }
+        ItemBody::IssueBatch { issues, reason, .. } => {
+            let numbers: Vec<String> = issues.iter().map(|n| format!("#{n}")).collect();
+            let note = "Start it on your PC".into();
+            let title = numbers.join(", ");
+            let kind = PcCardKind::IssueBatch;
+            (
+                kind,
+                "Issues for one session",
+                title,
+                reason.clone(),
+                Vec::new(),
+                note,
+            )
+        }
+        ItemBody::SafeToRemove {
+            summary,
+            facts,
+            still_here,
+            status,
+        } => {
+            let (kind, label, note) = match status {
+                StepStatus::Done => (
+                    PcCardKind::SafeToRemove,
+                    "Safe to remove",
+                    "Delete the session on your PC",
+                ),
+                status if is_open(status) => (
+                    PcCardKind::Other,
+                    "Checking whether this session can go",
+                    "",
+                ),
+                _ => (PcCardKind::NotSafe, "Not safe to remove yet", ""),
+            };
+            let still = still_here
+                .iter()
+                .map(|folder| format!("Still here: {folder}"));
+            let lines = facts.iter().cloned().chain(still).collect();
+            (
+                kind,
+                label,
+                String::new(),
+                summary.clone(),
+                lines,
+                note.into(),
+            )
+        }
+        ItemBody::DeleteAsk { folders, status } => {
+            let label = match (status, folders.len()) {
+                (status, _) if is_open(status) => "Looking at the folders to delete",
+                (StepStatus::Done, 1) => "Asks to delete a folder",
+                (StepStatus::Done, 2..) => "Asks to delete folders",
+                _ => "No folder to delete was shown",
+            };
+            let note = match folders.is_empty() {
+                true => "",
+                false => "Only your PC deletes them",
+            };
+            let folders = folders.clone();
+            (
+                PcCardKind::Folders,
+                label,
+                String::new(),
+                String::new(),
+                folders,
+                note.into(),
+            )
+        }
+        ItemBody::SkillCard { name, .. } => {
+            let note = "Read its review and decide on your PC".into();
+            (
+                PcCardKind::Skill,
+                "Skill",
+                name.clone(),
+                String::new(),
+                Vec::new(),
+                note,
+            )
+        }
+        _ => return None,
+    };
+    Some(PcCard {
+        kind,
+        label: label.into(),
+        title: cut(&title, TITLE_CHARS),
+        text: cut(&text, TEXT_CHARS),
+        lines,
+        note,
+    })
 }
 
 /// A run of steps as one row; none for an empty run.

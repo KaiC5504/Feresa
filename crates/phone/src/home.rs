@@ -46,6 +46,7 @@ mod tests {
             line: None,
             asks,
             at_ms,
+            ..HomeSession::default()
         }
     }
 

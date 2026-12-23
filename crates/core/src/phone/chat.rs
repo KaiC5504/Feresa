@@ -2,8 +2,8 @@
 
 use feresa_phone_protocol::{About, ChatPage, Event, MAX_FRAME, Mark, Row, RowBody};
 use feresa_protocol::{
-    Item, Project, ProjectId, Session, Thread, ThreadEvent, ThreadEventData, ThreadSnapshot,
-    ThreadState, TodoEntry,
+    IssueDraft, Item, Project, ProjectId, Session, Thread, ThreadEvent, ThreadEventData,
+    ThreadSnapshot, ThreadState, TodoEntry,
 };
 
 use super::about;
@@ -47,6 +47,7 @@ pub(super) fn place_of(thread: &Thread, session: &Session, project: Option<&Proj
             .map(|project| project.name.clone())
             .unwrap_or_default(),
         runs: session.place.clone(),
+        drafts: Vec::new(),
     }
 }
 
@@ -86,8 +87,10 @@ impl Chat {
             project,
             chats,
             plan,
+            drafts,
         } = opened;
-        let place = place_of(&snapshot.thread, &session, project.as_ref());
+        let mut place = place_of(&snapshot.thread, &session, project.as_ref());
+        place.drafts = drafts;
         let ThreadSnapshot {
             thread,
             seq,
@@ -156,6 +159,19 @@ impl Chat {
         match self.chats.iter_mut().find(|known| known.id == chat.id) {
             Some(known) => *known = chat.clone(),
             None => self.chats.push(chat.clone()),
+        }
+        true
+    }
+
+    /// Whether the chat shows this draft, or is about to.
+    pub fn hear_of_draft(&mut self, draft: IssueDraft) -> bool {
+        let known = self.place.drafts.iter_mut().find(|d| d.id == draft.id);
+        match known {
+            Some(known) => *known = draft,
+            None if draft.thread_id.as_ref() == Some(&self.thread.id) => {
+                self.place.drafts.push(draft);
+            }
+            None => return false,
         }
         true
     }

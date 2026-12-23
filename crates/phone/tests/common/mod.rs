@@ -420,6 +420,7 @@ pub fn session(id: &str, group: Group, asks: Vec<Ask>) -> HomeSession {
         line: None,
         asks,
         at_ms: 1,
+        ..HomeSession::default()
     }
 }
 

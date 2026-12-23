@@ -1,4 +1,4 @@
-use feresa_protocol::{Approval, ItemId, Question};
+use feresa_protocol::{Approval, GithubKind, ItemId, ProjectId, Question};
 use serde_json::Value;
 
 use super::*;
@@ -52,6 +52,7 @@ fn place() -> Place {
         session_title: "Fix the queue".into(),
         project: "app".into(),
         runs: SessionPlace::Here,
+        drafts: Vec::new(),
     }
 }
 
@@ -238,11 +239,19 @@ fn a_question_without_words_still_has_a_title() {
 }
 
 #[test]
-fn an_ask_to_delete_is_named_by_how_many_folders_it_shows() {
+fn an_ask_to_delete_shows_the_folders_it_is_about() {
     let named = |status, folders: &[&str]| {
-        let folders = folders.iter().map(|one| (*one).to_owned()).collect();
-        let body = ItemBody::DeleteAsk { folders, status };
-        rows(&[item("d", body)], &place()).remove(0).title
+        let folders: Vec<String> = folders.iter().map(|one| (*one).to_owned()).collect();
+        let body = ItemBody::DeleteAsk {
+            folders: folders.clone(),
+            status,
+        };
+        let row = rows(&[item("d", body)], &place()).remove(0);
+        let RowBody::Card { card } = row.body else {
+            panic!("it is a card");
+        };
+        assert_eq!(card.lines, folders);
+        row.title
     };
     let working = "Looking at the folders to delete";
     assert_eq!(named(StepStatus::Running, &[]), working);
@@ -253,7 +262,7 @@ fn an_ask_to_delete_is_named_by_how_many_folders_it_shows() {
     assert_eq!(named(StepStatus::Done, &["a"]), "Asks to delete a folder");
     assert_eq!(
         named(StepStatus::Done, &["a", "b"]),
-        "Asks to delete 2 folders"
+        "Asks to delete folders"
     );
 }
 
@@ -262,12 +271,20 @@ fn a_finish_check_is_named_by_what_it_found() {
     let named = |status| {
         let body = ItemBody::SafeToRemove {
             summary: "The queue is fixed.".into(),
-            facts: Vec::new(),
-            still_here: Vec::new(),
+            facts: vec!["Nothing is unsaved".into()],
+            still_here: vec!["C:\\old".into()],
             status,
         };
         let row = rows(&[item("f", body)], &place()).remove(0);
-        assert!(matches!(row.body, RowBody::Unknown));
+        let RowBody::Card { card } = row.body else {
+            panic!("it is a card");
+        };
+        assert_eq!(card.text, "The queue is fixed.");
+        assert_eq!(card.lines, ["Nothing is unsaved", "Still here: C:\\old"]);
+        assert_eq!(
+            card.kind == PcCardKind::SafeToRemove,
+            status == StepStatus::Done
+        );
         row.title
     };
     assert_eq!(
@@ -275,5 +292,65 @@ fn a_finish_check_is_named_by_what_it_found() {
         "Checking whether this session can go"
     );
     assert_eq!(named(StepStatus::Failed), "Not safe to remove yet");
-    assert_eq!(named(StepStatus::Done), "Found safe to remove");
+    assert_eq!(named(StepStatus::Done), "Safe to remove");
+}
+
+#[test]
+fn a_draft_issue_is_shown_as_it_stands_now() {
+    let draft = IssueDraft {
+        id: "d-abc234".into(),
+        project_id: ProjectId("p".into()),
+        thread_id: None,
+        title: "Uploads vanish after a failure".into(),
+        body: "They should be tried again.".into(),
+        labels: vec!["bug".into()],
+        assignees: Vec::new(),
+        state: DraftState::Draft,
+        posted: None,
+        created_ms: 0,
+        updated_ms: 0,
+    };
+    let drafted = |draft_id: Option<&str>, status| {
+        let body = ItemBody::IssueDraft {
+            draft_id: draft_id.map(Into::into),
+            title: "Uploads vanish".into(),
+            status,
+        };
+        item("d", body)
+    };
+    let shown = |item: Item, drafts: Vec<IssueDraft>| {
+        let place = Place { drafts, ..place() };
+        let row = rows(&[item], &place).remove(0);
+        let RowBody::Card { card } = row.body else {
+            panic!("it is a card");
+        };
+        (row.title, card)
+    };
+    let (title, card) = shown(drafted(None, StepStatus::Running), vec![draft.clone()]);
+    assert_eq!(title, "Draft issue: Uploads vanish");
+    assert_eq!(
+        (card.text.as_str(), card.note.as_str()),
+        ("", "Being drafted")
+    );
+
+    let known = || drafted(Some("d-abc234"), StepStatus::Done);
+    let (title, card) = shown(known(), vec![draft.clone()]);
+    assert_eq!(title, "Draft issue: Uploads vanish after a failure");
+    assert_eq!(card.text, "They should be tried again.");
+    assert_eq!(card.lines, ["bug"]);
+
+    let posted = IssueDraft {
+        state: DraftState::Posted,
+        posted: Some(GithubLink {
+            kind: GithubKind::Issue,
+            number: 131,
+            title: String::new(),
+            url: String::new(),
+            state: None,
+            head: None,
+        }),
+        ..draft
+    };
+    assert_eq!(shown(known(), vec![posted]).1.note, "Posted as #131");
+    assert_eq!(shown(known(), Vec::new()).1.note, "This draft is gone");
 }

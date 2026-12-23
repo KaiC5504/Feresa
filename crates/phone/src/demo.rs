@@ -119,6 +119,7 @@ fn session(
         line: line.map(Into::into),
         asks: Vec::new(),
         at_ms,
+        ..HomeSession::default()
     }
 }
 

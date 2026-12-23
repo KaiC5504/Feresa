@@ -65,9 +65,46 @@ pub enum RowBody {
         #[serde(default)]
         error: bool,
     },
+    /// Something Claude put to the owner that is decided on the PC, and only read here.
+    Card {
+        card: PcCard,
+    },
     /// Drawn as its row's title.
     #[serde(other)]
     Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct PcCard {
+    pub kind: PcCardKind,
+    /// What it is ("Draft issue"); the row's title says it with what it is about.
+    pub label: String,
+    pub title: String,
+    /// Markdown.
+    #[serde(default)]
+    pub text: String,
+    /// Folders, facts or labels, each on a line of its own.
+    #[serde(default)]
+    pub lines: Vec<String>,
+    /// How it stands, or where it is decided.
+    #[serde(default)]
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[serde(rename_all = "snake_case")]
+pub enum PcCardKind {
+    DraftIssue,
+    IssueBatch,
+    SafeToRemove,
+    /// Asked to be removed, but something would be lost.
+    NotSafe,
+    Folders,
+    Skill,
+    #[serde(other)]
+    Other,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

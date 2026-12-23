@@ -551,6 +551,16 @@ impl Talk {
                     }
                 }
             }
+            Heard::Draft(draft) => {
+                for open in self.chats.values_mut() {
+                    if let Open::Ready(chat) = open
+                        && chat.hear_of_draft(draft.clone())
+                    {
+                        chat.changed = true;
+                        self.due.get_or_insert_with(|| Instant::now() + GATHER);
+                    }
+                }
+            }
             Heard::SessionGone(id) => self.gone(|chat| chat.place.session_id == id.0)?,
             Heard::ProjectGone(id) => self.gone(|chat| chat.project_id == id)?,
             Heard::Project(_) | Heard::Ended { .. } => {}

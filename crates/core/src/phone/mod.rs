@@ -10,6 +10,7 @@ mod link;
 mod out;
 mod pages;
 mod pairing;
+mod pulls;
 mod push;
 mod rows;
 mod secrets;
@@ -26,10 +27,11 @@ use std::time::Duration;
 use anyhow::Context;
 use feresa_phone_protocol::{AppInfo, CLOSE_NOT_PAIRED, PushSetup};
 use feresa_protocol::{
-    AlertKind, EventKind, Method, OnPhoneChanged, OnProjectChanged, OnProjectRemoved,
-    OnSessionChanged, OnSessionRemoved, OnThreadAlert, OnThreadChanged, OnThreadEvent, PairedPhone,
-    PhoneLink, PhoneStatus, Project, ProjectId, ProjectRemoved, PushKey, RpcError, ServerFrame,
-    Session, SessionId, SessionRemoved, Thread, ThreadAlert, ThreadEventData, ThreadId,
+    AlertKind, EventKind, IssueDraft, Method, OnDraftChanged, OnPhoneChanged, OnProjectChanged,
+    OnProjectRemoved, OnSessionChanged, OnSessionRemoved, OnThreadAlert, OnThreadChanged,
+    OnThreadEvent, PairedPhone, PhoneLink, PhoneStatus, Project, ProjectId, ProjectRemoved,
+    PushKey, RpcError, ServerFrame, Session, SessionId, SessionRemoved, Thread, ThreadAlert,
+    ThreadEventData, ThreadId,
 };
 use futures_util::future::BoxFuture;
 use iroh::Endpoint;
@@ -101,6 +103,7 @@ pub(crate) struct Phones {
     /// Stands in for Apple's push service.
     apple_base: Option<String>,
     apple: OnceLock<Apple>,
+    pulls: pulls::Pulls,
 }
 
 #[derive(Default)]
@@ -139,6 +142,7 @@ enum Standing {
 struct Running {
     endpoint: Option<Endpoint>,
     home: Option<AbortHandle>,
+    pulls: Option<AbortHandle>,
 }
 
 /// Everything a push needs that is not in what it says.
@@ -175,6 +179,7 @@ impl Phones {
             telling: tell::Telling::default(),
             apple_base,
             apple: OnceLock::new(),
+            pulls: pulls::Pulls::default(),
         }
     }
 
@@ -296,9 +301,13 @@ impl Phones {
         if on && paired {
             if running.home.is_none() {
                 running.home = self.spawn(home::keep(core.clone(), self.home.clone()));
+                running.pulls = self.spawn(pulls::keep(core.clone()));
             }
         } else if let Some(home) = running.home.take() {
             home.abort();
+            if let Some(pulls) = running.pulls.take() {
+                pulls.abort();
+            }
             self.home.send_replace(None);
         }
 
@@ -446,6 +455,7 @@ impl Phones {
         if known.conns.len() > CONNECTIONS_EACH {
             close(&known.conns.remove(0), CLOSE_TRY_AGAIN, "Replaced.");
         }
+        self.pulls.phones_are_here(true);
         true
     }
 
@@ -459,6 +469,11 @@ impl Phones {
             }
             None => false,
         };
+        {
+            let state = self.lock();
+            let here = state.phones.iter().any(|known| !known.conns.is_empty());
+            self.pulls.phones_are_here(here);
+        }
         if still_paired {
             self.change_phone(core, id, |phone| phone.last_seen_ms = Some(now_ms()))
                 .await;
@@ -678,6 +693,7 @@ enum Heard {
     Thread(Thread),
     Session(Session),
     Project(Project),
+    Draft(IssueDraft),
     SessionGone(SessionId),
     ProjectGone(ProjectId),
     /// A chat finished or failed, in a few words.
@@ -699,6 +715,7 @@ impl Heard {
             OnThreadEvent::NAME => serde_json::from_value(data).map(Heard::Event),
             OnThreadChanged::NAME => serde_json::from_value(data).map(Heard::Thread),
             OnSessionChanged::NAME => serde_json::from_value(data).map(Heard::Session),
+            OnDraftChanged::NAME => serde_json::from_value(data).map(Heard::Draft),
             OnProjectChanged::NAME => serde_json::from_value(data).map(Heard::Project),
             OnSessionRemoved::NAME => serde_json::from_value(data)
                 .map(|gone: SessionRemoved| Heard::SessionGone(gone.session_id)),
