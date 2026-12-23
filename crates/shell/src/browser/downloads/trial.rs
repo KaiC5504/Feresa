@@ -1,4 +1,4 @@
-//! The fast downloader beside WebView2's: neither is stopped until it is clear which is over first.
+//! The fast downloader beside the browser's: neither is stopped until it is clear which is over first.
 
 use std::time::{Duration, Instant};
 
@@ -8,13 +8,13 @@ use super::Fast;
 pub const MEASURED_OVER: Duration = Duration::from_secs(1);
 /// Both ask the same server and share one line, so a longer trial would cost the owner time.
 const LONGEST: Duration = Duration::from_secs(5);
-/// How much sooner the fast one has to be over, since WebView2's bytes are thrown away for it.
+/// How much sooner the fast one has to be over, since the browser's bytes are thrown away for it.
 const SOONER: f64 = 1.25;
 
 pub struct Trial {
     pub fast: Box<dyn Fast>,
     begun: Instant,
-    /// What WebView2 had by then, and its bytes a second without the other.
+    /// What the browser had by then, and its bytes a second without the other.
     had: u64,
     alone: f64,
     pub received: u64,
@@ -41,10 +41,10 @@ impl Trial {
         }
     }
 
-    /// `own` is what WebView2 has of the `total` now.
+    /// `own` is what the browser has of the `total` now.
     pub fn verdict(&self, own: u64, total: u64) -> Verdict {
         let time = self.begun.elapsed();
-        // WebView2's own connection could be the next to be turned away, or made to wait.
+        // The browser's own connection could be the next to be turned away, or made to wait.
         if self.refused {
             return Verdict::Loses;
         }
@@ -90,7 +90,7 @@ mod tests {
 
     const MB: u64 = 1_000_000;
 
-    /// After `seconds` in which WebView2 went on from `had` to `own` and the fast one got to `fast`.
+    /// After `seconds` in which the browser went on from `had` to `own` and the fast one got to `fast`.
     fn after(seconds: u64, alone: u64, (had, own): (u64, u64), fast: u64) -> Verdict {
         let mut trial = Trial::new(Box::new(Nothing), had * MB, (alone * MB) as f64);
         trial.has_run(Duration::from_secs(seconds));

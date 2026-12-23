@@ -18,12 +18,12 @@ use webview2_com::{
 use windows::core::{HSTRING, Interface, Result};
 
 use super::{KeptWindow, Pages, here, with};
-use crate::browser::downloads::kept::{Change, Record};
-use crate::browser::downloads::work;
+use crate::browser::downloads::kept::Change;
 use crate::browser::downloads::{
-    BrowserState, Browsers, Cause, Download, DownloadAction, Downloads, Found, MEASURED_OVER, Next,
-    NotMoved, Shown, Start, TOLD_EVERY, names,
+    BrowserState, Browsers, Cause, Download, DownloadAction, Downloads, Next, Shown, Start,
+    TOLD_EVERY, names,
 };
+use crate::browser::downloads::{steps, work};
 use crate::browser::fetch::{self, Cookies, Progress, Unanswered, Unfinished};
 use crate::browser::main_thread::{Last, Reply, after, aside};
 use crate::browser::page::Page;
@@ -33,10 +33,6 @@ use crate::browser::{DOWNLOAD_EVENT, cdp, cookies, shell, tell, tell_notice};
 /// The browser may have to start first.
 const COOKIES_WITHIN: Duration = Duration::from_secs(10);
 const REST_EVERY: Duration = Duration::from_millis(50);
-const MOVE_AGAIN_AFTER: Duration = Duration::from_secs(5);
-
-const TOO_MANY: &str = "This page started too many downloads, so Feresa stopped the last ones.";
-const GONE: &str = "What was downloaded so far is gone.";
 
 /// WebView2's download before it has a name. It is cancelled unless it gets one.
 struct Starting {
@@ -277,7 +273,7 @@ impl Pages {
             }
             self.name_download(id, folder, name.to_string_lossy().into(), starting);
         } else {
-            self.notice_now_and_then(TOO_MANY.into());
+            self.notice_now_and_then(steps::TOO_MANY.into());
         }
         if !is_empty {
             return;
@@ -302,9 +298,7 @@ impl Pages {
         aside(
             &self.app,
             move || {
-                fs::create_dir_all(&into)?;
-                note.path = names::free_name(&into, &called, &taken);
-                let work = work::make(&into, &note)?;
+                let work = steps::name(&into, &called, &mut note, &taken)?;
                 Ok((note.path, work))
             },
             move |named: std::io::Result<_>| {
@@ -318,7 +312,7 @@ impl Pages {
                         }
                     }
                     Err(err) => {
-                        let why = format!("Your downloads folder could not be used: {err}");
+                        let why = steps::no_folder(&err);
                         let path = folder.join(name);
                         pages.with_downloads(|all| all.could_not_begin(&id, path, &why));
                     }
@@ -389,19 +383,7 @@ impl Pages {
                 again,
             } => aside(
                 &self.app,
-                move || {
-                    if again {
-                        thread::sleep(MOVE_AGAIN_AFTER);
-                    }
-                    work::finish(&work, &path).map_err(|err| NotMoved {
-                        why: if work::file_in(&work, &path).exists() {
-                            work::still_whole(&work, &err.to_string())
-                        } else {
-                            "Another program took the file away.".into()
-                        },
-                        is_held: fetch::held(&err),
-                    })
-                },
+                move || steps::move_to_name(&work, &path, again),
                 move |moved| {
                     here(move |pages| pages.with_downloads(|all| all.moved(&id, moved)));
                 },
@@ -439,7 +421,7 @@ impl Pages {
                 let path = self.downloads.path(&id).unwrap_or_default();
                 aside(
                     &self.app,
-                    move || left_at(&path).is_some(),
+                    move || steps::left_at(&path).is_some(),
                     move |is_left| {
                         here(move |pages| {
                             pages.with_downloads(|all| all.looked_at_left(&id, is_left, &why));
@@ -449,7 +431,7 @@ impl Pages {
             }
             Next::RemoveLeft(path) => {
                 self.going.push(path.clone());
-                thread::spawn(move || left_at(&path).map(Unfinished::remove));
+                thread::spawn(move || steps::left_at(&path).map(Unfinished::remove));
             }
             Next::AwaitGone(path) => self.going.push(path),
             Next::Record(change) => self.record(change),
@@ -478,8 +460,7 @@ impl Pages {
             &self.app,
             move || record.save(),
             move |saved| {
-                let why = |err| format!("The list of downloads could not be cleared: {err}");
-                reply.send(saved.map_err(why));
+                reply.send(saved.map_err(|err| steps::not_cleared(&err)));
             },
         );
     }
@@ -525,13 +506,7 @@ impl Pages {
         let asks = jar.clone();
         aside(
             &self.app,
-            move || {
-                let begun = Instant::now();
-                let ready = requests.iter().find_map(|it| fetch::probe(it, &*asks))?;
-                // Until then WebView2's is alone, which shows how fast it is by itself.
-                thread::sleep(MEASURED_OVER.saturating_sub(begun.elapsed()));
-                Some(ready)
-            },
+            move || steps::probe(&requests, &*asks),
             move |ready| {
                 here(move |pages| {
                     let Some(ready) = ready else { return };
@@ -562,7 +537,7 @@ impl Pages {
         let path = self.downloads.path(&id).unwrap_or_default();
         aside(
             &self.app,
-            move || left_at(&path),
+            move || steps::left_at(&path),
             move |left| {
                 here(move |pages| {
                     let Some(run) = pages.downloads.takes_up(&id) else {
@@ -576,7 +551,7 @@ impl Pages {
                             let fast = fetch::resume(left, jar, reports);
                             all.took_up(&id, path, Box::new(fast));
                         }
-                        None => all.looked_at_left(&id, false, GONE),
+                        None => all.looked_at_left(&id, false, steps::GONE),
                     });
                 });
             },
@@ -619,30 +594,12 @@ impl Pages {
         let record = self.record.clone();
         aside(
             &self.app,
-            move || {
-                let known = record.read();
-                let left = known.iter().filter(|it| !it.finished);
-                let folders = left.filter_map(|it| it.path.parent().map(Path::to_owned));
-                let folders: HashSet<PathBuf> = folders
-                    .chain([feresa_shell::places::downloads_dir()])
-                    .collect();
-                let found: Vec<Found> = folders
-                    .iter()
-                    .flat_map(|folder| fetch::unfinished(folder))
-                    .map(|left| Found {
-                        path: left.target,
-                        url: left.url,
-                        received: left.received,
-                        total: left.total,
-                    })
-                    .collect();
-                (found, known, folders)
-            },
-            |(found, known, folders)| {
+            move || steps::find_left(&record, feresa_shell::places::downloads_dir()),
+            |left| {
                 here(move |pages| {
-                    let new = pages.downloads.found(found, &known);
+                    let new = pages.downloads.found(left.found, &left.known);
                     then(pages, new);
-                    pages.take_left(folders);
+                    pages.take_left(left.folders);
                 });
             },
         );
@@ -653,10 +610,9 @@ impl Pages {
         if std::mem::replace(&mut self.taking_left, true) {
             return;
         }
-        let take = |folder: &PathBuf| work::take_left(folder, fetch::mark);
         aside(
             &self.app,
-            move || folders.iter().flat_map(take).collect::<Vec<_>>(),
+            move || steps::take_left(&folders),
             |left| {
                 here(move |pages| {
                     pages.taking_left = false;
@@ -676,15 +632,15 @@ impl Pages {
         if matches!(action, Open | Show) {
             let state = self.downloads.state(&id);
             if state.is_some_and(|state| state != Shown::Done) {
-                reply.send(Err("This download is not finished.".into()));
+                reply.send(Err(steps::NOT_FINISHED.into()));
                 return;
             }
             let (path, record) = (self.downloads.path(&id), self.record.clone());
             // Windows can ask the owner first, for as long as he likes.
             thread::spawn(move || {
-                let path = path.or_else(|| finished(&record, &id));
+                let path = path.or_else(|| steps::finished(&record, &id));
                 reply.send(match path.filter(|path| path.is_file()) {
-                    None => Err("The file is not there any more.".into()),
+                    None => Err(steps::NO_FILE.into()),
                     Some(path) if action == Open => shell::open(&path),
                     Some(path) => shell::show(&path),
                 });
@@ -697,7 +653,7 @@ impl Pages {
                 if pages.downloads.state(&id).is_some() {
                     pages.act_on_download(id, action, reply);
                 } else {
-                    reply.send(Err("This download is not there any more.".into()));
+                    reply.send(Err(steps::FORGOTTEN.into()));
                 }
             });
             return;
@@ -895,16 +851,4 @@ fn chosen_folder(page: Option<&ICoreWebView2>, proposed: &Path) -> PathBuf {
     picked.map_or_else(feresa_shell::places::downloads_dir, |(_, folder)| {
         folder.into()
     })
-}
-
-fn left_at(path: &Path) -> Option<Unfinished> {
-    let all = fetch::unfinished(path.parent()?);
-    let is_its = |left: &Unfinished| names::is_among(path, slice::from_ref(&left.target));
-    all.into_iter().find(is_its)
-}
-
-fn finished(record: &Record, id: &str) -> Option<PathBuf> {
-    let all = record.read();
-    let known = all.into_iter().rfind(|it| it.id == id && it.finished);
-    known.map(|it| it.path)
 }

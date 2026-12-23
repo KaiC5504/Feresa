@@ -4,7 +4,9 @@
 // The macro leaves its registrations out of a test build, and then nothing calls these.
 #![cfg_attr(test, allow(dead_code))]
 
+mod downloads;
 mod files;
+mod pages;
 mod program;
 
 use std::sync::OnceLock;
@@ -33,7 +35,6 @@ pub fn listen(listener: Listener) -> Result<()> {
 }
 
 /// From any thread.
-#[allow(dead_code)]
 fn emit(event: &str, payload: impl Serialize) {
     let Some(listener) = LISTENER.get() else {
         return;

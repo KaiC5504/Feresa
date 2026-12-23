@@ -7,6 +7,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { chromium, Core, freePort, processesNaming, ps, repo, sleep, until } from "../e2e-lib.mjs";
+import { closeLocalFiles } from "./fuses.mjs";
 
 const desktop = join(repo, "apps", "desktop");
 export const target = join(repo, "target", "trial");
@@ -42,6 +43,7 @@ export function pack() {
   rmSync(packed, { recursive: true, force: true });
   cpSync(join(desktop, "node_modules", "electron", "dist"), packed, { recursive: true });
   renameSync(join(packed, "electron.exe"), APPS.electron.exe);
+  closeLocalFiles(APPS.electron.exe);
   rmSync(join(packed, "resources", "default_app.asar"), { force: true });
   for (const file of readdirSync(join(packed, "locales"))) if (file !== "en-US.pak") rmSync(join(packed, "locales", file));
   const app = join(packed, "resources", "app");

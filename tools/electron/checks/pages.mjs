@@ -1,0 +1,297 @@
+// The owner's page tabs: what they open, ask and say, how they are found, sleep and fail, and what a local one may read.
+
+import { createServer } from "node:http";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { freePort, sleep, until } from "../../e2e-lib.mjs";
+import { fail, target, withApp } from "../app.mjs";
+import { inPage, key, press, reachMain } from "../main-process.mjs";
+
+const HOME = `<!doctype html><title>Home</title><style>button,a,input{display:block;margin:6px;font:16px sans-serif}</style>
+<button id=open onclick="heard=[]; popup = window.open('/popup','sign','width=400,height=300')">Open</button>
+<a id=link target=_blank href="/linked">Link</a>
+<a id=clock target=_blank href="/clock">Clock</a>
+<button id=place onclick="navigator.geolocation.getCurrentPosition(()=>said='yes',e=>said='no '+e.code)">Where</button>
+<a id=mail href="mailto:a@example.com">Mail</a>
+<button id=full onclick="document.documentElement.requestFullscreen()">Full</button>
+<input id=name>
+<p>kite kite kite</p><div style="height:4000px"></div>
+<script>heard=[]; said=''; addEventListener('message', e => heard.push(e.data)); before = Notification.permission</script>`;
+
+async function site() {
+  let ticks = 0;
+  const server = createServer((request, response) => {
+    const { pathname } = new URL(request.url, "http://x");
+    if (pathname === "/tick") ticks++;
+    if (pathname === "/locked" && !request.headers.authorization) return response.writeHead(401, { "www-authenticate": 'Basic realm="Kites"' }).end();
+    const pages = {
+      "/": HOME,
+      "/popup": "<!doctype html><title>Popup</title><button id=x>x</button><script>opener.postMessage('from '+(opener!==null),'*')</script>",
+      "/linked": "<!doctype html><title>Linked</title><script>kept = String(window.opener)</script>",
+      "/clock": "<!doctype html><title>Clock</title><script>setInterval(() => fetch('/tick'), 200)</script>",
+      "/locked": `<!doctype html><title>Unlocked ${Buffer.from((request.headers.authorization ?? "").slice(6), "base64")}</title>`,
+      "/unsaved": "<!doctype html><title>Unsaved</title><input id=t><script>onbeforeunload = e => e.preventDefault()</script>",
+      "/grabs": "<!doctype html><title>Grabs</title><input id=t autofocus><script>setTimeout(()=>{window.focus();t.focus()},200)</script>",
+    };
+    response.writeHead(pages[pathname] ? 200 : 404, { "content-type": "text/html" }).end(pages[pathname] ?? "");
+  });
+  const port = await freePort();
+  await new Promise((done) => server.listen(port, "127.0.0.1", done));
+  return { address: `http://127.0.0.1:${port}`, ticks: () => ticks, close: () => (server.closeAllConnections(), server.close()) };
+}
+
+export default async function check(says) {
+  const web = await site();
+  try {
+    await withApp("electron", async (app) => {
+      const main = await reachMain(app);
+      await app.start();
+      const { page } = app;
+      // Playwright says no to a page's question as long as nobody hears it.
+      for (const context of app.browser.contexts()) context.on("dialog", () => {});
+      const is = (what, got, wanted) => JSON.stringify(got) === JSON.stringify(wanted) || fail(`${what}: ${JSON.stringify(got)} and not ${JSON.stringify(wanted)}`);
+      const call = (name, args) => page.evaluate(([name, args]) => window.feresaShell.invoke(name, args), [name, args]);
+      const state = (part) => page.evaluate((part) => ((all) => all.find(({ url }) => url === part) ?? all.find(({ url }) => url.includes(part)))(Object.values(window.told)), part);
+      const when = (what, test) => until(what, 8_000, test, 60);
+      const tab = (name, selected) => page.getByRole("tab", { name, ...(selected === undefined ? {} : { selected }) });
+      // A question takes no click until it has stood still for a moment.
+      const answer = async (name) => {
+        await notes.getByRole("button", { name, exact: true }).waitFor();
+        await sleep(1_000);
+        await notes.getByRole("button", { name, exact: true }).click();
+      };
+      const box = page.locator(".web-page.is-front .page-box");
+      const notes = page.locator(".page-notes");
+      await page.evaluate(() => {
+        window.told = {};
+        window.keys = [];
+        window.feresaShell.listen("feresa://browser/state", (one) => (window.told[one.id] = one));
+        window.feresaShell.listen("feresa://browser/closed", (id) => delete window.told[id]);
+        window.feresaShell.listen("feresa://browser/key", ({ code }) => window.keys.push(code));
+      });
+      await main((electron) => {
+        globalThis.seen = { opened: [], menus: [], printed: 0 };
+        electron.shell.openExternal = async (address) => void seen.opened.push(address);
+        electron.Menu.prototype.popup = function () {
+          seen.menus.push(this.items.map(({ label }) => label).filter(Boolean));
+          seen.menu = this;
+        };
+      });
+      await app.addProject();
+      await app.newSession();
+      await app.say("hello");
+      await page.locator(".chat-row").getByText("ok", { exact: true }).waitFor();
+      await page.getByRole("button", { name: "Stop", exact: true }).waitFor({ state: "hidden" });
+      await sleep(500);
+      await app.visit(web.address, "Home");
+      const home = `${web.address}/`;
+
+      const agent = await inPage(main, home, "[navigator.userAgent, navigator.userAgentData.brands.map(b => b.brand + b.version).join(), typeof require, typeof process, before].join('|')");
+      if (/electron|feresa/i.test(agent) || !/Chrome\/(\d+)\.0\.0\.0 .*Chromium\1/.test(agent)) fail(`it calls itself ${agent}`);
+      is("what a page has", agent.split("|").slice(2), ["undefined", "undefined", "default"]);
+      says("a page has no Node, no word of Electron in its name, and may still ask for notifications");
+
+      await press(main, home, "#open");
+      await tab("Popup", true).waitFor();
+      await when("the pop-up's message", () => inPage(main, home, "heard.length === 1 && popup.closed === false"));
+      const views = () => main((electron) => electron.BrowserWindow.getAllWindows()[0].contentView.children.filter((one) => one.children.length && one.getVisible()).map((one) => one.getBounds()));
+      const [whole] = await when("the pop-up's view", async () => ((all) => all.length === 1 && all)(await views()));
+      await page.getByRole("button", { name: "Browser menu" }).click();
+      const menu = await page.getByRole("menu", { name: "Browser menu" }).boundingBox();
+      const apart = (a, b) => a.x + a.width <= b.x + 1 || b.x + b.width <= a.x + 1 || a.y + a.height <= b.y + 1 || b.y + b.height <= a.y + 1;
+      await when("the pop-up to give way to the menu", async () => (await views()).every((one) => apart(one, menu)));
+      if (apart(whole, menu)) fail("the menu never lay over the pop-up, so this proves nothing");
+      await page.screenshot({ path: join(target, "popup-menu.png") });
+      await page.keyboard.press("Escape");
+      await when("the pop-up's whole view", async () => JSON.stringify((await views())[0]) === JSON.stringify(whole));
+      await inPage(main, "/popup", "setTimeout(() => window.close(), 50); 0");
+      await tab("Popup").waitFor({ state: "detached" });
+      await when("its opener to see it closed", () => inPage(main, home, "popup.closed"));
+      says("a sign-in window keeps its opener, gives way to a menu, and closes itself with its tab");
+
+      await sleep(1_100);
+      await inPage(main, home, "window.open('/popup'); 0");
+      await page.getByText("127.0.0.1 tried to open a page.").first().waitFor();
+      if ((await tab("Popup").count()) !== 0) fail("a script opened a page by itself");
+      await tab("Home").click();
+      await press(main, home, "#link", { modifiers: ["control"] });
+      await tab("Linked", false).waitFor();
+      is("the tab in front", await tab("Home", true).count(), 1);
+      is("a link's opener", await when("the linked page", () => inPage(main, "/linked", "kept")), "null");
+      await press(main, home, "#link");
+      await tab("Linked", true).waitFor();
+      await tab("Home").click();
+      says("a script cannot open pages by itself; a link opens one without an opener, behind with Ctrl");
+
+      await press(main, home, "#place");
+      await notes.getByRole("button", { name: "Allow", exact: true }).waitFor();
+      await page.screenshot({ path: join(target, "ask.png") });
+      await answer("Block");
+      await when("the page's no", () => inPage(main, home, "said === 'no 1'"));
+      is("the kept no", JSON.parse(readFileSync(join(app.layout.dataDir, "browser", "permissions.json"))), { [web.address]: { location: false } });
+      is("what the site list says", await call("browser_permissions", { site: web.address }), [{ allowed: false, permission: "location" }]);
+      await press(main, home, "#mail");
+      await answer("Allow");
+      await when("the mail program", () => main(() => seen.opened[0] === "mailto:a@example.com"));
+      says("location asks and is remembered for the site; another program starts only after a yes");
+
+      await inPage(main, home, "setTimeout(() => { asked = confirm('Sure?') }, 10); 0");
+      await box.getByText("Sure?").waitFor();
+      await page.screenshot({ path: join(target, "confirm.png") });
+      await box.getByRole("button", { name: "OK" }).click();
+      await when("the page's yes", () => inPage(main, home, "asked === true"));
+      const go = async (address) => {
+        const typed = page.getByRole("combobox", { name: "Address" });
+        await typed.fill(address);
+        await typed.press("Enter");
+      };
+      await go(`${web.address}/locked`);
+      await box.getByLabel("User name").fill("ada");
+      await box.getByLabel("Password").fill("pw");
+      await box.getByRole("button", { name: "Sign in" }).click();
+      await tab("Unlocked ada:pw", true).waitFor();
+      await go(`${web.address}/unsaved`);
+      await tab("Unsaved", true).waitFor();
+      await press(main, "/unsaved", "#t");
+      await main((electron, part) => pageAt(part).insertText("words"), "/unsaved");
+      await when("the word that it holds typed text", async () => (await state("/unsaved"))?.holds === "typed");
+      await go(home);
+      await box.getByText("Leave this page?").waitFor();
+      await box.getByRole("button", { name: "Stay" }).click();
+      is("the page it stayed on", await inPage(main, "/unsaved", "t.value"), "words");
+      await go(home);
+      await box.getByRole("button", { name: "Leave" }).click();
+      await tab("Home", true).waitFor();
+      await go("http://127.0.0.1:9/");
+      await box.getByText("This page did not open").waitFor();
+      is("a failed page", (await state(":9"))?.failed, true);
+      await page.screenshot({ path: join(target, "failed.png") });
+      await go(home);
+      await tab("Home", true).waitFor();
+      await box.waitFor({ state: "detached" });
+      says("a page's questions, its sign-in, unsaved words and a page that does not open show over it");
+
+      is("find", await call("browser_find", { id: (await state(home)).id, text: "kite", back: false }), { at: 1, of: 3 });
+      is("the next", await call("browser_find", { id: (await state(home)).id, text: "kite", back: false }), { at: 2, of: 3 });
+      is("the one before", await call("browser_find", { id: (await state(home)).id, text: "kite", back: true }), { at: 1, of: 3 });
+      is("what is not there", await call("browser_find", { id: (await state(home)).id, text: "zebra", back: false }), { at: 0, of: 0 });
+      await key(main, home, "=", ["control"]);
+      await when("the larger page", async () => (await state(home)).zoom === 1.1);
+      await when("the zoom on the disk", async () => JSON.parse(readFileSync(join(app.layout.dataDir, "browser", "zoom.json")))["127.0.0.1"] === 1.1);
+      await key(main, home, "0", ["control"]);
+      await when("100 %", async () => (await state(home)).zoom === 1);
+      await key(main, home, "F12");
+      await key(main, home, "l", ["control"]);
+      await when("Feresa's keys", () => page.evaluate(() => window.keys.join() === "F12,KeyL"));
+      await page.keyboard.press("Escape");
+      await press(main, home, "#full");
+      await when("full screen", async () => (await state(home)).full_screen);
+      is("the window's size", await main((electron) => electron.BrowserWindow.getAllWindows()[0].isFullScreen()), false);
+      await key(main, home, "Escape");
+      await when("the end of full screen", async () => !(await state(home)).full_screen);
+      await press(main, home, "#name", { button: "right" });
+      await when("the field's menu", () => main(() => seen.menus.length === 1));
+      await sleep(300);
+      await press(main, home, "#link", { button: "right" });
+      const menus = await when("two menus", () => main(() => seen.menus.length === 2 && seen.menus));
+      if (!menus[0].includes("Paste") || !menus[1].includes("Open link in new tab") || !menus[1].includes("Save link")) fail(`the menus have ${JSON.stringify(menus)}`);
+      says("find counts, zoom is kept for the site, Feresa's keys and full screen work, and a right click has a menu");
+
+      await page.getByRole("combobox", { name: "Address" }).focus();
+      await call("browser_open", { id: (await state(home)).id, address: `${web.address}/grabs` });
+      await when("the page that wants the keyboard", async () => (await state("/grabs"))?.title === "Grabs");
+      await sleep(500);
+      is("who has the keyboard", await page.evaluate(() => document.activeElement.getAttribute("aria-label")), "Address");
+      await call("browser_open", { id: (await state("/grabs")).id, address: home, scroll: 900 });
+      await when("where it was", () => inPage(main, home, "scrollY === 900"));
+      await when("its place", async () => Object.values(await call("browser_settle")).includes(900));
+      await main((electron, home) => pageAt(home).forcefullyCrashRenderer(), home);
+      await when("the word that it stopped", async () => (await state(home)).gone);
+      await call("browser_act", { id: (await state(home)).id, action: "reload" });
+      await when("the page again, where it was", async () => !(await state(home)).gone && (await inPage(main, home, "scrollY").catch(() => 0)) === 900);
+      says("a page does not take the keyboard, and comes back where it was, also after it crashed");
+
+      const side = (button) =>
+        main(
+          async (electron, home, button) => {
+            const page = electron.webContents.getAllWebContents().find((one) => one.getURL() === home || one.getURL().endsWith("/grabs"));
+            for (const type of ["mousePressed", "mouseReleased"]) await page.debugger.sendCommand("Input.dispatchMouseEvent", { type, button, x: 300, y: 200, clickCount: 1 });
+          },
+          home,
+          button,
+        );
+      await side("back");
+      await tab("Grabs", true).waitFor();
+      await side("forward");
+      await tab("Home", true).waitFor();
+      const before = await tab("Linked").count();
+      await inPage(main, home, "scrollTo(0, 0)");
+      await press(main, home, "#link", { button: "middle" });
+      await when("the tab of a middle click", async () => (await tab("Linked").count()) === before + 1);
+      await tab("Home", true).waitFor();
+      says("the mouse's back and forward go through the page's history, and its middle button opens a tab behind");
+
+      const folder = join(app.root, "site");
+      mkdirSync(folder);
+      const secret = pathToFileURL(join(app.root, "secret.txt")).href;
+      writeFileSync(join(app.root, "secret.txt"), "SECRET");
+      writeFileSync(join(folder, "style.css"), "body{color:rgb(1,2,3)}");
+      const local = (color) => `<!doctype html><title>${color}</title><link rel=stylesheet href=style.css><iframe id=f src="${secret}"></iframe><img id=i src="file://server/share/a.png">
+        <script>got=''; fetch(${JSON.stringify(secret)}).then(r=>r.text()).then(t=>got=t,()=>got='no'); onload=()=>inner = String(f.contentDocument)</script>`;
+      writeFileSync(join(folder, "index.html"), local("Red"));
+      await tab("Home").click();
+      await go(join(folder, "index.html"));
+      await tab("Red", true).waitFor();
+      await when("what the local page read", () => inPage(main, "/site/index.html", "got !== '' && typeof inner === 'string'"));
+      is("another file", await inPage(main, "/site/index.html", "[got, inner, getComputedStyle(document.body).color, i.naturalWidth]"), ["no", "null", "rgb(1, 2, 3)", 0]);
+      writeFileSync(join(folder, "index.html"), local("Blue"));
+      await tab("Blue", true).waitFor();
+      await call("browser_open", { id: (await state("/site/")).id, address: "file://server/share/a.html" });
+      await page.getByText("This page is on the server server.").first().waitFor();
+      const refused = await page.evaluate(() => window.feresaShell.invoke("browser_open", { id: "x", address: "javascript:alert(1)" }).catch((error) => String(error)));
+      if (!refused.includes("not the address of a page")) fail(`a script's address: ${refused}`);
+      says("a local page has its own files, reloads when they change, and reads no other file and no server's");
+
+      await go(`${web.address}/unsaved`);
+      await when("the page that will hang", async () => (await inPage(main, "/unsaved", "document.readyState").catch(() => "")) === "complete");
+      await main((electron, part) => void pageAt(part).executeJavaScript("setTimeout(() => { for (;;); }, 100)"), "/unsaved");
+      await sleep(500);
+      await key(main, "/unsaved", "a");
+      await until("the word that it hangs", 60_000, async () => (await state("/unsaved")).gone);
+      await call("browser_act", { id: (await state("/unsaved")).id, action: "reload" });
+      await when("the page that answers again", async () => !(await state("/unsaved")).gone && (await inPage(main, "/unsaved", "1 + 1").catch(() => 0)) === 2);
+      says("a page that hangs says so, and reloads");
+
+      await go(home);
+      await tab("Home", true).waitFor();
+      await press(main, home, "#clock");
+      await tab("Clock", true).waitFor();
+      const { id: clock } = await when("the clock page", () => state("/clock"));
+      await page.getByRole("tab", { name: "Home", selected: false }).last().click();
+      // Chromium takes every page Playwright holds for one in view, and lets none of those sleep.
+      await app.browser.close();
+      const ticksIn = async (ms) => {
+        const from = web.ticks();
+        await sleep(ms);
+        return web.ticks() - from;
+      };
+      await sleep(5_000);
+      if ((await ticksIn(3_000)) === 0) fail("a page just out of view sleeps already");
+      await main(() => {
+        const now = Date.now;
+        Date.now = () => now() + 11 * 60_000;
+      });
+      await sleep(5_000);
+      is("the ticks of a sleeping page", await ticksIn(3_000), 0);
+      await main((electron, id) => {
+        const face = electron.BrowserWindow.getAllWindows()[0].webContents;
+        return face.executeJavaScript(`void window.feresaShell.invoke("browser_place", { id: ${JSON.stringify(id)} })`);
+      }, clock);
+      await when("the page awake", async () => (await ticksIn(500)) > 0);
+      says("a page nobody saw for ten minutes sleeps, and wakes when it is in front");
+    });
+  } finally {
+    web.close();
+  }
+}

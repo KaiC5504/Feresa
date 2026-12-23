@@ -1,4 +1,4 @@
-//! The folder WebView2 writes a download in, and what a Feresa that ended left there. Each has a
+//! The folder the browser writes a download in, and what a Feresa that ended left there. Each has a
 //! note beside it: one without is no longer wanted.
 
 use std::os::windows::ffi::OsStrExt;
@@ -17,12 +17,12 @@ use windows_sys::Win32::Storage::FileSystem::{
 use super::names;
 use crate::browser::fetch::{self, Mark, Marked, PATIENCE, patiently};
 
-/// WebView2 writes straight into the file's name, so what is not whole yet stays in here.
+/// The browser writes straight into the file's name, so what is not whole yet stays in here.
 const WORK: &str = ".feresa-downloads";
 /// Long enough for `WORK`, its folder and a number in the name.
 pub const ROOM: usize = 45;
 
-/// What is needed to finish a download without its page or WebView2.
+/// What is needed to finish a download without its page or the browser.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Note {
     pub id: String,
@@ -31,10 +31,10 @@ pub struct Note {
     /// Where the finished file goes.
     pub path: PathBuf,
     pub total: Option<u64>,
-    /// Every byte came, but WebView2 still holds the file.
+    /// Every byte came, but the browser still holds the file.
     #[serde(default)]
     pub held: bool,
-    /// WebView2 is done with it: Windows has checked and marked the file.
+    /// The browser is done with it: Windows has checked and marked the file.
     #[serde(default)]
     pub whole: bool,
 }
@@ -42,7 +42,7 @@ pub struct Note {
 /// Held while a note changes or goes, or one that was taken away could come back.
 static NOTES: Mutex<()> = Mutex::new(());
 
-/// A folder of its own for one download of WebView2's.
+/// A folder of its own for one download of the browser's own.
 pub fn make(folder: &Path, note: &Note) -> io::Result<PathBuf> {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let all = folder.join(WORK);
@@ -84,7 +84,7 @@ fn spare_of(own: &Path) -> PathBuf {
     own.with_extension("spare")
 }
 
-/// WebView2 deletes a whole file it still holds when it exits. This other name of the same file, or
+/// The browser deletes a whole file it still holds when it exits. This other name of the same file, or
 /// a copy where the disk has no such names, keeps it for the next start.
 pub fn keep_whole(own: &Path, target: &Path) -> io::Result<()> {
     keep_by(fs::hard_link, own, target)
@@ -138,7 +138,7 @@ fn change(own: &Path, change: impl FnOnce(&mut Note)) -> io::Result<()> {
     write(own, &note)
 }
 
-/// For a size WebView2 told only later.
+/// For a size the browser told only later.
 pub fn write_total(own: &Path, total: u64) -> io::Result<()> {
     change(own, |note| note.total = Some(total))
 }
@@ -166,7 +166,7 @@ pub fn remove(own: &Path) {
     }
 }
 
-/// Moves a file WebView2 is done with to its name.
+/// Moves a file the browser is done with to its name.
 pub fn finish(own: &Path, target: &Path) -> io::Result<PathBuf> {
     let _ = change(own, |note| note.whole = true);
     let path = place(own, target)?;
@@ -276,7 +276,7 @@ fn kept(note: Note, own: &Path, why: &str) -> Left {
     }
 }
 
-/// For a whole file that WebView2 took along and that could not be kept.
+/// For a whole file that the browser took along and that could not be kept.
 pub const LOST: &str = "Every byte of it came, but the browser ended before you decided, and this \
                         disk could not keep it. It is lost. Start it again from its page.";
 

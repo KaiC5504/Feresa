@@ -1,17 +1,32 @@
-import { randomUUID } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { type Input, session, type Session, type WebContents, webContents, type WebPreferences } from "electron";
-import type { PageAction, PageState } from "../src/browser/shell";
-import { Cdp } from "./cdp";
+import { app, type Input, session, type Session, type WebContents, webContents, type WebPreferences } from "electron";
+import type { Area, PageAction, PageState, Rect } from "../src/browser/shell";
+import type { Cdp } from "./cdp";
+import { Downloads } from "./downloads";
 import { native } from "./native";
+import { Asking } from "./pages/asking";
+import { Boxes } from "./pages/boxes";
+import { contextMenu, savePage } from "./pages/menu";
+import { rust, type SiteZooms } from "./pages/native";
+import { OpenPage } from "./pages/page";
+import { type Coming, Popups } from "./pages/popups";
 import type { Commands, Shell } from "./shell";
 
 export const PARTITION = "persist:pages";
 /** A page that hangs gives no picture. */
 export const STILL_WITHIN = 300;
-/** With Ctrl, Feresa's own also while a page has the keyboard; the second list with Shift too. */
-const KEYS = new Set(["KeyT", "KeyW", "KeyL", "KeyF", "KeyN", "KeyB", "Tab", "Backquote"]);
-const SHIFTED_KEYS = new Set(["KeyB", "Tab"]);
+const TICK = 2_000;
+/** Pages nobody sees are looked at on every so many ticks. */
+const HIDDEN_EVERY = 5;
+const ZOOMS_EVERY = 2;
+/** Often enough that a save shows at once. */
+const FILES_EVERY = 400;
+const SETTLES_WITHIN = 1_500;
+const FINDS_WITHIN = 1_500;
+/** The page has had the key by then. */
+const KEY_WITHIN = 100;
 
 export type Page = {
   id: string;
@@ -20,7 +35,7 @@ export type Page = {
   /** Claude works in it. */
   claude: boolean;
   /** What Claude's tools keep of it. */
-  work: { turn: number; nextRef: number; pictureScale?: number; release?: () => void };
+  work: { turn: number; nextRef: number; pictureScale?: number; release?: () => void; /** The key that comes is Claude's. */ presses?: boolean };
   state(): PageState;
   /** Tells the interface how it is now. */
   tell(): void;
@@ -32,151 +47,318 @@ export function guard(preferences: WebPreferences) {
   Object.assign(preferences, {
     nodeIntegration: false,
     nodeIntegrationInSubFrames: false,
+    nodeIntegrationInWorker: false,
     contextIsolation: true,
     sandbox: true,
     webSecurity: true,
     webviewTag: false,
+    navigateOnDragDrop: true,
+    // Full screen is the page's area, and the interface decides how large that is.
+    disableHtmlFullscreenWindowResize: true,
   });
 }
 
+/** As Chrome names itself: some sites, Google's sign-in among them, refuse a browser they do not know. */
+function plainUserAgent(own: string): string {
+  const [system] = own.match(/\([^)]*\)/) ?? ["(Windows NT 10.0; Win64; x64)"];
+  return `Mozilla/5.0 ${system} AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${process.versions.chrome.split(".")[0]}.0.0.0 Safari/537.36`;
+}
+
+type Matches = { at: number; of: number };
+type Search = { text: string; found: Matches; turn: Promise<unknown> };
+
 /** The page tabs. The interface makes each as a part of its own document; this drives what is in them. */
 export class Pages {
-  private readonly pages = new Map<string, Page>();
+  /** What Claude hears of in its next answer, if it works in that page. */
+  toClaude: (page: Page, text: string) => void = () => {};
+  /** Done while an update or an exit waits: the sign-ins are saved there. */
+  beforeSettle: (() => unknown) | undefined;
+  private readonly pages = new Map<string, OpenPage>();
+  private readonly byNumber = new Map<number, OpenPage>();
+  private readonly searches = new WeakMap<OpenPage, Search>();
+  private readonly asking: Asking;
+  private readonly boxes: Boxes;
+  private readonly popups: Popups;
+  private readonly downloads: Downloads;
+  private kept: SiteZooms | undefined;
+  private readonly folder: string;
+  private front: string | undefined;
+  private ticks = 0;
+  private started = false;
 
-  constructor(private readonly shell: Shell) {}
-
-  find(id: string): Page | undefined {
-    const page = this.pages.get(id);
-    return page?.contents.isDestroyed() ? undefined : page;
+  constructor(private readonly shell: Shell) {
+    app.userAgentFallback = plainUserAgent(app.userAgentFallback);
+    this.folder = join(shell.program.data, "browser");
+    mkdirSync(this.folder, { recursive: true });
+    const pageOf = (contents: WebContents | null | undefined) => contents?.id === undefined ? undefined : this.byNumber.get(contents.id);
+    const toClaude = (page: Page, text: string) => this.toClaude(page, text);
+    this.asking = new Asking(shell, this.folder, pageOf, toClaude);
+    this.boxes = new Boxes(shell, pageOf);
+    this.downloads = new Downloads(shell, this.folder, {
+      pageOf,
+      toClaude,
+      find: (id) => this.pages.get(id),
+      closeItself: (page) => this.closedItself(page),
+      notice: (text) => this.asking.noticeNowAndThen(text),
+    });
+    this.popups = new Popups(shell, {
+      preferences: () => {
+        const preferences: WebPreferences = {};
+        guard(preferences);
+        return preferences;
+      },
+      setUp: (contents, id, opener) => this.setUp(contents, id, opener),
+      opened: ({ id, opener, url, behind, native: own }) => {
+        const told = rust.addressTold(url || "about:blank");
+        this.toClaude(opener, `It opened a new page, ${id.slice(-4)}: ${told}`);
+        shell.emit("feresa://browser/opened", { id, opener: opener.id, url: told, behind, ...(own ? { native: true } : {}) });
+        this.pages.get(id)?.tell();
+      },
+      refused: (page) => this.asking.noticeNowAndThen(`${rust.addressName(page.contents.getURL())} tried to open a page.`),
+      program: (page, address) => this.asking.program(page, address, page.contents.getURL()),
+    });
+    this.commands = {
+      ...this.own,
+      ...this.asking.commands,
+      ...this.boxes.commands,
+      ...this.downloads.commands,
+    };
+    shell.beforeExit(() => Promise.all([this.beforeSettle?.(), this.zooms.save(), this.downloads.rest()]));
   }
 
-  get(id: string): Page {
+  private get zooms() {
+    return (this.kept ??= new rust.SiteZooms(this.folder));
+  }
+
+  find(id: string): OpenPage | undefined {
+    const page = this.pages.get(id);
+    return page?.alive ? page : undefined;
+  }
+
+  get(id: string): OpenPage {
     const page = this.find(id);
     if (page === undefined) throw new Error("This page is closed.");
     return page;
   }
 
-  private started = false;
   private start(pages: Session) {
     if (this.started) return;
     this.started = true;
-    pages.setPermissionRequestHandler((_contents, _permission, answer) => answer(false));
-    pages.setPermissionCheckHandler(() => false);
-    pages.on("will-download", (event, item) => {
-      event.preventDefault();
-      this.shell.emit("feresa://browser/notice", `${item.getFilename()} was not downloaded.`);
+    this.asking.guard(pages);
+    this.downloads.listen(pages);
+    // Every file a page asks for comes by here before the disk is touched: Windows would send the owner's sign-in to
+    // the server of one that is not on this computer.
+    pages.webRequest.onBeforeRequest(({ id, url, method, resourceType, webContentsId }, answer) => {
+      const page = webContentsId === undefined ? undefined : this.byNumber.get(webContentsId);
+      const isTop = resourceType === "mainFrame";
+      if (isTop || resourceType === "subFrame") page?.trips.went(id, url, method === "POST", !isTop, page.shown);
+      if (!/^file:/i.test(url)) return answer({});
+      if (page === undefined) return answer({ cancel: true });
+      page.files.mayRead(url, [...page.servers]).then(
+        (may) => answer({ cancel: !may }),
+        () => answer({ cancel: true }),
+      );
     });
+    setInterval(() => this.tick(), TICK);
+    setInterval(() => {
+      const page = this.front === undefined ? undefined : this.find(this.front);
+      void page?.showChanges().catch(() => {});
+    }, FILES_EVERY);
+  }
+
+  private tick() {
+    const all = ++this.ticks % HIDDEN_EVERY === 0;
+    for (const page of this.pages.values()) {
+      if (!page.alive) continue;
+      if (all || page.inFront || page.claude) void page.look();
+      page.sleepIfForgotten();
+    }
+    if (this.ticks % ZOOMS_EVERY === 0) this.saveZooms();
+  }
+
+  private saveZooms() {
+    try {
+      this.zooms.save();
+    } catch (error) {
+      console.error(`the zoom of sites could not be saved: ${(error as Error).message}`);
+    }
   }
 
   private attach(id: string, number: number) {
     const contents = webContents.fromId(number);
     if (contents?.getType() !== "webview" || contents.hostWebContents !== this.shell.window?.webContents) throw new Error("That is not a page.");
+    const coming = this.popups.coming.get(id);
+    this.popups.coming.delete(id);
+    const page = this.setUp(contents, id, coming?.opener);
+    if (coming !== undefined) this.opensFor(page, coming);
+  }
+
+  private opensFor(page: OpenPage, { url, options }: Coming) {
+    page.willLoad(url);
+    page.load(url, options);
+  }
+
+  private setUp(contents: WebContents, id: string, opener?: OpenPage): OpenPage {
     this.start(session.fromPartition(PARTITION));
-    let icon: string | undefined;
-    let failed = false;
-    let gone = false;
-    const state = (): PageState => ({
-      id,
-      url: contents.getURL(),
-      title: contents.getTitle(),
-      ...(icon === undefined ? {} : { icon }),
-      loading: contents.isLoading(),
-      can_go_back: contents.navigationHistory.canGoBack(),
-      can_go_forward: contents.navigationHistory.canGoForward(),
-      zoom: contents.getZoomFactor(),
-      full_screen: false,
-      gone,
-      ...(failed ? { failed: true as const } : {}),
-      ...(page.claude ? { holds: "claude" as const } : {}),
+    const { shell } = this;
+    const page = new OpenPage(id, contents, {
+      tell: (state) => shell.emit("feresa://browser/state", state),
+      act: (of, action) => this.act(of, action),
     });
-    const tell = () => {
-      if (!contents.isDestroyed()) this.shell.emit("feresa://browser/state", state());
-    };
-    const page: Page = { id, contents, cdp: new Cdp(contents), claude: false, work: { turn: 0, nextRef: 1 }, state, tell };
+    page.opener = opener;
     this.pages.set(id, page);
-    contents.on("did-start-navigation", ({ isMainFrame, isSameDocument }) => {
-      if (!isMainFrame || isSameDocument) return;
-      failed = false;
-      gone = false;
-      icon = undefined;
+    const number = contents.id;
+    this.byNumber.set(number, page);
+    this.popups.listen(page);
+    this.boxes.listen(page);
+    const arrived = (failed: boolean) => {
+      this.asking.end(id);
+      page.arrived(failed);
+      this.searches.delete(page);
+      this.zoomForSite(page);
+    };
+    contents.on("did-start-navigation", ({ isMainFrame, isSameDocument, url }) => {
+      if (isMainFrame && !isSameDocument) page.navigationStarted(url);
     });
-    contents.on("did-start-loading", tell);
-    contents.on("did-stop-loading", tell);
-    contents.on("did-navigate", tell);
-    contents.on("did-navigate-in-page", tell);
-    contents.on("page-title-updated", tell);
-    contents.on("did-fail-load", (_event, code, _text, _url, isMainFrame) => {
+    contents.on("did-navigate", () => {
+      arrived(false);
+      page.tell();
+    });
+    contents.on("did-navigate-in-page", () => page.changed());
+    contents.on("page-title-updated", () => page.changed());
+    contents.on("did-start-loading", () => page.changed());
+    contents.on("did-stop-loading", () => page.stopped());
+    contents.on("did-fail-load", (_event, code, words, _url, isMainFrame) => {
       const ABORTED = -3;
       if (!isMainFrame || code === ABORTED) return;
-      failed = true;
-      tell();
+      arrived(true);
+      this.boxes.failed(page, code, words);
+      page.tell();
     });
     contents.on("render-process-gone", () => {
-      gone = true;
-      tell();
+      this.asking.end(id);
+      this.boxes.endAll(page);
+      page.failedToRun(false);
     });
+    contents.on("enter-html-full-screen", () => page.isFullScreen(true));
+    contents.on("leave-html-full-screen", () => page.isFullScreen(false));
+    contents.on("audio-state-changed", () => page.changed());
     contents.on("page-favicon-updated", (_event, [address]) => {
-      if (address === undefined) return;
-      const url = contents.getURL();
-      void contents.session
-        .fetch(address)
-        .then(async (answer) => {
-          const type = answer.headers.get("content-type") ?? "";
-          const bytes = Buffer.from(await answer.arrayBuffer());
-          if (!type.startsWith("image/") || bytes.length > 256 * 1024 || contents.isDestroyed() || contents.getURL() !== url) return;
-          icon = `data:${type};base64,${bytes.toString("base64")}`;
-          tell();
-        })
-        .catch(() => {});
+      if (address !== undefined) void page.fetchIcon(address);
     });
-    contents.setWindowOpenHandler(({ url, disposition }) => {
-      if (/^https?:/.test(url)) {
-        this.shell.emit("feresa://browser/opened", { id: randomUUID(), opener: id, url, behind: disposition === "background-tab" });
-      }
-      return { action: "deny" };
-    });
+    contents.on("zoom-changed", (_event, direction) => this.act(page, direction === "in" ? "zoom_in" : "zoom_out"));
+    contents.on("context-menu", (_event, at) => contextMenu(page, at, shell, (url) => this.popups.openTab(page, url, true)));
     contents.on("before-input-event", (event, input) => {
-      if (input.type !== "keyDown" || !isFeresas(input)) return;
-      event.preventDefault();
-      this.shell.emit("feresa://browser/key", { page: id, code: input.code, ctrl: input.control, shift: input.shift, alt: input.alt });
+      if (input.type === "keyDown" && !page.work.presses && this.key(page, input)) event.preventDefault();
     });
     contents.on("input-event", (_event, input) => {
-      if (input.type === "mouseDown") this.shell.emit("feresa://browser/pressed", null);
+      if (input.type !== "mouseDown" && input.type !== "keyDown" && input.type !== "rawKeyDown") return;
+      page.wasUsed(() => this.boxes.has(page));
+      if (input.type !== "mouseDown") return;
+      const { button, modifiers = [] } = input as Electron.MouseInputEvent;
+      page.pressed(button ?? "left", modifiers.includes("control"), modifiers.includes("shift"));
+      shell.emit("feresa://browser/pressed", null);
     });
-    contents.once("destroyed", () => this.pages.delete(id));
+    if (this.popups.has(page) || contents.getType() !== "webview")
+      contents.on("focus", () => {
+        // A page that opens takes the keyboard for itself; it gets it by a click, or when the interface gives it.
+        if (!page.inFront && shell.window?.isDestroyed() === false) shell.window.webContents.focus();
+      });
+    contents.once("destroyed", () => {
+      this.byNumber.delete(number);
+      if (this.pages.get(id) === page) this.closedItself(page);
+    });
+    return page;
   }
 
-  private async go(id: string, url: string) {
-    // It resolves once loaded, and a page that fails says so by its own event.
-    void this.get(id).contents.loadURL(url).catch(() => {});
+  /** Whether the key is not for the page. */
+  private key(page: OpenPage, input: Input): boolean {
+    const { code, control, meta, shift, alt, isAutoRepeat } = input;
+    const command = process.platform === "darwin" ? meta : control;
+    page.keyPressed();
+    if (rust.isFeresasKey(code, control, shift, alt) || (code === "F12" && !control && !shift && !alt)) {
+      if (!isAutoRepeat) this.shell.emit("feresa://browser/key", { page: page.id, code, ctrl: control, shift, alt });
+      return true;
+    }
+    if (command && !alt && !shift && !isAutoRepeat && (code === "KeyP" || code === "KeyS")) {
+      // The page's own first, as an editor saves with it.
+      void sleep(KEY_WITHIN)
+        .then(() => page.look())
+        .then((watched) => {
+          if (watched?.took !== false || !page.alive) return;
+          if (code === "KeyP") page.contents.print();
+          else void savePage(page, this.shell);
+        });
+      return false;
+    }
+    const action = pageAction(code, command, shift, alt);
+    if (action === undefined) return false;
+    if (!isAutoRepeat || action.startsWith("zoom")) this.act(page, action);
+    return true;
   }
 
-  private act(id: string, action: PageAction) {
-    const { contents } = this.get(id);
-    const zoomed = (by: number) => contents.setZoomLevel(contents.getZoomLevel() + by);
+  /** `typed`: the owner typed or picked this address, which may then be a file on a server. */
+  private async open(page: OpenPage, url: string, typed: boolean, scroll?: number) {
+    page.wake();
+    page.willLoad(url, scroll);
+    const isFile = url.startsWith("file:");
+    const { host } = new URL(url);
+    if (isFile && typed && host !== "") page.servers.add(host);
+    if (!isFile || typed || (await rust.staysHere(url))) {
+      if (page.alive && page.asked === url) page.load(url);
+    } else if (page.asked === url) {
+      page.stayBlank(true);
+      this.asking.notice(
+        host === ""
+          ? "This file was not opened: it is missing, or a link leads it off this computer."
+          : `This page is on the server ${host}. Press Enter in its address to open it.`,
+      );
+    }
+    page.tell();
+  }
+
+  private act(page: OpenPage, action: PageAction) {
+    const { contents } = page;
+    const { navigationHistory: history } = contents;
+    page.wake();
+    const go = (work: () => void) => {
+      page.wentLast = work;
+      work();
+    };
     switch (action) {
       case "back":
-        return contents.navigationHistory.goBack();
+        page.scrollDown = undefined;
+        return go(() => history.goBack());
       case "forward":
-        return contents.navigationHistory.goForward();
+        page.scrollDown = undefined;
+        return go(() => history.goForward());
       case "reload":
-        return contents.reload();
       case "hard_reload":
-        return contents.reloadIgnoringCache();
+        if (page.hung) {
+          // The word that it ended would come after the new load began, and count against it.
+          contents.once("render-process-gone", () => setTimeout(() => page.alive && this.act(page, action)));
+          return contents.forcefullyCrashRenderer();
+        }
+        if (page.isBlank && page.asked !== undefined) return void this.open(page, page.asked, false, page.scroll);
+        return go(() => (action === "reload" ? contents.reload() : contents.reloadIgnoringCache()));
       case "stop":
         return contents.stop();
       case "devtools":
         return contents.openDevTools({ mode: "detach" });
       case "zoom_in":
-        zoomed(0.5);
-        break;
       case "zoom_out":
-        zoomed(-0.5);
+        this.zooms.step(page.address, action === "zoom_in");
         break;
       case "zoom_reset":
-        contents.setZoomLevel(0);
+        this.zooms.reset(page.address);
     }
-    this.get(id).tell();
+    // Every open page of a site zooms with it, as in any browser.
+    for (const other of this.pages.values()) if (other.alive && rust.isSameSite(other.address, page.address)) this.zoomForSite(other);
+  }
+
+  private zoomForSite(page: OpenPage) {
+    page.contents.setZoomFactor(this.zooms.of(page.address));
+    page.changed();
   }
 
   private async still(id: string): Promise<string | null> {
@@ -185,23 +367,129 @@ export class Pages {
     return image === undefined || image.isEmpty() ? null : `data:image/jpeg;base64,${image.toJPEG(80).toString("base64")}`;
   }
 
-  readonly commands: Commands = {
+  private place(id: string | null, area?: Area, free?: Rect) {
+    this.front = id ?? undefined;
+    for (const page of this.pages.values()) {
+      if (!page.alive) continue;
+      const inFront = page.id === id;
+      if (inFront !== page.inFront) page.wake();
+      page.inFront = inFront;
+    }
+    this.popups.place(id, area, free);
+  }
+
+  private focus(id: string | null) {
+    const page = id === null ? undefined : this.find(id);
+    if (page !== undefined && this.popups.has(page)) page.contents.focus();
+    else if (this.shell.window?.webContents.isFocused() === false) this.shell.window.webContents.focus();
+  }
+
+  /** One at a time: a step that comes before a search is complete would lead it astray. */
+  private search(page: OpenPage, text: string, back: boolean): Promise<Matches> {
+    const before = this.searches.get(page);
+    const search: Search = before ?? { text: "", found: { at: 0, of: 0 }, turn: Promise.resolve() };
+    this.searches.set(page, search);
+    const turn = search.turn.then(async () => {
+      if (!page.alive) return search.found;
+      const isNew = search.text !== text;
+      search.text = text;
+      if (text === "") {
+        page.contents.stopFindInPage("clearSelection");
+        return (search.found = { at: 0, of: 0 });
+      }
+      const { contents } = page;
+      let heard = (_event: unknown, _result: Electron.Result) => {};
+      const found = new Promise<Matches>((resolve) => {
+        const request = contents.findInPage(text, { forward: !back, findNext: isNew });
+        heard = (_event, { requestId, finalUpdate, activeMatchOrdinal, matches }) => {
+          if (requestId === request && finalUpdate) resolve({ at: activeMatchOrdinal, of: matches });
+        };
+        contents.on("found-in-page", heard);
+      });
+      const answer = await Promise.race([found, sleep(FINDS_WITHIN)]);
+      if (page.alive) contents.off("found-in-page", heard);
+      return (search.found = answer ?? search.found);
+    });
+    search.turn = turn.catch(() => {});
+    return turn;
+  }
+
+  private forget(page: OpenPage) {
+    this.asking.end(page.id);
+    this.boxes.endAll(page);
+    this.pages.delete(page.id);
+    if (this.front === page.id) this.front = undefined;
+    const opened = [...this.pages.values()].filter(({ opener }) => opener === page);
+    for (const other of opened) {
+      other.opener = undefined;
+      other.tell();
+    }
+  }
+
+  private close(id: string) {
+    const page = this.pages.get(id);
+    if (page === undefined) return;
+    this.forget(page);
+    // An element of the interface takes its contents along; a view does not.
+    if (page.alive && this.popups.has(page)) page.contents.close();
+  }
+
+  private closedItself(page: OpenPage) {
+    if (this.pages.get(page.id) !== page) return;
+    this.close(page.id);
+    this.shell.emit("feresa://browser/closed", page.id);
+  }
+
+  /** Scroll positions, for the window an update starts. */
+  private async settle(): Promise<Record<string, number>> {
+    this.saveZooms();
+    const pages = [...this.pages.values()].filter((page) => page.alive);
+    await Promise.race([Promise.allSettled([this.beforeSettle?.(), ...pages.map((page) => page.look())]), sleep(SETTLES_WITHIN)]);
+    return Object.fromEntries(pages.filter((page) => page.alive).map((page) => [page.id, page.scroll]));
+  }
+
+  private readonly own: Commands = {
     browser_attach: ({ id, contents }: { id: string; contents: number }) => this.attach(id, contents),
-    browser_open: async ({ id, address }: { id: string; address: string }) =>
-      this.go(id, (await native.addressWritten("", address)) ?? (await native.addressTyped(address))),
-    browser_go: async ({ id, typed }: { id: string; typed: string }) => this.go(id, await native.addressTyped(typed)),
-    browser_act: ({ id, action }: { id: string; action: PageAction }) => this.act(id, action),
-    browser_close: ({ id }: { id: string }) => void this.pages.delete(id),
+    browser_open: ({ id, address, scroll }: { id: string; address: string; scroll?: number }) => {
+      const url = rust.addressOfPage(address);
+      if (url === null) throw new Error(`${address} is not the address of a page.`);
+      return this.open(this.get(id), url, false, scroll);
+    },
+    browser_go: async ({ id, typed }: { id: string; typed: string }) => this.open(this.get(id), await native.addressTyped(typed), true),
+    browser_act: ({ id, action }: { id: string; action: PageAction }) => {
+      const page = this.find(id);
+      if (page !== undefined) this.act(page, action);
+    },
+    browser_place: ({ id, area, free }: { id: string | null; area?: Area; free?: Rect }) => this.place(id, area, free),
+    browser_live: ({ id, live }: { id: string; live: boolean }) => this.popups.isLive(id, live),
+    browser_focus: ({ id }: { id: string | null }) => this.focus(id),
+    browser_find: ({ id, text, back }: { id: string; text: string; back: boolean }) => this.search(this.get(id), text, back),
+    browser_end_find: ({ id }: { id: string }) => {
+      const page = this.find(id);
+      if (page !== undefined) void this.search(page, "", false);
+    },
+    browser_close: ({ id }: { id: string }) => this.close(id),
+    /** The page asked for it by `window.close()`. */
+    browser_closes: ({ id }: { id: string }) => {
+      const page = this.pages.get(id);
+      if (page !== undefined) this.closedItself(page);
+    },
     browser_still: ({ id }: { id: string }) => this.still(id),
     browser_local_pages: ({ workdir, paths }: { workdir: string; paths: string[] }) => native.localPages(workdir, paths),
-    browser_permissions: () => [],
-    browser_downloads: () => [],
-    browser_forget_downloads: () => undefined,
-    browser_settle: () => ({}),
+    browser_settle: () => this.settle(),
   };
+  readonly commands: Commands;
 }
 
-function isFeresas({ code, control, shift, alt }: Input): boolean {
-  // Alt Gr is Ctrl and Alt together, and types a character.
-  return control && !alt && (shift ? SHIFTED_KEYS : KEYS).has(code);
+/** What a browser does by itself on these keys, and Electron does not. */
+function pageAction(code: string, command: boolean, shift: boolean, alt: boolean): PageAction | undefined {
+  if (alt && !command && !shift) return code === "ArrowLeft" ? "back" : code === "ArrowRight" ? "forward" : undefined;
+  if (alt) return undefined;
+  if (code === "F5") return command || shift ? "hard_reload" : "reload";
+  if (!command) return undefined;
+  if (code === "KeyR") return shift ? "hard_reload" : "reload";
+  if (code === "Equal" || code === "NumpadAdd") return "zoom_in";
+  if (shift) return undefined;
+  if (code === "Minus" || code === "NumpadSubtract") return "zoom_out";
+  return code === "Digit0" || code === "Numpad0" ? "zoom_reset" : undefined;
 }

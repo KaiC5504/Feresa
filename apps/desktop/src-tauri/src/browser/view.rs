@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use serde_json::json;
-use tauri::{AppHandle, Manager, Url};
+use tauri::{AppHandle, Manager};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::*;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -28,7 +28,7 @@ use wry::{
 use super::files::{self, Servers};
 use super::pages::{asking, downloading, here, window_changed, without_turns};
 use super::process::{Process, within_limit};
-use super::{PageAction, PageKey, cdp, container, keys, tell_notice, tell_pressed, watch};
+use super::{PageAction, PageKey, address, cdp, container, keys, tell_notice, tell_pressed, watch};
 
 /// Left to itself wry turns SmartScreen off. The first two hide Edge's own floating menus. Without
 /// the last a file can have its full length before it is whole.
@@ -399,11 +399,14 @@ fn new_windows(
             {
                 told.set(Some(Instant::now()));
                 let from = text(|to| unsafe { features.opener.webview.Source(to) });
-                tell_notice(&app, format!("{} tried to open a page.", site_name(&from)));
+                tell_notice(
+                    &app,
+                    format!("{} tried to open a page.", address::site_name(&from)),
+                );
             }
             return NewWindowResponse::Deny;
         }
-        if !is_a_page(&url) {
+        if !address::shows_in_a_window(&url) {
             let opener = opener.now();
             here(move |pages| pages.asks_program(&opener, &url, &ask.from, true));
             return NewWindowResponse::Deny;
@@ -436,27 +439,6 @@ fn new_windows(
             }
         }
     }
-}
-
-/// Another program's address in a new window would leave an empty page behind.
-fn is_a_page(url: &str) -> bool {
-    match Url::parse(url) {
-        Ok(url) => matches!(
-            url.scheme(),
-            "http" | "https" | "file" | "about" | "blob" | "data"
-        ),
-        Err(_) => url.is_empty(),
-    }
-}
-
-fn site_name(url: &str) -> String {
-    let url = Url::parse(url).ok();
-    let name = url.as_ref().and_then(|url| match url.scheme() {
-        "http" | "https" => url.host_str(),
-        "file" => Some("A local page"),
-        _ => None,
-    });
-    name.unwrap_or("A page").into()
 }
 
 #[derive(Clone, Copy)]
@@ -590,24 +572,4 @@ fn attach_frames(page: &ICoreWebView2, session: &str) {
         "filter": [{ "type": "iframe" }],
     });
     cdp::call_in(page, session, "Target.setAutoAttach", ask, |_| ());
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_notice_calls_only_a_file_a_local_page() {
-        for (url, name) in [
-            ("https://a.example:81/b", "a.example"),
-            ("http://bank.example:pw@a.example/", "a.example"),
-            ("file:///D:/a.html", "A local page"),
-            ("http://bank.example:pw@xn--a.example/", "A page"),
-            ("about:blank", "A page"),
-            ("blob:https://a.example/1", "A page"),
-            ("", "A page"),
-        ] {
-            assert_eq!(site_name(url), name, "{url}");
-        }
-    }
 }

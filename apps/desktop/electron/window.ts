@@ -32,7 +32,7 @@ export class Window {
       show: false,
       backgroundColor: "#131313",
       ...place(shell),
-      webPreferences: { preload: join(__dirname, "preload.cjs"), sandbox: true, contextIsolation: true, webviewTag: true, spellcheck: false },
+      webPreferences: { preload: join(__dirname, "preload.cjs"), sandbox: true, contextIsolation: true, webviewTag: true, spellcheck: false, disableHtmlFullscreenWindowResize: true },
     });
     shell.window = window;
     window.removeMenu();

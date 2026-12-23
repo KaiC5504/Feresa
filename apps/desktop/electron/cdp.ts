@@ -33,7 +33,10 @@ export class Cdp {
     });
     line.on("detach", () => {
       this.frames.clear();
-      if (this.holders > 0 && !contents.isDestroyed()) this.open();
+      // A page that is closing loses the line as well, and taken again at once it would never get to its end.
+      setTimeout(() => {
+        if (this.holders > 0 && !contents.isDestroyed()) this.open();
+      });
     });
   }
 

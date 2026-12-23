@@ -16,7 +16,7 @@ const LONGEST_ADDRESS: usize = 2048;
 const NO_LASTS: Duration = Duration::from_secs(10 * 60);
 const LOCAL: &str = "file://";
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Permission {
     Camera,
@@ -24,6 +24,12 @@ pub enum Permission {
     Location,
     Notifications,
     Clipboard,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct SitePermission {
+    pub permission: Permission,
+    pub allowed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -141,6 +147,13 @@ pub fn site(address: &str) -> Option<String> {
         "file" => Some(LOCAL.into()),
         _ => None,
     }
+}
+
+/// The one a decision is kept for. Another way to write the same site is one to the browser too.
+pub fn web_site(address: &str) -> Result<String, String> {
+    site(address)
+        .filter(|site| site.starts_with("http"))
+        .ok_or_else(|| format!("{address} is not a site."))
 }
 
 /// These show in a page, or reach into Windows itself; no link has a use for them.

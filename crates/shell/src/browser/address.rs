@@ -339,6 +339,48 @@ pub fn told(address: String) -> String {
     address
 }
 
+/// An address that may open as a page. It can come from a chat, where one of another kind would run
+/// as a script or start a program.
+pub fn of_page(written: &str) -> Option<Url> {
+    let url = Url::parse(written).ok()?;
+    let is_page = matches!(url.scheme(), "http" | "https" | "file") || url.as_str() == BLANK;
+    is_page.then_some(url)
+}
+
+/// Another program's address in a new window would leave an empty page behind.
+pub fn shows_in_a_window(url: &str) -> bool {
+    match Url::parse(url) {
+        Ok(url) => matches!(
+            url.scheme(),
+            "http" | "https" | "file" | "about" | "blob" | "data"
+        ),
+        Err(_) => url.is_empty(),
+    }
+}
+
+/// What the owner is told a page is called.
+pub fn site_name(url: &str) -> String {
+    let url = Url::parse(url).ok();
+    let name = url.as_ref().and_then(|url| match url.scheme() {
+        "http" | "https" => url.host_str(),
+        "file" => Some("A local page"),
+        _ => None,
+    });
+    name.unwrap_or("A page").into()
+}
+
+/// Whether something of a page can be saved: the browser itself would fetch the files of a local
+/// one, also those of a server. `concerned`: the frame, link and picture, "" for none. A page
+/// without an address of its own can be a local one's, and an address that the parser refuses can
+/// be a file to the engine.
+pub fn may_save(page: &str, concerned: &[String]) -> bool {
+    let scheme = |address: &str| Url::parse(address).ok().map(|url| url.scheme().to_string());
+    matches!(scheme(page).as_deref(), Some("http" | "https"))
+        && concerned.iter().all(|address| {
+            address.is_empty() || scheme(address).is_some_and(|scheme| scheme != "file")
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::windows::fs::{symlink_dir, symlink_file};
@@ -891,6 +933,58 @@ mod tests {
             "file://server/share/a.txt:b.html",
         ] {
             assert!(!is_on(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn an_address_opens_as_it_was_written_in_a_chat() {
+        for written in ["https:ex.com", r"https:\\ex.com", "HtTpS://ex.com"] {
+            let url = of_page(written).unwrap();
+            assert_eq!(url.as_str(), "https://ex.com/", "{written}");
+        }
+        for other in [
+            "javascript:alert(1)",
+            "vscode:x",
+            "data:text/html,x",
+            "ex.com",
+        ] {
+            assert_eq!(of_page(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_local_page_opens_by_the_address_it_was_given() {
+        let folder = tempfile::tempdir().unwrap();
+        let name = "a b #1 100% é.html";
+        std::fs::write(folder.path().join(name), "x").unwrap();
+        let given = String::from(local_page(folder.path(), name).unwrap());
+        assert_eq!(of_page(&given).unwrap().as_str(), given);
+    }
+
+    #[test]
+    fn a_notice_calls_only_a_file_a_local_page() {
+        for (url, name) in [
+            ("https://a.example:81/b", "a.example"),
+            ("http://bank.example:pw@a.example/", "a.example"),
+            ("file:///D:/a.html", "A local page"),
+            ("http://bank.example:pw@xn--a.example/", "A page"),
+            ("about:blank", "A page"),
+            ("blob:https://a.example/1", "A page"),
+            ("", "A page"),
+        ] {
+            assert_eq!(site_name(url), name, "{url}");
+        }
+    }
+
+    #[test]
+    fn only_a_web_page_can_be_saved_and_nothing_from_a_file_in_it() {
+        let web = "https://a.example/";
+        let file = "file:///D:/a.html";
+        assert!(may_save(web, &["".into(), web.into(), "blob:x".into()]));
+        assert!(!may_save(web, &["".into(), "FILE://server/a.png".into()]));
+        assert!(!may_save(web, &["".into(), "file://xn--a/a.png".into()]));
+        for page in [file, "about:blank", "", "blob:file:///x"] {
+            assert!(!may_save(page, &[]), "{page}");
         }
     }
 }
