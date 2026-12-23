@@ -22,6 +22,7 @@ export interface Native {
   program(): Program;
   coreEndpoint(coreExe: string, afterUpdate: boolean): Promise<CoreEndpoint>;
   hidesPointerWhileTyping(): boolean;
+  endWithin(atMostMs: number): void;
   /** What was typed in the address box: a file, a site, or a search for the words. */
   addressTyped(typed: string): Promise<string>;
   /** Null for what is not a page's address, or a file that is not here. */

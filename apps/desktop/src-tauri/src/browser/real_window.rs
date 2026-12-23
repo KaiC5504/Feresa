@@ -20,6 +20,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use tauri::Url;
 use tauri::async_runtime;
 use tauri::{AppHandle, Listener, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 use webview2_com::DevToolsProtocolEventReceivedEventHandler;

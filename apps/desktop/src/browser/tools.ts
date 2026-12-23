@@ -165,6 +165,7 @@ export function createTools(shell: BrowserShell, state: AppState, pages: Pages) 
   }
 
   return {
+    engine: shell.engine,
     of,
     side,
     move() {

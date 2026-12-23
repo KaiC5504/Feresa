@@ -72,8 +72,7 @@ impl Pages {
         if self.downloads.needs_browser() {
             self.idle_since = Instant::now();
         }
-        let app = self.app.clone();
-        self.sign_ins.end_restoring(&app);
+        self.sign_ins.end_restoring();
         let is_idle = self.pages.is_empty() && self.idle_since.elapsed() >= self.keep_idle;
         if is_idle && !self.sign_ins.is_restoring() {
             // What signs in without an end date ends with the browser, so it is saved first.
@@ -118,8 +117,9 @@ impl Pages {
         };
         cdp::call(&keeper, "Network.getAllCookies", json!({}), move |answer| {
             here(move |pages| {
-                let app = pages.app.clone();
-                pages.sign_ins.save(&app, answer, clearing, then);
+                pages
+                    .sign_ins
+                    .save(answer.ok().as_ref(), clearing, Box::new(then));
             });
         });
     }
@@ -172,8 +172,7 @@ impl Pages {
             });
         };
         if matches!(self.browser, Browser::Off) && host.is_none() && !self.folder.exists() {
-            let app = self.app.clone();
-            self.sign_ins.delete(&app, answer);
+            self.sign_ins.delete(Box::new(answer));
             return;
         }
         self.when_on(move |pages, on| {
@@ -188,10 +187,9 @@ impl Pages {
                     json!({}),
                     move |cleared| {
                         here(move |pages| {
-                            let app = pages.app.clone();
-                            pages
-                                .sign_ins
-                                .delete(&app, move |deleted| answer(deleted && cleared.is_ok()));
+                            pages.sign_ins.delete(Box::new(move |deleted| {
+                                answer(deleted && cleared.is_ok());
+                            }));
                         });
                     },
                 ),

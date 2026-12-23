@@ -3,7 +3,6 @@
 mod browser;
 mod files;
 mod icons;
-mod toast;
 mod tray;
 mod updater;
 
@@ -16,17 +15,19 @@ use std::time::Duration;
 use feresa_shell::core_link::{Endpoint, Link};
 use feresa_shell::places::{self, DEV, app_name, data_dir, env_var};
 use feresa_shell::takeover::{Predecessor, Shown};
+use feresa_shell::toast::{self, Notification};
+use feresa_shell::updates::Updates;
 use feresa_shell::{dropped, links, picker, takeover, update};
 use tauri::async_runtime;
 use tauri::plugin::TauriPlugin;
 use tauri::utils::config::WindowConfig;
 use tauri::webview::NewWindowResponse;
 use tauri::{
-    AppHandle, Manager, PhysicalRect, RunEvent, State, Url, WebviewWindow, WebviewWindowBuilder,
-    WindowEvent, Wry,
+    AppHandle, Emitter, Manager, PhysicalRect, RunEvent, State, Url, WebviewWindow,
+    WebviewWindowBuilder, WindowEvent, Wry,
 };
 
-use crate::toast::Notification;
+const TOAST_EVENT: &str = "feresa://toast";
 
 /// Asks for the window to be shown once the page has painted a frame, so it never shows blank.
 /// The mark stands in for paint timing, which the browser leaves out for a page painted hidden.
@@ -134,13 +135,13 @@ fn take_over(window: &WebviewWindow, from: Predecessor) {
             if let Err(err) = tray::build(&handle, app_name()) {
                 eprintln!("cannot make the tray icon: {err}");
             }
-            if let Some(updates) = handle.try_state::<updater::Updates>() {
-                tray::set_update_ready(&handle, updates.offered());
+            if let Some(updates) = handle.try_state::<Arc<Updates>>() {
+                tray::set_update_ready(&handle, updates.offered().is_some());
             }
         });
         browser::predecessor_gone(&app);
         // Last, as the cleanup may wait for a file another program holds.
-        if let Some(updates) = app.try_state::<updater::Updates>() {
+        if let Some(updates) = app.try_state::<Arc<Updates>>() {
             updates.predecessor_gone();
         }
     });
@@ -159,7 +160,19 @@ async fn notify(app: AppHandle, n: Notification) -> Result<(), String> {
     if off_screen() {
         return Ok(());
     }
-    toast::show(&app, places::app_id(DEV), n)
+    toast::show(places::app_id(DEV), n, move |activated| {
+        if activated.action == "open" {
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if let Some(window) = handle.get_webview_window("main") {
+                    reveal(&window);
+                }
+            });
+        }
+        if let Err(err) = app.emit(TOAST_EVENT, activated) {
+            eprintln!("cannot tell the page about a toast: {err}");
+        }
+    })
 }
 
 #[tauri::command]
@@ -288,13 +301,6 @@ fn main() {
     }
 
     let mut builder = tauri::Builder::default();
-    if let Some(install_dir) = install_dir.clone() {
-        builder = builder.manage(updater::Updates::new(
-            data_dir(),
-            install_dir,
-            taking_over.is_some(),
-        ));
-    }
     // A window taking over runs beside the one it replaces until it is on screen, so it takes the
     // single-instance lock only once that one has gone.
     if taking_over.is_none() {
@@ -361,7 +367,7 @@ fn main() {
             WindowEvent::Resized(_) => browser::window_changed(),
             WindowEvent::Moved(_) => browser::window_moved(),
             WindowEvent::ScaleFactorChanged { .. } => {
-                icons::ask_redraw();
+                feresa_shell::icons::ask_redraw();
                 browser::window_changed();
             }
             WindowEvent::Focused(true) => {
@@ -378,8 +384,8 @@ fn main() {
             if taking_over.is_none() {
                 tray::build(app.handle(), app_name())?;
             }
-            if install_dir.is_some() {
-                updater::watch(app.handle().clone());
+            if let Some(dir) = install_dir {
+                updater::watch(app.handle(), data_dir(), dir, taking_over.is_some());
             }
             // Starts the core while the window and page load; the page's first ask waits for it.
             let warm = link.clone();
@@ -421,7 +427,7 @@ fn main() {
                 // WebView2's "Open link in new window" menu item and a Ctrl+click both land here.
                 .on_new_window(|_, _| NewWindowResponse::Deny)
                 .build()?;
-            icons::set_window_icon(&window, icons::taskbar_ink());
+            icons::set_window_icon(&window, feresa_shell::icons::taskbar_ink());
             icons::follow_display_changes(&window);
             icons::watch(app.handle().clone());
             if let Some(from) = taking_over

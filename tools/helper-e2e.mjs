@@ -27,6 +27,7 @@ import { cpSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  answered,
   attach,
   BUILT,
   buildDev,
@@ -37,10 +38,10 @@ import {
   Core,
   coreFile,
   FAKE,
-  freePort,
   helperFile,
   installDev,
   launch,
+  leave,
   ps,
   refuseBesideFeresaDev,
   running,
@@ -177,15 +178,6 @@ const shownNumbers = (page) =>
   );
 const lastShown = async (page) => Math.max(0, ...(await shownNumbers(page)));
 
-async function pageOf(browser) {
-  return until("the app's page", 30_000, async () =>
-    browser
-      .contexts()
-      .flatMap((c) => c.pages())
-      .find((p) => p.url().startsWith("http://tauri.localhost")),
-  );
-}
-
 /** The helper, and the fake claude and shell it runs. */
 function helperTree(layout) {
   const helper = helperFile(layout).pid;
@@ -201,13 +193,12 @@ async function setUp(built, { helper = true, update = false } = {}) {
   const project = join(layout.scratch, "project");
   mkdirSync(project, { recursive: true });
   installDev(layout, built, { helper });
-  const port = await freePort();
-  const app = launch(layout, port, {
+  const app = await launch(layout, {
     FERESA_CLAUDE_EXE: FAKE,
     FAKE_CLAUDE_INTERVAL_MS: "200",
     FAKE_CLAUDE_TASK_MS: "60000",
   });
-  const { browser, page } = await attach(port);
+  const { browser, page } = await attach(layout);
   const corePid = coreFile(layout).pid;
   layout.started.add(corePid);
   if (coreFile(layout).helper !== helper) fail(`core.json says helper: ${!helper}`);
@@ -215,7 +206,7 @@ async function setUp(built, { helper = true, update = false } = {}) {
   if (update) stage(layout, { desktop: false, core: true });
   const core = await Core.open(layout);
   const { id: projectId } = await core.request("project.add", { path: project });
-  return { layout, port, browser, page, core, corePid, projectId, window: app.pid };
+  return { layout, browser, page, core, corePid, projectId, window: app.pid };
 }
 
 /** Starts the counting turn from the start page, opens a terminal running the loop, and waits for both. */
@@ -321,6 +312,7 @@ function keepLogs(run, name) {
   const logs = join(tmpdir(), `feresa-helper-e2e-${name}-logs`);
   rmSync(logs, { recursive: true, force: true });
   if (existsSync(join(run.layout.dataDir, "logs"))) cpSync(join(run.layout.dataDir, "logs"), logs, { recursive: true });
+  if (existsSync(join(run.layout.scratch, "window.log"))) cpSync(join(run.layout.scratch, "window.log"), join(logs, "window.log"));
   return logs;
 }
 
@@ -355,61 +347,36 @@ async function updateRun(built) {
         () => true,
         () => false,
       );
-    // The new window paints hidden and takes the old one's place once it shows the same content,
-    // and the old one exits then. The old window reconnects to the new core meanwhile and shows
-    // its numbers until it goes. The new page joins the old one's browser when it can.
+    // The old window shows its numbers until it goes, and a still picture of it stands there until
+    // the new one shows.
     let oldGone;
-    let newShown;
     let oldTimes = [];
     let oldLast = lastBefore;
     let dialog = false;
-    let fresh;
-    await until("the new window to take over", 60_000, async () => {
-      oldGone ??= alive(run.window) ? undefined : Date.now();
-      if (oldGone === undefined) {
-        const [times, shown, dialogs] = await Promise.all([shownAt(old), lastShown(old), old.getByRole("dialog").count()]).catch(
-          () => [oldTimes, oldLast, 0],
+    void (async () => {
+      while (oldGone === undefined) {
+        const [times, shown, dialogs] = await answered(
+          Promise.all([shownAt(old), lastShown(old), old.getByRole("dialog").count()]),
+          [oldTimes, oldLast, 0],
         );
         [oldTimes, oldLast] = [times, shown];
         dialog ||= dialogs > 0;
+        await sleep(50);
       }
-      if (fresh === undefined) {
-        fresh = run.browser
-          .contexts()
-          .flatMap((c) => c.pages())
-          .find((p) => p !== old && p.url().startsWith("http://tauri.localhost"));
-        if (fresh !== undefined) await recordNumbers(fresh).catch(() => (fresh = undefined));
-      }
-      if (fresh !== undefined && newShown === undefined && (await lastShown(fresh).catch(() => 0)) > oldLast) newShown = Date.now();
-      return oldGone !== undefined && (newShown !== undefined || fresh === undefined);
-    }, 50);
+    })();
+    // Apart from what the page is asked, which takes long to fail once the window is gone.
+    await until("the old window to go", 60_000, async () => (alive(run.window) ? undefined : (oldGone = Date.now())), 20);
     if (dialog) fail("a seamless update showed a dialog");
-    const sent = await gapSent;
-    log(`update: no dialog${sent ? ", a message sent in the old window right after the click" : ""}`);    if (fresh !== undefined) {
-      const times = await fresh.evaluate(() => ({
-        origin: performance.timeOrigin,
-        paint: performance.getEntriesByName("feresa-first-paint")[0]?.startTime,
-      }));
-      log(
-        `update: after the click the new page began at ${Math.round(times.origin - clickedAt)} ms, first painted at ` +
-          `${Math.round(times.origin + (times.paint ?? Number.NaN) - clickedAt)} ms, showed a new number at ` +
-          `${newShown === undefined ? "-" : newShown - clickedAt} ms; the old window went at ${oldGone - clickedAt} ms`,
-      );
-      run.page = fresh;
-    } else {
-      await run.browser.close().catch(() => {});
-      ({ browser: run.browser, page: run.page } = await attach(run.port, null));
-    }
-    // On screen: the old window's numbers until it went, then the new one's. A new page in a
-    // browser of its own is timed from reaching it, so the gap is no shorter than it was.
+    leave(run.browser);
+    ({ browser: run.browser, page: run.page } = await attach(run.layout, null, clickedAt));
+    const began = await run.page.evaluate(() => performance.timeOrigin);
+    log(`update: after the click the old window went at ${oldGone - clickedAt} ms, the new page began at ${Math.round(began - clickedAt)} ms`);
     const onScreen = oldTimes.filter((t) => t < oldGone);
-    if (newShown !== undefined) {
-      onScreen.push(Math.max(oldGone, newShown));
-      const at = onScreen.at(-1);
-      onScreen.push(...(await numbersAfter(run.page, at, 3)).filter((t) => t > at));
-    } else onScreen.push(await until("the next number", 30_000, async () => ((await lastShown(run.page)) > oldLast ? Date.now() : undefined), 50));
+    onScreen.push(await until("the next number", 30_000, async () => ((await lastShown(run.page)) > oldLast ? Date.now() : undefined), 50));
     const gap = longestPause(onScreen, clickedAt);
     log(`update: the numbers on screen stood still for at most ${gap} ms around the swap`);
+    const sent = await gapSent;
+    log(`update: no dialog${sent ? ", a message sent in the old window right after the click" : ""}`);
     // Looked for at once: it goes after 5 s in front, and the debugging connection counts as in front.
     const pill = run.page
       .getByRole("status")
@@ -428,7 +395,7 @@ async function updateRun(built) {
     throw error;
   } finally {
     keepLogs(run, "update");
-    await run.browser?.close().catch(() => {});
+    leave(run.browser);
     run.core?.close();
     await cleanUp(run.layout);
   }
@@ -475,8 +442,8 @@ async function crashRun(built) {
     log("restart: the dialog lists 1 agent working, 1 terminal");
     await until("the old core to exit", 60_000, async () => !running(restartBefore.core));
     await until("the old window to exit", 60_000, async () => !alive(run.window));
-    await run.browser.close().catch(() => {});
-    ({ browser: run.browser, page: run.page } = await attach(run.port, null));
+    leave(run.browser);
+    ({ browser: run.browser, page: run.page } = await attach(layout, null));
     const restarted = await reopen(layout, restartBefore.core);
     run.core.close();
     run.core = restarted.core;
@@ -499,7 +466,7 @@ async function crashRun(built) {
       const now = helperTree(layout);
       return now.claude.length > 0 && now.shells.length > 0 ? now : undefined;
     });
-    await run.page.evaluate(() => window.__TAURI_INTERNALS__.invoke("plugin:event|emit", { event: "feresa://quit", payload: null }));
+    await run.page.evaluate(() => window.feresaShell.invoke("dev_tell", { event: "feresa://quit" }));
     const quit = run.page.getByRole("dialog", { name: "Quit Feresa?" });
     await quit.getByRole("button", { name: "Quit" }).click({ timeout: 10_000 });
     const quitAt = Date.now();
@@ -514,7 +481,7 @@ async function crashRun(built) {
     await keepEvidence(run, "crash");
     throw error;
   } finally {
-    await run.browser?.close().catch(() => {});
+    leave(run.browser);
     run.core?.close();
     await cleanUp(layout);
   }
@@ -557,7 +524,7 @@ async function speedRun(built, helper) {
     if (helper) memory.helper = privateBytes(helperFile(layout).pid);
     return { times, memory };
   } finally {
-    await run.browser?.close().catch(() => {});
+    leave(run.browser);
     core.close();
     await cleanUp(layout);
   }

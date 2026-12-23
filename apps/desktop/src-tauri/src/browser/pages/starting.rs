@@ -1,6 +1,7 @@
 //! The browser's process: its start, the sign-ins that go back into it, and its end.
 
 use std::io;
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -51,7 +52,8 @@ impl Pages {
                             // A new one would join it and die with it.
                             process.wait_for_end(ENDS_WITHIN);
                         }
-                        let found = sign_ins::find(&kept);
+                        let folder_is_there = kept.sessions.parent().is_some_and(Path::exists);
+                        let found = sign_ins::find(&kept, folder_is_there);
                         (found, Zooms::read(&zooms), process::can_live_in(&folder))
                     },
                     move |(found, zooms, can_live)| {

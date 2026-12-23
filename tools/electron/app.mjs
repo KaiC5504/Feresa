@@ -2,21 +2,21 @@
 // fake claude. It only ever stops processes it started, by pid.
 
 import { spawn, spawnSync } from "node:child_process";
-import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { chromium, Core, freePort, processesNaming, ps, repo, sleep, until } from "../e2e-lib.mjs";
-import { closeLocalFiles } from "./fuses.mjs";
+import { packWindow } from "./pack.mjs";
 
 const desktop = join(repo, "apps", "desktop");
 export const target = join(repo, "target", "trial");
 /** Where the core, the helper and the fake claude are; another checkout's do as well. */
-const release = process.env.FERESA_PROGRAMS || join(target, "release");
+export const release = process.env.FERESA_PROGRAMS || join(target, "release");
 export const packed = join(target, "electron");
 export const APPS = {
   tauri: { exe: join(release, "feresa.exe"), page: "http://tauri.localhost" },
-  electron: { exe: join(packed, "Feresa Dev.exe"), page: "feresa://app" },
+  electron: { exe: join(packed, "feresa.exe"), page: "feresa://app" },
 };
 export const PROGRAMS = ["feresa-core.exe", "feresa-helper.exe", "feresa-fake-claude.exe"];
 
@@ -28,31 +28,27 @@ function run(line, cwd, env = {}) {
   if (spawnSync(line, { cwd, shell: true, stdio: "inherit", env: { ...process.env, ...env } }).status !== 0) fail(`${line} failed`);
 }
 
-export function build() {
+export async function build() {
   // Optimised, but a dev build by name, so that neither window ever meets the owner's own Feresa.
   const env = { CARGO_TARGET_DIR: target, CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: "true" };
   run("cargo build --release --locked -p feresa-core -p feresa-helper -p feresa-agents --bin feresa-core --bin feresa-helper --bin feresa-fake-claude", repo, env);
   run("npm run tauri build -- --no-bundle", desktop, env);
-  pack();
+  await pack();
 }
 
 /** Around the programs of the last `build`, with the interface and the native module as they are now. */
-export function pack() {
-  run("npx vite build", desktop);
-  run("npx vite build -c vite.electron.config.ts", desktop);
-  rmSync(packed, { recursive: true, force: true });
-  cpSync(join(desktop, "node_modules", "electron", "dist"), packed, { recursive: true });
-  renameSync(join(packed, "electron.exe"), APPS.electron.exe);
-  closeLocalFiles(APPS.electron.exe);
-  rmSync(join(packed, "resources", "default_app.asar"), { force: true });
-  for (const file of readdirSync(join(packed, "locales"))) if (file !== "en-US.pak") rmSync(join(packed, "locales", file));
-  const app = join(packed, "resources", "app");
+export async function pack() {
   run("cargo build --locked -p feresa-shell-node", repo);
-  cpSync(join(desktop, "dist-electron"), app, { recursive: true });
-  cpSync(join(desktop, "dist"), join(app, "page"), { recursive: true });
-  copyFileSync(join(repo, "target", "debug", "feresa_shell_node.dll"), join(app, "feresa-shell.node"));
-  writeFileSync(join(app, "package.json"), JSON.stringify({ name: "feresa", version: "0.1.0", main: "main.cjs" }));
+  await packWindow(join(repo, "target", "debug", "feresa_shell_node.dll"), packed, true);
   for (const name of PROGRAMS) copyFileSync(join(release, name), join(packed, name));
+}
+
+/** The installed `feresa.exe` of a build, which starts the window placed under `name`; gives a copy of its own. */
+export function launcher(name) {
+  run("cargo build --locked -p feresa-launcher", repo, { FERESA_WINDOW: name });
+  const made = join(target, `launcher-${name}.exe`);
+  copyFileSync(join(repo, "target", "debug", "feresa-launcher.exe"), made);
+  return made;
 }
 
 /** The processes under `pid`, itself first. */
@@ -68,6 +64,9 @@ export function tree(pid) {
 }
 
 export class App {
+  /** More flags for `start`. */
+  flags = [];
+
   constructor(kind, root) {
     this.kind = kind;
     this.layout = { dataDir: join(root, "data") };
@@ -98,12 +97,13 @@ export class App {
     });
   }
 
-  async start() {
+  /** `more`: flags of its own for the Electron window. */
+  async start(more = []) {
     const port = await freePort();
     const flags = [`--remote-debugging-port=${port}`, "--mute-audio", "--disable-features=CalculateNativeWinOcclusion"];
     this.spawn(
       { FERESA_NO_FOCUS: "1", FERESA_OFF_SCREEN: "1", WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: flags.join(" ") },
-      this.kind === "electron" ? flags : [],
+      this.kind === "electron" ? [...flags, ...this.flags, ...more] : [],
     );
     this.browser = await until("the debugging port", 30_000, () => chromium.connectOverCDP(`http://127.0.0.1:${port}`), 50);
     this.page = await until("the interface", 30_000, async () =>

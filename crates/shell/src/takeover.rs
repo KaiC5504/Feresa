@@ -3,15 +3,17 @@
 //! then tells the old one to go.
 
 use std::io;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::path::Path;
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{HWND, RECT, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, EVENT_MODIFY_STATE, OpenEventW, SetEvent, WaitForMultipleObjects,
+    CreateEventW, EVENT_MODIFY_STATE, GetCurrentProcess, OpenEventW, SetEvent, TerminateProcess,
+    WaitForMultipleObjects,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, GWL_STYLE, GetForegroundWindow, GetWindowLongW, GetWindowPlacement,
@@ -22,6 +24,15 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::update::DESKTOP_EXE;
+
+/// Ends this program after `at_most`, should it still be here: the next window waits for it to go.
+pub fn end_within(at_most: Duration) {
+    thread::spawn(move || {
+        thread::sleep(at_most);
+        // SAFETY: the pseudo handle of this process needs no closing.
+        unsafe { TerminateProcess(GetCurrentProcess(), 0) };
+    });
+}
 
 /// The flag a taking-over window gets, with the pid and window handle of the one it replaces.
 pub const TAKE_OVER: &str = "--take-over";
@@ -51,16 +62,40 @@ fn ready_event(pid: u32) -> Vec<u16> {
         .collect()
 }
 
+/// What a window that takes over from this program sets once it shows. It has to be there before
+/// that one starts, so the signal cannot come too early to be seen.
+pub struct ReadyEvent(OwnedHandle);
+
+impl ReadyEvent {
+    pub fn mine() -> io::Result<Self> {
+        let name = ready_event(std::process::id());
+        // SAFETY: the name is NUL-terminated and outlives the call; a null handle is checked, and
+        // the fresh one is owned here.
+        unsafe {
+            let raw = CreateEventW(std::ptr::null(), 1, 0, name.as_ptr());
+            if raw.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Self(OwnedHandle::from_raw_handle(raw)))
+        }
+    }
+}
+
+impl AsRawHandle for ReadyEvent {
+    fn as_raw_handle(&self) -> RawHandle {
+        self.0.as_raw_handle()
+    }
+}
+
 pub enum Outcome {
     Ready,
     Exited,
     TimedOut,
 }
 
-/// The old window's end: its ready event exists before the new window starts, so the signal
-/// cannot come too early to be seen.
+/// The old window's end.
 pub struct Handoff {
-    ready: OwnedHandle,
+    ready: ReadyEvent,
     child: Child,
 }
 
@@ -73,14 +108,7 @@ impl Handoff {
         const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
         const ERROR_ACCESS_DENIED: i32 = 5;
         let pid = std::process::id();
-        let name = ready_event(pid);
-        // SAFETY: the name is NUL-terminated and outlives the call; a null handle is checked.
-        let raw = unsafe { CreateEventW(std::ptr::null(), 1, 0, name.as_ptr()) };
-        if raw.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: `raw` is a fresh handle this function owns.
-        let ready = unsafe { OwnedHandle::from_raw_handle(raw) };
+        let ready = ReadyEvent::mine()?;
         let mut command = Command::new(install_dir.join(DESKTOP_EXE));
         command
             .arg(TAKE_OVER)
@@ -150,6 +178,19 @@ pub fn shown(visible: bool, minimized: bool, foreground: bool) -> Shown {
     }
 }
 
+/// How another program's window stands on screen.
+pub fn state_of(window: isize) -> Shown {
+    let window = hwnd(window);
+    // SAFETY: reading another process's top-level window is allowed; a closed handle answers false.
+    unsafe {
+        shown(
+            IsWindowVisible(window) != 0,
+            IsIconic(window) != 0,
+            GetForegroundWindow() == window,
+        )
+    }
+}
+
 fn hwnd(raw: isize) -> HWND {
     raw as HWND
 }
@@ -187,14 +228,7 @@ static TELL_ON_FOCUS: AtomicBool = AtomicBool::new(false);
 pub fn show_in_place(new: isize, old: isize) -> Shown {
     let (new, old_raw) = (hwnd(new), old);
     let old = hwnd(old);
-    // SAFETY: reading another process's top-level window is allowed; a closed handle answers false.
-    let state = unsafe {
-        shown(
-            IsWindowVisible(old) != 0,
-            IsIconic(old) != 0,
-            GetForegroundWindow() == old,
-        )
-    };
+    let state = state_of(old_raw);
     let Some(mut place) = copy_place(new as isize, old_raw) else {
         return Shown::Hidden;
     };
@@ -308,7 +342,7 @@ mod tests {
         assert!(!raw.is_null());
         let ready = unsafe { OwnedHandle::from_raw_handle(raw) };
         let waiting = Handoff {
-            ready,
+            ready: ReadyEvent(ready),
             child: Command::new("cmd")
                 .args(["/c", "ping -n 3 127.0.0.1 >nul"])
                 .spawn()
@@ -328,7 +362,7 @@ mod tests {
         let name = ready_event(pid);
         let raw = unsafe { CreateEventW(std::ptr::null(), 1, 0, name.as_ptr()) };
         let gone = Handoff {
-            ready: unsafe { OwnedHandle::from_raw_handle(raw) },
+            ready: unsafe { ReadyEvent(OwnedHandle::from_raw_handle(raw)) },
             child: Command::new("cmd").args(["/c", "exit 0"]).spawn().unwrap(),
         };
         assert!(matches!(

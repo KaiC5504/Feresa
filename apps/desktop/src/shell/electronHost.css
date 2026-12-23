@@ -18,7 +18,6 @@
   z-index: -1;
   visibility: visible;
   opacity: 0.001;
-  pointer-events: none;
 }
 
 .web-page.is-front {
@@ -93,6 +92,9 @@
   -webkit-app-region: drag;
 }
 
-[data-drag-region] :is(button, input, a, [role="tab"]) {
+/* A dialog or a menu over the title bar takes its own clicks. */
+[data-drag-region] :is(button, input, a, [role="tab"]),
+.dialog-scrim,
+:is([role="dialog"], [role="menu"]) {
   -webkit-app-region: no-drag;
 }

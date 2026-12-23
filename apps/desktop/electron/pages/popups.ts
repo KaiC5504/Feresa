@@ -51,6 +51,11 @@ export class Popups {
 
   private open(page: OpenPage, asked: HandlerDetails, script: Told | undefined): WindowOpenHandlerResponse {
     const { url, disposition, frameName, referrer, postBody } = asked;
+    // Dropped on the page, or a link of a local one: no other page gets this far with a file, and a drop has no click.
+    if (script === undefined && url.startsWith("file:")) {
+      this.openTab(page, url, page.opensBehind());
+      return { action: "deny" };
+    }
     if (!(script?.userGesture ?? page.byOwner())) {
       this.drives.refused(page);
       return { action: "deny" };

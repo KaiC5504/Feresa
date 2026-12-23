@@ -91,10 +91,11 @@ export class Cdp {
     };
   }
 
-  /** The browser tells all it kept of a domain once more, to everybody. */
-  async tellAgain(domain: string): Promise<void> {
-    await this.send(`${domain}.disable`);
-    await this.send(`${domain}.enable`, together(this.uses.get(domain) ?? []));
+  /** The browser tells all it kept of these domains once more, to everybody. `before` is called when nothing comes from them. */
+  async tellAgain(domains: string[], before: () => void): Promise<void> {
+    await Promise.all(domains.map((domain) => this.send(`${domain}.disable`)));
+    before();
+    await Promise.all(domains.map((domain) => this.send(`${domain}.enable`, together(this.uses.get(domain) ?? []))));
   }
 
   /** An error names the method and nothing more: the protocol's own words can quote a cookie. */

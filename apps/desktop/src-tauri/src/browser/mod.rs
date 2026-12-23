@@ -25,7 +25,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use tauri::async_runtime;
-use tauri::{AppHandle, Emitter, Url};
+use tauri::{AppHandle, Emitter};
 
 use feresa_shell::browser::{
     address, asks, changes, cookies, downloads, fetch, keyboard, keys, trips, zoom,
@@ -252,18 +252,9 @@ pub async fn browser_local_pages(
         .map_err(|err| err.to_string())
 }
 
-/// None for a local file.
-fn host_of(site: &str) -> Result<Option<String>, String> {
-    match Url::parse(site) {
-        Ok(url) if url.scheme() == "file" => Ok(None),
-        Ok(url) if url.has_host() => Ok(url.host_str().map(str::to_string)),
-        _ => Err("That is not the address of a site.".into()),
-    }
-}
-
 #[tauri::command]
 pub fn browser_clear_cookies(app: AppHandle, site: Option<String>) -> Answer<()> {
-    let host = match site.as_deref().map(host_of) {
+    let host = match site.as_deref().map(cookies::host_of) {
         None => None,
         Some(Ok(Some(host))) => Some(host),
         // A local file has no cookies.
@@ -333,18 +324,4 @@ pub fn browser_forget_downloads(app: AppHandle) -> Answer<()> {
 /// Once the window this one replaced has ended, its paused downloads are this one's.
 pub fn predecessor_gone(app: &AppHandle) {
     pages::with(app, pages::Pages::tell_left);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_a_site_or_a_local_file_can_be_said_to_be_cleared() {
-        assert_eq!(host_of("http://a.example:81"), Ok(Some("a.example".into())));
-        assert_eq!(host_of("file:///D:/a.html"), Ok(None));
-        for other in ["about:blank", "null", "", "http://xn--a.example"] {
-            assert!(host_of(other).is_err(), "{other}");
-        }
-    }
 }

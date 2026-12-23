@@ -1,21 +1,27 @@
 import { mkdirSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { basename, dirname, extname, join, normalize, sep } from "node:path";
+import { basename, extname, join, normalize, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { app, ipcMain, protocol } from "electron";
+import { app, ipcMain, type IpcMainInvokeEvent, protocol } from "electron";
 import { Claude } from "./claude";
 import { files } from "./files";
+import { moveIn } from "./moved";
 import { native } from "./native";
-import { Pages } from "./pages";
+import { PARTITION, Pages } from "./pages";
 import { type Commands, Shell } from "./shell";
-import { signIns } from "./signIns";
-import { updates } from "./updates";
+import { SignIns } from "./signIns";
+import { toasts } from "./toasts";
+import { Tools } from "./tools";
+import { FeresaTray } from "./tray";
+import { afterUpdate, coreExe, Updates } from "./updates";
 import { Window } from "./window";
 
 const ORIGIN = "feresa://app";
+const EMPTY = "/empty";
 const PAGE = join(__dirname, "page");
 /** What is still to be saved gets this long when the program ends. */
 const ENDS_WITHIN = 5_000;
+const GONE_WITHIN = 3_000;
 
 const POLICY = [
   "default-src 'self'",
@@ -36,36 +42,52 @@ const TYPES: Record<string, string> = {
 
 const shell = new Shell();
 const { program } = shell;
-const exe = process.platform === "win32" ? ".exe" : "";
-const coreExe = process.env.FERESA_CORE_EXE || join(dirname(process.execPath), `feresa-core${exe}`);
 mkdirSync(program.data, { recursive: true });
 app.setName(program.name);
 app.setAppUserModelId(program.appId);
 app.setPath("userData", join(program.data, "electron"));
 // Windows calls a window off the screen covered, and Chromium then stops drawing it.
 if (shell.noFocus) app.commandLine.appendSwitch("disable-features", "CalculateNativeWinOcclusion");
+// For the checks, also of a window that an update starts; the owner's Feresa opens no port.
+if (program.dev && process.env.FERESA_DEBUG_PORT) app.commandLine.appendSwitch("remote-debugging-port", process.env.FERESA_DEBUG_PORT);
 protocol.registerSchemesAsPrivileged([
   { scheme: "feresa", privileges: { standard: true, secure: true, supportFetchAPI: true, codeCache: true } },
 ]);
 
-const window = new Window(shell);
+const updates = new Updates(shell);
+const window = new Window(shell, updates.takeOver);
+const tray = new FeresaTray(shell, window);
+const signIns = new SignIns(shell);
+updates.onOffered = (ready) => tray.setUpdateReady(ready !== null);
 const pages = new Pages(shell);
-const claude = new Claude(shell, pages);
-const core = () => native.coreEndpoint(coreExe, false);
+const tools = new Tools(shell, pages);
+const claude = new Claude(shell, pages, tools);
+const core = () => native.coreEndpoint(coreExe, afterUpdate);
 
 const commands: Commands = {
-  core_endpoint: core,
+  core_endpoint: () => {
+    if (updates.isLeaving) throw new Error("Feresa is updating.");
+    return core();
+  },
   ...files,
   ...window.commands,
+  ...toasts(shell, window),
   ...pages.commands,
+  ...tools.commands,
   ...claude.commands,
-  ...signIns,
-  ...updates,
+  ...signIns.commands,
+  ...signIns.around(pages.commands),
+  ...updates.commands,
+  // The checks cannot click the tray.
+  ...(program.dev ? { dev_tell: ({ event }: { event: string }) => shell.emit(event, null) } : {}),
 };
+
+const isInterface = ({ senderFrame }: IpcMainInvokeEvent) =>
+  senderFrame !== null && senderFrame === shell.window?.webContents.mainFrame && senderFrame.origin === ORIGIN;
 
 ipcMain.handle("command", async (event, name: string, args: unknown) => {
   try {
-    if (event.senderFrame !== shell.window?.webContents.mainFrame || event.senderFrame?.origin !== ORIGIN) throw new Error("Not for this page.");
+    if (!isInterface(event)) throw new Error("Not for this page.");
     if (!Object.hasOwn(commands, name)) throw new Error(`This window has no ${name}.`);
     return { value: await commands[name]!((args ?? {}) as never) };
   } catch (error) {
@@ -73,8 +95,14 @@ ipcMain.handle("command", async (event, name: string, args: unknown) => {
   }
 });
 
+// Only the preload script can send this, so the page cannot name a file that was not dropped.
+ipcMain.handle("dropped", (event, paths: string[]) => {
+  if (isInterface(event)) native.dropped(paths);
+});
+
 async function serve(request: Request): Promise<Response> {
   const { host, pathname } = new URL(request.url);
+  if (host === "app" && pathname === EMPTY) return new Response("<!doctype html>", { headers: { "content-type": TYPES[".html"]! } });
   const path = normalize(join(PAGE, pathname === "/" ? "index.html" : decodeURIComponent(pathname)));
   if (host !== "app" || !path.startsWith(PAGE + sep)) return new Response(null, { status: 404 });
   try {
@@ -86,6 +114,9 @@ async function serve(request: Request): Promise<Response> {
     return new Response(`${basename(path)} is not there.`, { status: 404 });
   }
 }
+
+/** A program that hangs while it ends would keep its data from the next one. */
+app.on("will-quit", () => native.endWithin(GONE_WITHIN));
 
 let ended = false;
 app.on("before-quit", (event) => {
@@ -101,10 +132,18 @@ if (app.requestSingleInstanceLock()) {
   app.on("second-instance", () => window.reveal());
   // Starts the core while the window and page load; the page's first ask waits for it.
   core().catch((error: Error) => console.error(error.message));
-  app.on("window-all-closed", () => app.quit());
-  void app.whenReady().then(() => {
+  app.on("window-all-closed", () => {
+    // `moveIn` closes windows of its own before Feresa's is there.
+    if (shell.window !== undefined) app.quit();
+  });
+  void app.whenReady().then(async () => {
     protocol.handle("feresa", serve);
+    // Without it the window opens as new, which is better than not at all.
+    await moveIn(shell, `${ORIGIN}${EMPTY}`, PARTITION).catch((error: Error) => console.error(error.message));
     window.open(`${ORIGIN}/`);
+    updates.prepare();
+    tray.build();
+    tray.followTaskbar();
   });
 } else {
   ended = true;

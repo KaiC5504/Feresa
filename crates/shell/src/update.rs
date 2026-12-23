@@ -4,12 +4,15 @@
 
 use std::fs;
 use std::io::{self, Read};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use feresa_helper_protocol::{HelperFile, is_program, negotiate};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+use crate::window_files;
 
 pub const DESKTOP_EXE: &str = "feresa.exe";
 pub const CORE_EXE: &str = "feresa-core.exe";
@@ -45,6 +48,9 @@ pub struct Manifest {
     /// `[min, max]` of the helper protocol the staged core speaks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub helper_protocol: Option<[u32; 2]>,
+    /// The name of the folder with the window's files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<String>,
 }
 
 pub fn parse_manifest(text: &[u8]) -> Result<Manifest, String> {
@@ -283,6 +289,14 @@ pub fn check(
             _ => return Err(STILL_WRITING.into()),
         }
     }
+    let data_dir = update_dir.parent().unwrap_or(update_dir);
+    if manifest
+        .window
+        .as_ref()
+        .is_some_and(|name| !window_files::is_whole(data_dir, name))
+    {
+        return Err(STILL_WRITING.into());
+    }
     let changed =
         |name: &str, stamp: &Stamp| stamp_of(&install_dir.join(name)).ok().as_ref() != Some(stamp);
     Ok(compare(
@@ -497,6 +511,14 @@ pub fn put_back_core(install_dir: &Path) -> Result<(), String> {
     })
 }
 
+/// Puts back the window an update replaced, and leaves the core, whose data may have moved on.
+pub fn put_back_desktop(install_dir: &Path) -> Result<(), String> {
+    rollback(Swap {
+        replaced: vec![install_dir.join(DESKTOP_EXE)],
+        ..Swap::default()
+    })
+}
+
 /// Whether the core an update replaced can take over again: it is still beside the new one, it
 /// speaks `protocol` (this window's), and it knows every database step on disk.
 pub fn old_core_fits(install_dir: &Path, data_dir: &Path, protocol: u32) -> bool {
@@ -646,20 +668,25 @@ pub fn replaces(args: impl IntoIterator<Item = String>) -> Option<u32> {
 /// Waits for the window being replaced to exit, so this one does not hand itself over to it as a
 /// second launch would. False when it was still running at the end.
 pub fn wait_for_exit(pid: u32, at_most: Duration) -> bool {
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
-    use windows_sys::Win32::System::Threading::{
-        OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
-    };
+    use windows_sys::Win32::System::Threading::WaitForSingleObject;
 
-    // SAFETY: a null handle is checked before use, and the owned handle closes it.
+    running(pid).is_none_or(|process| {
+        // SAFETY: the handle stays open for the call.
+        let ended =
+            unsafe { WaitForSingleObject(process.as_raw_handle(), at_most.as_millis() as u32) };
+        ended == WAIT_OBJECT_0
+    })
+}
+
+/// To wait for the program with this pid; `None` when there is none any more.
+pub fn running(pid: u32) -> Option<OwnedHandle> {
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE};
+
+    // SAFETY: a null handle is checked, and the fresh one is owned here.
     unsafe {
         let raw = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
-        if raw.is_null() {
-            return true;
-        }
-        let process = OwnedHandle::from_raw_handle(raw);
-        WaitForSingleObject(process.as_raw_handle(), at_most.as_millis() as u32) == WAIT_OBJECT_0
+        (!raw.is_null()).then(|| OwnedHandle::from_raw_handle(raw))
     }
 }
 
@@ -692,6 +719,7 @@ mod tests {
             core: stamp(core),
             helper: None,
             helper_protocol: None,
+            window: None,
         }
     }
 

@@ -13,6 +13,7 @@ import { rust, type SiteZooms } from "./pages/native";
 import { OpenPage } from "./pages/page";
 import { type Coming, Popups } from "./pages/popups";
 import type { Commands, Shell } from "./shell";
+import { openChromiumsTools } from "./tools";
 
 export const PARTITION = "persist:pages";
 /** A page that hangs gives no picture. */
@@ -34,8 +35,8 @@ export type Page = {
   cdp: Cdp;
   /** Claude works in it. */
   claude: boolean;
-  /** What Claude's tools keep of it. */
-  work: { turn: number; nextRef: number; pictureScale?: number; release?: () => void; /** The key that comes is Claude's. */ presses?: boolean };
+  /** What Claude's tools keep of it. `presses`: the key that comes is Claude's. */
+  work: { turn: number; nextRef: number; pictureScale?: number; release?: () => void; presses?: boolean };
   state(): PageState;
   /** Tells the interface how it is now. */
   tell(): void;
@@ -52,6 +53,7 @@ export function guard(preferences: WebPreferences) {
     sandbox: true,
     webSecurity: true,
     webviewTag: false,
+    // A file dropped on a page opens in a tab of its own, unless the page takes it.
     navigateOnDragDrop: true,
     // Full screen is the page's area, and the interface decides how large that is.
     disableHtmlFullscreenWindowResize: true,
@@ -71,8 +73,6 @@ type Search = { text: string; found: Matches; turn: Promise<unknown> };
 export class Pages {
   /** What Claude hears of in its next answer, if it works in that page. */
   toClaude: (page: Page, text: string) => void = () => {};
-  /** Done while an update or an exit waits: the sign-ins are saved there. */
-  beforeSettle: (() => unknown) | undefined;
   private readonly pages = new Map<string, OpenPage>();
   private readonly byNumber = new Map<number, OpenPage>();
   private readonly searches = new WeakMap<OpenPage, Search>();
@@ -85,6 +85,7 @@ export class Pages {
   private front: string | undefined;
   private ticks = 0;
   private started = false;
+  private isEnding = false;
 
   constructor(private readonly shell: Shell) {
     app.userAgentFallback = plainUserAgent(app.userAgentFallback);
@@ -123,7 +124,10 @@ export class Pages {
       ...this.boxes.commands,
       ...this.downloads.commands,
     };
-    shell.beforeExit(() => Promise.all([this.beforeSettle?.(), this.zooms.save(), this.downloads.rest()]));
+    app.on("before-quit", () => {
+      this.isEnding = true;
+    });
+    shell.beforeExit(() => Promise.all([this.zooms.save(), this.downloads.rest()]));
   }
 
   private get zooms() {
@@ -266,7 +270,8 @@ export class Pages {
       });
     contents.once("destroyed", () => {
       this.byNumber.delete(number);
-      if (this.pages.get(id) === page) this.closedItself(page);
+      // The pages end with the window too, and their tabs are to be there next time.
+      if (this.pages.get(id) === page && !this.isEnding) this.closedItself(page);
     });
     return page;
   }
@@ -344,7 +349,7 @@ export class Pages {
       case "stop":
         return contents.stop();
       case "devtools":
-        return contents.openDevTools({ mode: "detach" });
+        return openChromiumsTools(contents, this.shell);
       case "zoom_in":
       case "zoom_out":
         this.zooms.step(page.address, action === "zoom_in");
@@ -444,7 +449,7 @@ export class Pages {
   private async settle(): Promise<Record<string, number>> {
     this.saveZooms();
     const pages = [...this.pages.values()].filter((page) => page.alive);
-    await Promise.race([Promise.allSettled([this.beforeSettle?.(), ...pages.map((page) => page.look())]), sleep(SETTLES_WITHIN)]);
+    await Promise.race([Promise.allSettled(pages.map((page) => page.look())), sleep(SETTLES_WITHIN)]);
     return Object.fromEntries(pages.filter((page) => page.alive).map((page) => [page.id, page.scroll]));
   }
 

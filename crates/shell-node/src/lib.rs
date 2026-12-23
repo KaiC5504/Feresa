@@ -4,10 +4,14 @@
 // The macro leaves its registrations out of a test build, and then nothing calls these.
 #![cfg_attr(test, allow(dead_code))]
 
+mod claude;
 mod downloads;
 mod files;
 mod pages;
 mod program;
+mod signins;
+mod updates;
+mod window;
 
 use std::sync::OnceLock;
 

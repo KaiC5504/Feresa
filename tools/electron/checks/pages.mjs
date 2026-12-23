@@ -27,7 +27,7 @@ async function site() {
     if (pathname === "/locked" && !request.headers.authorization) return response.writeHead(401, { "www-authenticate": 'Basic realm="Kites"' }).end();
     const pages = {
       "/": HOME,
-      "/popup": "<!doctype html><title>Popup</title><button id=x>x</button><script>opener.postMessage('from '+(opener!==null),'*')</script>",
+      "/popup": "<!doctype html><title>Popup</title><button id=x onclick=\"document.title='Tapped'\">Tap</button><script>opener.postMessage('from '+(opener!==null),'*')</script>",
       "/linked": "<!doctype html><title>Linked</title><script>kept = String(window.opener)</script>",
       "/clock": "<!doctype html><title>Clock</title><script>setInterval(() => fetch('/tick'), 200)</script>",
       "/locked": `<!doctype html><title>Unlocked ${Buffer.from((request.headers.authorization ?? "").slice(6), "base64")}</title>`,
@@ -105,8 +105,14 @@ export default async function check(says) {
       await page.screenshot({ path: join(target, "popup-menu.png") });
       await page.keyboard.press("Escape");
       await when("the pop-up's whole view", async () => JSON.stringify((await views())[0]) === JSON.stringify(whole));
+      await page.getByRole("tab").first().click();
+      const { id: popup } = await state("/popup");
+      const { text } = await call("browser_use", { id: popup, task: { tool: "open", url: "" } });
+      await call("browser_use", { id: popup, task: { tool: "act", action: "click", at: /\[(e\d+) button "Tap"/.exec(text)?.[1] ?? fail(`no button in ${text}`) } });
+      await tab("Tapped", false).waitFor();
+      says("Claude clicks in a sign-in window that is out of view");
       await inPage(main, "/popup", "setTimeout(() => window.close(), 50); 0");
-      await tab("Popup").waitFor({ state: "detached" });
+      await tab("Tapped").waitFor({ state: "detached" });
       await when("its opener to see it closed", () => inPage(main, home, "popup.closed"));
       says("a sign-in window keeps its opener, gives way to a menu, and closes itself with its tab");
 
@@ -265,6 +271,7 @@ export default async function check(says) {
 
       await go(home);
       await tab("Home", true).waitFor();
+      await when("the page with the clock's link", () => inPage(main, home, "document.readyState === 'complete'").catch(() => false));
       await press(main, home, "#clock");
       await tab("Clock", true).waitFor();
       const { id: clock } = await when("the clock page", () => state("/clock"));

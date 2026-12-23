@@ -1,0 +1,34 @@
+import { nativeAs } from "../native";
+import type { Page } from "../pages";
+import type { ClaudeWork, KeyEvent } from "./types";
+
+interface ClaudeNative {
+  /** A script: of the first number a ref may have it makes what finds and does things in a page. */
+  claudeHand(): string;
+  /** Down and up. Throws for a key that is not Claude's to press. */
+  claudeKeys(written: string): [KeyEvent, KeyEvent];
+  fileIsHere(path: string): Promise<boolean>;
+  ClaudeWork: new () => ClaudeWork;
+}
+
+export const native = nativeAs<ClaudeNative>();
+
+/** What is kept of a page from Claude's first use of it to its end. */
+export class Work {
+  readonly kept = new native.ClaudeWork();
+  /** A dialog that asks something gets a yes. */
+  saysYes = false;
+  /** The request that asked for each frame's document. */
+  readonly documents = new Map<string, string>();
+}
+
+const works = new WeakMap<Page, Work>();
+
+export function workOf(page: Page): Work {
+  let work = works.get(page);
+  if (work === undefined) {
+    work = new Work();
+    works.set(page, work);
+  }
+  return work;
+}
