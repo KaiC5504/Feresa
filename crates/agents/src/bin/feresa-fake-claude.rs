@@ -14,7 +14,10 @@
 //! `move to <device> [wait|stop]` calls `move_session` there, `finish the session` calls
 //! `finish_session`, and `ask to delete <folder>` calls `ask_to_delete`. Lines `use <tool> <JSON arguments>` at the start
 //! of a message call that tool there one after the other; the rest of the message is then answered as
-//! always, or the last call's answer is repeated when there is no rest. `say` and a text is answered with that text. Any other message is answered
+//! always, or the last call's answer is repeated when there is no rest. `run a long command` waits
+//! on a command for `FAKE_CLAUDE_TASK_MS`, or until the host moves it to the background, and then
+//! answers together with whatever was sent meanwhile. `ask me something` asks three questions, with
+//! previews in the first and several answers allowed in the second. `say` and a text is answered with that text. Any other message is answered
 //! `ok`, as is the turn a resumed process carries on by itself, which starts before the answer to
 //! `initialize`. Messages sent during a turn wait for it, and are lost when the process is killed.
 //!
@@ -52,6 +55,7 @@ const MODEL: &str = "claude-fake-1";
 const TITLE: &str = "Counting test";
 const ASK_AFTER: u64 = 10;
 const TASK: &str = "Nap then report";
+const LONG_COMMAND: &str = "Build everything";
 const CONTEXT_WINDOW: u64 = 200_000;
 const IN_CONTEXT: u64 = 12_000;
 const COMPACTED: u64 = 3_000;
@@ -69,6 +73,8 @@ const ISSUE_TITLE: &str = "Fake issue from a description";
 const ISSUE_LABELS: [&str; 3] = ["bug", "auth", "made-up-label"];
 const SLOW_ISSUE: &str = "take your time";
 const FAILED_ISSUE: &str = "fail to write";
+const LONG_PROMPT: &str = "run a long command";
+const ASK_PROMPT: &str = "ask me something";
 const API_KEY: &str = "bill an api key";
 
 fn main() -> ExitCode {
@@ -357,6 +363,41 @@ fn move_to(text: &str) -> Option<Value> {
     })
 }
 
+fn questions() -> Value {
+    json!({"questions": [
+        {
+            "question": "Which layout should the page have?",
+            "header": "Layout",
+            "multiSelect": false,
+            "options": [
+                {"label": "Sidebar (Recommended)", "description": "Pages listed on the left.",
+                    "preview": "+------+-----------+\n| Nav  | Page      |\n|      |           |\n+------+-----------+"},
+                {"label": "Top bar", "description": "Pages listed across the top.",
+                    "preview": "+------------------+\n| Nav              |\n+------------------+\n| Page             |\n+------------------+"},
+            ],
+        },
+        {
+            "question": "What should it show?",
+            "header": "Content",
+            "multiSelect": true,
+            "options": [
+                {"label": "Sessions", "description": "What ran lately."},
+                {"label": "Usage", "description": "How much of the plan is used."},
+                {"label": "Issues", "description": "What is open on GitHub."},
+            ],
+        },
+        {
+            "question": "When should it open?",
+            "header": "Start",
+            "multiSelect": false,
+            "options": [
+                {"label": "At start", "description": "Every time Feresa opens."},
+                {"label": "On click", "description": "Only when asked for."},
+            ],
+        },
+    ]})
+}
+
 fn text_of(content: &Value) -> String {
     match content {
         Value::String(text) => text.clone(),
@@ -391,9 +432,11 @@ struct Fake {
     count: Option<Count>,
     /// A compaction under way, and when it ends.
     compact: Option<(Turn, Instant)>,
+    long: Option<Long>,
+    asking: Option<Asking>,
     queued: VecDeque<Message>,
     /// Background tasks still running, with when each ends.
-    tasks: Vec<(String, Instant)>,
+    tasks: Vec<Task>,
     mcp: Option<(String, Vec<String>)>,
     /// The hooks registered in `initialize`.
     hooks: Value,
@@ -408,6 +451,27 @@ struct Turn {
     uuid: String,
     message_id: String,
     started: Instant,
+}
+
+struct Task {
+    id: String,
+    ends: Instant,
+    /// Otherwise a command the turn waited on.
+    agent: bool,
+}
+
+/// A command the turn waits on.
+struct Long {
+    turn: Turn,
+    tool_use_id: String,
+    task_id: String,
+    ends: Instant,
+}
+
+struct Asking {
+    turn: Turn,
+    request_id: String,
+    tool_use_id: String,
 }
 
 struct Count {
@@ -475,6 +539,8 @@ impl Fake {
                 && std::env::var("CLAUDE_CODE_RESUME_INTERRUPTED_TURN").is_ok_and(|v| v == "1"),
             count: None,
             compact: None,
+            long: None,
+            asking: None,
             queued: VecDeque::new(),
             tasks: Vec::new(),
             mcp: feresa_server(args),
@@ -511,10 +577,16 @@ impl Fake {
             .as_ref()
             .filter(|c| c.next <= c.to)
             .map(|c| c.next_at);
-        let task = self.tasks.iter().map(|(_, ends)| *ends).min();
+        let task = self.tasks.iter().map(|task| task.ends).min();
         let compact = self.compact.as_ref().map(|(_, ends)| *ends);
         let hook = self.count.as_ref().and_then(|c| c.ask.until());
-        let times = tick.into_iter().chain(task).chain(compact).chain(hook);
+        let long = self.long.as_ref().map(|long| long.ends);
+        let times = tick
+            .into_iter()
+            .chain(task)
+            .chain(compact)
+            .chain(hook)
+            .chain(long);
         times.min()
     }
 
@@ -552,7 +624,7 @@ impl Fake {
                     text: text_of(&line["message"]["content"]),
                 };
                 emit(&self.lifecycle(&message.uuid, "queued"));
-                if self.count.is_some() || self.compact.is_some() {
+                if self.in_a_turn() {
                     self.queued.push_back(message);
                 } else {
                     self.begin(message);
@@ -562,6 +634,13 @@ impl Fake {
             Some("control_response") => self.answered(&line["response"]),
             _ => {}
         }
+    }
+
+    fn in_a_turn(&self) -> bool {
+        self.count.is_some()
+            || self.compact.is_some()
+            || self.long.is_some()
+            || self.asking.is_some()
     }
 
     /// Every request gets a success.
@@ -603,6 +682,10 @@ impl Fake {
                 self.mode = field("mode");
                 json!({"mode": self.mode})
             }
+            "background_tasks" => {
+                let of_long = |long: &Long| request["tool_use_id"] == long.tool_use_id.as_str();
+                json!({"backgrounded": self.long.as_ref().is_some_and(of_long)})
+            }
             "remote_control" if request["enabled"] == true => {
                 json!({"session_url": "https://claude.ai/code/session_fake"})
             }
@@ -637,6 +720,19 @@ impl Fake {
                 "session_id": self.session,
             })),
             "interrupt" => self.interrupt(),
+            "background_tasks" => {
+                let of_long = |long: &mut Long| request["tool_use_id"] == long.tool_use_id.as_str();
+                if let Some(long) = self.long.take_if(of_long) {
+                    self.tasks.push(Task {
+                        id: long.task_id,
+                        ends: long.ends,
+                        agent: false,
+                    });
+                    self.tasks_changed();
+                    self.command_result(&long.tool_use_id, Ok("Moved to the background."));
+                    self.read_on(long.turn);
+                }
+            }
             _ => {}
         }
     }
@@ -730,6 +826,53 @@ impl Fake {
                     ask: Ask::NotYet,
                 });
             }
+            None if message.text.trim().eq_ignore_ascii_case(LONG_PROMPT) => {
+                let tool_use_id = self.id("toolu");
+                let task_id = self.id("task");
+                self.calls(
+                    &tool_use_id,
+                    "Bash",
+                    json!({"command": "npm run build", "description": LONG_COMMAND}),
+                );
+                emit(&json!({
+                    "type": "system",
+                    "subtype": "task_started",
+                    "task_id": task_id,
+                    "tool_use_id": tool_use_id,
+                    "description": LONG_COMMAND,
+                    "task_type": "local_bash",
+                    "is_backgrounded": false,
+                    "session_id": self.session,
+                }));
+                self.long = Some(Long {
+                    turn,
+                    tool_use_id,
+                    task_id,
+                    ends: Instant::now() + self.task_after,
+                });
+            }
+            None if message.text.trim().eq_ignore_ascii_case(ASK_PROMPT) => {
+                let tool_use_id = self.id("toolu");
+                let request_id = self.id("req");
+                let input = questions();
+                self.calls(&tool_use_id, "AskUserQuestion", input.clone());
+                emit(&json!({
+                    "type": "control_request",
+                    "request_id": request_id,
+                    "request": {
+                        "subtype": "can_use_tool",
+                        "tool_name": "AskUserQuestion",
+                        "display_name": "AskUserQuestion",
+                        "input": input,
+                        "tool_use_id": tool_use_id,
+                    },
+                }));
+                self.asking = Some(Asking {
+                    turn,
+                    request_id,
+                    tool_use_id,
+                });
+            }
             None if message.text.trim().eq_ignore_ascii_case(DRAFT_PROMPT) => {
                 let input = json!({"title": DRAFT_TITLE, "body": DRAFT_BODY});
                 self.call_feresa(DRAFT_TOOL, input);
@@ -810,7 +953,45 @@ impl Fake {
         })));
     }
 
+    fn calls(&mut self, tool_use_id: &str, name: &str, input: Value) {
+        let message_id = self.id("msg");
+        emit(&json!({
+            "type": "assistant",
+            "message": {
+                "id": message_id,
+                "type": "message",
+                "role": "assistant",
+                "model": self.model,
+                "content": [{"type": "tool_use", "id": tool_use_id, "name": name, "input": input}],
+            },
+            "parent_tool_use_id": null,
+            "session_id": self.session,
+        }));
+    }
+
+    /// Goes on after a tool call, with the messages sent during it.
+    fn read_on(&mut self, turn: Turn) {
+        let (commands, texts): (VecDeque<_>, VecDeque<_>) = std::mem::take(&mut self.queued)
+            .into_iter()
+            .partition(|message| message.text.starts_with('/'));
+        self.queued = commands;
+        let mut answer = "ok".to_string();
+        for message in &texts {
+            emit(&self.lifecycle(&message.uuid, "started"));
+            answer.push_str(&format!("; read: {}", message.text.trim()));
+        }
+        self.delta(&answer);
+        for message in &texts {
+            emit(&self.lifecycle(&message.uuid, "completed"));
+        }
+        self.end_turn(&turn, &answer, false);
+    }
+
     fn run_due(&mut self, now: Instant) {
+        if let Some(long) = self.long.take_if(|long| long.ends <= now) {
+            self.command_result(&long.tool_use_id, Ok("Built."));
+            self.read_on(long.turn);
+        }
         if self.compact.as_ref().is_some_and(|(_, ends)| *ends <= now)
             && let Some((turn, _)) = self.compact.take()
         {
@@ -834,8 +1015,8 @@ impl Fake {
             }));
             self.end_turn(&turn, "", false);
         }
-        while let Some(at) = self.tasks.iter().position(|(_, ends)| *ends <= now) {
-            let (task_id, _) = self.tasks.remove(at);
+        while let Some(at) = self.tasks.iter().position(|task| task.ends <= now) {
+            let Task { id: task_id, .. } = self.tasks.remove(at);
             emit(&json!({
                 "type": "system",
                 "subtype": "task_notification",
@@ -901,6 +1082,24 @@ impl Fake {
     }
 
     fn answered(&mut self, response: &Value) {
+        let of_asking = |asking: &mut Asking| response["request_id"] == asking.request_id.as_str();
+        if let Some(asking) = self.asking.take_if(of_asking) {
+            let answer = &response["response"];
+            let said = match answer["updatedInput"]["answers"].as_object() {
+                Some(answers) if answer["behavior"] == "allow" => {
+                    let given = answers.iter().map(|(question, answer)| {
+                        format!("{question} {}", answer.as_str().unwrap_or_default())
+                    });
+                    Ok(given.collect::<Vec<_>>().join("\n"))
+                }
+                _ => Err(answer["message"].as_str().unwrap_or("Denied.").to_string()),
+            };
+            let result = said.as_ref().map(String::as_str).map_err(String::as_str);
+            self.command_result(&asking.tool_use_id, result);
+            self.delta("Thanks.");
+            self.end_turn(&asking.turn, "Thanks.", false);
+            return;
+        }
         let Some(ask) = self.count.as_ref().map(|c| &c.ask) else {
             return;
         };
@@ -1078,7 +1277,11 @@ impl Fake {
             "is_backgrounded": true,
             "session_id": self.session,
         }));
-        self.tasks.push((task_id, Instant::now() + self.task_after));
+        self.tasks.push(Task {
+            id: task_id,
+            ends: Instant::now() + self.task_after,
+            agent: true,
+        });
         self.tasks_changed();
         self.finish_if_done();
     }
@@ -1087,13 +1290,21 @@ impl Fake {
         let tasks: Vec<Value> = self
             .tasks
             .iter()
-            .map(|(task_id, _)| {
-                json!({
-                    "task_id": task_id,
-                    "task_type": "local_agent",
-                    "subagent_type": "general-purpose",
-                    "description": TASK,
-                })
+            .map(|task| {
+                if task.agent {
+                    json!({
+                        "task_id": task.id,
+                        "task_type": "local_agent",
+                        "subagent_type": "general-purpose",
+                        "description": TASK,
+                    })
+                } else {
+                    json!({
+                        "task_id": task.id,
+                        "task_type": "local_bash",
+                        "description": LONG_COMMAND,
+                    })
+                }
             })
             .collect();
         emit(&json!({
@@ -1115,6 +1326,13 @@ impl Fake {
     }
 
     fn interrupt(&mut self) {
+        if let Some(long) = self.long.take() {
+            return self.end_turn(&long.turn, "", true);
+        }
+        if let Some(asking) = self.asking.take() {
+            emit(&json!({"type": "control_cancel_request", "request_id": asking.request_id}));
+            return self.end_turn(&asking.turn, "", true);
+        }
         let Some(count) = self.count.take() else {
             return;
         };

@@ -516,13 +516,23 @@ impl Client {
         .unwrap()
     }
 
-    async fn send(&mut self, thread: &ThreadId, text: &str) {
+    async fn send(&mut self, thread: &ThreadId, text: &str) -> ItemId {
         self.call::<ThreadSend>(ThreadSendParams {
             thread_id: thread.clone(),
             text: text.into(),
             images: vec![],
             mentions: vec![],
             attachments: vec![],
+        })
+        .await
+        .unwrap()
+        .item_id
+    }
+
+    async fn send_now(&mut self, thread: &ThreadId, item: &ItemId) {
+        self.call::<ThreadSendNow>(ThreadSendNowParams {
+            thread_id: thread.clone(),
+            item_id: item.clone(),
         })
         .await
         .unwrap();
@@ -687,13 +697,9 @@ async fn a_resumed_agent_taken_over_before_its_turn_gets_the_queued_message_once
         agent.send(Output::Taken(item_id)).await;
         agent.mark(at(1)).await;
         lab.saved_at(at(1)).await;
-        a.send(&lab.thread, "Then test it").await;
-        let Input::Send {
-            item_id: behind, ..
-        } = agent.input().await
-        else {
-            panic!("the message comes first");
-        };
+        let behind = a.send(&lab.thread, "Then test it").await;
+        a.send_now(&lab.thread, &behind).await;
+        assert_eq!(agent.message().await, "Then test it");
         agent.exits().await;
         let resumed = lab.agent().await;
         lab.hand_over(first, resumed).await;
@@ -705,6 +711,7 @@ async fn a_resumed_agent_taken_over_before_its_turn_gets_the_queued_message_once
         let mut taken_over = lab.agent().await;
         assert!(taken_over.saved.is_some(), "a new agent was started");
         taken_over.emit(turn_started("t2")).await;
+        taken_over.send(turn_ended("t2")).await;
         let input = tokio::time::timeout(Duration::from_millis(500), taken_over.input.recv()).await;
         match input {
             Ok(Some(Input::Send { text, .. })) if !given => assert_eq!(text, "Then test it"),
@@ -732,7 +739,6 @@ async fn taken_over_before_its_turn() -> (Lab, RunningCore, Client, Agent) {
     agent.mark(at(1)).await;
     lab.saved_at(at(1)).await;
     a.send(&lab.thread, "Then test it").await;
-    assert!(matches!(agent.input().await, Input::Send { .. }));
     agent.exits().await;
     let resumed = lab.agent().await;
     lab.hand_over(first, resumed).await;
@@ -751,7 +757,14 @@ async fn a_message_sent_before_the_turn_of_a_resumed_agent_taken_over_is_given_t
     let (lab, core, mut client, mut agent) = taken_over_before_its_turn().await;
     client.send(&lab.thread, "Then ship it").await;
     agent.emit(turn_started("t2")).await;
-    assert_eq!(agent.message().await, "Then test it");
+    agent.send(turn_ended("t2")).await;
+    let Input::Send { item_id, text, .. } = agent.input().await else {
+        panic!("only messages come");
+    };
+    assert_eq!(text, "Then test it");
+    agent.emit(turn_started("t3")).await;
+    agent.send(Output::Taken(item_id)).await;
+    agent.send(turn_ended("t3")).await;
     assert_eq!(agent.message().await, "Then ship it");
     drop(agent);
     lab.finish(core).await;
@@ -764,6 +777,7 @@ async fn a_resumed_agent_taken_over_that_exits_before_its_turn_is_started_again(
     let mut next = lab.agent().await;
     assert!(next.saved.is_none());
     next.emit(turn_started("t2")).await;
+    next.send(turn_ended("t2")).await;
     assert_eq!(next.message().await, "Then test it");
     drop(next);
     lab.finish(core).await;
@@ -791,6 +805,7 @@ async fn a_resumed_agent_taken_over_and_frozen_before_its_turn_leaves_it_cut_off
     client.open(&lab.thread).await;
     let mut next = lab.agent().await;
     next.emit(turn_started("t2")).await;
+    next.send(turn_ended("t2")).await;
     assert_eq!(next.message().await, "Then test it");
     drop(next);
     lab.finish(running).await;
@@ -851,13 +866,10 @@ async fn a_message_started_on_between_two_cores_is_not_given_again() {
     agent.send(Output::Taken(item_id)).await;
     agent.mark(at(1)).await;
     lab.saved_at(at(1)).await;
-    a.send(&lab.thread, "Then test it").await;
-    let Input::Send {
-        item_id: behind, ..
-    } = agent.input().await
-    else {
-        panic!("the message comes first");
-    };
+    let behind = a.send(&lab.thread, "Then test it").await;
+    a.send_now(&lab.thread, &behind).await;
+    assert_eq!(agent.message().await, "Then test it");
+    assert!(matches!(agent.input().await, Input::SendNow { .. }));
     lab.hand_over(first, agent).await;
 
     lab.driver.given.lock().unwrap().push(behind.clone());
@@ -869,6 +881,7 @@ async fn a_message_started_on_between_two_cores_is_not_given_again() {
     agent.emit(turn_started("t2")).await;
     let mut client = Client::connect(&second).await;
     client.send(&lab.thread, "Then ship it").await;
+    agent.send(turn_ended("t2")).await;
     assert_eq!(agent.message().await, "Then ship it");
     drop(agent);
     lab.finish(second).await;
@@ -881,15 +894,16 @@ async fn a_taken_over_turn_of_a_message_that_waited_is_carried_on() {
     a.open(&lab.thread).await;
     a.send(&lab.thread, "Build it").await;
     let mut agent = lab.agent().await;
-    let mut ids = Vec::new();
+    let Input::Send { item_id, .. } = agent.input().await else {
+        panic!("the message comes first");
+    };
+    let mut ids = vec![item_id];
     for text in ["Then test it", "Then ship it"] {
-        a.send(&lab.thread, text).await;
-    }
-    for _ in 0..3 {
-        let Input::Send { item_id, .. } = agent.input().await else {
-            panic!("only messages come");
-        };
-        ids.push(item_id);
+        let id = a.send(&lab.thread, text).await;
+        a.send_now(&lab.thread, &id).await;
+        assert_eq!(agent.message().await, text);
+        assert!(matches!(agent.input().await, Input::SendNow { .. }));
+        ids.push(id);
     }
     let turns = |ids: &[ItemId]| {
         vec![
@@ -917,6 +931,7 @@ async fn a_taken_over_turn_of_a_message_that_waited_is_carried_on() {
     lab.agent().await.exits().await;
     let mut next = lab.agent().await;
     next.emit(turn_started("t3")).await;
+    next.send(turn_ended("t3")).await;
     assert_eq!(next.message().await, "Then ship it");
     let mut client = Client::connect(&second).await;
     let chat = client.open(&lab.thread).await;

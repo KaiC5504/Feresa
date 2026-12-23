@@ -5,8 +5,9 @@
 use std::future::{Future, ready};
 
 use feresa_protocol::{
-    ApprovalAnswerParams, ContextReport, Decision, Empty, Item, PlanAnswerParams,
-    QuestionAnswerParams, RpcError, ThreadCloseParams, ThreadContextParams, ThreadItemsParams,
+    ApprovalAnswerParams, ContextReport, Decision, Empty, Item, ItemId, PlanAnswerParams,
+    QuestionAnswerParams, QueueEditParams, QueueHoldParams, QueueMoveParams, QueueRemoveParams,
+    RpcError, ThreadCloseParams, ThreadContextParams, ThreadId, ThreadItemsParams,
     ThreadOpenParams, ThreadPrewarmParams, ThreadRemoteControlParams, ThreadRetryParams,
     ThreadSendNowParams, ThreadSendParams, ThreadSendResult, ThreadSetModeParams,
     ThreadSetModelParams, ThreadSnapshot, ThreadStopParams, ThreadStopTaskParams,
@@ -14,7 +15,7 @@ use feresa_protocol::{
 use futures_util::future::Either;
 
 use crate::router::{Ctx, bad_request};
-use crate::threads::{Answer, Command};
+use crate::threads::{Answer, Change, Command};
 
 pub(super) fn open(
     ctx: Ctx,
@@ -89,10 +90,75 @@ pub(super) fn send_now(
     params: ThreadSendNowParams,
 ) -> impl Future<Output = Result<Empty, RpcError>> + Send {
     let ThreadSendNowParams { thread_id, item_id } = params;
+    queue(ctx, thread_id, item_id, || Change::SendNow)
+}
+
+pub(super) fn queue_hold(
+    ctx: Ctx,
+    params: QueueHoldParams,
+) -> impl Future<Output = Result<Empty, RpcError>> + Send {
+    let QueueHoldParams {
+        thread_id,
+        item_id,
+        hold,
+    } = params;
+    let conn = ctx.conn.id();
+    queue(ctx, thread_id, item_id, move || Change::Hold { conn, hold })
+}
+
+pub(super) fn queue_remove(
+    ctx: Ctx,
+    params: QueueRemoveParams,
+) -> impl Future<Output = Result<Empty, RpcError>> + Send {
+    let QueueRemoveParams { thread_id, item_id } = params;
+    queue(ctx, thread_id, item_id, || Change::Remove)
+}
+
+pub(super) fn queue_move(
+    ctx: Ctx,
+    params: QueueMoveParams,
+) -> impl Future<Output = Result<Empty, RpcError>> + Send {
+    let QueueMoveParams {
+        thread_id,
+        item_id,
+        before,
+    } = params;
+    queue(ctx, thread_id, item_id, move || {
+        Change::Move(before.clone())
+    })
+}
+
+pub(super) fn queue_edit(
+    ctx: Ctx,
+    params: QueueEditParams,
+) -> impl Future<Output = Result<Empty, RpcError>> + Send {
+    let QueueEditParams {
+        thread_id,
+        item_id,
+        text,
+        images,
+        mentions,
+        attachments,
+    } = params;
+    queue(ctx, thread_id, item_id, move || Change::Edit {
+        text: text.clone(),
+        images: images.clone(),
+        mentions: mentions.clone(),
+        attachments: attachments.clone(),
+    })
+}
+
+fn queue(
+    ctx: Ctx,
+    thread_id: ThreadId,
+    item_id: ItemId,
+    change: impl Fn() -> Change + Send + 'static,
+) -> impl Future<Output = Result<Empty, RpcError>> + Send {
     ctx.core
         .threads
-        .ask(&ctx.core, &thread_id, move |reply| Command::SendNow {
+        .ask(&ctx.core, &thread_id, move |reply| Command::Queue {
             item_id: item_id.clone(),
+            change: change(),
             reply,
         })
 }

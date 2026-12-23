@@ -30,13 +30,14 @@ use feresa_protocol::{
     GithubStatusGet, GithubSummaryGet, GithubWriteIssue, GithubWriteIssueStop, Hello, ImageGet,
     LoadWatch, MoveList, PhonePairStart, PhonePairStop, PhoneRemove, PhoneSetPushKey,
     PhoneStatusGet, PhoneTestPush, PlanAnswer, ProjectAdd, ProjectCommands, ProjectList,
-    ProjectRemove, ProjectRemoveCheck, ProjectReorder, ProjectUpdate, QuestionAnswer, RpcError,
-    SessionCreate, SessionDelete, SessionDeleteCheck, SessionFinish, SessionList, SessionMadeSizes,
-    SessionMove, SessionMoveCancel, SessionMoveCheck, SessionReorder, SessionTake, SessionUpdate,
-    TerminalClose, TerminalCreate, TerminalDetach, TerminalInput, TerminalList, TerminalResize,
-    ThreadClose, ThreadContext, ThreadCreate, ThreadGet, ThreadItems, ThreadList, ThreadMarkRead,
-    ThreadOpen, ThreadPrewarm, ThreadRemoteControl, ThreadRename, ThreadRetry, ThreadSend,
-    ThreadSendNow, ThreadSetMode, ThreadSetModel, ThreadStop, ThreadStopTask,
+    ProjectRemove, ProjectRemoveCheck, ProjectReorder, ProjectUpdate, QuestionAnswer, QueueEdit,
+    QueueHold, QueueMove, QueueRemove, RpcError, SessionCreate, SessionDelete, SessionDeleteCheck,
+    SessionFinish, SessionList, SessionMadeSizes, SessionMove, SessionMoveCancel, SessionMoveCheck,
+    SessionReorder, SessionTake, SessionUpdate, TerminalClose, TerminalCreate, TerminalDetach,
+    TerminalInput, TerminalList, TerminalResize, ThreadClose, ThreadContext, ThreadCreate,
+    ThreadGet, ThreadItems, ThreadList, ThreadMarkRead, ThreadOpen, ThreadPrewarm,
+    ThreadRemoteControl, ThreadRename, ThreadRetry, ThreadSend, ThreadSendNow, ThreadSetMode,
+    ThreadSetModel, ThreadStop, ThreadStopTask,
 };
 
 use crate::router::{Router, bad_request};
@@ -72,6 +73,10 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<ThreadSend, _, _>(thread_live::send);
     router.on::<ThreadStop, _, _>(thread_live::stop);
     router.on::<ThreadSendNow, _, _>(thread_live::send_now);
+    router.on::<QueueHold, _, _>(thread_live::queue_hold);
+    router.on::<QueueRemove, _, _>(thread_live::queue_remove);
+    router.on::<QueueMove, _, _>(thread_live::queue_move);
+    router.on::<QueueEdit, _, _>(thread_live::queue_edit);
     router.on::<ThreadStopTask, _, _>(thread_live::stop_task);
     router.on::<ThreadPrewarm, _, _>(thread_live::prewarm);
     router.on::<ThreadRetry, _, _>(thread_live::retry);

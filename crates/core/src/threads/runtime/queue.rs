@@ -5,12 +5,15 @@ use std::time::Duration;
 
 use feresa_agents::{AgentDriver, Input};
 use feresa_protocol::{
-    ImageRef, Item, ItemBody, ItemId, NoticeKind, ThreadEvent, ThreadStatus, TurnOutcome,
+    Empty, ImageRef, Item, ItemBody, ItemId, NoticeKind, RpcError, ThreadEvent, ThreadStatus,
 };
 use tokio::time::Instant;
 
 use super::{Cut, Halted, KILL_WAIT, ThreadTask, Work, images};
-use crate::threads::notices;
+use crate::events::ConnId;
+use crate::router::{agent_busy, conflict};
+use crate::store::now_ms;
+use crate::threads::{Change, notices};
 
 /// How soon an agent that did not take a message is offered it again.
 const CLOGGED_WAIT: Duration = Duration::from_millis(250);
@@ -28,25 +31,27 @@ fn message(item: &Item) -> Option<Message> {
 }
 
 impl ThreadTask {
-    /// Starts the agent on queued messages, oldest first. They stay queued until it runs, so a
-    /// core that stops during the start leaves them to the next.
+    /// Starts the agent on the first of these messages; the others go out after it, one a turn.
+    /// None goes out while the first is open to change. The first stays queued until the agent runs,
+    /// so a core that stops during the start leaves it to the next.
     pub(super) async fn send_again(
         &mut self,
         driver: &Arc<dyn AgentDriver>,
         messages: Vec<ItemId>,
     ) {
-        let inputs = self.inputs(&messages).await;
-        self.work = messages.first().cloned().map_or(Work::None, Work::Asked);
-        self.unread = messages.clone();
+        let open = self.waits_for_edit();
+        let first = messages.first().filter(|_| !open).cloned();
+        let inputs = self.inputs(first.as_slice()).await;
+        self.unread = first.iter().cloned().collect();
+        self.work = first.clone().map_or(Work::None, Work::Asked);
         if !self.launch(driver, false).await {
             return;
         }
-        if messages.is_empty() {
+        if first.is_none() {
             self.set_status(ThreadStatus::Idle).await;
             self.set_idle(true);
             return;
         }
-        // The first starts the turn; the rest wait behind it, as when they were sent.
         for (place, id) in messages.iter().enumerate() {
             self.set_waiting(id, place > 0, false).await;
         }
@@ -60,29 +65,171 @@ impl ThreadTask {
         }
     }
 
-    /// Gives the agent the queued messages it has not been given, oldest first, once it can have
-    /// them. Each stays queued until the agent starts on it.
+    /// Gives the agent the next queued message once it has nothing else to do.
     pub(super) async fn pass_waiting(&mut self) {
         self.clogged = None;
-        if self.asleep || self.agent.is_none() || self.carrying_on() {
+        if self.asleep
+            || self.agent.is_none()
+            || self.busy()
+            || !self.unread.is_empty()
+            || self.waits_for_edit()
+        {
             return;
         }
-        for id in self.ungiven() {
-            for input in self.inputs(std::slice::from_ref(&id)).await {
-                if let Err(err) = self.pass(input) {
-                    tracing::warn!(thread = %self.id.0, "the agent did not take a queued message: {}", err.message);
-                    self.clogged = Some(Instant::now() + CLOGGED_WAIT);
-                    self.set_idle(false);
-                    return;
+        let Some(id) = self.ungiven().into_iter().next() else {
+            return;
+        };
+        if let Err(err) = self.give(&id).await {
+            tracing::warn!(thread = %self.id.0, "the agent did not take a queued message: {}", err.message);
+            self.clogged = Some(Instant::now() + CLOGGED_WAIT);
+            self.set_idle(false);
+            return;
+        }
+        self.work = Work::Asked(id.clone());
+        self.set_idle(false);
+        self.set_waiting(&id, false, false).await;
+    }
+
+    async fn give(&mut self, id: &ItemId) -> Result<(), RpcError> {
+        for input in self.inputs(std::slice::from_ref(id)).await {
+            self.pass(input)?;
+        }
+        self.unread.push(id.clone());
+        Ok(())
+    }
+
+    /// The next message to go out is open to change.
+    pub(super) fn waits_for_edit(&self) -> bool {
+        self.editing
+            .as_ref()
+            .is_some_and(|(_, id)| self.ungiven().first() == Some(id))
+    }
+
+    pub(super) fn being_edited(&self) -> bool {
+        self.editing
+            .as_ref()
+            .is_some_and(|(_, id)| self.ungiven().contains(id))
+    }
+
+    pub(super) async fn change_queue(
+        &mut self,
+        item_id: ItemId,
+        change: Change,
+    ) -> Result<Empty, RpcError> {
+        if !self.queued().contains(&item_id) {
+            return Err(conflict("That message is not waiting any more."));
+        }
+        if self.unread.contains(&item_id) {
+            return match change {
+                Change::SendNow => Ok(Empty {}),
+                _ => Err(conflict("Claude already has that message.")),
+            };
+        }
+        let send = matches!(change, Change::SendNow);
+        let held_up = !self.busy() && self.waits_for_edit();
+        let of_this = |(_, id): &mut (ConnId, ItemId)| *id == item_id;
+        match change {
+            Change::SendNow => {
+                if self.carrying_on() {
+                    return Err(agent_busy(
+                        "Claude is still starting. Try again in a moment.",
+                    ));
+                }
+                if self.state.status == ThreadStatus::Failed {
+                    return Err(conflict("This chat has stopped. Retry sends the message."));
+                }
+                self.editing.take_if(of_this);
+                self.put_first(&item_id).await;
+                if self.busy() || !self.unread.is_empty() {
+                    self.give(&item_id).await?;
+                    // The agent has it now, and reads it after its next step without this too.
+                    if let Err(err) = self.pass(Input::SendNow { item_id }) {
+                        tracing::warn!(thread = %self.id.0, "the agent was not asked to make way: {}", err.message);
+                    }
+                    return Ok(Empty {});
                 }
             }
-            self.unread.push(id.clone());
-            let starts = self.work == Work::None;
-            self.set_waiting(&id, !starts, false).await;
-            if starts {
-                self.work = Work::Asked(self.unread[0].clone());
-                self.set_idle(false);
+            Change::Hold { conn, hold: true } => self.editing = Some((conn, item_id)),
+            Change::Hold { hold: false, .. } => drop(self.editing.take_if(of_this)),
+            Change::Remove => {
+                self.editing.take_if(of_this);
+                self.emit(ThreadEvent::Removed { item_id }).await;
             }
+            Change::Move(before) => {
+                let mut others = self.ungiven();
+                others.retain(|id| *id != item_id);
+                // The one it was to go in front of may have gone out by now: then it goes first.
+                let before = match before {
+                    Some(before) if others.contains(&before) => Some(before),
+                    Some(_) => others.first().cloned(),
+                    None => None,
+                };
+                self.emit(ThreadEvent::Moved { item_id, before }).await;
+            }
+            Change::Edit {
+                text,
+                images,
+                mentions,
+                attachments,
+            } => {
+                let refs = images::store(&self.core.config.data_dir, &self.id, &images).await?;
+                self.editing.take_if(of_this);
+                let item = self.state.items.iter().rfind(|item| item.id == item_id);
+                if let Some(mut item) = item.cloned() {
+                    item.body = ItemBody::UserMessage {
+                        text,
+                        images: refs,
+                        mentions,
+                        attachments,
+                        queued: true,
+                        held_back: false,
+                    };
+                    self.emit(ThreadEvent::Upsert { item }).await;
+                }
+            }
+        }
+        if send || held_up {
+            self.go_on().await;
+        }
+        Ok(Empty {})
+    }
+
+    pub(super) async fn no_longer_editing(&mut self, conn: ConnId) {
+        let held_up = !self.busy() && self.waits_for_edit();
+        if self.editing.take_if(|(by, _)| *by == conn).is_some() && held_up {
+            self.go_on().await;
+        }
+    }
+
+    /// Gets on with the queue an open message held up, with a new agent where the last has gone.
+    async fn go_on(&mut self) {
+        if self.waits_for_edit() {
+            return;
+        }
+        if self.agent.is_some() {
+            self.pass_waiting().await;
+        } else if !self.asleep
+            && self.state.status == ThreadStatus::Idle
+            && let Ok(driver) = self.driver().await
+        {
+            let waiting = self.ungiven();
+            if !waiting.is_empty() {
+                self.resumes = 0;
+                self.send_again(&driver, waiting).await;
+            }
+        }
+        self.set_idle(true);
+    }
+
+    /// Ahead of the queued messages the agent does not have.
+    async fn put_first(&mut self, id: &ItemId) {
+        let first = self.ungiven().into_iter().next();
+        if let Some(first) = first.filter(|first| first != id) {
+            self.emit(ThreadEvent::Moved {
+                item_id: id.clone(),
+                before: Some(first),
+            })
+            .await;
         }
     }
 
@@ -114,6 +261,15 @@ impl ThreadTask {
         self.unread.retain(|unread| unread != id);
         self.started_on(id);
         self.note_read(id).await;
+        // A message the agent took in ahead of others goes above them.
+        let first = self.queued().into_iter().next();
+        if let Some(first) = first.filter(|first| first != id && self.queued().contains(id)) {
+            self.emit(ThreadEvent::Moved {
+                item_id: id.clone(),
+                before: Some(first),
+            })
+            .await;
+        }
         self.unqueue(Some(id)).await;
     }
 
@@ -182,17 +338,13 @@ impl ThreadTask {
     }
 
     /// The turn is over and its agent lives on, with the messages behind it.
-    pub(super) async fn turn_over(&mut self, outcome: TurnOutcome) {
+    pub(super) async fn turn_over(&mut self) {
         let work = std::mem::replace(&mut self.work, Work::None);
         if self.asleep {
             return;
         }
-        // An interrupted turn with others behind it was to get on to one of them, so the agent
-        // gets the message it dropped for that again. Dropped otherwise, it could be without end.
-        let made_way = outcome == TurnOutcome::Stopped && !self.unread.is_empty();
         if let Work::Asked(id) = work
             && !self.unread.contains(&id)
-            && !made_way
         {
             return self.fail(notices::not_taken(self.kind), false).await;
         }
@@ -401,6 +553,10 @@ impl ThreadTask {
         } = &mut item.body
             && (*queued, *held_back) != (queue, hold)
         {
+            if *queued && !queue {
+                // It goes out now, whenever it was written.
+                item.at_ms = now_ms();
+            }
             (*queued, *held_back) = (queue, hold);
             self.emit(ThreadEvent::Upsert { item }).await;
         }

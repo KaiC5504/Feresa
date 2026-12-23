@@ -844,7 +844,15 @@ fn save_items(
         model: Some("opus".into()),
         ..ThreadMeta::default()
     };
-    items::save(db, thread, seq, &serde_json::to_string(&meta)?, &rows, None)
+    items::save(
+        db,
+        thread,
+        seq,
+        &serde_json::to_string(&meta)?,
+        &rows,
+        &[],
+        None,
+    )
 }
 
 const PICTURE: &str = "0198f00d-0000-7000-8000-00000000000a.png";

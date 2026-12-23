@@ -1,6 +1,6 @@
 use anyhow::Context;
 use feresa_agents::claude::Position;
-use feresa_protocol::{Item, SessionId, ThreadId, ThreadMeta};
+use feresa_protocol::{Item, ItemId, SessionId, ThreadId, ThreadMeta};
 use rusqlite::{Connection, OptionalExtension, params};
 
 /// What is kept of a thread between runs.
@@ -111,7 +111,7 @@ pub fn last(db: &Connection, thread_id: &ThreadId, count: u32) -> anyhow::Result
     Ok(items)
 }
 
-/// Writes the changed items, the seq they are current at and where the agent stands in its
+/// Writes the changed items, deletes the `gone` ones, and writes the seq they are current at and where the agent stands in its
 /// child's records, all at once. A stored chat with a higher seq went on without this one, on
 /// another device: it stays as it is and gains only the items it lacks.
 pub fn save(
@@ -120,9 +120,17 @@ pub fn save(
     seq: u64,
     meta_json: &str,
     rows: &[Row],
+    gone: &[ItemId],
     agent: Option<(&str, Position)>,
 ) -> anyhow::Result<()> {
     let tx = db.transaction()?;
+    if self::seq(&tx, thread_id)? <= seq {
+        let mut delete =
+            tx.prepare_cached("DELETE FROM items WHERE thread_id = ?1 AND item_id = ?2")?;
+        for id in gone {
+            delete.execute(params![thread_id.0, id.0])?;
+        }
+    }
     save_in(&tx, thread_id, seq, meta_json, rows, agent)?;
     tx.commit()?;
     Ok(())
@@ -219,11 +227,11 @@ mod tests {
             serde_json::to_string(&meta).unwrap()
         };
         let newer = [row("a", 0, "new"), row("b", 1, "new")];
-        save(&mut db, &chat, 9, &meta("plan"), &newer, None).unwrap();
+        save(&mut db, &chat, 9, &meta("plan"), &newer, &[], None).unwrap();
 
         let older = [row("a", 0, "old"), row("c", 1, "said here")];
         let agent = Some(("agent-key", Position::default()));
-        save(&mut db, &chat, 5, &meta("default"), &older, agent).unwrap();
+        save(&mut db, &chat, 5, &meta("default"), &older, &[], agent).unwrap();
 
         let now = load(&db, &chat).unwrap();
         assert_eq!(now.seq, 9);

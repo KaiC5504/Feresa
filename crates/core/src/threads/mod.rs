@@ -117,6 +117,10 @@ pub(crate) enum Command {
     Unsubscribe {
         conn: ConnId,
     },
+    /// The connection is gone, and with it whatever it held open.
+    Disconnected {
+        conn: ConnId,
+    },
     Items {
         start: u32,
         limit: u32,
@@ -138,8 +142,9 @@ pub(crate) enum Command {
     Stop {
         reply: Reply<Empty>,
     },
-    SendNow {
+    Queue {
         item_id: ItemId,
+        change: Change,
         reply: Reply<Empty>,
     },
     StopTask {
@@ -211,7 +216,7 @@ impl Command {
             | Command::Prewarm { .. }
             | Command::Retry { .. }
             | Command::Stop { .. }
-            | Command::SendNow { .. }
+            | Command::Queue { .. }
             | Command::StopTask { .. }
             | Command::SetModel { .. }
             | Command::SetMode { .. }
@@ -220,6 +225,7 @@ impl Command {
             Command::Open { .. }
             | Command::Watch { .. }
             | Command::Unsubscribe { .. }
+            | Command::Disconnected { .. }
             | Command::Items { .. }
             | Command::Context { .. }
             | Command::DropAgent { .. }
@@ -244,7 +250,7 @@ impl Command {
             Command::Prewarm { reply }
             | Command::Retry { reply }
             | Command::Stop { reply }
-            | Command::SendNow { reply, .. }
+            | Command::Queue { reply, .. }
             | Command::StopTask { reply, .. }
             | Command::SetModel { reply, .. }
             | Command::SetMode { reply, .. }
@@ -256,9 +262,31 @@ impl Command {
             | Command::Handover { done } => drop(done.send(())),
             // Dropped unanswered, which says the task has ended.
             Command::Doing { .. } | Command::Freeze { .. } => {}
-            Command::Unsubscribe { .. } | Command::DropAgent { .. } | Command::ProgramChanged => {}
+            Command::Unsubscribe { .. }
+            | Command::Disconnected { .. }
+            | Command::DropAgent { .. }
+            | Command::ProgramChanged => {}
         }
     }
+}
+
+/// What the owner does with a message that is still queued.
+pub(crate) enum Change {
+    SendNow,
+    /// Opened to change through this connection, or no longer.
+    Hold {
+        conn: ConnId,
+        hold: bool,
+    },
+    Remove,
+    /// To just before that one, or last.
+    Move(Option<ItemId>),
+    Edit {
+        text: String,
+        images: Vec<ImageInput>,
+        mentions: Vec<String>,
+        attachments: Vec<FileAttachment>,
+    },
 }
 
 #[derive(Default)]
@@ -346,7 +374,7 @@ impl Threads {
         let registry = self.registry.clone();
         core.events.on_disconnect(move |conn| {
             for entry in lock(&registry.loaded).values() {
-                let _ = entry.commands.send(Command::Unsubscribe { conn });
+                let _ = entry.commands.send(Command::Disconnected { conn });
             }
         });
         let reaper = tokio::spawn(reap(self.registry.clone(), core.config.policy.clone()));

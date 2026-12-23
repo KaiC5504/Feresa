@@ -294,12 +294,37 @@ impl Mapper {
     }
 
     fn interrupt(&mut self, out: &mut Vec<Effect>) {
-        if let Some(turn) = self.turn.as_mut() {
-            turn.interrupted = true;
-        }
         let waiting = self.waiting.iter().map(|m| m.uuid.clone()).collect();
         let id = self.host_request(HostRequest::Interrupt { waiting });
         out.push(Effect::Write(request(&id, json!({"subtype": "interrupt"}))));
+    }
+
+    /// The CLI reads a message once the tool calls under way have their results, and a call moved to
+    /// the background has its result at once while its work goes on.
+    pub(super) fn make_way(&mut self, out: &mut Vec<Effect>) {
+        if !self.waiting.iter().any(|m| m.urgent && !m.command) {
+            return;
+        }
+        // One with others of its batch behind it stays: they may count on what it does, and would
+        // start the moment it moved.
+        let last_of_batch = |at: usize| {
+            let batch = &self.open_calls[at].message;
+            !self.open_calls[at + 1..]
+                .iter()
+                .any(|call| call.message == *batch)
+        };
+        let ready: Vec<usize> = (0..self.open_calls.len())
+            .filter(|at| self.open_calls[*at].movable && last_of_batch(*at))
+            .collect();
+        for at in ready {
+            self.open_calls[at].movable = false;
+            let tool_use_id = self.open_calls[at].id.clone();
+            let id = self.host_request(HostRequest::Background);
+            out.push(Effect::Write(request(
+                &id,
+                json!({"subtype": "background_tasks", "tool_use_id": tool_use_id}),
+            )));
+        }
     }
 
     /// Turns what the user did into lines for the CLI, and the thread events that go with them.
@@ -317,6 +342,7 @@ impl Mapper {
                     uuid,
                     item_id,
                     command: text.starts_with('/'),
+                    urgent: false,
                 });
                 // Sent during a turn, the CLI folds it into that turn.
                 if self.turn.is_none() {
@@ -328,11 +354,11 @@ impl Mapper {
                 self.stop_turn(&mut out);
                 self.interrupt(&mut out);
             }
-            // The CLI keeps its queued messages through an interrupt and starts on the first of
-            // them at once; a message it has already taken in needs nothing.
+            // One the CLI has already taken in needs nothing.
             Input::SendNow { item_id } => {
-                if self.turn.is_some() && self.waiting.iter().any(|m| m.item_id == item_id) {
-                    self.interrupt(&mut out);
+                if let Some(message) = self.waiting.iter_mut().find(|m| m.item_id == item_id) {
+                    message.urgent = true;
+                    self.make_way(&mut out);
                 }
             }
             Input::StopTask { task_id } => {
