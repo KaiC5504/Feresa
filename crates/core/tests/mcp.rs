@@ -85,13 +85,17 @@ async fn initialize_lists_the_tools_with_instructions() {
     assert_eq!(result["serverInfo"]["name"], "feresa");
     let instructions = result["instructions"].as_str().unwrap();
     let elsewhere = instructions.strip_prefix(INSTRUCTIONS).unwrap();
-    assert!(elsewhere.starts_with(" When the owner names another device for heavy builds"));
+    assert!(elsewhere.starts_with("\nWhen the owner names another device for heavy builds"));
     assert!(
         elsewhere.contains("feresa-core.exe on <device> --data-dir "),
         "{elsewhere}"
     );
     assert!(INSTRUCTIONS.contains(MOVE_LINE));
-    assert!(INSTRUCTIONS.len() <= INSTRUCTIONS_KEPT);
+    assert!(
+        instructions.len() <= INSTRUCTIONS_KEPT,
+        "{}",
+        instructions.len()
+    );
     assert!(result["capabilities"]["tools"].is_object(), "{reply}");
 
     let reply = server.request("tools/list", json!({})).await;
