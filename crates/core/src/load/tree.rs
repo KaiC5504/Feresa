@@ -294,7 +294,7 @@ pub(super) mod tests {
             if done() {
                 return;
             }
-            std::thread::sleep(Duration::from_millis(50));
+            feresa_testing::look_again_blocking();
         }
         panic!("timed out: {what}");
     }

@@ -1456,6 +1456,7 @@ dependencies = [
  "feresa-helper",
  "feresa-helper-protocol",
  "feresa-protocol",
+ "feresa-testing",
  "serde",
  "serde_json",
  "sha2",
@@ -1480,6 +1481,7 @@ dependencies = [
  "feresa-phone",
  "feresa-phone-protocol",
  "feresa-protocol",
+ "feresa-testing",
  "futures-util",
  "getrandom 0.4.4",
  "h2",
@@ -1539,6 +1541,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "feresa-helper-protocol",
+ "feresa-testing",
  "getrandom 0.4.4",
  "serde_json",
  "sha2",
@@ -1573,6 +1576,7 @@ dependencies = [
 name = "feresa-link"
 version = "0.1.0"
 dependencies = [
+ "feresa-testing",
  "futures-util",
  "getrandom 0.4.4",
  "iroh",
@@ -1592,6 +1596,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "feresa-phone-protocol",
+ "feresa-testing",
  "futures-util",
  "iroh",
  "serde",
@@ -1629,6 +1634,7 @@ dependencies = [
  "base64 0.23.1",
  "feresa-helper-protocol",
  "feresa-protocol",
+ "feresa-testing",
  "psl",
  "rustls",
  "serde",
@@ -1655,6 +1661,13 @@ dependencies = [
  "serde",
  "serde_json",
  "url",
+]
+
+[[package]]
+name = "feresa-testing"
+version = "0.1.0"
+dependencies = [
+ "tokio",
 ]
 
 [[package]]

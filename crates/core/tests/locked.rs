@@ -30,6 +30,7 @@ use feresa_core::threads::Frozen;
 use feresa_core::titles::Titler;
 use feresa_core::{CoreConfig, Policy, RunningCore, Stop, TAPES_DIR, base_router, start};
 use feresa_protocol::*;
+use feresa_testing::until;
 use futures_util::future::BoxFuture;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -615,14 +616,6 @@ fn git(folder: &Path, args: &[&str]) {
     );
 }
 
-async fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + TIMEOUT;
-    while !done() {
-        assert!(Instant::now() < deadline, "{what}");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-}
-
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 struct Client {
@@ -727,7 +720,7 @@ impl Client {
                 return snapshot;
             }
             assert!(Instant::now() < deadline, "{what}: {snapshot:#?}");
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            feresa_testing::look_again().await;
         }
     }
 
@@ -766,7 +759,7 @@ impl Client {
                 return;
             }
             assert!(Instant::now() < deadline, "no {wanted:?} in {text}");
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            feresa_testing::look_again().await;
         }
     }
 
@@ -830,7 +823,7 @@ async fn a_moved_session_refuses_every_method_that_works() {
     let deadline = Instant::now() + TIMEOUT;
     while running.core.terminals.list(&lab.session)[0].status == TerminalStatus::Running {
         assert!(Instant::now() < deadline, "the shell did not leave");
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        feresa_testing::look_again().await;
     }
 
     let (session, thread, item) = (&lab.session.0, &lab.thread.0, "nothing");
@@ -1009,7 +1002,11 @@ async fn a_core_restart_resumes_no_turn_of_a_moving_moved_or_arriving_session() 
         let mut client = Client::connect(&running).await;
         let chat = client.open(&lab.thread).await;
         assert_eq!(chat.thread.status, ThreadStatus::Running);
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        feresa_testing::pause(
+            Duration::from_millis(200),
+            "no agent may start in this time",
+        )
+        .await;
         script.no_new_agent();
     }
 
@@ -1040,7 +1037,7 @@ async fn an_agent_and_a_shell_left_running_in_a_locked_session_are_ended_by_the_
     assert_eq!(lab.children_alive(), 2);
 
     let running = lab.start().await;
-    wait_until("the agent and the shell end", || lab.children_alive() == 0).await;
+    until("the agent and the shell end", || lab.children_alive() == 0).await;
     let (status, _) = lab.stored(&running).await;
     assert_eq!(
         status,
@@ -1072,7 +1069,11 @@ async fn freeze_ends_an_agent_the_core_has_not_taken_back_yet() {
     // Hidden while the core looks for the chats to load.
     let left = live(None);
     assert_eq!(left.len(), 1);
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    feresa_testing::pause(
+        Duration::from_millis(300),
+        "the chats stay hidden while the core looks; the agent lives on either way",
+    )
+    .await;
     live(Some(left));
     assert_eq!(lab.agents_alive(), 1);
     assert!(!lab.freeze(&running).await.unwrap()[0].cut_off);
@@ -1208,7 +1209,11 @@ async fn a_chat_carries_on_once_an_agent_that_ends_late_is_gone() {
     // Opening the chat starts it again.
     tokio::join!(client.open(&lab.thread), async {
         // Longer than a chat waits for the agent it kills itself.
-        tokio::time::sleep(Duration::from_secs(6)).await;
+        feresa_testing::pause(
+            Duration::from_secs(6),
+            "longer than a chat waits for the agent it kills itself",
+        )
+        .await;
         script.no_new_agent();
         agent.exits().await;
     });
@@ -1235,7 +1240,11 @@ async fn a_chat_waiting_for_its_earlier_agent_as_the_core_stops_carries_on_after
     lab.put(&running, SessionPlace::Here).await;
     let thread = lab.thread.clone();
     let opening = tokio::spawn(async move { client.open(&thread).await });
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    feresa_testing::pause(
+        Duration::from_millis(500),
+        "the chat is being opened, which cannot end yet",
+    )
+    .await;
     running.stop(Stop::Quit).await;
     opening.abort();
     script.no_new_agent();
@@ -1261,13 +1270,21 @@ async fn an_agent_starting_as_the_session_is_locked_is_ended() {
     asked.acquire().await.unwrap().forget();
     lab.put(&running, moving()).await;
     let freezing = lab.freezing(&running);
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    feresa_testing::pause(
+        Duration::from_millis(200),
+        "the freeze may not end in this time",
+    )
+    .await;
     assert!(!freezing.is_finished(), "a start is still under way");
 
     script.gate.add_permits(1);
     let mut agent = script.agent().await;
     agent.until_input(|input| *input == Input::Kill).await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    feresa_testing::pause(
+        Duration::from_millis(200),
+        "the freeze may not end in this time",
+    )
+    .await;
     assert!(!freezing.is_finished(), "the agent has not exited");
     agent.exits().await;
     let frozen = freezing.await.unwrap().unwrap();
@@ -1321,7 +1338,11 @@ async fn freeze_waits_for_an_agent_let_go_before_it() {
     agent.until_let_go().await;
     lab.put(&running, moving()).await;
     let freezing = lab.freezing(&running);
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    feresa_testing::pause(
+        Duration::from_millis(300),
+        "the freeze may not end in this time",
+    )
+    .await;
     assert!(!freezing.is_finished(), "the agent has not exited");
     agent.exits().await;
     assert!(!freezing.await.unwrap().unwrap()[0].cut_off);
@@ -1449,7 +1470,11 @@ async fn a_resumed_claude_answers_the_messages_behind_its_turn() {
     client
         .chat_until(&lab.thread, "all are answered", |chat| oks(chat) >= 3)
         .await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    feresa_testing::pause(
+        Duration::from_millis(300),
+        "a fourth answer would come in this time",
+    )
+    .await;
     let chat = client.open(&lab.thread).await;
     assert_eq!(oks(&chat), 3);
     assert_eq!(chat.thread.status, ThreadStatus::Idle);
@@ -1611,12 +1636,12 @@ async fn a_shell_running_ping_is_busy_and_an_idle_one_is_not() {
     }
     client.scrollback_until(&idle, "still-42").await;
     let terminals = &running.core.terminals;
-    wait_until("ping makes its shell busy", || {
+    until("ping makes its shell busy", || {
         !terminals.busy(&lab.session).is_empty()
     })
     .await;
     // A profile may start programs of its own while it loads.
-    wait_until("only the pinging shell is busy", || {
+    until("only the pinging shell is busy", || {
         let busy = terminals.busy(&lab.session);
         busy.iter().map(|t| &t.id).eq([&pinging])
     })
@@ -1708,11 +1733,15 @@ async fn freeze_waits_for_a_post_in_flight() {
             .call::<DraftPost>(DraftIdParams { draft_id: id })
             .await
     });
-    wait_until("the post is out", || !lab.gh.calls().is_empty()).await;
+    until("the post is out", || !lab.gh.calls().is_empty()).await;
 
     lab.put(&running, moving()).await;
     let freezing = lab.freezing(&running);
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    feresa_testing::pause(
+        Duration::from_millis(300),
+        "the freeze may not end in this time",
+    )
+    .await;
     assert!(!freezing.is_finished(), "the post is still out");
     gate.add_permits(1);
     freezing.await.unwrap().unwrap();
@@ -1760,7 +1789,7 @@ async fn freeze_waits_for_a_pull_request_in_flight() {
             })
             .await
     });
-    wait_until("the pull request is out", || {
+    until("the pull request is out", || {
         lab.gh
             .calls()
             .iter()
@@ -1770,7 +1799,11 @@ async fn freeze_waits_for_a_pull_request_in_flight() {
 
     lab.put(&running, moving()).await;
     let freezing = lab.freezing(&running);
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    feresa_testing::pause(
+        Duration::from_millis(300),
+        "the freeze may not end in this time",
+    )
+    .await;
     assert!(!freezing.is_finished(), "the pull request is still out");
     gate.add_permits(1);
     freezing.await.unwrap().unwrap();
@@ -1809,11 +1842,15 @@ async fn freeze_waits_for_a_finish_that_may_remove_folders() {
         let params = SessionFinishParams { thread_id: chat };
         client.call::<SessionFinish>(params).await
     });
-    wait_until("git is asked", || asked.exists()).await;
+    until("git is asked", || asked.exists()).await;
 
     lab.put(&running, moving()).await;
     let freezing = lab.freezing(&running);
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    feresa_testing::pause(
+        Duration::from_millis(300),
+        "the freeze may not end in this time",
+    )
+    .await;
     assert!(!freezing.is_finished(), "the session is still checked");
     std::fs::write(&answer, "").unwrap();
     freezing.await.unwrap().unwrap();
@@ -1995,7 +2032,11 @@ async fn freeze_gives_up_on_a_chat_that_does_not_load() {
     running.stop(Stop::Handover).await;
     let running = lab.start().await;
     // The first load finds the host of no use; later ones find the chat unreadable.
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    feresa_testing::pause(
+        Duration::from_millis(300),
+        "the first load is over, which nothing shows",
+    )
+    .await;
     lab.host.refuses_attach.store(false, Ordering::SeqCst);
     lab.sql(&running, BREAK_CHATS).await;
     for _ in 0..2 {
@@ -2033,7 +2074,7 @@ async fn freeze_gives_up_when_the_host_does_not_hand_over_what_it_runs() {
     let agent = ChildKey(agent.unwrap().key);
     let child = lab.host.inner.attach(&agent, 1).await.unwrap();
     child.control.kill();
-    wait_until("the agent ends", || lab.children_alive() == 1).await;
+    until("the agent ends", || lab.children_alive() == 1).await;
     drop(child);
     assert_eq!(
         lab.freeze(&running).await,
@@ -2059,7 +2100,7 @@ async fn freeze_waits_for_the_agent_of_a_chat_whose_task_broke() {
         })
         .await;
     panics.store(true, Ordering::SeqCst);
-    wait_until("the chat's task breaks", || !panics.load(Ordering::SeqCst)).await;
+    until("the chat's task breaks", || !panics.load(Ordering::SeqCst)).await;
     assert_eq!(lab.agents_alive(), 1);
     lab.put(&running, moving()).await;
     lab.freeze(&running).await.unwrap();
@@ -2092,7 +2133,11 @@ async fn a_chat_starts_no_agent_beside_one_it_let_go_of() {
     agent.until_let_go().await;
     let thread = lab.thread.clone();
     let sending = tokio::spawn(async move { client.send(&thread, "Fix the crash").await });
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    feresa_testing::pause(
+        Duration::from_millis(300),
+        "no agent may start in this time",
+    )
+    .await;
     script.no_new_agent();
     agent.exits().await;
     let next = script.agent().await;
@@ -2175,7 +2220,11 @@ async fn a_stop_takes_back_a_message_a_lock_held() {
         if watched {
             client.open(&lab.thread).await;
         }
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        feresa_testing::pause(
+            Duration::from_millis(200),
+            "whatever the start does by itself is over",
+        )
+        .await;
         lab.put(&running, SessionPlace::Here).await;
         client
             .call::<ThreadStop>(ThreadStopParams {
@@ -2186,7 +2235,11 @@ async fn a_stop_takes_back_a_message_a_lock_held() {
         let chat = client.open(&lab.thread).await;
         assert_eq!(queued(&chat.items, &sent), Some(false), "{watched}");
         assert_eq!(chat.thread.status, ThreadStatus::Idle);
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        feresa_testing::pause(
+            Duration::from_millis(200),
+            "no agent may start in this time",
+        )
+        .await;
         script.no_new_agent();
         running.stop(Stop::Quit).await;
     }
@@ -2269,7 +2322,11 @@ async fn a_chat_stored_idle_with_a_queued_message_sends_nothing_by_itself() {
     let chat = client.open(&lab.thread).await;
     assert_eq!(chat.thread.status, ThreadStatus::Idle);
     assert_eq!(queued(&chat.items, &behind), Some(true));
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    feresa_testing::pause(
+        Duration::from_millis(200),
+        "no agent may start in this time",
+    )
+    .await;
     script.no_new_agent();
     running.stop(Stop::Quit).await;
 }
@@ -2314,7 +2371,11 @@ async fn a_turn_a_freeze_ends_starts_no_lookup_of_the_branch() {
     agent.turn_ends_as(TurnOutcome::Stopped).await;
     agent.exits().await;
     freezing.await.unwrap().unwrap();
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    feresa_testing::pause(
+        Duration::from_millis(500),
+        "the branch may not be read in this time",
+    )
+    .await;
     // Not from a list of the sessions, which reads the branch itself.
     let id = lab.session.clone();
     let session = running
@@ -2406,7 +2467,7 @@ async fn a_session_that_sets_off_while_its_project_is_removed_costs_no_terminals
             .await
     });
     let terminals = &running.core.terminals;
-    wait_until("the first shell is closed", || {
+    until("the first shell is closed", || {
         terminals.list(&other).is_empty() || terminals.list(&lab.session).is_empty()
     })
     .await;
@@ -2421,7 +2482,7 @@ async fn a_session_that_sets_off_while_its_project_is_removed_costs_no_terminals
     let removed = removing.await.unwrap();
     assert!(set_off.is_none(), "the session set off");
     removed.unwrap();
-    wait_until("both shells end", || lab.children_alive() == 0).await;
+    until("both shells end", || lab.children_alive() == 0).await;
     running.stop(Stop::Quit).await;
 }
 
@@ -2434,7 +2495,11 @@ async fn a_title_that_comes_after_the_lock_is_not_written() {
     lab.put(&running, moving()).await;
     lab.freeze(&running).await.unwrap();
     answer.send("Save crash".into()).unwrap();
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    feresa_testing::pause(
+        Duration::from_millis(300),
+        "the title may not change in this time",
+    )
+    .await;
     let chat = client.open(&lab.thread).await;
     assert_eq!(chat.thread.title, "Fix the crash on save");
     let sessions = client
@@ -2455,7 +2520,11 @@ async fn an_unlocked_chat_nobody_had_open_says_what_stopped_it() {
     agent.obey();
     lab.put(&running, moving()).await;
     lab.freeze(&running).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    feresa_testing::pause(
+        Duration::from_millis(200),
+        "nothing may be sent in this time",
+    )
+    .await;
     lab.put(&running, SessionPlace::Here).await;
     let chat = client.open(&lab.thread).await;
     script.agent().await.obey();

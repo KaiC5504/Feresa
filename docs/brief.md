@@ -17,7 +17,7 @@ The owner's own words for each are in §2.
 - **Subagents run on the latest Opus only** (`model: "opus"`), never Fable or below; forks are fine. Build fast; run independent pieces side by side in worktrees.
 - **Subscription use, the official way** (§3). Feresa runs the owner's own unmodified `claude` and `codex` on their own sign-in; never API billing, never read, copy or pass on a login or token. Never `--bare`.
 - **The real Claude Code only when a check truly needs it.** Everything else, tests and the dev app included, runs the fake `claude`; see `CLAUDE.md`, "Testing without spending tokens".
-- **Pull request or straight to `main`: Claude judges.** Big or risky changes are reviewed by a fresh agent, then pushed once as a PR; small, simple ones go straight to `main`.
+- **Every change goes into `main` through a pull request that has passed CI**; GitHub refuses anything else. Claude judges which need a review: big or risky ones get one from a fresh agent before the push, small, simple ones none.
 - **Build every finished change for the owner** (§14): once it is merged into `main`, fast-forward the main checkout and run `tools\update.ps1 -AfterCI`, which waits for CI to pass. It only stages the build for the running Feresa in `D:\Apps\Dev\Feresa`; it must not affect the owner's current work, and the owner is the one who clicks Update.
 - **The owner names the device, and a moving session never leaves the owner's network** (§20): Claude always asks which device a session moves to, and the owner's computers talk only over the owner's own network.
 - **Our own, not somebody else's** (§2): "We make ours and only ours". No ready-made tool or program does a feature's work.

@@ -219,7 +219,7 @@ async fn real_claude_answers_hello() {
     );
     let deadline = Instant::now() + Duration::from_secs(5);
     while tree.iter().any(Watch::alive) && Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        feresa_testing::look_again().await;
     }
     assert!(
         !tree.iter().any(Watch::alive),
@@ -314,25 +314,27 @@ async fn real_claude_resumes_with_a_message_behind_the_turn() {
         match next.expect("claude runs on") {
             Output::AgentSession(id) => session = Some(id),
             Output::Taken(item) => println!("took {} before the kill", item.0),
-            Output::Event(ThreadEvent::Upsert { item }) => match item.body {
-                ItemBody::Approval(approval) if approval.state == Decision::Pending => {
-                    let decision = Decision::Allowed;
-                    let item_id = item.id;
-                    input
-                        .send(Input::Approval { item_id, decision })
-                        .await
-                        .unwrap();
+            Output::Event(ThreadEvent::Upsert { item }) => {
+                match item.body {
+                    ItemBody::Approval(approval) if approval.state == Decision::Pending => {
+                        let decision = Decision::Allowed;
+                        let item_id = item.id;
+                        input
+                            .send(Input::Approval { item_id, decision })
+                            .await
+                            .unwrap();
+                    }
+                    ItemBody::ToolStep(step)
+                        if step.status == StepStatus::Running && kill_at.is_none() =>
+                    {
+                        feresa_testing::pause(Duration::from_secs(3), "the command runs a while before more is sent; the real one gives no sign").await;
+                        let behind = "Also reply with the single word BANANA.";
+                        input.send(send("banana", behind)).await.unwrap();
+                        kill_at = Some(tokio::time::Instant::now() + Duration::from_secs(3));
+                    }
+                    _ => {}
                 }
-                ItemBody::ToolStep(step)
-                    if step.status == StepStatus::Running && kill_at.is_none() =>
-                {
-                    tokio::time::sleep(Duration::from_secs(3)).await;
-                    let behind = "Also reply with the single word BANANA.";
-                    input.send(send("banana", behind)).await.unwrap();
-                    kill_at = Some(tokio::time::Instant::now() + Duration::from_secs(3));
-                }
-                _ => {}
-            },
+            }
             _ => {}
         }
     }

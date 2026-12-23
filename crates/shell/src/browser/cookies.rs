@@ -536,7 +536,10 @@ mod tests {
         let held = hold(&path);
         thread::scope(|scope| {
             scope.spawn(move || {
-                thread::sleep(Duration::from_millis(60));
+                feresa_testing::pause_blocking(
+                    Duration::from_millis(60),
+                    "the file is let go while it is waited for",
+                );
                 drop(held);
             });
             assert_eq!(load(&path).unwrap(), some());

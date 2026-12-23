@@ -92,7 +92,11 @@ async fn an_answer_works_with_the_app_in_the_background_and_lets_go_after() {
     let phone = TestPhone::new(dir.path(), &key);
     assert!(phone.allow(10_000).await.unwrap().yours);
     until("the connection is let go", || pc.said().open_now == 0).await;
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    feresa_testing::pause(
+        Duration::from_millis(1500),
+        "no other link may open in this time",
+    )
+    .await;
     assert_eq!(pc.said().connections, 1);
 }
 
@@ -226,9 +230,13 @@ async fn an_answer_gets_through_when_its_connection_has_died_without_a_word() {
     let pc = far.spawn(Pc::new()).await.unwrap();
     let dir = tempdir().unwrap();
     let phone = TestPhone::connected(dir.path(), &new_key(), &pc).await;
-    tokio::time::sleep(Duration::from_secs(6)).await;
+    feresa_testing::pause(Duration::from_secs(6), "longer than a link counts as new").await;
     far.shutdown_background();
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    feresa_testing::pause(
+        Duration::from_millis(500),
+        "the phone finds the link gone, which it need not show",
+    )
+    .await;
     let pc = pc.again().await;
 
     assert!(phone.is_connected(), "it has noticed by itself");
@@ -527,7 +535,11 @@ async fn streaming_is_told_at_most_thirty_times_a_second() {
             row_id: "b".into(),
             text: ".".into(),
         });
-        tokio::time::sleep(Duration::from_millis(2)).await;
+        feresa_testing::pause(
+            Duration::from_millis(2),
+            "text that comes in one piece after another",
+        )
+        .await;
     }
     let last = |ears: &Ears| {
         let pages = ears.pages.lock().unwrap();

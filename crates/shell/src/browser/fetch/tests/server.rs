@@ -260,7 +260,7 @@ impl Site {
                 && !self.silent.swap(true, SeqCst)
             {
                 while !self.closed.load(SeqCst) {
-                    thread::sleep(Duration::from_millis(20));
+                    feresa_testing::look_again_blocking();
                 }
                 return None;
             }
@@ -268,7 +268,7 @@ impl Site {
             sent += chunk.len();
             self.sent.fetch_add(chunk.len() as u64, SeqCst);
             if let Some(rate) = self.habits.each {
-                sleep_until(started + takes(sent, rate));
+                at_the_time(started + takes(sent, rate));
             }
             if let Some(rate) = self.habits.together {
                 let slot = {
@@ -276,7 +276,7 @@ impl Site {
                     *next = (*next).max(Instant::now()) + takes(chunk.len(), rate);
                     *next
                 };
-                sleep_until(slot);
+                at_the_time(slot);
             }
         }
         Some(())
@@ -287,8 +287,9 @@ fn takes(bytes: usize, rate: u64) -> Duration {
     Duration::from_secs_f64(bytes as f64 / rate as f64)
 }
 
-fn sleep_until(at: Instant) {
-    thread::sleep(at.saturating_duration_since(Instant::now()));
+fn at_the_time(at: Instant) {
+    let left = at.saturating_duration_since(Instant::now());
+    feresa_testing::pause_blocking(left, "a server that sends at a set pace");
 }
 
 fn head(stream: &mut TcpStream, status: &str, length: u64, lines: &[String]) -> Option<()> {

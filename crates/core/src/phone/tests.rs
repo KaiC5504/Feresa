@@ -47,7 +47,7 @@ async fn what_changes_at_once_is_kept_as_it_ends() {
         let core = running.core.clone();
         let busy = tokio::spawn(async move {
             let wait = |_: &mut _| {
-                std::thread::sleep(Duration::from_millis(10));
+                feresa_testing::pause_blocking(Duration::from_millis(10), "a store that is busy");
                 Ok(())
             };
             core.store.call(wait).await

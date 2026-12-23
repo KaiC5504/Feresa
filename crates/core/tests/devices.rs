@@ -278,7 +278,7 @@ async fn until_known_at(core: &Device, other: &mut Device) {
             if known[0].addresses == [address.parse().unwrap()] {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            feresa_testing::look_again().await;
         }
     })
     .await
@@ -694,7 +694,11 @@ async fn a_pairing_that_cannot_be_saved_says_so() {
 async fn a_device_that_left_shows_as_off_though_that_is_not_saved() {
     let (_network, mut pc, mut laptop) = two_paired().await;
     // The Hellos are saved by then, so nothing else changes at the same time.
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    feresa_testing::pause(
+        Duration::from_millis(300),
+        "both Hellos are saved, which nothing shows",
+    )
+    .await;
     break_saving(&pc, "UPDATE").await;
     laptop.stop(Stop::Quit).await;
     pc.client.until_told(|it| !it.devices[0].online).await;
@@ -718,7 +722,11 @@ async fn a_link_that_opened_is_listened_to_whatever_the_database_says() {
 async fn a_stop_does_not_wait_for_a_link_that_is_opening() {
     let mut pc = Device::start(Arc::new(NoLinks { hangs: true }), "PC").await;
     pc.client.ask::<DevicePairStart>(Empty {}).await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    feresa_testing::pause(
+        Duration::from_millis(200),
+        "the link is being opened, which never ends",
+    )
+    .await;
     let since = Instant::now();
     pc.stop(Stop::Handover).await;
     // The link gets ten seconds to open.

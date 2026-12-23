@@ -2,7 +2,7 @@
 
 use std::path::Path;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use feresa_core::Stop;
 use feresa_core::store::moves::MoveState;
@@ -30,7 +30,11 @@ async fn start(lab: &mut Lab) {
 /// Up to where the session is the laptop's, which has not heard of it and cannot be reached.
 async fn hand_over_unheard(lab: &mut Lab) {
     // What the devices say to each other as they meet must not count.
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    feresa_testing::pause(
+        Duration::from_millis(300),
+        "what the devices say as they meet is over; the cut counts only the go",
+    )
+    .await;
     let (pc, _) = lab.peers();
     lab.network.cut_at_open(pc, BEFORE_THE_GO);
     start(lab).await;
@@ -54,11 +58,14 @@ async fn take(device: &mut Device, session: &SessionId) -> Result<Session, RpcEr
 }
 
 async fn until_one_runs(lab: &Lab) {
-    let mut waited = 0;
-    while lab.runs_on().await.len() != 1 {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        waited += 1;
-        assert!(waited < 1500, "{:?}", lab.runs_on().await);
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let on = lab.runs_on().await;
+        if on.len() == 1 {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{on:?}");
+        feresa_testing::look_again().await;
     }
 }
 
@@ -120,9 +127,9 @@ async fn a_landing_cut_off_by_a_crash_is_undone_at_the_next_start_with_the_other
     // Longer than a stopping core lets it go on.
     lab.laptop_agents.after_ms.store(30_000, Ordering::SeqCst);
     start(&mut lab).await;
-    while lab.laptop_agents.count.load(Ordering::SeqCst) == 0 {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    let agents = &lab.laptop_agents.count;
+    let starting = || agents.load(Ordering::SeqCst) > 0;
+    feresa_testing::until("its agent is started", starting).await;
     let (pc, laptop) = lab.peers();
     lab.network.cut(pc, laptop);
     lab.laptop.stop(Stop::Quit).await;
@@ -159,7 +166,11 @@ async fn the_go_is_repeated_until_answered() {
 #[tokio::test]
 async fn a_go_whose_answer_was_lost_is_said_again() {
     let mut lab = answered_once().await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    feresa_testing::pause(
+        Duration::from_millis(300),
+        "what the devices say after the answer is over",
+    )
+    .await;
     let (_, laptop) = lab.peers();
     lab.network.drop_replies(laptop, BEFORE_THE_GO, 1);
     start(&mut lab).await;
@@ -313,7 +324,11 @@ async fn an_ask_from_a_device_unpaired_meanwhile_changes_nothing() {
     });
     removed.await.unwrap();
     heal(&lab);
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    feresa_testing::pause(
+        Duration::from_secs(2),
+        "the session may not come back in this time",
+    )
+    .await;
     assert_eq!(states(&lab.laptop).await, [MoveState::Ready]);
     assert_eq!(lab.session_at(&lab.laptop).await, None);
 }

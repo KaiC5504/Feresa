@@ -1313,7 +1313,11 @@ async fn background_agents_keep_a_chat_working_and_its_agent_alive() {
     assert_eq!(threads[0].background_agents, 1);
 
     // Neither the idle timeout nor the limit of idle agents lets it go.
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    feresa_testing::pause(
+        Duration::from_millis(400),
+        "the agent may not be let go in this time",
+    )
+    .await;
     assert!(
         agent.alive(),
         "an agent with background agents working was let go"
@@ -1604,7 +1608,11 @@ async fn a_turn_starting_or_ending_is_activity_in_its_session() {
 
     // The session is running already, so only the activity can change it.
     let other = h.new_thread(&mut a, AgentKind::Claude).await;
-    tokio::time::sleep(Duration::from_millis(5)).await;
+    feresa_testing::pause(
+        Duration::from_millis(5),
+        "the next change gets a later millisecond",
+    )
+    .await;
     a.send(&other.id, "And this").await;
     let started = a
         .event_where::<OnSessionChanged>(|session| session.updated_ms > running.updated_ms)
@@ -1612,7 +1620,11 @@ async fn a_turn_starting_or_ending_is_activity_in_its_session() {
     assert_eq!(started.status, SessionStatus::Running);
     let mut second = h.agent().await;
     second.input().await;
-    tokio::time::sleep(Duration::from_millis(5)).await;
+    feresa_testing::pause(
+        Duration::from_millis(5),
+        "the next change gets a later millisecond",
+    )
+    .await;
     answer(&second, "t1", "Done").await;
     let ended = a
         .event_where::<OnSessionChanged>(|session| session.updated_ms > started.updated_ms)
@@ -2448,7 +2460,7 @@ async fn turns_cut_off_by_a_stop_resume_when_the_core_starts_without_anyone_open
             "statuses stayed {:?}",
             threads.iter().map(|t| t.status).collect::<Vec<_>>()
         );
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        feresa_testing::look_again().await;
     }
     h.no_new_agent();
     h.stop().await;
@@ -2642,7 +2654,11 @@ async fn a_failed_turn_without_usage_while_the_agent_lives_ends_the_turn() {
 
     // Its program ending later, while idle, cuts nothing off.
     agent.die().await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    feresa_testing::pause(
+        Duration::from_millis(300),
+        "no agent may start in this time",
+    )
+    .await;
     a.sync().await;
     h.no_new_agent();
     let later: Vec<ThreadEventData> = std::iter::from_fn(|| {
@@ -2705,7 +2721,7 @@ async fn deleting_a_session_lets_go_of_its_open_thread() {
         }
         tokio::select! {
             deleted = &mut delete => panic!("the delete did not wait for the exit: {deleted:?}"),
-            () = tokio::time::sleep(Duration::from_millis(300)) => {}
+            () = feresa_testing::pause(Duration::from_millis(300), "the delete may not end in this time") => {}
         }
         agent
             .output
@@ -3790,7 +3806,11 @@ async fn prewarm_does_not_move_the_session_up_the_list() {
     };
     let list = SessionListParams { project_id: None };
     let before = updated(a.call::<SessionList>(list.clone()).await.unwrap());
-    tokio::time::sleep(Duration::from_millis(5)).await;
+    feresa_testing::pause(
+        Duration::from_millis(5),
+        "a change would get a later millisecond",
+    )
+    .await;
     a.call::<ThreadPrewarm>(ThreadPrewarmParams {
         thread_id: thread_id.clone(),
     })
@@ -3849,7 +3869,11 @@ async fn remote_control_keeps_the_agent_past_the_idle_stop() {
     a.open(&thread_id).await;
     let mut agent = turn_remote_control_on(&mut h, &mut a, &thread_id).await;
 
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    feresa_testing::pause(
+        Duration::from_millis(400),
+        "the agent may not be let go in this time",
+    )
+    .await;
     assert!(agent.alive(), "an agent under Remote Control was let go");
 
     a.call::<ThreadRemoteControl>(ThreadRemoteControlParams {
@@ -4090,7 +4114,11 @@ async fn titles(client: &mut Client, h: &Harness) -> (String, String) {
 
 /// Time for a title task to have done anything it was going to do.
 async fn settle() {
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    feresa_testing::pause(
+        Duration::from_millis(200),
+        "a title task would act in this time",
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -4307,7 +4335,7 @@ async fn catalog_saved(dir: &Path) {
             if saved > 0 {
                 return;
             }
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            feresa_testing::look_again().await;
         }
     })
     .await
@@ -4534,7 +4562,7 @@ async fn commands_become(client: &mut Client, project: &ProjectId, wanted: &[Sla
             tokio::time::Instant::now() < deadline,
             "{now:?} is not {wanted:?}"
         );
-        tokio::time::sleep(Duration::from_millis(5)).await;
+        feresa_testing::look_again().await;
     }
 }
 
@@ -5264,7 +5292,11 @@ async fn a_message_no_agent_starts_on_goes_to_one_other_and_then_waits_for_retry
     for again in [false, true] {
         assert_eq!(agent.message().await.0, sent);
         turn_starts(&agent, "t2").await;
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        feresa_testing::pause(
+            Duration::from_millis(500),
+            "the agent may not be let go in this time",
+        )
+        .await;
         assert!(agent.alive(), "ended in the middle of a turn");
         turn_ends(&agent, "t2").await;
         assert_eq!(agent.input().await, Input::Kill);
@@ -5304,7 +5336,11 @@ async fn an_agent_with_background_work_is_not_ended_for_a_message_it_does_not_st
     turn_starts(&agent, "t2").await;
     turn_ends(&agent, "t2").await;
     a.thread_events_until(is_status(ThreadStatus::Idle)).await;
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    feresa_testing::pause(
+        Duration::from_millis(400),
+        "the agent may not be let go in this time",
+    )
+    .await;
     assert!(agent.alive());
     agent.emit(background(0)).await;
     assert_eq!(agent.input().await, Input::Kill);
@@ -5640,7 +5676,7 @@ impl Mapped {
         let deadline = tokio::time::Instant::now() + TIMEOUT;
         while self.status().await != ThreadStatus::Idle {
             assert!(tokio::time::Instant::now() < deadline, "not idle: {case}");
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            feresa_testing::look_again().await;
         }
         assert!(self.clis.try_recv().is_err(), "an agent started: {case}");
         let chat = self.a.open(&self.thread_id).await;
@@ -5827,7 +5863,11 @@ async fn an_agent_at_work_keeps_the_messages_it_has_not_started_on() {
     assert_eq!(agent.message().await.0, behind);
     turn_ends(&agent, "t2").await;
     for at in 0..6 {
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        feresa_testing::pause(
+            Duration::from_millis(250),
+            "an agent that takes its time between reports",
+        )
+        .await;
         agent
             .emit(ThreadEvent::Upsert {
                 item: text(&format!("report-{at}"), "Still at it", false),

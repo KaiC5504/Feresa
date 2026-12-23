@@ -391,7 +391,7 @@ impl Lab {
                 tokio::time::Instant::now() < deadline,
                 "never saved at {position:?}; the save holds {saved:?}"
             );
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            feresa_testing::look_again().await;
         }
     }
 }
@@ -1047,7 +1047,7 @@ async fn a_turn_stopped_before_a_core_change_is_not_carried_on_after_it() {
             let deadline = tokio::time::Instant::now() + TIMEOUT;
             while client.open(&lab.thread).await.thread.status != ThreadStatus::Idle {
                 assert!(tokio::time::Instant::now() < deadline, "not idle: {case}");
-                tokio::time::sleep(Duration::from_millis(20)).await;
+                feresa_testing::look_again().await;
             }
             assert!(lab.agents.try_recv().is_err(), "carried on: {case}");
             client.send(&lab.thread, "Go on").await;

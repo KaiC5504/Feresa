@@ -1,10 +1,14 @@
 // Builds and runs one share of the workspace's Rust tests: node tools/ci/rust-tests.mjs <shard>
+// `<shard> --repeat` runs only the tests named in $REPEAT, over and over on a busy machine, and
+// `changed <commit>` prints the jobs that do so for the tests new or edited since that commit.
 // Every test target belongs to exactly one shard, and one no shard names falls to its package's
 // `*` shard or to `*`, so a new test file or crate can't be left out.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
 import { constants, getPriority, setPriority, tmpdir } from "node:os";
 import path from "node:path";
+import { makeBusy } from "./busy.mjs";
+import { changedTests } from "./changed-tests.mjs";
 
 // `threads` is for tests that mostly wait: more of them at once than the runner has cores. The
 // tests that write databases wait on one disk, so their programs are spread over the shards.
@@ -34,15 +38,20 @@ const ALONE = ["feresa-agents:replay"];
 const LIMIT_MS = 5 * 60_000;
 // How far into this script CI's own limit of 10 minutes is close.
 const JOB_MS = 8.5 * 60_000;
+// With `--repeat`: how often, unless the time is up first, which keeps CI fast.
+const ROUNDS = 20;
+const REPEAT_MS = 2 * 60_000;
 // The program of feresa-agents some core tests start. Cargo builds a package's programs only for
 // its own integration tests, so a shard that needs it also builds this small one.
 const FAKE_CLAUDE = { pkg: "feresa-agents", bin: "feresa-fake-claude", via: "fake_claude_draft" };
 
 const [name, ...flags] = process.argv.slice(2);
 const shard = SHARDS[name];
-if (!shard) fail(`no shard "${name}"; there are ${Object.keys(SHARDS).join(", ")}`);
+if (!shard && name !== "changed") fail(`no shard "${name}"; there are ${Object.keys(SHARDS).join(", ")}`);
 const buildOnly = flags.includes("--build-only");
 const shuffle = flags.includes("--shuffle");
+// By program: { "feresa-core:threads": ["a_test"] }
+const repeated = flags.includes("--repeat") ? JSON.parse(process.env.REPEAT) : null;
 
 const started = Date.now();
 // setup.mjs asks cargo ahead of time, while the cache is still on its way.
@@ -55,9 +64,13 @@ const packages = JSON.parse(
 const targets = packages.flatMap((pkg) =>
   pkg.targets
     .filter((t) => t.test || t.doctest)
-    .map((t) => ({ pkg: pkg.name, name: t.name, kind: kindOf(t), test: t.test, doctest: t.doctest, needs: t["required-features"] ?? [] })),
+    .map((t) => ({ pkg: pkg.name, name: t.name, kind: kindOf(t), test: t.test, doctest: t.doctest, needs: t["required-features"] ?? [], src: t.src_path, root: path.dirname(pkg.manifest_path) })),
 );
 checkWorkflow();
+if (name === "changed") {
+  console.log(JSON.stringify(repeatJobs(changedTests(flags[0]))));
+  process.exit(0);
+}
 const late = (t) => (SLOW.indexOf(`${t.pkg}:${t.name}`) + SLOW.length + 1) % (SLOW.length + 1);
 const mine = targets.filter((t) => ownersOf(t).includes(name)).sort((a, b) => late(a) - late(b));
 if (!mine.length) fail(`shard ${name} has no tests`);
@@ -98,15 +111,7 @@ console.log(`rust-tests: priority ${given}, now ${getPriority()}`);
 // The first start of a new program can take many seconds on a runner, longer than some tests wait.
 if (shard.fakeClaude) execFileSync(env.FERESA_TEST_FAKE_CLAUDE, ["--version"]);
 const running = Date.now();
-const alone = (t) => ALONE.includes(`${t.pkg}:${t.name}`);
-const jobs = [
-  ...tests.filter((t) => !alone(t)).map((t) => () => runTest(t)),
-  ...(documented.size ? [runDoctests] : []),
-];
-// Most of a test's time is spent waiting for the programs it starts, so whole test programs
-// side by side keep the runner's four cores busy.
-const results = await pool(jobs, Number(process.env.RUST_TEST_PROGRAMS ?? 4));
-for (const t of tests.filter(alone)) results.push(await runTest(t));
+const results = repeated ? await repeat() : await runAll(tests, documented.size ? [runDoctests] : []);
 try {
   rmSync(logs, { recursive: true, force: true });
 } catch {
@@ -115,6 +120,64 @@ try {
 const failed = results.filter((r) => !r.ok);
 console.log(`rust-tests: ${name} ran in ${seconds(running)}, ${sum("passed")} passed, ${sum("failed")} failed, ${sum("ignored")} ignored`);
 if (failed.length) fail(`failed: ${failed.map((r) => r.label).join(", ")}`);
+
+async function runAll(tests, others = []) {
+  const alone = (t) => ALONE.includes(`${t.pkg}:${t.name}`);
+  const jobs = [...tests.filter((t) => !alone(t)).map((t) => () => runTest(t)), ...others];
+  // Most of a test's time is spent waiting for the programs it starts, so whole test programs
+  // side by side keep the runner's four cores busy.
+  const results = await pool(jobs, Number(process.env.RUST_TEST_PROGRAMS ?? 4));
+  for (const t of tests.filter(alone)) results.push(await runTest(t));
+  return results;
+}
+
+async function repeat() {
+  const wanted = tests.filter((t) => repeated[programOf(t)] && namedIn(t).length);
+  // Such as a test only for another system.
+  for (const [program, names] of Object.entries(repeated)) {
+    if (!wanted.some((t) => programOf(t) === program)) console.log(`${program} is built without ${names.join(", ")}`);
+  }
+  if (!wanted.length) return [];
+  makeBusy();
+  const results = [];
+  let [rounds, bad] = [0, 0];
+  while (rounds < ROUNDS && Date.now() < running + REPEAT_MS && bad < 3) {
+    const round = await runAll(wanted);
+    rounds++;
+    if (round.some((r) => !r.ok)) bad++;
+    results.push(...round);
+  }
+  console.log(`${bad ? "::error::" : ""}the new and edited tests failed in ${bad} of ${rounds} rounds`);
+  return results;
+}
+
+/** Which shards repeat which tests, as the matrix of a job. */
+function repeatJobs(changed) {
+  const jobs = {};
+  for (const { file, name } of changed) {
+    const target = targetOf(path.resolve(file));
+    if (!target) fail(`no test program has ${name} of ${file}`);
+    // Shards that share a program's tests out have all built the whole program.
+    const tests = (jobs[ownersOf(target)[0]] ??= {});
+    (tests[programOf(target)] ??= []).push(name);
+  }
+  return Object.entries(jobs).map(([shard, tests]) => ({ shard, tests: JSON.stringify(tests) }));
+}
+
+/** The program a source file is part of: its own, the test folder's it is in, or its package's. */
+function targetOf(file) {
+  const within = (dir) => file.startsWith(dir + path.sep);
+  const own = targets.filter((t) => t.test && within(t.root));
+  return (
+    own.find((t) => path.normalize(t.src) === file) ??
+    own.find((t) => t.kind === "test" && path.basename(t.src) === "main.rs" && within(path.dirname(t.src))) ??
+    own.find((t) => ["lib", "bin"].includes(t.kind) && within(path.join(t.root, "src")))
+  );
+}
+
+function programOf(target) {
+  return `${target.pkg}:${target.name}`;
+}
 
 function kindOf(target) {
   return ["bin", "test", "example", "bench"].find((k) => target.kind.includes(k)) ?? "lib";
@@ -199,7 +262,8 @@ function config() {
 function runTest(test) {
   const pkg = packages.find((p) => p.name === test.pkg);
   const args = shuffle ? ["-Z", "unstable-options", "--shuffle"] : [];
-  if (shard.part) args.push("--exact", ...partOf(test));
+  if (repeated) args.push("--exact", ...namedIn(test));
+  else if (shard.part) args.push("--exact", ...partOf(test));
   return run(`${test.pkg} ${test.kind} ${test.name}`, test.exe, args, test.dir, {
     ...env,
     ...(shuffle && { RUSTC_BOOTSTRAP: "1" }),
@@ -213,11 +277,20 @@ function runTest(test) {
 /** This shard's share of the tests one program lists. */
 function partOf(test) {
   const [part, parts] = shard.part.split("/").map(Number);
-  const listed = execFileSync(test.exe, ["--list", "--format=terse"], { cwd: test.dir, encoding: "utf8" });
-  const names = [...listed.matchAll(/^(.+): test$/gm)].map((m) => m[1]).sort();
-  const share = names.filter((_, i) => i % parts === part - 1);
+  const share = listed(test).filter((_, i) => i % parts === part - 1);
   if (!share.length) fail(`${test.name} has nothing for part ${shard.part}`);
   return share;
+}
+
+/** The tests to repeat, by the full names the program gives them. */
+function namedIn(test) {
+  const names = repeated[programOf(test)];
+  return listed(test).filter((it) => names.includes(it.split("::").at(-1)));
+}
+
+function listed(test) {
+  const out = execFileSync(test.exe, ["--list", "--format=terse"], { cwd: test.dir, encoding: "utf8" });
+  return [...out.matchAll(/^(.+): test$/gm)].map((m) => m[1]).sort();
 }
 
 /** Names every package of the shard, as the build does: with fewer, cargo builds most dependencies again. */

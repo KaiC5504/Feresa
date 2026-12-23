@@ -1036,13 +1036,7 @@ async fn a_deleted_sessions_files_go_right_after_it() {
     assert!(!workdir.exists());
     let beside = workdir.parent().unwrap();
     let empty = || std::fs::read_dir(beside).unwrap().next().is_none();
-    for _ in 0..100 {
-        if empty() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert!(empty());
+    feresa_testing::until("the folder beside is empty", empty).await;
     core.stop().await;
 }
 
@@ -1157,13 +1151,7 @@ async fn a_folder_a_program_holds_does_not_keep_the_session_and_goes_later() {
     sitter.kill().await.unwrap();
 
     let second = start(config(), base_router()).await.unwrap();
-    for _ in 0..100 {
-        if !workdir.exists() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert!(!workdir.exists());
+    feresa_testing::until("the folder is gone", || !workdir.exists()).await;
     second.stop(Stop::Quit).await;
 }
 
@@ -1224,13 +1212,7 @@ async fn a_folder_another_session_works_in_is_never_deleted() {
         )
         .unwrap()
     };
-    for _ in 0..100 {
-        if waiting() == 0 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert_eq!(waiting(), 0);
+    feresa_testing::until("nothing is left over", || waiting() == 0).await;
     assert!(workdir.exists());
     assert_eq!(listed(&mut b, &new.id).await.id, new.id);
     drop(b);
@@ -1298,13 +1280,7 @@ async fn a_folder_set_aside_by_a_delete_that_was_cut_off_goes_at_the_next_start(
     std::fs::rename(&workdir, &aside).unwrap();
 
     let second = start(config(), base_router()).await.unwrap();
-    for _ in 0..100 {
-        if !aside.exists() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert!(!aside.exists());
+    feresa_testing::until("the folder set aside is gone", || !aside.exists()).await;
     assert!(Path::new(&other.workdir).join(".git").exists());
     second.stop(Stop::Quit).await;
 }
@@ -1868,13 +1844,8 @@ async fn start_with_backups(dir: &Path, backups: &Path) -> RunningCore {
 
 /// Windows refuses while the stopped core's last handles are still closing.
 async fn remove_folder(dir: &Path) {
-    for _ in 0..50 {
-        match std::fs::remove_dir_all(dir) {
-            Ok(()) => return,
-            Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
-        }
-    }
-    std::fs::remove_dir_all(dir).unwrap();
+    let removed = || std::fs::remove_dir_all(dir).is_ok();
+    feresa_testing::until("the folder can be deleted", removed).await;
 }
 
 #[tokio::test]
@@ -2257,7 +2228,7 @@ async fn unknown_children_are_ended_at_start() {
             std::time::Instant::now() < deadline,
             "the strays were not ended"
         );
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        feresa_testing::look_again().await;
     }
     // Its chat saved no agent, so the chat ends it rather than take it over.
     while running(&kept) {
@@ -2265,7 +2236,7 @@ async fn unknown_children_are_ended_at_start() {
             std::time::Instant::now() < deadline,
             "the child its chat never saved was not ended"
         );
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        feresa_testing::look_again().await;
     }
     second.stop(Stop::Quit).await;
 }
@@ -2341,7 +2312,7 @@ async fn serve_helper(dir: &Path) -> tokio::task::JoinHandle<()> {
             std::time::Instant::now() < deadline,
             "the helper never started"
         );
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        feresa_testing::look_again().await;
     }
     server
 }

@@ -293,7 +293,7 @@ async fn a_full_drive_is_told_to_the_session_with_the_largest_folders() {
             if let HookAnswer::Tell(text) = first.ran(&call, "ls").await {
                 return text;
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            feresa_testing::look_again().await;
         }
     })
     .await
@@ -360,7 +360,7 @@ async fn finish(lab: &Lab, session: &Session) -> Vec<Outcome> {
 async fn gone(folder: &Path) {
     let gone = async {
         while folder.exists() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            feresa_testing::look_again().await;
         }
     };
     tokio::time::timeout(Duration::from_secs(120), gone)
@@ -879,7 +879,7 @@ fn unsaved_repo(folder: &Path) {
 async fn is_gone(folder: &Path) {
     let gone = async {
         while folder.exists() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            feresa_testing::look_again().await;
         }
     };
     let waited = tokio::time::timeout(Duration::from_secs(120), gone).await;
@@ -926,7 +926,7 @@ async fn a_removed_projects_temp_folders_go_and_unsaved_work_in_them_is_told_fir
     // Git still has the branch, and no longer takes it for in use.
     let deleted = async {
         while lab.git_says(&["worktree", "list"]).contains("clean") {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            feresa_testing::look_again().await;
         }
     };
     let waited = tokio::time::timeout(Duration::from_secs(120), deleted).await;

@@ -1,0 +1,28 @@
+name: Docs
+
+# main takes only what has "CI passed" (a ruleset), and ci.yml does not run when only docs change.
+on:
+  pull_request:
+    paths: ["docs/**", "**/*.md"]
+
+permissions:
+  pull-requests: read
+  statuses: write
+
+jobs:
+  only:
+    name: only docs
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    steps:
+      - name: Pass a pull request that changes nothing else
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PULL: repos/${{ github.repository }}/pulls/${{ github.event.number }}/files?per_page=100
+          STATUS: repos/${{ github.repository }}/statuses/${{ github.event.pull_request.head.sha }}
+        run: |
+          files=$(gh api --paginate "$PULL" --jq '.[] | .filename, (.previous_filename // empty)')
+          echo "$files"
+          if [ -n "$files" ] && ! grep -qvE '^docs/|\.md$' <<< "$files"; then
+            gh api "$STATUS" -f state=success -f context="CI passed" -f description="Only docs changed" --silent
+          fi
