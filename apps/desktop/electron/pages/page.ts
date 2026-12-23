@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import type { WebContents } from "electron";
 import type { PageAction, PageState } from "../../src/browser/shell";
@@ -12,6 +12,7 @@ const BLANK = "about:blank";
 const TELL_EVERY = 33;
 /** It goes along with every state. */
 const MAX_ICON = 200_000;
+const ICON_WITHIN = 10_000;
 const MAX_TITLE = 1024;
 const SLEEPS_AFTER = 10 * 60_000;
 /** A page that has not answered by then may have lost the question. */
@@ -60,11 +61,14 @@ export class OpenPage implements Page {
   unfail: (() => void) | undefined;
   press: { button: string; ctrl: boolean; shift: boolean; at: number } | undefined;
   private keyAt = 0;
+  private claudeAt = 0;
   private answers: NodeJS.Timeout | undefined;
   private failed = false;
   private fullScreen = false;
   private hasShown = false;
   private icon: string | undefined;
+  private nextIcon: string | undefined;
+  private fetchesIcon = false;
   private watched: Watched = { typed: false, playing: false, scroll: 0, took: false };
   private askedAt: number | undefined;
   private told = "";
@@ -88,7 +92,8 @@ export class OpenPage implements Page {
         listen(this.cdp, params.sessionId);
       } else if (method === "Page.frameRequestedNavigation") {
         const { url, reason } = params;
-        this.wentLast = () => (reason === "reload" ? contents.reload() : void contents.loadURL(url).catch(() => {}));
+        // By the page again, so that it goes as the page's own.
+        this.wentLast = () => (reason === "reload" ? contents.reload() : void contents.executeJavaScript(`location.href = ${JSON.stringify(url)}`).catch(() => {}));
       }
     });
   }
@@ -130,6 +135,17 @@ export class OpenPage implements Page {
     void this.contents.loadURL(url, options).catch(() => {});
   }
 
+  /**
+   * Loads what another page led to. Chromium takes a load by the program for one the owner typed, and sends every cookie
+   * along; from the blank document here it is one from another site. Only the page's own site may have it the first way.
+   */
+  loadFrom(url: string, from: Electron.Referrer | undefined) {
+    const { origin, protocol } = new URL(url);
+    if (!protocol.startsWith("http")) return this.load(url);
+    if (from !== undefined && URL.parse(from.url)?.origin === origin) return this.load(url, { httpReferrer: from });
+    void this.contents.executeJavaScript(`location.replace(${JSON.stringify(url)})`).catch(() => {});
+  }
+
   /** Leaves it empty at the address it was asked for. */
   stayBlank(refused: boolean) {
     this.leftBlank = refused;
@@ -149,6 +165,15 @@ export class OpenPage implements Page {
   /** Whether the owner's own click or key can be what the page acts on. */
   byOwner() {
     return Date.now() - Math.max(this.press?.at ?? 0, this.keyAt) < CLICK_COUNTS_FOR;
+  }
+
+  /** The same, or Claude's: a pop-up may come of either. */
+  wasPressed() {
+    return this.byOwner() || Date.now() - this.claudeAt < CLICK_COUNTS_FOR;
+  }
+
+  pressedByClaude() {
+    this.claudeAt = Date.now();
   }
 
   pressed(button: string, ctrl: boolean, shift: boolean) {
@@ -331,12 +356,21 @@ export class OpenPage implements Page {
     else this.waits = setTimeout(() => this.tell(), wait);
   }
 
+  /** One at a time, and of those that came meanwhile only the newest: a page can name another without end. */
   async fetchIcon(address: string) {
-    const at = this.shown;
-    const icon = await this.iconOf(address).catch(() => undefined);
-    if (!this.alive || this.shown !== at) return;
-    this.icon = icon;
-    this.changed();
+    this.nextIcon = address;
+    if (this.fetchesIcon) return;
+    this.fetchesIcon = true;
+    while (this.nextIcon !== undefined && this.alive) {
+      const next = this.nextIcon;
+      this.nextIcon = undefined;
+      const at = this.shown;
+      const icon = await this.iconOf(next).catch(() => undefined);
+      if (!this.alive || this.shown !== at) continue;
+      this.icon = icon;
+      this.changed();
+    }
+    this.fetchesIcon = false;
   }
 
   private async iconOf(address: string): Promise<string | undefined> {
@@ -345,12 +379,29 @@ export class OpenPage implements Page {
     if (address.startsWith("data:image/")) return address.length > MAX_ICON ? undefined : address;
     if (address.startsWith("file:")) {
       if (!(await this.files.mayRead(address, [...this.servers]))) return undefined;
-      bytes = await readFile(fileURLToPath(address));
+      const path = fileURLToPath(address);
+      if ((await stat(path)).size > MAX_ICON) return undefined;
+      bytes = await readFile(path);
     } else {
-      const answer = await this.contents.session.fetch(address);
-      type = answer.headers.get("content-type") ?? "";
-      if (!answer.ok || !type.startsWith("image/")) return undefined;
-      bytes = Buffer.from(await answer.arrayBuffer());
+      // The answer may have no end of its own, and goes on until it is told to stop.
+      const stop = new AbortController();
+      const late = setTimeout(() => stop.abort(), ICON_WITHIN);
+      try {
+        const answer = await this.contents.session.fetch(address, { signal: stop.signal });
+        type = answer.headers.get("content-type") ?? "";
+        if (!answer.ok || !type.startsWith("image/")) return undefined;
+        const parts: Uint8Array[] = [];
+        let size = 0;
+        for await (const part of answer.body ?? []) {
+          size += part.length;
+          if (size > MAX_ICON) return undefined;
+          parts.push(part);
+        }
+        bytes = Buffer.concat(parts);
+      } finally {
+        clearTimeout(late);
+        stop.abort();
+      }
     }
     return bytes.length > MAX_ICON ? undefined : `data:${type};base64,${bytes.toString("base64")}`;
   }

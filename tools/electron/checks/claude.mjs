@@ -32,7 +32,7 @@ export default async function check(says) {
       await ownersPage(page, front, app);
       says("nor is it when they type in a page of their own");
       await typedInAPress(page, app, port);
-      says("a key that comes in the very moment Claude presses goes to the message box and not into the page");
+      says("a key or a shortcut that comes in the very moment Claude presses goes to the message box and not into the page");
       says(await minimised(page, app));
       await files(app);
       await page.act("close");
@@ -270,11 +270,13 @@ async function typedInAPress(page, app, port) {
         await new Promise((done) => setTimeout(done, 1));
       }
       for (const type of ["keyDown", "char", "keyUp"]) page.sendInputEvent({ type, keyCode: "k" });
+      for (const type of ["keyDown", "keyUp"]) page.sendInputEvent({ type, keyCode: "a", modifiers: ["control"] });
     })()`,
   );
   has(await page.act("click", at), " true");
   await typing;
   await page.until("the key in the message box", async () => (await box.inputValue()) === "k");
+  await page.until("Ctrl+A in the message box", () => box.evaluate(({ selectionStart, selectionEnd }) => selectionStart === 0 && selectionEnd === 1));
   same("the keys the page got", await page.run("strange"), []);
   await box.fill("");
 }

@@ -2,6 +2,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { Event, Input } from "electron";
 import type { Page, Pages } from "../pages";
 import type { Shell } from "../shell";
+import { isFeresas } from "../pages/native";
 import { pressAgain } from "./keyboard";
 
 /** The interface may be busy; Claude then goes on without it. */
@@ -32,8 +33,8 @@ export class Focus {
     const catches = (event: Event, input: Input) => {
       if (input.type !== "keyDown") return;
       event.preventDefault();
-      // With Ctrl it may be Feresa's own, which hears it from here too.
-      if (!input.control || input.alt) typed.push(input);
+      // Feresa's own is heard from here too.
+      if (!isFeresas(input)) typed.push(input);
     };
     const give = async (how: "give" | "check") => {
       await this.ask(page.id, how);

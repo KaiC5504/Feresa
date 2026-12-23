@@ -37,6 +37,7 @@ export class Claude {
   private begin(page: Page) {
     if (page.claude) return;
     page.claude = true;
+    page.wake();
     const { contents, cdp } = page;
     const { kept, documents } = workOf(page);
     kept.turnOn(true);

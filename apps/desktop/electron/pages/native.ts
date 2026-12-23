@@ -1,3 +1,4 @@
+import type { Input } from "electron";
 import type { SitePermission } from "../../src/browser/shell";
 import { nativeAs } from "../native";
 
@@ -69,3 +70,6 @@ interface PagesNative {
 }
 
 export const rust = nativeAs<PagesNative>();
+
+/** Whether Feresa has the key, wherever the keyboard is. */
+export const isFeresas = ({ code, control, shift, alt }: Input) => rust.isFeresasKey(code, control, shift, alt) || (code === "F12" && !control && !shift && !alt);

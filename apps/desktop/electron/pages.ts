@@ -9,7 +9,7 @@ import { native } from "./native";
 import { Asking } from "./pages/asking";
 import { Boxes } from "./pages/boxes";
 import { contextMenu, savePage } from "./pages/menu";
-import { rust, type SiteZooms } from "./pages/native";
+import { isFeresas, rust, type SiteZooms } from "./pages/native";
 import { OpenPage } from "./pages/page";
 import { type Coming, Popups } from "./pages/popups";
 import type { Commands, Shell } from "./shell";
@@ -35,11 +35,12 @@ export type Page = {
   cdp: Cdp;
   /** Claude works in it. */
   claude: boolean;
-  /** What Claude's tools keep of it. `presses`: the key that comes is Claude's. */
-  work: { turn: number; nextRef: number; pictureScale?: number; release?: () => void; presses?: boolean };
+  /** What Claude's tools keep of it. `presses`, `clicks`: the key or the press of the mouse that comes is Claude's. */
+  work: { turn: number; nextRef: number; pictureScale?: number; release?: () => void; presses?: boolean; clicks?: boolean };
   state(): PageState;
   /** Tells the interface how it is now. */
   tell(): void;
+  wake(): void;
 };
 
 /** What a page may be made with, whatever the interface asked for. */
@@ -197,9 +198,9 @@ export class Pages {
     if (coming !== undefined) this.opensFor(page, coming);
   }
 
-  private opensFor(page: OpenPage, { url, options }: Coming) {
+  private opensFor(page: OpenPage, { url, from }: Coming) {
     page.willLoad(url);
-    page.load(url, options);
+    page.loadFrom(url, from);
   }
 
   private setUp(contents: WebContents, id: string, opener?: OpenPage): OpenPage {
@@ -251,14 +252,20 @@ export class Pages {
       if (address !== undefined) void page.fetchIcon(address);
     });
     contents.on("zoom-changed", (_event, direction) => this.act(page, direction === "in" ? "zoom_in" : "zoom_out"));
-    contents.on("context-menu", (_event, at) => contextMenu(page, at, shell, (url) => this.popups.openTab(page, url, true)));
+    contents.on("context-menu", (_event, at) => contextMenu(page, at, shell, (url, from) => this.popups.openTab(page, url, true, from)));
     contents.on("before-input-event", (event, input) => {
-      if (input.type === "keyDown" && !page.work.presses && this.key(page, input)) event.preventDefault();
+      if (input.type !== "keyDown") return;
+      if (page.work.presses) page.pressedByClaude();
+      else if (this.key(page, input, event.defaultPrevented)) event.preventDefault();
     });
     contents.on("input-event", (_event, input) => {
       if (input.type !== "mouseDown" && input.type !== "keyDown" && input.type !== "rawKeyDown") return;
       page.wasUsed(() => this.boxes.has(page));
       if (input.type !== "mouseDown") return;
+      if (page.work.clicks) {
+        page.work.clicks = false;
+        return page.pressedByClaude();
+      }
       const { button, modifiers = [] } = input as Electron.MouseInputEvent;
       page.pressed(button ?? "left", modifiers.includes("control"), modifiers.includes("shift"));
       shell.emit("feresa://browser/pressed", null);
@@ -276,15 +283,16 @@ export class Pages {
     return page;
   }
 
-  /** Whether the key is not for the page. */
-  private key(page: OpenPage, input: Input): boolean {
+  /** Whether the key is not for the page. `isKept`: it came while Claude pressed there, and goes on to where the owner types. */
+  private key(page: OpenPage, input: Input, isKept: boolean): boolean {
     const { code, control, meta, shift, alt, isAutoRepeat } = input;
     const command = process.platform === "darwin" ? meta : control;
-    page.keyPressed();
-    if (rust.isFeresasKey(code, control, shift, alt) || (code === "F12" && !control && !shift && !alt)) {
+    if (!isKept) page.keyPressed();
+    if (isFeresas(input)) {
       if (!isAutoRepeat) this.shell.emit("feresa://browser/key", { page: page.id, code, ctrl: control, shift, alt });
       return true;
     }
+    if (isKept) return true;
     if (command && !alt && !shift && !isAutoRepeat && (code === "KeyP" || code === "KeyS")) {
       // The page's own first, as an editor saves with it.
       void sleep(KEY_WITHIN)
