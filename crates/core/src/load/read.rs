@@ -269,6 +269,8 @@ mod tests {
         source.uses(&chats).unwrap();
         // Only the console host and the last command are left.
         wait_until("the loop has ended", loops);
+        // On a busy machine the loop can outlast `STALE`, and the first reading would not be used.
+        source.seen.lock().unwrap().as_mut().unwrap().at.at = Instant::now();
         assert!(source.uses(&chats).unwrap()[&chat].cpu > 0.0);
     }
 

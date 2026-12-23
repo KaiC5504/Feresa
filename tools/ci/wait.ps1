@@ -4,7 +4,9 @@
 Waits until CI has passed on a commit, and fails when it has not.
 
 .DESCRIPTION
-Runs the failed jobs once more by itself, since a busy runner can fail a test that is fine.
+Works for a commit on main and for the last one pushed to a pull request. Runs the failed jobs once
+more by itself, since a busy runner can fail a test that is fine, and names them when they then pass:
+such a test is to be fixed.
 #>
 param([Parameter(Mandatory)][string]$Commit, [int]$PollSeconds = 15, [int]$TimeoutMinutes = 25)
 
@@ -23,6 +25,11 @@ while ($true) {
     if ($run -and $run.status -eq 'completed' -and $run.attempt -gt $rerunOf) {
         if ($run.conclusion -eq 'success') {
             Write-Host "CI passed on $short (attempt $($run.attempt))."
+            if ($run.attempt -gt 1) {
+                $jobs = gh api "repos/{owner}/{repo}/actions/runs/$($run.databaseId)/attempts/1/jobs?per_page=100" --jq '.jobs[] | select(.conclusion == "failure" and .name != "CI passed") | "  \(.name): \(.html_url)"'
+                Write-Host "Failed at first, and to be fixed if the change did not cause it:"
+                $jobs | Write-Host
+            }
             exit 0
         }
         if ($run.attempt -ge 2 -or $run.conclusion -ne 'failure') {

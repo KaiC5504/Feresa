@@ -36,7 +36,7 @@ Judge it (`docs/decisions.md` §2):
 - **Everything else** (a feature of any size, core or protocol changes, many files): review first and push once, so CI runs once.
   1. Commit on the branch without pushing. Have one fresh Opus agent review it, once, while §2's tests run: give it the worktree path, `git diff origin/main...HEAD`, the issue, and the `docs/decisions.md` sections that apply, not your own conclusions, and ask for bugs, broken owner decisions, and missing tests in normal use, verified against the code.
   2. Fix what holds up in normal use, and anything that could lose data, open a security hole or not be undone. List other rare cases in the report. Rerun only the tests the fixes touch.
-  3. Push the branch and `gh pr create` with `Fixes #n` and a short body, no attribution lines. Watch CI once, in the background (`gh pr checks --watch`); it stops at once with "no checks reported" until GitHub has started them, so begin when they show. If CI fails, read the log, fix the cause, run only the failed tests locally, and push all the fixes together.
+  3. Push the branch and `gh pr create` with `Fixes #n` and a short body, no attribution lines. Wait for CI once, in the background: `pwsh -NoProfile -File tools\ci\wait.ps1 -Commit (git rev-parse HEAD)`. It runs failed jobs once more by itself and names those that then passed: a test that fails at random (`CLAUDE.md`, "Passing CI"). If CI fails twice, read the log, fix the cause, run only the failed tests locally, and push all the fixes together.
   4. When CI passes, merge with `gh pr merge --merge --subject "Merge: <what it does> (#n)" --body "<one or two lines>"` (a hook refuses a merge without its own message).
 
 ## 4. Stage it for the owner

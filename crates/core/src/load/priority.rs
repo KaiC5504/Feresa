@@ -247,12 +247,12 @@ mod tests {
         priority.lower(std::slice::from_ref(&family));
         agent.go_on();
         wait_until("the orphan is born low, and its parent has ended", || {
-            // From one look, or the parent ending between two would pass for what comes after it.
-            let tree = Tree::read().unwrap();
-            let members = family.members(&tree);
+            let members = family.members(&Tree::read().unwrap());
+            // Read after the members: in a tree from before the orphan, its parent alone would pass
+            // for the last command.
             members.len() == 3
                 && members.iter().all(|(p, _)| p.priority() == LOW)
-                && tree.under(family.agent()).len() == 2
+                && Tree::read().unwrap().under(family.agent()).len() == 2
         });
         priority.restore();
         assert_eq!(under(&family), [NORMAL; 3]);
