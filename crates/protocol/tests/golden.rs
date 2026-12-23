@@ -657,6 +657,8 @@ fn method_names_are_unique_and_match_the_table() {
         "device.rename",
         "device.unpair",
         "device.run",
+        "device.watch_tasks",
+        "device.stop_task",
         "session.move_check",
         "session.move",
         "session.move_cancel",
@@ -705,6 +707,7 @@ fn event_names_are_unique_and_match_the_table() {
         "draft.changed",
         "devices.changed",
         "device.run_output",
+        "device.tasks_changed",
         "move.changed",
         "phone.changed",
         "load.changed",
@@ -1030,4 +1033,18 @@ fn load_changed_event() {
     let load = event::<OnLoad>("event_load_changed.json");
     assert_eq!((load.cpu, load.cpu_high, load.ram_high), (97, true, false));
     assert!(load.drives[0].low);
+}
+
+#[test]
+fn device_tasks_changed_event() {
+    let tasks = event::<OnDeviceTasks>("event_device_tasks_changed.json");
+    let busy = &tasks.devices[0];
+    assert_eq!(busy.load.as_ref().map(|load| load.cpu), Some(64));
+    assert_eq!(
+        busy.tasks[0].progress.map(|it| it.unit),
+        Some(ProgressUnit::Tests)
+    );
+    let why = "Exit code 101.".to_owned();
+    assert_eq!(busy.tasks[1].state, DeviceTaskState::Failed { why });
+    assert_eq!(tasks.helping, ["PC"]);
 }

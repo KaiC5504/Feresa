@@ -1,0 +1,44 @@
+{
+  "event": "device.tasks_changed",
+  "data": {
+    "devices": [
+      {
+        "id": "3f6c",
+        "name": "Laptop",
+        "kind": "laptop",
+        "load": {
+          "cpu": 64,
+          "threads": 16,
+          "ram_used": 9663676416,
+          "ram_total": 17179869184,
+          "drives": [{ "letter": "C", "free": 227633266688, "total": 511101108224, "low": false }],
+          "temp_drive": "C",
+          "cpu_high": false,
+          "ram_high": false
+        },
+        "tasks": [
+          {
+            "id": "t1",
+            "session_id": "s1",
+            "command": "cargo test -p feresa-core",
+            "state": { "type": "running" },
+            "silent": false,
+            "started_ms": 1798032000000,
+            "progress": { "done": 212, "total": 540, "unit": "tests" },
+            "lines": ["test a_test ... ok"]
+          },
+          {
+            "id": "t2",
+            "command": "npm run build",
+            "state": { "type": "failed", "why": "Exit code 101." },
+            "silent": false,
+            "started_ms": 1798032000000,
+            "ended_ms": 1798032060000,
+            "lines": []
+          }
+        ]
+      }
+    ],
+    "helping": ["PC"]
+  }
+}

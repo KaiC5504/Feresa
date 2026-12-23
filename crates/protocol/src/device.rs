@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::{ProjectId, SessionId, ThreadId};
+use crate::{Load, ProjectId, SessionId, ThreadId};
 
 /// The device's public key, in hex.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
@@ -262,6 +262,10 @@ pub struct DeviceRunParams {
     pub folder: String,
     /// A line for Bash.
     pub command: String,
+    /// The folder for temporary files it was given, which tells its session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub temp: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -274,6 +278,95 @@ pub struct DeviceRunOutput {
     pub err: bool,
     /// In base64: a chunk can end inside a character.
     pub data: String,
+}
+
+/// A command that another device runs for a session here.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(transparent)]
+pub struct DeviceTaskId(pub String);
+
+/// What runs between this device and the others, or ended in the last minute.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+pub struct DeviceTasks {
+    pub devices: Vec<BusyDevice>,
+    /// The devices whose commands run here, by the owner's names for them.
+    pub helping: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct BusyDevice {
+    pub id: DeviceId,
+    pub name: String,
+    pub kind: DeviceKind,
+    /// Only while it runs something and answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub load: Option<Load>,
+    /// Oldest first.
+    pub tasks: Vec<DeviceTask>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct DeviceTask {
+    pub id: DeviceTaskId,
+    /// `None` when it was not a session's Claude that ran it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub session_id: Option<SessionId>,
+    pub command: String,
+    pub state: DeviceTaskState,
+    /// Nothing was heard of it for some seconds.
+    pub silent: bool,
+    pub started_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub ended_ms: Option<i64>,
+    /// Only what was counted: bytes sent, or what the command itself printed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub progress: Option<TaskProgress>,
+    /// The last lines it printed.
+    pub lines: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum DeviceTaskState {
+    Sending,
+    /// For another command on the same project there.
+    Waiting,
+    Running,
+    Done,
+    Failed {
+        why: String,
+    },
+    Stopped,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct TaskProgress {
+    pub done: u64,
+    pub total: u64,
+    pub unit: ProgressUnit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ProgressUnit {
+    Bytes,
+    Tests,
+    Steps,
+    Percent,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct DeviceTasksWatchParams {
+    pub on: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct DeviceTaskStopParams {
+    pub task_id: DeviceTaskId,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
