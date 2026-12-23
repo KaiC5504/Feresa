@@ -28,6 +28,8 @@ const EACH: u64 = MB;
 const IN_ALL: u64 = 5 * MB;
 /// How long an answer about a device's room counts.
 const FRESH: Duration = Duration::from_secs(90);
+/// Runs are for when this PC is overloaded, where git's usual limit is soon over.
+const PATIENT: Duration = Duration::from_secs(2 * 60);
 
 /// Runs the command there and passes its output on to `conn`. Dropping this stops it.
 pub(crate) async fn run(
@@ -38,27 +40,12 @@ pub(crate) async fn run(
     let device = named(core, &params.device)?;
     let name = &device.name;
     let cwd = Path::new(&params.folder);
-    let not_git = || bad_request("Only a folder of a git repository can run elsewhere.");
-    if !cwd.is_absolute() {
-        return Err(bad_request("The folder has to be a full path."));
-    }
-    let asked = [
-        "rev-parse",
-        "--path-format=absolute",
-        "--show-toplevel",
-        "--git-common-dir",
-    ];
-    let said = git::run(cwd, &asked).await.map_err(|_| not_git())?;
-    let said = String::from_utf8_lossy(&said).into_owned();
-    let mut lines = said.lines();
-    let (Some(top), Some(project)) = (lines.next(), lines.next()) else {
-        return Err(not_git());
-    };
-    let top = Path::new(top);
-    let prefix = git::run(cwd, &["rev-parse", "--show-prefix"]).await;
-    let prefix = prefix.map_err(internal)?;
-    let folder = String::from_utf8_lossy(&prefix);
-    let folder = folder.trim_end_matches(['\r', '\n', '/']).to_owned();
+    let Place {
+        top,
+        project,
+        folder,
+    } = git::with_limit(PATIENT, place_of(cwd)).await?;
+    let top = Path::new(&top);
 
     let lost = |err: std::io::Error| {
         tracing::warn!("a command on {name} was cut off: {err}");
@@ -144,6 +131,51 @@ pub(crate) async fn run(
             Err(err) => return Err(lost(err.into())),
         }
     }
+}
+
+/// Where a command runs: its folder is below the worktree's `top`, and `project` is the same for
+/// all of a repository's worktrees.
+#[derive(Debug)]
+struct Place {
+    top: String,
+    project: String,
+    folder: String,
+}
+
+async fn place_of(cwd: &Path) -> Result<Place, RpcError> {
+    let not_git = || bad_request("Only a folder of a git repository can run elsewhere.");
+    if !cwd.is_absolute() {
+        return Err(bad_request("The folder has to be a full path."));
+    }
+    if !cwd.is_dir() {
+        return Err(not_git());
+    }
+    let asked = [
+        "rev-parse",
+        "--path-format=absolute",
+        "--show-toplevel",
+        "--git-common-dir",
+    ];
+    let said = git::output(cwd, &asked).await.map_err(|err| {
+        tracing::warn!("cannot tell the repository of {}: {err:#}", cwd.display());
+        unavailable("Git did not answer on this PC. Run it again.")
+    })?;
+    if !said.status.success() {
+        return Err(not_git());
+    }
+    let said = String::from_utf8_lossy(&said.stdout).into_owned();
+    let mut lines = said.lines();
+    let (Some(top), Some(project)) = (lines.next(), lines.next()) else {
+        return Err(not_git());
+    };
+    let prefix = git::run(cwd, &["rev-parse", "--show-prefix"]).await;
+    let prefix = prefix.map_err(internal)?;
+    let folder = String::from_utf8_lossy(&prefix);
+    Ok(Place {
+        top: top.to_owned(),
+        project: project.to_owned(),
+        folder: folder.trim_end_matches(['\r', '\n', '/']).to_owned(),
+    })
 }
 
 fn tell(conn: &Conn, err: bool, data: &[u8]) {
@@ -246,6 +278,17 @@ impl super::Runs {
 mod tests {
     use super::super::Runs;
     use super::*;
+
+    #[tokio::test]
+    async fn a_git_that_takes_too_long_does_not_make_a_folder_no_repository() {
+        let folder = tempfile::tempdir().unwrap();
+        let slow = git::with_limit(Duration::ZERO, place_of(folder.path())).await;
+        let why = "Git did not answer on this PC. Run it again.";
+        assert_eq!(slow.unwrap_err().message, why);
+        let none = place_of(folder.path()).await;
+        let why = "Only a folder of a git repository can run elsewhere.";
+        assert_eq!(none.unwrap_err().message, why);
+    }
 
     #[test]
     fn a_device_with_room_is_offered_while_that_is_known() {

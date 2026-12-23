@@ -29,9 +29,9 @@ const SHARDS = {
 const SLOW = ["feresa-helper:server", "feresa-agents:claude_driver", "feresa-helper:engine", "feresa-agents:process"];
 // Fills every core by itself, and others have time limits, so it runs after them.
 const ALONE = ["feresa-agents:replay"];
-// Several times what the slowest program needs. A test that hangs would otherwise use up the job's
+// Several times what the slowest program needs, as a runner can be that slow. A test that hangs would otherwise use up the job's
 // own limit, which ends it without the output that names the test.
-const LIMIT_MS = 6 * 60_000;
+const LIMIT_MS = 10 * 60_000;
 // The program of feresa-agents some core tests start. Cargo builds a package's programs only for
 // its own integration tests, so a shard that needs it also builds this small one.
 const FAKE_CLAUDE = { pkg: "feresa-agents", bin: "feresa-fake-claude", via: "fake_claude_draft" };
