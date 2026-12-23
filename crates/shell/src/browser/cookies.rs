@@ -1,6 +1,7 @@
 //! The browser's sign-ins, kept in files only this Windows account can read. Chromium forgets every
 //! cookie without an end date when it closes.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -78,6 +79,29 @@ pub fn missing_in(mut cookies: Vec<Cookie>, own: &[Cookie]) -> Vec<Cookie> {
     let own: Vec<Value> = own.iter().map(delete_params).collect();
     cookies.retain(|cookie| !own.contains(&delete_params(cookie)));
     cookies
+}
+
+/// How many of `cookies` are in an answer of `Network.getAllCookies` as they are.
+pub fn arrived(cookies: &[Cookie], answer: &Value) -> Result<usize, Unreadable> {
+    let there = every(answer)?;
+    let there: HashSet<_> = there.iter().map(exactly).collect();
+    let came = cookies.iter().filter(|one| !is_nameless(one));
+    Ok(came.filter(|one| there.contains(&exactly(one))).count())
+}
+
+/// What makes a cookie this one and no other, and its value.
+fn exactly(Cookie(cookie): &Cookie) -> ([Option<&str>; 5], bool) {
+    let partition = &cookie["partitionKey"];
+    (
+        [
+            cookie["name"].as_str(),
+            cookie["value"].as_str(),
+            cookie["domain"].as_str(),
+            cookie["path"].as_str(),
+            partition["topLevelSite"].as_str(),
+        ],
+        partition["hasCrossSiteAncestor"] == true,
+    )
 }
 
 /// Whether `host` gets this cookie, at any path. A dot in front stands for every name under it.
@@ -294,7 +318,7 @@ fn write_through(path: &Path, bytes: &[u8]) -> io::Result<()> {
     file.sync_all()
 }
 
-fn seal(plain: &[u8]) -> io::Result<Vec<u8>> {
+pub(super) fn seal(plain: &[u8]) -> io::Result<Vec<u8>> {
     let input = blob(plain)?;
     let mut sealed = CRYPT_INTEGER_BLOB::default();
     // SAFETY: `input` points at `plain`, which outlives the call and is only read.
@@ -312,7 +336,7 @@ fn seal(plain: &[u8]) -> io::Result<Vec<u8>> {
     }
 }
 
-fn unseal(sealed: &[u8]) -> io::Result<Vec<u8>> {
+pub(super) fn unseal(sealed: &[u8]) -> io::Result<Vec<u8>> {
     let input = blob(sealed)?;
     let mut plain = CRYPT_INTEGER_BLOB::default();
     // SAFETY: `input` points at `sealed`, which outlives the call and is only read.
@@ -352,7 +376,7 @@ unsafe fn take(out: CRYPT_INTEGER_BLOB) -> Vec<u8> {
 }
 
 /// Volatile, since the compiler drops ordinary writes to memory that is about to be freed.
-fn wipe(bytes: &mut [u8]) {
+pub(super) fn wipe(bytes: &mut [u8]) {
     for byte in bytes {
         // SAFETY: `byte` is a valid, exclusive reference.
         unsafe { std::ptr::write_volatile(byte, 0) };
@@ -722,6 +746,27 @@ mod tests {
         ];
         let missing = missing_in(vec![old("a"), old("b"), old("c")], &own);
         assert_eq!(missing, [old("b"), old("c")]);
+    }
+
+    #[test]
+    fn only_a_cookie_that_is_there_as_it_was_has_arrived() {
+        let key =
+            |ancestor| json!({ "topLevelSite": "https://b.com", "hasCrossSiteAncestor": ancestor });
+        let asked = [
+            cookie(json!({ "name": "same" })),
+            cookie(json!({ "name": "older", "value": "new" })),
+            cookie(json!({ "name": "gone" })),
+            cookie(json!({ "name": "inside", "partitionKey": key(true) })),
+            cookie(json!({ "name": "nameless", "partitionKeyOpaque": true })),
+        ];
+        let there = [
+            cookie(json!({ "name": "same" })).0,
+            cookie(json!({ "name": "older", "value": "old" })).0,
+            cookie(json!({ "name": "inside", "partitionKey": key(false) })).0,
+            cookie(json!({ "name": "nameless" })).0,
+        ];
+        assert_eq!(arrived(&asked, &json!({ "cookies": there })), Ok(1));
+        assert_eq!(arrived(&asked, &json!({})), Err(Unreadable));
     }
 
     #[test]

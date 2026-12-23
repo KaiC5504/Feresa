@@ -5,6 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { app, ipcMain, type IpcMainInvokeEvent, protocol, session } from "electron";
 import { Claude } from "./claude";
 import { files } from "./files";
+import { FromChrome } from "./fromChrome";
 import { moveIn } from "./moved";
 import { native } from "./native";
 import { PARTITION, Pages } from "./pages";
@@ -60,6 +61,7 @@ const updates = new Updates(shell);
 const window = new Window(shell, updates.takeOver);
 const tray = new FeresaTray(shell, window);
 const signIns = new SignIns(shell);
+const fromChrome = new FromChrome(shell, signIns);
 updates.onOffered = (ready) => tray.setUpdateReady(ready !== null);
 const pages = new Pages(shell);
 const tools = new Tools(shell, pages);
@@ -76,6 +78,7 @@ const commands: Commands = {
   ...tools.commands,
   ...claude.commands,
   ...signIns.commands,
+  ...fromChrome.commands,
   ...signIns.around(pages.commands),
   ...simulators.commands,
   ...updates.commands,

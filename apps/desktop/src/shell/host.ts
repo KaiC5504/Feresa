@@ -37,6 +37,8 @@ export interface UpdateReady {
   seamless: boolean;
   /** The helper's program changes too; a running helper carries on from the old one. */
   helper_changed: boolean;
+  /** The device that sent it. Such a build puts itself in once nothing runs, a new core too. */
+  sent_from?: string;
 }
 
 /** Where the core listens. */

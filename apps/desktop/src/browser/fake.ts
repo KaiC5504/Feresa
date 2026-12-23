@@ -1,4 +1,4 @@
-import type { BrowserShell, Download, OpenedPage, PageAsk, PageKey, PageState, ToolEvent } from "./shell";
+import type { BrowserShell, Copied, Download, OpenedPage, PageAsk, PageKey, PageState, ToolEvent } from "./shell";
 
 export type FakeBrowser = BrowserShell & {
   /** Each call's method and arguments. */
@@ -15,6 +15,7 @@ export type FakeBrowser = BrowserShell & {
     askGone(ask: number): void;
     download(download: Download): void;
     notice(text: string): void;
+    copied(copied: Copied): void;
     picture(picture: { id: string; data: string }): void;
     tool(event: ToolEvent): void;
   };
@@ -60,6 +61,7 @@ export function createFakeBrowser(files: Record<string, string> = {}): FakeBrows
   const askGone = channel<number>();
   const download = channel<Download>();
   const notice = channel<string>();
+  const copied = channel<Copied>();
   const picture = channel<{ id: string; data: string }>();
   const tool = channel<ToolEvent>();
   const answers: FakeBrowser["answers"] = {};
@@ -96,6 +98,7 @@ export function createFakeBrowser(files: Record<string, string> = {}): FakeBrows
         download.emit(told);
       },
       notice: notice.emit,
+      copied: copied.emit,
       picture: picture.emit,
       tool: tool.emit,
     },
@@ -161,6 +164,10 @@ export function createFakeBrowser(files: Record<string, string> = {}): FakeBrows
     async clearCookies(...args) {
       calls.push(["clearCookies", ...args]);
     },
+    async fromChrome() {
+      calls.push(["fromChrome"]);
+      return "C:\\Feresa\\chrome-extension";
+    },
     async settle() {
       calls.push(["settle"]);
       return {};
@@ -200,6 +207,7 @@ export function createFakeBrowser(files: Record<string, string> = {}): FakeBrows
     onAskGone: askGone.on,
     onDownload: download.on,
     onNotice: notice.on,
+    onCopied: copied.on,
     onPicture: picture.on,
   };
 }

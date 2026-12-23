@@ -21,7 +21,7 @@ mod threads;
 use feresa_protocol::{
     ApprovalAnswer, AttachTerminal, BrowserAddDownload, BrowserAnswer, BrowserBookmarks,
     BrowserDownloads, BrowserForget, BrowserHistory, BrowserServe, BrowserSetBookmark,
-    BrowserSuggest, BrowserUse, BrowserVisit, ChangesDiff, ChangesDiscard, ChangesList,
+    BrowserSuggest, BrowserUse, BrowserVisit, ChangesDiff, ChangesDiscard, ChangesList, CoreAtWork,
     CoreHandover, CoreShutdown, CoreTakenBack, DeviceList, DevicePairAddress, DevicePairConfirm,
     DevicePairPick, DevicePairStart, DevicePairStop, DeviceRename, DeviceRun, DeviceTaskStop,
     DeviceTasksWatch, DeviceUnpair, DraftCreate, DraftDiscard, DraftGet, DraftList, DraftPost,
@@ -49,6 +49,7 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<CoreShutdown, _, _>(core::shutdown);
     router.on::<CoreHandover, _, _>(core::handover);
     router.on::<CoreTakenBack, _, _>(core::taken_back);
+    router.on::<CoreAtWork, _, _>(core::at_work);
     router.on::<LoadWatch, _, _>(load::watch);
     router.on::<ProjectList, _, _>(projects::list);
     router.on::<ProjectAdd, _, _>(projects::add);

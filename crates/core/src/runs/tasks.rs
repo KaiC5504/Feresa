@@ -86,6 +86,13 @@ impl State {
 }
 
 impl Tasks {
+    /// How many commands run between this device and the others.
+    pub fn under_way(&self) -> u32 {
+        let state = self.state();
+        let elsewhere = state.tasks.iter().filter(|it| it.ended.is_none());
+        (elsewhere.count() + state.helping.len()) as u32
+    }
+
     pub fn watch(&self, conn: Conn, on: bool) -> DeviceTasks {
         let mut state = self.state();
         if on {

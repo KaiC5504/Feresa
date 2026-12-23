@@ -181,6 +181,9 @@ async fn run(args: Args) -> ExitCode {
     config.links = Some(Arc::new(IrohLinks {
         bind: config.link_bind,
     }));
+    config.install_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.to_owned()));
     let opened = match open_host(HelperOptions {
         data_dir: data_dir.clone(),
         helper_exe: helper_exe(),

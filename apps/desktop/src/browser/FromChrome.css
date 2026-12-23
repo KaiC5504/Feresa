@@ -1,0 +1,60 @@
+.from-chrome {
+  display: grid;
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  counter-reset: step;
+  list-style: none;
+}
+
+.from-chrome > li {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  gap: 8px 10px;
+  counter-increment: step;
+}
+
+.from-chrome > li::before {
+  content: counter(step);
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--r-pill);
+  background: var(--tone);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.from-chrome b {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.from-chrome-copy {
+  display: flex;
+  grid-column: 2;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.from-chrome-copy > code {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 10px;
+  overflow: hidden;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-row);
+  background: var(--page);
+  font: var(--fs-code) / var(--lh) var(--font-code);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: text;
+}
+
+.dialog-body > .from-chrome-note {
+  margin-top: 14px;
+  color: var(--text-3);
+  font-size: 0.9em;
+}

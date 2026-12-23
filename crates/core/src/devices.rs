@@ -29,12 +29,14 @@ use crate::runs::{self, Run};
 use crate::store::devices::{self as store, PairedDevice};
 use crate::store::moves;
 use crate::store::{now_ms, prefs};
-use crate::{Core, moves as moving};
+use crate::{Core, moves as moving, updates};
 
 mod pairing;
+pub(crate) mod versions;
 
 use pairing::{Pairing, asked_to_pair};
 pub(crate) use pairing::{confirm_digits, pick, pick_address, start_pairing, stop_pairing};
+use versions::Versions;
 
 const KEY_FILE: &str = "device.key";
 const NAME: &str = "device.name";
@@ -78,6 +80,7 @@ struct State {
     online: HashSet<DeviceId>,
     found: Vec<FoundDevice>,
     pairing: Option<Pairing>,
+    versions: Versions,
     /// Numbers the presses of Pair a device, and the tries.
     count: u64,
 }
@@ -150,17 +153,23 @@ impl State {
 
 impl Devices {
     /// A list that cannot be read is logged: the core runs without other devices.
-    pub(crate) fn load(db: &Connection) -> Devices {
-        let known = || anyhow::Ok((prefs::get(db, NAME)?, store::list(db)?));
-        let (name, paired) = known().unwrap_or_else(|err| {
+    pub(crate) fn load(db: &Connection, kind: DeviceKind, built_ms: Option<i64>) -> Devices {
+        let known = || {
+            let paired = store::list(db)?;
+            let versions = Versions::load(db, &paired)?;
+            anyhow::Ok((prefs::get(db, NAME)?, paired, versions))
+        };
+        let (name, paired, mut versions) = known().unwrap_or_else(|err| {
             tracing::error!("cannot read the paired devices: {err:#}");
-            (None, Vec::new())
+            (None, Vec::new(), Versions::default())
         });
+        versions.own = built_ms;
         Devices {
-            kind: kind_of_this_device(),
+            kind,
             state: Mutex::new(State {
                 name: name.unwrap_or_else(name_of_this_computer),
                 paired,
+                versions,
                 ..State::default()
             }),
             opening: tokio::sync::Mutex::default(),
@@ -198,6 +207,7 @@ impl Devices {
             name: state.name.clone(),
             kind: self.kind,
             linked: state.link.is_some(),
+            built_ms: state.versions.own,
             addresses: addresses
                 .unwrap_or_default()
                 .iter()
@@ -262,7 +272,7 @@ impl Devices {
     ) -> anyhow::Result<()> {
         let sending = async {
             let mut stream = self.open(to, &Opening::Part(part.clone())).await?;
-            let sent = match wire::send_part(&mut stream, &part, file, progress).await {
+            let sent = match wire::send_file(&mut stream, part.bytes, file, progress).await {
                 Err(NotSent::Unread(err)) => {
                     tracing::error!("cannot read a file to send: {err}");
                     return Ok(Some("A file of the move could not be read.".into()));
@@ -295,7 +305,7 @@ impl Devices {
     }
 
     /// Opens a stream to the device and says `opening` on it.
-    async fn open(&self, to: &DeviceId, opening: &Opening) -> io::Result<Stream> {
+    pub(crate) async fn open(&self, to: &DeviceId, opening: &Opening) -> io::Result<Stream> {
         let link = self.state().link()?;
         let to = peer(to)?;
         timeout(SILENCE, async {
@@ -337,11 +347,13 @@ impl Devices {
     }
 
     fn hello(&self) -> Hello {
+        let built_ms = self.own_version();
         let state = self.state();
         Hello {
             version: LINK_VERSION,
             name: state.name.clone(),
             kind: self.kind,
+            built_ms,
             addresses: state
                 .link
                 .as_ref()
@@ -411,6 +423,8 @@ fn shown(state: &State, device: &PairedDevice) -> Device {
         kind: device.kind,
         online,
         last_seen_ms: device.last_seen_ms.filter(|_| !online),
+        built_ms: state.versions.of(&device.id),
+        update: state.versions.update_of(device, online),
     }
 }
 
@@ -440,7 +454,7 @@ fn name_of_this_computer() -> String {
 }
 
 /// A laptop is what has a battery.
-fn kind_of_this_device() -> DeviceKind {
+pub(crate) fn kind_of_this_device() -> DeviceKind {
     const NO_BATTERY: u8 = 128;
     const UNKNOWN: u8 = 255;
     let mut power = SYSTEM_POWER_STATUS::default();
@@ -600,6 +614,7 @@ async fn listen(core: Arc<Core>, mut events: mpsc::Receiver<LinkEvent>) {
                 let id = device_id(id);
                 let online = id.clone();
                 note(&core, move |_, state| {
+                    state.versions.start_over(&online);
                     state.online.insert(online);
                     Ok(())
                 })
@@ -610,6 +625,7 @@ async fn listen(core: Arc<Core>, mut events: mpsc::Receiver<LinkEvent>) {
                 let id = device_id(id);
                 note(&core, move |db, state| {
                     state.online.remove(&id);
+                    state.versions.start_over(&id);
                     store::seen(db, &id, &[], now_ms())?;
                     Ok(())
                 })
@@ -650,9 +666,14 @@ async fn hear(core: &Arc<Core>, from: DeviceId, hello: Hello) {
     note(core, move |db, state| {
         let name = clean_name(&hello.name).unwrap_or_else(|| state.named(&from).to_owned());
         store::seen(db, &from, &addresses, now_ms())?;
-        store::describe(db, &from, &name, hello.kind)
+        store::describe(db, &from, &name, hello.kind)?;
+        if let Some(built_ms) = hello.built_ms {
+            state.versions.says(db, &from, built_ms)?;
+        }
+        Ok(())
     })
     .await;
+    core.updates.wake.notify_one();
 }
 
 /// Answers the one thing a paired device says on a stream.
@@ -683,6 +704,13 @@ async fn serve(core: &Arc<Core>, from: DeviceId, mut stream: Stream) {
         Some(Opening::Run(run)) => {
             tokio::select! {
                 () = runs::serve(core, from, run, stream) => {}
+                () = core.devices.closing() => {}
+            }
+            return;
+        }
+        Some(Opening::Update(offer)) => {
+            tokio::select! {
+                () = updates::take(core, from, *offer, stream) => {}
                 () = core.devices.closing() => {}
             }
             return;
@@ -782,7 +810,9 @@ pub(crate) async fn unpair(core: &Arc<Core>, id: DeviceId) -> Result<(), RpcErro
             return Ok(Err(conflict(why)));
         }
         store::remove(db, &id)?;
+        versions::forget(db, &id)?;
         state.online.remove(&id);
+        state.versions.unpaired(&id);
         Ok(Ok(()))
     })
     .await

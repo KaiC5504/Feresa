@@ -17,6 +17,10 @@ kind: DeviceKind,
  */
 linked: boolean, 
 /**
+ * When the Feresa of this device was built.
+ */
+built_ms?: number, 
+/**
  * Where this device can be reached, to type on the other one.
  */
 addresses: Array<string>, devices: Array<Device>, 

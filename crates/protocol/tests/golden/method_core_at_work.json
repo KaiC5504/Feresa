@@ -1,0 +1,5 @@
+{
+  "method": "core.at_work",
+  "params": {},
+  "result": { "agents": 2, "moves": 0, "commands": 1, "arriving": false }
+}

@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "Feresa",
+  "version": "1.0",
+  "description": "Copies this profile's cookies to Feresa's browser when you press its button.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwELbG9Jw4XighbuvwRSpJJ/r+PBf0UzkJcYTjjCoUqblQcgHDywu+rRCNg7xlzlb19wNJOopUGNfCLxZdApYQCrq4WX6Lw3ea24PNFQVk+5S8joOxq0V5HXDQVAzcCv3ho+xYMAfM4utM8L1Ihgb3bus8WygFFg4ce6KCzghTzzqHnqC1ZhwedKSLNs9IPmNWCH/Q4UEJJOXg+cuUCAVmc8N/glMU5/vdM2CC3hCYC360rLsVpDKG1Ey0dWplJ9qBVts6pV0boX2sptokAzHf818NI0VJ45UL0FfQ8hLqp4PeqFgw78+uql1fuq/N0zcS3W7/oOLWmzyaqVsCjzaEwIDAQAB",
+  "permissions": ["cookies", "nativeMessaging"],
+  "host_permissions": ["<all_urls>"],
+  "incognito": "not_allowed",
+  "icons": { "16": "fin-16.png", "32": "fin-32.png", "48": "fin-48.png", "96": "fin-96.png" },
+  "action": {
+    "default_title": "Copy this profile's cookies to Feresa",
+    "default_popup": "popup.html",
+    "default_icon": { "16": "fin-16.png", "20": "fin-20.png", "24": "fin-24.png", "32": "fin-32.png", "48": "fin-48.png" }
+  }
+}

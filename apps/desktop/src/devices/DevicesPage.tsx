@@ -16,6 +16,7 @@ import { ChatIcon } from "../chat/icons";
 import { ConfirmDialog } from "../flows/Dialog";
 import type { Device } from "../protocol/Device";
 import type { DeviceKind } from "../protocol/DeviceKind";
+import type { DeviceUpdate } from "../protocol/DeviceUpdate";
 import type { Devices } from "../protocol/Devices";
 import type { FoundDevice } from "../protocol/FoundDevice";
 import type { PairConfirm } from "../protocol/PairConfirm";
@@ -29,7 +30,7 @@ import { Constellation } from "../ui/Constellation";
 import { Icon } from "../ui/Icon";
 import { StatusMark } from "../ui/StatusMark";
 import { DevicePoint } from "./DevicePoint";
-import { dayAndTime, minutesLeft } from "./words";
+import { dayAndTime, minutesLeft, updateWords } from "./words";
 import "./devices.css";
 
 const PROMISE = "Move a session to another device and shut this PC down. The work carries on there.";
@@ -171,7 +172,7 @@ export function DevicesPage(props: { state: DevicesState; devices: Devices; onLe
                 name={props.devices.name}
                 kind={props.devices.kind}
                 on
-                sub="This device"
+                sub={<ThisDevice builtMs={props.devices.built_ms} />}
                 onRename={(name) => props.state.rename(undefined, name)}
               />
               <For each={props.devices.devices.map((d) => d.id)}>
@@ -185,6 +186,7 @@ export function DevicesPage(props: { state: DevicesState; devices: Devices; onLe
                           kind={d().kind}
                           on={d().online}
                           sub={<Reach device={d()} />}
+                          update={d().update}
                           onRename={(name) => props.state.rename(id, name)}
                           onUnpair={() => setUnpairing(d())}
                         />
@@ -262,13 +264,41 @@ const DeviceCard = (props: { children: JSX.Element }) => (
   </Card>
 );
 
+const versionOf = (builtMs: number | undefined, now: number) =>
+  builtMs === undefined ? "" : ` · version of ${dayAndTime(builtMs, now)}`;
+
+function ThisDevice(props: { builtMs: number | undefined }) {
+  const now = useNow();
+  return <span>This device{versionOf(props.builtMs, now())}</span>;
+}
+
 function Reach(props: { device: Device }) {
   const now = useNow();
-  const lastSeen = () => {
-    const { online, last_seen_ms } = props.device;
-    return online || last_seen_ms === undefined ? undefined : ` · last seen ${dayAndTime(last_seen_ms, now())}`;
+  const more = () => {
+    const { online, last_seen_ms, built_ms } = props.device;
+    const seen = online || last_seen_ms === undefined ? "" : ` · last seen ${dayAndTime(last_seen_ms, now())}`;
+    return seen + versionOf(built_ms, now());
   };
-  return <DevicePoint on={props.device.online} more={lastSeen()} />;
+  return <DevicePoint on={props.device.online} more={more()} />;
+}
+
+function UpdateLine(props: { update: DeviceUpdate }) {
+  const now = useNow();
+  const part = () => {
+    const { state } = props.update;
+    if (state.type !== "sending") return undefined;
+    return state.total === 0 ? 0 : (state.sent / state.total) * 100;
+  };
+  return (
+    <div class="device-update" data-failed={props.update.state.type === "failed" ? "" : undefined}>
+      <Show when={part() !== undefined}>
+        <span class="device-update-bar" aria-hidden="true">
+          <i style={{ width: `${part()}%` }} />
+        </span>
+      </Show>
+      <span>{updateWords(props.update, now())}</span>
+    </div>
+  );
 }
 
 function DeviceRow(props: {
@@ -276,6 +306,7 @@ function DeviceRow(props: {
   kind: DeviceKind;
   on: boolean;
   sub: JSX.Element;
+  update?: DeviceUpdate;
   onRename(name: string): Promise<void>;
   /** This device has none: it is paired with nobody but itself. */
   onUnpair?(): void;
@@ -313,6 +344,7 @@ function DeviceRow(props: {
                 {props.name}
               </span>
               <span class="device-sub">{props.sub}</span>
+              <Show when={props.update}>{(update) => <UpdateLine update={update()} />}</Show>
             </div>
             <div class="device-acts">
               <button
