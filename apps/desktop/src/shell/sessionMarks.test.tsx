@@ -91,7 +91,14 @@ const show = (conn: FakeConnection, shown: () => Session, more: Omit<Parameters<
     </ConnectionContext.Provider>
   ));
 
-const checksAre = (state: CheckState) => ({ checks: { state, passed: 0, failed: 0, pending: 0 } });
+const checksAre = (state: CheckState) => ({ checks: { state, passed: 0, failed: 0, pending: state === "pending" ? 1 : 0 } });
+
+/** Keeps `seen` as the window's last look at them, `minutes` ago. */
+const keep = (minutes: number, ...seen: GithubSummary[]) =>
+  localStorage.setItem(
+    "feresa.github.summaries",
+    JSON.stringify(seen.map((s) => [`feresa/${s.kind}/${s.number}`, { summary: s, at: Date.now() - minutes * 60_000 }])),
+  );
 
 function connect(issues: GithubSummary[] = [summary(issueLink)], pulls: GithubSummary[] = []) {
   return createFakeConnection({
@@ -204,29 +211,80 @@ describe("the session's marks in the tab row", () => {
     }
   });
 
-  it("running_checks_are_asked_about_each_minute_until_they_end", async () => {
+  /** A connection whose pull request has the checks `now` gives at each look, and the clock to move it by. */
+  const watched = async (now: () => Partial<GithubSummary>, run: (conn: FakeConnection, minutes: (n: number) => Promise<unknown>) => Promise<void>) => {
     vi.useFakeTimers();
     try {
-      const conn = connect([], [summary(pullLink, checksAre("pending"))]);
+      const conn = connect([], [summary(pullLink)]);
       const request = conn.request.bind(conn);
-      let ended = false;
       conn.request = (async (method: string, params: never) => {
         const answer = await request(method as "github.summary", params);
-        return ended && method === "github.summary" ? { ...answer, ...checksAre("success") } : answer;
+        return method === "github.summary" ? { ...answer, ...now() } : answer;
       }) as typeof conn.request;
-      const view = show(conn, () => session({ pull: pullLink }));
-      await vi.advanceTimersByTimeAsync(0);
-      view.getByRole("button", { name: /Checks running$/ });
-      await vi.advanceTimersByTimeAsync(60_000);
-      expect(called(conn, "github.summary")).toHaveLength(2);
-      ended = true;
-      await vi.advanceTimersByTimeAsync(60_000);
-      view.getByRole("button", { name: /Checks passed$/ });
-      expect(called(conn, "github.summary")).toHaveLength(3);
-      await vi.advanceTimersByTimeAsync(600_000);
-      expect(called(conn, "github.summary")).toHaveLength(3);
+      await run(conn, (n) => vi.advanceTimersByTimeAsync(n * 60_000));
     } finally {
+      cleanup();
       vi.useRealTimers();
+    }
+  };
+
+  it("checks_are_asked_about_each_minute_until_none_is_left", async () => {
+    let checks = checksAre("pending");
+    await watched(
+      () => checks,
+      async (conn, minutes) => {
+        const view = show(conn, () => session({ pull: pullLink }));
+        await minutes(0);
+        view.getByRole("button", { name: /Checks running$/ });
+        // One failed while others still run: it says so, and what comes of the rest is still read.
+        checks = { checks: { state: "failure", passed: 0, failed: 1, pending: 1 } };
+        await minutes(1);
+        view.getByRole("button", { name: /Checks failed$/ });
+        expect(called(conn, "github.summary")).toHaveLength(2);
+        checks = checksAre("success");
+        await minutes(1);
+        view.getByRole("button", { name: /Checks passed$/ });
+        expect(called(conn, "github.summary")).toHaveLength(3);
+        await minutes(10);
+        expect(called(conn, "github.summary")).toHaveLength(3);
+      },
+    );
+  });
+
+  it("a_new_pull_request_is_looked_at_again_for_checks_that_come_late", async () => {
+    let checks: Partial<GithubSummary> = {};
+    await watched(
+      () => checks,
+      async (conn, minutes) => {
+        const view = show(conn, () => session({ pull: pullLink }));
+        await minutes(0);
+        view.getByRole("button", { name: /, Open$/ });
+        checks = checksAre("pending");
+        await minutes(1);
+        view.getByRole("button", { name: /Checks running$/ });
+      },
+    );
+    localStorage.clear();
+    // One that never gets any is left alone after two more looks.
+    await watched(
+      () => ({}),
+      async (conn, minutes) => {
+        show(conn, () => session({ pull: pullLink }));
+        await minutes(10);
+        expect(called(conn, "github.summary")).toHaveLength(3);
+      },
+    );
+  });
+
+  it("running_checks_seen_over_a_minute_ago_are_asked_about_at_once", async () => {
+    for (const [minutes, asked] of [[0.5, 0], [2, 1]] as const) {
+      keep(minutes, summary(pullLink, checksAre("pending")));
+      const conn = connect([], [summary(pullLink, checksAre("success"))]);
+      const view = show(conn, () => session({ pull: pullLink }));
+      await settle();
+      expect(called(conn, "github.summary")).toHaveLength(asked);
+      view.getByRole("button", { name: asked === 0 ? /Checks running$/ : /Checks passed$/ });
+      cleanup();
     }
   });
 
@@ -319,13 +377,6 @@ describe("the session's marks in the tab row", () => {
     await settle();
     expect(called(conn, "github.summary")).toHaveLength(2);
   });
-
-  /** Keeps `seen` as the window's last look at them, `minutes` ago. */
-  const keep = (minutes: number, ...seen: GithubSummary[]) =>
-    localStorage.setItem(
-      "feresa.github.summaries",
-      JSON.stringify(seen.map((s) => [`feresa/${s.kind}/${s.number}`, { summary: s, at: Date.now() - minutes * 60_000 }])),
-    );
 
   it("the_cores_word_ahead_of_its_answer_asks_nothing_more", async () => {
     keep(11, summary(pullLink));

@@ -16,6 +16,8 @@ import "./SessionMarks.css";
 const WORKING = new Set<ThreadStatus>(["starting", "running", "resuming"]);
 /** How often GitHub is asked again while a pull request's checks run. */
 const CHECKS_MS = 60_000;
+/** How often it is asked for checks that are not there yet: they come a moment after the push. */
+const CHECKS_LOOKS = 2;
 
 /**
  * What the session works on, small at the end of the tab row: its issues, then its pull request, or
@@ -200,7 +202,7 @@ type LinkSummary = ReturnType<typeof createLinkSummary>;
 /**
  * An issue or pull request as GitHub has it now. It gives the summary last seen at once, and asks
  * GitHub again only when it has none, when one of the session's turns ends, when the core's stored
- * state or title disagrees, when its copy is stale, or every minute while the checks run.
+ * state or title disagrees, when its copy is stale, or every minute while checks run or may be coming.
  */
 function createLinkSummary(current: () => GithubLink | undefined, projectId: string, turns: Accessor<number>) {
   // The link can go a moment before what shows it does.
@@ -246,7 +248,8 @@ function createLinkSummary(current: () => GithubLink | undefined, projectId: str
     const seen = summary();
     return link().state !== undefined && seen !== undefined && (link().state !== seen.state || link().title !== seen.title);
   };
-  if (kept === undefined || Date.now() - kept.at > STALE_MS || disagrees()) ask();
+  const running = () => (summary()?.checks?.pending ?? 0) > 0;
+  if (kept === undefined || Date.now() - kept.at > (running() ? CHECKS_MS : STALE_MS) || disagrees()) ask();
   createEffect(on(turns, ask, { defer: true }));
   const stored = createMemo(() => ({ state: link().state, title: link().title }), undefined, {
     equals: (a, b) => a.state === b.state && a.title === b.title,
@@ -268,10 +271,19 @@ function createLinkSummary(current: () => GithubLink | undefined, projectId: str
     const seen = summary()?.checks?.state;
     return state() === "open" && seen !== "neutral" ? seen : undefined;
   });
+  // One failed check says "failed" while others still run, so what is left counts, not the state.
+  const awaited = createMemo(() => {
+    if (link().kind !== "pull" || state() !== "open" || summary() === undefined) return undefined;
+    return running() ? "running" : summary()!.checks === undefined ? "coming" : undefined;
+  });
   createEffect(() => {
-    if (checks() !== "pending") return;
+    const wait = awaited();
+    if (wait === undefined || (wait === "coming" && kept !== undefined && turns() === 0)) return;
+    let left = wait === "coming" ? CHECKS_LOOKS : Infinity;
     const timer = setInterval(() => {
-      if (document.visibilityState === "visible") ask();
+      if (document.visibilityState !== "visible") return;
+      ask();
+      if (--left === 0) clearInterval(timer);
     }, CHECKS_MS);
     onCleanup(() => clearInterval(timer));
   });
