@@ -5,7 +5,9 @@
 #![cfg_attr(test, allow(dead_code))]
 
 mod claude;
+mod downloads;
 mod files;
+mod pages;
 mod program;
 mod signins;
 mod updates;

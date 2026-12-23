@@ -57,7 +57,15 @@ export class Window {
       show: false,
       backgroundColor: "#131313",
       ...place(shell),
-      webPreferences: { preload: join(__dirname, "preload.cjs"), sandbox: true, contextIsolation: true, webviewTag: true, spellcheck: false, ...ALWAYS_AWAKE },
+      webPreferences: {
+        preload: join(__dirname, "preload.cjs"),
+        sandbox: true,
+        contextIsolation: true,
+        webviewTag: true,
+        spellcheck: false,
+        disableHtmlFullscreenWindowResize: true,
+        ...ALWAYS_AWAKE,
+      },
     });
     shell.window = window;
     window.removeMenu();
@@ -84,8 +92,6 @@ export class Window {
     webContents.on("will-attach-webview", (event, preferences, { partition, src }) => {
       if (partition !== PARTITION || src !== "about:blank") event.preventDefault();
       guard(preferences);
-      // A file dropped on a page opens in a tab of its own, unless the page takes it.
-      preferences.navigateOnDragDrop = true;
     });
     void window.loadURL(address);
   }

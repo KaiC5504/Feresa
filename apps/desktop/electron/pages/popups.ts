@@ -1,0 +1,153 @@
+import { randomUUID } from "node:crypto";
+import { type HandlerDetails, View, type WebContents, WebContentsView, type WindowOpenHandlerResponse } from "electron";
+import type { Area, Rect } from "../../src/browser/shell";
+import type { Shell } from "../shell";
+import type { OpenPage } from "./page";
+import { rust } from "./native";
+
+/** Chromium tells of a script's own window just before it asks for one. */
+const TOLD_JUST_BEFORE = 1_000;
+
+type Told = { url: string; userGesture: boolean; windowFeatures: string[]; at: number };
+/** A page that was asked for and has no contents of its own yet. */
+export type Coming = { opener: OpenPage; url: string; options: Electron.LoadURLOptions };
+
+export type Drives = {
+  /** What a page may be made with. */
+  preferences(): Electron.WebPreferences;
+  setUp(contents: WebContents, id: string, opener: OpenPage): OpenPage;
+  opened(page: { id: string; opener: OpenPage; url: string; behind: boolean; native?: true }): void;
+  refused(page: OpenPage): void;
+  program(page: OpenPage, address: string): void;
+};
+
+/**
+ * What pages open. One that keeps its opener, as a sign-in window does, is Chromium's own contents, which no element of
+ * the interface can take in: it is a view over the interface. Every other is an element like the owner's own pages.
+ */
+export class Popups {
+  readonly coming = new Map<string, Coming>();
+  private readonly views = new Map<OpenPage, { clip: View; view: WebContentsView }>();
+  private readonly live = new Set<string>();
+  private front: { id: string; area: Area; free: Rect } | undefined;
+
+  constructor(
+    private readonly shell: Shell,
+    private readonly drives: Drives,
+  ) {}
+
+  listen(page: OpenPage) {
+    let told: Told[] = [];
+    page.cdp.on((method, params: Told) => {
+      if (method === "Page.windowOpen") told = [...told.slice(-20), { ...params, at: Date.now() }];
+    });
+    page.contents.setWindowOpenHandler((asked) => {
+      told = told.filter(({ at }) => Date.now() - at < TOLD_JUST_BEFORE);
+      const at = told.findIndex(({ url }) => url === asked.url || url === "");
+      const [script] = at < 0 ? [] : told.splice(at, 1);
+      return this.open(page, asked, script);
+    });
+  }
+
+  private open(page: OpenPage, asked: HandlerDetails, script: Told | undefined): WindowOpenHandlerResponse {
+    const { url, disposition, frameName, referrer, postBody } = asked;
+    // Dropped on the page, or a link of a local one: no other page gets this far with a file, and a drop has no click.
+    if (script === undefined && url.startsWith("file:")) {
+      this.openTab(page, url, page.opensBehind());
+      return { action: "deny" };
+    }
+    if (!(script?.userGesture ?? page.byOwner())) {
+      this.drives.refused(page);
+      return { action: "deny" };
+    }
+    if (!rust.showsInAWindow(url)) {
+      this.drives.program(page, url);
+      return { action: "deny" };
+    }
+    const behind = disposition === "background-tab" || page.opensBehind();
+    // A link keeps its page only when it names the window; to `_blank` it does not.
+    const cuts = script?.windowFeatures.some((feature) => /^no(opener|referrer)/.test(feature)) ?? (frameName === "" || frameName === "_blank");
+    if (cuts || (behind && script === undefined)) {
+      const type = postBody && `content-type: ${postBody.contentType}${postBody.boundary ? `; boundary=${postBody.boundary}` : ""}`;
+      this.openTab(page, url, behind, { httpReferrer: referrer, ...(postBody ? { postData: postBody.data as Electron.LoadURLOptions["postData"], extraHeaders: type } : {}) });
+      return { action: "deny" };
+    }
+    return {
+      action: "allow",
+      outlivesOpener: true,
+      overrideBrowserWindowOptions: { webPreferences: this.drives.preferences() },
+      createWindow: (options) => {
+        const { webContents } = options as { webContents?: WebContents };
+        const view = new WebContentsView({ ...options, webContents } as Electron.WebContentsViewConstructorOptions);
+        this.adopt(page, view, url, behind);
+        return view.webContents;
+      },
+    };
+  }
+
+  openTab(opener: OpenPage, url: string, behind: boolean, options: Electron.LoadURLOptions = {}) {
+    const id = randomUUID();
+    this.coming.set(id, { opener, url, options });
+    this.drives.opened({ id, opener, url, behind });
+  }
+
+  private adopt(opener: OpenPage, view: WebContentsView, url: string, behind: boolean) {
+    const id = randomUUID();
+    const clip = new View();
+    clip.addChildView(view);
+    clip.setVisible(false);
+    this.shell.window?.contentView.addChildView(clip);
+    const page = this.drives.setUp(view.webContents, id, opener);
+    if (url !== "" && url !== "about:blank") page.asked = url;
+    this.views.set(page, { clip, view });
+    view.webContents.once("destroyed", () => {
+      this.views.delete(page);
+      if (this.shell.window?.isDestroyed() === false) this.shell.window.contentView.removeChildView(clip);
+    });
+    this.drives.opened({ id, opener, url, behind, native: true });
+  }
+
+  has(page: OpenPage) {
+    return this.views.has(page);
+  }
+
+  /** `free` is the part of the area that nothing of the interface lies over. */
+  place(id: string | null, area?: Area, free?: Rect) {
+    this.front = id !== null && area && free ? { id, area, free } : undefined;
+    this.lay();
+  }
+
+  /** Claude works in it, so it must go on drawing though nobody sees it. */
+  isLive(id: string, live: boolean) {
+    if (live) this.live.add(id);
+    else this.live.delete(id);
+    this.lay();
+  }
+
+  private lay() {
+    const { window } = this.shell;
+    if (window === undefined || window.isDestroyed()) return;
+    const scale = window.webContents.getZoomFactor();
+    const scaled = ({ x, y, width, height }: Rect) => ({
+      x: Math.round(x * scale),
+      y: Math.round(y * scale),
+      width: Math.round(width * scale),
+      height: Math.round(height * scale),
+    });
+    for (const [page, { clip, view }] of this.views) {
+      const isFront = page.id === this.front?.id;
+      if (isFront) {
+        const area = scaled(this.front!.area);
+        const free = scaled(this.front!.free);
+        clip.setBounds(free);
+        view.setBounds({ ...area, x: area.x - free.x, y: area.y - free.y });
+        view.setBorderRadius(Math.round(this.front!.area.radius * scale));
+      } else if (this.live.has(page.id)) {
+        const { width, height } = window.getContentBounds();
+        clip.setBounds({ x: width + 10, y: 0, width, height });
+        view.setBounds({ x: 0, y: 0, width, height });
+      }
+      clip.setVisible(isFront || this.live.has(page.id));
+    }
+  }
+}

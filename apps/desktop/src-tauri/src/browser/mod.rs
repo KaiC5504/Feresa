@@ -25,15 +25,15 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use tauri::async_runtime;
-use tauri::{AppHandle, Emitter, Url};
+use tauri::{AppHandle, Emitter};
 
 use feresa_shell::browser::{
-    address, asks, changes, cookies, downloads, fetch, keyboard, keys, zoom,
+    address, asks, changes, cookies, downloads, fetch, keyboard, keys, trips, zoom,
 };
 
 use answer::Answer;
 use area::Rounded;
-use asks::Permission;
+use asks::{Permission, SitePermission};
 use downloads::{Download, DownloadAction};
 use main_thread::Reply;
 pub use pages::{shut, waits_before_exit, window_changed, window_in_front, window_moved};
@@ -135,12 +135,6 @@ pub enum PageAction {
     ZoomReset,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
-pub struct SitePermission {
-    permission: Permission,
-    allowed: bool,
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 pub struct Matches {
     at: i32,
@@ -171,15 +165,6 @@ fn ask<T: Send + 'static>(
     Answer::new(async move { answered.recv().await.ok_or_else(|| CLOSED.into()) })
 }
 
-/// The address can come from a chat, where one of another kind would run as a script or start a
-/// program.
-fn page_address(written: &str) -> Option<Url> {
-    let url = Url::parse(written).ok()?;
-    let is_page =
-        matches!(url.scheme(), "http" | "https" | "file") || *url.as_str() == *"about:blank";
-    is_page.then_some(url)
-}
-
 #[tauri::command]
 pub fn browser_open(
     app: AppHandle,
@@ -187,7 +172,7 @@ pub fn browser_open(
     address: String,
     scroll: Option<f64>,
 ) -> Answer<()> {
-    let Some(url) = page_address(&address) else {
+    let Some(url) = address::of_page(&address) else {
         return Answer::new(async move { Err(format!("{address} is not the address of a page.")) });
     };
     let opened = ask(&app, move |pages, reply| {
@@ -291,16 +276,9 @@ pub fn browser_answer(app: AppHandle, ask: u64, allow: bool) {
     pages::with(&app, move |pages| pages.answer(ask, allow));
 }
 
-/// Another way to write the same site is one to WebView2 too.
-fn web_site(site: &str) -> Result<String, String> {
-    asks::site(site)
-        .filter(|site| site.starts_with("http"))
-        .ok_or_else(|| format!("{site} is not a site."))
-}
-
 #[tauri::command]
 pub fn browser_permissions(app: AppHandle, site: String) -> Answer<Vec<SitePermission>> {
-    match web_site(&site) {
+    match asks::web_site(&site) {
         Ok(site) => ask(&app, move |pages, reply| pages.permissions(site, reply)),
         Err(why) => Answer::new(async { Err(why) }),
     }
@@ -313,7 +291,7 @@ pub fn browser_set_permission(
     permission: Permission,
     allowed: Option<bool>,
 ) -> Answer<()> {
-    let site = match web_site(&site) {
+    let site = match asks::web_site(&site) {
         Ok(site) => site,
         Err(why) => return Answer::new(async { Err(why) }),
     };
@@ -346,34 +324,4 @@ pub fn browser_forget_downloads(app: AppHandle) -> Answer<()> {
 /// Once the window this one replaced has ended, its paused downloads are this one's.
 pub fn predecessor_gone(app: &AppHandle) {
     pages::with(app, pages::Pages::tell_left);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_address_opens_as_it_was_written_in_a_chat() {
-        for written in ["https:ex.com", r"https:\\ex.com", "HtTpS://ex.com"] {
-            let url = page_address(written).unwrap();
-            assert_eq!(url.as_str(), "https://ex.com/", "{written}");
-        }
-        for other in [
-            "javascript:alert(1)",
-            "vscode:x",
-            "data:text/html,x",
-            "ex.com",
-        ] {
-            assert_eq!(page_address(other), None, "{other}");
-        }
-    }
-
-    #[test]
-    fn a_local_page_opens_by_the_address_it_was_given() {
-        let folder = tempfile::tempdir().unwrap();
-        let name = "a b #1 100% é.html";
-        std::fs::write(folder.path().join(name), "x").unwrap();
-        let given = String::from(address::local_page(folder.path(), name).unwrap());
-        assert_eq!(page_address(&given).unwrap().as_str(), given);
-    }
 }

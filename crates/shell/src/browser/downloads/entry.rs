@@ -21,7 +21,7 @@ pub enum Engine {
     Fast(Box<dyn Fast>),
     /// Its files wait in the folder, and nothing works on them.
     Left,
-    /// WebView2 is done with the file, which moves to its name. True once somebody held it for so
+    /// The browser is done with the file, which moves to its name. True once somebody held it for so
     /// long that it can wait for the next start as well.
     Moving(bool),
     Over,
@@ -29,7 +29,7 @@ pub enum Engine {
 
 pub struct Entry {
     pub page: String,
-    /// The page whose window WebView2 downloads it for.
+    /// The page whose window the browser downloads it for.
     pub host: String,
     pub url: String,
     /// Where the fast downloader could ask for it, the best first.
@@ -38,7 +38,7 @@ pub struct Entry {
     pub from: Option<String>,
     pub is_top: bool,
     pub path: PathBuf,
-    /// The folder WebView2 writes it in.
+    /// The folder the browser writes it in.
     pub work: PathBuf,
     pub engine: Engine,
     /// Reports of any other try are old.
@@ -46,15 +46,15 @@ pub struct Entry {
     pub state: Shown,
     pub received: u64,
     pub total: Option<u64>,
-    /// What WebView2 had when the other took over, so that the interface sees no step back.
+    /// What the browser had when the other took over, so that the interface sees no step back.
     pub had: u64,
     /// What the fast one said last.
     pub fast: u64,
     pub seen: VecDeque<(Instant, u64)>,
     pub told: Option<Instant>,
-    /// When WebView2's first bytes came, and how many, to know its speed without the fast one.
+    /// When the browser's first bytes came, and how many, to know its speed without the fast one.
     pub first: Option<(Instant, u64)>,
-    /// A trial showed that WebView2's is the better one.
+    /// A trial showed that the browser's is the better one.
     pub tried: bool,
     pub held: Held,
 }
@@ -94,7 +94,7 @@ impl Entry {
         is_new.then(|| Next::NoteTotal(self.work.clone(), total))
     }
 
-    /// WebView2 has nothing more to fetch: it checks the file, or waits for the owner.
+    /// The browser has nothing more to fetch: it checks the file, or waits for the owner.
     pub fn has_every_byte(&self) -> bool {
         let (Engine::Browser(own, _), Some(total)) = (&self.engine, self.total) else {
             return false;

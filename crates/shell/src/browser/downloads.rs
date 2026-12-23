@@ -1,10 +1,12 @@
-//! The downloads, and which of two downloaders has each: WebView2's own, or Feresa's once it has
+//! The downloads, and which of two downloaders has each: the browser's own, or Feresa's once it has
 //! proved itself beside it. Whoever has it, the interface sees one download under one id.
 
+pub mod desk;
 mod entry;
 mod held;
 pub mod kept;
 pub mod names;
+pub mod steps;
 mod trial;
 pub mod work;
 
@@ -64,7 +66,7 @@ pub enum DownloadAction {
     Show,
 }
 
-/// WebView2's download.
+/// The browser's own download.
 pub trait Browsers {
     fn pause(&self);
     /// False when it cannot go on.
@@ -100,7 +102,7 @@ impl Fast for Fetch {
     }
 }
 
-/// What stopped WebView2's download.
+/// What stopped the browser's own download.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Cause {
     /// The server or the way to it. Another try may do better.
@@ -117,7 +119,7 @@ pub enum BrowserState {
     Finished,
     /// It can go on when the owner resumes it.
     Interrupted(Cause, String),
-    /// By the owner in WebView2's own window, or by Feresa itself.
+    /// By the owner in the browser's own window, or by Feresa itself.
     Cancelled,
     Failed(Cause, String),
 }
@@ -127,7 +129,7 @@ pub enum BrowserState {
 pub enum Next {
     Tell(Download),
     Say(String),
-    /// Moves WebView2's finished file, after a moment if somebody held it just now.
+    /// Moves the browser's finished file, after a moment if somebody held it just now.
     Move {
         id: String,
         work: PathBuf,
@@ -136,19 +138,19 @@ pub enum Next {
     },
     /// The size of the one in this folder is known now.
     NoteTotal(PathBuf, u64),
-    /// WebView2 told no size, and no more bytes come.
+    /// The browser told no size, and no more bytes come.
     LookWhetherWhole {
         id: String,
         work: PathBuf,
         path: PathBuf,
     },
-    /// The one in this folder is whole, but still WebView2's.
+    /// The one in this folder is whole, but still the browser's.
     KeepWhole {
         id: String,
         work: PathBuf,
         path: PathBuf,
     },
-    /// WebView2 needs its folder no more.
+    /// The browser needs its folder no more.
     Clear(PathBuf),
     /// A second copy of a finished file.
     Remove(PathBuf),
@@ -288,7 +290,7 @@ impl Downloads {
         wants.then(|| entry.path.clone())
     }
 
-    /// Lets the fast one run beside WebView2's until it is clear which is over first.
+    /// Lets the fast one run beside the browser's until it is clear which is over first.
     pub fn try_fast(&mut self, id: &str, run: u64, fast: Box<dyn Fast>) {
         let wanted = self.wants_fast(id, run).is_some();
         match self.all.get_mut(id) {
@@ -383,7 +385,7 @@ impl Downloads {
                 self.end_trial(id);
                 self.move_into_place(id, false);
             }
-            // The one on trial has every chance WebView2's had, and may do better.
+            // The one on trial has every chance the browser's had, and may do better.
             BrowserState::Interrupted(Connection, _) | BrowserState::Failed(Connection, _)
                 if can_take_over =>
             {
@@ -429,7 +431,7 @@ impl Downloads {
         self.fail(id, why);
     }
 
-    /// Leaves the download with WebView2. Whatever else comes from the fast one is old.
+    /// Leaves the download with the browser. Whatever else comes from the fast one is old.
     fn end_trial(&mut self, id: &str) {
         if let Some(entry) = self.all.get_mut(id) {
             entry.run += 1;
@@ -454,7 +456,7 @@ impl Downloads {
         }
     }
 
-    /// WebView2's file is at its name, or could not be moved there yet.
+    /// The browser's file is at its name, or could not be moved there yet.
     pub fn moved(&mut self, id: &str, to: Result<PathBuf, NotMoved>) {
         let Some(entry) = self.all.get_mut(id) else {
             return;
@@ -526,7 +528,7 @@ impl Downloads {
             }
             return;
         }
-        let is_webview2s = entry.has_every_byte();
+        let is_browsers_own = entry.has_every_byte();
         let refusal = entry.refusal();
         if let Engine::Browser(_, Some(trial)) = &mut entry.engine {
             trial.received = progress.received;
@@ -539,7 +541,7 @@ impl Downloads {
                         return;
                     }
                 }
-                State::Done(path) if is_webview2s || refusal.is_some() => {
+                State::Done(path) if is_browsers_own || refusal.is_some() => {
                     self.next.push(Next::Remove(path.clone()));
                     return match refusal {
                         Some(why) => self.refuse(id, &why),
@@ -556,7 +558,7 @@ impl Downloads {
         if let Engine::Fast(fast) = &entry.engine
             && entry.path != fast.target()
         {
-            // It had not taken its name yet when it took over from a WebView2 that failed.
+            // It had not taken its name yet when it took over from a browser's that failed.
             entry.path = fast.target();
             let known = entry.known(id, false);
             self.next.push(Next::Record(Change::Keep(known)));
@@ -724,7 +726,7 @@ impl Downloads {
         self.next.push(Next::Record(Change::ForgetEnded(open)));
     }
 
-    /// WebView2 says nothing more about any of its downloads.
+    /// The browser says nothing more about any of its downloads.
     pub fn browser_died(&mut self) {
         const WHY: &str = "The browser stopped.";
         let ids: Vec<String> = self.all.keys().cloned().collect();
@@ -897,7 +899,7 @@ impl Downloads {
         all.any(|it| it.is_unfinished() && it.is_browsers())
     }
 
-    /// WebView2's own end with the browser, and the fast ones ask it for cookies.
+    /// The browser's own end with it, and the fast ones ask it for cookies.
     pub fn needs_browser(&self) -> bool {
         let mut all = self.all.values().filter(|it| it.is_unfinished());
         all.any(|it| it.is_browsers() || it.state == Shown::Running)

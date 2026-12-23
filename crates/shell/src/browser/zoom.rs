@@ -1,4 +1,4 @@
-//! Each site's zoom. WebView2 forgets what the owner set at the page's next load.
+//! Each site's zoom, which a browser may forget at the page's next load.
 
 use std::collections::HashMap;
 use std::fs;
@@ -7,7 +7,7 @@ use std::path::Path;
 
 use url::Url;
 
-/// The steps WebView2's own keys take.
+/// The steps Chromium's own keys take.
 const STEPS: [f64; 17] = [
     0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0,
 ];

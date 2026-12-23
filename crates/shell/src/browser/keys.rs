@@ -1,21 +1,29 @@
 /// The `KeyboardEvent.code` of a key that is Feresa's while a page has the keyboard. Goes by the
 /// key's place, as the interface's own shortcuts do.
 pub fn feresas(scan_code: u32, ctrl: bool, shift: bool, alt: bool) -> Option<&'static str> {
-    if !ctrl || alt {
-        return None;
-    }
-    let code = match (scan_code, shift) {
-        (0x14, false) => "KeyT",
-        (0x11, false) => "KeyW",
-        (0x26, false) => "KeyL",
-        (0x21, false) => "KeyF",
-        (0x31, false) => "KeyN",
-        (0x30, _) => "KeyB",
-        (0x0f, _) => "Tab",
-        (0x29, false) => "Backquote",
+    let code = match scan_code {
+        0x14 => "KeyT",
+        0x11 => "KeyW",
+        0x26 => "KeyL",
+        0x21 => "KeyF",
+        0x31 => "KeyN",
+        0x30 => "KeyB",
+        0x0f => "Tab",
+        0x29 => "Backquote",
         _ => return None,
     };
-    Some(code)
+    is_feresas(code, ctrl, shift, alt).then_some(code)
+}
+
+/// The same by the key's `KeyboardEvent.code`.
+pub fn is_feresas(code: &str, ctrl: bool, shift: bool, alt: bool) -> bool {
+    // Alt Gr is Ctrl and Alt together, and types a character.
+    ctrl && !alt
+        && match code {
+            "KeyT" | "KeyW" | "KeyL" | "KeyF" | "KeyN" | "Backquote" => !shift,
+            "KeyB" | "Tab" => true,
+            _ => false,
+        }
 }
 
 #[cfg(test)]
