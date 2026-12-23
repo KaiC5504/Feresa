@@ -60,6 +60,9 @@ let firstHelper;
 const leftoverGone = (file) =>
   !existsSync(join(install, file)) || (file === "feresa-helper.old.exe" && firstHelper !== undefined && running(firstHelper));
 
+/** Shows in the list of every window after the first one, which starts with nothing. */
+const PROJECT = "Harbor";
+
 let browser;
 
 /** Quits this run's Feresa, stages a build and starts Feresa again with it waiting. */
@@ -78,7 +81,7 @@ async function startWithStaged(window, change) {
 async function nextWindow(old) {
   await until("the old window to exit", 30_000, async () => !running(old));
   leave(browser);
-  const attached = await attach(layout);
+  const attached = await attach(layout, PROJECT);
   browser = attached.browser;
   const next = windowOf(layout);
   started.add(next.pid);
@@ -112,7 +115,7 @@ async function deleteSession(page) {
 
 /** Two pages opened from a chat, the first with a word typed in it and not sent. */
 async function openPages(page) {
-  const project = join(layout.scratch, "project");
+  const project = join(layout.scratch, PROJECT);
   mkdirSync(project);
   const core = await Core.open(layout);
   await core.request("project.add", { path: project });
@@ -124,7 +127,7 @@ async function openPages(page) {
   for (const [link, title] of [["one page", "first"], ["another", "second"]]) {
     await page.getByRole("tab").first().click();
     await page.locator(".assistant a", { hasText: link }).click();
-    await page.getByRole("tab", { name: title, selected: true }).waitFor();
+    await page.getByRole("tab", { name: title, exact: true, selected: true }).waitFor();
     if (title === "first") await inTheField(page, (keyboard) => keyboard.type("half done"));
   }
   await page.getByRole("tab").first().click();
@@ -170,7 +173,7 @@ try {
   });
   if (offered) throw new Error("a window-only update showed Update ready instead of putting itself in");
   leave(browser);
-  ({ browser, page } = await attach(layout));
+  ({ browser, page } = await attach(layout, PROJECT));
   const second = windowOf(layout);
   started.add(second.pid);
   await page.getByRole("status").getByText("Updated, nothing was stopped", { exact: true }).waitFor({ timeout: 10_000 });
@@ -218,7 +221,7 @@ try {
   const snapshots = existsSync(backupDir) ? readdirSync(backupDir).filter((f) => /^feresa-\d{8}-\d{6}Z\.db$/.test(f)) : [];
   if (snapshots.length === 0) throw new Error("the core update made no backup of the data");
   leave(browser);
-  ({ browser, page } = await attach(layout));
+  ({ browser, page } = await attach(layout, PROJECT));
   const third = windowOf(layout);
   started.add(third.pid);
   const secondCore = coreFile(layout).pid;
@@ -241,7 +244,7 @@ try {
 
     // 4. The core too, staged before the start.
     const both = await startWithStaged(fourth, { desktop: true, core: true });
-    ({ browser, page } = await attach(layout));
+    ({ browser, page } = await attach(layout, PROJECT));
     const [before, helper] = [coreFile(layout).pid, helperFile(layout).pid];
     started.add(before);
     started.add(helper);
