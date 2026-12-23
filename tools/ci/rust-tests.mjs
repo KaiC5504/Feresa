@@ -76,10 +76,17 @@ const tests = mine.filter((t) => t.test).flatMap((t) => {
   return [];
 });
 console.log(`rust-tests: ${name} built ${tests.length} test programs in ${seconds(started)}`);
-if (buildOnly) process.exit(0);
 
+const documented = new Set(mine.filter((t) => t.doctest).map((t) => t.pkg));
 const logs = mkdtempSync(path.join(tmpdir(), "rust-tests-"));
 const env = { ...process.env, CARGO: process.env.CARGO ?? "cargo" };
+if (buildOnly) {
+  // Cargo can't build doctests without running them, and builds some dependencies again for them.
+  // Those must be in the cache too: trim.mjs leaves no code to build them from later.
+  const ok = !documented.size || (await runDoctests()).ok;
+  rmSync(logs, { recursive: true, force: true });
+  process.exit(ok ? 0 : 1);
+}
 if (shard.fakeClaude) {
   env.FERESA_TEST_FAKE_CLAUDE = built.find((b) => !b.test && b.name === FAKE_CLAUDE.bin).exe;
 }
@@ -91,11 +98,10 @@ console.log(`rust-tests: priority ${given}, now ${getPriority()}`);
 // The first start of a new program can take many seconds on a runner, longer than some tests wait.
 if (shard.fakeClaude) execFileSync(env.FERESA_TEST_FAKE_CLAUDE, ["--version"]);
 const running = Date.now();
-const documented = [...new Set(mine.filter((t) => t.doctest).map((t) => t.pkg))];
 const alone = (t) => ALONE.includes(`${t.pkg}:${t.name}`);
 const jobs = [
   ...tests.filter((t) => !alone(t)).map((t) => () => runTest(t)),
-  ...(documented.length ? [() => runDoctests(documented)] : []),
+  ...(documented.size ? [runDoctests] : []),
 ];
 // Most of a test's time is spent waiting for the programs it starts, so whole test programs
 // side by side keep the runner's four cores busy.
@@ -214,9 +220,10 @@ function partOf(test) {
   return share;
 }
 
-/** All at once: packages asked for one by one can need their dependencies built another way. */
-function runDoctests(names) {
-  return run(`${names.join(", ")} doctests`, "cargo", ["test", "--locked", "--doc", ...config(), ...names.flatMap((n) => ["-p", n])], process.cwd(), env, names.length);
+/** Names every package of the shard, as the build does: with fewer, cargo builds most dependencies again. */
+function runDoctests() {
+  const names = [...new Set(mine.map((t) => t.pkg))];
+  return run(`${[...documented].join(", ")} doctests`, "cargo", ["test", "--locked", "--doc", ...config(), ...names.flatMap((n) => ["-p", n])], process.cwd(), env, documented.size);
 }
 
 /** Output goes to a file: a pipe stays open for as long as any program a test left behind. */

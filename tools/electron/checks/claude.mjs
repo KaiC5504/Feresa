@@ -25,6 +25,8 @@ export default async function check(says) {
       await picturesAndScripts(page);
       says("pictures, a field in another site's frame, scripts without cookies, the log");
       says(await preview(page));
+      await hangs(page);
+      says("Claude's reload brings back a page that hangs");
       await keysAndHistory(page);
       await leavesNothing(page);
       says("keys, history, waiting, scrolling; sent away it stops at once");
@@ -153,6 +155,13 @@ async function preview(page) {
   if (came < 8 || came > 20) fail(`${came} pictures in 4 seconds`);
   await page.run("clearInterval(moving)");
   return `the preview gets ${came} pictures of ${sides.join("x")} in 4 seconds of a page out of view`;
+}
+
+async function hangs(page) {
+  await page.run("setTimeout(() => { for (;;); }, 100); 1");
+  await sleep(500);
+  has(await page.act("reload"), "Reloaded it.", "# Shop");
+  same("the page answers again", await page.run("1 + 1"), 2);
 }
 
 async function keysAndHistory(page) {

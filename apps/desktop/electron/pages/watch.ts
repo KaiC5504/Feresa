@@ -11,7 +11,7 @@ export type Watched = {
   took: boolean;
 };
 
-const WORLD = "feresa";
+export const WORLD = "feresa";
 
 /**
  * Electron says "denied" of whatever the owner has not decided yet, and a site that reads that never asks. One he
@@ -111,7 +111,7 @@ export async function look(cdp: Cdp): Promise<Watched | undefined> {
 type Branch = { frame: { id: string }; childFrames?: Branch[] };
 
 /** The value in every frame of one process, the top one's first. */
-async function inFrames(cdp: Cdp, session: string | undefined, script: string): Promise<(Watched | undefined)[]> {
+export async function inFrames(cdp: Cdp, session: string | undefined, script: string): Promise<(Watched | undefined)[]> {
   const { frameTree } = await cdp.send<{ frameTree: Branch }>("Page.getFrameTree", {}, session);
   const ids = (branch: Branch): string[] => [branch.frame.id, ...(branch.childFrames ?? []).flatMap(ids)];
   return Promise.all(ids(frameTree).map((frame) => runIn<Watched>(cdp, session, frame, script).catch(() => undefined)));
