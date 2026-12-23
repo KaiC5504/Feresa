@@ -36,6 +36,10 @@ impl BrowserUse {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    pub(crate) fn has_window(&self) -> bool {
+        !self.state().windows.is_empty()
+    }
+
     pub(crate) fn serve(&self, window: Conn) {
         let mut state = self.state();
         state.windows.retain(|known| known.id() != window.id());

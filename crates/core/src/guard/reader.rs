@@ -1,13 +1,14 @@
-//! Follows a command line through its folders, variables and pipelines to what it would delete.
+//! Follows a command line through its folders, variables and pipelines to what it would delete or open.
 
 use std::collections::HashMap;
 
+use super::instead::OPENERS;
 use super::{Folder, Protected, Whose, parts, refusal};
 use crate::commands::{Command, Shell, Word, is_shell, program, split, worktree_added};
 use crate::worktrees::path_key;
 
 /// Stands for text the command does not say, such as a variable set elsewhere.
-const UNKNOWN: char = '\0';
+pub(super) const UNKNOWN: char = '\0';
 /// A command in a command in a command is read this deep.
 const NESTED: usize = 4;
 /// The values read from one word with several variables in it.
@@ -19,8 +20,8 @@ fn slashes(path: &str) -> String {
 
 #[derive(Clone)]
 pub(super) struct Reader<'a> {
-    protected: &'a Protected,
-    shell: Shell,
+    pub(super) protected: &'a Protected,
+    pub(super) shell: Shell,
     /// The folder of the shell and of each subshell around the command, the innermost last.
     cwds: Vec<String>,
     /// Those subshells.
@@ -264,6 +265,8 @@ impl<'a> Reader<'a> {
                 None
             }
             "git" => self.git(rest, fed),
+            "gh" => self.gh(rest),
+            _ if OPENERS.contains(&program) => self.opens_page(program, rest, fed),
             "cmd" => {
                 let at = rest
                     .iter()
@@ -488,7 +491,7 @@ impl<'a> Reader<'a> {
     }
 
     /// What the words can be once their variables are filled in.
-    fn values(&self, words: &[Word], fed: &[String]) -> Vec<String> {
+    pub(super) fn values(&self, words: &[Word], fed: &[String]) -> Vec<String> {
         let mut values = Vec::new();
         for word in words {
             if word.text == "{}" && !fed.is_empty() {

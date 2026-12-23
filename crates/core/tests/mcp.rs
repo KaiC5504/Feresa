@@ -33,9 +33,11 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use crate::tools::Server;
 
 const TIMEOUT: Duration = Duration::from_secs(20);
-const INSTRUCTIONS: &str = "When the owner asks for GitHub issues to be written, draft each one with draft_issue; it shows as a card they can edit. Post with post_issue only when they ask. Never use gh to create issues. When the owner asks which issues can be worked on together, call propose_issue_batch once per batch; each shows as a card they start one session and worktree from. When the work a session was started for is finished, or the owner asks whether it can be removed, call finish_session. When Feresa stopped you from deleting a folder the owner wants gone, call ask_to_delete. When the owner asks to move this session to another device, call move_session. For web pages and dev servers use the browser_ tools: Feresa's own browser, which the owner watches. It holds the owner's sign-ins; use a signed-in site only as far as the task needs, and never look for cookies, tokens or passwords.";
+const INSTRUCTIONS: &str = include_str!("../src/guides/instructions.md");
+/// Claude Code cuts a server's instructions off after this many characters.
+const INSTRUCTIONS_KEPT: usize = 2048;
 const MOVE_LINE: &str =
-    "When the owner asks to move this session to another device, call move_session.";
+    "- Moving this session to another device: move_session, only when the owner asks.\n";
 
 async fn start_in(dir: &Path, config: impl FnOnce(&mut CoreConfig)) -> RunningCore {
     let mut core_config = CoreConfig::new(dir.to_path_buf(), true);
@@ -83,12 +85,17 @@ async fn initialize_lists_the_tools_with_instructions() {
     assert_eq!(result["serverInfo"]["name"], "feresa");
     let instructions = result["instructions"].as_str().unwrap();
     let elsewhere = instructions.strip_prefix(INSTRUCTIONS).unwrap();
-    assert!(elsewhere.starts_with(" When the owner names another device for heavy builds"));
+    assert!(elsewhere.starts_with("\nWhen the owner names another device for heavy builds"));
     assert!(
         elsewhere.contains("feresa-core.exe on <device> --data-dir "),
         "{elsewhere}"
     );
     assert!(INSTRUCTIONS.contains(MOVE_LINE));
+    assert!(
+        instructions.len() <= INSTRUCTIONS_KEPT,
+        "{}",
+        instructions.len()
+    );
     assert!(result["capabilities"]["tools"].is_object(), "{reply}");
 
     let reply = server.request("tools/list", json!({})).await;
@@ -109,9 +116,14 @@ async fn initialize_lists_the_tools_with_instructions() {
             "browser_act",
             "browser_screenshot",
             "browser_script",
-            "browser_log"
+            "browser_log",
+            "guide"
         ]
     );
+    for name in names.iter().filter(|name| !name.starts_with("browser_")) {
+        let told = INSTRUCTIONS.contains(name) || *name == "update_draft_issue";
+        assert!(told, "the instructions never say when to use {name}");
+    }
     let required = |tool: &Value| -> Vec<String> {
         serde_json::from_value(tool["inputSchema"]["required"].clone()).unwrap()
     };
@@ -127,11 +139,11 @@ async fn initialize_lists_the_tools_with_instructions() {
         assert!(!tool["description"].as_str().unwrap().is_empty());
         assert_eq!(tool["inputSchema"]["type"], "object");
     }
-    let line = INSTRUCTIONS.split_once(MOVE_LINE).unwrap().1.len();
+    let line = INSTRUCTIONS.len();
     let whole: usize = tools[7..].iter().map(|tool| tool.to_string().len()).sum();
     let deferred: usize = names[7..].iter().map(|name| name.len() + 13).sum();
     println!(
-        "tokens of the browser's tools: {} whole, {} deferred",
+        "tokens of the instructions, the browser's tools and the guide: {} whole, {} deferred",
         (whole + line).div_ceil(4),
         (deferred + line).div_ceil(4)
     );
@@ -158,7 +170,7 @@ async fn initialize_lists_the_tools_with_instructions() {
     assert_eq!(garbled["id"], Value::Null);
     // Still answering after the bad line.
     let again = server.request("tools/list", json!({})).await;
-    assert_eq!(again["result"]["tools"].as_array().unwrap().len(), 13);
+    assert_eq!(again["result"]["tools"].as_array().unwrap().len(), 14);
 }
 
 #[tokio::test]
@@ -267,6 +279,32 @@ async fn ask_to_delete_shows_the_owner_a_folder_and_deletes_nothing() {
     assert!(text.contains("Only the owner's click"), "{text}");
     assert!(owners.exists() && plain.exists());
     running.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn a_guide_is_read_by_its_topic_and_names_only_real_tools() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = Server::start(dir.path(), &ThreadId("t-1".into()));
+    server.initialize().await;
+    let reply = server.request("tools/list", json!({})).await;
+    let tools = reply["result"]["tools"].as_array().unwrap();
+    let names: Vec<_> = tools.iter().filter_map(|it| it["name"].as_str()).collect();
+    let topics = &tools.last().unwrap()["inputSchema"]["properties"]["topic"]["enum"];
+    let topics: Vec<String> = serde_json::from_value(topics.clone()).unwrap();
+    assert_eq!(topics, ["browser", "issues", "finish"]);
+    for topic in topics {
+        let (text, is_error) = server.call_tool("guide", json!({"topic": topic})).await;
+        assert!(!is_error && text.starts_with("# "), "{text}");
+        let words = text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'));
+        for word in words.filter(|word| word.contains('_')) {
+            assert!(names.contains(&word), "{topic} names {word}");
+        }
+    }
+    let (text, is_error) = server.call_tool("guide", json!({"topic": "x"})).await;
+    assert!(
+        is_error && text.contains("browser, issues, finish"),
+        "{text}"
+    );
 }
 
 #[tokio::test]

@@ -1,9 +1,9 @@
 //! Feresa's MCP server, which each Claude chat starts as `feresa-core mcp --data-dir <dir>
 //! --thread <id>`: MCP's stdio transport (one JSON-RPC 2.0 message per line) spoken by hand, with
 //! three tools for draft issues, one that proposes issues to work on together, one that finishes
-//! the session, one that moves it to another device and six for the window's web pages. Each call to the core reads `core.json`
-//! and opens a connection of its own, so the server outlives a core restart. Stdout carries
-//! nothing but JSON-RPC.
+//! the session, one that moves it to another device, six for the window's web pages and one that
+//! reads a longer guide. Each call to the core reads `core.json` and opens a connection of its own,
+//! so the server outlives a core restart. Stdout carries nothing but JSON-RPC.
 
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -31,7 +31,12 @@ use crate::runs::cli::spelled;
 
 /// How this server names itself to the core.
 pub(crate) const HELLO_CLIENT: &str = "feresa-mcp";
-const INSTRUCTIONS: &str = "When the owner asks for GitHub issues to be written, draft each one with draft_issue; it shows as a card they can edit. Post with post_issue only when they ask. Never use gh to create issues. When the owner asks which issues can be worked on together, call propose_issue_batch once per batch; each shows as a card they start one session and worktree from. When the work a session was started for is finished, or the owner asks whether it can be removed, call finish_session. When Feresa stopped you from deleting a folder the owner wants gone, call ask_to_delete. When the owner asks to move this session to another device, call move_session. For web pages and dev servers use the browser_ tools: Feresa's own browser, which the owner watches. It holds the owner's sign-ins; use a signed-in site only as far as the task needs, and never look for cookies, tokens or passwords.";
+const INSTRUCTIONS: &str = include_str!("guides/instructions.md");
+const GUIDES: [(&str, &str); 3] = [
+    ("browser", include_str!("guides/browser.md")),
+    ("issues", include_str!("guides/issues.md")),
+    ("finish", include_str!("guides/finish.md")),
+];
 const BATCH_SHOWN: &str = "Shown to the owner as a card in this chat. They can untick issues and start one session and worktree for the rest, or a session each. Nothing has started yet.";
 const NO_ANSWER: &str = "Feresa did not answer in time.";
 const MOVE_ACCEPTED: &str = "The move starts when this turn ends. End your turn now.";
@@ -133,6 +138,7 @@ impl Server {
             "finish_session" => self.finish(arguments),
             "ask_to_delete" => self.ask_to_delete(arguments),
             "move_session" => self.move_session(arguments),
+            "guide" => guide(arguments),
             _ => return Err((INVALID_PARAMS, format!("Unknown tool {name}."))),
         };
         Ok(match answer {
@@ -378,6 +384,11 @@ struct FinishArgs {
 }
 
 #[derive(Deserialize)]
+struct GuideArgs {
+    topic: String,
+}
+
+#[derive(Deserialize)]
 struct MoveArgs {
     device: Option<String>,
     running: Option<MoveRunning>,
@@ -458,6 +469,15 @@ fn propose_batch(arguments: Value) -> Result<String, String> {
     Ok(BATCH_SHOWN.into())
 }
 
+fn guide(arguments: Value) -> Result<String, String> {
+    let args: GuideArgs = parse("guide", arguments)?;
+    let guide = GUIDES.iter().find(|(topic, _)| *topic == args.topic);
+    guide.map(|(_, text)| (*text).into()).ok_or_else(|| {
+        let topics: Vec<_> = GUIDES.iter().map(|(topic, _)| *topic).collect();
+        format!("There is no such guide. Topics: {}.", topics.join(", "))
+    })
+}
+
 fn parse<T: DeserializeOwned>(tool: &str, arguments: Value) -> Result<T, String> {
     serde_json::from_value(arguments).map_err(|err| format!("Wrong arguments for {tool}: {err}."))
 }
@@ -468,7 +488,7 @@ fn error_reply(id: Value, (code, message): Failure) -> Value {
 
 fn initialized(params: &Value, data_dir: &Path) -> Value {
     let elsewhere = spelled(data_dir, "<device>").map(|run| {
-        format!(" When the owner names another device for heavy builds or tests of this session, run them in Bash as `{run} '<command>'`.")
+        format!("\nWhen the owner names another device for heavy builds or tests of this session, run them in Bash as `{run} '<command>'`.")
     });
     let elsewhere = elsewhere.unwrap_or_default();
     let version = params["protocolVersion"].as_str().unwrap_or(LATEST_VERSION);
@@ -488,6 +508,7 @@ fn tools() -> Value {
         "type": "string",
         "description": "The draft's id, as draft_issue answered it (d-…).",
     });
+    let topics = GUIDES.map(|(topic, _)| topic);
     let page = json!({"type": "string", "description": "A page's id; default the last one used."});
     let paged = |name: &str, description: &str| {
         json!({
@@ -503,7 +524,7 @@ fn tools() -> Value {
     json!([
         {
             "name": "draft_issue",
-            "description": "Draft a GitHub issue for this chat's project. It shows in the chat as a card the owner can edit, post or discard. Nothing reaches GitHub.",
+            "description": "Draft a GitHub issue for this chat's project, instead of creating it with gh. It shows in the chat as a card the owner can edit, post or discard. Nothing reaches GitHub.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -612,7 +633,7 @@ fn tools() -> Value {
         },
         {
             "name": "browser_open",
-            "description": "Open a web address, dev server or local HTML file in a new tab of Feresa's browser, or in page. Answers with the page's id and content, with refs like e12 on what can be used.",
+            "description": "Open a web address, dev server or local HTML file in a new tab of Feresa's browser, or in page. For every page you open, test, or show the owner. Answers with the page's id and content, with refs like e12 on what can be used.",
             "inputSchema": {
                 "type": "object",
                 "properties": {"url": {"type": "string"}, "page": page},
@@ -665,6 +686,16 @@ fn tools() -> Value {
             },
         },
         paged("browser_log", "A page's console messages and network requests."),
+        {
+            "name": "guide",
+            "description": "How to do longer work with Feresa's tools well. browser: using, testing and showing pages. issues: writing GitHub issues. finish: ending the session and cleaning up. Read a topic once before work of several steps, not for a single one.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"topic": {"type": "string", "enum": topics}},
+                "required": ["topic"],
+                "additionalProperties": false,
+            },
+        },
     ])
 }
 

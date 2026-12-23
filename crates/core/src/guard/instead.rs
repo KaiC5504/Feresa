@@ -1,0 +1,335 @@
+//! Commands Feresa has a tool of its own for, which the owner sees at work.
+
+use super::reader::{Reader, UNKNOWN};
+use crate::commands::{Shell, Word};
+
+const PAGE: &str = "Feresa stopped this: it opens the page outside Feresa. Use browser_open, and leave the page open if it is for the owner to see. If the owner asked for another browser, name that browser in the command.";
+const GH_PAGE: &str = "Feresa stopped this: it opens the page outside Feresa. Get the address without opening it (`--json url`, or `gh browse -n`) and use browser_open.";
+const ISSUE: &str = "Feresa stopped this: it posts the issue before the owner has seen it. Use draft_issue, then post_issue when they ask. For another repository, name it with -R owner/repo once the owner has agreed to the text.";
+
+/// What the session has a tool for right now.
+#[derive(Default)]
+pub(super) struct Instead {
+    /// A window with Feresa's browser is open.
+    pub browser: bool,
+    /// The project's own repository, as `owner/repo`.
+    pub repo: Option<String>,
+}
+
+/// Programs that hand a page to the default browser.
+pub(super) const OPENERS: [&str; 9] = [
+    "start",
+    "start-process",
+    "saps",
+    "explorer",
+    "invoke-item",
+    "ii",
+    "open",
+    "xdg-open",
+    "wslview",
+];
+/// `Start-Process`'s options, as far as it needs them spelled, whose value is not what it starts.
+const VALUED: [&str; 7] = ["-a", "-w", "-v", "-c", "-r", "-e", "-u"];
+
+impl Reader<'_> {
+    /// The first thing named is what is opened: a page, or a program with the page after it.
+    pub(super) fn opens_page(
+        &self,
+        program: &str,
+        words: &[Word],
+        fed: &[String],
+    ) -> Option<String> {
+        if !self.protected.instead.browser {
+            return None;
+        }
+        let powershell = matches!(program, "start-process" | "saps")
+            || (program == "start" && self.shell == Shell::PowerShell);
+        let mut words = words.iter();
+        let mut opened = None;
+        while let Some(word) = words.next() {
+            let text = word.text.to_lowercase();
+            if text.starts_with('-') {
+                let valued = VALUED.iter().any(|option| text.starts_with(option));
+                if powershell && valued && !text.starts_with("-wai") {
+                    words.next();
+                } else if program == "open" && matches!(&*text, "-a" | "-b") {
+                    return None;
+                }
+            } else if text.starts_with("/select") {
+                return None;
+            } else if !text.is_empty() && !is_switch(&text) {
+                // The first quoted word of cmd's `start` is the window's title.
+                let title = program == "start" && !powershell && word.quoted && !is_page(&text);
+                if title && words.len() > 0 {
+                    continue;
+                }
+                opened = Some(word);
+                break;
+            }
+        }
+        let Some(word) = opened else {
+            return fed.iter().any(|it| is_page(it)).then(|| PAGE.into());
+        };
+        // As in `$(cygpath -w a.html)`, whose output the text does not tell.
+        let made = word.open && is_page(word.text.trim_end_matches([')', '"', '\'', ' ']));
+        let values = self.values(std::slice::from_ref(word), fed);
+        (made || values.iter().any(|it| is_page(it))).then(|| PAGE.into())
+    }
+
+    pub(super) fn gh(&self, words: &[Word]) -> Option<String> {
+        let texts = self.values(words, &[]);
+        let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+        let (first, rest) = texts.split_first()?;
+        let has = |names: &[&str]| rest.iter().any(|word| names.contains(word));
+        if has(&["-h", "--help"]) {
+            return None;
+        }
+        // Signing in to GitHub is the owner's, in the browser `gh` picks.
+        let opens = match *first {
+            "auth" | "api" => false,
+            "browse" => !has(&["-n", "--no-browser"]),
+            _ => has(&["-w", "--web"]),
+        };
+        if opens {
+            return self.protected.instead.browser.then(|| GH_PAGE.into());
+        }
+        let repo = self.protected.instead.repo.as_deref()?.to_lowercase();
+        let posts = match *first {
+            "issue" => {
+                let own = named_repo(rest)
+                    .is_none_or(|named| named.contains(UNKNOWN) || full_name(named) == repo);
+                own && matches!(subcommand(rest), Some("create" | "new"))
+            }
+            "api" => posts_issue(rest, &repo),
+            _ => false,
+        };
+        posts.then(|| ISSUE.into())
+    }
+}
+
+fn subcommand<'t>(words: &[&'t str]) -> Option<&'t str> {
+    let mut words = words.iter();
+    while let Some(word) = words.next() {
+        if matches!(*word, "-R" | "--repo") {
+            words.next();
+        } else if !word.starts_with('-') {
+            return Some(word);
+        }
+    }
+    None
+}
+
+/// `owner/repo` of any way `gh` lets a repository be named.
+fn full_name(named: &str) -> String {
+    let named = named.to_lowercase();
+    let named = named.trim_end_matches('/').trim_end_matches(".git");
+    let mut parts = named.rsplit(['/', ':']);
+    let repo = parts.next().unwrap_or_default();
+    let owner = parts.next().unwrap_or_default();
+    format!("{owner}/{repo}")
+}
+
+/// `/wait` and the like, which `start` and `explorer` take, and no path of Git Bash.
+fn is_switch(text: &str) -> bool {
+    let name = text.trim_start_matches('/');
+    text.starts_with('/') && !name.contains(['/', '.'])
+}
+
+fn is_page(text: &str) -> bool {
+    let text = text.trim_matches(['"', '\'']).to_lowercase();
+    if text.starts_with("http://") || text.starts_with("https://") {
+        return true;
+    }
+    let path = text.split(['?', '#']).next().unwrap_or_default();
+    path.ends_with(".html") || path.ends_with(".htm")
+}
+
+fn named_repo<'t>(words: &[&'t str]) -> Option<&'t str> {
+    words.iter().enumerate().find_map(|(at, word)| {
+        if matches!(*word, "-R" | "--repo") {
+            return words.get(at + 1).copied();
+        }
+        word.strip_prefix("--repo=")
+            .or_else(|| word.strip_prefix("-R"))
+    })
+}
+
+/// `gh api` posts by itself once it is given a field.
+fn posts_issue(words: &[&str], repo: &str) -> bool {
+    let to_issues = words.iter().any(|word| {
+        let path = word.trim_start_matches('/').to_lowercase();
+        matches!(
+            &*path,
+            "repos/{owner}/{repo}/issues" | "repos/:owner/:repo/issues"
+        ) || path == format!("repos/{repo}/issues")
+    });
+    let method = words.iter().enumerate().find_map(|(at, word)| {
+        if matches!(*word, "-X" | "--method") {
+            return words.get(at + 1).copied();
+        }
+        word.strip_prefix("--method=")
+            .or_else(|| word.strip_prefix("-X"))
+    });
+    let fields = words.iter().any(|word| {
+        ["-f", "-F", "--field", "--raw-field", "--input"]
+            .iter()
+            .any(|field| word.starts_with(field))
+    });
+    to_issues && method.map_or(fields, |method| method.eq_ignore_ascii_case("post"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Protected, judge};
+    use super::*;
+
+    fn told(command: &str, shell: Shell, browser: bool, repo: Option<&str>) -> Option<String> {
+        let protected = Protected {
+            instead: Instead {
+                browser,
+                repo: repo.map(str::to_owned),
+            },
+            ..Protected::default()
+        };
+        judge(command, shell, r"Q:\Repos\app", &protected)
+    }
+
+    #[test]
+    fn a_page_opened_outside_feresa_is_sent_to_its_browser() {
+        for (command, shell) in [
+            (
+                r#"Start-Process "D:\a\docs\ui\sample.html""#,
+                Shell::PowerShell,
+            ),
+            ("Start-Process https://example.com/a?b=1", Shell::PowerShell),
+            (
+                r"Start-Process -WindowStyle Hidden -FilePath .\a.html",
+                Shell::PowerShell,
+            ),
+            (r"$p = 'docs\a.html'; start $p", Shell::PowerShell),
+            (
+                r#"$p = Join-Path $PWD 'a.html'; ii "$p""#,
+                Shell::PowerShell,
+            ),
+            (
+                "npm run build; Invoke-Item dist/index.html",
+                Shell::PowerShell,
+            ),
+            ("explorer.exe http://localhost:5173", Shell::PowerShell),
+            ("start docs/a.html", Shell::Bash),
+            ("explorer \"$(cygpath -w a.html)\"", Shell::Bash),
+            ("start \"\" \"$(cygpath -w \"$PWD/a.html\")\"", Shell::Bash),
+            ("start /d/a/b.htm", Shell::Bash),
+            ("start \"Preview\" http://localhost:3000", Shell::Bash),
+            ("Start-Process -Wait a.html", Shell::PowerShell),
+            (
+                "cmd //c start \"\" \"http://localhost:5173/#x\"",
+                Shell::Bash,
+            ),
+            ("cmd /c \"start a.html\"", Shell::Bash),
+            (
+                "powershell -Command \"Start-Process 'a.html'\"",
+                Shell::Bash,
+            ),
+            (
+                "(npm run dev &) ; sleep 2; open http://localhost:3000",
+                Shell::Bash,
+            ),
+            ("xdg-open a.html#top", Shell::Bash),
+        ] {
+            assert_eq!(
+                told(command, shell, true, None).as_deref(),
+                Some(PAGE),
+                "{command}"
+            );
+            assert_eq!(told(command, shell, false, None), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn a_named_browser_and_what_is_no_page_run() {
+        for (command, shell) in [
+            (r"Start-Process chrome 'D:\a\b.html'", Shell::PowerShell),
+            (
+                r"Start-Process -FilePath msedge.exe -ArgumentList https://a.b",
+                Shell::PowerShell,
+            ),
+            (r"Start-Process notepad a.html", Shell::PowerShell),
+            (
+                r"Start-Process npm -ArgumentList 'run','dev' -WindowStyle Hidden",
+                Shell::PowerShell,
+            ),
+            (r"explorer /select,D:\a\b.html", Shell::PowerShell),
+            (r#"explorer.exe /select, "D:\a\b.html""#, Shell::PowerShell),
+            ("Start-Process -Wait msedge a.html", Shell::PowerShell),
+            ("start chrome a.html", Shell::Bash),
+            (r"explorer D:\a", Shell::PowerShell),
+            ("open -a Safari a.html", Shell::Bash),
+            ("start notes.txt", Shell::Bash),
+            ("curl -s https://example.com | head", Shell::Bash),
+            ("cat a.html; echo 'start a.html'", Shell::Bash),
+            ("cat > a.sh <<'E'\nstart a.html\nE", Shell::Bash),
+            ("npx playwright test", Shell::Bash),
+        ] {
+            assert_eq!(told(command, shell, true, None), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn an_issue_of_the_project_is_drafted_first() {
+        let repo = Some("Owner/App");
+        for command in [
+            "gh issue create --title x --body y",
+            "cd sub && gh issue new -t x -F body.md",
+            "gh issue create -R owner/app -t x",
+            "gh issue -R owner/app create -t x",
+            "gh issue create -R \"$(gh repo view --json nameWithOwner -q .nameWithOwner)\" -t x",
+            "gh api repos/:owner/:repo/issues -f title=x",
+            "gh issue create --repo=https://github.com/owner/app -t x",
+            "gh api repos/owner/app/issues -f title=x",
+            "gh api -X POST /repos/{owner}/{repo}/issues --input a.json",
+        ] {
+            assert_eq!(
+                told(command, Shell::Bash, false, repo).as_deref(),
+                Some(ISSUE),
+                "{command}"
+            );
+            assert_eq!(told(command, Shell::Bash, true, None), None, "{command}");
+        }
+        for command in [
+            "gh issue list",
+            "gh issue comment 5 -b x",
+            "gh issue create -R other/thing -t x",
+            "gh issue create -R other/owner-app -t x",
+            "gh issue create -R notowner/app -t x",
+            "gh issue create --help",
+            "gh api repos/owner/app/issues",
+            "gh api -X GET repos/owner/app/issues -f state=open",
+            "gh api repos/owner/app/issues/5/comments -f body=x",
+            "gh pr create -t x -b y",
+        ] {
+            assert_eq!(told(command, Shell::Bash, true, repo), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn a_github_page_opens_in_feresas_browser() {
+        for command in [
+            "gh pr view 5 --web",
+            "gh issue view 5 -w",
+            "gh browse",
+            "gh issue create --web",
+        ] {
+            let refusal = told(command, Shell::Bash, true, Some("owner/app"));
+            assert_eq!(refusal.as_deref(), Some(GH_PAGE), "{command}");
+            assert_eq!(told(command, Shell::Bash, false, None), None, "{command}");
+        }
+        for command in [
+            "gh auth login --web",
+            "gh browse -n",
+            "gh pr view 5 --json url",
+        ] {
+            assert_eq!(told(command, Shell::Bash, true, None), None, "{command}");
+        }
+    }
+}
