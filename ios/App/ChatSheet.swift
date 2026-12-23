@@ -385,27 +385,21 @@ private struct SettingsSection: View {
     let about: About
     @Environment(Model.self) private var model
 
-    private var efforts: [Choice] { about.models.first { $0.id == about.model }?.efforts ?? [] }
-
     var body: some View {
         SheetSection(title: "How it works", detail: "") {
             if !about.models.isEmpty {
                 PickRow(
                     title: "Model", choices: about.models.map { Choice(id: $0.id, label: $0.label) }, picked: about.model
-                ) { id in
-                    let takes = about.models.first { $0.id == id }?.efforts ?? []
-                    let effort = takes.contains { $0.id == about.effort } ? about.effort : nil
-                    set { try await $0.setModel(threadId: thread, model: id, effort: effort) }
-                }
+                ) { model.pickModel($0, of: about, in: thread) }
             }
-            if !efforts.isEmpty, let now = about.model {
-                PickRow(title: "Effort", choices: efforts, picked: about.effort) { id in
-                    set { try await $0.setModel(threadId: thread, model: now, effort: id) }
+            if !about.efforts.isEmpty {
+                PickRow(title: "Effort", choices: about.efforts, picked: about.effort) {
+                    model.pickEffort($0, of: about, in: thread)
                 }
             }
             if !about.modes.isEmpty {
                 PickRow(title: "Mode", choices: about.modes, picked: about.mode) { id in
-                    set { try await $0.setMode(threadId: thread, mode: id) }
+                    Task { await model.act(thread) { try await $0.setMode(threadId: thread, mode: id) } }
                 }
             }
             if !about.canStop, let trouble = model.chatTrouble[thread] {
@@ -414,8 +408,69 @@ private struct SettingsSection: View {
         }
         .disabled(model.away)
     }
+}
 
-    private func set(_ work: @escaping (Phone) async throws -> Void) { Task { await model.act(thread, work) } }
+private extension About {
+    var efforts: [Choice] { models.first { $0.id == model }?.efforts ?? [] }
+}
+
+private extension Model {
+    func pickModel(_ id: String, of about: About, in thread: String) {
+        let takes = about.models.first { $0.id == id }?.efforts ?? []
+        let effort = takes.contains { $0.id == about.effort } ? about.effort : nil
+        Task { await act(thread) { try await $0.setModel(threadId: thread, model: id, effort: effort) } }
+    }
+
+    func pickEffort(_ id: String, of about: About, in thread: String) {
+        guard let now = about.model else { return }
+        Task { await act(thread) { try await $0.setModel(threadId: thread, model: now, effort: id) } }
+    }
+}
+
+/// The model and its effort, in the message box.
+struct ModelChip: View {
+    let thread: String
+    let about: About
+    @Environment(Model.self) private var model
+
+    var body: some View {
+        if let now = about.models.first(where: { $0.id == about.model }) {
+            Menu {
+                picker("Model", about.models.map { Choice(id: $0.id, label: $0.label) }, picked: about.model) {
+                    model.pickModel($0, of: about, in: thread)
+                }
+                picker("Effort", about.efforts, picked: about.effort) { model.pickEffort($0, of: about, in: thread) }
+            } label: {
+                HStack(spacing: 5) {
+                    Text(now.label).foregroundStyle(Color.text1)
+                    if let effort = about.efforts.first(where: { $0.id == about.effort }) {
+                        Text(effort.label).foregroundStyle(Color.text3)
+                    }
+                }
+                .type(15)
+                .lineLimit(1)
+                .padding(.horizontal, 14)
+                .frame(height: 36)
+                .background(Color.button, in: .capsule)
+                .contentShape(.capsule)
+            }
+            .menuOrder(.fixed)
+            .disabled(model.away)
+            .opacity(model.away ? 0.35 : 1)
+            .accessibilityLabel("Model and effort")
+        }
+    }
+
+    @ViewBuilder private func picker(
+        _ title: String, _ choices: [Choice], picked: String?, pick: @escaping (String) -> Void
+    ) -> some View {
+        if !choices.isEmpty {
+            Picker(title, selection: Binding { picked } set: { if let id = $0, id != picked { pick(id) } }) {
+                ForEach(choices, id: \.id) { Text($0.label).tag(String?.some($0.id)) }
+            }
+            .pickerStyle(.inline)
+        }
+    }
 }
 
 private struct PickRow: View {

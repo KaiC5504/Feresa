@@ -14,6 +14,8 @@ struct ChatScreen: View {
     @State private var nearTop = false
     /// Until the reader scrolls up from there.
     @State private var atEnd = true
+    /// The page also moves by itself, as when the title and the message box take their room.
+    @State private var scrolling = false
     /// How far the reader's place is from the end, which stays right when rows above come or go.
     @State private var toEnd: CGFloat = 0
     @State private var changedAbove = false
@@ -53,6 +55,7 @@ struct ChatScreen: View {
         }
         .defaultScrollAnchor(page == nil ? .top : .bottom)
         .scrollPosition($place)
+        .onScrollPhaseChange { _, now in scrolling = now != .idle }
         .onScrollGeometryChange(for: Seen.self) { Seen($0) } action: { was, now in
             if changedAbove, now.height != was.height {
                 changedAbove = false
@@ -60,21 +63,22 @@ struct ChatScreen: View {
                 let same = max(now.top, now.height - toEnd)
                 if abs(now.offset - same) > 1 {
                     nearTop = false
-                    return place.scrollTo(y: same)
+                    return place.scrollTo(y: same - now.top)
                 }
             }
             toEnd = now.height - now.offset
             if scrolledUp != (now.below > 500) { withAnimation(.pop) { scrolledUp.toggle() } }
             let resized = now.height != was.height || now.room != was.room
-            if atEnd, resized, now.below > 1 {
+            if atEnd, resized || !scrolling, now.below > 1 {
                 // The page came, grew or lost room at the bottom before it had settled at its end.
-                place.scrollTo(y: now.offset + now.below)
+                // Unlike the offset, this counts from below the title.
+                place.scrollTo(y: now.offset + now.below - now.top)
             } else if now.below < 40 {
                 atEnd = true
-            } else if !resized, now.offset < was.offset {
+            } else if scrolling, !resized, now.offset < was.offset {
                 atEnd = false
             }
-            nearTop = now.offset < 1_000
+            nearTop = now.offset < 1_000 && !(atEnd && now.below > 40)
         }
         .onChange(of: rows.isEmpty ? nil : rows[start].id, initial: true) { was, first in
             top = first
@@ -102,7 +106,7 @@ struct ChatScreen: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if let page { MessageBox(thread: thread, canStop: page.about?.canStop ?? false) }
+            if let page { MessageBox(thread: thread, about: page.about) }
         }
         .safeAreaInset(edge: .top, spacing: 0) { if let words = linkWords { LinkLine(words: words) } }
         .chatBar(title: page?.title ?? "", project: page?.project ?? "", mark: page?.mark.kind, open: page?.about == nil ? nil : { sheet = true })

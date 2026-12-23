@@ -182,29 +182,29 @@ private struct RollingWord: View {
     @Environment(\.accessibilityReduceMotion) private var still
 
     var body: some View {
-        let letters = words.map { word in word.map { String($0) } }
         let at = words.firstIndex(of: word) ?? 0
-        let slots = letters.map(\.count).max() ?? 0
-        HStack(spacing: 0) {
-            ForEach(0..<slots, id: \.self) { slot in
-                Text(letter(slot, of: letters[at]))
-                    .hidden()
-                    .frame(height: line)
-                    .overlay(alignment: .leading) {
-                        ZStack(alignment: .leading) {
-                            ForEach(Array(words.enumerated()), id: \.element) { i, _ in
-                                Text(letter(slot, of: letters[i])).fixedSize().offset(y: CGFloat(i - at) * line)
+        let step = min(0.03, 0.24 / Double(max(1, words.map(\.count).max() ?? 1)))
+        Text(word)
+            .hidden()
+            .frame(height: line)
+            .overlay(alignment: .leading) {
+                ZStack(alignment: .leading) {
+                    ForEach(Array(words.enumerated()), id: \.element) { i, each in
+                        HStack(spacing: 0) {
+                            ForEach(Array(each.enumerated()), id: \.offset) { place, letter in
+                                Text(String(letter))
+                                    .offset(y: CGFloat(i - at) * line)
+                                    .animation(still ? nil : .glide.delay(Double(place) * step), value: word)
                             }
                         }
+                        .fixedSize()
                     }
-                    .mask { Rectangle().padding(.horizontal, -3) }
-                    .animation(still ? nil : .glide.delay(Double(slot) * min(0.03, 0.24 / Double(slots))), value: word)
+                }
             }
-        }
-        .tracking(0.8)
+            // Open to the side, as a longer word is on its way before there is room for it.
+            .mask(alignment: .leading) { Rectangle().padding(.leading, -3).padding(.trailing, -300) }
+            .tracking(0.8)
     }
-
-    private func letter(_ slot: Int, of word: [String]) -> String { slot < word.count ? word[slot] : "" }
 }
 
 private struct AwayCard: View {

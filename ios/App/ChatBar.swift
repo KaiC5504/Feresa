@@ -11,8 +11,8 @@ extension View {
 }
 
 struct ChatBar: View {
-    static let height: CGFloat = 40
-    private static let size: CGFloat = 34
+    static let height: CGFloat = 44
+    private static let size: CGFloat = 38
     let title: String
     let project: String
     let mark: StatusMark.Kind?
@@ -24,16 +24,16 @@ struct ChatBar: View {
             HStack {
                 Button { dismiss() } label: {
                     Image(systemName: "chevron.left")
-                        .type(14.5, .semibold)
+                        .type(16, .semibold)
                         .foregroundStyle(Color.text1)
                         .frame(width: Self.size, height: Self.size)
                         .glassEffect(.regular.interactive(), in: .circle)
                         // Small to look at, as large to touch as any other button.
-                        .padding(5)
+                        .padding(4)
                         .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .padding(-5)
+                .padding(-4)
                 .accessibilityLabel("Back")
                 Spacer()
             }
@@ -48,20 +48,20 @@ struct ChatBar: View {
     private var pill: some View {
         Button { open?() } label: {
             HStack(spacing: 7) {
-                if let mark { StatusMark(kind: mark, size: 15) }
-                Text(title).type(15, .semibold).foregroundStyle(Color.text1).lineLimit(1)
+                if let mark { StatusMark(kind: mark, size: 16.5) }
+                Text(title).type(16, .semibold).foregroundStyle(Color.text1).lineLimit(1)
                 if open != nil {
-                    Image(systemName: "chevron.down").type(9.5, .bold).foregroundStyle(Color.text3)
+                    Image(systemName: "chevron.down").type(10.5, .bold).foregroundStyle(Color.text3)
                 }
             }
-            .padding(.horizontal, 13)
+            .padding(.horizontal, 15)
             .frame(height: Self.size)
             .glassEffect(open == nil ? .regular : .regular.interactive(), in: .capsule)
-            .padding(.vertical, 5)
+            .padding(.vertical, 4)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .padding(.vertical, -5)
+        .padding(.vertical, -4)
         .allowsHitTesting(open != nil)
         .accessibilityElement(children: .combine)
         .accessibilityValue(project)
