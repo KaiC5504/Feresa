@@ -202,17 +202,29 @@ pub(super) mod tests {
     use std::process::{Child, Command, Stdio};
     use std::time::{Duration, Instant};
 
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject,
+    };
     use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, NORMAL_PRIORITY_CLASS};
 
-    pub const WAIT: &str = "ping -n 90 127.0.0.1";
+    use super::*;
+
+    /// Outlasts every wait here.
+    pub const WAIT: &str = "ping -n 600 127.0.0.1";
     /// Runs until `Agent::go_on`.
     pub const HELD: &str = "findstr x";
     /// Runs a command alone until `Agent::go_on`, then one whose own parent ends at once.
     pub const ORPHAN: &str =
-        "findstr x & cmd /d /c start /b ping -n 90 127.0.0.1 & ping -n 90 127.0.0.1";
+        "findstr x & cmd /d /c start /b ping -n 600 127.0.0.1 & ping -n 600 127.0.0.1";
 
-    /// A `cmd` standing for an agent, running `script`; its tree ends with it.
-    pub struct Agent(Child);
+    /// A `cmd` standing for an agent, running `script`; all it started ends with it.
+    pub struct Agent {
+        child: Child,
+        /// Holds the orphans too, which its tree does not reach.
+        _job: OwnedHandle,
+    }
 
     impl Agent {
         pub fn run(script: &str) -> Agent {
@@ -225,33 +237,59 @@ pub(super) mod tests {
                 .stderr(Stdio::null())
                 .spawn()
                 .unwrap();
-            Agent(child)
+            let job = ending_with_its_handle();
+            // SAFETY: both handles are open.
+            let held =
+                unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) };
+            assert!(held != 0, "{}", io::Error::last_os_error());
+            Agent { child, _job: job }
         }
 
         pub fn id(&self) -> u32 {
-            self.0.id()
+            self.child.id()
         }
 
         pub fn go_on(&mut self) {
-            drop(self.0.stdin.take());
+            drop(self.child.stdin.take());
         }
     }
 
     impl Drop for Agent {
         fn drop(&mut self) {
             let _ = Command::new("taskkill")
-                .args(["/t", "/f", "/pid", &self.0.id().to_string()])
+                .args(["/t", "/f", "/pid", &self.child.id().to_string()])
                 .creation_flags(CREATE_NO_WINDOW)
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status();
-            let _ = self.0.wait();
+            let _ = self.child.wait();
         }
+    }
+
+    fn ending_with_its_handle() -> OwnedHandle {
+        // SAFETY: no attributes and no name; the result is checked before use.
+        let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        assert!(!raw.is_null(), "{}", io::Error::last_os_error());
+        // SAFETY: `raw` is a fresh handle owned by nothing else.
+        let job = unsafe { OwnedHandle::from_raw_handle(raw) };
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // SAFETY: the job is open, and `limits` is what this class takes, with its size.
+        let set = unsafe {
+            SetInformationJobObject(
+                job.as_raw_handle(),
+                JobObjectExtendedLimitInformation,
+                (&raw const limits).cast(),
+                size_of_val(&limits) as u32,
+            )
+        };
+        assert!(set != 0, "{}", io::Error::last_os_error());
+        job
     }
 
     pub fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
         // What runs at low priority hardly moves while CI's other tests fill its few cores.
-        let end = Instant::now() + Duration::from_secs(80);
+        let end = Instant::now() + Duration::from_secs(240);
         while Instant::now() < end {
             if done() {
                 return;

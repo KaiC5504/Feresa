@@ -10,6 +10,8 @@ use feresa_protocol::GithubRepo;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Child;
 
+use crate::meanwhile::{Moment, reached};
+
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub(crate) const GIT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -159,6 +161,7 @@ pub(crate) async fn output_with(
     args: &[&str],
     extra: &Extra<'_>,
 ) -> anyhow::Result<Output> {
+    reached(Moment::Git).await;
     let mut command = command(folder, args);
     command.envs(extra.env.iter().copied());
     if !extra.stdin.is_empty() {

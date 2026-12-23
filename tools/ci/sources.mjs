@@ -54,8 +54,9 @@ if (mode === "stamp") {
   ];
   const same = attributes ? [] : Object.keys(now).filter((f) => !changed.has(f) && !renewed.some((d) => d !== undefined && f.startsWith(d)));
   for (const file of same) utimesSync(file, LONG_AGO, LONG_AGO);
-  // Other dependencies or features may need a cut-down package compiled again: cargo fetches it whole.
-  if ([...changed].some((f) => /(^|\/)Cargo\.(toml|lock)$/.test(f)) && existsSync(TRIMMED)) {
+  // Other dependencies, features or shards may need a cut-down package compiled again: cargo fetches
+  // it whole.
+  if ([...changed].some((f) => /(^|\/)(Cargo\.(toml|lock)|rust-tests\.mjs)$/.test(f)) && existsSync(TRIMMED)) {
     for (const dir of JSON.parse(readFileSync(TRIMMED, "utf8"))) rmSync(dir, { recursive: true, force: true });
   }
   const fresh = new Set(same);

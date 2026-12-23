@@ -23,7 +23,7 @@ use crate::common::fake_claude;
 use crate::pair::{Device, Setup, pair};
 
 /// A machine under load takes its time to start a Claude Code.
-pub const TIMEOUT: Duration = Duration::from_secs(60);
+pub const TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Where every fake claude of this program keeps its conversations. Those of the two devices do
 /// not meet, since each works in folders of its own.

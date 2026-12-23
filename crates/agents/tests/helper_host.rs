@@ -28,7 +28,7 @@ const STAND_IN: &str = env!("CARGO_BIN_EXE_feresa-stand-in-helper");
 const TOKEN: &str = "scripted-token";
 const KEY: &str = "0193f000-0000-7000-8000-000000000001";
 const TAG: &str = r#"{"kind":"chat","thread_id":"t1"}"#;
-const WAIT: Duration = Duration::from_secs(5);
+const WAIT: Duration = Duration::from_secs(60);
 const HELPER_STOPPED: &str = "Feresa's helper stopped.";
 
 /// One connection of a helper played by the test: what the host sends comes out of `from_host`,

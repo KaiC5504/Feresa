@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use feresa_agents::claude::map::newest_of_family;
@@ -67,13 +68,15 @@ struct Agent {
 enum NotStarted {
     /// The session does not run on this device.
     NotHere(RpcError),
+    /// The core stops before the start could be made.
+    Stopping(RpcError),
     Failed(RpcError),
 }
 
 impl From<NotStarted> for RpcError {
     fn from(err: NotStarted) -> RpcError {
         match err {
-            NotStarted::NotHere(err) | NotStarted::Failed(err) => err,
+            NotStarted::NotHere(err) | NotStarted::Stopping(err) | NotStarted::Failed(err) => err,
         }
     }
 }
@@ -1421,6 +1424,8 @@ impl ThreadTask {
                 self.wait_for_session().await;
                 false
             }
+            // The status stays, so the next core makes the start.
+            Err(NotStarted::Stopping(_)) => false,
             Err(NotStarted::Failed(err)) => {
                 self.fail(err.message, continue_interrupted).await;
                 false
@@ -1469,6 +1474,9 @@ impl ThreadTask {
             },
         };
         if !self.earlier_agents_ended().await {
+            if self.core.threads.registry.stopping.load(Ordering::SeqCst) {
+                return Err(NotStarted::Stopping(unavailable("Feresa is stopping.")));
+            }
             return Err(NotStarted::Failed(unavailable(
                 notices::earlier_agent_alive(),
             )));
@@ -1507,9 +1515,19 @@ impl ThreadTask {
             self.core.threads.registry.agents.end(&self.id).await;
             self.core.end_left(&Owner::Chat(self.id.clone())).await
         };
-        tokio::time::timeout(KILL_WAIT, ended)
-            .await
-            .unwrap_or(false)
+        let mut ended = std::pin::pin!(ended);
+        let until = Instant::now() + self.core.config.policy.earlier_timeout;
+        loop {
+            let look_again = until.min(Instant::now() + KILL_WAIT);
+            if let Ok(ended) = tokio::time::timeout_at(look_again, &mut ended).await {
+                return ended;
+            }
+            // A stopping core waits for its chats only for so long.
+            let stopping = self.core.threads.registry.stopping.load(Ordering::SeqCst);
+            if stopping || look_again == until {
+                return false;
+            }
+        }
     }
 
     /// Holds the start while Claude Code is checked or updated, so the chat starts on the newest

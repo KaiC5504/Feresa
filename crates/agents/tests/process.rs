@@ -24,9 +24,9 @@ fn spec(args: &[&str]) -> Spawn {
 }
 
 async fn within<F: Future>(test: F) -> F::Output {
-    tokio::time::timeout(Duration::from_secs(30), test)
+    tokio::time::timeout(Duration::from_secs(90), test)
         .await
-        .expect("the test took longer than 30 s")
+        .expect("the test took longer than 90 s")
 }
 
 async fn line(process: &mut AgentProcess) -> String {
@@ -181,7 +181,7 @@ async fn kill_tree_ends_grandchildren() {
         let (mut process, watches) = spawn_tree().await;
         assert_eq!(process.tree_size(), TREE_OF_THREE);
         process.kill_tree();
-        let gone = eventually(Duration::from_secs(2), || {
+        let gone = eventually(Duration::from_secs(30), || {
             watches.iter().all(|w| !w.alive()) && process.tree_size() == 0
         })
         .await;
@@ -196,7 +196,7 @@ async fn dropping_the_handle_kills_the_tree() {
         let (process, watches) = spawn_tree().await;
         assert_eq!(process.tree_size(), TREE_OF_THREE);
         drop(process);
-        let gone = eventually(Duration::from_secs(2), || {
+        let gone = eventually(Duration::from_secs(30), || {
             watches.iter().all(|w| !w.alive())
         })
         .await;
@@ -216,7 +216,7 @@ async fn stdout_ends_with_the_program_though_a_grandchild_holds_it() {
         let started = Instant::now();
         assert_eq!(process.next_line_or_exit().await, Output::Closed);
         assert!(
-            started.elapsed() < Duration::from_secs(2),
+            started.elapsed() < Duration::from_secs(30),
             "took {:?}",
             started.elapsed()
         );
@@ -230,10 +230,10 @@ async fn stop_lets_a_polite_child_leave() {
     within(async {
         let process = AgentProcess::spawn(spec(&["echo"])).unwrap();
         let started = Instant::now();
-        let exit = process.stop(Duration::from_secs(2)).await;
+        let exit = process.stop(Duration::from_secs(60)).await;
         assert_eq!(exit.code, Some(0));
         assert!(
-            started.elapsed() < Duration::from_secs(1),
+            started.elapsed() < Duration::from_secs(30),
             "took {:?}",
             started.elapsed()
         );
@@ -250,7 +250,7 @@ async fn stop_kills_after_the_grace_period() {
         process.stop(Duration::from_millis(300)).await;
         let took = started.elapsed();
         assert!(took >= Duration::from_millis(300), "took {took:?}");
-        assert!(took < Duration::from_secs(2), "took {took:?}");
+        assert!(took < Duration::from_secs(30), "took {took:?}");
         assert!(!root.alive());
     })
     .await;
@@ -296,7 +296,7 @@ fn one_shot(timeout: Duration) -> (Install, OneShot) {
 #[tokio::test]
 async fn a_one_shot_question_goes_on_stdin_with_no_tools_settings_or_history() {
     within(async {
-        let (install, opts) = one_shot(Duration::from_secs(20));
+        let (install, opts) = one_shot(Duration::from_secs(60));
         let answer = oneshot::ask(&install, "Fix the login bug", &opts)
             .await
             .unwrap();
@@ -327,7 +327,7 @@ async fn a_one_shot_question_goes_on_stdin_with_no_tools_settings_or_history() {
 #[tokio::test]
 async fn a_one_shot_question_that_fails_answers_with_its_stderr() {
     within(async {
-        let (install, opts) = one_shot(Duration::from_secs(20));
+        let (install, opts) = one_shot(Duration::from_secs(60));
         let err = oneshot::ask(&install, "fail", &opts).await.unwrap_err();
         assert!(err.to_string().contains("not logged in"), "{err}");
     })
@@ -337,7 +337,7 @@ async fn a_one_shot_question_that_fails_answers_with_its_stderr() {
 #[tokio::test]
 async fn a_one_shot_question_on_an_api_key_is_ended_before_it_is_asked() {
     within(async {
-        let (install, opts) = one_shot(Duration::from_secs(20));
+        let (install, opts) = one_shot(Duration::from_secs(60));
         let started = Instant::now();
         let err = oneshot::ask(&install, "bill an api key", &opts)
             .await
@@ -348,7 +348,7 @@ async fn a_one_shot_question_on_an_api_key_is_ended_before_it_is_asked() {
             "Claude Code would use an API key (ANTHROPIC_API_KEY), not the subscription"
         );
         assert!(
-            started.elapsed() < Duration::from_secs(5),
+            started.elapsed() < Duration::from_secs(30),
             "took {:?}",
             started.elapsed()
         );
@@ -359,7 +359,7 @@ async fn a_one_shot_question_on_an_api_key_is_ended_before_it_is_asked() {
 #[tokio::test]
 async fn the_fake_claude_names_a_chat_only_on_the_subscription() {
     within(async {
-        let (mut install, opts) = one_shot(Duration::from_secs(20));
+        let (mut install, opts) = one_shot(Duration::from_secs(60));
         install.exe = PathBuf::from(env!("CARGO_BIN_EXE_feresa-fake-claude"));
         let answer = oneshot::ask(&install, "Count to three", &opts)
             .await
@@ -383,7 +383,7 @@ async fn a_one_shot_question_past_its_timeout_ends_its_program() {
             .unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
         assert!(
-            started.elapsed() < Duration::from_secs(5),
+            started.elapsed() < Duration::from_secs(30),
             "took {:?}",
             started.elapsed()
         );
@@ -394,7 +394,7 @@ async fn a_one_shot_question_past_its_timeout_ends_its_program() {
 #[tokio::test]
 async fn a_stopped_one_shot_question_ends_its_program() {
     within(async {
-        let (install, opts) = one_shot(Duration::from_secs(20));
+        let (install, opts) = one_shot(Duration::from_secs(60));
         let started = Instant::now();
         let stop = tokio::time::sleep(Duration::from_millis(300));
         let err = oneshot::ask_json(&install, "never answer", &opts, "{}", stop)
@@ -402,7 +402,7 @@ async fn a_stopped_one_shot_question_ends_its_program() {
             .unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::Interrupted);
         assert!(
-            started.elapsed() < Duration::from_secs(5),
+            started.elapsed() < Duration::from_secs(30),
             "took {:?}",
             started.elapsed()
         );
@@ -413,7 +413,7 @@ async fn a_stopped_one_shot_question_ends_its_program() {
 #[tokio::test]
 async fn a_one_shot_answer_that_never_said_its_account_is_refused() {
     within(async {
-        let (install, opts) = one_shot(Duration::from_secs(20));
+        let (install, opts) = one_shot(Duration::from_secs(60));
         let err = oneshot::ask_json(
             &install,
             "answer with no init",

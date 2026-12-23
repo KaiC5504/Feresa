@@ -296,7 +296,9 @@ pub(crate) enum Scope {
 /// task took is never offered again.
 const ATTEMPTS: usize = 5;
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
-const FORGET_GRACE: Duration = Duration::from_secs(10);
+/// Longer than `Policy::earlier_timeout`, or a chat still waiting for its earlier agent could start
+/// another in a folder that is being deleted.
+const FORGET_GRACE: Duration = Duration::from_secs(25);
 const HANDOVER_GRACE: Duration = Duration::from_secs(10);
 /// The loaded threads.
 pub struct Threads {

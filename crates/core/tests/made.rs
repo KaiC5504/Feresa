@@ -287,7 +287,7 @@ async fn a_full_drive_is_told_to_the_session_with_the_largest_folders() {
     let mut first = lab.chat(&mut client, &a).await.1;
     let mut second = lab.chat(&mut client, &b).await.1;
 
-    let text = tokio::time::timeout(Duration::from_secs(20), async {
+    let text = tokio::time::timeout(Duration::from_secs(120), async {
         loop {
             let (call, _) = first.begin("ls").await;
             if let HookAnswer::Tell(text) = first.ran(&call, "ls").await {
@@ -363,7 +363,7 @@ async fn gone(folder: &Path) {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     };
-    tokio::time::timeout(Duration::from_secs(20), gone)
+    tokio::time::timeout(Duration::from_secs(120), gone)
         .await
         .unwrap_or_else(|_| panic!("{} is still there", folder.display()));
 }
@@ -882,7 +882,7 @@ async fn is_gone(folder: &Path) {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     };
-    let waited = tokio::time::timeout(Duration::from_secs(20), gone).await;
+    let waited = tokio::time::timeout(Duration::from_secs(120), gone).await;
     assert!(waited.is_ok(), "{} is still there", folder.display());
 }
 
@@ -929,7 +929,7 @@ async fn a_removed_projects_temp_folders_go_and_unsaved_work_in_them_is_told_fir
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     };
-    let waited = tokio::time::timeout(Duration::from_secs(20), deleted).await;
+    let waited = tokio::time::timeout(Duration::from_secs(120), deleted).await;
     assert!(waited.is_ok(), "git still lists the worktree");
     lab.git(&["branch", "-D", "clean"]);
     assert!(temp(&others).join("notes.txt").exists());

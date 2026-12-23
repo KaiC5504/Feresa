@@ -22,7 +22,9 @@ jobs:
   rust:
     name: rust (${{ matrix.rust-shards }})
     runs-on: windows-latest
-    timeout-minutes: 30
+    # A job takes 1 to 3 minutes, and 7 at most when all is built anew. Now and then GitHub gives a
+    # runner many times slower than the rest, and a rerun on another one is quicker than waiting.
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -92,7 +94,7 @@ jobs:
   lint:
     name: lint (${{ matrix.part }})
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -128,7 +130,7 @@ jobs:
   web:
     name: web (${{ matrix.part }})
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -175,7 +177,7 @@ jobs:
 
   typecheck:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 10
     steps:
       - *web-ready
       - *web-node

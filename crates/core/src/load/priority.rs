@@ -194,9 +194,9 @@ mod tests {
 
     #[test]
     fn a_command_already_lower_stays_as_it_was_with_what_it_starts() {
-        // Under a shell that is lowered itself; the low one starts another after some seconds.
-        let low = format!("start /b /belownormal cmd /d /c ping -n 7 127.0.0.1 ^& {WAIT}");
-        let agent = Agent::run(&format!("cmd /d /s /c \"{low} & {WAIT}\""));
+        // Under a shell that is lowered itself; the low one starts another once it may go on.
+        let low = format!("start /b /belownormal cmd /d /c {HELD} ^& {WAIT}");
+        let mut agent = Agent::run(&format!("cmd /d /s /c \"{low} & {WAIT}\""));
         let family = family(&agent);
         let mixed = [NORMAL, NORMAL, NORMAL, LOW, LOW];
         wait_until("all commands run", || under(&family) == mixed);
@@ -208,6 +208,7 @@ mod tests {
             family.members(tree).iter().map(|(p, _)| p.key()).collect()
         };
         let before = ids(&first);
+        agent.go_on();
         wait_until("the low one starts another", || {
             let now = ids(&Tree::read().unwrap());
             now.len() == 5 && now != before

@@ -23,7 +23,7 @@ use tokio::time::timeout;
 
 const TOKEN: &str = "stand-in-token";
 /// So a test that fails part way leaves no stand-in running for long.
-const IDLE_EXIT: Duration = Duration::from_secs(60);
+const IDLE_EXIT: Duration = Duration::from_secs(10 * 60);
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {

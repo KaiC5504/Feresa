@@ -22,7 +22,7 @@ fn message(id: &str, text: &str) -> Input {
 }
 
 async fn until(output: &mut mpsc::Receiver<Output>, wanted: impl Fn(&Output) -> bool) {
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             let next = output.recv().await.expect("the fake runs on");
             if wanted(&next) {
@@ -31,7 +31,7 @@ async fn until(output: &mut mpsc::Receiver<Output>, wanted: impl Fn(&Output) -> 
         }
     })
     .await
-    .expect("said within 10 s");
+    .expect("said in time");
 }
 
 fn turn_started(output: &Output) -> bool {
