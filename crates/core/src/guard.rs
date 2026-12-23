@@ -1,7 +1,8 @@
-//! Refuses a chat's command that would delete what is not its session's. It reads the command's
-//! text, so a delete inside a script goes unseen; what Feresa itself removes is checked in
-//! `made::remove`.
+//! Refuses a chat's command that would delete what is not its session's, or do what Feresa has a
+//! tool for. It reads the command's text, so one inside a script goes unseen; what Feresa itself
+//! removes is checked in `made::remove`.
 
+mod instead;
 mod reader;
 
 use std::cell::RefCell;
@@ -16,6 +17,7 @@ use crate::commands::{Shell, split};
 use crate::made::{CLAUDES_OWN, Kind, list, present};
 use crate::store::{made as store, projects, refused, sessions};
 use crate::worktrees::path_key;
+use instead::Instead;
 pub(crate) use reader::Added;
 use reader::Reader;
 
@@ -90,6 +92,7 @@ struct Protected {
     temp: Option<PathBuf>,
     /// The folders the command would have deleted whole, each by its name.
     wanted: RefCell<Vec<PathBuf>>,
+    instead: Instead,
 }
 
 impl Protected {
@@ -117,6 +120,13 @@ impl Protected {
         // Git's own files for them, such as a lock that was left behind.
         let entries = listed.iter().filter(|worktree| own.contains(&worktree.key));
         let entries: Vec<String> = entries.map(|one| path_key(&one.entry)).collect();
+
+        let its = projects.iter().find(|it| it.id == session.project_id);
+        let repo = its.and_then(|project| project.github.as_ref());
+        let instead = Instead {
+            browser: core.browser.has_window(),
+            repo: repo.map(|repo| format!("{}/{}", repo.owner, repo.repo)),
+        };
 
         let mut folders = Vec::new();
         for project in &projects {
@@ -162,6 +172,7 @@ impl Protected {
             branches,
             temp,
             wanted: RefCell::default(),
+            instead,
         })
     }
 }

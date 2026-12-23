@@ -403,6 +403,22 @@ async fn a_chat_may_not_delete_what_is_not_its_sessions() {
 }
 
 #[tokio::test]
+async fn a_page_is_sent_to_feresas_browser_only_while_a_window_has_it() {
+    let mut on = Finishing::new(true).await;
+    let command = "start docs/sample.html";
+    assert_eq!(on.agent.begin(command).await.1, HookAnswer::Nothing);
+
+    on.client.call::<BrowserServe>(Empty {}).await.unwrap();
+    let HookAnswer::Refuse(reason) = on.agent.begin(command).await.1 else {
+        panic!("{command} ran");
+    };
+    assert!(reason.contains("browser_open"), "{reason}");
+    let named = "powershell -c \"Start-Process chrome docs/sample.html\"";
+    assert_eq!(on.agent.begin(named).await.1, HookAnswer::Nothing);
+    on.lab.stop().await;
+}
+
+#[tokio::test]
 async fn a_refused_folder_is_named_and_goes_only_on_the_owners_click() {
     let mut on = Finishing::new(true).await;
     on.lab.git(&["worktree", "add", "-q", "../owners"]);

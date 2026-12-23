@@ -1,0 +1,14 @@
+# Finishing and cleaning up
+
+## Before finish_session
+1. Everything is committed, and pushed or merged as the project wants it.
+2. What you started (servers, background commands) is stopped, by its own id and never by name.
+3. Nothing the owner still has to decide is left open.
+
+Then call finish_session in the same turn as you say the work is done. It checks with git, removes this session's extra worktrees and temp files, and shows the owner that the session is safe to remove. If it names something left, deal with that and call it again.
+
+## What is not yours
+- Never delete, reset or move another session's worktree, branch or files, or the project's own folder.
+- Feresa stops such commands. Do not try again with another command or a script.
+- If the owner wants such a folder gone, call ask_to_delete once with all of them. Only their click deletes one.
+- Not sure whose it is: ask the owner.

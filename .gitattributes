@@ -1,0 +1,2 @@
+# Compiled into the core and sent to Claude as they are.
+crates/core/src/guides/*.md text eol=lf
