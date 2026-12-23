@@ -9,11 +9,11 @@ use std::time::{Duration, Instant};
 
 use feresa_agents::host::{
     Child, ChildInfo, ChildKey, HelperHost, HelperOptions, Mode, ProcessHost, Record, RecordBody,
-    SpawnSpec, WriteError, connect_or_start, take_over, tape_path,
+    SpawnSpec, TakenOver, WriteError, connect_or_start, take_over, tape_path,
 };
 use feresa_helper_protocol::{
-    FromHelper, HelperFile, MAX_WRITE_CHUNK, PROTOCOL, TapeWriter, ToHelper, Welcome, codes,
-    pipe_name, read_frame_async, read_tape, write_frame_async,
+    FromHelper, HELPER_FILE, HelperFile, MAX_WRITE_CHUNK, PROTOCOL, TapeWriter, ToHelper, Welcome,
+    codes, pipe_name, read_frame_async, read_tape, write_frame_async,
 };
 use tokio::io::AsyncWriteExt;
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
@@ -905,7 +905,7 @@ impl LeftBehind {
         std::fs::write(self.install.path().join("feresa-helper.exe"), program).unwrap();
     }
 
-    async fn next_core(&self) -> io::Result<Option<std::sync::Arc<HelperHost>>> {
+    async fn next_core(&self) -> io::Result<TakenOver> {
         take_over(LeftBehind::options(&self.install, &self.data)).await
     }
 }
@@ -920,7 +920,9 @@ async fn a_helper_two_updates_old_keeps_its_children_for_the_next_core() {
     );
     left.install_new_helper();
 
-    let host = left.next_core().await.unwrap().unwrap();
+    let taken = left.next_core().await.unwrap();
+    assert!(!taken.ended_one);
+    let host = taken.host.unwrap();
     assert_eq!(host.helper_pid(), left.helper.id());
     let children = host.children();
     assert_eq!(children.len(), 1);
@@ -936,8 +938,27 @@ async fn a_live_helper_out_of_reach_is_ended_with_its_children() {
     let left = LeftBehind::new().await;
     left.rename("feresa-helper.exe", "feresa-helper-unknown.exe");
     left.install_new_helper();
+    is_ended_for_a_new_one(left).await;
+}
 
-    let host = left.next_core().await.unwrap().unwrap();
+#[tokio::test]
+async fn a_live_helper_whose_file_is_gone_is_ended_with_its_children() {
+    let left = LeftBehind::new().await;
+    HelperFile::remove(left.data.path()).unwrap();
+    is_ended_for_a_new_one(left).await;
+}
+
+#[tokio::test]
+async fn a_live_helper_whose_file_is_damaged_is_ended_with_its_children() {
+    let left = LeftBehind::new().await;
+    std::fs::write(left.data.path().join(HELPER_FILE), "{ \"pid\": 12").unwrap();
+    is_ended_for_a_new_one(left).await;
+}
+
+async fn is_ended_for_a_new_one(left: LeftBehind) {
+    let taken = left.next_core().await.unwrap();
+    assert!(taken.ended_one);
+    let host = taken.host.unwrap();
     let new_helper = Process::open(host.helper_pid());
     assert_ne!(host.helper_pid(), left.helper.id());
     assert!(host.children().is_empty());
@@ -967,6 +988,7 @@ async fn take_over_a_mute_helper(mute: &str) -> (u32, u32) {
     })
     .await
     .unwrap()
+    .host
     .unwrap();
     let pids = (old.id(), host.helper_pid());
     let running = Process::open(pids.1);

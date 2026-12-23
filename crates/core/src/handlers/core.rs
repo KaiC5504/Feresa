@@ -1,4 +1,4 @@
-use feresa_protocol::{Empty, RpcError};
+use feresa_protocol::{Empty, RpcError, TakenBack};
 
 use crate::router::Ctx;
 
@@ -15,4 +15,10 @@ pub(super) async fn shutdown(ctx: Ctx, _: Empty) -> Result<Empty, RpcError> {
 pub(super) async fn handover(ctx: Ctx, _: Empty) -> Result<Empty, RpcError> {
     ctx.core.begin_handover();
     Ok(Empty {})
+}
+
+pub(super) async fn taken_back(ctx: Ctx, _: Empty) -> Result<TakenBack, RpcError> {
+    Ok(TakenBack {
+        all: ctx.core.all_taken_back().await,
+    })
 }

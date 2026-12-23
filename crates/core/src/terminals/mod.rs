@@ -627,6 +627,9 @@ impl Term {
                 if err.kind() == io::ErrorKind::NotFound {
                     core.no_longer_left(&info.key);
                 }
+                if info.alive {
+                    core.not_taken_back();
+                }
                 return;
             }
         };

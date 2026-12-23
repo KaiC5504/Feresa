@@ -77,6 +77,14 @@ pub struct HelperHost {
     left: AtomicBool,
 }
 
+/// What `take_over` came to.
+pub struct TakenOver {
+    /// `None` when no helper can be started and none runs.
+    pub host: Option<Arc<HelperHost>>,
+    /// A helper that could not be reached was ended, and all it ran with it.
+    pub ended_one: bool,
+}
+
 /// Finds the data folder's helper, or starts `helper_exe`, and greets it. An idle helper of
 /// another build than `helper_exe` is shut down and the new file started in its place.
 pub async fn connect_or_start(opts: HelperOptions) -> io::Result<Arc<HelperHost>> {
@@ -94,14 +102,18 @@ pub async fn connect_or_start(opts: HelperOptions) -> io::Result<Arc<HelperHost>
 
 /// `connect_or_start`, but a helper that runs and cannot be reached is ended, its children with
 /// it, and a new one started: its chats are about to be resumed, and one left running there would
-/// have two agents. `None` when no helper can be started and none runs; an error when one still
-/// runs, so nothing may be resumed.
-pub async fn take_over(opts: HelperOptions) -> io::Result<Option<Arc<HelperHost>>> {
+/// have two agents. An error when one still runs, so nothing may be resumed.
+pub async fn take_over(opts: HelperOptions) -> io::Result<TakenOver> {
     let mut tried_again = false;
-    let mut ended = false;
+    let mut ended_one = false;
     loop {
         let err = match connect_or_start(opts.clone()).await {
-            Ok(host) => return Ok(Some(host)),
+            Ok(host) => {
+                return Ok(TakenOver {
+                    host: Some(host),
+                    ended_one,
+                });
+            }
             Err(err) => err,
         };
         tracing::error!("cannot reach the helper: {err}");
@@ -109,15 +121,22 @@ pub async fn take_over(opts: HelperOptions) -> io::Result<Option<Arc<HelperHost>
             err.kind(),
             io::ErrorKind::PermissionDenied | io::ErrorKind::Unsupported
         );
-        // On an overloaded PC a healthy helper can answer late.
-        if !refused && !tried_again && helper_runs(&opts.data_dir)? {
+        // On an overloaded PC a healthy helper can answer late, but not without its file, which
+        // holds the token.
+        let may_answer = !refused && HelperFile::read(&opts.data_dir).is_ok();
+        if may_answer && !tried_again && helper_runs(&opts.data_dir)? {
             tried_again = true;
             continue;
         }
-        if !end_unreachable(&opts).await? || ended {
-            return Ok(None);
+        let gave_up = ended_one;
+        let ended = end_unreachable(&opts).await?;
+        ended_one |= ended;
+        if gave_up || !ended {
+            return Ok(TakenOver {
+                host: None,
+                ended_one,
+            });
         }
-        ended = true;
     }
 }
 
@@ -167,7 +186,11 @@ fn helper_runs(data_dir: &Path) -> io::Result<bool> {
 /// Goes by a looser name than `runs_the_helper`, since a name that one refuses is a reason to be
 /// here; a pid reused since `helper.json` was written still does not pass.
 fn end_process(opts: &HelperOptions) -> io::Result<u32> {
-    let pid = HelperFile::read(&opts.data_dir)?.pid;
+    let pid = match HelperFile::read(&opts.data_dir) {
+        Ok(file) => file.pid,
+        // Missing or damaged. Whoever serves the pipe is asked nothing, and is checked below.
+        Err(_) => server_pid(&ClientOptions::new().open(pipe_name(&opts.data_dir))?)?,
+    };
     let process = open_process(pid)?;
     let image = image_path(&process)?;
     let lower = |name: Option<&OsStr>| name.map(|name| name.to_string_lossy().to_lowercase());
@@ -586,26 +609,25 @@ impl Conn {
     }
 
     fn attach(&self, key: ChildKey, from_seq: u64, tapes: &Path) -> io::Result<Child> {
-        let info = {
-            let mut state = self.shared.state();
-            if !state.alive {
-                return Err(stopped());
-            }
-            if state.routes.values().any(|route| route.key == key.0) {
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    format!("the child {key} is already attached"),
-                ));
-            }
-            if state.ending.values().any(|ending| ending.key == key.0) {
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    format!("the child {key} is being ended"),
-                ));
-            }
-            state.unattached.remove(&key.0)
+        // Held until the route is in: a pipe lost in between would leave a child that nobody tells
+        // of it, and that the next connection does not end.
+        let mut state = self.shared.state();
+        if !state.alive {
+            return Err(stopped());
         }
-        .ok_or_else(|| {
+        if state.routes.values().any(|route| route.key == key.0) {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("the child {key} is already attached"),
+            ));
+        }
+        if state.ending.values().any(|ending| ending.key == key.0) {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("the child {key} is being ended"),
+            ));
+        }
+        let info = state.unattached.remove(&key.0).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
                 format!("Feresa's helper has no child {key} to attach"),
@@ -623,7 +645,8 @@ impl Conn {
             delivery,
             shared: shared.clone(),
         };
-        self.shared.state().routes.insert(info.child, route);
+        state.routes.insert(info.child, route);
+        drop(state);
         shared.send(ToHelper::Replay {
             child: info.child,
             from_seq,

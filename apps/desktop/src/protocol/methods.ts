@@ -99,6 +99,7 @@ import type { SessionReorderParams } from "./SessionReorderParams";
 import type { SessionTakeParams } from "./SessionTakeParams";
 import type { SessionUpdateParams } from "./SessionUpdateParams";
 import type { SlashCommand } from "./SlashCommand";
+import type { TakenBack } from "./TakenBack";
 import type { Terminal } from "./Terminal";
 import type { TerminalAttach } from "./TerminalAttach";
 import type { TerminalAttachParams } from "./TerminalAttachParams";
@@ -195,6 +196,7 @@ export interface Methods {
   "load.watch": { params: LoadWatchParams; result: Load | null };
   "core.shutdown": { params: Empty; result: Empty };
   "core.handover": { params: Empty; result: Empty };
+  "core.taken_back": { params: Empty; result: TakenBack };
   "github.status": { params: Empty; result: GithubStatus };
   "github.counts": { params: GithubProjectParams; result: GithubCounts };
   "github.meta": { params: GithubProjectParams; result: GithubMeta };

@@ -5,18 +5,23 @@
 mod common;
 
 use std::collections::VecDeque;
+use std::io;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use feresa_agents::claude::{Position, SpawnTag};
-use feresa_agents::host::{ChildInfo, ChildKey, LocalHost, ProcessHost, RecordBody, tape_path};
+use feresa_agents::host::{
+    BoxFuture, Child, ChildInfo, ChildKey, HostKind, LocalHost, ProcessHost, RecordBody, SpawnSpec,
+    tape_path,
+};
 use feresa_agents::{ClaudeDriver, Install, find_claude};
 use feresa_core::instance::INSTANCE_FILE;
 use feresa_core::store::migrations::MIGRATIONS;
 use feresa_core::store::{Store, items};
 use feresa_core::{
-    CoreConfig, DB_FILE, Policy, RunningCore, StartError, Stop, TAPES_DIR, base_router,
+    CoreConfig, DB_FILE, Drivers, Policy, RunningCore, StartError, Stop, TAPES_DIR, base_router,
 };
 use feresa_helper_protocol::read_tape;
 use feresa_protocol::*;
@@ -111,7 +116,11 @@ impl Lab {
     }
 
     async fn start(&self) -> RunningCore {
-        match feresa_core::start(self.config(), base_router()).await {
+        self.start_with(self.config()).await
+    }
+
+    async fn start_with(&self, config: CoreConfig) -> RunningCore {
+        match feresa_core::start(config, base_router()).await {
             Ok(running) => running,
             Err(StartError::AlreadyRunning) => panic!("a core is already running there"),
             Err(StartError::Other(err)) => panic!("the core failed to start: {err:#}"),
@@ -441,6 +450,102 @@ async fn reattach_mid_text_shows_every_number_once() {
     b.follow(&mut chat, counts_once, |s| idle(s) && counted(s).len() == 9)
         .await;
     assert!(notices(&chat, NoticeKind::Resumed).is_empty());
+    let taken = b.call::<CoreTakenBack>(Empty {}).await.unwrap();
+    assert!(taken.all, "nothing was stopped");
+    lab.finish(second).await;
+}
+
+/// The program may be updating just then, or the PC too busy to say its version.
+#[tokio::test]
+async fn an_agent_is_taken_back_while_claude_code_cannot_be_found() {
+    let (lab, first, mut a) = Lab::new().await;
+    let mut chat = a.open(&lab.thread).await;
+    a.send(&lab.thread, "count to 9 slowly").await;
+    a.follow(&mut chat, counts_once, |s| counted(s).len() >= 2)
+        .await;
+    lab.hand_over(first).await;
+
+    let mut config = lab.config();
+    config.drivers = Drivers::default();
+    let second = lab.start_with(config).await;
+    let mut b = Client::connect(&second).await;
+    assert!(b.call::<CoreTakenBack>(Empty {}).await.unwrap().all);
+    let mut chat = b.open(&lab.thread).await;
+    b.follow(&mut chat, counts_once, |s| idle(s) && counted(s).len() == 9)
+        .await;
+    assert!(notices(&chat, NoticeKind::Resumed).is_empty());
+    lab.finish(second).await;
+}
+
+/// The lab's host, whose pipe is lost as the first child is asked for.
+struct LosesThePipe {
+    host: Arc<LocalHost>,
+    lost: AtomicBool,
+    /// How many agents still ran as each new one was started.
+    beside: Mutex<Vec<usize>>,
+}
+
+impl ProcessHost for LosesThePipe {
+    fn kind(&self) -> HostKind {
+        self.host.kind()
+    }
+
+    fn spawn(&self, spec: SpawnSpec) -> BoxFuture<'_, io::Result<Child>> {
+        let running = self.host.children().iter().filter(|c| c.alive).count();
+        self.beside.lock().unwrap().push(running);
+        self.host.spawn(spec)
+    }
+
+    fn attach(&self, key: &ChildKey, from_seq: u64) -> BoxFuture<'_, io::Result<Child>> {
+        if !self.lost.swap(true, Ordering::SeqCst) {
+            return Box::pin(async { Err(io::ErrorKind::BrokenPipe.into()) });
+        }
+        self.host.attach(key, from_seq)
+    }
+
+    fn children(&self) -> Vec<ChildInfo> {
+        self.host.children()
+    }
+
+    fn detach(&self) -> BoxFuture<'_, ()> {
+        self.host.detach()
+    }
+
+    fn leave(&self) -> BoxFuture<'_, ()> {
+        self.host.leave()
+    }
+
+    fn shutdown(&self) -> BoxFuture<'_, ()> {
+        self.host.shutdown()
+    }
+}
+
+#[tokio::test]
+async fn a_pipe_lost_before_the_agent_is_taken_back_leaves_one_agent() {
+    let (lab, first, mut a) = Lab::new().await;
+    let mut chat = a.open(&lab.thread).await;
+    a.send(&lab.thread, "count to 30 slowly").await;
+    a.until(&mut chat, |s| counted(s).len() >= 2).await;
+    lab.hand_over(first).await;
+
+    let host = Arc::new(LosesThePipe {
+        host: lab.host.clone(),
+        lost: AtomicBool::new(false),
+        beside: Mutex::default(),
+    });
+    let mut config = lab.config();
+    config.host = Some(host.clone());
+    config.drivers.register(Arc::new(ClaudeDriver {
+        install: lab.install.clone(),
+        host: host.clone(),
+    }));
+    let second = lab.start_with(config).await;
+    let mut b = Client::connect(&second).await;
+    let mut chat = b.open(&lab.thread).await;
+    b.until(&mut chat, idle).await;
+    assert_eq!(notices(&chat, NoticeKind::Resumed), [UPDATED]);
+    assert_eq!(*host.beside.lock().unwrap(), [0]);
+    assert!(!b.call::<CoreTakenBack>(Empty {}).await.unwrap().all);
     lab.finish(second).await;
 }
 
@@ -751,6 +856,8 @@ async fn fall_back_after(spoil: impl FnOnce(&Lab, &ChildInfo)) {
     b.until(&mut chat, idle).await;
     let notices = notices(&chat, NoticeKind::Resumed);
     assert_eq!(notices, [UPDATED]);
+    let taken = b.call::<CoreTakenBack>(Empty {}).await.unwrap();
+    assert!(!taken.all, "the agent was stopped");
     lab.finish(second).await;
 }
 

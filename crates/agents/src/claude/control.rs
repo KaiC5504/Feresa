@@ -82,11 +82,28 @@ pub fn hook_answer(output: &Value) -> HookAnswer {
         .unwrap_or(HookAnswer::Nothing)
 }
 
-/// The `initialize` line as builds from before hooks wrote it, whose chats may still run.
-pub fn without_hooks(initialize: &[u8]) -> Option<Vec<u8>> {
-    let mut line: Value = serde_json::from_slice(initialize).ok()?;
-    line.get_mut("request")?.as_object_mut()?.remove("hooks")?;
-    Some(format!("{line}\n").into_bytes())
+/// Whether two Writes hold the same lines but for their contents: the same requests under the
+/// same ids, and answers to the same ones. Builds may differ in the rest, such as which hooks
+/// `initialize` asks for.
+pub fn says_the_same(a: &[u8], b: &[u8]) -> bool {
+    let lines = |bytes: &[u8]| -> Option<Vec<[Value; 6]>> {
+        let lines = bytes.split(|&b| b == b'\n').filter(|line| !line.is_empty());
+        lines
+            .map(|line| {
+                let line: Value = serde_json::from_slice(line).ok()?;
+                let part = |path: &str| line.pointer(path).cloned().unwrap_or_default();
+                Some([
+                    part("/type"),
+                    part("/uuid"),
+                    part("/request_id"),
+                    part("/request/subtype"),
+                    part("/response/request_id"),
+                    part("/response/subtype"),
+                ])
+            })
+            .collect()
+    };
+    lines(a).is_some_and(|a| lines(b) == Some(a))
 }
 
 pub fn initialize() -> Value {
