@@ -1,6 +1,7 @@
 //! A stand-in for `feresa-helper` in the host tests: it serves a data folder's helper pipe well
 //! enough to be found, greeted, replaced and shut down. `--build <b>` makes it claim another
 //! build; `--mute <n>` holds `helper.lock` and leaves its first n clients without an answer;
+//! `--late <ms>` writes `helper.json` that long after its pipe is there;
 //! `--squat` makes it a stranger that holds the pipe's name, reports how many bytes its
 //! one client sent it, and exits. `--serve <core>` runs the real helper's server for that one core
 //! program; `--wait` does nothing for a while, as a child for it.
@@ -50,7 +51,9 @@ async fn main() {
         lock.try_lock().expect("helper.lock is free");
         lock
     });
-    serve(&dir, &build, mute.unwrap_or(0)).await;
+    let late = value("--late").map_or(0, |ms| ms.parse().expect("--late <ms>"));
+    let late = Duration::from_millis(late);
+    serve(&dir, &build, mute.unwrap_or(0), late).await;
 }
 
 async fn serve_for_real(data_dir: PathBuf, core_exe: PathBuf) {
@@ -70,12 +73,13 @@ async fn serve_for_real(data_dir: PathBuf, core_exe: PathBuf) {
     .expect("serve the data folder");
 }
 
-async fn serve(dir: &Path, build: &str, mut mute: u32) {
+async fn serve(dir: &Path, build: &str, mut mute: u32, late: Duration) {
     let name = pipe_name(dir);
     let mut server = ServerOptions::new()
         .first_pipe_instance(true)
         .create(&name)
         .expect("the pipe name is free");
+    tokio::time::sleep(late).await;
     HelperFile {
         pid: std::process::id(),
         pipe: name.clone(),

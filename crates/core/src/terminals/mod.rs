@@ -613,6 +613,7 @@ impl Term {
     async fn take_back(self: &Arc<Self>, core: &Arc<Core>, info: ChildInfo) {
         let term = self.clone();
         let Ok(log) = blocking(move || term.read_log()).await else {
+            core.not_taken_back();
             return;
         };
         let key = ChildKey(info.key.clone());

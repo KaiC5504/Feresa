@@ -1004,6 +1004,35 @@ async fn a_helper_that_answers_late_is_kept() {
 }
 
 #[tokio::test]
+async fn a_helper_that_writes_its_file_late_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = Started::new(
+        Command::new(STAND_IN)
+            .arg("--data-dir")
+            .arg(dir.path())
+            .args(["--mute", "0", "--late", "7000"]),
+    );
+    // So that the host finds it running rather than starting one of its own first.
+    let lock = dir.path().join(feresa_helper_protocol::HELPER_LOCK);
+    let deadline = Instant::now() + WAIT;
+    while !lock.exists() {
+        assert!(Instant::now() < deadline, "the stand-in did not start");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let taken = take_over(HelperOptions {
+        helper_exe: PathBuf::from(STAND_IN),
+        trust_this_process: false,
+        ..options(dir.path())
+    })
+    .await
+    .unwrap();
+    assert!(!taken.ended_one);
+    let host = taken.host.unwrap();
+    assert_eq!(host.helper_pid(), old.id());
+    host.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_helper_that_never_answers_is_replaced() {
     let (old, now) = take_over_a_mute_helper("9").await;
     assert_ne!(now, old);

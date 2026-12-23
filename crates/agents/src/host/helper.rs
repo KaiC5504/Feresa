@@ -121,10 +121,11 @@ pub async fn take_over(opts: HelperOptions) -> io::Result<TakenOver> {
             err.kind(),
             io::ErrorKind::PermissionDenied | io::ErrorKind::Unsupported
         );
-        // On an overloaded PC a healthy helper can answer late, but not without its file, which
-        // holds the token.
-        let may_answer = !refused && HelperFile::read(&opts.data_dir).is_ok();
-        if may_answer && !tried_again && helper_runs(&opts.data_dir)? {
+        // On an overloaded PC a healthy helper can answer late, or still be about to write its
+        // file. One whose file is damaged never can: the file holds the token.
+        let damaged = HelperFile::read(&opts.data_dir)
+            .is_err_and(|err| err.kind() == io::ErrorKind::InvalidData);
+        if !refused && !damaged && !tried_again && helper_runs(&opts.data_dir)? {
             tried_again = true;
             continue;
         }
@@ -188,8 +189,17 @@ fn helper_runs(data_dir: &Path) -> io::Result<bool> {
 fn end_process(opts: &HelperOptions) -> io::Result<u32> {
     let pid = match HelperFile::read(&opts.data_dir) {
         Ok(file) => file.pid,
-        // Missing or damaged. Whoever serves the pipe is asked nothing, and is checked below.
-        Err(_) => server_pid(&ClientOptions::new().open(pipe_name(&opts.data_dir))?)?,
+        // Whoever serves the pipe is asked nothing, and is checked below.
+        Err(err)
+            if matches!(
+                err.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::InvalidData
+            ) =>
+        {
+            server_pid(&ClientOptions::new().open(pipe_name(&opts.data_dir))?)?
+        }
+        // Held open by another program for a moment, say: no sign that the helper is lost.
+        Err(err) => return Err(err),
     };
     let process = open_process(pid)?;
     let image = image_path(&process)?;
@@ -609,9 +619,35 @@ impl Conn {
     }
 
     fn attach(&self, key: ChildKey, from_seq: u64, tapes: &Path) -> io::Result<Child> {
-        // Held until the route is in: a pipe lost in between would leave a child that nobody tells
-        // of it, and that the next connection does not end.
+        let info = Conn::unattached(&self.shared.state(), &key)?;
+        // Outside the lock, which every other child's records wait for: this reads the tape through.
+        let (shared, delivery, made) = adopt(
+            &info,
+            key,
+            from_seq,
+            Some(tapes),
+            self.shared.outbox.clone(),
+        );
+        // Checked again and put in at once: a child taken from a pipe lost since would never hear
+        // of it, and the next connection would not end it.
         let mut state = self.shared.state();
+        Conn::unattached(&state, &made.key)?;
+        state.unattached.remove(&made.key.0);
+        let route = Route {
+            key: made.key.0.clone(),
+            delivery,
+            shared: shared.clone(),
+        };
+        state.routes.insert(info.child, route);
+        drop(state);
+        shared.send(ToHelper::Replay {
+            child: info.child,
+            from_seq,
+        });
+        Ok(made)
+    }
+
+    fn unattached(state: &ConnState, key: &ChildKey) -> io::Result<ChildInfo> {
         if !state.alive {
             return Err(stopped());
         }
@@ -627,31 +663,12 @@ impl Conn {
                 format!("the child {key} is being ended"),
             ));
         }
-        let info = state.unattached.remove(&key.0).ok_or_else(|| {
+        state.unattached.get(&key.0).cloned().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
                 format!("Feresa's helper has no child {key} to attach"),
             )
-        })?;
-        let (shared, delivery, made) = adopt(
-            &info,
-            key,
-            from_seq,
-            Some(tapes),
-            self.shared.outbox.clone(),
-        );
-        let route = Route {
-            key: made.key.0.clone(),
-            delivery,
-            shared: shared.clone(),
-        };
-        state.routes.insert(info.child, route);
-        drop(state);
-        shared.send(ToHelper::Replay {
-            child: info.child,
-            from_seq,
-        });
-        Ok(made)
+        })
     }
 
     /// Kills the children with these keys, should the helper still run them. When this connection

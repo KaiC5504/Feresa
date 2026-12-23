@@ -550,6 +550,28 @@ async fn a_pipe_lost_before_the_agent_is_taken_back_leaves_one_agent() {
 }
 
 #[tokio::test]
+async fn a_shell_that_cannot_be_taken_back_counts_as_stopped() {
+    let (lab, first, mut a) = Lab::new().await;
+    a.call::<TerminalCreate>(TerminalCreateParams {
+        session_id: lab.session.clone(),
+    })
+    .await
+    .unwrap();
+    lab.hand_over(first).await;
+
+    let mut config = lab.config();
+    config.host = Some(Arc::new(LosesThePipe {
+        host: lab.host.clone(),
+        lost: AtomicBool::new(false),
+        beside: Mutex::default(),
+    }));
+    let second = lab.start_with(config).await;
+    let mut b = Client::connect(&second).await;
+    assert!(!b.call::<CoreTakenBack>(Empty {}).await.unwrap().all);
+    lab.finish(second).await;
+}
+
+#[tokio::test]
 async fn reattach_with_a_permission_open_answers_after() {
     let (lab, first, mut a) = Lab::new().await;
     let mut chat = a.open(&lab.thread).await;
