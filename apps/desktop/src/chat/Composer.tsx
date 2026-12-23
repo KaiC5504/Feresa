@@ -40,12 +40,9 @@ import {
   readDroppedImage,
 } from "./fileDrop";
 import { ChatIcon } from "./icons";
-import { openLink } from "./links";
-import { chooseRemote, remoteChoice } from "./remoteChoice";
 import { MentionPicker, mentionItems, mentionText } from "./pickers/MentionPicker";
 import { type AgentPick, ModelPicker } from "./pickers/ModelPicker";
 import { ModePicker } from "./pickers/ModePicker";
-import { RemoteButton } from "./pickers/RemoteButton";
 import { SlashPicker, slashItems } from "./pickers/SlashPicker";
 import type { Suggestion } from "./pickers/Suggestions";
 import type { Message, ThreadStore } from "./threadStore";
@@ -72,7 +69,6 @@ export type ComposerStore = Pick<
   | "stop"
   | "setModel"
   | "setMode"
-  | "setRemoteControl"
 > & {
   /** As the chat's own send; `shown` is for a store that hands a failed message back elsewhere. */
   send(...args: [...Parameters<ThreadStore["send"]>, shown?: Shown]): Promise<void>;
@@ -128,8 +124,8 @@ export function Composer(props: {
   where?: JSX.Element;
   /** While true, nothing more can be sent. */
   busy?: boolean;
-  /** Whether the chat offers Remote Control. */
-  remote?: boolean;
+  /** What the chat and the account have used, on that line before the mode. */
+  meters?: JSX.Element;
   /** While set, the box takes nothing and says this instead; what is typed in it stays. */
   locked?: string;
   /** Once set, `to` takes the draft's place if that is still exactly `from`. */
@@ -282,23 +278,6 @@ export function Composer(props: {
     // Written a moment after typing stops, so each keystroke costs no storage write.
     clearTimeout(saveTimer);
     saveTimer = setTimeout(save, 400);
-  }
-
-  // The button shows the chat's choice, off until one is made; whether the link is live is a cue of its own.
-  const [remoteVersion, setRemoteVersion] = createSignal(0);
-  const remoteOn = () => {
-    remoteVersion();
-    const id = store.thread()?.id;
-    return (id === undefined ? undefined : remoteChoice(id)) ?? meta().remote_control !== undefined;
-  };
-  function toggleRemoteControl() {
-    const next = !remoteOn();
-    const id = store.thread()?.id;
-    if (id !== undefined) chooseRemote(id, next);
-    setRemoteVersion((n) => n + 1);
-    store.setRemoteControl(next).catch((error: unknown) => {
-      setProblem(messageOf(error));
-    });
   }
 
   function pick(item: Suggestion) {
@@ -665,17 +644,10 @@ export function Composer(props: {
       </div>
       <div class="composer-under">
         <div class="composer-where">{props.where}</div>
+        {props.meters}
         <div class="composer-how" classList={{ "composer-off": props.locked !== undefined }} inert={props.locked !== undefined}>
           <ModePicker meta={meta()} onMode={(mode) => void store.setMode(mode)} />
           {props.chipsAfter}
-          <Show when={props.remote !== false}>
-            <RemoteButton
-              on={remoteOn()}
-              remote={meta().remote_control}
-              onToggle={toggleRemoteControl}
-              onOpenLink={(url) => openLink(url)}
-            />
-          </Show>
         </div>
       </div>
       <Show when={accountWarning()}>

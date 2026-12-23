@@ -8,10 +8,12 @@ import { Composer, chatDraftKey } from "./Composer";
 import { ChatIcon } from "./icons";
 import { ChatFolderContext } from "./linksContext";
 import { MessageList } from "./MessageList";
+import { Meters } from "./Meters";
 import { firstToSend, sendQueuedNow } from "./Queue";
 import { cancelEdit, editDraftKey, editIn, holdEdit, overtaken, saveEdit } from "./queueEdit";
 import { QuestionCard } from "./QuestionCard";
 import { questionState } from "./questionState";
+import type { RateLimit } from "../protocol/RateLimit";
 import type { ThreadStatus } from "../protocol/ThreadStatus";
 import { createThreadStore, type ThreadStore } from "./threadStore";
 
@@ -36,6 +38,8 @@ export function ChatView(props: {
   branch?: string;
   /** The chat's status as the session list last saw it, so Send or Stop is right from the first frame. */
   status?: ThreadStatus;
+  /** The account's usage windows as last reported by any chat, since they are not per chat. */
+  limits?: RateLimit[];
   onStore?(store: ThreadStore): () => void;
   /** The store of a chat the window holds itself, such as one the core is still making. */
   storeOf?(threadId: string): ThreadStore | undefined;
@@ -82,6 +86,7 @@ export function ChatView(props: {
             asked={() => props.threadId === threadId}
             status={props.status}
             place={() => placeOf(threadId)}
+            limits={props.limits}
             onReady={() => arrived(threadId)}
             onStore={props.onStore}
             storeOf={props.storeOf}
@@ -102,6 +107,7 @@ function OneChat(props: {
   asked: () => boolean;
   status?: ThreadStatus;
   place: () => Place;
+  limits?: RateLimit[];
   onReady(): void;
   onStore?(store: ThreadStore): () => void;
   storeOf?(threadId: string): ThreadStore | undefined;
@@ -276,6 +282,7 @@ function OneChat(props: {
                       locked={locked()}
                       onSent={() => moves.wroteIn(props.threadId)}
                       where={<Where />}
+                      meters={<Meters store={store} limits={props.limits} />}
                     />
                   }
                 >
@@ -290,6 +297,7 @@ function OneChat(props: {
                         onCancel: () => cancelEdit(store, props.threadId, open),
                       }}
                       where={<Where />}
+                      meters={<Meters store={store} limits={props.limits} />}
                     />
                   )}
                 </Show>

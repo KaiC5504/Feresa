@@ -5,7 +5,7 @@ import type { ContextReport } from "../protocol/ContextReport";
 import type { ThreadMeta } from "../protocol/ThreadMeta";
 import { messageOf } from "../state/app";
 
-/** Token counts the way the Context card writes them: 950, 12k, 1.2M. */
+/** Token counts as the window writes them: 950, 12k, 1.2M. */
 export function shortTokens(tokens: number): string {
   if (tokens < 1000) return String(tokens);
   if (tokens < 1_000_000) return `${Math.round(tokens / 1000)}k`;
@@ -13,15 +13,21 @@ export function shortTokens(tokens: number): string {
   return `${Number.isInteger(millions) ? millions : millions.toFixed(1)}M`;
 }
 
+export type ContextUse = { used: string; limit: string; percent: number };
+
 /**
- * "100k / 400k": tokens in the context over its window, as `/context` shows it while auto-compact is
- * on, else as the usage reports it.
+ * Tokens in the context over its window, as `/context` shows it while auto-compact is on, else as
+ * the usage reports it.
  */
-export function headline(meta: Pick<ThreadMeta, "context" | "compact_at">): string | undefined {
-  const used = meta.context?.used_tokens;
-  if (used === undefined) return undefined;
-  const limit = meta.compact_at ?? meta.context?.max_tokens;
-  return limit === undefined ? shortTokens(used) : `${shortTokens(used)} / ${shortTokens(limit)}`;
+export function contextUse(meta: Pick<ThreadMeta, "context" | "compact_at">): ContextUse | undefined {
+  if (meta.context === undefined) return undefined;
+  const { used_tokens: used, max_tokens: max } = meta.context;
+  const limit = meta.compact_at ?? max;
+  return {
+    used: shortTokens(used),
+    limit: shortTokens(limit),
+    percent: limit === 0 ? 0 : Math.min(100, (100 * used) / limit),
+  };
 }
 
 export type CategoryRow = ContextCategory & { share: number };
@@ -37,7 +43,7 @@ export type ContextStore = {
   report: Accessor<ContextReport | undefined>;
   loading: Accessor<boolean>;
   problem: Accessor<string | undefined>;
-  /** Asks the core again, as when the card is opened. */
+  /** Asks the core again, as when its figures are opened. */
   refresh(): Promise<void>;
 };
 

@@ -1,11 +1,11 @@
 import { cleanup, fireEvent, render, within } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { type Connection, ConnectionContext } from "../client/connection";
 import type { ThreadStore } from "../chat/threadStore";
 import type { Item } from "../protocol/Item";
 import type { ThreadMeta } from "../protocol/ThreadMeta";
-import { keepLimits, PanelCards } from "./PanelCards";
+import type { TodoStatus } from "../protocol/TodoStatus";
+import { PanelCards } from "./PanelCards";
 
 afterEach(cleanup);
 
@@ -27,49 +27,48 @@ function stubStore(items: Item[], meta: Partial<ThreadMeta> = {}, children: Reco
 }
 
 describe("right panel cards", () => {
-  it("the_usage_card_shows_rate_limits_and_context", () => {
-    const { store } = stubStore([], {
-      context: { used_tokens: 100_000, max_tokens: 200_000 },
-      rate_limits: [{ label: "Weekly limit", used_percent: 42.4 }],
-    });
-    const view = render(() => <PanelCards store={store} />);
-    const cards = view.getAllByRole("region").map((r) => r.getAttribute("aria-label"));
-    expect(cards).toEqual(["Context", "Usage"]);
-    const context = within(view.getByRole("region", { name: "Context" }));
-    context.getByText("100k / 200k");
-    expect(context.getByRole("meter").getAttribute("aria-valuenow")).toBe("50");
-    const usage = within(view.getByRole("region", { name: "Usage" }));
-    usage.getByText("Claude · Weekly limit");
-    usage.getByText("42%");
-    expect(usage.queryByText(/5-hour/)).toBeNull();
+  const todo = (...entries: [string, TodoStatus][]): Item => ({
+    id: "t1",
+    at_ms: 0,
+    body: { type: "todo", entries: entries.map(([text, status]) => ({ text, status })) },
   });
+  const states = (card: HTMLElement) => within(card).getAllByRole("img").map((mark) => mark.getAttribute("aria-label"));
+  const texts = (card: HTMLElement) => within(card).getAllByRole("listitem").map((row) => row.textContent);
 
-  it("the_plan_card_hides_when_the_chat_has_no_todo", () => {
+  it("progress_shows_each_step_and_how_many_are_done_and_hides_without_steps", () => {
     const { store, setList } = stubStore([]);
     const view = render(() => <PanelCards store={store} />);
-    expect(view.queryByRole("region", { name: "Plan" })).toBeNull();
+    expect(view.queryByRole("region", { name: "Progress" })).toBeNull();
 
-    setList([
-      {
-        id: "t1",
-        at_ms: 0,
-        body: {
-          type: "todo",
-          entries: [
-            { text: "Read the labels", status: "done" },
-            { text: "Draft the filter", status: "in_progress" },
-            { text: "Save the choice", status: "pending" },
-          ],
-        },
-      },
-    ]);
-    const plan = within(view.getByRole("region", { name: "Plan" }));
-    plan.getByText("3");
-    expect(plan.getAllByRole("img").map((m) => m.getAttribute("aria-label"))).toEqual([
-      "Done",
-      "Working on it",
-      "Not started",
-    ]);
+    setList([todo(["Read the labels", "done"], ["Draft the filter", "in_progress"], ["Save the choice", "pending"])]);
+    const card = view.getByRole("region", { name: "Progress" });
+    within(card).getByText("1 of 3");
+    expect(states(card)).toEqual(["Done", "Working on it", "Not started"]);
+    expect(texts(card)).toEqual(["Read the labels", "Draft the filter", "Save the choice"]);
+    const lit = [...card.querySelectorAll(".panel-step-line")].map((line) => line.classList.contains("panel-step-lit"));
+    expect(lit, "solid up to the step being worked on").toEqual([true, false]);
+
+    setList([todo()]);
+    expect(view.queryByRole("region", { name: "Progress" })).toBeNull();
+  });
+
+  it("a_long_list_folds_all_but_the_last_two_finished_steps", () => {
+    const steps = (count: number, done: number) =>
+      todo(...Array.from({ length: count }, (_, i): [string, TodoStatus] => [`Step ${i + 1}`, i < done ? "done" : "pending"]));
+    const { store, setList } = stubStore([steps(12, 9)]);
+    const view = render(() => <PanelCards store={store} />);
+    const card = () => view.getByRole("region", { name: "Progress" });
+    expect(texts(card())).toHaveLength(12);
+    expect(within(card()).queryByRole("button")).toBeNull();
+
+    setList([steps(14, 9)]);
+    expect(texts(card())).toEqual(["Step 8", "Step 9", "Step 10", "Step 11", "Step 12", "Step 13", "Step 14"]);
+    within(card()).getByText("9 of 14");
+    const fold = within(card()).getByRole("button", { name: "7 done" });
+    expect(fold.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(fold);
+    expect(texts(card())).toHaveLength(14);
+    expect(fold.getAttribute("aria-expanded")).toBe("true");
   });
 
   it("agents_in_the_loaded_history_make_no_card_of_their_own", () => {
@@ -82,72 +81,5 @@ describe("right panel cards", () => {
     const view = render(() => <PanelCards store={store} />);
     expect(view.queryByRole("region", { name: "Running" })).toBeNull();
     expect(view.queryByRole("region", { name: "Agents" })).toBeNull();
-  });
-
-  it("the_context_card_opens_to_what_uses_the_context", async () => {
-    const request = vi.fn(async () => ({
-      used: 100_000,
-      compact_at: 400_000,
-      categories: [
-        { name: "System tools", tokens: 12_000 },
-        { name: "Messages", tokens: 80_000 },
-      ],
-      breakdown: [{ name: "Tool results", tokens: 50_000 }],
-    }));
-    const conn = { request } as unknown as Connection;
-    const { store } = stubStore([], { context: { used_tokens: 100_000, max_tokens: 1_000_000 }, compact_at: 400_000 });
-    const view = render(() => (
-      <ConnectionContext.Provider value={conn}>
-        <PanelCards store={store} />
-      </ConnectionContext.Provider>
-    ));
-    const card = within(view.getByRole("region", { name: "Context" }));
-    fireEvent.click(card.getByRole("button", { name: /100k \/ 400k/ }));
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(request).toHaveBeenCalledWith("thread.context", { thread_id: "t" });
-    const uses = within(await view.findByRole("list", { name: "What uses it" }));
-    expect(uses.getAllByRole("listitem").map((r) => r.textContent)).toEqual(["Messages80k", "System tools12k"]);
-    within(view.getByRole("list", { name: "Messages" })).getByText("Tool results");
-  });
-});
-
-describe("usage windows", () => {
-  it("the_usage_card_shows_only_the_5_hour_and_weekly_limits", () => {
-    const { store } = stubStore([], {
-      rate_limits: [
-        { label: "Weekly limit", used_percent: 40 },
-        { label: "seven day overage included", used_percent: 25 },
-        { label: "Weekly limit, Opus", used_percent: 10 },
-      ],
-    });
-    const view = render(() => <PanelCards store={store} />);
-    const usage = within(view.getByRole("region", { name: "Usage" }));
-    expect(usage.getAllByRole("meter").map((m) => m.getAttribute("aria-label"))).toEqual(["Claude · Weekly limit"]);
-    expect(usage.queryByText(/overage/)).toBeNull();
-  });
-
-  it("no_usage_card_when_only_other_windows_are_reported", () => {
-    const { store } = stubStore([], { rate_limits: [{ label: "seven day overage included", used_percent: 25 }] });
-    const view = render(() => <PanelCards store={store} />);
-    expect(view.queryByRole("region", { name: "Usage" })).toBeNull();
-  });
-});
-
-describe("account limits", () => {
-  it("a_report_with_only_other_windows_keeps_the_saved_limits", () => {
-    const saved = [
-      { label: "5-hour limit", used_percent: 20 },
-      { label: "Weekly limit", used_percent: 40 },
-    ];
-    expect(keepLimits(saved, [{ label: "seven day overage included", used_percent: 25 }])).toBe(saved);
-    expect(keepLimits(saved, [])).toBe(saved);
-    expect(
-      keepLimits(saved, [
-        { label: "Weekly limit", used_percent: 41 },
-        { label: "seven day overage included", used_percent: 25 },
-      ]),
-    ).toEqual([{ label: "Weekly limit", used_percent: 41 }]);
-    expect(keepLimits(undefined, [{ label: "seven day overage included", used_percent: 25 }])).toBeUndefined();
   });
 });

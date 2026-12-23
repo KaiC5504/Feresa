@@ -601,7 +601,7 @@ async fn reattach_with_a_permission_open_answers_after() {
 }
 
 #[tokio::test]
-async fn reattach_keeps_remote_control_and_the_background_task() {
+async fn reattach_turns_remote_control_off_and_keeps_the_background_task() {
     let (lab, first, mut a) = Lab::new().await;
     let mut chat = a.open(&lab.thread).await;
     a.call::<ThreadRemoteControl>(ThreadRemoteControlParams {
@@ -637,10 +637,6 @@ async fn reattach_keeps_remote_control_and_the_background_task() {
         (SessionStatus::Running, before.position),
         "its session still works, in the same place"
     );
-    assert!(
-        chat.meta.remote_control.is_some(),
-        "Remote Control stays on"
-    );
     assert!(running_task(&chat), "the background task still runs");
     let completed = |s: &ThreadState| {
         s.meta
@@ -648,11 +644,9 @@ async fn reattach_keeps_remote_control_and_the_background_task() {
             .iter()
             .any(|t| t.ended.is_some_and(|end| end.outcome == TaskOutcome::Done))
     };
-    b.follow(
-        &mut chat,
-        |s| assert!(s.meta.remote_control.is_some(), "Remote Control went off"),
-        completed,
-    )
+    b.until(&mut chat, |s| {
+        completed(s) && s.meta.remote_control.is_none()
+    })
     .await;
     let ended = b.session().await;
     assert_eq!(ended.status, SessionStatus::Idle);

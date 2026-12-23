@@ -12,6 +12,7 @@ import { ChatView } from "./chat/ChatView";
 import { chatDraftKey, joinDrafts, returnDraft } from "./chat/drafts";
 import { isSite, openLink } from "./chat/links";
 import { LinksContext, LocalPagesContext, type OpenUrl } from "./chat/linksContext";
+import { keepLimits } from "./chat/Meters";
 import { latestMeta } from "./chat/metaCache";
 import { shownPath } from "./chat/paths";
 import type { ThreadStore } from "./chat/threadStore";
@@ -41,7 +42,7 @@ import { pickedAgent, type Start, StartPage, startDraftKey } from "./flows/Start
 import { ChangesCard } from "./panel/ChangesCard";
 import { createPanelTurns } from "./panel/GithubCards";
 import { LoadRings } from "./panel/LoadRings";
-import { keepLimits, PanelCards } from "./panel/PanelCards";
+import { PanelCards } from "./panel/PanelCards";
 import { PhonePage } from "./phone/PhonePage";
 import { createPhoneStore } from "./phone/store";
 import { FilePicker } from "./picker/FilePicker";
@@ -976,6 +977,7 @@ export function App(props: {
                         <ChatView
                           threadId={threadId()}
                           status={state.thread(threadId())?.status}
+                          limits={limits()}
                           onStore={holdStore}
                           storeOf={state.standInStore}
                           workdir={sessionOfThread(threadId())?.workdir}
@@ -1066,7 +1068,6 @@ export function App(props: {
                         {(store) => (
                           <PanelCards
                             store={store}
-                            limits={limits()}
                             session={sessionNamed(sessionId)}
                             turns={turns()}
                             onOpenGithub={(link) => openGithubLink(link, sessionNamed(sessionId)?.project_id)}

@@ -637,7 +637,6 @@ export function createFakeConnection(seed: {
     "thread.retry": () => ({}),
     "thread.set_model": () => ({}),
     "thread.set_mode": () => ({}),
-    "thread.remote_control": () => ({}),
     "thread.context": () => ({ used: 0, categories: [], breakdown: [] }),
     "changes.list": ({ session_id }) => changes[session_id] ?? { is_git: true, base: "main", files: [] },
     "changes.diff": ({ path }) => {
