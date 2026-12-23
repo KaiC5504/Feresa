@@ -565,7 +565,10 @@ function updateShell(ready: UpdateReady) {
     },
     updateSettled: async () => {},
     pageReady: async () => {},
-    swapUpdate: async () => void steps.push("swap"),
+    swapUpdate: async ({ seamless }: UpdateReady) => {
+      steps.push("swap");
+      return seamless;
+    },
     undoUpdate: async () => void steps.push("undo"),
     relaunch: async () => {},
   } as unknown as UpdateShell;
@@ -574,8 +577,9 @@ function updateShell(ready: UpdateReady) {
     const swap = updates.swapUpdate;
     updates.swapUpdate = async (offered) => {
       updates.swapUpdate = swap;
-      await swap(offered);
+      const seamless = await swap(offered);
       during();
+      return seamless;
     };
   };
   return { updates, steps, ask: () => ask(), onSwap };

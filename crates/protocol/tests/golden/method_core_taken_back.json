@@ -1,0 +1,7 @@
+{
+  "method": "core.taken_back",
+  "params": {},
+  "result": {
+    "all": true
+  }
+}

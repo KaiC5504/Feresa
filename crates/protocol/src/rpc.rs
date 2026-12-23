@@ -135,6 +135,12 @@ pub struct HelloResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct TakenBack {
+    /// None of them was stopped.
+    pub all: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct ProjectListParams {}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -739,6 +745,9 @@ methods! {
     /// Answers, then saves every chat and terminal and exits, leaving the agents and shells
     /// running in the helper for the next core. Requests after it answer `unavailable`.
     CoreHandover = "core.handover": Empty => Empty;
+    /// What became of the agents and shells the last core left running. Answers once each was
+    /// taken back, or as soon as one was not.
+    CoreTakenBack = "core.taken_back": Empty => TakenBack;
     GithubStatusGet = "github.status": Empty => GithubStatus;
     /// Open issues and pull requests.
     GithubCountsGet = "github.counts": GithubProjectParams => GithubCounts;

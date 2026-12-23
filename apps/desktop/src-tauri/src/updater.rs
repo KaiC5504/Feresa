@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
@@ -14,6 +15,9 @@ use crate::update::{self, Installed, Ready, Swap, Verdict};
 
 pub const READY_EVENT: &str = "feresa://update";
 const CHECK_EVERY: Duration = Duration::from_secs(60);
+/// How long the first look waits for the page to reach its core, whose files say what an update
+/// would stop. An update is offered without it too, as it may be what mends the core.
+const CORE_WAIT: Duration = Duration::from_secs(15);
 const CORE_STOP_WAIT: Duration = Duration::from_secs(10);
 /// A new window shows within a few seconds even when its page fails to paint.
 const TAKE_OVER_WAIT: Duration = Duration::from_secs(30);
@@ -24,6 +28,9 @@ pub struct Updates {
     ready: Mutex<Option<Ready>>,
     swapped: Mutex<Option<Swap>>,
     leftovers: Mutex<Leftovers>,
+    core_reached: Sender<()>,
+    /// The other end, until `watch` takes it.
+    core_reaches: Mutex<Option<Receiver<()>>>,
 }
 
 /// The old programs go once this window has reached its core and the window it replaced, which
@@ -36,7 +43,10 @@ struct Leftovers {
 
 impl Updates {
     pub fn new(data_dir: PathBuf, install_dir: PathBuf, taking_over: bool) -> Self {
+        let (core_reached, core_reaches) = mpsc::channel();
         Updates {
+            core_reached,
+            core_reaches: Mutex::new(Some(core_reaches)),
             data_dir,
             install_dir,
             ready: Mutex::new(None),
@@ -116,11 +126,21 @@ impl Updates {
     }
 }
 
-/// Looks at the manifest's time stamp every minute and compares programs only when it changed.
+/// Looks at the manifest's time stamp every minute and compares programs only when it changed, or
+/// when the page has reached its core: judged while no core runs, every update looks like a restart.
 pub fn watch(app: AppHandle) {
+    let reaches = app.state::<Updates>().core_reaches.lock().unwrap().take();
+    let Some(reaches) = reaches else { return };
     thread::spawn(move || {
         let mut seen: Option<Option<SystemTime>> = None;
+        let mut wait = CORE_WAIT;
         loop {
+            match reaches.recv_timeout(wait) {
+                Ok(()) => seen = None,
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+            wait = CHECK_EVERY;
             let updates = app.state::<Updates>();
             let stamp = std::fs::metadata(update::manifest_path(&updates.update_dir()))
                 .and_then(|m| m.modified())
@@ -134,7 +154,6 @@ pub fn watch(app: AppHandle) {
                     Err(err) => eprintln!("{err}"),
                 }
             }
-            thread::sleep(CHECK_EVERY);
         }
     });
 }
@@ -160,13 +179,14 @@ async fn off_main<T: Send + 'static>(
 
 /// Checks the staged build again and puts it in place, only if it does no more than the page
 /// offered: `with_core` and `seamless` are what the owner saw, and confirmed. Before a core
-/// update the data is backed up, and the update stops if it cannot be.
+/// update the data is backed up, and the update stops if it cannot be. Returns whether the build
+/// put in is seamless, which it may be where a restart was offered.
 #[tauri::command]
-pub async fn update_swap(app: AppHandle, with_core: bool, seamless: bool) -> Result<(), String> {
+pub async fn update_swap(app: AppHandle, with_core: bool, seamless: bool) -> Result<bool, String> {
     off_main(app, move |app, updates| {
         let mut swapped = updates.swapped.lock().unwrap();
         if swapped.is_some() {
-            return Ok(());
+            return Ok(seamless);
         }
         let verdict = updates.check()?;
         match &verdict {
@@ -182,7 +202,7 @@ pub async fn update_swap(app: AppHandle, with_core: bool, seamless: bool) -> Res
                     &updates.install_dir,
                     ready,
                 )?);
-                Ok(())
+                Ok(ready.seamless)
             }
             Verdict::Ready(_) => {
                 updates.publish(app, &verdict);
@@ -277,6 +297,8 @@ pub async fn update_relaunch(app: AppHandle, take_over: bool) -> Result<(), Stri
 pub async fn update_settled(app: AppHandle) -> Result<(), String> {
     off_main(app, |_, updates| {
         updates.settled();
+        // Fails only once the watch has ended, with the app.
+        let _ = updates.core_reached.send(());
         Ok(())
     })
     .await

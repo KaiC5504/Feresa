@@ -246,6 +246,22 @@ pub trait AgentDriver: Send + Sync + 'static {
     }
 }
 
+/// Takes back an agent that runs in `host`. Unlike a start it needs no driver, and so no installed
+/// program, which cannot always be found: it may be updating, or the PC too busy to run it.
+pub fn reattach(
+    kind: AgentKind,
+    host: Arc<dyn ProcessHost>,
+    r: Reattach,
+) -> BoxFuture<'static, Result<Reattached, ReplayFailure>> {
+    match kind {
+        AgentKind::Claude => Box::pin(crate::claude::reattach(host, r)),
+        AgentKind::Codex => {
+            r.child.control.kill();
+            Box::pin(async { Err(ReplayFailure::BadTag) })
+        }
+    }
+}
+
 pub struct ClaudeDriver {
     pub install: Install,
     pub host: Arc<dyn ProcessHost>,
@@ -266,7 +282,7 @@ impl AgentDriver for ClaudeDriver {
     }
 
     fn reattach(&self, r: Reattach) -> BoxFuture<'static, Result<Reattached, ReplayFailure>> {
-        Box::pin(crate::claude::reattach(self.host.clone(), r))
+        reattach(AgentKind::Claude, self.host.clone(), r)
     }
 
     fn install(&self) -> Option<&Install> {

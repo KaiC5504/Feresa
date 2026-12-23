@@ -586,6 +586,7 @@ export function createFakeConnection(seed: {
     "load.watch": ({ on }) => (on ? (seed.load ?? null) : null),
     "core.shutdown": () => ({}),
     "core.handover": () => ({}),
+    "core.taken_back": () => ({ all: true }),
     "thread.mark_read": ({ thread_id }) => {
       const found = threads.find((t) => t.id === thread_id);
       if (found === undefined) throw new RpcFailure("not_found", "That chat does not exist.");

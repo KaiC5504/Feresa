@@ -1,11 +1,13 @@
 //! Home, chats and answers as a paired phone sees them.
 
+use std::io;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use feresa_agents::driver::AgentDriver;
-use feresa_agents::host::LocalHost;
+use feresa_agents::host::{
+    BoxFuture, Child, ChildInfo, ChildKey, HostKind, LocalHost, ProcessHost, SpawnSpec,
+};
 use feresa_agents::{ClaudeDriver, Input, Install, find_claude};
 use feresa_core::store::sessions;
 use feresa_core::{CoreConfig, PhoneNet, RunningCore, Stop, TAPES_DIR};
@@ -635,24 +637,21 @@ impl Hosted {
         self.core_that_reads_once(Arc::new(Semaphore::new(1))).await
     }
 
-    /// The core finds the agent's program, and so reads a chat, once `found` has a permit.
-    async fn core_that_reads_once(&self, found: Arc<Semaphore>) -> (RunningCore, Window) {
+    /// The core reaches the agent left running, and so reads its chat, once `reached` has a
+    /// permit.
+    async fn core_that_reads_once(&self, reached: Arc<Semaphore>) -> (RunningCore, Window) {
         let mut config = CoreConfig::new(self.dir.path().to_path_buf(), true);
         config.phone_net = PhoneNet::Local;
         config.apple_push = Some(self.apple.base.clone());
         config.phone_waits.first_home = Duration::from_millis(200);
-        config.host = Some(self.host.clone());
-        let driver: Arc<dyn AgentDriver> = Arc::new(ClaudeDriver {
+        config.host = Some(Arc::new(SlowToReach {
+            host: self.host.clone(),
+            reached,
+        }));
+        config.drivers.register(Arc::new(ClaudeDriver {
             install: self.install.clone(),
             host: self.host.clone(),
-        });
-        config.drivers.find_with(move |_| {
-            let (driver, found) = (driver.clone(), found.clone());
-            Box::pin(async move {
-                let _found = found.acquire().await.unwrap();
-                Some(driver)
-            })
-        });
+        }));
         let running = start_core(config).await;
         let window = Window::connect(&running).await;
         (running, window)
@@ -673,6 +672,46 @@ impl Hosted {
         let thread = window.new_chat(&project.id, "Counts").await;
         window.send(&thread.id, "count to 12 slowly").await;
         (phone, link, thread)
+    }
+}
+
+/// A host whose children are reached once `reached` has a permit.
+struct SlowToReach {
+    host: Arc<LocalHost>,
+    reached: Arc<Semaphore>,
+}
+
+impl ProcessHost for SlowToReach {
+    fn kind(&self) -> HostKind {
+        self.host.kind()
+    }
+
+    fn spawn(&self, spec: SpawnSpec) -> BoxFuture<'_, io::Result<Child>> {
+        self.host.spawn(spec)
+    }
+
+    fn attach(&self, key: &ChildKey, from_seq: u64) -> BoxFuture<'_, io::Result<Child>> {
+        let key = key.clone();
+        Box::pin(async move {
+            let _reached = self.reached.acquire().await.unwrap();
+            self.host.attach(&key, from_seq).await
+        })
+    }
+
+    fn children(&self) -> Vec<ChildInfo> {
+        self.host.children()
+    }
+
+    fn detach(&self) -> BoxFuture<'_, ()> {
+        self.host.detach()
+    }
+
+    fn leave(&self) -> BoxFuture<'_, ()> {
+        self.host.leave()
+    }
+
+    fn shutdown(&self) -> BoxFuture<'_, ()> {
+        self.host.shutdown()
     }
 }
 
@@ -697,12 +736,12 @@ async fn asks_survive_a_restart_of_the_core() {
     assert_ne!(link.closed().await, super::NOT_PAIRED);
 
     // The next core shows Home before it has read the chat.
-    let found = Arc::new(Semaphore::new(0));
-    let (second, mut window) = hosted.core_that_reads_once(found.clone()).await;
+    let reached = Arc::new(Semaphore::new(0));
+    let (second, mut window) = hosted.core_that_reads_once(reached.clone()).await;
     let mut link = link_again(&mut phone, &mut window).await;
     let mut home = link.watch_home().await;
     assert!(waiting(&home).is_empty(), "{home:?}");
-    found.add_permits(1);
+    reached.add_permits(1);
     link.home_until(&mut home, |home| waiting(home) == [ask.as_str()])
         .await;
     hosted.apple.is_quiet().await;

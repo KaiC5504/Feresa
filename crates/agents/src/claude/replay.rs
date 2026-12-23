@@ -39,7 +39,7 @@ pub enum ReplayFailure {
     /// The save point does not fall where the records say it can, or the records do not fit
     /// together: an input the save counts never reached the child, or a Write was cut short.
     Misaligned,
-    /// This feed does not write what the record says was written.
+    /// This feed does not make the Write the record holds, however it is worded.
     Diverged { seq: u64 },
     /// Not a chat tag this build can read.
     BadTag,
@@ -187,6 +187,17 @@ impl Echo<'_> {
         }
         let (last, _) = self.pieces[self.pieces.len() - 1];
         (from != bytes.len()).then_some(last)
+    }
+
+    /// Whether the child was given `bytes`, or the same thing as another build words it. What it
+    /// was given stands: ending a working agent over the wording would only lose its work.
+    fn stands_for(&self, bytes: &[u8]) -> Result<(), ReplayFailure> {
+        match self.differs(bytes) {
+            Some(seq) if !control::says_the_same(&self.bytes(), bytes) => {
+                Err(ReplayFailure::Diverged { seq })
+            }
+            _ => Ok(()),
+        }
     }
 }
 
@@ -346,16 +357,7 @@ impl Walk<'_> {
         if !same_kind || echo.after != outgoing.after {
             return Err(ReplayFailure::Diverged { seq: echo.seq() });
         }
-        let differs = echo.differs(&outgoing.bytes).filter(|_| {
-            let earlier = matches!(outgoing.tag, InTag::Init { .. })
-                .then(|| control::without_hooks(&outgoing.bytes))
-                .flatten();
-            earlier.is_none_or(|bytes| echo.differs(&bytes).is_some())
-        });
-        match differs {
-            Some(seq) => Err(ReplayFailure::Diverged { seq }),
-            None => Ok(()),
-        }
+        echo.stands_for(&outgoing.bytes)
     }
 
     /// Gives the feed the user's inputs made when the core had used `offset` stdout bytes.
@@ -386,9 +388,7 @@ impl Walk<'_> {
             if outgoing.tag.n() != *n {
                 return Err(diverged);
             }
-            if let Some(seq) = echo.differs(&outgoing.bytes) {
-                return Err(ReplayFailure::Diverged { seq });
-            }
+            echo.stands_for(&outgoing.bytes)?;
             self.effects(effects);
             self.next_input += 1;
         }
