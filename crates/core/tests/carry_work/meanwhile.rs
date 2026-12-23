@@ -29,43 +29,62 @@ fn logged(folder: &Path, commit: &str) -> bool {
     folder.exists() && git(folder, &["log", "-g", "--format=%H"]).contains(commit)
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_commit_made_while_a_new_worktree_is_undone_is_never_lost() {
-    for round in 1..=6u64 {
-        // Both ways to commit under both settings.
-        let autocrlf = LINE_ENDS[round as usize / 2 % 2];
-        let devices = Devices::with(
-            |repo| {
-                for n in 0..1500 {
-                    write(repo, &format!("many/{n}.txt"), format!("{n}\n"));
-                }
-            },
-            autocrlf,
-            autocrlf,
-        );
-        let session = devices.worktree("topic");
-        let (_, landed) = devices.move_new(&session, "topic").await;
-        let folder = landed.folder.clone();
-        let tree = format!("{}^{{tree}}", landed.branch);
-        let args = ["commit-tree", "-m", "the owner's", "-p", "topic", &tree];
-        let made = git(&devices.laptop, &args);
-        let commit = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(200 * round));
-            if round % 2 == 1 {
-                return commit_detached(&folder);
+/// The owner commits `round` fifths of a second into the undo.
+async fn a_commit_during_an_undo_is_kept(round: u64) {
+    // Both ways to commit under both settings.
+    let autocrlf = LINE_ENDS[round as usize / 2 % 2];
+    let devices = Devices::with(
+        |repo| {
+            for n in 0..1500 {
+                write(repo, &format!("many/{n}.txt"), format!("{n}\n"));
             }
-            // As other programs do it, without git's lock on the index.
-            let folder = ["-C", folder.to_str().unwrap()];
-            let args = ["update-ref", "--no-deref", "HEAD", &made];
-            let moved = git_output(&std::env::temp_dir(), &[&folder[..], &args].concat());
-            moved.status.success().then_some(made)
-        });
-        let undone = undo(&landed.undo).await.unwrap();
-        if let Some(commit) = commit.join().unwrap() {
-            assert!(logged(&landed.folder, &commit), "round {round}");
-            assert!(undone.left.contains(&the_folder(&landed.folder)));
+        },
+        autocrlf,
+        autocrlf,
+    );
+    let session = devices.worktree("topic");
+    let (_, landed) = devices.move_new(&session, "topic").await;
+    let folder = landed.folder.clone();
+    let tree = format!("{}^{{tree}}", landed.branch);
+    let args = ["commit-tree", "-m", "the owner's", "-p", "topic", &tree];
+    let made = git(&devices.laptop, &args);
+    let commit = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200 * round));
+        if round % 2 == 1 {
+            return commit_detached(&folder);
         }
+        // As other programs do it, without git's lock on the index.
+        let folder = ["-C", folder.to_str().unwrap()];
+        let args = ["update-ref", "--no-deref", "HEAD", &made];
+        let moved = git_output(&std::env::temp_dir(), &[&folder[..], &args].concat());
+        moved.status.success().then_some(made)
+    });
+    let undone = undo(&landed.undo).await.unwrap();
+    if let Some(commit) = commit.join().unwrap() {
+        assert!(logged(&landed.folder, &commit), "round {round}");
+        assert!(undone.left.contains(&the_folder(&landed.folder)));
     }
+}
+
+/// Each round takes long, as it needs a folder that takes long to undo, so they run side by side.
+macro_rules! a_commit_made_while_a_new_worktree_is_undone_is_never_lost {
+    ($($name:ident: $round:literal,)*) => {
+        mod a_commit_made_while_a_new_worktree_is_undone_is_never_lost {
+            $(#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn $name() {
+                super::a_commit_during_an_undo_is_kept($round).await;
+            })*
+        }
+    };
+}
+
+a_commit_made_while_a_new_worktree_is_undone_is_never_lost! {
+    round_1: 1,
+    round_2: 2,
+    round_3: 3,
+    round_4: 4,
+    round_5: 5,
+    round_6: 6,
 }
 
 #[tokio::test]

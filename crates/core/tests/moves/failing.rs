@@ -81,7 +81,7 @@ async fn fails_at_every_step(lab: &mut Lab, way: Where) {
 }
 
 #[tokio::test]
-async fn a_network_that_fails_at_any_step_changes_nothing() {
+async fn a_network_that_fails_at_any_step_there_changes_nothing() {
     let mut lab = Lab::new(WORKTREE).await;
     let chat = lab.thread.clone();
     ask(&mut lab.pc, &chat, "hello").await;
@@ -90,6 +90,20 @@ async fn a_network_that_fails_at_any_step_changes_nothing() {
     write(Path::new(&old), ".env", "KEY=1\n");
     fails_at_every_step(&mut lab, Where::There).await;
 
+    let mut way = lab.there();
+    let params = way.params();
+    way.go(params).await;
+    ask(&mut lab.laptop, &chat, "more").await;
+}
+
+#[tokio::test]
+async fn a_network_that_fails_at_any_step_back_changes_nothing() {
+    let mut lab = Lab::new(WORKTREE).await;
+    let chat = lab.thread.clone();
+    ask(&mut lab.pc, &chat, "hello").await;
+    let old = lab.session_at(&lab.pc).await.unwrap().workdir;
+    write(Path::new(&old), "login.txt", "half done\n");
+    write(Path::new(&old), ".env", "KEY=1\n");
     let mut way = lab.there();
     let params = way.params();
     way.go(params).await;

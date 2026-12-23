@@ -8,7 +8,7 @@ Works for a commit on main and for the last one pushed to a pull request. Runs t
 more by itself, since a busy runner can fail a test that is fine, and names them when they then pass:
 such a test is to be fixed. A job GitHub stopped for taking too long counts as failed too.
 #>
-param([Parameter(Mandatory)][string]$Commit, [int]$PollSeconds = 15, [int]$TimeoutMinutes = 70)
+param([Parameter(Mandatory)][string]$Commit, [int]$PollSeconds = 15, [int]$TimeoutMinutes = 30)
 
 $ErrorActionPreference = 'Stop'
 $short = $Commit.Substring(0, 7)
