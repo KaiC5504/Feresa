@@ -104,7 +104,7 @@ impl Pc {
                     .bind();
                 match endpoint.await {
                     Ok(endpoint) => return endpoint,
-                    Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+                    Err(_) => feresa_testing::look_again().await,
                 }
             }
         })
@@ -473,6 +473,6 @@ pub async fn until(what: &str, holds: impl Fn() -> bool) {
     let start = Instant::now();
     while !holds() {
         assert!(start.elapsed() < LIMIT, "waited too long until {what}");
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        feresa_testing::look_again().await;
     }
 }

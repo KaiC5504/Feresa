@@ -232,7 +232,11 @@ async fn consumed_is_sent_as_records_are_taken() {
     for seq in 1..=10 {
         helper.record(1, out(seq, "x"));
     }
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    feresa_testing::pause(
+        Duration::from_millis(300),
+        "nothing may be told in this time",
+    )
+    .await;
     assert!(
         helper.from_host.try_recv().is_err(),
         "nothing was taken, so nothing is Consumed"
@@ -242,7 +246,11 @@ async fn consumed_is_sent_as_records_are_taken() {
         take(&mut child).await.unwrap();
     }
     assert_eq!(consumed_up_to(&mut helper, 4).await, 4);
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    feresa_testing::pause(
+        Duration::from_millis(200),
+        "nothing may be told in this time",
+    )
+    .await;
     assert!(helper.from_host.try_recv().is_err());
 
     for _ in 0..6 {
@@ -457,7 +465,7 @@ async fn a_full_stdin_queue_fails_the_next_write() {
     let deadline = Instant::now() + WAIT;
     while child.control.write(0, "n", b"more\n") != Err(WriteError::QueueFull) {
         assert!(Instant::now() < deadline, "the write never failed");
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        feresa_testing::look_again().await;
     }
 }
 
@@ -627,7 +635,7 @@ async fn helper_file_of(dir: &Path, pid: u32) -> HelperFile {
             return file;
         }
         assert!(Instant::now() < deadline, "no helper.json for {pid}");
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        feresa_testing::look_again().await;
     }
 }
 
@@ -676,7 +684,7 @@ async fn a_stranger_holding_the_pipe_hears_nothing_and_a_helper_is_started() {
     let deadline = Instant::now() + WAIT;
     while !dir.path().join("squat.ready").exists() {
         assert!(Instant::now() < deadline, "the stranger never listened");
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        feresa_testing::look_again().await;
     }
     // A helper.json left by a helper that is gone, naming a process that is not the stranger.
     HelperFile {
@@ -835,7 +843,11 @@ async fn children_lost_with_the_pipe_are_waited_for_until_they_have_really_exite
     };
     assert_eq!(third.next().await, Some(ToHelper::Kill { child: 1 }));
     assert_eq!(third.next().await, Some(replay));
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    feresa_testing::pause(
+        Duration::from_millis(100),
+        "the child may not end in this time",
+    )
+    .await;
     assert!(!ending.is_finished(), "the child runs on");
     third.record(1, exit(7));
     ending.await.unwrap().unwrap();
@@ -1017,7 +1029,7 @@ async fn a_helper_that_writes_its_file_late_is_kept() {
     let deadline = Instant::now() + WAIT;
     while !lock.exists() {
         assert!(Instant::now() < deadline, "the stand-in did not start");
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        feresa_testing::look_again().await;
     }
     let taken = take_over(HelperOptions {
         helper_exe: PathBuf::from(STAND_IN),

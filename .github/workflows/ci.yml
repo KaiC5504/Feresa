@@ -1,11 +1,12 @@
 name: CI
 
+# The core holds some of the Markdown under crates.
 on:
   pull_request:
-    paths-ignore: ["docs/**", "**/*.md"]
+    paths: &code ["**", "!docs/**", "!**/*.md", "crates/**/*.md"]
   push:
     branches: [main]
-    paths-ignore: ["docs/**", "**/*.md"]
+    paths: *code
 
 # A newer push to a pull request ends its older run; every commit on main keeps its own.
 concurrency:
@@ -91,6 +92,65 @@ jobs:
         shell: cmd
         run: node tools/ci/sources.mjs restore && node tools/ci/rust-tests.mjs ${{ matrix.rust-shards }}
 
+  # Which tests a pull request adds or edits, or a push straight to main. A merge brings none that
+  # its pull request did not repeat.
+  changed:
+    name: changed tests
+    if: github.event_name == 'pull_request' || !startsWith(github.event.head_commit.message, 'Merge: ')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      jobs: ${{ steps.changed.outputs.jobs }}
+    steps:
+      # For a pull request this is its merge into main, and the commit before it is main itself.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: changed
+        env:
+          # Any will do to read the manifests, and the runner has this one.
+          RUSTUP_TOOLCHAIN: stable
+          BEFORE: ${{ github.event.before }}
+        run: |
+          base=HEAD^1
+          if [ "$GITHUB_EVENT_NAME" = push ]; then git fetch -q --depth=1 origin "$BEFORE"; base=$BEFORE; fi
+          jobs=$(node tools/ci/rust-tests.mjs changed "$base")
+          echo "$jobs"
+          echo "jobs=$jobs" >> "$GITHUB_OUTPUT"
+
+  # A test that fails now and then is found here, before it is in main and stops others.
+  repeat:
+    name: repeat (${{ matrix.shard }})
+    needs: changed
+    if: needs.changed.outputs.jobs != '[]'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.changed.outputs.jobs) }}
+    steps:
+      - *image
+      - *warm-node
+      - *checkout-rust
+      - name: Restore cache
+        background: true
+        uses: actions/cache/restore@v6
+        with:
+          path: *built
+          key: rust-${{ matrix.shard }}-${{ steps.image.outputs.version }}-
+          restore-keys: rust-${{ matrix.shard }}-
+      - *toolchain
+      - *setup-ready
+      - *setup-rust
+      - *restored
+      - name: New and edited tests, over and over
+        shell: cmd
+        env:
+          REPEAT: ${{ matrix.tests }}
+        run: node tools/ci/sources.mjs restore && node tools/ci/rust-tests.mjs ${{ matrix.shard }} --repeat
+
   lint:
     name: lint (${{ matrix.part }})
     runs-on: windows-latest
@@ -122,6 +182,10 @@ jobs:
         if: matrix.part == 'window'
         shell: cmd
         run: cargo fmt --check
+      - name: No test sleeps by itself
+        if: matrix.part == 'window'
+        shell: cmd
+        run: node tools/ci/waits.mjs
       - *restored
       - name: Clippy
         shell: cmd
@@ -190,13 +254,16 @@ jobs:
   passed:
     name: CI passed
     if: always()
-    needs: [rust, lint, web, typecheck]
+    needs: [rust, lint, web, typecheck, changed, repeat]
     runs-on: ubuntu-slim
     timeout-minutes: 5
     steps:
       - name: Every job succeeded
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          RESULTS: ${{ needs.rust.result }} ${{ needs.lint.result }} ${{ needs.web.result }} ${{ needs.typecheck.result }}
+          # Skipped for a merge into main, and when no test changed.
+          REPEATED: ${{ needs.changed.result }} ${{ needs.repeat.result }}
         run: |
-          echo "$RESULTS"
+          echo "$RESULTS, $REPEATED"
           [ "$RESULTS" = "success success success success" ]
+          case "$REPEATED" in "success success" | "success skipped" | "skipped skipped") ;; *) exit 1 ;; esac

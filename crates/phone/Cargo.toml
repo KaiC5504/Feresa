@@ -29,4 +29,5 @@ uniffi.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+feresa-testing.workspace = true
 tempfile.workspace = true

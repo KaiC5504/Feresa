@@ -527,7 +527,7 @@ async fn closing_a_terminal_kills_what_it_started() {
     let closed = Instant::now();
     while running(pid) {
         assert!(closed.elapsed() < TIMEOUT, "the ping outlived its terminal");
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        feresa_testing::look_again().await;
     }
     client
         .wait_until("terminal.removed", |client| {
@@ -648,7 +648,7 @@ async fn only_attached_connections_get_output() {
             break;
         }
         assert!(Instant::now() < deadline, "{:?}", attach.scrollback);
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        feresa_testing::look_again().await;
     }
     attached.drain(Duration::from_millis(300)).await;
     assert_eq!(attached.output[&terminal.id].len(), seen);
@@ -679,7 +679,7 @@ async fn ends_soon(pid: u32) -> bool {
         if Instant::now() > deadline {
             return false;
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        feresa_testing::look_again().await;
     }
     true
 }
@@ -941,7 +941,7 @@ async fn a_shell_that_exited_in_the_gap_shows_exited() {
     let deadline = Instant::now() + TIMEOUT;
     while host.children().iter().any(|info| info.alive) {
         assert!(Instant::now() < deadline, "the shell did not exit");
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        feresa_testing::look_again().await;
     }
 
     let core = TestCore::start_on(dir, &host).await;
@@ -962,13 +962,13 @@ async fn a_shell_that_exited_in_the_gap_shows_exited() {
             Instant::now() < deadline,
             "the terminal never showed Exited"
         );
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        feresa_testing::look_again().await;
     }
     // Saved through its exit, the host forgets the shell.
     let deadline = Instant::now() + TIMEOUT;
     while !host.children().is_empty() {
         assert!(Instant::now() < deadline, "the host kept the exited shell");
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        feresa_testing::look_again().await;
     }
     core.stop().await;
     host.shutdown().await;

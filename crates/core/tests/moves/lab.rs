@@ -93,7 +93,11 @@ impl AgentDriver for Slow {
             if after_ms == NEVER {
                 return Err(io::Error::other("it does not start"));
             }
-            tokio::time::sleep(Duration::from_millis(after_ms)).await;
+            feresa_testing::pause(
+                Duration::from_millis(after_ms),
+                "an agent that takes its time to start",
+            )
+            .await;
             starting.await
         })
     }
@@ -396,7 +400,7 @@ impl Way<'_> {
                 !ended && Instant::now() < deadline,
                 "the move never was {what}: {now:?}"
             );
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            feresa_testing::look_again().await;
         }
     }
 }
@@ -482,7 +486,7 @@ pub async fn until_clear(device: &Device) {
     };
     while left("incoming") + left("outgoing") > 0 {
         assert!(Instant::now() < deadline, "something is still staged");
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        feresa_testing::look_again().await;
     }
 }
 
@@ -496,7 +500,7 @@ pub async fn until_told(device: &Device) {
         .any(|row| row.state == MoveState::Cancelled && row.plan["announced"] == true)
     {
         assert!(Instant::now() < deadline, "a cancelled move is still told");
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        feresa_testing::look_again().await;
     }
 }
 
@@ -505,7 +509,11 @@ pub async fn until_quiet(network: &Network) {
     let deadline = Instant::now() + TIMEOUT;
     let mut opened = network.opened();
     loop {
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        feresa_testing::pause(
+            Duration::from_millis(300),
+            "no new link in this time means it is quiet; it looks again otherwise",
+        )
+        .await;
         let now = network.opened();
         if now == opened {
             return;
@@ -544,7 +552,7 @@ pub async fn until_state(device: &Device, wanted: MoveState) {
             return;
         }
         assert!(Instant::now() < deadline, "never {wanted:?}: {now:?}");
-        tokio::time::sleep(Duration::from_millis(5)).await;
+        feresa_testing::look_again().await;
     }
 }
 
@@ -607,7 +615,7 @@ pub async fn stored_until(
             return items;
         }
         assert!(Instant::now() < deadline, "{what}: {status:?} {items:#?}");
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        feresa_testing::look_again().await;
     }
 }
 

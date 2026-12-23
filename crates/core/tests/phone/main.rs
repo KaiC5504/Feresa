@@ -95,7 +95,7 @@ async fn a_code_goes_with_the_window_that_shows_it() {
     lab.window = Window::connect(&lab.running).await;
     within("the code stays", async {
         while lab.status().await.code.is_some() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            feresa_testing::look_again().await;
         }
     })
     .await;
@@ -212,7 +212,7 @@ async fn a_phone_of_any_version_hears_the_pcs() {
 async fn is_let_go(code: &PairCode) {
     within("the endpoint stays open", async {
         while UdpSocket::bind(&code.addrs[0]).is_err() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            feresa_testing::look_again().await;
         }
     })
     .await;

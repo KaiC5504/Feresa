@@ -24,11 +24,11 @@ use feresa_core::{CoreConfig, RunLimits, Stop};
 use feresa_link::memory::Network;
 use feresa_link::net::{Bind, IrohLinks};
 use feresa_protocol::*;
-use tokio::time::{sleep, timeout};
+use feresa_testing::until;
+use tokio::time::timeout;
 
 use pair::{Client, Device, pair};
 
-const TIMEOUT: Duration = Duration::from_secs(120);
 const GB: u64 = 1 << 30;
 
 fn git(folder: &Path, args: &[&str]) -> String {
@@ -133,15 +133,6 @@ fn folder_there(laptop: &Device) -> PathBuf {
     laptop.data_dir().join("runs").join(name.unwrap())
 }
 
-async fn until(what: &str, holds: impl Fn() -> bool) {
-    let waiting = async {
-        while !holds() {
-            sleep(Duration::from_millis(50)).await;
-        }
-    };
-    timeout(TIMEOUT, waiting).await.expect(what);
-}
-
 #[tokio::test]
 async fn it_runs_on_the_files_as_they_are_now() {
     let (mut pc, laptop) = two(plenty, |_| ()).await;
@@ -227,7 +218,11 @@ async fn output_comes_while_it_runs_and_hanging_up_stops_it() {
     .await;
     let log = folder_there(&laptop).join("out.log");
     let size = std::fs::metadata(&log).unwrap().len();
-    sleep(Duration::from_millis(500)).await;
+    feresa_testing::pause(
+        Duration::from_millis(500),
+        "the log may not grow in this time",
+    )
+    .await;
     assert_eq!(std::fs::metadata(&log).unwrap().len(), size);
 }
 

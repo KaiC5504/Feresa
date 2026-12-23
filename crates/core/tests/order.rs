@@ -690,7 +690,11 @@ async fn a_session_between_two_turns_keeps_its_place() {
 
     // A new turn after a rest starts at the top.
     status(&store, &a, ThreadStatus::Idle).await;
-    tokio::time::sleep(Duration::from_millis(2_100)).await;
+    feresa_testing::pause(
+        Duration::from_millis(2_100),
+        "longer than a chat keeps its place after a turn",
+    )
+    .await;
     status(&store, &a, ThreadStatus::Running).await;
     assert_eq!(titles(&store).await, ["a", "b", "c"]);
 }

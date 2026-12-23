@@ -18,4 +18,5 @@ tokio = { workspace = true, features = ["io-util", "rt", "sync", "time"] }
 tracing.workspace = true
 
 [dev-dependencies]
+feresa-testing.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "test-util", "time"] }

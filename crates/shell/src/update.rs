@@ -1269,7 +1269,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(5);
         while install.path().join("feresa-helper.old.exe").exists() && Instant::now() < deadline {
             remove_leftovers(install.path());
-            std::thread::sleep(Duration::from_millis(50));
+            feresa_testing::look_again_blocking();
         }
         assert_eq!(files(install.path()), [CORE_EXE, HELPER_EXE, DESKTOP_EXE]);
     }
@@ -1331,7 +1331,10 @@ mod tests {
             .open(install.path().join("feresa-core.old.exe"))
             .unwrap();
         let holder = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(150));
+            feresa_testing::pause_blocking(
+                Duration::from_millis(150),
+                "the file is let go while it is waited for",
+            );
             drop(held);
         });
 

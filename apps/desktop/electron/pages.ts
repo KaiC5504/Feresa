@@ -60,6 +60,8 @@ export function guard(preferences: WebPreferences) {
     sandbox: true,
     webSecurity: true,
     webviewTag: false,
+    // One without a background of its own is drawn on what Chrome has there, dark for a dark page, and not on nothing.
+    transparent: false,
     // A file dropped on a page opens in a tab of its own, unless the page takes it.
     navigateOnDragDrop: true,
     // Full screen is the page's area, and the interface decides how large that is.

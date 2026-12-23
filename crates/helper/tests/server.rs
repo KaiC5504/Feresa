@@ -19,7 +19,7 @@ use tempfile::TempDir;
 use tokio::io::AsyncWriteExt;
 use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient, ServerOptions};
 use tokio::task::JoinHandle;
-use tokio::time::{sleep, timeout};
+use tokio::time::timeout;
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_PIPE_BUSY, WAIT_TIMEOUT};
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CreateProcessW, INFINITE, OpenProcess, PROCESS_INFORMATION,
@@ -87,7 +87,7 @@ async fn wait_for(mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + WAIT;
     while !done() {
         assert!(Instant::now() < deadline, "waited too long");
-        sleep(Duration::from_millis(20)).await;
+        feresa_testing::look_again().await;
     }
 }
 
@@ -101,7 +101,7 @@ async fn open(data_dir: &Path) -> (NamedPipeClient, HelperFile) {
                 if err.raw_os_error() == Some(ERROR_PIPE_BUSY as i32)
                     && Instant::now() < deadline =>
             {
-                sleep(Duration::from_millis(20)).await
+                feresa_testing::look_again().await
             }
             Err(err) => panic!("cannot open the pipe: {err}"),
         }
@@ -529,7 +529,11 @@ async fn dropping_the_core_ends_no_child() {
     let (child, pid) = core.spawn(&["sleep"]).await;
     let sleeper = Watch::open(pid);
     drop(core);
-    sleep(Duration::from_millis(500)).await;
+    feresa_testing::pause(
+        Duration::from_millis(500),
+        "the program may not end in this time",
+    )
+    .await;
     assert!(sleeper.alive());
     let (_core, welcome) = connect(dir.path()).await;
     assert_eq!(welcome.children.len(), 1);
@@ -660,7 +664,11 @@ async fn a_vanished_core_is_started_again_at_most_three_times() {
         .wait()
         .unwrap();
     wait_for(|| starts() == 4).await;
-    sleep(Duration::from_secs(3)).await;
+    feresa_testing::pause(
+        Duration::from_secs(3),
+        "no other helper may start in this time",
+    )
+    .await;
     assert_eq!(starts(), 4);
     helper.kill();
     let log = fs::read_to_string(data.join("logs").join("helper.log")).unwrap();
@@ -678,7 +686,7 @@ async fn no_core_for_the_limit_ends_everything() {
     let (_, pid) = core.spawn(&["sleep"]).await;
     let sleeper = Watch::open(pid);
     // Connected for longer than the limit: only time with no core counts.
-    sleep(Duration::from_secs(3)).await;
+    feresa_testing::pause(Duration::from_secs(3), "longer than the limit with no core").await;
     assert!(sleeper.alive());
     core.send(ToHelper::Detach).await;
     let left = Instant::now();

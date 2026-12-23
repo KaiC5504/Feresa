@@ -301,7 +301,7 @@ mod tests {
         for family in [early, family(&agent)] {
             let source = SystemLoad::default();
             source.uses(&[]).unwrap();
-            std::thread::sleep(Duration::from_millis(20));
+            feresa_testing::pause_blocking(Duration::from_millis(20), "some time to measure over");
             let chat = ThreadId("late".into());
             let uses = source.uses(&[(chat.clone(), family)]).unwrap();
             assert!(uses[&chat].cpu < half_a_thread(), "{uses:?}");

@@ -6,7 +6,7 @@ Waits until CI has passed on a commit, and fails when it has not.
 .DESCRIPTION
 Works for a commit on main and for the last one pushed to a pull request. Runs the failed jobs once
 more by itself, since a busy runner can fail a test that is fine, and names them when they then pass:
-such a test is to be fixed. A job GitHub stopped for taking too long counts as failed too.
+such a test is to be fixed. A `repeat` job looks for just that, so it gets no second try. A job GitHub stopped for taking too long counts as failed too.
 #>
 param([Parameter(Mandatory)][string]$Commit, [int]$PollSeconds = 15, [int]$TimeoutMinutes = 30)
 
@@ -57,6 +57,10 @@ while ($true) {
         if ($run.attempt -ge 2 -or ($run.conclusion -ne 'failure' -and -not (Test-TimedOut $run))) {
             $jobs = (Get-BadJobs $run $run.attempt).name -join ', '
             throw "CI ended as $($run.conclusion) on $short (attempt $($run.attempt)): $jobs"
+        }
+        $random = Get-BadJobs $run $run.attempt | Where-Object { $_.name -like 'repeat (*' -and $_.conclusion -eq 'failure' }
+        if ($random) {
+            throw "A new or edited test fails at random on ${short}. Fix it, do not run the job again: $($random.html_url -join ', ')"
         }
         gh run rerun $run.databaseId --failed
         if ($LASTEXITCODE -ne 0) { throw "CI failed on $short and its failed jobs could not be run again." }
