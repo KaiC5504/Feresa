@@ -1,11 +1,11 @@
-import { createMemo, For, Index, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createMemo, For, Index, onCleanup, onMount, Show } from "solid-js";
 import type { Question } from "../protocol/Question";
 import { prefersReducedMotion } from "../shell/panelMotion";
 import { Button } from "../ui/Button";
 import { ChatIcon, type ChatIconName } from "./icons";
 import { NOT_SENT } from "./items/shared";
 import "./QuestionCard.css";
-import { answersOf, labelOf, questionState } from "./questionState";
+import { answersOf, dropAnswers, keepAnswers, labelOf, questionState } from "./questionState";
 import type { ThreadStore } from "./threadStore";
 
 /** How long a pick shows before the card moves on by itself. */
@@ -40,6 +40,9 @@ export function QuestionCard(props: { store: ThreadStore; id: string }) {
   let own: HTMLInputElement | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   onCleanup(() => clearTimeout(timer));
+  createEffect(() => keepAnswers(id, { step: step(), picked: picked(), typed: typed() }));
+  // Answered here, or on another device.
+  onCleanup(() => (item().body as Question).state !== "pending" && dropAnswers(id));
   const shownAt = performance.now();
 
   const set = <T,>(list: T[], at: number, value: T) => {
@@ -52,10 +55,13 @@ export function QuestionCard(props: { store: ThreadStore; id: string }) {
     clearTimeout(timer);
     setFailed(false);
     state.sent[1](true);
-    store.answerQuestion(id, what).catch(() => {
-      state.sent[1](false);
-      setFailed(true);
-    });
+    store.answerQuestion(id, what).then(
+      () => dropAnswers(id),
+      () => {
+        state.sent[1](false);
+        setFailed(true);
+      },
+    );
   }
   function closeUnanswered() {
     setPicked([]);

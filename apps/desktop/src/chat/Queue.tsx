@@ -24,6 +24,9 @@ function attempt(store: ThreadStore, id: string, asked: Promise<void>) {
   });
 }
 
+/** The first message still to be handed over, which the shortcut sends. */
+export const firstToSend = (store: ThreadStore) => store.queued().find((id) => !givenOf(store, id)[0]());
+
 export function sendQueuedNow(store: ThreadStore, id: string) {
   const [given, setGiven] = givenOf(store, id);
   if (given()) return;

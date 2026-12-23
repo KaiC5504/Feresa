@@ -8,8 +8,8 @@ import { Composer, chatDraftKey } from "./Composer";
 import { ChatIcon } from "./icons";
 import { ChatFolderContext } from "./linksContext";
 import { MessageList } from "./MessageList";
-import { sendQueuedNow } from "./Queue";
-import { cancelEdit, editDraftKey, editIn, overtaken, saveEdit } from "./queueEdit";
+import { firstToSend, sendQueuedNow } from "./Queue";
+import { cancelEdit, editDraftKey, editIn, holdEdit, overtaken, saveEdit } from "./queueEdit";
 import { QuestionCard } from "./QuestionCard";
 import { questionState } from "./questionState";
 import type { ThreadStatus } from "../protocol/ThreadStatus";
@@ -156,10 +156,10 @@ function OneChat(props: {
   );
   createEffect(
     on(asked, (id) => {
-      // A message being written stays in front, with the question folded above it.
+      // A message being written or changed stays in front, with the question folded above it.
       const box = document.activeElement;
-      if (id !== undefined && box instanceof HTMLTextAreaElement && view.contains(box) && box.value !== "")
-        questionState(store, id).folded[1](true);
+      const writing = box instanceof HTMLTextAreaElement && view.contains(box) && box.value !== "";
+      if (id !== undefined && (writing || edit() !== undefined)) questionState(store, id).folded[1](true);
     }),
   );
   const boxHidden = () => {
@@ -170,14 +170,14 @@ function OneChat(props: {
   const edit = createMemo(() => (away() === undefined ? editIn(props.threadId) : undefined));
   const hold = () => {
     const open = edit();
-    if (open !== undefined) void store.queueHold(open.itemId, true).catch(() => {});
+    if (open !== undefined) holdEdit(store, props.threadId, open);
   };
   // The core lets go of a held message when the connection drops.
   onMount(hold);
   createEffect(on(conn.state, (now) => now === "open" && hold(), { defer: true }));
   createEffect(() => {
     const open = edit();
-    if (open !== undefined && ready() && !store.queued().includes(open.itemId)) overtaken(props.threadId, open);
+    if (open !== undefined && ready() && !store.queued().includes(open.itemId)) void overtaken(props.threadId, open);
   });
   createEffect(
     on(
@@ -197,7 +197,7 @@ function OneChat(props: {
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.key !== "Enter" || !event.ctrlKey || !event.shiftKey || event.altKey || event.metaKey) return;
     if (props.place() !== "shown" || view.checkVisibility?.() === false) return;
-    const next = store.queued()[0];
+    const next = firstToSend(store);
     if (next === undefined) return;
     event.preventDefault();
     if (!event.repeat && here() && store.status() !== "failed" && edit()?.itemId !== next) sendQueuedNow(store, next);

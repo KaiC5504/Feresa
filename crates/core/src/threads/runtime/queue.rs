@@ -121,7 +121,10 @@ impl ThreadTask {
         }
         if self.unread.contains(&item_id) {
             return match change {
-                Change::SendNow => Ok(Empty {}),
+                Change::SendNow => {
+                    self.make_way_for(item_id);
+                    Ok(Empty {})
+                }
                 _ => Err(conflict("Claude already has that message.")),
             };
         }
@@ -142,15 +145,15 @@ impl ThreadTask {
                 self.put_first(&item_id).await;
                 if self.busy() || !self.unread.is_empty() {
                     self.give(&item_id).await?;
-                    // The agent has it now, and reads it after its next step without this too.
-                    if let Err(err) = self.pass(Input::SendNow { item_id }) {
-                        tracing::warn!(thread = %self.id.0, "the agent was not asked to make way: {}", err.message);
-                    }
+                    self.make_way_for(item_id);
                     return Ok(Empty {});
                 }
             }
             Change::Hold { conn, hold: true } => self.editing = Some((conn, item_id)),
-            Change::Hold { hold: false, .. } => drop(self.editing.take_if(of_this)),
+            Change::Hold { conn, hold: false } => {
+                self.editing
+                    .take_if(|(by, id)| *by == conn && *id == item_id);
+            }
             Change::Remove => {
                 self.editing.take_if(of_this);
                 self.emit(ThreadEvent::Removed { item_id }).await;
@@ -192,6 +195,13 @@ impl ThreadTask {
             self.go_on().await;
         }
         Ok(Empty {})
+    }
+
+    /// The agent has the message, and reads it after its next step without this too.
+    fn make_way_for(&self, item_id: ItemId) {
+        if let Err(err) = self.pass(Input::SendNow { item_id }) {
+            tracing::warn!(thread = %self.id.0, "the agent was not asked to make way: {}", err.message);
+        }
     }
 
     pub(super) async fn no_longer_editing(&mut self, conn: ConnId) {
@@ -311,9 +321,6 @@ impl ThreadTask {
 
     /// The owner stops what the agent is at. Whichever way the agent ends, no other goes on with it.
     pub(super) async fn stop_work(&mut self) {
-        if self.carrying_on() {
-            self.unqueue(None).await;
-        }
         let asked = match &self.work {
             Work::Asked(id) => Some(id.clone()),
             _ => None,

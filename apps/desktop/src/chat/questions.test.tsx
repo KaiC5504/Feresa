@@ -132,6 +132,24 @@ describe("questions", () => {
     expect(t.card().getByRole("radio", { name: /Panel/ }).getAttribute("aria-checked")).toBe("true");
   });
 
+  it("answers_not_sent_yet_are_there_after_a_look_at_another_chat", async () => {
+    const prompts = [one("Where?", ["Above", "Panel"], "x"), any("Which?", ["bug", "ui"])];
+    const first = await ask(...prompts);
+    first.press("2");
+    first.press("Enter");
+    await settle();
+    fireEvent.click(first.card().getByRole("checkbox", { name: /ui/ }));
+    first.unmount();
+
+    const t = await ask(...prompts);
+    t.card().getByText("2 of 2");
+    expect(t.card().getByRole("checkbox", { name: /ui/ }).getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(t.card().getByRole("button", { name: "Send answers" }));
+    await settle();
+    expect(t.sent()).toEqual([[["Panel"], ["ui"]]]);
+    expect(Object.keys(localStorage).filter((key) => key.includes("answers"))).toEqual([]);
+  });
+
   it("closing_it_answers_nothing", async () => {
     const t = await ask(one("Where?", ["Above"], "x"), any("Which?", ["bug"]));
     t.press("1");

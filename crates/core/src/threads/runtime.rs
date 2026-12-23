@@ -1075,8 +1075,8 @@ impl ThreadTask {
             self.turn_over().await;
         }
         self.save().await;
-        // With the next message under way, the chat is not finished.
-        if outcome == TurnOutcome::Completed && !self.busy() {
+        // With the next message under way or in the agent's hands, the chat is not finished.
+        if outcome == TurnOutcome::Completed && !self.busy() && self.unread.is_empty() {
             let text = self.last_answer_line();
             self.alert(AlertKind::Finished, None, text).await;
         }

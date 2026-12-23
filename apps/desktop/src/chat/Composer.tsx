@@ -522,7 +522,6 @@ export function Composer(props: {
         classList={{ "composer-off": props.locked !== undefined }}
         inert={props.locked !== undefined}
         data-dropping={dropping() ? "" : undefined}
-        data-editing={props.edit === undefined ? undefined : ""}
         onDragOver={(event) => {
           if (hasFiles(event)) event.preventDefault();
         }}

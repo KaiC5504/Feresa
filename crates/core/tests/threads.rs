@@ -845,7 +845,7 @@ async fn a_closed_or_dropped_connection_gets_nothing_more() {
 
     a.send(&h.thread.id, "Run the tests").await;
     let mut agent = h.agent().await;
-    agent.input().await;
+    agent.takes_next().await;
     turn_starts(&agent, "t1").await;
     a.thread_events_until(is_status(ThreadStatus::Running))
         .await;
@@ -1240,6 +1240,40 @@ async fn send_now_puts_a_later_message_first_and_leaves_the_rest_waiting() {
     q.agent.takes(&urgent).await;
     turn_ends(&q.agent, "t2").await;
     assert_eq!(q.agent.message().await.0, q.ids[0]);
+    q.h.stop().await;
+}
+
+#[tokio::test]
+async fn a_message_sent_now_that_waits_for_the_turn_to_end_leaves_the_chat_unfinished() {
+    let mut q = Queue::behind(&["Then test it"]).await;
+    let thread_id = q.thread();
+    let urgent = q.ids[0].clone();
+    q.a.send_now(&thread_id, &urgent).await;
+    assert_eq!(q.agent.given_now().await, urgent);
+    q.a.events.clear();
+    turn_ends(&q.agent, "t2").await;
+    q.a.thread_events_until(|event| matches!(event, ThreadEvent::TurnEnded { .. }))
+        .await;
+    q.waiting().await;
+    assert_eq!(q.a.queued::<OnThreadAlert>(), 0, "its own turn is to come");
+    q.agent.takes(&urgent).await;
+    turn_starts(&q.agent, "t3").await;
+    turn_ends(&q.agent, "t3").await;
+    let alert = q.a.event_where::<OnThreadAlert>(|_| true).await;
+    assert_eq!(alert.kind, AlertKind::Finished);
+    q.h.stop().await;
+}
+
+/// As a build that gave every message at once left them.
+#[tokio::test]
+async fn send_now_makes_way_for_a_message_the_agent_has_already() {
+    let mut q = Queue::behind(&["Then test it"]).await;
+    let thread_id = q.thread();
+    let id = q.ids[0].clone();
+    q.a.send_now(&thread_id, &id).await;
+    assert_eq!(q.agent.given_now().await, id);
+    q.a.send_now(&thread_id, &id).await;
+    assert_eq!(q.agent.input().await, Input::SendNow { item_id: id });
     q.h.stop().await;
 }
 
@@ -2016,7 +2050,7 @@ async fn a_finished_turn_alerts_and_marks_the_chat_unread() {
     a.open(&thread_id).await;
     a.send(&thread_id, "Long job").await;
     let mut agent = h.agent().await;
-    agent.input().await;
+    agent.takes_next().await;
     let long = "x".repeat(200);
     answer(
         &agent,
@@ -2131,7 +2165,7 @@ async fn a_session_is_unread_while_any_of_its_chats_is() {
     let session_id = h.session.id.clone();
     a.send(&thread_id, "Long job").await;
     let mut agent = h.agent().await;
-    agent.input().await;
+    agent.takes_next().await;
     answer(&agent, "t1", "Done").await;
     let unread = a
         .event_where::<OnSessionChanged>(|session| session.unread)
@@ -2162,7 +2196,7 @@ async fn mark_read_clears_unread() {
     let thread_id = h.thread.id.clone();
     a.send(&thread_id, "Long job").await;
     let mut agent = h.agent().await;
-    agent.input().await;
+    agent.takes_next().await;
     answer(&agent, "t1", "Done").await;
     a.event_where::<OnThreadChanged>(|thread| thread.unread)
         .await;
@@ -6289,6 +6323,42 @@ async fn one_stop_ends_an_agent_that_crashes_each_time_it_is_resumed() {
     lab.stop_turn().await;
     drop(again);
     lab.is_done("crashing").await;
+    lab.stop().await;
+}
+
+/// The stop is for the turn: the messages behind it go out next, as after any stopped turn.
+#[tokio::test]
+async fn a_stop_as_a_turn_is_carried_on_leaves_the_messages_behind_it_queued() {
+    let (mut lab, mut cli) = Mapped::new().await;
+    lab.send("Build it").await;
+    let (_, uuid) = cli.message().await;
+    cli.starts_on(&uuid);
+    cli.answers("Building");
+    lab.a.thread_events_until(is_answer).await;
+    lab.send("Then test it").await;
+    lab.send("Then ship it").await;
+    drop(cli);
+    let mut resumed = lab.cli().await;
+    assert!(resumed.spec.continue_interrupted);
+    lab.stop_turn().await;
+    let chat = lab.a.open(&lab.thread_id).await;
+    assert_eq!(
+        messages_of(&chat.items)[2..],
+        [("Then test it", true), ("Then ship it", true)]
+    );
+    resumed
+        .replies("interrupt", json!({"still_queued": []}))
+        .await;
+    resumed.starts_on("its own");
+    resumed.says(
+        json!({"type": "result", "subtype": "error_during_execution", "is_error": true,
+        "terminal_reason": "aborted_streaming", "session_id": "s-1", "errors": []}),
+    );
+    for text in ["Then test it", "Then ship it"] {
+        let (given, uuid) = resumed.message().await;
+        assert_eq!(given, text);
+        resumed.does(&uuid, "Done");
+    }
     lab.stop().await;
 }
 

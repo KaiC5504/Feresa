@@ -1486,7 +1486,7 @@ async fn a_resumed_claude_answers_the_messages_behind_its_turn() {
 }
 
 #[tokio::test]
-async fn a_stop_takes_back_the_messages_a_resumed_agent_was_not_given_yet() {
+async fn a_stop_leaves_the_messages_behind_a_resumed_turn_queued() {
     let (lab, mut script, running, mut client) = Lab::scripted().await;
     client.send(&lab.thread, "Take your time").await;
     let mut agent = script.agent().await;
@@ -1503,7 +1503,7 @@ async fn a_stop_takes_back_the_messages_a_resumed_agent_was_not_given_yet() {
         .await
         .unwrap();
     let chat = client.open(&lab.thread).await;
-    assert_eq!(queued(&chat.items, &behind), Some(false));
+    assert_eq!(queued(&chat.items, &behind), Some(true));
     let mut agent = script.agent().await;
     agent.turn_starts().await;
     assert_eq!(agent.messages().await, []);

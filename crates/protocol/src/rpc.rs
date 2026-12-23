@@ -739,7 +739,7 @@ methods! {
     /// message not marked `queued` answers `conflict`.
     ThreadSendNow = "thread.send_now": ThreadSendNowParams => Empty;
     /// The owner has the message open to change, or no longer: it does not go out meanwhile. Also
-    /// over once it is edited or removed, or the connection closes the thread.
+    /// over once it is edited, removed or sent now, or the connection ends.
     QueueHold = "thread.queue_hold": QueueHoldParams => Empty;
     /// These three answer `conflict` once the message was given to the agent.
     QueueRemove = "thread.queue_remove": QueueRemoveParams => Empty;

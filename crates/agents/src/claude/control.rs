@@ -106,6 +106,11 @@ pub fn says_the_same(a: &[u8], b: &[u8]) -> bool {
     lines(a).is_some_and(|a| lines(b) == Some(a))
 }
 
+pub(super) fn is_interrupt(written: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(written)
+        .is_ok_and(|line| line.pointer("/request/subtype") == Some(&json!("interrupt")))
+}
+
 pub fn initialize() -> Value {
     // Without forwardSubagentText a subagent's own messages never reach the host, only its
     // prompt. Without perTaskStopAffordance an interrupt also kills every background agent,
@@ -293,7 +298,7 @@ impl Mapper {
         request(&id, initialize())
     }
 
-    fn interrupt(&mut self, out: &mut Vec<Effect>) {
+    pub(super) fn interrupt(&mut self, out: &mut Vec<Effect>) {
         let waiting = self.waiting.iter().map(|m| m.uuid.clone()).collect();
         let id = self.host_request(HostRequest::Interrupt { waiting });
         out.push(Effect::Write(request(&id, json!({"subtype": "interrupt"}))));

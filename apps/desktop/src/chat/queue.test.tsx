@@ -3,14 +3,17 @@ import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { RpcFailure } from "../client/connection";
 import type { Item } from "../protocol/Item";
 import type { ItemBody } from "../protocol/ItemBody";
-import { forgetEdits } from "./queueEdit";
+import { somethingOpen } from "../state/idle";
+import { forgetHeldImages } from "./draftImages";
+import { readEdits } from "./queueEdit";
 import { makeItem, renderChat, settle, stubLayout } from "./testing";
 
 beforeAll(stubLayout);
 afterEach(() => {
   cleanup();
-  forgetEdits();
   localStorage.clear();
+  readEdits();
+  forgetHeldImages();
 });
 
 const answer = makeItem("a", { type: "assistant_text", text: "Hi", streaming: false });
@@ -109,6 +112,14 @@ describe("queued messages", () => {
     expect(t.asked("send")).toEqual([]);
   });
 
+  it("ctrl_shift_enter_passes_over_one_sent_already", async () => {
+    const t = await queued(message("x"), message("y"));
+    t.press("x", "Send now");
+    fireEvent.keyDown(document.body, { key: "Enter", ctrlKey: true, shiftKey: true });
+    await settle();
+    expect(t.asked("send_now")).toEqual([{ item_id: "x" }, { item_id: "y" }]);
+  });
+
   it("in_a_failed_chat_leave_sending_to_retry", async () => {
     const t = await queued(message("x"));
     t.emit({ type: "status", status: "failed" });
@@ -203,6 +214,51 @@ describe("a queued message open in the message box", () => {
     await settle();
     expect(t.box().value).toBe("My draft");
     expect(t.queryByRole("alert")).toBeNull();
+  });
+
+  it("gone_meanwhile_with_a_file_taken_out_leaves_the_change_in_the_message_box", async () => {
+    const t = await editing();
+    fireEvent.click(t.getByRole("button", { name: /^Remove/ }));
+    t.emit({ type: "upsert", item: message("x", { queued: false }) });
+    await settle();
+    await settle();
+    expect(t.box().value).toBe("Fix it\n\nMy draft");
+  });
+
+  it("is_still_open_in_a_new_window_and_holds_one_back_from_swapping_this_one", async () => {
+    const t = await editing();
+    fireEvent.input(t.box(), { target: { value: "Fix it well" } });
+    expect(somethingOpen()).toBe(true);
+    t.unmount();
+    // Another chat is in view.
+    expect(somethingOpen()).toBe(true);
+
+    readEdits();
+    expect(somethingOpen()).toBe(false);
+    const again = await queued(message("x"));
+    expect(again.asked("queue_hold")).toEqual([{ item_id: "x", hold: true }]);
+    expect(again.box().value).toBe("Fix it well");
+    expect(somethingOpen()).toBe(true);
+    again.unmount();
+
+    readEdits();
+    const late = await queued(message("x", { queued: false }));
+    await settle();
+    expect(late.box().value).toBe("Fix it well\n\nMy draft");
+    late.getByText("That message went out before your change was saved. Here is your changed text.");
+  });
+
+  it("comes_in_front_of_an_open_question", async () => {
+    const t = await queued(message("x"));
+    const prompts = [{ header: "H", question: "Where?", multi_select: false, options: [{ label: "Above", description: "" }] }];
+    t.emit({ type: "upsert", item: makeItem("q", { type: "question", state: "pending", prompts }) });
+    await settle();
+    expect(t.queryByRole("textbox", { name: "Message" })).toBeNull();
+    t.press("x", "Edit in the message box");
+    await settle();
+    await settle();
+    expect(t.box().value).toBe("Say x");
+    expect(document.activeElement).toBe(t.box());
   });
 
   it("a_save_the_core_refuses_keeps_the_text", async () => {

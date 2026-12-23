@@ -52,8 +52,6 @@ describe("idle", () => {
     expect(somethingOpen()).toBe(true);
     document.body.innerHTML = picked(true);
     expect(somethingOpen()).toBe(true);
-    document.body.innerHTML = `<div class="composer" data-editing=""></div>`;
-    expect(somethingOpen()).toBe(true);
   });
 
   it("follows_keys_and_the_pointer_and_lets_go_of_a_drag_windows_took", () => {

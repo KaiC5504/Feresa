@@ -111,9 +111,9 @@ pub fn last(db: &Connection, thread_id: &ThreadId, count: u32) -> anyhow::Result
     Ok(items)
 }
 
-/// Writes the changed items, deletes the `gone` ones, and writes the seq they are current at and where the agent stands in its
-/// child's records, all at once. A stored chat with a higher seq went on without this one, on
-/// another device: it stays as it is and gains only the items it lacks.
+/// Writes the changed items, deletes the `gone` ones, and writes the seq they are current at and
+/// where the agent stands in its child's records, all at once. A stored chat with a higher seq went
+/// on without this one, on another device: it stays as it is and gains only the items it lacks.
 pub fn save(
     db: &mut Connection,
     thread_id: &ThreadId,
