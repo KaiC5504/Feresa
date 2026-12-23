@@ -24,7 +24,7 @@ export function createNewTerminal(state: AppState, attempt: Attempt) {
 }
 
 /**
- * What the tab strip's add button offers: a chat, a terminal, a page where there is a browser, then
+ * What the tab strip's add button offers: a chat, a terminal, a page and the simulator where there are any, then
  * the session's closed chats; only those while it is not here.
  */
 export function newTabEntries(
@@ -32,6 +32,7 @@ export function newTabEntries(
   newChat: (agent: AgentKind) => void,
   newTerminal: () => void,
   newPage?: () => void,
+  openSimulator?: () => void,
 ): MenuEntry[] {
   const closed = state.closedTabs();
   const here = state.selectedSession()?.place === undefined;
@@ -39,6 +40,7 @@ export function newTabEntries(
     { label: agentNames.claude, onSelect: () => newChat("claude") },
     { label: "Terminal", onSelect: newTerminal },
     ...(newPage === undefined ? [] : [{ label: "Browser page", onSelect: newPage }]),
+    ...(openSimulator === undefined ? [] : [{ label: "iOS simulator", onSelect: openSimulator }]),
   ];
   return [
     ...(here ? fresh : []),

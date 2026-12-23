@@ -166,6 +166,9 @@ export interface AppState {
   selectProject(projectId: string): void;
   openTerminal(sessionId: string): Promise<void>;
   openDiff(sessionId: string, path: string): void;
+  openSimulator(sessionId: string): void;
+  /** Whether a session that is not archived has a Simulator tab. */
+  hasSimulator(sessionId: string): boolean;
   selectTab(tab: TabRef): void;
   /**
    * Closing a terminal's tab closes the terminal; a chat's tab only hides the chat. A page in front
@@ -618,14 +621,14 @@ export function createAppState(
   }
 
   const tabsOf = (sessionId: string) =>
-    orderTabs(threads.list(sessionId), terminalsOf(sessionId), tabMemory.entry(sessionId));
+    orderTabs(sessionId, threads.list(sessionId), terminalsOf(sessionId), tabMemory.entry(sessionId));
   const frontOf = (sessionId: string): TabRef | undefined => {
     const tabs = tabsOf(sessionId);
     const wanted = tabMemory.entry(sessionId)?.front;
     const front = tabs.find((t) => wanted !== undefined && sameTab(t, parseKey(wanted)));
     if (front !== undefined) return front;
-    // Pages are known before the chats are: until those are in, one would load in place of the chat in front.
-    return threads.status(sessionId)?.state === "ready" ? tabs[0] : tabs.find((t) => t.kind !== "page");
+    // Pages and the simulator are known before the chats are: until those are in, one would load in place of the chat in front.
+    return threads.status(sessionId)?.state === "ready" ? tabs[0] : tabs.find((t) => t.kind !== "page" && t.kind !== "simulator");
   };
   const closedOf = (sessionId: string) => {
     const closed = new Set(tabMemory.entry(sessionId)?.closed ?? []);
@@ -640,6 +643,7 @@ export function createAppState(
     if (tab.kind === "chat") return threads.find(tab.id)?.session_id;
     if (tab.kind === "terminal") return findTerminal(tab.id)?.session_id;
     if (tab.kind === "page") return tabMemory.page(tab.id)?.sessionId;
+    if (tab.kind === "simulator") return tab.id;
     return selectedSessionId();
   };
   function findTerminal(terminalId: string) {
@@ -1347,6 +1351,13 @@ export function createAppState(
     openDiff(sessionId, path) {
       tabMemory.show(sessionId, { kind: "diff", path });
     },
+
+    openSimulator(sessionId) {
+      if (!standInSessions.has(sessionId)) tabMemory.show(sessionId, { kind: "simulator", id: sessionId });
+    },
+
+    hasSimulator: (sessionId) =>
+      tabMemory.entry(sessionId)?.simulator === true && shownSessions().some((s) => s.id === sessionId && !s.archived),
 
     openPage(sessionId, address = "", { id = crypto.randomUUID(), behind = false, after } = {}) {
       if (standInSessions.has(sessionId) || isArriving(shownSessions().find((s) => s.id === sessionId))) return id;

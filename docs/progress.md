@@ -88,6 +88,12 @@ SwiftUI in `ios/` (an XcodeGen project), over a Rust library, `crates/phone`, th
 - Notifications need the owner's Apple push key (`.p8`), chosen on the Phone page. It is kept in `phone.keys` in the data folder with the link's own keys, readable only by this Windows account.
 - The simulator has no camera and no pushes. `mac.py sim --pair "<code>"` pairs it with a PC by the code's text, allows the first command that waits in a session named "Count for the phone" and opens its chat, by taps, with a picture of each step (`ios/Check`).
 
+## The simulator tab
+
+`apps/desktop/electron/simulator` holds the Mac's side: `run.sh` goes down the SSH connection, builds `simulator.m` there when it changed, starts the simulator and ends with it. It needs the Mac's `~/.mac-dev/bin/mac-run` and Xcode.
+
+By hand, in a dev app: + menu, "iOS simulator", pick one, and wait until its home screen has icons. Tap an app, scroll, swipe up from the bottom, type in the search, turn it, and close the tab; `xcrun simctl list devices booted` on the Mac then no longer lists it. After a new Xcode, do this first.
+
 ## Checks
 
 Every pull request and push to `main` runs fmt, typecheck, `npm test`, clippy and `cargo test` on GitHub Actions (`.github/workflows/ci.yml`, Windows, 2 to 7 minutes; docs-only changes are skipped). Its 20 jobs run side by side, and `CI passed` is the one that says whether all of them did. They start from caches only `.github/workflows/ci-cache.yml` writes, after a push to `main`; cargo still rebuilds what a change touched, and every test runs every time. `tools/ci/rust-tests.mjs` holds which runner takes which Rust tests: a new test file or crate is taken by itself, and `--shuffle` runs them in random order. A test program still running after 5 minutes is stopped, and the log names the tests that hung; a job is stopped after 10, and `tools/ci/wait.ps1` runs it once more on another runner. Every night `.github/workflows/nightly.yml` repeats each share of them on a busy machine for 12 minutes, to find a test that fails now and then; it holds nothing up. `node tools/ci-bench.mjs times` shows how long the runs take, and `tests <run> [run]` compares two runs test by test. The measured checks and the smoke test run only on this PC. The last full local run is below; for a change, run only the checks it touches and leave the rest to CI.

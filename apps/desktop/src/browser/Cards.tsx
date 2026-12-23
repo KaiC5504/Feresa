@@ -30,7 +30,7 @@ const WANTS: Record<SitePermission, { icon: IconName; to: string }> = {
 };
 
 /** Lets a card take no press until it has stood at one place for a while, as the press was meant for what was there. */
-function createHolds(column: () => HTMLElement): Hold {
+export function createHolds(column: () => HTMLElement): Hold {
   const looks = new Set<() => void>();
   const look = () => looks.forEach((one) => one());
   onMount(() => {
@@ -279,7 +279,7 @@ function PickCard(props: { hold: Hold; onStop(): void }) {
 }
 
 /** What was taken from the page, and a line for the owner's words. */
-function SendCard(props: { thing: Thing; page: string; hold: Hold; browsing: Browsing }) {
+export function SendCard(props: { thing: Thing; page: string; hold: Hold; browsing: Browsing }) {
   let box!: HTMLTextAreaElement;
   const sending = () => props.browsing.sending;
   const chat = () => sending().chatOf(props.page);

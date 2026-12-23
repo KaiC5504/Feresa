@@ -1,4 +1,5 @@
 import type { BrowserShell } from "../browser/shell";
+import type { SimulatorShell } from "../simulator/shell";
 import type { WindowControls } from "./window";
 import { createElectronHost, electronShell } from "./electronHost";
 import { createTauriHost } from "./tauriHost";
@@ -135,6 +136,7 @@ export interface PickerShell {
 export interface Host extends AppShell, UpdateShell, FileDrops, PickerShell {
   window: WindowControls;
   browser: BrowserShell;
+  simulators?: SimulatorShell;
   coreEndpoint(): Promise<CoreEndpoint>;
   openExternal(url: string): Promise<void>;
   /** Windows' "Hide pointer while typing" mouse setting. */

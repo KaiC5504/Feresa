@@ -62,6 +62,9 @@ import { createPanelSize, RightPanel } from "./shell/RightPanel";
 import { Sidebar } from "./shell/Sidebar";
 import { type TabStatus, TabStrip } from "./shell/TabStrip";
 import { TitleBar } from "./shell/TitleBar";
+import type { SimulatorShell } from "./simulator/shell";
+import { createSimulators } from "./simulator/simulators";
+import { SimulatorTab } from "./simulator/SimulatorTab";
 import { createAppState, type DeleteOptions, holdSends, messageOf, StartFailed, type TabRef } from "./state/app";
 import { createDevices, underWay } from "./state/devices";
 import { createActivity } from "./state/idle";
@@ -129,6 +132,7 @@ export function App(props: {
   shell?: AppShell;
   updates?: UpdateShell;
   browser?: BrowserShell;
+  simulators?: SimulatorShell;
 }) {
   const conn = useConnection();
   // It closes only when the owner leaves it: the selection behind it can change on its own.
@@ -155,6 +159,7 @@ export function App(props: {
   const notice = createNotice();
   const browsing = props.browser && createBrowsing(props.browser, chatConnection, state, pages, notice);
   const claudePages = props.browser && createClaudePages(props.browser, conn, state, pages, notice.attempt);
+  const simulators = props.simulators && createSimulators(props.simulators, state);
   const restored = createRestoredNotice(() => hello?.());
   const newChat = createNewChat(state, notice.attempt);
   const newTerminal = createNewTerminal(state, notice.attempt);
@@ -183,9 +188,9 @@ export function App(props: {
   const tabsCovered = () => state.covered() || isArriving(state.selectedSession());
   // The panel shows for any tab of a session once its tabs are up: chat cards with a chat in front, Changes always.
   // Hidden while a page covers the tabs: a click on its Changes card would open a diff behind the page.
-  // A session still arriving has no tabs yet, and a web page has the island to itself.
+  // A session still arriving has no tabs yet, and a web page or the simulator has the island to itself.
   const panelSession = () =>
-    shownKey() === undefined || tabsCovered() || pages.front() !== undefined
+    shownKey() === undefined || tabsCovered() || pages.front() !== undefined || simulatorShown()
       ? undefined
       : state.selectedSession()?.id;
   // Usage windows belong to the account, so the last ones any chat reported stay shown in every chat.
@@ -452,6 +457,7 @@ export function App(props: {
     return state.frontTab()?.kind !== "chat" || chatStore()?.phase() === "ready" || chatStore()?.phase() === "failed";
   };
   const going = createMemo(() => movesUnderWay(devices.underWay(), state.sessions()));
+  const updateLoses = () => [...pages.holding(), ...(simulators?.holding() ?? [])];
   const updater =
     props.updates === undefined
       ? undefined
@@ -461,7 +467,7 @@ export function App(props: {
           activity,
           attempt: notice.attempt,
           moving: () => going(),
-          pages: { front: () => pages.front() !== undefined, holding: pages.holding, settle: pages.settle },
+          pages: { front: () => pages.front() !== undefined, holding: updateLoses, settle: pages.settle },
           unread: () => notice.message() !== undefined,
         });
   if (props.updates !== undefined) onCleanup(props.updates.onUpdateAsked(() => void askToUpdate()));
@@ -470,7 +476,7 @@ export function App(props: {
     const ready = updater?.ready();
     if (updater === undefined || ready === undefined) return;
     const asks = updater.interrupts();
-    if (!asks && pages.holding().length > 0) return void setAsking({ kind: "updatePages", offered: ready });
+    if (!asks && updateLoses().length > 0) return void setAsking({ kind: "updatePages", offered: ready });
     if (!asks) return void notice.attempt("Feresa could not update.", () => update(ready));
     const running = ready.seamless ? "" : await updater.running();
     setAsking({ kind: "update", offered: ready, running });
@@ -530,6 +536,7 @@ export function App(props: {
     if (tab.kind === "chat") return state.thread(tab.id)?.title ?? "";
     if (tab.kind === "terminal") return state.terminal(tab.id)?.title ?? "Terminal";
     if (tab.kind === "page") return pages.nameOf(tab.id);
+    if (tab.kind === "simulator") return simulators?.of(tab.id)?.name ?? "iOS simulator";
     if (tab.path === "*") return "All changes";
     return tab.path.split(/[\\/]/).pop() ?? tab.path;
   };
@@ -547,6 +554,7 @@ export function App(props: {
         claude: thread?.agent === "claude" || (tab.kind === "page" && claudePages?.workIn(tab.id)?.over === false),
         ...(thread === undefined ? {} : { device }),
         page: tab.kind === "page" ? { icon: pages.of(tab.id)?.icon } : undefined,
+        icon: tab.kind === "simulator" ? "phone" as const : undefined,
       };
     });
   };
@@ -554,6 +562,7 @@ export function App(props: {
   const canAdd = () => state.selectedSession()?.place === undefined || state.closedTabs().length > 0;
   const keyOf = (tab: TabRef | undefined) => (tab === undefined ? undefined : tabKey(tab));
   const shownKey = createMemo(() => keyOf(state.shownTab()));
+  const simulatorShown = () => shownKey()?.startsWith("simulator:") === true;
   const shownChat = createMemo(() => {
     const key = shownKey();
     const tab = key === undefined ? undefined : parseTabKey(key);
@@ -637,6 +646,7 @@ export function App(props: {
         (agent) => void newChat(agent),
         () => void newTerminal(),
         props.browser && (() => newPage()),
+        simulators && (() => state.openSimulator(state.selectedSession()!.id)),
       ),
     });
   }
@@ -1001,6 +1011,16 @@ export function App(props: {
                         const tab = parseTabKey(key)!;
                         if (tab.kind === "terminal") return <TerminalView terminalId={tab.id} />;
                         const session = state.selectedSession();
+                        if (tab.kind === "simulator")
+                          return simulators && browsing ? (
+                            <SimulatorTab
+                              sessionId={tab.id}
+                              project={state.projects().find((p) => p.id === session?.project_id)?.name}
+                              simulators={simulators}
+                              browsing={browsing}
+                              attempt={notice.attempt}
+                            />
+                          ) : undefined;
                         return session === undefined || tab.kind !== "diff" ? undefined : (
                           <DiffTab sessionId={session.id} path={tab.path} workdir={session.workdir} />
                         );
@@ -1145,7 +1165,7 @@ export function App(props: {
                         ...going().filter((move) => move.arriving || !move.handing).map(whenStopped),
                       ]
                 }
-                losses={{ lead: PAGES_LOSE, names: pages.holding().map((page) => page.title) }}
+                losses={{ lead: PAGES_LOSE, names: updateLoses().map((page) => page.title) }}
                 action="Update and restart"
                 onConfirm={() => update(ask.offered)}
                 onClose={close}
@@ -1205,7 +1225,7 @@ export function App(props: {
               <ConfirmDialog
                 title="Update Feresa?"
                 body={pages.holding().length === 0 ? "No page would lose anything now." : undefined}
-                losses={{ lead: PAGES_LOSE, names: pages.holding().map((page) => page.title) }}
+                losses={{ lead: PAGES_LOSE, names: updateLoses().map((page) => page.title) }}
                 action="Update"
                 cancel="Not now"
                 onConfirm={() => update(ask.offered)}

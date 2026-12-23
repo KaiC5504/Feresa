@@ -1,4 +1,5 @@
 import type { BrowserShell } from "../browser/shell";
+import type { SimulatorShell } from "../simulator/shell";
 import type {
   CoreEndpoint,
   DiskListing,
@@ -70,6 +71,21 @@ export function createShellBrowser(bridge: Bridge): BrowserShell {
     onDownload: (handler) => bridge.listen("feresa://browser/download", handler),
     onNotice: (handler) => bridge.listen("feresa://browser/notice", handler),
     onPicture: (handler) => bridge.listen("feresa://browser/picture", handler),
+  };
+}
+
+export function createShellSimulators(bridge: Bridge): SimulatorShell {
+  const command = commandsOf(bridge);
+  return {
+    list: () => command("simulator_list"),
+    show: (udid) => command("simulator_show", { udid }),
+    rest: (udid) => command("simulator_rest", { udid }),
+    leave: (udid) => command("simulator_leave", { udid }),
+    shut: (udid) => command("simulator_shut", { udid }),
+    order: (udid, order) => command("simulator_order", { udid, order }),
+    save: (udid, name) => command("simulator_save", { udid, name }),
+    onState: (handler) => bridge.listen("feresa://simulator/state", handler),
+    onPart: (handler) => bridge.listen("feresa://simulator/part", handler),
   };
 }
 

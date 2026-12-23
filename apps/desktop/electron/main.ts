@@ -10,6 +10,7 @@ import { native } from "./native";
 import { PARTITION, Pages } from "./pages";
 import { type Commands, Shell } from "./shell";
 import { SignIns } from "./signIns";
+import { Simulators } from "./simulator/simulators";
 import { toasts } from "./toasts";
 import { Tools } from "./tools";
 import { FeresaTray } from "./tray";
@@ -63,6 +64,7 @@ updates.onOffered = (ready) => tray.setUpdateReady(ready !== null);
 const pages = new Pages(shell);
 const tools = new Tools(shell, pages);
 const claude = new Claude(shell, pages, tools);
+const simulators = new Simulators(shell);
 const core = () => native.coreEndpoint(coreExe, afterUpdate);
 
 const commands: Commands = {
@@ -75,6 +77,7 @@ const commands: Commands = {
   ...claude.commands,
   ...signIns.commands,
   ...signIns.around(pages.commands),
+  ...simulators.commands,
   ...updates.commands,
   // The checks cannot click the tray.
   ...(program.dev ? { dev_tell: ({ event }: { event: string }) => shell.emit(event, null) } : {}),
