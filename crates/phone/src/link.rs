@@ -2,14 +2,14 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr, UdpSocket};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use feresa_phone_protocol::{Request, RequestFrame, VERSION, encode};
 use iroh::TransportAddr;
 use iroh::endpoint::{Connection, Path};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use crate::{LinkPath, PhoneError};
@@ -58,7 +58,7 @@ impl What {
 
 pub struct Link {
     pub conn: Connection,
-    far: Arc<AtomicBool>,
+    far: watch::Receiver<bool>,
     out: mpsc::UnboundedSender<Vec<u8>>,
     since: Instant,
     version: AtomicU32,
@@ -84,7 +84,7 @@ impl Link {
     pub fn new(
         conn: Connection,
         out: mpsc::UnboundedSender<Vec<u8>>,
-        far: Arc<AtomicBool>,
+        far: watch::Receiver<bool>,
     ) -> Self {
         Self {
             conn,
@@ -158,7 +158,7 @@ impl Link {
     /// The way the connection takes now, and the PC's address on it.
     pub fn path(&self) -> Option<(LinkPath, TransportAddr)> {
         let (path, addr) = path_of(&self.conn)?;
-        match self.far.load(Ordering::Relaxed) {
+        match *self.far.borrow() {
             true => Some((LinkPath::Internet, addr)),
             false => Some((path, addr)),
         }

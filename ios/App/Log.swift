@@ -15,7 +15,7 @@ func logLine(_ part: String, _ text: String, _ level: LogLevel = .info) {
     var on = UserDefaults.standard.object(forKey: "log") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(on, forKey: "log")
-            Common.turn(.log, on: on)
+            Common.logs = on
             phone?.keepLog(on: on, version: Self.version)
             if on { note("app", "log turned on", .info) } else { Common.Part.allCases.forEach { _ = Common.take($0) } }
         }

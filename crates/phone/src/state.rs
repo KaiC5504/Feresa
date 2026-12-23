@@ -267,8 +267,13 @@ impl State {
     /// Writes a line to the log. Never what a chat says, a command, a key or a token.
     pub fn note(&mut self, level: LogLevel, part: &str, text: &str) {
         self.log.add(None, level, part, text);
+        self.log_to_disk();
+    }
+
+    /// At once: the last lines before a crash are the ones that tell of it.
+    pub fn log_to_disk(&mut self) {
         self.unsaved.log = true;
-        self.unsaved.urgent |= level == LogLevel::Error;
+        self.unsaved.urgent = true;
     }
 
     /// Something of the log is still to go to a PC that is near.

@@ -13,14 +13,6 @@ import UserNotifications
             if showCard { homeChanged() } else { endAll() }
         }
     }
-    var island = Cards.read("island", true) {
-        didSet {
-            UserDefaults.standard.set(island, forKey: "island")
-            logLine("card", "island switched: \(island)")
-            Common.turn(.island, on: island)
-            drawAgain()
-        }
-    }
     /// What the owner chose in iOS, which the switches cannot change.
     private(set) var notificationsAllowed = true
 
@@ -75,8 +67,8 @@ import UserNotifications
     }
 
     private func watch(_ activity: Activity<FeresaCard>) {
-        // One a PC started that was never told of the unpairing.
-        if Model.shared.isUnpaired { return end([activity.id]) }
+        // One a PC started that has not heard yet of the unpairing or of the switch.
+        if Model.shared.isUnpaired || !showCard { return end([activity.id]) }
         guard watched.insert(activity.id).inserted else { return }
         let card = activity.attributes.id
         logLine("card", "watching \(card), \(activity.activityState)")
@@ -162,16 +154,6 @@ import UserNotifications
     private var isOld: Bool {
         guard let cardToken else { return false }
         return Date().timeIntervalSince1970 - Double(cardToken.startedMs) / 1000 > 7.75 * 3600
-    }
-
-    private func drawAgain() {
-        Task {
-            for activity in Activity<FeresaCard>.activities where activity.isLive {
-                var state = activity.content.state
-                state.drawing = (state.drawing ?? 0) + 1
-                await activity.update(.init(state: state, staleDate: nil))
-            }
-        }
     }
 
     func endAll() {

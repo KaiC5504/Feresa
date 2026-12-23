@@ -15,8 +15,6 @@ nonisolated struct FeresaCard: ActivityAttributes {
         var sealed: String
         /// How an answer given on this card is doing. Only the app sets it; the PC's next push clears it.
         var answer: CardAnswer?
-        /// Differs from one drawing to the next when only a switch has changed. Only the app sets it.
-        var drawing: Int?
 
         init(kind: Kind, thread: String, item: String, waiting: Int, working: Int, cut: Bool, sealed: String) {
             self.kind = kind
@@ -39,7 +37,6 @@ nonisolated struct FeresaCard: ActivityAttributes {
             cut = try values.decodeIfPresent(Bool.self, forKey: .cut) ?? false
             sealed = try values.decodeIfPresent(String.self, forKey: .sealed) ?? ""
             answer = try values.decodeIfPresent(CardAnswer.self, forKey: .answer)
-            drawing = try values.decodeIfPresent(Int.self, forKey: .drawing)
         }
     }
 

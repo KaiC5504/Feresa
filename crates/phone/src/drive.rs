@@ -3,7 +3,6 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::time::{Duration, SystemTime};
 
 use base64::Engine;
@@ -18,12 +17,12 @@ use iroh::endpoint::{
     TransportErrorCode, VarInt, presets,
 };
 use iroh::{Endpoint, EndpointAddr, RelayMode, RelayUrl, SecretKey, TransportAddr};
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::{Mutex, mpsc, watch};
 use tokio::time::{sleep, sleep_until, timeout};
 
 use crate::link::{Link, What};
 use crate::saved::Pairing;
-use crate::state::{Shared, ms};
+use crate::state::{Due, Shared, ms};
 use crate::{LinkPath, LinkState, PhoneError};
 
 /// How long one try may take, up to the PC's `Welcome`.
@@ -47,7 +46,7 @@ pub struct Driver {
     /// Leaves out relays and lookups, for tests.
     pub local: bool,
     /// Makes a PC next to this phone count as far, for tests.
-    pub far: Arc<AtomicBool>,
+    pub far: watch::Receiver<bool>,
     pub endpoint: Mutex<Option<Endpoint>>,
 }
 
@@ -183,7 +182,7 @@ impl Driver {
             () = link.silent() => ("the PC is silent", None),
             () = self.no_welcome() => ("no welcome", None),
             () = self.send_what_waited() => ("over", None),
-            () = self.follow_path(&link, epoch) => ("over", None),
+            () = self.follow_path(&link, epoch) => ("the PC is far now", None),
             () = unwanted() => ("not needed now", Some(End::Unwanted)),
             last = self.paused() => ("iOS paused the app", Some(End::Paused(last))),
         };
@@ -195,7 +194,13 @@ impl Driver {
             None => LogLevel::Warn,
         };
         let lasted = began.elapsed().as_millis();
-        self.note(level, &format!("ended after {lasted} ms: {why}{reason}"));
+        self.shared.with(|state| {
+            // A pairing that is over leaves nothing behind.
+            if state.epoch == epoch {
+                let ended = format!("ended after {lasted} ms: {why}{reason}");
+                state.note(level, "link", &ended);
+            }
+        });
         let end = end.unwrap_or_else(|| match conn.close_reason() {
             Some(reason) if not_paired(&reason) => End::NotPaired,
             _ => End::Lost {
@@ -244,16 +249,26 @@ impl Driver {
         }
     }
 
-    /// Tells how the PC is reached, and keeps its address for a quicker start next time.
+    /// Tells how the PC is reached, and keeps its address for a quicker start next time. Returns
+    /// when the connection has to end so that a batch of the log stays off the new path: QUIC
+    /// sends there again what was lost on the old one.
     async fn follow_path(&self, link: &Link, epoch: u64) {
         let mut paths = link.conn.paths_stream();
-        while paths.next().await.is_some() {
+        let mut far = self.far.clone();
+        loop {
+            tokio::select! {
+                more = paths.next() => if more.is_none() { break },
+                Ok(()) = far.changed() => {}
+            }
             let Some((path, addr)) = link.path() else {
                 continue;
             };
-            self.shared.with(|state| {
+            let log_would_leak = self.shared.with(|state| {
                 if state.epoch != epoch {
-                    return;
+                    return false;
+                }
+                if path != LinkPath::SameNetwork && state.log.due() == Due::Sent {
+                    return true;
                 }
                 if matches!(state.link_state, LinkState::Connected { .. }) {
                     state.set_link_state(LinkState::Connected { path });
@@ -261,7 +276,7 @@ impl Driver {
                     state.send_due();
                 }
                 let Some(pairing) = &mut state.pairing else {
-                    return;
+                    return false;
                 };
                 state.unsaved.pairing |= match addr {
                     TransportAddr::Ip(addr) => remember(&mut pairing.addrs, addr),
@@ -273,7 +288,11 @@ impl Driver {
                     }
                     _ => false,
                 };
+                false
             });
+            if log_would_leak {
+                return;
+            }
         }
         std::future::pending().await
     }

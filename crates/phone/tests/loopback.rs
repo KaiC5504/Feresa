@@ -3,7 +3,6 @@
 mod common;
 
 use std::fs;
-use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use common::{Ears, OnAnswer, Pc, TestPhone, ask, reply, session, soon, until};
@@ -726,7 +725,7 @@ async fn a_log_written_while_away_goes_once_when_the_pc_is_near() {
     }
     let phone = TestPhone::new(dir.path(), &key);
     note(&phone, "after");
-    phone.far.store(true, Ordering::Relaxed);
+    phone.far.send_replace(true);
     soon(phone.connect()).await;
     phone.wait_for_home().await;
     // The PC answers in order, so by now a log sent with these would be there.
@@ -739,9 +738,35 @@ async fn a_log_written_while_away_goes_once_when_the_pc_is_near() {
     .await;
     assert_eq!(pc.count(|r| matches!(r, Request::Log { .. })), 0);
 
-    phone.far.store(false, Ordering::Relaxed);
+    phone.far.send_replace(false);
     let both = ["before the app ended", "after"];
     until("the PC has it", || logged(&pc) == both).await;
+}
+
+#[tokio::test]
+async fn a_log_on_its_way_does_not_follow_the_phone_out_of_the_network() {
+    let (dir, pc, key) = (tempdir().unwrap(), Pc::new().await, new_key());
+    let phone = TestPhone::connected(dir.path(), &key, &pc).await;
+    let hellos = |pc: &Pc| pc.count(|r| matches!(r, Request::Hello { .. }));
+    let logs = |pc: &Pc| pc.count(|r| matches!(r, Request::Log { .. }));
+    pc.said().holds_log = true;
+    note(&phone, "one");
+    until("it is on its way", || logged(&pc) == ["one"]).await;
+    let (hellos_before, logs_before) = (hellos(&pc), logs(&pc));
+    phone.far.send_replace(true);
+    until("the phone connects anew", || hellos(&pc) > hellos_before).await;
+    pc.said().holds_log = false;
+    soon(phone.open_chat("chat".into())).await.unwrap();
+    feresa_testing::pause(
+        Duration::from_secs(1),
+        "nothing may be sent; a slow PC only sends less",
+    )
+    .await;
+    assert_eq!(logs(&pc), logs_before);
+
+    phone.far.send_replace(false);
+    until("it goes again", || logs(&pc) > logs_before).await;
+    assert_eq!(logged(&pc), ["one"]);
 }
 
 #[tokio::test]

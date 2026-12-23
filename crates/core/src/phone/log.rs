@@ -49,6 +49,8 @@ impl Logs {
             last.insert(line.run, line.seq);
         }
         if !bytes.is_empty() {
+            // Some of it may have been written, which the files tell the next time.
+            known.remove(phone);
             append(&dir, &bytes, now)?;
             known.insert(phone.to_owned(), last);
         }

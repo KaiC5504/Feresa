@@ -3,10 +3,6 @@ import Foundation
 /// What the app and its extensions share, as files in the app group: the Live card's extension reaches neither the
 /// keychain nor the app's own folder.
 nonisolated enum Common {
-    enum Switch: String {
-        case log, island
-    }
-
     enum Part: String, CaseIterable {
         case card, notify
     }
@@ -23,21 +19,20 @@ nonisolated enum Common {
             .appendingPathComponent(name)
     }
 
-    static func isOn(_ which: Switch) -> Bool {
-        guard let off = file(which.rawValue + "-off") else { return true }
-        return !FileManager.default.fileExists(atPath: off.path)
-    }
-
-    static func turn(_ which: Switch, on: Bool) {
-        guard let off = file(which.rawValue + "-off") else { return }
-        if on { try? FileManager.default.removeItem(at: off) } else { try? Data().write(to: off) }
+    /// Whether the owner lets the app keep a log.
+    static var logs: Bool {
+        get { !FileManager.default.fileExists(atPath: file("log-off")?.path ?? "") }
+        set {
+            guard let off = file("log-off") else { return }
+            if newValue { try? FileManager.default.removeItem(at: off) } else { try? Data().write(to: off) }
+        }
     }
 
     private static let mostBytes = 64 << 10
 
     /// Writes a line for the log, which the app takes along when it next runs. Ids, sizes and states only.
     static func note(_ part: Part, _ text: String, bad: Bool = false) {
-        guard isOn(.log), let file = file(part.rawValue + ".log"),
+        guard logs, let file = file(part.rawValue + ".log"),
               var line = try? JSONEncoder().encode(Line(atMs: Int64(Date().timeIntervalSince1970 * 1000), bad: bad, text: text))
         else { return }
         line.append(0x0a)
@@ -54,10 +49,15 @@ nonisolated enum Common {
     /// The lines of an extension, which are gone from its file after this.
     static func take(_ part: Part) -> [Line] {
         guard let file = file(part.rawValue + ".log"), let taken = self.file(part.rawValue + ".taken") else { return [] }
+        func empty() -> [Line] {
+            let lines = (try? Data(contentsOf: taken))?.split(separator: 0x0a) ?? []
+            try? FileManager.default.removeItem(at: taken)
+            return lines.compactMap { try? JSONDecoder().decode(Line.self, from: $0) }
+        }
+        // iOS can end the app between the move and the removal, and nothing moves onto a file that is there.
+        let left = empty()
         // Moved first, so that a line written meanwhile starts a new file.
-        guard (try? FileManager.default.moveItem(at: file, to: taken)) != nil else { return [] }
-        let lines = (try? Data(contentsOf: taken))?.split(separator: 0x0a) ?? []
-        try? FileManager.default.removeItem(at: taken)
-        return lines.compactMap { try? JSONDecoder().decode(Line.self, from: $0) }
+        guard (try? FileManager.default.moveItem(at: file, to: taken)) != nil else { return left }
+        return left + empty()
     }
 }

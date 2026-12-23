@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -15,7 +15,7 @@ use feresa_phone_protocol::{
 };
 use iroh::endpoint::{Connection, RecvStream, SendStream, VarInt, presets};
 use iroh::{Endpoint, EndpointId, RelayMode, SecretKey};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 pub const SECRET: &str = "on the screen";
 const LIMIT: Duration = Duration::from_secs(20);
@@ -43,6 +43,8 @@ pub struct Said {
     pub on_answer: OnAnswer,
     pub lets_go: bool,
     pub takes_log: bool,
+    /// Leaves a log without a reply.
+    pub holds_log: bool,
     /// Keeps the batch with this line, but the connection breaks before the reply is out.
     pub breaks_on_log: Option<String>,
     /// Each line once.
@@ -77,6 +79,7 @@ impl Pc {
             on_answer: OnAnswer::Confirm,
             lets_go: true,
             takes_log: true,
+            holds_log: false,
             breaks_on_log: None,
             log: Vec::new(),
             out: None,
@@ -285,6 +288,9 @@ impl Pc {
                     said.breaks_on_log = None;
                     return Some(failed(Failure::Other));
                 }
+                if said.holds_log {
+                    return None;
+                }
                 Reply::Done {}
             }
             Request::CloseChat { .. } | Request::SetPush { .. } | Request::Unpair {} => {
@@ -397,7 +403,7 @@ pub struct TestPhone {
     pub phone: Arc<Phone>,
     pub ears: Arc<Ears>,
     ahead_ms: Arc<AtomicU64>,
-    pub far: Arc<AtomicBool>,
+    pub far: watch::Sender<bool>,
 }
 
 impl std::ops::Deref for TestPhone {
@@ -412,10 +418,10 @@ impl TestPhone {
     pub fn new(dir: &Path, key: &[u8]) -> Self {
         let ahead_ms = Arc::new(AtomicU64::new(0));
         let ahead = ahead_ms.clone();
-        let far = Arc::new(AtomicBool::new(false));
+        let (far, is_far) = watch::channel(false);
         let surroundings = Surroundings {
             local: true,
-            far: far.clone(),
+            far: is_far,
             clock: Arc::new(move || {
                 SystemTime::now() + Duration::from_millis(ahead.load(Ordering::Relaxed))
             }),

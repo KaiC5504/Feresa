@@ -14,7 +14,6 @@ struct LiveCard: Widget {
                 .activityBackgroundTint(Color(hex: 0x101011).opacity(0.92))
                 .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
-            guard Common.isOn(.island) else { return .empty }
             let shown = Shown(context.state)
             return DynamicIsland {
                 // iOS cuts anything past 160 points, camera included, so the title sits beside the camera's row.
@@ -34,31 +33,11 @@ struct LiveCard: Widget {
     }
 }
 
-private extension DynamicIsland {
-    /// iOS has no card without an island, so with the switch off nothing is drawn in it.
-    static var empty: DynamicIsland {
-        DynamicIsland {
-            DynamicIslandExpandedRegion(.center) { EmptyView() }
-        } compactLeading: {
-            EmptyView()
-        } compactTrailing: {
-            EmptyView()
-        } minimal: {
-            EmptyView()
-        }
-        .contentMargins(.all, 0, for: .expanded)
-        .contentMargins(.all, 0, for: .compactLeading)
-        .contentMargins(.all, 0, for: .compactTrailing)
-        .contentMargins(.all, 0, for: .minimal)
-        .keylineTint(.clear)
-    }
-}
-
 private func drawn(_ state: FeresaCard.ContentState) -> Shown {
     let shown = Shown(state)
     let counts = "\(state.kind.rawValue), waiting: \(state.waiting), working: \(state.working)"
     let text = shown.words == nil ? "drawn without its text" : "drawn"
-    Common.note(.card, "\(text): \(counts), island: \(Common.isOn(.island))", bad: shown.words == nil)
+    Common.note(.card, "\(text): \(counts)", bad: shown.words == nil)
     return shown
 }
 

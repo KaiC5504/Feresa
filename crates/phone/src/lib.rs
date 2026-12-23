@@ -15,7 +15,6 @@ use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
 
@@ -26,7 +25,7 @@ use feresa_phone_protocol::{
 use futures_util::FutureExt;
 use iroh::SecretKey;
 use tokio::runtime::Runtime;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio::time::{sleep, timeout};
 
 use drive::Driver;
@@ -68,7 +67,7 @@ pub struct Surroundings {
     pub local: bool,
     pub clock: Clock,
     /// While set, a PC next to the phone counts as reached over the internet.
-    pub far: Arc<AtomicBool>,
+    pub far: watch::Receiver<bool>,
 }
 
 #[uniffi::export]
@@ -86,7 +85,7 @@ impl Phone {
         let surroundings = Surroundings {
             local: false,
             clock: Arc::new(SystemTime::now),
-            far: Arc::default(),
+            far: watch::channel(false).1,
         };
         let phone = || Self::within(surroundings, dir, key, push_key, app, listener);
         safely(phone).unwrap_or_else(|| Err(broken()))
@@ -169,8 +168,7 @@ impl Phone {
         safely(|| {
             self.shared.with(|state| {
                 state.log.add(at_ms, level, &part, &text);
-                state.unsaved.log = true;
-                state.unsaved.urgent |= level == LogLevel::Error;
+                state.log_to_disk();
             });
         });
     }

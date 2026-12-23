@@ -93,7 +93,8 @@ impl Log {
     }
 
     pub fn add(&mut self, at_ms: Option<i64>, level: LogLevel, part: &str, text: &str) {
-        for (at, place) in std::mem::take(&mut *panics()) {
+        let seen = std::mem::take(&mut *panics());
+        for (at, place) in seen {
             self.push(
                 ms(at),
                 LogLevel::Error,
