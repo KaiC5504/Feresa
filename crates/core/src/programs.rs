@@ -28,7 +28,7 @@ use crate::load::{Family, Lent};
 use crate::router::{conflict, internal, not_found, unavailable};
 use crate::runs::By;
 use crate::store::threads;
-pub(crate) use follow::{Earlier, Follower, MAC};
+pub(crate) use follow::{Earlier, Follower, MAC, OnEnd, Ran};
 pub(crate) use mac::keep_telling;
 pub(crate) use words::past_ssh_to;
 
@@ -55,8 +55,15 @@ struct Watcher {
 impl Programs {
     /// The chat's agent runs as this process from now on.
     /// `earlier` are the commands it has running already.
-    pub fn follow(&self, chat: &ThreadId, session: &SessionId, agent: u32, earlier: &[Earlier]) {
-        let follower = Follower::of(agent, earlier);
+    pub fn follow(
+        &self,
+        chat: &ThreadId,
+        session: &SessionId,
+        agent: u32,
+        earlier: &[Earlier],
+        on_end: OnEnd,
+    ) {
+        let follower = Follower::of(agent, earlier, Some(on_end));
         if follower.is_none() {
             tracing::warn!(thread = %chat.0, "the programs of a chat cannot be followed");
         }

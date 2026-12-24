@@ -13,8 +13,8 @@ import { megabytes } from "./words";
 import "./moves.css";
 
 const EASE = "cubic-bezier(0.22, 1, 0.36, 1)";
-const KEEP_ON = "Leave this PC on";
-const STAYS = "The session stays here and you can go on.";
+const keepOn = (from?: string) => `Leave ${from ?? "this PC"} on`;
+const stays = (from?: string) => `The session stays ${from === undefined ? "here" : `on ${from}`} and you can go on.`;
 
 type Shown = "waiting" | "going" | "there" | "done" | "failed" | "cancelled";
 
@@ -35,45 +35,48 @@ function doneWords(device: string, stillHere: number): string {
   return `Running on ${device}. ${others} still working on this PC.`;
 }
 
-function handingWords(device: string, reach: Reach): string {
-  if (reach === "on") return KEEP_ON;
-  if (reach === "off") return `${device} is off. It starts there once ${device} is back on. ${KEEP_ON}`;
+function handingWords(device: string, reach: Reach, keep: string): string {
+  if (reach === "on") return keep;
+  if (reach === "off") return `${device} is off. It starts there once ${device} is back on. ${keep}`;
   return `${device} is not paired with this device any more, so it cannot be told to start.`;
 }
 
-function words(move: Move, stillHere: number, reach: Reach): { title: string; sub?: string } {
+/** `from` names the device it leaves when that is not this one. */
+function words(move: Move, stillHere: number, reach: Reach, from?: string): { title: string; sub?: string } {
   const { phase, device } = move;
+  const keep = keepOn(from);
   switch (phase.type) {
     case "waiting":
       return { title: "Moves once the running work is done", sub: "Send a message to cancel" };
     case "closing":
-      return { title: "Closing the chats", sub: KEEP_ON };
+      return { title: "Closing the chats", sub: keep };
     case "sending":
       return {
         title: "Sending the work",
-        sub: phase.total === 0 ? KEEP_ON : `${megabytes(phase.sent)} of ${megabytes(phase.total)} MB. ${KEEP_ON}`,
+        sub: phase.total === 0 ? keep : `${megabytes(phase.sent)} of ${megabytes(phase.total)} MB. ${keep}`,
       };
     case "starting":
-      return { title: `Starting on ${device}`, sub: KEEP_ON };
+      return { title: `Starting on ${device}`, sub: keep };
     case "handing_over":
-      return { title: `Starting on ${device}`, sub: handingWords(device, reach) };
+      return { title: `Starting on ${device}`, sub: handingWords(device, reach, keep) };
     case "done":
       return {
         title: doneWords(device, stillHere),
         sub: move.left_out.length === 0 ? undefined : `Not sent: ${move.left_out.join(", ")}`,
       };
     case "failed":
-      return { title: `Could not move to ${device}`, sub: `${phase.why} ${STAYS}` };
+      return { title: `Could not move to ${device}`, sub: `${phase.why} ${stays(from)}` };
     case "cancelled":
-      return { title: `Move to ${device} cancelled`, sub: STAYS };
+      return { title: `Move to ${device} cancelled`, sub: stays(from) };
   }
 }
 
-/** A session's way from this device to another: the star stands where the work has got to. */
+/** A session's way from one device to another: the star stands where the work has got to. */
 export function MoveCard(props: {
   move: Move;
-  /** What this device is, and the one it moves to. */
-  thisKind: DeviceKind;
+  /** The device it leaves, with its name when that is not this one. */
+  from: { kind: DeviceKind; name?: string };
+  /** What the one it moves to is. */
   kind: DeviceKind;
   /** How much of the work has gone over, from 0 to 1. */
   reached: number;
@@ -89,7 +92,7 @@ export function MoveCard(props: {
   let text!: HTMLDivElement;
   const phase = createMemo(() => props.move.phase.type);
   const shown = () => shownAs[phase()];
-  const said = createMemo(() => ({ ...words(props.move, props.stillHere, props.reach), notes: props.move.notes }));
+  const said = createMemo(() => ({ ...words(props.move, props.stillHere, props.reach, props.from.name), notes: props.move.notes }));
 
   /** Nobody can say whether the other device has it, so the owner may take it back. */
   const inDoubt = () => phase() === "handing_over" && props.reach !== "on";
@@ -133,7 +136,7 @@ export function MoveCard(props: {
     <div ref={card} class="card path-card" data-s={shown()}>
       <div class="path" style={{ "--p": props.reached }}>
         <span class="path-end" data-lit={shown() === "done" ? undefined : ""}>
-          <Icon name={props.thisKind} />
+          <Icon name={props.from.kind} />
           This PC
         </span>
         <span class="path-track">

@@ -26,8 +26,8 @@ function Ring(props: { name: string; percent: number | undefined; value: string 
   );
 }
 
-/** How busy the PC is, at the very bottom of the right panel. */
-export function LoadRings(props: { workdir: string | undefined }) {
+/** How busy the PC is, or the other `device` a session runs on, at the very bottom of the right panel. */
+export function LoadRings(props: { workdir: string | undefined; device?: string }) {
   const load = createLoad(useConnection());
   const driveNamed = (letter: string | undefined) => load()?.drives.find((d) => d.letter === letter);
   const own = () => driveNamed(/^[a-z](?=:)/i.exec(props.workdir ?? "")?.[0].toUpperCase());
@@ -47,6 +47,7 @@ export function LoadRings(props: { workdir: string | undefined }) {
     const now = load();
     if (now === undefined) return [];
     const rows = [
+      ...(props.device === undefined ? [] : [["Device", props.device]]),
       ["CPU", `${now.cpu}% of ${now.threads} threads`],
       ["RAM", `${(now.ram_used / GB).toFixed(1)} of ${(now.ram_total / GB).toFixed(1)} GB`],
     ];
@@ -58,7 +59,7 @@ export function LoadRings(props: { workdir: string | undefined }) {
 
   return (
     <div class="load motion-piece">
-      <div class="load-parts" role="group" aria-label="PC load" aria-describedby="load-details" tabindex="0">
+      <div class="load-parts" role="group" aria-label={`${props.device ?? "PC"} load`} aria-describedby="load-details" tabindex="0">
         <Ring name="CPU" percent={load()?.cpu} value={percent(load()?.cpu)} high={load()?.cpu_high} />
         <Ring name="RAM" percent={ram()} value={percent(ram())} high={load()?.ram_high} />
         <Ring name="Disk" percent={used(own())} value={shownSize(own()?.free) || undefined} high={own()?.low} />

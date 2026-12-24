@@ -1,9 +1,11 @@
 import { createEffect, createMemo, createSignal, For, type JSX, on, onCleanup, onMount, Show, untrack } from "solid-js";
-import { useConnection } from "../client/connection";
+import { ConnectionContext, useConnection } from "../client/connection";
 import { useIsHere, useMoves } from "../devices/context";
 import { DeviceStrip } from "../devices/DeviceStrip";
 import { MovedBar } from "../devices/MovedBar";
+import { OffBar } from "../devices/OffBar";
 import { Button } from "../ui/Button";
+import { Icon } from "../ui/Icon";
 import "./ChatView.css";
 import { Composer, chatDraftKey } from "./Composer";
 import { ChatIcon } from "./icons";
@@ -79,6 +81,7 @@ export function ChatView(props: {
     <div class="chat-views" ref={root}>
       <For each={views()}>
         {(threadId) => (
+          <Reached threadId={threadId}>
           <OneChat
             threadId={threadId}
             workdir={() => props.workdir}
@@ -93,9 +96,23 @@ export function ChatView(props: {
             storeOf={props.storeOf}
             onLeftTyping={() => (typing = true)}
           />
+          </Reached>
         )}
       </For>
     </div>
+  );
+}
+
+/** What is inside talks to the core that has the chat, and is made anew when another one has it. */
+function Reached(props: { threadId: string; children: JSX.Element }): JSX.Element {
+  const here = useConnection();
+  const moves = useMoves();
+  return (
+    <Show when={moves.afar(props.threadId)?.id ?? "here"} keyed>
+      {(id) => (
+        <ConnectionContext.Provider value={moves.connectionTo(id) ?? here}>{props.children}</ConnectionContext.Provider>
+      )}
+    </Show>
   );
 }
 
@@ -125,6 +142,7 @@ function OneChat(props: {
     const place = moves.placeOf(props.threadId);
     return place?.type === "moving" ? `Moving to ${place.device}` : undefined;
   };
+  const afar = () => moves.afar(props.threadId);
   let kept = untrack(props.workdir);
   const workdir = createMemo(() => (props.asked() ? (kept = props.workdir()) : kept));
   const store = props.storeOf?.(props.threadId) ?? createThreadStore(conn, props.threadId, workdir, props.status);
@@ -214,6 +232,17 @@ function OneChat(props: {
 
   const Where = () => (
     <>
+      <Show when={afar()}>
+        {(device) => (
+          <>
+            <span class="composer-quiet" title="Runs on this device">
+              <Icon name={device().kind} />
+              <span>{device().name}</span>
+            </span>
+            <span class="composer-where-sep" />
+          </>
+        )}
+      </Show>
       <Show when={props.project()}>
         {(name) => (
           <span class="composer-quiet" title={workdir()}>
@@ -273,7 +302,10 @@ function OneChat(props: {
                 {(id) => <QuestionCard store={store} id={id} />}
               </Show>
               <DeviceStrip session={store.thread()?.session_id} />
-              <div hidden={boxHidden()}>
+              <Show when={afar()?.away} keyed>
+                {(why) => <OffBar why={why} kind={afar()?.kind ?? "desktop"} where={<Where />} />}
+              </Show>
+              <div hidden={boxHidden() || afar()?.away !== undefined}>
                 <Show
                   when={edit()}
                   keyed
@@ -281,7 +313,7 @@ function OneChat(props: {
                     <Composer
                       store={store}
                       draftKey={chatDraftKey(props.threadId)}
-                      locked={locked()}
+                      locked={locked()} afar={afar()?.name}
                       onSent={() => moves.wroteIn(props.threadId)}
                       where={<Where />}
                       meters={<Meters store={store} limits={props.limits} />}
@@ -292,7 +324,7 @@ function OneChat(props: {
                     <Composer
                       store={store}
                       draftKey={editDraftKey(props.threadId, open.itemId)}
-                      locked={locked()}
+                      locked={locked()} afar={afar()?.name}
                       edit={{
                         mentions: open.mentions,
                         onSave: (message, shown) => saveEdit(store, props.threadId, open, message, shown),

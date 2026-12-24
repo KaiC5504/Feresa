@@ -5,24 +5,25 @@ use crate::{
     AgentKind, AtWork, Bookmark, BrowserAnswerParams, BrowserAsked, BrowserForgetParams,
     BrowserHistoryParams, BrowserSetBookmarkParams, BrowserSuggestParams, BrowserUseParams,
     BrowserVisitParams, Changes, ChatPrograms, ContextReport, Decision, DeleteCheck,
-    DevicePairAddressParams, DevicePairConfirmParams, DevicePairPickParams, DeviceRenameParams,
-    DeviceRunEnded, DeviceRunOutput, DeviceRunParams, DeviceTaskStopParams, DeviceTasks,
-    DeviceTasksWatchParams, DeviceUnpairParams, Devices, DownloadRecord, DraftCreateParams,
-    DraftIdParams, DraftUpdateParams, FileAttachment, FileDiff, FolderChecks, GithubComment,
-    GithubCommentParams, GithubCounts, GithubCreateIssueParams, GithubCreatePrParams,
-    GithubImageParams, GithubIssue, GithubItemParams, GithubLink, GithubListParams, GithubMeta,
-    GithubPage, GithubPrPreviewParams, GithubProjectParams, GithubPull, GithubPullChecks,
-    GithubSetStateParams, GithubStatus, GithubSummary, GithubSummaryParams, GithubWriteIssueParams,
-    GithubWriteIssueStopParams, IssueDraft, Item, ItemId, Load, MacClosed, MacCommands, MadeSize,
-    Move, MoveCheck, PageAnswer, PageSuggestion, PageVisit, PhoneLogPage, PhoneLogParams,
-    PhoneRemoveParams, PhoneSetPushKeyParams, PhoneStatus, PrPreview, ProgramStopParams,
-    ProgramStopped, Programs, ProgramsListParams, ProgramsWatchParams, Project, ProjectId, Session,
-    SessionId, SessionMoveCancelParams, SessionMoveCheckParams, SessionMoveParams,
-    SessionTakeParams, SimulatorAsked, SimulatorUseParams, SkillApproveParams, SkillFileParams,
-    SkillFileShown, SkillIdParams, SkillProposal, SkillProposeParams, SlashCommand, Terminal,
-    TerminalAttach, TerminalId, TerminalOutput, TerminalRemoved, Thread, ThreadAlert, ThreadEvent,
-    ThreadId, ThreadMeta, WorkThrough, WorkThroughChanged, WorkThroughParams,
-    WorkThroughStartParams, WrittenIssue,
+    DeviceCheckProjectParams, DevicePairAddressParams, DevicePairConfirmParams,
+    DevicePairPickParams, DeviceRenameParams, DeviceRunEnded, DeviceRunOutput, DeviceRunParams,
+    DeviceTaskStopParams, DeviceTasks, DeviceTasksWatchParams, DeviceUnpairParams, Devices,
+    DownloadRecord, DraftCreateParams, DraftIdParams, DraftUpdateParams, FileAttachment, FileDiff,
+    FolderChecks, GithubComment, GithubCommentParams, GithubCounts, GithubCreateIssueParams,
+    GithubCreatePrParams, GithubImageParams, GithubIssue, GithubItemParams, GithubLink,
+    GithubListParams, GithubMeta, GithubPage, GithubPrPreviewParams, GithubProjectParams,
+    GithubPull, GithubPullChecks, GithubSetStateParams, GithubStatus, GithubSummary,
+    GithubSummaryParams, GithubWriteIssueParams, GithubWriteIssueStopParams, IssueDraft, Item,
+    ItemId, Load, MacClosed, MacCommands, MadeSize, Move, MoveCheck, PageAnswer, PageSuggestion,
+    PageVisit, PhoneLogPage, PhoneLogParams, PhoneRemoveParams, PhoneSetPushKeyParams, PhoneStatus,
+    PrPreview, ProgramStopParams, ProgramStopped, Programs, ProgramsListParams,
+    ProgramsWatchParams, Project, ProjectCheck, ProjectId, Session, SessionId,
+    SessionMoveCancelParams, SessionMoveCheckParams, SessionMoveParams, SessionTakeParams,
+    SimulatorAsked, SimulatorUseParams, SkillApproveParams, SkillFileParams, SkillFileShown,
+    SkillIdParams, SkillProposal, SkillProposeParams, SlashCommand, Terminal, TerminalAttach,
+    TerminalId, TerminalOutput, TerminalRemoved, Thread, ThreadAlert, ThreadEvent, ThreadId,
+    ThreadMeta, WorkThrough, WorkThroughChanged, WorkThroughParams, WorkThroughStartParams,
+    WrittenIssue,
 };
 
 pub trait Method {
@@ -219,6 +220,27 @@ pub struct UntrackedParams {
     pub project_id: ProjectId,
     /// Named from the project's folder; `""` for that folder.
     pub folder: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct OwnWorkParams {
+    pub project_id: ProjectId,
+}
+
+/// The work in a project's own folder that is only on this device.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct OwnWork {
+    /// Without a remote every commit is only here, and none is counted.
+    pub has_remote: bool,
+    /// On its branch and on no branch of the remote, as last fetched.
+    pub commits: u32,
+    /// Changed or new, and not committed.
+    pub files: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct SessionFromOwnParams {
+    pub project_id: ProjectId,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -758,8 +780,13 @@ methods! {
     /// What a folder of the project holds that git does not track. `bad_request` for a project
     /// that is not a git repository and for a folder outside it.
     ProjectUntracked = "project.untracked": UntrackedParams => Vec<UntrackedEntry>;
+    /// `bad_request` for a project that is not a git repository.
+    ProjectOwnWork = "project.own_work": OwnWorkParams => OwnWork;
     SessionList = "session.list": SessionListParams => Vec<Session>;
     SessionCreate = "session.create": SessionCreateParams => Session;
+    /// In a new worktree that starts from the project folder's own branch as it is here, the
+    /// commits that are on no remote included.
+    SessionFromOwn = "session.create_from_own": SessionFromOwnParams => Session;
     SessionUpdate = "session.update": SessionUpdateParams => Session;
     /// As `project.reorder`, for sessions: one project's take this order in the `position`s they
     /// held, the pinned in the `pinned_position`s they held; those that changed come back as
@@ -933,6 +960,8 @@ methods! {
     DeviceRename = "device.rename": DeviceRenameParams => Empty;
     /// Refused while a session moves to or from the device.
     DeviceUnpair = "device.unpair": DeviceUnpairParams => Empty;
+    /// Whether the project is on the device, and what sending it there would take.
+    DeviceCheckProject = "device.check_project": DeviceCheckProjectParams => ProjectCheck;
     /// Runs a command on a paired device with the files of a folder here as they are now, and
     /// answers once it has ended. Closing the connection stops it.
     DeviceRun = "device.run": DeviceRunParams => DeviceRunEnded;

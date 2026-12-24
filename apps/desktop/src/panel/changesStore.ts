@@ -21,8 +21,8 @@ export type ChangesStore = {
 };
 
 /**
- * The session's changed files, read again when one of its agents stops working, when the window gets focus and
- * when the session works in another `folder`.
+ * The session's changed files, read again when one of its agents stops working, when the window gets focus,
+ * when the session works in another `folder` and when its core is back.
  */
 export function createChangesStore(conn: Connection, sessionId: string, folder: Accessor<string | undefined>): ChangesStore {
   const [changes, setChanges] = createSignal<Changes>();
@@ -59,6 +59,7 @@ export function createChangesStore(conn: Connection, sessionId: string, folder: 
   });
   void refresh();
   createEffect(on(createMemo(folder), () => void refresh(), { defer: true }));
+  createEffect(on(conn.state, (state) => void (state === "open" && refresh()), { defer: true }));
 
   return {
     changes,
