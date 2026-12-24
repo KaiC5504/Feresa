@@ -58,11 +58,11 @@ export function SessionMarks(props: {
         <IssuesMark issues={issues()} onOpen={props.onOpen} onMenu={props.onMenu} />
       </Show>
       <Show
-        when={props.session.pull?.number}
+        when={!onAnotherBranch(props.session) && props.session.pull?.number}
         keyed
         fallback={
           <Show when={!props.making}>
-            <ChangesMark sessionId={props.session.id} onReview={props.onReview} />
+            <ChangesMark sessionId={props.session.id} folder={props.session.works_in} onReview={props.onReview} />
           </Show>
         }
       >
@@ -73,6 +73,10 @@ export function SessionMarks(props: {
     </div>
   );
 }
+
+/** Whether its pull request is an earlier worktree's, while its chats work in another one. */
+const onAnotherBranch = (session: Session) =>
+  session.works_in !== undefined && session.pull?.head !== undefined && session.pull.head !== session.branch;
 
 function IssuesMark(props: {
   issues: LinkSummary[];
@@ -134,9 +138,9 @@ type Totals = { added: number; removed: number };
 const lastTotals = new WeakMap<Connection, Map<string, Totals>>();
 
 /** The lines added and removed; nothing where there are none or the folder has no git. */
-function ChangesMark(props: { sessionId: string; onReview(): void }) {
+function ChangesMark(props: { sessionId: string; folder: string | undefined; onReview(): void }) {
   const conn = useConnection();
-  const store = createChangesStore(conn, props.sessionId);
+  const store = createChangesStore(conn, props.sessionId, () => props.folder);
   if (!lastTotals.has(conn)) lastTotals.set(conn, new Map());
   const kept = lastTotals.get(conn)!;
   const totals = createMemo<Totals | undefined>((last) => {

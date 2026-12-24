@@ -1,4 +1,4 @@
-import { type Accessor, createSignal, onCleanup } from "solid-js";
+import { type Accessor, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
 import type { Connection } from "../client/connection";
 import type { Changes } from "../protocol/Changes";
 import type { ThreadStatus } from "../protocol/ThreadStatus";
@@ -20,8 +20,11 @@ export type ChangesStore = {
   refresh(): Promise<void>;
 };
 
-/** The session's changed files, read again when one of its agents stops working and when the window gets focus. */
-export function createChangesStore(conn: Connection, sessionId: string): ChangesStore {
+/**
+ * The session's changed files, read again when one of its agents stops working, when the window gets focus and
+ * when the session works in another `folder`.
+ */
+export function createChangesStore(conn: Connection, sessionId: string, folder: Accessor<string | undefined>): ChangesStore {
   const [changes, setChanges] = createSignal<Changes>();
   const [problem, setProblem] = createSignal<string>();
   const was = new Map<string, ThreadStatus>();
@@ -49,6 +52,7 @@ export function createChangesStore(conn: Connection, sessionId: string): Changes
     window.removeEventListener("focus", onFocus);
   });
   void refresh();
+  createEffect(on(createMemo(folder), () => void refresh(), { defer: true }));
 
   return {
     changes,

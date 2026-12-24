@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::Path;
 
 use anyhow::Context;
@@ -22,7 +23,7 @@ const SELECT: &str =
         b.branch,
         EXISTS (SELECT 1 FROM threads t WHERE t.session_id = s.id AND t.unread),
         s.position, s.issue_json, s.pull_json, s.pinned_position, s.more_issues_json,
-        s.safe_to_remove, s.place_json
+        s.safe_to_remove, s.place_json, s.works_in
     FROM sessions s LEFT JOIN temp.session_branches b ON b.session_id = s.id";
 
 /// A folder session's branch is git's to know, so it lives only as long as the connection: every
@@ -122,6 +123,7 @@ pub fn create(
         title: title.unwrap_or_else(|| DEFAULT_TITLE.to_owned()),
         workdir,
         worktree,
+        works_in: None,
         branch,
         pinned: false,
         archived: false,
@@ -274,6 +276,62 @@ pub fn rename_worktree_branch(
         return Ok(None);
     }
     get(db, id)
+}
+
+/// Has a session in the project's own folder work in a worktree on `branch`; `None` when it does
+/// already, or has a worktree of its own.
+pub fn enter_worktree(
+    db: &Connection,
+    id: &SessionId,
+    folder: &str,
+    branch: Option<&str>,
+) -> anyhow::Result<Option<Session>> {
+    let changed = db.execute(
+        "UPDATE sessions SET works_in = ?2
+         WHERE id = ?1 AND wt_branch IS NULL AND works_in IS NOT ?2",
+        params![id.0, folder],
+    )?;
+    if changed == 0 {
+        return Ok(None);
+    }
+    set_branch(db, id, branch)?;
+    get(db, id)
+}
+
+/// Has a session that works in the worktree at `folder` work in the project's own folder again,
+/// which is on `branch`. `left` is the worktree's branch.
+pub fn leave_worktree(
+    db: &Connection,
+    id: &SessionId,
+    folder: &str,
+    left: Option<&str>,
+    branch: Option<&str>,
+) -> anyhow::Result<Option<Session>> {
+    let changed = db.execute(
+        "UPDATE sessions SET works_in = NULL, left_branch = ?3 WHERE id = ?1 AND works_in = ?2",
+        params![id.0, folder, left],
+    )?;
+    if changed == 0 {
+        return Ok(None);
+    }
+    set_branch(db, id, branch)?;
+    get(db, id)
+}
+
+/// The branch of the worktree each of the project's sessions last left.
+pub fn left_branches(
+    db: &Connection,
+    project_id: &ProjectId,
+) -> anyhow::Result<HashMap<SessionId, String>> {
+    let mut statement = db.prepare_cached(
+        "SELECT id, left_branch FROM sessions WHERE project_id = ?1 AND left_branch IS NOT NULL",
+    )?;
+    let left = statement
+        .query_map([&project_id.0], |row| {
+            Ok((SessionId(row.get(0)?), row.get(1)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(left)
 }
 
 /// Sets the issue and the pull request the session is linked to; its more issues stay as they
@@ -631,6 +689,7 @@ fn from_row(row: &Row) -> rusqlite::Result<Session> {
             base,
             made_by_feresa,
         }),
+        works_in: row.get(21)?,
         pinned: row.get(7)?,
         archived: row.get(8)?,
         status: derive_status(statuses),

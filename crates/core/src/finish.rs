@@ -13,7 +13,7 @@ use crate::handlers::sessions::{shares_worktree, with_its_branch};
 use crate::made::{self, Agreed, Kind, Outcome, Scope, Why};
 use crate::router::{internal, not_found};
 use crate::store::{sessions, threads, work_through};
-use crate::{Core, git, github, worktrees};
+use crate::{Core, git, github, works_in, worktrees};
 
 pub(crate) async fn finish(
     core: &Core,
@@ -113,6 +113,7 @@ async fn look(core: &Core, session: &Session, chat: &ThreadId) -> Result<FinishR
     let outcomes = made::remove(core, &session.id, Scope::Finish)
         .await
         .map_err(internal)?;
+    works_in::settle(core, session).await.map_err(internal)?;
     for one in &outcomes {
         match &one.kept {
             Some(Why::Shared | Why::NotOurs) => facts.push(format!(

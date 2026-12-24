@@ -258,6 +258,17 @@ pub(crate) fn worktrees_added(
     Reader::new(shell, cwd, &nothing).adds(&split(command, shell))
 }
 
+/// The folders the command's parts run in, in order, as `path_key` spells them and as far as the
+/// text tells.
+pub(crate) fn folders_run_in(command: &str, shell: Shell, cwd: &str, temp: PathBuf) -> Vec<String> {
+    let nothing = Protected {
+        temp: Some(temp),
+        tmp: std::env::temp_dir(),
+        ..Protected::default()
+    };
+    Reader::new(shell, cwd, &nothing).folders(&split(command, shell))
+}
+
 /// Why the command must not run, for Claude to read.
 fn judge(command: &str, shell: Shell, cwd: &str, protected: &Protected) -> Option<String> {
     Reader::new(shell, cwd, protected).read(&split(command, shell))
@@ -541,6 +552,34 @@ mod tests {
         ] {
             assert!(judged(command).is_some(), "{command}");
         }
+    }
+
+    #[test]
+    fn the_folders_a_command_runs_in_are_told() {
+        let temp = || PathBuf::from(r"T:\temps\aaa");
+        let bash = |line: &str| folders_run_in(line, Shell::Bash, r"Q:\r\here", temp());
+        assert_eq!(bash("cargo test"), ["q:/r/here"]);
+        assert_eq!(
+            bash("cd ../x && cargo test | tail -5"),
+            ["q:/r/x", "q:/r/x", "q:/r/x"]
+        );
+        assert_eq!(
+            bash("(cd /q/r/x; ls); ls"),
+            ["q:/r/x", "q:/r/x", "q:/r/here"]
+        );
+        assert_eq!(bash("git -C ../x status"), ["q:/r/x"]);
+        assert_eq!(bash("GIT_PAGER=cat git -C ../x log"), ["q:/r/x"]);
+        assert_eq!(bash("cd \"$TEMP/x\""), ["t:/temps/aaa/x"]);
+        assert_eq!(bash("cd \"$W_UNSET\" && ls"), [] as [&str; 0]);
+        assert_eq!(
+            folders_run_in(
+                r"Set-Location Q:\r\x; cargo test",
+                Shell::PowerShell,
+                r"Q:\r\here",
+                temp()
+            ),
+            ["q:/r/x", "q:/r/x"]
+        );
     }
 
     #[test]

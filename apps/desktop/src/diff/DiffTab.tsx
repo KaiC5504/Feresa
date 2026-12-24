@@ -25,7 +25,7 @@ const lineCount = (diff: FileDiff) => diff.hunks.reduce((sum, hunk) => sum + hun
  */
 export function DiffTab(props: { sessionId: string; path: string; workdir?: string }) {
   const conn = useConnection();
-  const changes = createChangesStore(conn, props.sessionId);
+  const changes = createChangesStore(conn, props.sessionId, () => props.workdir);
   const [layout, setLayout] = createSignal<DiffLayout>(localStorage.getItem(LAYOUT_KEY) === "split" ? "split" : "unified");
   const [files, setFiles] = createSignal<Shown[]>([]);
   let round = 0;

@@ -626,6 +626,17 @@ describe("app state", () => {
     ]);
   });
 
+  it("a_start_in_the_projects_folder_does_not_show_the_branch_of_a_session_in_a_worktree", async () => {
+    const at = (id: string, extra: Partial<Session>) => ({ ...session(id, "p1"), workdir: project("p1", "Feresa").path, ...extra });
+    const sessions = [at("s1", { works_in: "D:\\w\\topic", branch: "topic" }), at("s2", { branch: "main" })];
+    const conn = createFakeConnection({ projects: [project("p1", "Feresa")], sessions, threads: [], snapshots: {} });
+    const { state } = start(undefined, conn);
+    await settle();
+    const started = state.startSession("p1", { worktree: false, agent: "claude", text: "Hi", images: [], mentions: [] });
+    expect(state.sessions().find((s) => s.id === started.sessionId)?.branch).toBe("main");
+    await started.made;
+  });
+
   it("a_start_shows_its_session_and_chat_at_once_and_the_made_ones_take_their_place", async () => {
     const conn = createFakeConnection({ projects: [project("p1", "Feresa")], sessions: [], threads: [], snapshots: {} });
     const request = conn.request.bind(conn);

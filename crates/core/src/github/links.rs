@@ -8,13 +8,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use feresa_protocol::{
-    ErrorCode, GithubKind, GithubLink, GithubState, GithubSummary, OnSessionChanged, ProjectId,
-    RpcError, Session, SessionId,
+    ErrorCode, GithubKind, GithubLink, GithubRepo, GithubState, GithubSummary, OnSessionChanged,
+    ProjectId, RpcError, Session, SessionId,
 };
 use futures_util::StreamExt;
 use serde_json::json;
 use tokio::sync::Notify;
 
+use super::parse::BranchPulls;
 use super::{gql, linked, parse, queries, unreadable};
 use crate::Core;
 use crate::git::{self, Head};
@@ -26,8 +27,8 @@ use crate::store::{projects, sessions};
 const LISTED_AGAIN_AFTER: Duration = Duration::from_secs(60);
 const LOOKUPS_AT_ONCE: usize = 4;
 
-/// A folder sessions work in: a worktree, or the project's own folder, which all its folder
-/// sessions share. Every session in it is on its branch, so one lookup answers for them all.
+/// A folder sessions work in: a worktree, or the project's own folder, which its folder sessions
+/// share. Every session in it is on its branch, so one lookup answers for them all.
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Folder {
     project_id: ProjectId,
@@ -38,7 +39,7 @@ impl Folder {
     fn of(session: &Session) -> Self {
         Folder {
             project_id: session.project_id.clone(),
-            workdir: session.workdir.clone(),
+            workdir: session.folder().to_owned(),
         }
     }
 }
@@ -190,10 +191,11 @@ async fn look_up(core: &Core, mut held: Held<'_>) -> Result<(), RpcError> {
 /// Links the sessions in `folder` to the pull request GitHub has from the branch checked out
 /// there and keeps a linked one's title and state current. A link found by its branch gives way
 /// to another branch's pull request once the folder is on that branch, and goes when that branch
-/// has none, or when the folder is on the default branch or a detached HEAD. Changes nothing when
-/// git cannot say where HEAD is, or a rebase has it detached for a while. Asks nothing of GitHub
-/// for a project without a GitHub remote, a detached HEAD, or the default branch once GitHub has
-/// named it.
+/// has none, or when the folder is on the default branch or a detached HEAD. A session that left a
+/// worktree its chats made keeps the pull request of that branch until the one its folder is on
+/// has its own. Changes nothing when git cannot say where HEAD is, or a rebase has it detached
+/// for a while. Asks nothing of GitHub for a project without a GitHub remote, a detached HEAD, or
+/// the default branch once GitHub has named it.
 async fn link_folder_pull(core: &Core, folder: &Folder) -> Result<(), RpcError> {
     let held = {
         let folder = folder.clone();
@@ -219,9 +221,7 @@ async fn link_folder_pull(core: &Core, folder: &Folder) -> Result<(), RpcError> 
     let (on, found) = match git::head(path).await {
         Head::Unknown => return Ok(()),
         Head::Branch(branch) if !core.pull_lookups.is_default(&folder.project_id, &branch) => {
-            let vars = json!({ "owner": repo.owner, "name": repo.repo, "branch": branch });
-            let data = gql(core, queries::BRANCH_PULLS, vars).await?;
-            let answer = parse::branch_pulls(data, &branch).map_err(unreadable)?;
+            let answer = branch_pulls(core, &repo, &branch).await?;
             let on = (answer.default_branch.as_ref() != Some(&branch)).then_some(branch);
             core.pull_lookups
                 .set_default(&folder.project_id, answer.default_branch);
@@ -229,23 +229,47 @@ async fn link_folder_pull(core: &Core, folder: &Folder) -> Result<(), RpcError> 
         }
         Head::Branch(_) | Head::Detached => (None, None),
     };
-    let next = move |session: &Session| {
-        relinked(
-            session.pull.as_ref(),
-            on.as_deref(),
-            found.clone(),
-            session.worktree.is_none(),
-        )
+    let mut of_left: HashMap<String, Option<GithubLink>> = HashMap::new();
+    if found.is_none() {
+        for (session, left) in &stored {
+            let Some(left) = left.as_ref().filter(|left| on.as_ref() != Some(*left)) else {
+                continue;
+            };
+            let is_settled = session.pull.as_ref().is_some_and(|pull| {
+                pull.head.as_ref() == Some(left) && pull.state != Some(GithubState::Open)
+            });
+            if is_settled || of_left.contains_key(left) {
+                continue;
+            }
+            let pull = if core.pull_lookups.is_default(&folder.project_id, left) {
+                None
+            } else {
+                branch_pulls(core, &repo, left).await?.pull
+            };
+            of_left.insert(left.clone(), pull);
+        }
+    }
+    let next = move |(session, left): &(Session, Option<String>)| {
+        let stored = session.pull.as_ref();
+        let in_project_folder = session.worktree.is_none();
+        match left.as_ref().filter(|left| on.as_ref() != Some(*left)) {
+            Some(left) if found.is_none() => {
+                let found = of_left.get(left)?.clone();
+                relinked(stored, Some(left), found, in_project_folder)
+            }
+            _ => relinked(stored, on.as_deref(), found.clone(), in_project_folder),
+        }
     };
     if stored.iter().all(|session| next(session).is_none()) {
         return Ok(());
     }
     let folder = folder.clone();
     core.commit(move |db, out| {
-        for session in sessions_in(db, &folder)? {
-            let Some(pull) = next(&session) else {
+        for stored in sessions_in(db, &folder)? {
+            let Some(pull) = next(&stored) else {
                 continue;
             };
+            let (session, _) = stored;
             if let Some(session) =
                 sessions::set_links(db, &session.id, session.issue.as_ref(), pull.as_ref())?
             {
@@ -258,10 +282,29 @@ async fn link_folder_pull(core: &Core, folder: &Folder) -> Result<(), RpcError> 
     .map_err(internal)
 }
 
-fn sessions_in(db: &rusqlite::Connection, folder: &Folder) -> anyhow::Result<Vec<Session>> {
+async fn branch_pulls(
+    core: &Core,
+    repo: &GithubRepo,
+    branch: &str,
+) -> Result<BranchPulls, RpcError> {
+    let vars = json!({ "owner": repo.owner, "name": repo.repo, "branch": branch });
+    let data = gql(core, queries::BRANCH_PULLS, vars).await?;
+    parse::branch_pulls(data, branch).map_err(unreadable)
+}
+
+/// The sessions that work in the folder, each with the branch of the worktree it last left.
+fn sessions_in(
+    db: &rusqlite::Connection,
+    folder: &Folder,
+) -> anyhow::Result<Vec<(Session, Option<String>)>> {
+    let mut left = sessions::left_branches(db, &folder.project_id)?;
     Ok(sessions::list(db, Some(&folder.project_id))?
         .into_iter()
-        .filter(|session| !session.archived && session.workdir == folder.workdir)
+        .filter(|session| !session.archived && session.folder() == folder.workdir)
+        .map(|session| {
+            let left = left.remove(&session.id);
+            (session, left)
+        })
         .collect())
 }
 

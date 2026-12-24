@@ -74,7 +74,11 @@ impl Deref for Cleared {
 }
 
 pub fn read(db: &Connection, id: &SessionId) -> anyhow::Result<Records> {
-    let session = sessions::get(db, id)?.context("the session is gone")?;
+    let mut session = sessions::get(db, id)?.context("the session is gone")?;
+    // Only the project's folder is packed; a worktree the chats made stays on this device.
+    if session.works_in.take().is_some() {
+        session.branch = None;
+    }
     let drafts = drafts::of_session(db, id)?;
     let threads = threads::list(db, id)?
         .into_iter()

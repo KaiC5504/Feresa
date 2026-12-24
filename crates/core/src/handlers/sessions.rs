@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use feresa_protocol::{
     DeleteCheck, Empty, FinishReport, GithubKind, GithubLink, MadeCheck, MadeSize,
@@ -20,7 +20,7 @@ use crate::store::{new_id, now_ms};
 use crate::store::{projects, threads};
 use crate::threads::Scope;
 use crate::worktrees::{Agreed, FetchFailed, Losses, Removed, Survey};
-use crate::{Core, finish, git, github, leftovers, made, moves, worktrees};
+use crate::{Core, finish, git, github, leftovers, made, moves, works_in, worktrees};
 
 pub(super) async fn list(ctx: Ctx, params: SessionListParams) -> Result<Vec<Session>, RpcError> {
     let mut sessions = ctx
@@ -29,11 +29,19 @@ pub(super) async fn list(ctx: Ctx, params: SessionListParams) -> Result<Vec<Sess
         .call(move |db| store::list(db, params.project_id.as_ref()))
         .await
         .map_err(internal)?;
+    for session in &mut sessions {
+        if works_in::settle(&ctx.core, session)
+            .await
+            .map_err(internal)?
+        {
+            *session = ctx.core.session(&session.id).await?;
+        }
+    }
     // Folder sessions of one project share its folder, so git is asked once per folder.
     let folders: HashSet<String> = sessions
         .iter()
         .filter(|session| session.worktree.is_none())
-        .map(|session| session.workdir.clone())
+        .map(|session| session.folder().to_owned())
         .collect();
     let branches: HashMap<String, Option<String>> =
         join_all(folders.into_iter().map(|folder| async move {
@@ -48,7 +56,7 @@ pub(super) async fn list(ctx: Ctx, params: SessionListParams) -> Result<Vec<Sess
         .store
         .call(move |db| {
             for session in &mut sessions {
-                if let Some(branch) = branches.get(&session.workdir) {
+                if let Some(branch) = branches.get(session.folder()) {
                     store::set_branch(db, &session.id, branch.as_deref())?;
                     session.branch.clone_from(branch);
                 }
@@ -550,16 +558,45 @@ pub(crate) async fn shares_worktree(core: &Core, session: &Session) -> Result<bo
         .map_err(internal)
 }
 
+/// Reads the session's branch and looks up its pull request in the background, so git and gh
+/// never hold up a chat.
+pub(crate) fn look_again(core: &Arc<Core>, id: &SessionId) {
+    let (core, id) = (core.clone(), id.clone());
+    tokio::spawn(async move {
+        // Both write to the session, whose row is packed once it is locked.
+        let Ok((_, _working)) = core.work_in(&id).await else {
+            return;
+        };
+        if let Err(err) = refresh_branch(&core, id.clone()).await {
+            tracing::warn!("reading the session's branch failed: {err:#}");
+        }
+        github::link_session_pull_or_log(&core, &id).await;
+    });
+}
+
 /// Reads a folder session's branch again, which the agent or a terminal may have switched, and
 /// tells clients when it moved.
 pub(crate) async fn refresh_branch(core: &Core, id: SessionId) -> anyhow::Result<()> {
-    let session = core.store.call(move |db| store::get(db, &id)).await?;
+    let read = async || {
+        let id = id.clone();
+        core.store.call(move |db| store::get(db, &id)).await
+    };
+    let mut session = read().await?;
+    if let Some(it) = &session
+        && works_in::settle(core, it).await?
+    {
+        session = read().await?;
+    }
     let Some(session) = session.filter(|session| session.worktree.is_none()) else {
         return Ok(());
     };
-    let branch = folder_branch(Path::new(&session.workdir)).await;
+    let branch = folder_branch(Path::new(session.folder())).await;
     core.commit(move |db, out| {
-        if store::set_branch(db, &session.id, branch.as_deref())?
+        // It may have moved on while git was asked.
+        let still_there =
+            store::get(db, &session.id)?.is_some_and(|it| it.folder() == session.folder());
+        if still_there
+            && store::set_branch(db, &session.id, branch.as_deref())?
             && let Some(session) = store::get(db, &session.id)?
         {
             out.broadcast::<OnSessionChanged>(&session);

@@ -43,8 +43,13 @@ pub struct Session {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub worktree: Option<Worktree>,
-    /// The branch checked out in `workdir`, or the short commit id when HEAD is detached;
-    /// absent outside a repository.
+    /// The worktree its chats made and work in now, for a session in the project's own folder.
+    /// `workdir` stays that folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub works_in: Option<String>,
+    /// The branch checked out in `works_in`, or else in `workdir`; the short commit id when HEAD
+    /// is detached, and absent outside a repository.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub branch: Option<String>,
@@ -83,6 +88,13 @@ pub struct Session {
     pub place: SessionPlace,
     pub created_ms: i64,
     pub updated_ms: i64,
+}
+
+impl Session {
+    /// The folder whose branch, changes and pull request are the session's.
+    pub fn folder(&self) -> &str {
+        self.works_in.as_deref().unwrap_or(&self.workdir)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

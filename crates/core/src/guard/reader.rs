@@ -161,6 +161,28 @@ impl<'a> Reader<'a> {
         adds
     }
 
+    pub fn folders(&mut self, commands: &[Command]) -> Vec<String> {
+        let mut folders = Vec::new();
+        for (at, command) in commands.iter().enumerate() {
+            self.step(commands, at);
+            let words = self.without_prefix(&command.words);
+            let git = words
+                .split_first()
+                .filter(|(first, _)| program(first) == "git");
+            let folder = git.and_then(|(_, rest)| Some(self.git_at(rest, &[])?.0));
+            let folder = folder.unwrap_or_else(|| self.cwd().to_owned());
+            folders.extend(match self.place(&folder) {
+                Place::At(parts) => Some(parts.join("/")),
+                Place::InTmp(parts) => {
+                    let tmp = path_key(&self.protected.tmp);
+                    Some(format!("{tmp}/{}", parts.join("/")))
+                }
+                Place::Somewhere(_) => None,
+            });
+        }
+        folders
+    }
+
     /// Each name the word can be, `None` for one the text does not tell.
     fn names(&self, word: Option<&Word>, part: fn(&str) -> &str) -> Vec<Option<String>> {
         let Some(word) = word else {
@@ -720,10 +742,15 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn git(&self, words: &[Word], fed: &[String]) -> Option<String> {
+    /// The folder git works in, its subcommand and the words after that.
+    fn git_at<'w>(
+        &self,
+        words: &'w [Word],
+        fed: &[String],
+    ) -> Option<(String, &'w str, &'w [Word])> {
         let mut at_folder = self.cwd().to_owned();
         let mut words = words;
-        let (sub, rest) = loop {
+        loop {
             let (first, rest) = words.split_first()?;
             match first.text.as_str() {
                 "-C" | "--work-tree" => {
@@ -738,9 +765,13 @@ impl<'a> Reader<'a> {
                     words = rest.get(1..)?;
                 }
                 option if option.starts_with('-') => words = rest,
-                sub => break (sub, rest),
+                sub => return Some((at_folder, sub, rest)),
             }
-        };
+        }
+    }
+
+    fn git(&self, words: &[Word], fed: &[String]) -> Option<String> {
+        let (at_folder, sub, rest) = self.git_at(words, fed)?;
         let short = |letters: &str| {
             rest.iter()
                 .take_while(|w| w.text != "--")

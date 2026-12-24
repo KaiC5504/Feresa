@@ -13,8 +13,8 @@ use feresa_protocol::{
 };
 
 use self::parse::Limit;
-use crate::git;
 use crate::router::{bad_request, blocking, internal};
+use crate::{git, worktrees};
 
 const LIMIT: Limit = Limit {
     lines: 5_000,
@@ -44,7 +44,7 @@ pub(crate) async fn list(session: &Session) -> Result<Changes, RpcError> {
 }
 
 pub(crate) async fn diff(session: &Session, path: &str) -> Result<FileDiff, RpcError> {
-    let dir = PathBuf::from(&session.workdir);
+    let dir = PathBuf::from(session.folder());
     let scan = scan(session).await?.ok_or_else(not_listed)?;
     if scan.untracked.iter().any(|untracked| untracked == path) {
         let (file, path) = (in_folder(&dir, path), path.to_owned());
@@ -174,7 +174,7 @@ pub(crate) fn patch_hunks(patch: &str) -> (Vec<Hunk>, bool) {
 /// Puts a file with uncommitted changes back as `HEAD` has it, under the name `HEAD` has it by; a
 /// file `HEAD` does not have goes to the Recycle Bin.
 pub(crate) async fn discard(session: &Session, path: &str) -> Result<(), RpcError> {
-    let dir = PathBuf::from(&session.workdir);
+    let dir = PathBuf::from(session.folder());
     let (_, entries, status) = listed(session).await?.ok_or_else(not_listed)?;
     let entry = entries
         .iter()
@@ -398,7 +398,7 @@ impl Status {
 
 /// Every changed file, by path; `None` when the folder is not a repository.
 async fn listed(session: &Session) -> Result<Option<(Base, Vec<Entry>, Status)>, RpcError> {
-    let dir = PathBuf::from(&session.workdir);
+    let dir = PathBuf::from(session.folder());
     let (scan, status) = tokio::try_join!(scan(session), status(&dir))?;
     let Some(scan) = scan else {
         return Ok(None);
@@ -440,7 +440,7 @@ async fn listed(session: &Session) -> Result<Option<(Base, Vec<Entry>, Status)>,
 }
 
 async fn scan(session: &Session) -> Result<Option<Scan>, RpcError> {
-    let dir = Path::new(&session.workdir);
+    let dir = Path::new(session.folder());
     if !git::is_repo(dir) {
         return Ok(None);
     }
@@ -473,20 +473,25 @@ async fn scan(session: &Session) -> Result<Option<Scan>, RpcError> {
 }
 
 async fn base(session: &Session) -> anyhow::Result<Base> {
-    let dir = Path::new(&session.workdir);
-    if let Some(worktree) = &session.worktree {
-        let found = git::output(dir, &["merge-base", "HEAD", worktree.base.as_str()]).await?;
+    let dir = Path::new(session.folder());
+    let compared = match (&session.worktree, &session.works_in) {
+        (Some(worktree), _) => Some(worktree.base.clone()),
+        (None, Some(_)) => worktrees::known_base(Path::new(&session.workdir)).await?,
+        (None, None) => None,
+    };
+    if let Some(compared) = compared {
+        let found = git::output(dir, &["merge-base", "HEAD", &compared]).await?;
         if found.status.success() {
             return Ok(Base {
                 rev: String::from_utf8_lossy(&found.stdout).trim().to_owned(),
-                name: worktree.base.clone(),
+                name: compared,
                 behind_head: true,
             });
         }
         tracing::warn!(
             "no common commit with {} in {}; showing changes against HEAD",
-            worktree.base,
-            session.workdir
+            compared,
+            session.folder()
         );
     }
     let head = git::output(dir, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]).await?;

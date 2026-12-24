@@ -40,12 +40,14 @@ use crate::events::{Conn, ConnId, event_frame};
 use crate::handlers::{images, sessions as session_handlers};
 use crate::live::Owner;
 use crate::load::warn::Told;
+use crate::made::ENTER_WORKTREE;
 use crate::prefs::{self, Catalog};
 use crate::programs::Earlier;
 use crate::router::{agent_busy, agent_missing, conflict, internal, not_found, unavailable};
 use crate::store::{new_id, now_ms, sessions, threads};
 use crate::titles;
-use crate::{Core, github, guard, made, moves};
+use crate::works_in::{self, Step};
+use crate::{Core, guard, made, moves};
 
 const TITLE_CHARS: usize = 60;
 const ALERT_CHARS: usize = 120;
@@ -1020,14 +1022,32 @@ impl ThreadTask {
                 }
             }
             HookPoint::AgentStart => HookAnswer::Tell(crate::mcp::AGENT_RULES.into()),
-            HookPoint::BeforeWork => held(&mut self.steps, &self.state.meta.mcp_servers, &ask)
-                .map_or(HookAnswer::Nothing, HookAnswer::Refuse),
+            HookPoint::BeforeWork => {
+                match held(&mut self.steps, &self.state.meta.mcp_servers, &ask) {
+                    Some(reason) => HookAnswer::Refuse(reason),
+                    None => {
+                        if ask.tool == ENTER_WORKTREE {
+                            core.commands
+                                .begin(&core, &self.session_id, &self.id, workdir, &ask)
+                                .await;
+                        }
+                        HookAnswer::Nothing
+                    }
+                }
+            }
+        };
+        let step = match answer {
+            HookAnswer::Refuse(_) => None,
+            HookAnswer::Nothing | HookAnswer::Tell(_) => Step::of(&ask),
         };
         let input = Input::Hook { id: ask.id, answer };
         if let Err(err) = self.pass(input) {
             tracing::warn!(thread = %self.id.0, err = %err.message, "a hook request went unanswered");
             self.told = told_before;
             return;
+        }
+        if let Some(step) = step {
+            works_in::follow(&core, &self.session_id, step).await;
         }
         let Some(text) = warning else { return };
         tracing::info!(
@@ -1166,18 +1186,7 @@ impl ThreadTask {
             let text = self.last_answer_line();
             self.alert(AlertKind::Finished, None, text).await;
         }
-        // Off the thread's task, so git and gh never hold up the chat.
-        let (core, session_id) = (self.core.clone(), self.session_id.clone());
-        tokio::spawn(async move {
-            // Both write to the session, whose row is packed once it is locked.
-            let Ok((_, _working)) = core.work_in(&session_id).await else {
-                return;
-            };
-            if let Err(err) = session_handlers::refresh_branch(&core, session_id.clone()).await {
-                tracing::warn!("reading the session's branch failed: {err:#}");
-            }
-            github::link_session_pull_or_log(&core, &session_id).await;
-        });
+        session_handlers::look_again(&self.core, &self.session_id);
         self.set_idle(true);
         moves::turn_ended(&self.core, &self.session_id);
     }

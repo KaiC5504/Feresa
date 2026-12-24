@@ -1042,7 +1042,7 @@ export function App(props: {
                             />
                           ) : undefined;
                         return session === undefined || tab.kind !== "diff" ? undefined : (
-                          <DiffTab sessionId={session.id} path={tab.path} workdir={session.workdir} />
+                          <DiffTab sessionId={session.id} path={tab.path} workdir={session.works_in ?? session.workdir} />
                         );
                       }}
                     </Match>

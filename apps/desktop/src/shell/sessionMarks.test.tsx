@@ -190,6 +190,36 @@ describe("the session's marks in the tab row", () => {
     expect(onOpen).toHaveBeenCalledWith({ ...pullLink, state: "open" });
   });
 
+  it("an_earlier_worktrees_pull_request_gives_way_to_the_changes_of_the_next", async () => {
+    const conn = connect([], [summary(pullLink)]);
+    const pull: GithubLink = { ...pullLink, state: "merged", head: "issue-58" };
+    const inProject = { worktree: undefined, workdir: "D:\\Repos\\Apps\\Feresa", pull };
+    const [shown, setShown] = createSignal<Session>(session({ ...inProject, branch: "main" }));
+    const view = show(conn, shown);
+    const marks = () => view.getAllByRole("button").map((button) => button.textContent);
+    await settle();
+    expect(marks()).toEqual(["#59"]);
+
+    setShown(session({ ...inProject, works_in: "D:\\w\\two", branch: "two" }));
+    await settle();
+    expect(marks()).toEqual(["+12−3"]);
+  });
+
+  it("the_changes_are_read_again_when_the_session_works_in_another_folder", async () => {
+    const conn = connect([], []);
+    const inProject = { worktree: undefined, workdir: "D:\\Repos\\Apps\\Feresa" };
+    const [shown, setShown] = createSignal<Session>(session({ ...inProject, branch: "main" }));
+    show(conn, shown);
+    await settle();
+    expect(called(conn, "changes.list")).toHaveLength(1);
+    setShown(session({ ...inProject, branch: "main", title: "Renamed" }));
+    await settle();
+    expect(called(conn, "changes.list")).toHaveLength(1);
+    setShown(session({ ...inProject, works_in: "D:\\w\\one", branch: "one" }));
+    await settle();
+    expect(called(conn, "changes.list")).toHaveLength(2);
+  });
+
   it("the_pull_requests_own_mark_says_how_its_checks_go", async () => {
     const cases: [Partial<GithubSummary>, string, string][] = [
       [{}, "open", "Open"],

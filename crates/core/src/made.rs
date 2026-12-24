@@ -26,6 +26,8 @@ pub(crate) use remove::{Found, drop_temp, found, holds, in_temp, kept_by, remove
 
 /// Holds the session's id, in git's own folder for a worktree the session made.
 const MARK: &str = "feresa-session";
+/// Claude Code's own tool that makes a worktree and has the chat work in it.
+pub(crate) const ENTER_WORKTREE: &str = "EnterWorktree";
 /// Claude Code's own files in a session's temp folder.
 pub(crate) const CLAUDES_OWN: &str = "claude";
 /// For a size someone waits for, unless the config says otherwise.
@@ -159,7 +161,7 @@ pub(crate) async fn size(folder: &Path, limit: Duration) -> Option<u64> {
     tokio::time::timeout(limit, counted).await.ok()?.ok()
 }
 
-/// The shell commands running now that add a worktree.
+/// The commands and calls of `ENTER_WORKTREE` running now that add a worktree.
 #[derive(Default)]
 pub(crate) struct Commands(Mutex<Vec<Running>>);
 
@@ -205,13 +207,19 @@ impl Commands {
         workdir: &str,
         ask: &HookAsk,
     ) {
-        let command = ask.input.get("command").and_then(Value::as_str);
-        let (Some(call), Some(command)) = (ask.call.clone(), command) else {
+        let Some(call) = ask.call.clone() else {
             return;
         };
-        let cwd = ask.cwd.to_string_lossy();
-        let temp = temp_dir(core, session);
-        let adds = worktrees_added(command, Shell::of(&ask.tool), &cwd, Some(temp));
+        let adds = if ask.tool == ENTER_WORKTREE {
+            // Its answer tells which.
+            vec![Added::default()]
+        } else if let Some(command) = ask.input.get("command").and_then(Value::as_str) {
+            let cwd = ask.cwd.to_string_lossy();
+            let temp = temp_dir(core, session);
+            worktrees_added(command, Shell::of(&ask.tool), &cwd, Some(temp))
+        } else {
+            return;
+        };
         if adds.is_empty() {
             return;
         }
@@ -249,10 +257,16 @@ impl Commands {
                 new.clear();
             }
             new.retain(|worktree| !ended.others.contains(&worktree.key));
-            let (mut added, unnamed): (Vec<_>, Vec<_>) = new
-                .into_iter()
-                .partition(|worktree| worktree.named_by(&ended.adds));
-            if ended.adds.iter().any(Added::is_unnamed) {
+            let entered = (ask.tool == ENTER_WORKTREE).then(|| {
+                let path = ask.output["worktreePath"].as_str().unwrap_or_default();
+                path_key(Path::new(path))
+            });
+            let (mut added, unnamed): (Vec<_>, Vec<_>) =
+                new.into_iter().partition(|worktree| match &entered {
+                    Some(entered) => worktree.key == *entered,
+                    None => worktree.named_by(&ended.adds),
+                });
+            if entered.is_none() && ended.adds.iter().any(Added::is_unnamed) {
                 let temp = path_key(&temp_dir(core, &ended.session));
                 let only = the_unnamed(&ended, unnamed, &mut running);
                 added.extend(only.filter(|one| {
@@ -362,21 +376,34 @@ fn says(output: &Value, what: &dyn Fn(&str) -> bool) -> bool {
 /// command waits for this. `None` when they cannot be read.
 pub(crate) async fn list(folder: &Path) -> Option<Vec<Listed>> {
     let folder = folder.to_path_buf();
-    let read = tokio::task::spawn_blocking(move || {
-        let git = git_dir(&folder)?;
-        let common = match std::fs::read_to_string(git.join("commondir")) {
-            Ok(common) => git.join(common.trim()),
-            Err(_) => git,
-        };
-        let entries = match std::fs::read_dir(common.join("worktrees")) {
-            Ok(entries) => entries,
-            // Git makes the folder with the first worktree.
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
-            Err(_) => return None,
-        };
-        Some(entries.flatten().filter_map(|e| entry(&e.path())).collect())
-    });
+    let read = tokio::task::spawn_blocking(move || read_list(&folder));
     read.await.ok().flatten()
+}
+
+pub(crate) fn read_list(folder: &Path) -> Option<Vec<Listed>> {
+    let git = git_dir(folder)?;
+    let common = match std::fs::read_to_string(git.join("commondir")) {
+        Ok(common) => git.join(common.trim()),
+        Err(_) => git,
+    };
+    let entries = match std::fs::read_dir(common.join("worktrees")) {
+        Ok(entries) => entries,
+        // Git makes the folder with the first worktree.
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
+        Err(_) => return None,
+    };
+    Some(entries.flatten().filter_map(|e| entry(&e.path())).collect())
+}
+
+/// The branch the repository or worktree at `folder` is on, from git's own files.
+pub(crate) fn branch_at(folder: &Path) -> Option<String> {
+    branch_in(&git_dir(folder)?)
+}
+
+fn branch_in(git: &Path) -> Option<String> {
+    let head = std::fs::read_to_string(git.join("HEAD")).ok()?;
+    let branch = head.trim().strip_prefix("ref: refs/heads/")?;
+    Some(branch.to_owned())
 }
 
 /// Where git keeps what it knows of the repository or worktree at `folder`.
@@ -394,14 +421,10 @@ fn entry(dir: &Path) -> Option<Listed> {
     let link = dir.join(link.trim());
     let path = link.parent()?;
     let path = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let head = std::fs::read_to_string(dir.join("HEAD")).unwrap_or_default();
     Some(Listed {
         key: path_key(&path),
         path,
-        branch: head
-            .trim()
-            .strip_prefix("ref: refs/heads/")
-            .map(str::to_owned),
+        branch: branch_in(dir),
         entry: dir.to_path_buf(),
     })
 }
@@ -409,7 +432,7 @@ fn entry(dir: &Path) -> Option<Listed> {
 /// Whether the worktree at `path` is the one the session made. One made again there since has a
 /// new entry, without the mark; its time would not tell, as Windows gives a name used again within
 /// 15 s the time it had before.
-fn is_marked(path: &Path, id: &SessionId) -> bool {
+pub(crate) fn is_marked(path: &Path, id: &SessionId) -> bool {
     let marked = || {
         let entry = entry(&git_dir(path)?)?;
         let mark = std::fs::read_to_string(entry.entry.join(MARK)).ok()?;

@@ -3413,6 +3413,60 @@ async fn a_session_on_the_default_branch_asks_github_once() {
     core.stop().await;
 }
 
+/// The session shows the pull request of the worktree its chats work in, and keeps it once they
+/// left, until the project's folder is on a branch with one of its own.
+#[tokio::test]
+async fn a_pull_request_stays_when_the_worktree_it_came_from_is_left() {
+    use feresa_core::store::sessions::{enter_worktree, leave_worktree};
+
+    let gh = FakeGh::new();
+    let answer = |state| branch_pulls(&[(15400, state, false)]);
+    gh.reply("branch=trunk", branch_pulls(&[]));
+    gh.reply("branch=topic", answer("OPEN"));
+    let mut core = TestCore::start(gh.clone()).await;
+    let cloned = core.cloned_project().await;
+    let session = core.folder_session(&cloned.project).await;
+    let plain = core.folder_session(&cloned.project).await;
+    git(
+        &cloned.app,
+        &["worktree", "add", "-q", "../w", "-b", "topic"],
+    )
+    .await;
+    let folder = cloned.app.with_file_name("w").to_str().unwrap().to_owned();
+    let store = &core.running.core.store;
+    let (id, path) = (session.id.clone(), folder.clone());
+    let entered = store.call(move |db| enter_worktree(db, &id, &path, Some("topic")));
+    assert_eq!(entered.await.unwrap().unwrap().folder(), folder);
+    core.link_pull(&session).await;
+    core.broadcast_with(&session, &found_pull(15400, GithubState::Open, "topic"))
+        .await;
+
+    let store = &core.running.core.store;
+    let id = session.id.clone();
+    let left = store.call(move |db| leave_worktree(db, &id, &folder, Some("topic"), Some("trunk")));
+    assert_eq!(left.await.unwrap().unwrap().works_in, None);
+    core.link_pull(&session).await;
+    assert!(core.changed_sessions().await.is_empty(), "it stays");
+    gh.reply("branch=topic", answer("MERGED"));
+    core.link_pull(&session).await;
+    core.broadcast_with(&session, &found_pull(15400, GithubState::Merged, "topic"))
+        .await;
+    let asked = gh.calls().len();
+    core.link_pull(&session).await;
+    assert_eq!(gh.calls().len(), asked, "a merged one is not asked about");
+    assert!(
+        core.changed_sessions().await.is_empty(),
+        "nor is the other session linked"
+    );
+
+    git(&cloned.app, &["switch", "-q", "-c", "next"]).await;
+    gh.reply("branch=next", branch_pulls(&[(15500, "OPEN", false)]));
+    core.link_pull(&plain).await;
+    core.broadcast_with(&session, &found_pull(15500, GithubState::Open, "next"))
+        .await;
+    core.stop().await;
+}
+
 #[tokio::test]
 async fn listing_sessions_links_their_pull_requests() {
     let gh = FakeGh::new();
