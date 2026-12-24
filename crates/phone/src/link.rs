@@ -44,6 +44,8 @@ pub enum What {
     Offered,
     /// A part of a file, or something about a batch of them, answered with whatever comes.
     File(oneshot::Sender<Reply>),
+    /// A batch of files that is called off.
+    Dropped(String),
     Unpair(oneshot::Sender<bool>),
     Nothing,
 }
@@ -62,6 +64,7 @@ impl What {
             Self::Log => "log",
             Self::Offered => "offered files",
             Self::File(_) => "file",
+            Self::Dropped(_) => "dropped files",
             Self::Unpair(_) => "unpair",
             Self::Nothing => "close chat",
         }

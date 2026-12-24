@@ -888,6 +888,7 @@ impl State {
             (What::File(tell), reply) => {
                 let _ = tell.send(reply);
             }
+            (What::Dropped(id), _) => self.dropped(&id),
             (What::Offered | What::Nothing, _) => {}
         }
         true

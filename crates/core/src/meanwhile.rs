@@ -15,6 +15,8 @@ pub enum Moment {
     Git,
     /// A file or folder was in use, and is about to be tried again.
     Retry,
+    /// All files of a phone are here: before it is settled that they go into place, and after.
+    Placing,
 }
 
 /// Answers whether the work stops there.

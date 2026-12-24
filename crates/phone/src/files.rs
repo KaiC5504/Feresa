@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, MutexGuard, PoisonError};
 use std::time::{Duration, UNIX_EPOCH};
 
 use base64::Engine;
@@ -45,7 +45,10 @@ pub struct Kept {
     pub folder: Option<String>,
     #[serde(default)]
     pub over: Option<Over>,
-    /// The names of what came, as they are in the app's folder.
+    /// The PC knows that all of it is here.
+    #[serde(default)]
+    pub told: bool,
+    /// The names in the app's folder of what came, chosen before the first is put there.
     #[serde(default)]
     pub files: Vec<String>,
     #[serde(default)]
@@ -56,6 +59,9 @@ pub struct Kept {
     moved: u64,
     #[serde(skip)]
     moving: bool,
+    /// Every part of it is here.
+    #[serde(skip)]
+    whole: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -66,6 +72,24 @@ pub enum Over {
 }
 
 impl Kept {
+    fn new(id: String, incoming: bool, infos: Vec<FileInfo>, at_ms: i64) -> Kept {
+        Kept {
+            id,
+            incoming,
+            infos,
+            at_ms,
+            folder: None,
+            over: None,
+            told: false,
+            files: Vec::new(),
+            notes: Vec::new(),
+            fresh: false,
+            moved: 0,
+            moving: false,
+            whole: false,
+        }
+    }
+
     fn bytes(&self) -> u64 {
         self.infos.iter().map(|info| info.bytes).sum()
     }
@@ -94,7 +118,10 @@ impl Kept {
                 None if self.moving => TransferState::Moving,
                 None => TransferState::Waiting,
             },
-            files: self.files.clone(),
+            files: match self.over {
+                Some(Over::Done) => self.files.clone(),
+                _ => Vec::new(),
+            },
             notes: self.notes.clone(),
             fresh: self.fresh,
         }
@@ -105,9 +132,9 @@ impl Kept {
 pub struct SavedFiles {
     /// Oldest first.
     pub kept: Vec<Kept>,
-    /// An offer the owner called off, which the PC may not know yet.
+    /// Those called off, which the PC may not know yet.
     #[serde(default)]
-    pub dropped: Option<String>,
+    pub dropped: Vec<String>,
 }
 
 #[derive(Default)]
@@ -117,14 +144,23 @@ pub struct Files {
     into: Option<PathBuf>,
     /// The batch the PC has for this phone, as told on this connection.
     offered: Option<String>,
+    /// Whether it was told on this connection.
+    heard: bool,
 }
 
 impl Files {
     pub fn new(mut saved: SavedFiles, dir: &Path) -> Files {
         for kept in saved.kept.iter_mut().filter(|kept| kept.over.is_none()) {
-            if kept.incoming {
-                let has = (0..kept.infos.len()).map(|at| length(&part_path(dir, &kept.id, at)));
-                kept.moved = has.sum();
+            if kept.incoming && kept.told {
+                kept.moved = kept.bytes();
+            } else if kept.incoming {
+                let has = |at| part_path(dir, &kept.id, at).metadata().ok();
+                let has: Vec<Option<u64>> = (0..kept.infos.len())
+                    .map(|at| Some(has(at)?.len()))
+                    .collect();
+                kept.moved = has.iter().flatten().sum();
+                let mut both = has.iter().zip(&kept.infos);
+                kept.whole = both.all(|(has, info)| *has == Some(info.bytes));
             }
         }
         Files {
@@ -148,6 +184,7 @@ impl Files {
     pub fn clear(&mut self) {
         self.saved = SavedFiles::default();
         self.offered = None;
+        self.heard = false;
     }
 
     fn find(&mut self, id: &str) -> Option<&mut Kept> {
@@ -163,10 +200,28 @@ impl Files {
             kept.incoming == incoming
                 && kept.over.is_none()
                 && (!incoming
-                    || self.offered.as_deref() == Some(&*kept.id)
-                    || kept.moved >= kept.bytes())
+                    || kept.told
+                    || kept.whole
+                    || self.offered.as_deref() == Some(&*kept.id))
         });
         next.map(|kept| kept.id.clone())
+    }
+
+    /// Drops what the PC has called off. One that moves right now hears it as its own answer,
+    /// with the reason.
+    fn drop_called_off(&mut self) {
+        if !self.heard {
+            return;
+        }
+        let offered = self.offered.as_ref();
+        self.saved.kept.retain(|kept| {
+            !kept.incoming
+                || kept.over.is_some()
+                || kept.told
+                || kept.whole
+                || kept.moving
+                || offered == Some(&kept.id)
+        });
     }
 
     /// The oldest of those that are over make room.
@@ -187,10 +242,6 @@ fn folder_of(dir: &Path, id: &str) -> PathBuf {
 
 fn part_path(dir: &Path, id: &str, at: usize) -> PathBuf {
     folder_of(dir, id).join(at.to_string())
-}
-
-fn length(path: &Path) -> u64 {
-    path.metadata().map_or(0, |about| about.len())
 }
 
 /// Deletes the files of transfers that are over or were never kept.
@@ -222,48 +273,38 @@ impl State {
     /// What the PC has for this phone now.
     pub fn take_offer(&mut self, offer: Option<OfferedFiles>) {
         let now_ms = self.now_ms();
+        for id in self.files.saved.dropped.clone() {
+            self.tell_dropped(id);
+        }
         let files = &mut self.files;
+        files.heard = true;
+        let offer = offer.filter(|offer| !files.saved.dropped.contains(&offer.batch_id));
         files.offered = offer.as_ref().map(|offer| offer.batch_id.clone());
-        let called_off = |kept: &Kept| {
-            kept.incoming
-                && kept.over.is_none()
-                && offer.as_ref().is_none_or(|offer| offer.batch_id != kept.id)
-                // All of it is here: only the PC's word that it knows was lost.
-                && kept.moved < kept.bytes()
-        };
-        files.saved.kept.retain(|kept| !called_off(kept));
+        files.drop_called_off();
         let Some(OfferedFiles {
             batch_id,
             files: infos,
         }) = offer
         else {
-            files.saved.dropped = None;
             return self.files_changed();
         };
-        if files.saved.dropped.as_ref() == Some(&batch_id) {
-            files.offered = None;
-            self.ask(Request::DropFiles { batch_id }, What::Nothing);
-            return self.files_changed();
-        }
-        files.saved.dropped = None;
         match files.find(&batch_id) {
-            Some(kept) if kept.over.is_none() => kept.infos = infos,
-            Some(_) => {}
+            Some(kept) if kept.over.is_none() => {
+                kept.whole &= kept.infos == infos;
+                kept.infos = infos;
+            }
+            // The PC did not hear how it ended.
+            Some(kept) => match kept.over {
+                Some(Over::Done) => {
+                    let files = kept.infos.len() as u32;
+                    self.ask(Request::FilesFetched { batch_id, files }, What::Nothing);
+                }
+                _ => self.call_off(batch_id),
+            },
             None => {
                 let text = format!("offered {batch_id}, files: {}", infos.len());
-                files.saved.kept.push(Kept {
-                    id: batch_id,
-                    incoming: true,
-                    infos,
-                    at_ms: now_ms,
-                    folder: None,
-                    over: None,
-                    files: Vec::new(),
-                    notes: Vec::new(),
-                    fresh: false,
-                    moved: 0,
-                    moving: false,
-                });
+                let kept = Kept::new(batch_id, true, infos, now_ms);
+                files.saved.kept.push(kept);
                 self.note(LogLevel::Info, "files", &text);
             }
         }
@@ -273,6 +314,26 @@ impl State {
     /// The connection went, and with it what the PC said.
     pub fn files_unlinked(&mut self) {
         self.files.offered = None;
+        self.files.heard = false;
+    }
+
+    /// Has the PC let go of a batch, now or on the next connection.
+    fn call_off(&mut self, id: String) {
+        if !self.files.saved.dropped.contains(&id) {
+            self.files.saved.dropped.push(id.clone());
+        }
+        self.tell_dropped(id);
+    }
+
+    fn tell_dropped(&self, id: String) {
+        let batch_id = id.clone();
+        self.ask(Request::DropFiles { batch_id }, What::Dropped(id));
+    }
+
+    /// The PC knows that it was called off.
+    pub fn dropped(&mut self, id: &str) {
+        self.files.saved.dropped.retain(|dropped| dropped != id);
+        self.files_changed();
     }
 
     fn drop_transfer(&mut self, id: &str) {
@@ -280,13 +341,31 @@ impl State {
         let Some(at) = kept.iter().position(|kept| kept.id == id) else {
             return;
         };
-        let gone = kept.remove(at);
-        if gone.over.is_none() {
+        if kept.remove(at).over.is_none() {
             self.note(LogLevel::Info, "files", &format!("called off {id}"));
-            if gone.incoming {
-                self.files.saved.dropped = Some(gone.id.clone());
+            self.call_off(id.to_owned());
+        }
+        self.files_changed();
+    }
+
+    /// It stopped moving, for now or for good.
+    fn stopped(&mut self, id: &str, why: Option<Stop>) {
+        self.change_transfer(id, |kept| kept.moving = false);
+        match why {
+            Some(Stop::CalledOff) => {
+                self.note(
+                    LogLevel::Info,
+                    "files",
+                    &format!("called off by the PC {id}"),
+                );
+                self.files.saved.kept.retain(|kept| kept.id != id);
             }
-            self.ask(Request::DropFiles { batch_id: gone.id }, What::Nothing);
+            Some(Stop::Failed(why)) if self.files.find(id).is_some() => {
+                self.call_off(id.to_owned());
+                self.end_transfer(id, Over::Failed(why), |_| ());
+            }
+            // It may have been called off meanwhile.
+            _ => self.files.drop_called_off(),
         }
         self.files_changed();
     }
@@ -332,6 +411,8 @@ enum Stop {
     Soon,
     /// The owner called it off.
     Gone,
+    /// It was called off on the PC.
+    CalledOff,
     Failed(String),
 }
 
@@ -356,22 +437,16 @@ pub async fn keep_moving(shared: Arc<Shared>, incoming: bool) {
             shared: &shared,
             link: &link,
             id: &id,
+            incoming,
         };
         let moved = match incoming {
             true => moving.fetch().await,
             false => moving.send().await,
         };
-        shared.with(|state| state.change_transfer(&id, |kept| kept.moving = false));
-        match moved {
-            Ok(()) | Err(Stop::Gone) => {}
-            Err(Stop::Lost | Stop::Soon) => sleep(SOON).await,
-            Err(Stop::Failed(why)) => shared.with(|state| {
-                if incoming {
-                    let batch_id = id.clone();
-                    state.ask(Request::DropFiles { batch_id }, What::Nothing);
-                }
-                state.end_transfer(&id, Over::Failed(why), |_| ());
-            }),
+        let again = matches!(moved, Err(Stop::Lost | Stop::Soon));
+        shared.with(|state| state.stopped(&id, moved.err()));
+        if again {
+            sleep(SOON).await;
         }
     }
 }
@@ -380,6 +455,7 @@ struct Moving<'a> {
     shared: &'a Arc<Shared>,
     link: &'a Link,
     id: &'a str,
+    incoming: bool,
 }
 
 /// A reply on its way, and how many bytes of a file it is about.
@@ -399,6 +475,7 @@ impl Moving<'_> {
         match asked.reply.await {
             Err(_) => Err(Stop::Lost),
             Ok(Reply::Failed { code, message }) => Err(match code {
+                Failure::NotFound if self.incoming => Stop::CalledOff,
                 Failure::Unavailable | Failure::NotFound => Stop::Soon,
                 Failure::Unsupported => Stop::Failed(PhoneError::UpdatePc.to_string()),
                 Failure::Other => Stop::Failed(message),
@@ -498,22 +575,41 @@ impl Moving<'_> {
     }
 
     async fn fetch(&self) -> Step<()> {
-        let offered = self.shared.lock().files.offered.as_deref() == Some(self.id);
-        if offered {
-            let mut before = 0;
-            let mut n = 0;
-            // More files can join them until the PC knows that this phone has them.
-            while let Some(info) = self.kept()?.infos.get(n).cloned() {
-                self.fetch_file(n, &info, before).await?;
-                before += info.bytes;
-                n += 1;
+        if !self.kept()?.told {
+            if self.shared.lock().files.offered.as_deref() == Some(self.id) {
+                self.fetch_all().await?;
             }
             let batch_id = self.id.to_owned();
-            let files = n as u32;
+            let files = self.kept()?.infos.len() as u32;
             let told = self.ask(Request::FilesFetched { batch_id, files }, 0);
             self.reply(told).await?;
+            self.shared.with(|state| {
+                state.change_transfer(self.id, |kept| kept.told = true);
+                state.files_changed();
+            });
         }
         self.land()
+    }
+
+    async fn fetch_all(&self) -> Step<()> {
+        {
+            // What is saved meanwhile may not name this folder yet, and would delete it.
+            let _disk = self.disk();
+            let folder = folder_of(&self.shared.dir, self.id);
+            fs::create_dir_all(folder).map_err(unwritten)?;
+        }
+        let mut before = 0;
+        let mut n = 0;
+        // More files can join them until the PC knows that this phone has them.
+        while let Some(info) = self.kept()?.infos.get(n).cloned() {
+            self.fetch_file(n, &info, before).await?;
+            before += info.bytes;
+            n += 1;
+        }
+        let has_all = |kept: &mut Kept| kept.whole = kept.infos.len() == n;
+        self.shared
+            .with(|state| state.change_transfer(self.id, has_all));
+        Ok(())
     }
 
     async fn fetch_file(&self, n: usize, info: &FileInfo, before: u64) -> Step<()> {
@@ -557,35 +653,82 @@ impl Moving<'_> {
         Ok(())
     }
 
-    /// Puts what has come into the app's folder, beside whatever has its name there.
+    fn disk(&self) -> MutexGuard<'_, ()> {
+        let disk = self.shared.disk.lock();
+        disk.unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn land(&self) -> Step<()> {
-        let kept = self.kept()?;
         // Held so that an unpairing does not delete them halfway.
-        let _disk = self
-            .shared
-            .disk
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let _disk = self.disk();
+        let kept = self.kept()?;
         let into = self.shared.lock().files.into.clone().ok_or(Stop::Soon)?;
-        fs::create_dir_all(&into).map_err(unwritten)?;
-        let mut files = kept.files;
-        // Those landed already when the app was ended in between.
-        for (n, info) in kept.infos.iter().enumerate().skip(files.len()) {
-            let from = part_path(&self.shared.dir, self.id, n);
-            let name = free_name(&into, &usable_name(&info.name));
-            move_file(&from, &into.join(&name)).map_err(unwritten)?;
-            keep_time(&into.join(&name), info.modified_ms);
-            files.push(name);
-            let landed = files.clone();
-            self.shared.with(|state| {
-                state.change_transfer(self.id, |kept| kept.files = landed);
-                state.files_changed();
+        let parts = folder_of(&self.shared.dir, self.id);
+        let landed = land(&parts, &into, &kept.infos, kept.files, |names| {
+            let files = self.shared.with(|state| {
+                state.change_transfer(self.id, |kept| kept.files = names.to_vec());
+                state.files.to_save()
             });
-        }
+            saved::put_files(&self.shared.dir, &files);
+        });
+        landed.map_err(unwritten)?;
         self.shared.with(|state| {
             state.end_transfer(self.id, Over::Done, |kept| kept.fresh = true);
         });
         Ok(())
+    }
+}
+
+/// Puts what has come into the app's folder, beside whatever has its name there. `names` are those
+/// chosen when the app was ended halfway: a part that is gone has landed under its name. `keep`
+/// saves them before anything is put there.
+fn land(
+    parts: &Path,
+    into: &Path,
+    infos: &[FileInfo],
+    mut names: Vec<String>,
+    mut keep: impl FnMut(&[String]),
+) -> io::Result<()> {
+    fs::create_dir_all(into)?;
+    let mut again = names.len() == infos.len();
+    if !again {
+        names.clear();
+        for info in infos {
+            let name = free_name(into, &usable_name(&info.name), &names);
+            names.push(name);
+        }
+        keep(&names);
+    }
+    for (n, info) in infos.iter().enumerate() {
+        let part = parts.join(n.to_string());
+        if again && !part.try_exists()? {
+            continue;
+        }
+        while !claim(&into.join(&names[n]), again)? {
+            names[n] = free_name(into, &usable_name(&info.name), &names);
+            again = false;
+            keep(&names);
+        }
+        keep_time(&part, info.modified_ms);
+        let to = into.join(&names[n]);
+        if let Err(err) = fs::rename(&part, &to) {
+            let _ = fs::remove_file(&to);
+            return Err(err);
+        }
+    }
+    Ok(())
+}
+
+/// Takes a name with an empty file, which nothing else can then take. `again` when that may have
+/// been done before.
+fn claim(path: &Path, again: bool) -> io::Result<bool> {
+    match File::create_new(path) {
+        Ok(_) => Ok(true),
+        Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+            let there = path.symlink_metadata();
+            Ok(again && there.is_ok_and(|it| it.is_file() && it.len() == 0))
+        }
+        Err(err) => Err(err),
     }
 }
 
@@ -610,9 +753,6 @@ fn read_part(path: &Path, at: u64, bytes: u64) -> io::Result<Vec<u8>> {
 }
 
 fn open_part(path: &Path) -> io::Result<File> {
-    if let Some(folder) = path.parent() {
-        fs::create_dir_all(folder)?;
-    }
     File::options()
         .create(true)
         .truncate(false)
@@ -651,6 +791,9 @@ fn usable_name(name: &str) -> String {
     if name.is_empty() {
         return "File".into();
     }
+    if is_taken_by_windows(name) {
+        return usable_name(&format!("_{name}"));
+    }
     if name.len() <= LONGEST_NAME {
         return name.to_owned();
     }
@@ -665,7 +808,20 @@ fn usable_name(name: &str) -> String {
     format!("{}{kind}", &stem[..end.min(stem.len())])
 }
 
-fn free_name(folder: &Path, name: &str) -> String {
+/// Windows opens a device for `nul` and its like, whatever follows the first dot, and `.git` and
+/// `git~1` are git's own folder.
+fn is_taken_by_windows(name: &str) -> bool {
+    let name = name.to_lowercase();
+    let stem = name.split('.').next().unwrap_or_default().trim_end();
+    let port = ["com", "lpt"].iter().find_map(|it| stem.strip_prefix(it));
+    port.is_some_and(|port| port.chars().count() == 1 && port.contains(|c: char| c.is_numeric()))
+        || ["con", "prn", "aux", "nul", "conin$", "conout$"].contains(&stem)
+        || name == ".git"
+        || name.starts_with("git~")
+}
+
+/// `others` are taken too.
+fn free_name(folder: &Path, name: &str, others: &[String]) -> String {
     let numbered = |n: usize| match name.rsplit_once('.') {
         _ if n == 1 => name.to_owned(),
         Some((stem, kind)) if !stem.is_empty() => format!("{stem} ({n}).{kind}"),
@@ -673,7 +829,10 @@ fn free_name(folder: &Path, name: &str) -> String {
     };
     (1..)
         .map(numbered)
-        .find(|name| folder.join(name).symlink_metadata().is_err())
+        .find(|name| {
+            let is_it = |other: &String| other.to_lowercase() == name.to_lowercase();
+            folder.join(name).symlink_metadata().is_err() && !others.iter().any(is_it)
+        })
         .unwrap_or_default()
 }
 
@@ -715,24 +874,17 @@ fn take_in(
     })?;
     let bytes: u64 = infos.iter().map(|info| info.bytes).sum();
     let text = format!("to send {id}, files: {}, bytes: {bytes}", infos.len());
-    shared.with(|state| {
+    let files = shared.with(|state| {
         let at_ms = state.now_ms();
-        state.files.saved.kept.push(Kept {
-            id: id.clone(),
-            incoming: false,
-            infos,
-            at_ms,
-            folder,
-            over: None,
-            files: Vec::new(),
-            notes: Vec::new(),
-            fresh: false,
-            moved: 0,
-            moving: false,
-        });
+        let mut kept = Kept::new(id.clone(), false, infos, at_ms);
+        kept.folder = folder;
+        state.files.saved.kept.push(kept);
         state.note(LogLevel::Info, "files", &text);
         state.files_changed();
+        state.files.to_save()
     });
+    // The app may be ended at any moment, and has no copy of its own any more.
+    saved::put_files(&shared.dir, &files);
     Ok(id)
 }
 
@@ -814,6 +966,11 @@ mod tests {
             ("dots...", "dots"),
             ("..", "File"),
             (" ", "File"),
+            ("aux.txt", "_aux.txt"),
+            ("COM1", "_COM1"),
+            ("console.log", "console.log"),
+            (".git", "_.git"),
+            ("git~1", "_git~1"),
         ] {
             assert_eq!(usable_name(name), usable);
         }
@@ -827,11 +984,103 @@ mod tests {
     #[test]
     fn a_taken_name_gets_a_number() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(free_name(dir.path(), "a.b.zip"), "a.b.zip");
+        assert_eq!(free_name(dir.path(), "a.b.zip", &[]), "a.b.zip");
         for taken in ["a.b.zip", "a.b (2).zip", ".env"] {
             fs::write(dir.path().join(taken), "x").unwrap();
         }
-        assert_eq!(free_name(dir.path(), "a.b.zip"), "a.b (3).zip");
-        assert_eq!(free_name(dir.path(), ".env"), ".env (2)");
+        assert_eq!(free_name(dir.path(), "a.b.zip", &[]), "a.b (3).zip");
+        assert_eq!(free_name(dir.path(), ".env", &[]), ".env (2)");
+        let others = ["New.txt".to_owned()];
+        assert_eq!(free_name(dir.path(), "new.txt", &others), "new (2).txt");
+    }
+
+    const ID: &str = "0193a7f0-aaaa-7bbb-8ccc-0123456789ab";
+
+    fn infos(names: &[&str]) -> Vec<FileInfo> {
+        let info = |name: &&str| FileInfo {
+            name: (*name).into(),
+            bytes: 3,
+            modified_ms: None,
+        };
+        names.iter().map(info).collect()
+    }
+
+    #[test]
+    fn a_landing_that_was_cut_off_loses_and_replaces_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (parts, into) = (dir.path().join("parts"), dir.path().join("into"));
+        fs::create_dir(&parts).unwrap();
+        fs::create_dir(&into).unwrap();
+        fs::write(into.join("b"), "the owner's").unwrap();
+        let infos = infos(&["a", "b", "c", "d"]);
+        for (n, text) in ["aaa", "bbb", "ccc", "ddd"].iter().enumerate() {
+            fs::write(parts.join(n.to_string()), text).unwrap();
+        }
+        // Cut off with the first in its place, and the name of the second just taken.
+        let names = ["a", "b (2)", "c", "d"].map(String::from).to_vec();
+        fs::rename(parts.join("0"), into.join("a")).unwrap();
+        fs::write(into.join("b (2)"), "").unwrap();
+        // Meanwhile the owner moved the first away, and saved another file as the third.
+        fs::rename(into.join("a"), dir.path().join("mine")).unwrap();
+        fs::write(into.join("c"), "the owner's too").unwrap();
+        let mut kept = names.clone();
+        land(&parts, &into, &infos, names, |names| kept = names.to_vec()).unwrap();
+        assert_eq!(kept, ["a", "b (2)", "c (2)", "d"]);
+        let text = |name: &str| fs::read_to_string(into.join(name)).unwrap();
+        assert_eq!(["b", "c"].map(text), ["the owner's", "the owner's too"]);
+        assert_eq!(["b (2)", "c (2)", "d"].map(text), ["bbb", "ccc", "ddd"]);
+        assert!(!into.join("a").exists(), "it came twice");
+        assert_eq!(fs::read_dir(&parts).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn the_names_are_kept_before_anything_lands() {
+        let dir = tempfile::tempdir().unwrap();
+        let (parts, into) = (dir.path().join("parts"), dir.path().join("into"));
+        fs::create_dir(&parts).unwrap();
+        for n in ["0", "1"] {
+            fs::write(parts.join(n), "one").unwrap();
+        }
+        let mut kept = Vec::new();
+        let keep = |names: &[String]| {
+            assert_eq!(fs::read_dir(&into).unwrap().count(), 0);
+            kept = names.to_vec();
+        };
+        land(&parts, &into, &infos(&["a", "A"]), Vec::new(), keep).unwrap();
+        assert_eq!(kept, ["a", "A (2)"]);
+        assert_eq!(fs::read_dir(&into).unwrap().count(), 2);
+    }
+
+    /// As the app finds them when it starts.
+    fn started(dir: &Path, change: impl FnOnce(&mut Kept)) -> Files {
+        let mut kept = Kept::new(ID.into(), true, infos(&["a", "b"]), 1);
+        change(&mut kept);
+        let saved = SavedFiles {
+            kept: vec![kept],
+            dropped: Vec::new(),
+        };
+        let bytes = serde_json::to_vec(&saved).unwrap();
+        let mut files = Files::new(serde_json::from_slice(&bytes).unwrap(), dir);
+        files.into = Some(dir.join("into"));
+        files.heard = true;
+        files.drop_called_off();
+        files
+    }
+
+    #[test]
+    fn what_the_pc_has_no_more_stays_only_when_all_of_it_is_here() {
+        let dir = tempfile::tempdir().unwrap();
+        let parts = folder_of(dir.path(), ID);
+        fs::create_dir_all(&parts).unwrap();
+        // One of them has landed, so its part is gone.
+        fs::write(parts.join("1"), "bbb").unwrap();
+        let next = |files: Files| files.next(true);
+        assert_eq!(next(started(dir.path(), |_| ())), None);
+        let told = |kept: &mut Kept| kept.told = true;
+        assert_eq!(next(started(dir.path(), told)).as_deref(), Some(ID));
+        fs::write(parts.join("0"), "aaa").unwrap();
+        assert_eq!(next(started(dir.path(), |_| ())).as_deref(), Some(ID));
+        fs::write(parts.join("0"), "a").unwrap();
+        assert_eq!(next(started(dir.path(), |_| ())), None);
     }
 }

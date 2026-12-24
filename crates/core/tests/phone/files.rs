@@ -125,7 +125,9 @@ fn names(folder: &Path) -> Vec<String> {
 }
 
 fn left_over(lab: &Lab) -> usize {
-    names(&lab.dir.path().join("incoming-files")).len()
+    let phones = lab.dir.path().join("files-from-phones");
+    let batches = names(&phones).into_iter();
+    batches.map(|phone| names(&phones.join(phone)).len()).sum()
 }
 
 impl Lab {
@@ -282,7 +284,7 @@ async fn a_cut_off_transfer_leaves_nothing_and_goes_on_where_it_was() {
         matches!(
             gap,
             Reply::Failed {
-                code: Failure::Other,
+                code: Failure::Unavailable,
                 ..
             }
         ),
@@ -408,7 +410,147 @@ async fn files_wait_on_the_pc_until_the_app_is_opened() {
     let mut lab = lab.restart().await;
     assert_eq!(lab.files_state().await, Some(FilesSentState::Waiting));
     // The core has moved to another port, which only a new code tells a phone on one PC.
-    app.phone().unpair().await;
+    let code = lab.code().await.to_text();
+    let pairing = app.phone().pair(code, "Test phone".into());
+    within("pairing", pairing).await.unwrap();
+    app.phone().connect().await;
+    assert_eq!(app.over().await.state, TransferState::Done);
+    let all = ["a (2).zip", "a.zip", "b.txt", "empty"];
+    assert_eq!(names(&app.received()), all);
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn an_app_that_is_ended_goes_on_where_it_was() {
+    let mut lab = Lab::new().await;
+    let mut app = App::paired(&mut lab).await;
+    let id = lab.phone_id().await;
+    app.phone().connect().await;
+    let bytes = big().repeat(20);
+    let folder = lab.folders.path().join("from phone");
+    fs::create_dir(&folder).unwrap();
+    let begun = |app: &App| app.only().is_some_and(|it| it.moved > 0);
+
+    let files = vec![app.new_file("up.zip", &bytes)];
+    let sending = app.phone().send_files(files, Some(text_of(&folder)));
+    within("taking them in", sending).await.unwrap();
+    until("it goes up", || begun(&app)).await;
+    app.restart();
+    app.phone().connect().await;
+    let sent = app.over().await;
+    assert_eq!(sent.state, TransferState::Done);
+    assert_eq!(names(&folder), ["up.zip"]);
+    assert!(
+        fs::read(folder.join("up.zip")).unwrap() == bytes,
+        "it arrived damaged"
+    );
+    app.phone().drop_transfer(sent.id);
+
+    let from = lab.folders.path().join("down.zip");
+    fs::write(&from, &bytes).unwrap();
+    lab.send_to(&id, &[&from]).await.unwrap();
+    until("it comes down", || begun(&app)).await;
+    app.restart();
+    app.phone().connect().await;
+    let came = app.over().await;
+    assert_eq!(came.state, TransferState::Done);
+    assert_eq!(names(&app.received()), ["down.zip"]);
+    assert!(
+        fs::read(app.received().join("down.zip")).unwrap() == bytes,
+        "it came damaged"
+    );
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn what_a_phone_was_sending_outlives_the_core() {
+    let mut lab = Lab::new().await;
+    let (mut phone, mut link) = lab.phone().await;
+    let folder = lab.folders.path().join("from phone");
+    fs::create_dir(&folder).unwrap();
+    let files = [("a.txt", 6), ("b.txt", 3)];
+    held(&mut link, bring(&folder, &files)).await;
+    assert_eq!(link.ask(part(0, 0, b"onetwo")).await, Reply::Done {});
+    assert_eq!(link.ask(part(1, 0, b"e")).await, Reply::Done {});
+
+    let mut lab = lab.restart().await;
+    phone.moved_to(&lab.code().await);
+    let mut link = phone.link().await;
+    // The end of the last one may not be on the disk, so it comes again.
+    assert_eq!(held(&mut link, bring(&folder, &files)).await, [6, 0]);
+    assert_eq!(link.ask(part(1, 0, b"end")).await, Reply::Done {});
+    let placed = link.ask(place()).await;
+    assert!(
+        matches!(placed, Reply::Placed { placed: 2, .. }),
+        "{placed:?}"
+    );
+    assert_eq!(fs::read(folder.join("a.txt")).unwrap(), b"onetwo");
+    assert_eq!(fs::read(folder.join("b.txt")).unwrap(), b"end");
+    assert_eq!(left_over(&lab), 0);
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_phone_that_has_all_hears_whether_it_was_called_off() {
+    let mut lab = Lab::new().await;
+    let (_phone, mut link) = lab.phone().await;
+    let id = lab.phone_id().await;
+    let (one, two) = (
+        lab.folders.path().join("a.txt"),
+        lab.folders.path().join("b.txt"),
+    );
+    fs::write(&one, "one").unwrap();
+    fs::write(&two, "two").unwrap();
+    link.ask(Request::WatchFiles {}).await;
+    lab.send_to(&id, &[&one]).await.unwrap();
+    let Event::Offered { files: Some(files) } = link.event().await else {
+        panic!("nothing is offered");
+    };
+    let fetched = |files: u32, batch_id: &str| Request::FilesFetched {
+        batch_id: batch_id.into(),
+        files,
+    };
+    lab.send_to(&id, &[&two]).await.unwrap();
+    let more = link.ask(fetched(1, &files.batch_id)).await;
+    let is_more = matches!(
+        more,
+        Reply::Failed {
+            code: Failure::Unavailable,
+            ..
+        }
+    );
+    assert!(is_more, "{more:?}");
+    lab.window
+        .call::<PhoneStopFiles>(PhoneStopFilesParams {
+            phone_id: id.clone(),
+        })
+        .await
+        .unwrap();
+    let off = link.ask(fetched(2, &files.batch_id)).await;
+    assert!(
+        matches!(
+            off,
+            Reply::Failed {
+                code: Failure::NotFound,
+                ..
+            }
+        ),
+        "{off:?}"
+    );
+    assert_eq!(lab.files_state().await, Some(FilesSentState::Stopped));
+
+    lab.send_to(&id, &[&one]).await.unwrap();
+    let batch_id = loop {
+        if let Event::Offered { files: Some(now) } = link.event().await
+            && now.batch_id != files.batch_id
+        {
+            break now.batch_id;
+        }
+    };
+    // The answer may have been lost, so it asks again.
+    for _ in 0..2 {
+        assert_eq!(link.ask(fetched(1, &batch_id)).await, Reply::Done {});
+    }
     lab.stop().await;
 }
 

@@ -148,6 +148,10 @@ pub fn put_picture(dir: &Path, picture_id: &str, bytes: &[u8]) {
     keep_the_newest(&pictures, SAVED_PICTURES);
 }
 
+pub fn put_files(dir: &Path, files: &SavedFiles) {
+    put(&dir.join(FILES), Some(files));
+}
+
 pub fn load_start(dir: &Path) -> Option<StartOptions> {
     read(&dir.join(START))
 }
@@ -324,7 +328,7 @@ impl Work {
             write_log(&dir.join(LOG), log);
         }
         if let Some(files) = &self.files {
-            put(&dir.join(FILES), Some(files));
+            put_files(dir, files);
             files::drop_left(dir, files);
         }
         for (id, page) in &self.chats {
