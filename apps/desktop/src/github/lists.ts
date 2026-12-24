@@ -1,0 +1,386 @@
+import { batch, createSignal } from "solid-js";
+import type { Connection } from "../client/connection";
+import type { GithubKind } from "../protocol/GithubKind";
+import type { GithubPage } from "../protocol/GithubPage";
+import type { GithubSummary } from "../protocol/GithubSummary";
+import { messageOf } from "../state/app";
+import { keepSame } from "./same";
+
+/**
+ * `labels` are names of the project's labels; an item shows only when it has every one of them.
+ * `priorityFirst` puts the items by their priority label, rather than the newest first.
+ */
+export type ListFilter = { closed: boolean; query: string; labels: string[]; priorityFirst: boolean };
+
+export type List = {
+  state: "loading" | "ready" | "failed";
+  /** The rows to show; `more` adds to them. */
+  items: GithubSummary[];
+  message?: string;
+  /** What it holds was a real answer once, from GitHub or the core's kept copy, though maybe not fresh. */
+  known?: boolean;
+  /** The next rows on their way, or why they did not come. */
+  more?: { state: "loading" } | { state: "failed"; message: string };
+};
+
+/** The labels a list is sorted by, as the core sorts by them. */
+export const PRIORITIES = ["priority: high", "priority: medium", "priority: low"];
+
+/** Rows shown at first, and added each time the end is reached. */
+const ROWS = 30;
+/** GitHub's search never gives more than this many, however many match. */
+const SEARCH_MOST = 1000;
+/** A change of filter asks nothing again that was answered this recently. */
+const FRESH_FOR_MS = 30_000;
+/** Changes are asked for from this long before the last read: GitHub's search runs behind, and clocks differ. */
+const OVERLAP_MS = 10 * 60_000;
+/** The top rows of a list fetched ahead once it loads. */
+const AHEAD_ROWS = 5;
+
+/** How much of one project's open or closed items is known. */
+type Reading = {
+  state: "loading" | "ready" | "failed";
+  message?: string;
+  known: boolean;
+  /** Every item is known, so labels and priorities need no answer from GitHub. */
+  complete: boolean;
+  /** Its pages are being read. */
+  going: boolean;
+  /** Where the read of every item stopped, and why. */
+  stopped?: { cursor: string; upTo: number; began: number; message: string };
+};
+
+/** GitHub's answer to a filter the known items cannot answer alone. */
+type Answer = {
+  state: "loading" | "ready" | "failed";
+  message?: string;
+  known: boolean;
+  /** The numbers it named, in its order. */
+  hits: number[];
+  cursor?: string;
+  more?: List["more"];
+};
+
+type Items = ReadonlyMap<number, GithubSummary>;
+const NONE: Items = new Map();
+
+const pairKey = (projectId: string, kind: GithubKind) => `${projectId}\n${kind}`;
+const readingKey = (projectId: string, kind: GithubKind, closed: boolean) => `${projectId}\n${kind}\n${closed}`;
+const listKey = (projectId: string, kind: GithubKind, filter: ListFilter) =>
+  [projectId, kind, filter.closed, filter.priorityFirst, filter.query, ...filter.labels].join("\n");
+
+const wordsOf = (filter: ListFilter) => filter.query.toLowerCase().split(/\s+/).filter((word) => word !== "");
+/** The filter's labels and words as one GitHub search. */
+const searchOf = (filter: ListFilter) =>
+  [...filter.labels.map((name) => `label:"${name}"`), filter.query.trim()].join(" ").trim();
+/** Whether the words use GitHub's search language, such as `author:me`, which only GitHub can answer. */
+const inSearchLanguage = (query: string) => /["()]|(^|\s)(-\S|[\w-]+:\S|(AND|OR|NOT)(\s|$))/.test(query);
+
+const isClosed = (summary: GithubSummary) => summary.state !== "open";
+function rank(summary: GithubSummary) {
+  const at = PRIORITIES.findIndex((name) => summary.labels.some((label) => label.name === name));
+  return at === -1 ? PRIORITIES.length : at;
+}
+const newestFirst = (a: GithubSummary, b: GithubSummary) => b.created_ms - a.created_ms || b.number - a.number;
+
+/**
+ * The issues and pull requests of each project. Every item read is kept once, whatever list it came
+ * from, and a filter shows its matches among them at once; the rest is read in the background.
+ */
+export function createLists(conn: Connection, fetchAhead: (projectId: string, kind: GithubKind, number: number) => void) {
+  const [items, setItems] = createSignal<Record<string, Items>>({});
+  const [readings, setReadings] = createSignal<Record<string, Reading>>({});
+  const [answers, setAnswers] = createSignal<Record<string, Answer>>({});
+  const [filters, setFilters] = createSignal<Record<string, ListFilter>>({});
+  const [shown, setShown] = createSignal<Record<string, number>>({});
+  const reads = new Map<string, number>();
+  // Lists opened again while their items are still being read, so what changed since is asked after.
+  const again = new Set<string>();
+  // When the last whole read began: everything changed before then is known.
+  const readFrom = new Map<string, number>();
+  // How many more items were known than GitHub counted after the last whole read.
+  const surplus = new Map<string, number>();
+  const fetched = new Map<string, number>();
+  const asks = new Map<string, number>();
+
+  const freshNow = (key: string) => Date.now() - (fetched.get(key) ?? -Infinity) < FRESH_FOR_MS;
+  const filter = (projectId: string, kind: GithubKind): ListFilter =>
+    filters()[pairKey(projectId, kind)] ?? { closed: false, query: "", labels: [], priorityFirst: false };
+  const known = (projectId: string, kind: GithubKind) => items()[pairKey(projectId, kind)] ?? NONE;
+  const setReading = (key: string, change: Partial<Reading>) =>
+    setReadings((now) => ({ ...now, [key]: { ...(now[key] ?? { state: "loading", known: false, complete: false, going: false }), ...change } }));
+  const setAnswer = (key: string, change: Partial<Answer>) =>
+    setAnswers((now) => ({ ...now, [key]: { ...(now[key] ?? { state: "loading", known: false, hits: [] }), ...change } }));
+  const showMore = (key: string) => setShown((now) => ({ ...now, [key]: (now[key] ?? ROWS) + ROWS }));
+
+  /** Takes in `fresh`, keeping a copy that is newer already, and forgets the items `gone` names. */
+  function merge(projectId: string, kind: GithubKind, fresh: GithubSummary[], gone: (summary: GithubSummary) => boolean = () => false) {
+    const after = new Map(known(projectId, kind));
+    for (const summary of after.values()) if (gone(summary)) after.delete(summary.number);
+    for (const summary of fresh) {
+      const old = after.get(summary.number);
+      if (old === undefined || old.updated_ms <= summary.updated_ms) after.set(summary.number, keepSame(old, summary));
+    }
+    setItems((now) => ({ ...now, [pairKey(projectId, kind)]: after }));
+  }
+
+  /**
+   * Takes in a page of the whole list, newest first, and forgets the items of its stretch it does not
+   * name: they were closed, reopened, moved or deleted. Returns where the next page's stretch begins.
+   */
+  function takePage(projectId: string, kind: GithubKind, closed: boolean, page: GithubPage, upTo: number): number {
+    const named = new Set(page.items.map((summary) => summary.number));
+    const last = page.items.at(-1)?.created_ms ?? upTo;
+    const downTo = page.cursor === undefined && page.total <= SEARCH_MOST ? -Infinity : last;
+    merge(
+      projectId,
+      kind,
+      page.items,
+      (s) => isClosed(s) === closed && !named.has(s.number) && s.created_ms < upTo && s.created_ms > downTo,
+    );
+    return last;
+  }
+
+  /**
+   * Reads a project's open or closed items: every page the first time or with `whole`, after that the
+   * first page and what changed. What is known stays shown meanwhile.
+   */
+  async function read(projectId: string, kind: GithubKind, closed: boolean, whole = false) {
+    const key = readingKey(projectId, kind, closed);
+    const mine = (reads.get(key) ?? 0) + 1;
+    const live = () => reads.get(key) === mine;
+    const began = Date.now();
+    const now = readings()[key];
+    const from = readFrom.get(key);
+    const changesOnly = !whole && from !== undefined;
+    reads.set(key, mine);
+    setReading(key, { state: "loading", message: undefined, going: true, stopped: undefined });
+
+    const params = { project_id: projectId, kind, closed, query: "" };
+    if (now?.known !== true)
+      conn.request("github.list", { ...params, cached: true }).then(
+        (page) => {
+          if (!live() || readings()[key]?.known === true) return;
+          batch(() => {
+            merge(projectId, kind, page.items);
+            setReading(key, { known: true });
+          });
+        },
+        () => {},
+      );
+    const changed = async (inClosed: boolean) => {
+      const query = `updated:>=${new Date(from! - OVERLAP_MS).toISOString().slice(0, 19)}Z`;
+      const found: GithubSummary[] = [];
+      let cursor: string | undefined;
+      do {
+        const page: GithubPage = await conn.request("github.list", { ...params, closed: inClosed, query, ...(cursor === undefined ? {} : { cursor }) });
+        found.push(...page.items);
+        cursor = page.cursor;
+      } while (cursor !== undefined && live());
+      return found;
+    };
+
+    try {
+      const [first, ...changes] = await Promise.all([
+        conn.request("github.list", params),
+        ...(changesOnly ? [changed(closed), changed(!closed)] : []),
+      ]);
+      if (!live()) return;
+      let upTo = Infinity;
+      batch(() => {
+        merge(projectId, kind, changes.flat());
+        upTo = takePage(projectId, kind, closed, first, upTo);
+        setReading(key, { state: "ready", known: true });
+      });
+      fetched.set(key, Date.now());
+      for (const s of first.items.slice(0, AHEAD_ROWS)) fetchAhead(projectId, s.kind, s.number);
+      // An item deleted or moved to another project is in no answer; only the count tells.
+      const matches = now?.complete !== true || extra(projectId, kind, closed, first.total) === surplus.get(key);
+      if (changesOnly && matches) finish(projectId, kind, closed, began);
+      else await readOn(projectId, kind, closed, mine, began, first, upTo);
+    } catch (error) {
+      if (!live()) return;
+      again.delete(key);
+      setReading(key, { state: "failed", going: false, message: messageOf(error) });
+    }
+  }
+
+  function extra(projectId: string, kind: GithubKind, closed: boolean, total: number) {
+    let count = 0;
+    for (const summary of known(projectId, kind).values()) if (isClosed(summary) === closed) count += 1;
+    return count - total;
+  }
+
+  /** Reads the pages after `page` to the last one. */
+  async function readOn(projectId: string, kind: GithubKind, closed: boolean, mine: number, began: number, page: GithubPage, upTo: number) {
+    const key = readingKey(projectId, kind, closed);
+    while (page.cursor !== undefined) {
+      const cursor = page.cursor;
+      try {
+        page = await conn.request("github.list", { project_id: projectId, kind, closed, query: "", cursor });
+      } catch (error) {
+        if (reads.get(key) !== mine) return;
+        again.delete(key);
+        setReading(key, { going: false, stopped: { cursor, upTo, began, message: messageOf(error) } });
+        return;
+      }
+      if (reads.get(key) !== mine) return;
+      upTo = takePage(projectId, kind, closed, page, upTo);
+    }
+    surplus.set(key, extra(projectId, kind, closed, page.total));
+    setReading(key, { complete: page.total <= SEARCH_MOST });
+    finish(projectId, kind, closed, began);
+  }
+
+  function finish(projectId: string, kind: GithubKind, closed: boolean, began: number) {
+    const key = readingKey(projectId, kind, closed);
+    readFrom.set(key, began);
+    setReading(key, { going: false });
+    if (again.delete(key)) void read(projectId, kind, closed);
+  }
+
+  /** Goes on from the page a read stopped at. */
+  function resume(projectId: string, kind: GithubKind, closed: boolean, stopped: NonNullable<Reading["stopped"]>) {
+    const key = readingKey(projectId, kind, closed);
+    const mine = (reads.get(key) ?? 0) + 1;
+    reads.set(key, mine);
+    setReading(key, { going: true, stopped: undefined });
+    // The pages read before the stop may have changed since.
+    again.add(key);
+    void readOn(projectId, kind, closed, mine, stopped.began, { items: [], total: 0, cursor: stopped.cursor }, stopped.upTo);
+  }
+
+  /** Whether only GitHub can say everything that matches. */
+  const needsAnswer = (f: ListFilter, complete: boolean) =>
+    f.query.trim() !== "" || (!complete && (f.labels.length > 0 || f.priorityFirst));
+
+  function askAnswer(projectId: string, kind: GithubKind, f: ListFilter, cursor?: string) {
+    const key = listKey(projectId, kind, f);
+    const mine = (asks.get(key) ?? 0) + 1;
+    asks.set(key, mine);
+    if (cursor === undefined) setAnswer(key, { state: "loading", message: undefined, more: undefined });
+    else setAnswer(key, { more: { state: "loading" } });
+    conn
+      .request("github.list", {
+        project_id: projectId,
+        kind,
+        closed: f.closed,
+        query: searchOf(f),
+        ...(f.priorityFirst ? { priority_first: true } : {}),
+        ...(cursor === undefined ? {} : { cursor }),
+      })
+      .then(
+        (page) => {
+          if (asks.get(key) !== mine) return;
+          const hits = page.items.map((summary) => summary.number);
+          const before = cursor === undefined ? [] : (answers()[key]?.hits ?? []);
+          batch(() => {
+            merge(projectId, kind, page.items);
+            setAnswer(key, { state: "ready", known: true, hits: [...before, ...hits], cursor: page.cursor, more: undefined });
+          });
+          if (cursor !== undefined) return;
+          fetched.set(key, Date.now());
+          for (const s of page.items.slice(0, AHEAD_ROWS)) fetchAhead(projectId, s.kind, s.number);
+        },
+        (error: unknown) => {
+          if (asks.get(key) !== mine) return;
+          const message = messageOf(error);
+          if (cursor === undefined) setAnswer(key, { state: "failed", message });
+          else setAnswer(key, { more: { state: "failed", message } });
+        },
+      );
+  }
+
+  /** Every known item the filter lets through, in its order. */
+  function matching(projectId: string, kind: GithubKind, f: ListFilter): GithubSummary[] {
+    const all = known(projectId, kind);
+    const hits = f.query.trim() === "" ? [] : (answers()[listKey(projectId, kind, f)]?.hits ?? []);
+    if (inSearchLanguage(f.query))
+      return hits.flatMap((number) => all.get(number) ?? []).filter((summary) => isClosed(summary) === f.closed);
+    const named = new Set(hits);
+    const words = wordsOf(f);
+    const found = [...all.values()].filter((summary) => {
+      if (isClosed(summary) !== f.closed) return false;
+      if (!f.labels.every((name) => summary.labels.some((label) => label.name === name))) return false;
+      if (named.has(summary.number)) return true;
+      const title = summary.title.toLowerCase();
+      return words.every((word) => title.includes(word));
+    });
+    return found.sort((a, b) => (f.priorityFirst ? rank(a) - rank(b) : 0) || newestFirst(a, b));
+  }
+
+  function list(projectId: string, kind: GithubKind): List | undefined {
+    const f = filter(projectId, kind);
+    const now = readings()[readingKey(projectId, kind, f.closed)];
+    if (now === undefined) return undefined;
+    const key = listKey(projectId, kind, f);
+    const found = matching(projectId, kind, f);
+    const room = shown()[key] ?? ROWS;
+    const rows = found.slice(0, room);
+    if (needsAnswer(f, now.complete)) {
+      const { state, message, known, more } = answers()[key] ?? { state: "loading", known: false };
+      return { state, message, known, more: found.length > room ? undefined : more, items: rows };
+    }
+    const more: List["more"] =
+      now.stopped !== undefined && room >= found.length
+        ? { state: "failed", message: now.stopped.message }
+        : now.going && now.known && !now.complete && now.state === "ready" && room > Math.max(found.length, ROWS)
+          ? { state: "loading" }
+          : undefined;
+    return { state: now.state, message: now.message, known: now.known, more, items: rows };
+  }
+
+  /** Asks for what a list lacks: on a change of filter only what is not fresh, on Refresh everything. */
+  function ask(projectId: string, kind: GithubKind, why: "filter" | "open" | "refresh") {
+    const f = filter(projectId, kind);
+    const key = readingKey(projectId, kind, f.closed);
+    const answer = listKey(projectId, kind, f);
+    if (why === "refresh") void read(projectId, kind, f.closed, true);
+    else if (readings()[key]?.going === true) {
+      if (why === "open") again.add(key);
+    } else if (why === "open" || !freshNow(key)) void read(projectId, kind, f.closed);
+    if (!needsAnswer(f, readings()[key]?.complete === true)) {
+      for (const s of list(projectId, kind)?.items.slice(0, AHEAD_ROWS) ?? []) fetchAhead(projectId, s.kind, s.number);
+    } else if (why !== "filter" || answers()[answer]?.state === "failed" || !freshNow(answer)) askAnswer(projectId, kind, f);
+  }
+
+  return {
+    filter,
+    setFilter(projectId: string, kind: GithubKind, next: ListFilter) {
+      batch(() => {
+        setFilters((now) => ({ ...now, [pairKey(projectId, kind)]: next }));
+        ask(projectId, kind, "filter");
+      });
+    },
+    list,
+    open: (projectId: string, kind: GithubKind) => ask(projectId, kind, "open"),
+    refresh: (projectId: string, kind: GithubKind) => ask(projectId, kind, "refresh"),
+    more(projectId: string, kind: GithubKind) {
+      const f = filter(projectId, kind);
+      const key = listKey(projectId, kind, f);
+      const now = readings()[readingKey(projectId, kind, f.closed)];
+      if (now === undefined) return;
+      const found = matching(projectId, kind, f).length;
+      const room = shown()[key] ?? ROWS;
+      if (found > room) showMore(key);
+      else if (needsAnswer(f, now.complete)) {
+        const answer = answers()[key];
+        if (answer?.cursor === undefined || answer.state !== "ready" || answer.more?.state === "loading") return;
+        if (found === room) showMore(key);
+        askAnswer(projectId, kind, f, answer.cursor);
+      } else if (now.stopped !== undefined || (now.going && now.known && !now.complete)) {
+        if (found === room) showMore(key);
+        if (now.stopped !== undefined) resume(projectId, kind, f.closed, now.stopped);
+      }
+    },
+    /** What the list shown is, to keep its scroll by. */
+    keyOf: (projectId: string, kind: GithubKind) => listKey(projectId, kind, filter(projectId, kind)),
+    find: (projectId: string, kind: GithubKind, number: number) => known(projectId, kind).get(number),
+    /** Changes an item in its project's lists; another project's #12 is another item. */
+    change(projectId: string, kind: GithubKind, number: number, change: (summary: GithubSummary) => GithubSummary) {
+      const old = known(projectId, kind).get(number);
+      if (old === undefined) return;
+      setItems((now) => ({ ...now, [pairKey(projectId, kind)]: new Map(now[pairKey(projectId, kind)]).set(number, change(old)) }));
+    },
+  };
+}

@@ -790,9 +790,11 @@ export function createFakeConnection(seed: {
         .toLowerCase()
         .split(/\s+/)
         .filter((w) => w !== "" && !w.includes(":"));
+      const since = Date.parse(/updated:>=(\S+)/.exec(query)?.[1] ?? "");
       const matching = pages[kind].filter(
         (s) =>
           (s.state === "open") !== closed &&
+          !(s.updated_ms < since) &&
           words.every((w) => s.title.toLowerCase().includes(w)) &&
           labels.every((name) => s.labels.some((label) => label.name === name)),
       );

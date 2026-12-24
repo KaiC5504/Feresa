@@ -9,19 +9,19 @@ import { ago, checksWords, kindWords, stateMark } from "./format";
 import { GhIcon } from "./icons";
 import { LabelFilter } from "./LabelFilter";
 import { issuesOf } from "./links";
+import { PRIORITIES } from "./lists";
 import { Labels, Problem, SkeletonRows } from "./parts";
 import type { GithubStore } from "./store";
 
 /** Within this many pixels of the end, the next page is asked for. */
 const NEAR_END = 300;
-/** The labels the core sorts by. */
-const PRIORITIES = ["priority: high", "priority: medium", "priority: low"];
 /** A pointer resting this long on a row fetches its item ahead of the click. */
 const REST_MS = 100;
 
 /** The session started from or holding the item, by the core's word or by the session's own links. */
 export function linkedSession(summary: GithubSummary, sessions: Session[], projectId: string): string | undefined {
-  if (summary.session_id !== undefined) return summary.session_id;
+  // The core's word is as old as the row, and its session may have been removed since.
+  if (sessions.some((s) => s.id === summary.session_id)) return summary.session_id;
   const linked = (s: Session) =>
     summary.kind === "issue" ? issuesOf(s).some((issue) => issue.number === summary.number) : s.pull?.number === summary.number;
   return sessions.find((s) => s.project_id === projectId && !s.archived && linked(s))?.id;
@@ -141,7 +141,7 @@ export function GithubList(props: {
   leftover?(sessionId: string): boolean;
 }) {
   const filter = () => props.store.filter(props.projectId, props.kind);
-  const list = () => props.store.list(props.projectId, props.kind);
+  const list = createMemo(() => props.store.list(props.projectId, props.kind));
   const narrowed = () => filter().query.trim() !== "" || filter().labels.length > 0;
   // An empty answer already in hand, or counts saying there are none open, show as empty at once
   // rather than as rows still coming.
