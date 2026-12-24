@@ -334,7 +334,11 @@ async fn a_guide_is_read_by_its_topic_and_names_only_real_tools() {
     for topic in topics {
         let (text, is_error) = server.call_tool("guide", json!({"topic": topic})).await;
         assert!(!is_error && text.starts_with("# "), "{text}");
-        let words = text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'));
+        // The command for another device has this one's paths in it.
+        let words = text
+            .lines()
+            .filter(|line| !line.contains(" on <device> "))
+            .flat_map(|line| line.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')));
         for word in words.filter(|word| word.contains('_')) {
             assert!(names.contains(&word), "{topic} names {word}");
         }
