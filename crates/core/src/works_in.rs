@@ -154,10 +154,11 @@ async fn leave(core: &Core, session: &Session) -> anyhow::Result<bool> {
     let Some(folder) = session.works_in.clone() else {
         return Ok(false);
     };
-    // The branch is not known before the first list after a start.
-    let left = made::branch_at(Path::new(&folder))
-        .or_else(|| session.branch.clone())
-        .or_else(|| session.pull.as_ref()?.head.clone());
+    let left = if Path::new(&folder).exists() {
+        made::branch_at(Path::new(&folder))
+    } else {
+        session.branch.clone()
+    };
     let branch = made::branch_at(Path::new(&session.workdir));
     let id = session.id.clone();
     core.commit(move |db, out| {

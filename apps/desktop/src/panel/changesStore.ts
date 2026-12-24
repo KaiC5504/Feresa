@@ -29,12 +29,18 @@ export function createChangesStore(conn: Connection, sessionId: string, folder: 
   const [problem, setProblem] = createSignal<string>();
   const was = new Map<string, ThreadStatus>();
 
+  let asked = 0;
+
   async function refresh() {
+    const mine = ++asked;
     try {
-      setChanges(await conn.request("changes.list", { session_id: sessionId }));
+      const read = await conn.request("changes.list", { session_id: sessionId });
+      // An answer that comes late can be about the folder the session was in before.
+      if (mine !== asked) return;
+      setChanges(read);
       setProblem(undefined);
     } catch (error) {
-      setProblem(messageOf(error));
+      if (mine === asked) setProblem(messageOf(error));
     }
   }
 

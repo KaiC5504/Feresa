@@ -237,11 +237,11 @@ pub const MIGRATIONS: &[&str] = &[
     );
     ALTER TABLE sessions ADD COLUMN by_itself INTEGER NOT NULL DEFAULT 0;
     ",
-    // 16: the worktree a session in the project's folder works in, and the branch of the last one
-    // it left, whose pull request stays the session's
+    // 16: the worktree a session in the project's folder works in, and what stays of the ones it
+    // left
     "
     ALTER TABLE sessions ADD COLUMN works_in TEXT;
-    ALTER TABLE sessions ADD COLUMN left_branch TEXT;
+    ALTER TABLE sessions ADD COLUMN left_json TEXT;
     ",
 ];
 

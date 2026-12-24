@@ -58,7 +58,7 @@ export function SessionMarks(props: {
         <IssuesMark issues={issues()} onOpen={props.onOpen} onMenu={props.onMenu} />
       </Show>
       <Show
-        when={!onAnotherBranch(props.session) && props.session.pull?.number}
+        when={props.session.pull?.number}
         keyed
         fallback={
           <Show when={!props.making}>
@@ -73,10 +73,6 @@ export function SessionMarks(props: {
     </div>
   );
 }
-
-/** Whether its pull request is an earlier worktree's, while its chats work in another one. */
-const onAnotherBranch = (session: Session) =>
-  session.works_in !== undefined && session.pull?.head !== undefined && session.pull.head !== session.branch;
 
 function IssuesMark(props: {
   issues: LinkSummary[];

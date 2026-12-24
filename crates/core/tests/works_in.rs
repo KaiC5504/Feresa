@@ -49,6 +49,16 @@ async fn add(lab: &Lab, agent: &mut Agent, name: &str) -> PathBuf {
     folder
 }
 
+/// Takes the worktree away once no git of the core works in it: Windows keeps such a folder.
+async fn remove(lab: &Lab, folder: &Path) {
+    feresa_testing::until("the worktree goes", || {
+        let _ = std::fs::remove_dir_all(folder);
+        !folder.exists()
+    })
+    .await;
+    lab.git(&["worktree", "prune"]);
+}
+
 fn at(name: &str, branch: &str) -> (String, String) {
     (name.into(), branch.into())
 }
@@ -213,7 +223,7 @@ async fn a_session_whose_worktree_is_gone_shows_the_project_again() {
     let mut client = lab.client().await;
     let now = listed(&mut client, &session).await;
     assert_eq!(now.branch.as_deref(), Some("x"), "kept over a restart");
-    lab.git(&["worktree", "remove", "../x"]);
+    remove(&lab, &x).await;
     let now = listed(&mut client, &session).await;
     assert_eq!((now.works_in, now.branch.as_deref()), (None, Some("main")));
 
@@ -221,11 +231,10 @@ async fn a_session_whose_worktree_is_gone_shows_the_project_again() {
     let y = add(&lab, &mut agent, "y").await;
     agent.edits_file(None, &y.join("a.txt")).await;
     assert_eq!(shown(&mut client, &mut agent, &session).await, at("y", "y"));
-    agent
-        .shell("git worktree remove ../y", || {
-            lab.git(&["worktree", "remove", "../y"])
-        })
-        .await;
+    let command = "git worktree remove ../y";
+    let call = agent.begin(command).await.0;
+    remove(&lab, &y).await;
+    agent.ran(&call, command).await;
     let shows = shown(&mut client, &mut agent, &session).await;
     assert_eq!(shows, at("", "main"));
     lab.stop().await;

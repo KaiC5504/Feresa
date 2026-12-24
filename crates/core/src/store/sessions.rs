@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::path::Path;
 
 use anyhow::Context;
@@ -7,6 +6,7 @@ use feresa_protocol::{
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
 use super::{
     Ordered, drafts, first_position, from_sql_json, from_sql_name, made, new_id, now_ms, projects,
@@ -23,7 +23,7 @@ const SELECT: &str =
         b.branch,
         EXISTS (SELECT 1 FROM threads t WHERE t.session_id = s.id AND t.unread),
         s.position, s.issue_json, s.pull_json, s.pinned_position, s.more_issues_json,
-        s.safe_to_remove, s.place_json, s.works_in
+        s.safe_to_remove, s.place_json, s.works_in, s.left_json
     FROM sessions s LEFT JOIN temp.session_branches b ON b.session_id = s.id";
 
 /// A folder session's branch is git's to know, so it lives only as long as the connection: every
@@ -278,6 +278,70 @@ pub fn rename_worktree_branch(
     get(db, id)
 }
 
+/// What stays with a session of the worktrees it left.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Left {
+    /// The session's while it is in the project's folder and that has none of its own.
+    pub pull: Option<GithubLink>,
+    /// The branch of the last one, while GitHub has yet to say whether it has a pull request.
+    pub ask: Option<String>,
+}
+
+impl Left {
+    fn and(self, branch: Option<&str>, pull: Option<GithubLink>) -> Left {
+        match pull {
+            Some(pull) => Left {
+                pull: Some(pull),
+                ask: None,
+            },
+            None => Left {
+                ask: branch.map(str::to_owned).or(self.ask),
+                pull: self.pull,
+            },
+        }
+    }
+}
+
+/// A session's own folder's pull request, and what stays of the worktrees it left.
+pub fn pull_and_left(
+    db: &Connection,
+    id: &SessionId,
+) -> anyhow::Result<(Option<GithubLink>, Left)> {
+    Ok(db.query_row(
+        "SELECT pull_json, left_json FROM sessions WHERE id = ?1",
+        [&id.0],
+        |row| Ok((from_json(row, 0)?, from_json(row, 1)?.unwrap_or_default())),
+    )?)
+}
+
+pub fn set_left(db: &Connection, id: &SessionId, left: &Left) -> anyhow::Result<()> {
+    let json = (*left != Left::default())
+        .then(|| serde_json::to_string(left))
+        .transpose()?;
+    db.execute(
+        "UPDATE sessions SET left_json = ?2 WHERE id = ?1",
+        params![id.0, json],
+    )?;
+    Ok(())
+}
+
+fn work_at(
+    db: &Connection,
+    id: &SessionId,
+    folder: Option<&str>,
+    branch: Option<&str>,
+    pull: Option<&GithubLink>,
+    left: &Left,
+) -> anyhow::Result<Option<Session>> {
+    db.execute(
+        "UPDATE sessions SET works_in = ?2, pull_json = ?3 WHERE id = ?1",
+        params![id.0, folder, pull.map(serde_json::to_string).transpose()?],
+    )?;
+    set_left(db, id, left)?;
+    set_branch(db, id, branch)?;
+    get(db, id)
+}
+
 /// Has a session in the project's own folder work in a worktree on `branch`; `None` when it does
 /// already, or has a worktree of its own.
 pub fn enter_worktree(
@@ -286,16 +350,19 @@ pub fn enter_worktree(
     folder: &str,
     branch: Option<&str>,
 ) -> anyhow::Result<Option<Session>> {
-    let changed = db.execute(
-        "UPDATE sessions SET works_in = ?2
-         WHERE id = ?1 AND wt_branch IS NULL AND works_in IS NOT ?2",
-        params![id.0, folder],
-    )?;
-    if changed == 0 {
+    let session = get(db, id)?.filter(|session| session.worktree.is_none());
+    let Some(session) = session.filter(|session| session.works_in.as_deref() != Some(folder))
+    else {
         return Ok(None);
+    };
+    let (pull, mut left) = pull_and_left(db, id)?;
+    if session.works_in.is_some() {
+        left = left.and(session.branch.as_deref(), pull);
     }
-    set_branch(db, id, branch)?;
-    get(db, id)
+    left.ask.take_if(|ask| Some(&**ask) == branch);
+    let is_its = |pull: &mut GithubLink| branch.is_some() && pull.head.as_deref() == branch;
+    let pull = left.pull.take_if(is_its);
+    work_at(db, id, Some(folder), branch, pull.as_ref(), &left)
 }
 
 /// Has a session that works in the worktree at `folder` work in the project's own folder again,
@@ -307,39 +374,11 @@ pub fn leave_worktree(
     left: Option<&str>,
     branch: Option<&str>,
 ) -> anyhow::Result<Option<Session>> {
-    let changed = db.execute(
-        "UPDATE sessions SET works_in = NULL, left_branch = ?3 WHERE id = ?1 AND works_in = ?2",
-        params![id.0, folder, left],
-    )?;
-    if changed == 0 {
+    if get(db, id)?.is_none_or(|session| session.works_in.as_deref() != Some(folder)) {
         return Ok(None);
     }
-    set_branch(db, id, branch)?;
-    get(db, id)
-}
-
-pub fn forget_left_branch(db: &Connection, id: &SessionId) -> anyhow::Result<()> {
-    db.execute(
-        "UPDATE sessions SET left_branch = NULL WHERE id = ?1",
-        [&id.0],
-    )?;
-    Ok(())
-}
-
-/// The branch of the worktree each of the project's sessions last left.
-pub fn left_branches(
-    db: &Connection,
-    project_id: &ProjectId,
-) -> anyhow::Result<HashMap<SessionId, String>> {
-    let mut statement = db.prepare_cached(
-        "SELECT id, left_branch FROM sessions WHERE project_id = ?1 AND left_branch IS NOT NULL",
-    )?;
-    let left = statement
-        .query_map([&project_id.0], |row| {
-            Ok((SessionId(row.get(0)?), row.get(1)?))
-        })?
-        .collect::<Result<_, _>>()?;
-    Ok(left)
+    let (pull, before) = pull_and_left(db, id)?;
+    work_at(db, id, None, branch, None, &before.and(left, pull))
 }
 
 /// Sets the issue and the pull request the session is linked to; its more issues stay as they
@@ -350,6 +389,16 @@ pub fn set_links(
     issue: Option<&GithubLink>,
     pull: Option<&GithubLink>,
 ) -> anyhow::Result<Option<Session>> {
+    let mut pull = pull;
+    if let Some(shown) = get(db, id)?.filter(|session| session.works_in.is_none()) {
+        let (own, mut left) = pull_and_left(db, id)?;
+        let number = left.pull.as_ref().map(|pull| pull.number);
+        // The one shown is of a worktree it left, not of the folder it is in.
+        if own.is_none() && shown.pull.is_some() && number == pull.map(|pull| pull.number) {
+            left.pull = pull.take().cloned();
+            set_left(db, id, &left)?;
+        }
+    }
     let changed = db.execute(
         "UPDATE sessions SET issue_json = ?2, pull_json = ?3 WHERE id = ?1",
         params![
@@ -686,6 +735,11 @@ fn from_row(row: &Row) -> rusqlite::Result<Session> {
             ))
         })
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    let works_in: Option<String> = row.get(21)?;
+    let mut pull = from_json(row, 16)?;
+    if pull.is_none() && works_in.is_none() {
+        pull = from_json::<Left>(row, 22)?.and_then(|left| left.pull);
+    }
     Ok(Session {
         id: SessionId(row.get(0)?),
         project_id: ProjectId(row.get(1)?),
@@ -697,7 +751,7 @@ fn from_row(row: &Row) -> rusqlite::Result<Session> {
             base,
             made_by_feresa,
         }),
-        works_in: row.get(21)?,
+        works_in,
         pinned: row.get(7)?,
         archived: row.get(8)?,
         status: derive_status(statuses),
@@ -707,7 +761,7 @@ fn from_row(row: &Row) -> rusqlite::Result<Session> {
         safe_to_remove: row.get(19)?,
         issue: from_json(row, 15)?,
         more_issues: from_json(row, 18)?.unwrap_or_default(),
-        pull: from_json(row, 16)?,
+        pull,
         place: from_json(row, 20)?.unwrap_or_default(),
         created_ms: row.get(9)?,
         updated_ms: row.get(10)?,

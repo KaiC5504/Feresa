@@ -3467,6 +3467,61 @@ async fn a_pull_request_stays_when_the_worktree_it_came_from_is_left() {
     core.stop().await;
 }
 
+/// A second worktree shows only its own pull request, and leaves the first one's as it was.
+#[tokio::test]
+async fn a_second_worktree_neither_shows_nor_loses_the_first_ones_pull_request() {
+    use feresa_core::store::sessions::{enter_worktree, leave_worktree};
+
+    let gh = FakeGh::new();
+    gh.reply("query BranchPulls(", branch_pulls(&[]));
+    gh.reply("branch=one", branch_pulls(&[(15400, "OPEN", false)]));
+    let mut core = TestCore::start(gh.clone()).await;
+    let cloned = core.cloned_project().await;
+    let session = core.folder_session(&cloned.project).await;
+    let mut folders = Vec::new();
+    for name in ["one", "two"] {
+        let path = format!("../{name}");
+        git(&cloned.app, &["worktree", "add", "-q", &path, "-b", name]).await;
+        let folder = cloned.app.with_file_name(name);
+        folders.push(folder.to_str().unwrap().to_owned());
+    }
+    let running = core.running.core.clone();
+    let enter = async |at: usize, name: &'static str| {
+        let (id, folder) = (session.id.clone(), folders[at].clone());
+        let entered = running
+            .store
+            .call(move |db| enter_worktree(db, &id, &folder, Some(name)));
+        entered.await.unwrap().unwrap().pull
+    };
+    let leave = async |at: usize, name: &'static str| {
+        let (id, folder) = (session.id.clone(), folders[at].clone());
+        let left = running
+            .store
+            .call(move |db| leave_worktree(db, &id, &folder, Some(name), Some("trunk")));
+        left.await.unwrap().unwrap().pull
+    };
+    let ones = found_pull(15400, GithubState::Open, "one");
+    assert_eq!(enter(0, "one").await, None);
+    core.link_pull(&session).await;
+    core.broadcast_with(&session, &ones).await;
+
+    assert_eq!(enter(1, "two").await, None);
+    core.link_pull(&session).await;
+    assert!(core.changed_sessions().await.is_empty());
+    assert_eq!(leave(1, "two").await, Some(ones.clone()));
+    core.link_pull(&session).await;
+    assert!(core.changed_sessions().await.is_empty());
+
+    assert_eq!(enter(0, "one").await, Some(ones.clone()), "back in its own");
+    assert_eq!(enter(1, "two").await, None);
+    gh.reply("branch=two", branch_pulls(&[(15500, "OPEN", false)]));
+    assert_eq!(leave(1, "two").await, Some(ones));
+    core.link_pull(&session).await;
+    let twos = found_pull(15500, GithubState::Open, "two");
+    core.broadcast_with(&session, &twos).await;
+    core.stop().await;
+}
+
 #[tokio::test]
 async fn a_left_worktrees_branch_without_a_pull_request_is_asked_about_once() {
     use feresa_core::store::sessions::{enter_worktree, leave_worktree};
