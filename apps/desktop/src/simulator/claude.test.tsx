@@ -6,6 +6,7 @@ import { ConnectionContext } from "../client/connection";
 import { createFakeConnection } from "../client/fake";
 import { fixtures } from "../dev/fixtures";
 import type { MacCommand } from "../protocol/MacCommand";
+import type { MacProgram } from "../protocol/MacProgram";
 import type { PageAnswer } from "../protocol/PageAnswer";
 import type { SimulatorTask } from "../protocol/SimulatorTask";
 import type { Thread } from "../protocol/Thread";
@@ -39,6 +40,7 @@ async function show(tabs: object = {}) {
   let tell: (state: SimulatorState) => void = () => {};
   let part: (part: SimulatorPart) => void = () => {};
   let use: (used: { port: number; udid: string }) => void = () => {};
+  let close: (closed: { what: MacProgram }) => void = () => {};
   const orders: SimulatorOrder[] = [];
   const shell = {
     list: vi.fn(async () => mac),
@@ -59,6 +61,7 @@ async function show(tabs: object = {}) {
       return () => {};
     },
     onUsed: (handler: typeof use) => ((use = handler), () => {}),
+    onClosed: (handler: typeof close) => ((close = handler), () => {}),
     onPart(handler: typeof part) {
       const before = part;
       part = (one) => (before(one), handler(one));
@@ -91,6 +94,7 @@ async function show(tabs: object = {}) {
       return waitFor(() => answers().get(mine) ?? Promise.reject(new Error("no answer")), { timeout: 3_000 });
     },
     commands: (...now: Partial<MacCommand>[]) => conn.emit("mac.commands", { commands: now.map((one) => ({ ...command, ...one })) }),
+    closes: (what: MacProgram) => close({ what }),
     uses: (udid: string, port = 4001) => use({ port, udid }),
     ends: async (change: Partial<Thread> = {}) => {
       const thread = (await conn.request("thread.list", { session_id: SESSION })).find(({ id }) => id === THREAD)!;
@@ -224,6 +228,18 @@ it("one_whose_tab_was_closed_while_a_command_used_it_begins_anew", async () => {
   await waitFor(() => expect(app.shell.rest).toHaveBeenCalledWith(B, true));
   await app.ask({ tool: "open", simulator: B });
   expect(app.shell.show).toHaveBeenCalledTimes(2);
+});
+
+it("what_is_closed_on_the_mac_is_told_to_the_chat_whose_command_came_last", async () => {
+  const app = await show();
+  app.closes("simulator");
+  app.commands({ thread_id: "other", port: 1 }, {});
+  await waitFor(() => expect(app.shell.watch).toHaveBeenLastCalledWith([1, 4001]));
+  app.commands({ thread_id: "other", port: 1 });
+  await waitFor(() => expect(app.shell.watch).toHaveBeenLastCalledWith([1]));
+  app.closes("emulator");
+  const told = app.asked.mock.calls.filter(([method]) => method === "mac.closed");
+  expect(told).toEqual([["mac.closed", { thread_id: THREAD, what: "emulator" }]]);
 });
 
 it("typing_stops_when_the_owner_takes_over", async () => {

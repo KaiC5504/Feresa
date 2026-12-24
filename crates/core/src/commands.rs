@@ -33,6 +33,8 @@ pub struct Word {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Command {
     pub words: Vec<Word>,
+    /// What a heredoc gives it to read.
+    pub input: String,
     /// The same for the commands of one pipeline.
     pub pipeline: usize,
     /// The subshells it is in, the innermost last.
@@ -59,8 +61,8 @@ struct Splitter<'a> {
     subshells: usize,
     /// Open PowerShell script blocks, which belong to the pipeline they are in.
     blocks: usize,
-    /// What ends each heredoc whose text starts at the next line.
-    heredocs: Vec<String>,
+    /// What ends each heredoc whose text starts at the next line, and the pipeline it is for.
+    heredocs: Vec<(String, usize)>,
 }
 
 /// What PowerShell has brackets after that are not an argument.
@@ -332,7 +334,7 @@ impl<'a> Splitter<'a> {
                     end.push(c);
                 }
             }
-            self.heredocs.push(end);
+            self.heredocs.push((end, self.pipeline));
         } else {
             self.redirected = true;
         }
@@ -346,7 +348,7 @@ impl<'a> Splitter<'a> {
             .iter()
             .filter(|command| command.pipeline == self.pipeline)
             .any(|command| command.words.first().is_some_and(|w| is_shell(&program(w))));
-        for end in std::mem::take(&mut self.heredocs) {
+        for (end, pipeline) in std::mem::take(&mut self.heredocs) {
             let mut text = String::new();
             while self.chars.peek().is_some() {
                 let line: String = self.chars.by_ref().take_while(|c| *c != '\n').collect();
@@ -359,6 +361,10 @@ impl<'a> Splitter<'a> {
             if run {
                 let commands = split(&text, self.shell);
                 self.take_in(commands);
+            }
+            let mut before = self.commands.iter_mut();
+            if let Some(command) = before.rfind(|command| command.pipeline == pipeline) {
+                command.input.push_str(&text);
             }
         }
     }
@@ -401,6 +407,7 @@ impl<'a> Splitter<'a> {
         if !self.words.is_empty() {
             self.commands.push(Command {
                 words: std::mem::take(&mut self.words),
+                input: String::new(),
                 pipeline: self.pipeline,
                 within: self.within.clone(),
             });

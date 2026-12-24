@@ -554,6 +554,32 @@ async fn the_chat_causing_the_load_is_told_once_and_nothing_else_happens() {
 }
 
 #[tokio::test]
+async fn a_chat_is_told_once_what_was_closed_on_the_mac_under_its_command() {
+    let mut lab = Lab::new(Some(busy(98))).await;
+    let mut client = lab.client().await;
+    let (opened, other) = (lab.chat(&mut client).await, lab.chat(&mut client).await);
+    lab.pc.uses(&opened, 60.76, 1.0);
+    let mut agent = lab.work(&mut client, &opened, "t1").await;
+    let mut bystander = lab.work(&mut client, &other, "t2").await;
+    for _ in 0..2 {
+        let what = MacProgram::Simulator;
+        let thread_id = opened.clone();
+        let closed = MacClosed { thread_id, what };
+        client.call::<MacClosedTell>(closed).await;
+    }
+    assert_eq!(bystander.told(None).await, None);
+    let text = agent.told_after(HookPoint::AfterFailure, None).await;
+    let text = text.expect("a word on it");
+    assert_eq!(text.matches("Feresa closed Simulator.app").count(), 1);
+    assert!(
+        text.contains("the PC is overloaded"),
+        "both are told: {text}"
+    );
+    assert_eq!(agent.told(None).await, None);
+    lab.running.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
 async fn chats_that_do_not_cause_the_load_hear_nothing() {
     let mut lab = Lab::new(Some(busy(98))).await;
     let mut client = lab.client().await;

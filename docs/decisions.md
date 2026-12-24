@@ -345,6 +345,11 @@ The owner: no alt-tabbing between a game and the agents, and "Not only games": a
   - **How it knows, scripts included**: the core sees every `ssh mac` a session's commands start (§23), and the window then asks the Mac which running simulator each of those connections works with, told apart by this PC's port. Only while such a connection is open, and for 30 s after.
   - **It closes "When Claude's turn ends"**, once no command uses the simulator any more, and only if the owner never looked at it. A tab the owner opened or looked at stays.
   - **A run is never cut off**: a simulator that a command uses is not shut down when its tab closes or Feresa quits. The owner's Shut down still does.
+- **What no chat may do on the Mac is enforced by Feresa**, "not relying on claude remember them". Always refused, never let through on a second try:
+  - **No Android emulator** gets installed, created or started there, and **Simulator.app is never opened**. **A simulator is not started or pictured by hand** with `simctl`: Claude gets the names of its simulator tools instead. The last one holds only while Feresa's window is open to show the tab, and not for a project's own script, such as `mac.py sim`; installing and launching an app with `simctl` stays free.
+  - **What is typed** (`crates/core/src/guard/on_mac.rs`): the core reads what a command gives `ssh mac`, also piped or as a heredoc, and refuses it before it runs.
+  - **What a script does**: "Also catch in scripts". The watch on the Mac (above) closes Simulator.app and an emulator that began while a chat's command was connected, within a second or two, and the chat whose command connected last is told after its next command. One that was open before stays open. This needs Feresa's window open.
+  - **Left as it was**: a simulator that a command's script started stays on when the script ends. The owner did not pick "Nothing left running".
 - **No Android emulators** (#136): the window that kept coming up was the Flutter app itself, as a Windows program (§23). Should emulators come, they run "on Windows only. will never let mac run emulators".
 - **SSH host tabs** (idea): a tab on a host such as the VPS shows its folders beside the command line, as emdash does with SFTP.
 

@@ -709,6 +709,7 @@ fn method_names_are_unique_and_match_the_table() {
         "browser.use",
         "browser.answer",
         "simulator.use",
+        "mac.closed",
         "phone.log",
         "phone.status",
         "phone.pair_start",
@@ -1109,6 +1110,8 @@ fn claudes_use_of_the_simulator() {
     assert!(answer.image.is_some());
     let asked = event::<OnSimulatorAsked>("event_simulator_asked.json");
     assert!(matches!(asked.task, SimulatorTask::Look {}));
+    let (closed, _) = method::<MacClosedTell>("method_mac_closed.json");
+    assert_eq!(closed.what, MacProgram::Emulator);
     let mac = event::<OnMacCommands>("event_mac_commands.json");
     assert_eq!(mac.commands[0].port, 49584);
 }

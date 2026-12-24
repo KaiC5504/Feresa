@@ -1,10 +1,11 @@
-//! Refuses a chat's command that would delete what is not its session's, or do what Feresa has a
-//! tool for. It reads the command's text, so one inside a script goes unseen; what Feresa itself
+//! Refuses a chat's command that would delete what is not its session's, do what Feresa has a
+//! tool for, or do on the Mac what the owner never allows. It reads the command's text, so one inside a script goes unseen; what Feresa itself
 //! removes is checked in `made::remove`.
 
 mod by_name;
 mod instead;
 mod merge;
+mod on_mac;
 mod reader;
 
 use std::cell::RefCell;

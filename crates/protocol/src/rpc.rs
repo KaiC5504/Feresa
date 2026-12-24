@@ -13,8 +13,8 @@ use crate::{
     GithubImageParams, GithubIssue, GithubItemParams, GithubLink, GithubListParams, GithubMeta,
     GithubPage, GithubPrPreviewParams, GithubProjectParams, GithubPull, GithubPullChecks,
     GithubSetStateParams, GithubStatus, GithubSummary, GithubSummaryParams, GithubWriteIssueParams,
-    GithubWriteIssueStopParams, IssueDraft, Item, ItemId, Load, MacCommands, MadeSize, Move,
-    MoveCheck, PageAnswer, PageSuggestion, PageVisit, PhoneLogPage, PhoneLogParams,
+    GithubWriteIssueStopParams, IssueDraft, Item, ItemId, Load, MacClosed, MacCommands, MadeSize,
+    Move, MoveCheck, PageAnswer, PageSuggestion, PageVisit, PhoneLogPage, PhoneLogParams,
     PhoneRemoveParams, PhoneSetPushKeyParams, PhoneStatus, PrPreview, ProgramStopParams,
     ProgramStopped, Programs, ProgramsListParams, ProgramsWatchParams, Project, ProjectId, Session,
     SessionId, SessionMoveCancelParams, SessionMoveCheckParams, SessionMoveParams,
@@ -922,6 +922,9 @@ methods! {
     BrowserAnswer = "browser.answer": BrowserAnswerParams => Empty;
     /// As `browser.use`, for the iOS simulator; the window answers with `browser.answer` too.
     SimulatorUse = "simulator.use": SimulatorUseParams => PageAnswer;
+    /// The window closed a program on the Mac that the chat's command had started, which its Claude
+    /// is told.
+    MacClosedTell = "mac.closed": MacClosed => Empty;
     PhoneStatusGet = "phone.status": Empty => PhoneStatus;
     /// Shows a new code for one phone, in place of any before it.
     PhonePairStart = "phone.pair_start": Empty => PhoneStatus;

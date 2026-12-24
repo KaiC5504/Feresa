@@ -1,3 +1,5 @@
+import type { MacProgram } from "../protocol/MacProgram";
+
 /** One of the Mac's simulators. */
 export type Simulator = {
   udid: string;
@@ -58,5 +60,7 @@ export interface SimulatorShell {
   onState(handler: (state: SimulatorState) => void): () => void;
   /** A watched connection began to use this simulator, which runs. */
   onUsed(handler: (used: { port: number; udid: string }) => void): () => void;
+  /** Closed on the Mac, as it was started there while commands were connected and never may run there. */
+  onClosed(handler: (closed: { what: MacProgram }) => void): () => void;
   onPart(handler: (part: SimulatorPart) => void): () => void;
 }

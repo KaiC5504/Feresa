@@ -2028,6 +2028,15 @@ async fn running_lists_turns_questions_and_background_work() {
     running.stop(Stop::Quit).await;
 }
 
+/// Whether its turn goes on. On a busy machine the count can be over and wait for its approval by now.
+fn counts(chat: &ThreadSnapshot) -> bool {
+    let works = matches!(
+        chat.thread.status,
+        ThreadStatus::Running | ThreadStatus::NeedsApproval
+    );
+    works && chat.thread.agent_session_id.is_some()
+}
+
 const BREAK_CHATS: &str = "UPDATE thread_state SET meta_json = 'x' || meta_json";
 const MEND_CHATS: &str = "UPDATE thread_state SET meta_json = substr(meta_json, 2)";
 
@@ -2036,9 +2045,7 @@ async fn left_running() -> Lab {
     let (lab, running, mut client) = Lab::fake().await;
     client.send(&lab.thread, "count to 500 slowly").await;
     client
-        .chat_until(&lab.thread, "the count starts", |chat| {
-            chat.thread.status == ThreadStatus::Running && chat.thread.agent_session_id.is_some()
-        })
+        .chat_until(&lab.thread, "the count starts", counts)
         .await;
     client.terminal(&lab.session).await;
     lab.put(&running, moving()).await;
@@ -2052,9 +2059,7 @@ async fn freeze_gives_up_on_a_chat_that_does_not_load() {
     let (lab, running, mut client) = Lab::fake().await;
     client.send(&lab.thread, "count to 500 slowly").await;
     client
-        .chat_until(&lab.thread, "the count starts", |chat| {
-            chat.thread.status == ThreadStatus::Running && chat.thread.agent_session_id.is_some()
-        })
+        .chat_until(&lab.thread, "the count starts", counts)
         .await;
     lab.put(&running, moving()).await;
     running.stop(Stop::Handover).await;

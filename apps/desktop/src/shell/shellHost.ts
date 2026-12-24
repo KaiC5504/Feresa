@@ -90,6 +90,7 @@ function createShellSimulators(bridge: Bridge): SimulatorShell {
     save: (udid, name) => command("simulator_save", { udid, name }),
     onState: (handler) => bridge.listen("feresa://simulator/state", handler),
     onUsed: (handler) => bridge.listen("feresa://simulator/used", handler),
+    onClosed: (handler) => bridge.listen("feresa://simulator/closed", handler),
     onPart: (handler) => bridge.listen("feresa://simulator/part", handler),
   };
 }

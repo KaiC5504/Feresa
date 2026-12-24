@@ -350,6 +350,18 @@ export function createClaudeSimulators(conn: Connection, state: AppState, simula
       })().catch((error: unknown) => console.warn("a simulator in use was not shown", error));
     }),
   );
+  // Its own connection may have ended by the time it is seen there.
+  let latest: MacCommand | undefined;
+  createEffect(
+    on(commands, (now, before) => {
+      latest = now.findLast((one) => !before?.some(({ port }) => port === one.port)) ?? latest;
+    }),
+  );
+  onCleanup(
+    shell.onClosed(({ what }) => {
+      if (latest !== undefined) void conn.request("mac.closed", { thread_id: latest.thread_id, what }).catch(() => {});
+    }),
+  );
   onCleanup(
     conn.on("thread.changed", (thread) => {
       if (idle().has(thread.id) !== isWorking(thread)) return;

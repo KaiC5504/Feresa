@@ -71,6 +71,22 @@ pub struct MacCommand {
     pub what: String,
 }
 
+/// What Feresa closes on the Mac when a chat's command has it running there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum MacProgram {
+    /// Simulator.app, which shows on the Mac's own screen.
+    Simulator,
+    /// Android's.
+    Emulator,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct MacClosed {
+    pub thread_id: ThreadId,
+    pub what: MacProgram,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct MacCommands {
     pub commands: Vec<MacCommand>,
