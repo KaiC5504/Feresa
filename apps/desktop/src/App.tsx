@@ -23,6 +23,8 @@ import { DraftList } from "./drafts/DraftList";
 import type { WsConnection } from "./client/ws";
 import { ArrivingCard } from "./devices/ArrivingCard";
 import { createMovesEnv, MovesContext } from "./devices/context";
+import { createHub, type Dial } from "./devices/hub";
+import { OnDevice } from "./devices/OnDevice";
 import { Helping } from "./devices/DeviceStrip";
 import { createDeviceTasks, DeviceTasksContext } from "./devices/tasksStore";
 import { DevicesPage } from "./devices/DevicesPage";
@@ -49,6 +51,7 @@ import { createPhoneStore } from "./phone/store";
 import { FilePicker } from "./picker/FilePicker";
 import { pickRequest } from "./picker/request";
 import { pickUntracked } from "./picker/untracked";
+import type { Device } from "./protocol/Device";
 import type { GithubLink } from "./protocol/GithubLink";
 import type { Move } from "./protocol/Move";
 import type { Project } from "./protocol/Project";
@@ -134,6 +137,8 @@ const focusMessageBox = () =>
 const TerminalView = lazy(() => import("./terminal/TerminalView").then((m) => ({ default: m.TerminalView })));
 
 export function App(props: {
+  /** Connects to a paired device's core; without it the window shows only what is on this device. */
+  dial?: Dial;
   pickFolder?(): Promise<string | undefined>;
   /** Reads the disk for the picker. */
   disk?: PickerShell;
@@ -142,7 +147,9 @@ export function App(props: {
   browser?: BrowserShell;
   simulators?: SimulatorShell;
 }) {
-  const conn = useConnection();
+  const local = useConnection();
+  const hub = createHub(local, props.dial);
+  const conn = hub.conn;
   // It closes only when the owner leaves it: the selection behind it can change on its own.
   const [page, setPage] = createSignal<Page>();
   // The project whose start page is open; nothing is made in the core until its first message.
@@ -153,7 +160,10 @@ export function App(props: {
   const leavePage = () => setPage();
   const devices = createDevices(conn);
   const activity = createActivity({ fileDrags: detectHost()?.onFileDrag });
-  const state = createAppState(conn, () => page() !== undefined, activity, devices);
+  const state = createAppState(conn, () => page() !== undefined, activity, devices, hub.onReread);
+  /** What an update or a quit of Feresa here would touch. */
+  const sessionsHere = () => state.sessions().filter((s) => hub.deviceOf(s.id) === undefined);
+  const stateHere = { ...state, sessions: sessionsHere };
   // Only a window an update started gets one: what the window before it showed, and a word that it updated.
   const handover = takeHandover();
   const pages = createPages(props.browser, state, handover?.scroll);
@@ -162,7 +172,7 @@ export function App(props: {
   const githubStore = createGithubStore(conn);
   const phoneStore = createPhoneStore(conn, activity.here);
   // Only the WebSocket connection keeps its last failure, the core's hello and its endpoint's word; the fake one has none.
-  const { lastError, hello, rolledBack } = conn as Partial<Pick<WsConnection, "lastError" | "hello" | "rolledBack">>;
+  const { lastError, hello, rolledBack } = local as Partial<Pick<WsConnection, "lastError" | "hello" | "rolledBack">>;
   const [rollbackDismissed, setRollbackDismissed] = createSignal(false);
   const notice = createNotice();
   const browsing = props.browser && createBrowsing(props.browser, chatConnection, state, pages, notice);
@@ -173,7 +183,7 @@ export function App(props: {
   const newChat = createNewChat(state, notice.attempt);
   const newTerminal = createNewTerminal(state, notice.attempt);
   const [updated, setUpdated] = createSignal(handover !== undefined);
-  const nothingStopped = handover && createNothingStopped(conn, state, handover);
+  const nothingStopped = handover && createNothingStopped(local, stateHere, handover);
   if (handover !== undefined) {
     let seen = 0;
     const timer = setInterval(() => {
@@ -285,9 +295,12 @@ export function App(props: {
     });
   };
   const sessionNamed = (id: string) => state.sessions().find((s) => s.id === id);
+  const afarInView = () => hub.deviceOf(state.selectedSession()?.id ?? "");
   /** The addresses the shell gave for the local pages chats name; no other file opens from a link. */
   const localPages = new Set<string>();
   const findLocalPages = async (workdir: string, paths: string[]) => {
+    // Another device's folder can have the same path as one here.
+    if (afarInView()) return paths.map(() => null);
     const found = (await props.browser?.localPages(workdir, paths)) ?? paths.map(() => null);
     for (const address of found) if (address !== null) localPages.add(address);
     return found;
@@ -296,6 +309,7 @@ export function App(props: {
   function openLinkedPage(address: string): boolean {
     const session = state.selectedSession();
     if (props.browser === undefined || session === undefined || tabsCovered() || state.standIn(session.id)) return false;
+    if (afarInView()) return false;
     state.openPage(session.id, address, { after: keyOf(state.frontTab()) });
     pages.focusFront();
     return true;
@@ -464,13 +478,13 @@ export function App(props: {
     if (state.tabsLoading()?.state !== "ready") return state.tabsLoading()?.state === "failed";
     return state.frontTab()?.kind !== "chat" || chatStore()?.phase() === "ready" || chatStore()?.phase() === "failed";
   };
-  const going = createMemo(() => movesUnderWay(devices.underWay(), state.sessions()));
+  const going = createMemo(() => movesUnderWay(devices.underWay(), sessionsHere()));
   const simulatorsStop = () => (simulators?.holding() ?? []).filter(({ udid }) => !claudeSimulators?.isUsedByCommand(udid)).map(({ title }) => `The simulator “${title}” shuts down.`);
   const updateLoses = () => [...pages.holding(), ...(simulators?.holding() ?? [])];
   const updater =
     props.updates === undefined
       ? undefined
-      : createUpdater(chatConnection, state, props.updates, {
+      : createUpdater(holdSends(local), stateHere, props.updates, {
           keep: () => ({ sidebarHidden: sidebarHidden(), startIn: startIn(), scroll: pages.scroll() }),
           contentReady,
           activity,
@@ -502,7 +516,7 @@ export function App(props: {
       if (shown) leavePage();
       return shown;
     };
-    createNotifier(chatConnection, { ...state, showChat }, shell);
+    createNotifier(chatConnection, { ...state, showChat }, shell, Date.now, (id) => hub.deviceOf(id)?.name);
     onCleanup(shell.onQuit(() => void askToQuit(shell)));
   }
 
@@ -520,7 +534,7 @@ export function App(props: {
   /** What Quit would stop, a sentence each. */
   const quitStops = () => {
     if (conn.state() !== "open") return [];
-    const working = countWorking(state.sessions());
+    const working = countWorking(sessionsHere());
     const agents = `${working === 1 ? "1 agent is" : `${working} agents are`} still working. Quit stops them; they carry on next time Feresa starts.`;
     return [...(working === 0 ? [] : [agents]), ...going().map(whenStopped)];
   };
@@ -568,7 +582,8 @@ export function App(props: {
     });
   };
   /** Whether the tab strip's add button has anything to offer. */
-  const canAdd = () => state.selectedSession()?.place === undefined || state.closedTabs().length > 0;
+  const canAdd = () =>
+    (state.selectedSession()?.place === undefined && afarInView()?.away === undefined) || state.closedTabs().length > 0;
   const keyOf = (tab: TabRef | undefined) => (tab === undefined ? undefined : tabKey(tab));
   const shownKey = createMemo(() => keyOf(state.shownTab()));
   const simulatorShown = () => shownKey()?.startsWith("simulator:") === true;
@@ -640,7 +655,7 @@ export function App(props: {
 
   function newPage(after?: string) {
     const session = state.selectedSession();
-    if (session !== undefined) state.openPage(session.id, undefined, { after });
+    if (session !== undefined && !afarInView()) state.openPage(session.id, undefined, { after });
   }
 
   // A session or chat still being made has nothing to add to, rename or close yet.
@@ -654,8 +669,9 @@ export function App(props: {
         state,
         (agent) => void newChat(agent),
         () => void newTerminal(),
-        props.browser && (() => newPage()),
-        simulators && (() => state.openSimulator(state.selectedSession()!.id)),
+        props.browser && !afarInView() ? () => newPage() : undefined,
+        simulators && !afarInView() ? (() => state.openSimulator(state.selectedSession()!.id)) : undefined,
+        afarInView()?.away === undefined,
       ),
     });
   }
@@ -672,7 +688,20 @@ export function App(props: {
       ];
     const moving = move !== undefined && underWay(move);
     if (session.place !== undefined || moving || !devices.devices()?.devices.length) return [];
+    const me = devices.devices()?.id;
+    if (hub.deviceOf(session.id) !== undefined)
+      return me === undefined
+        ? []
+        : [{ label: "Move here…", onSelect: () => setAsking({ kind: "move", session, device: me }) }, { line: true }];
     return [{ label: "Move to…", onSelect: () => setAsking({ kind: "move", session }) }, { line: true }];
+  }
+
+  /** Where a session can go: from another device, only here. */
+  function devicesToMoveTo(sessionId: string): Device[] {
+    const all = devices.devices();
+    if (all === undefined) return [];
+    if (hub.deviceOf(sessionId) === undefined) return all.devices;
+    return all.id === undefined ? [] : [{ id: all.id, name: all.name, kind: all.kind, online: true }];
   }
 
   /** Moves again; what needs an answer first opens the dialog on the same device. Rejects with why it cannot move. */
@@ -695,7 +724,7 @@ export function App(props: {
   }
 
   const deviceTasks = createDeviceTasks(chatConnection, (id) => state.sessions().find((s) => s.id === id)?.title);
-  const movesEnv = createMovesEnv(state, devices, {
+  const movesEnv = createMovesEnv(state, devices, hub, {
     useHere(sessionId) {
       const place = sessionNamed(sessionId)?.place;
       if (place?.type !== "moved" && place?.type !== "moving") return;
@@ -712,6 +741,7 @@ export function App(props: {
   function sessionMenu(sessionId: string, at: Point) {
     const session = state.sessions().find((s) => s.id === sessionId);
     if (session === undefined || state.standIn(sessionId) || isArriving(session)) return;
+    if (hub.deviceOf(sessionId)?.away !== undefined) return;
     setMenu({
       at,
       label: session.title,
@@ -744,7 +774,9 @@ export function App(props: {
     setMenu({
       at,
       label: project.name,
-      entries: [
+      entries: hub.onlyOn(project.id) !== undefined ? [
+        { label: `New session in ${project.name}`, onSelect: () => openStart(project.id) },
+      ] : [
         { label: `New session in ${project.name}`, onSelect: () => openStart(project.id) },
         ...(project.is_git ? [{ label: "Start settings", onSelect: () => void openStartSettings(project) }] : []),
         { label: "Remove project", onSelect: () => setAsking({ kind: "remove", project }) },
@@ -837,6 +869,7 @@ export function App(props: {
             phone={{ selected: state.phone(), onOpen: showPhone }}
             devices={{ selected: page() === "devices", onOpen: toggleDevices }}
             deviceKind={devices.kindOf}
+            deviceOf={hub.deviceOf}
             onSelect={showSession}
             onNewSession={openStart}
             onSessionMenu={sessionMenu}
@@ -883,6 +916,7 @@ export function App(props: {
                 {(sessionId) => (
                   <Show when={sessionNamed(sessionId)}>
                     {(session) => (
+                      <OnDevice hub={hub} sessionId={sessionId}>
                       <SessionMarks
                         session={session()}
                         making={state.standIn(sessionId)}
@@ -890,6 +924,7 @@ export function App(props: {
                         onReview={() => state.openDiff(sessionId, "*")}
                         onMenu={(at, entries) => setMenu({ at, label: "Issues", entries })}
                       />
+                      </OnDevice>
                     )}
                   </Show>
                 )}
@@ -1046,8 +1081,13 @@ export function App(props: {
                     <Match when={shownKey()} keyed>
                       {(key) => {
                         const tab = parseTabKey(key)!;
-                        if (tab.kind === "terminal") return <TerminalView terminalId={tab.id} />;
                         const session = state.selectedSession();
+                        if (tab.kind === "terminal")
+                          return (
+                            <OnDevice hub={hub} sessionId={session?.id}>
+                              <TerminalView terminalId={tab.id} />
+                            </OnDevice>
+                          );
                         if (tab.kind === "simulator")
                           return simulators && browsing ? (
                             <SimulatorTab
@@ -1060,7 +1100,9 @@ export function App(props: {
                             />
                           ) : undefined;
                         return session === undefined || tab.kind !== "diff" ? undefined : (
-                          <DiffTab sessionId={session.id} path={tab.path} workdir={session.works_in ?? session.workdir} />
+                          <OnDevice hub={hub} sessionId={session.id}>
+                            <DiffTab sessionId={session.id} path={tab.path} workdir={session.works_in ?? session.workdir} />
+                          </OnDevice>
                         );
                       }}
                     </Match>
@@ -1112,7 +1154,12 @@ export function App(props: {
                 foot={
                   <>
                     <Helping />
-                    <LoadRings workdir={state.sessions().find((s) => s.id === panelShown())?.workdir} />
+                    <OnDevice hub={hub} sessionId={panelShown()}>
+                      <LoadRings
+                        workdir={state.sessions().find((s) => s.id === panelShown())?.workdir}
+                        device={hub.deviceOf(panelShown() ?? "")?.name}
+                      />
+                    </OnDevice>
                   </>
                 }
               >
@@ -1129,7 +1176,11 @@ export function App(props: {
                       )}
                     </Show>
                     <Show when={chatStore()} keyed>
-                      {(store) => <PanelCards store={store} />}
+                      {(store) => (
+                        <OnDevice hub={hub} sessionId={panelShown()}>
+                          <PanelCards store={store} />
+                        </OnDevice>
+                      )}
                     </Show>
                   </>
                 )}
@@ -1232,7 +1283,7 @@ export function App(props: {
               <MoveDialog
                 title={ask.session.title}
                 project={state.projects().find((p) => p.id === ask.session.project_id)?.name ?? "The project"}
-                devices={devices.devices()?.devices ?? []}
+                devices={devicesToMoveTo(ask.session.id)}
                 picked={ask.device}
                 check={(deviceId) => devices.check(ask.session.id, deviceId)}
                 onMove={(answers) => devices.move({ session_id: ask.session.id, ...answers })}

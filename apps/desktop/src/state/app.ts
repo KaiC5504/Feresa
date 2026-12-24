@@ -288,7 +288,7 @@ const SENDS: ReadonlySet<keyof Methods> = new Set<keyof Methods>([
 
 /** How long what reaches an agent waits for a core that is away, such as through an update's swap. */
 const HOLD_MS = 10_000;
-const RECONNECTING = "Feresa's core is reconnecting. Send again once it is back.";
+const reconnecting = (whose: string) => `${whose} is reconnecting. Send again once it is back.`;
 
 /** Resolves true once `ready` holds, or false when `within` ms pass first. */
 function until(conn: Connection, ready: (state: ReturnType<Connection["state"]>) => boolean, within: number) {
@@ -310,9 +310,10 @@ function until(conn: Connection, ready: (state: ReturnType<Connection["state"]>)
  * The connection the chat is given: what would reach an agent, made while the core is away, waits
  * for it to come back and goes once, or fails after 10 s. A core that is handing over refuses with
  * `unavailable` or has already closed the connection; neither took the request, so it goes again
- * to the core that answers next.
+ * to the core that answers next. `device` names the one whose core it is, when that is another.
  */
-export function holdSends(conn: Connection): Connection {
+export function holdSends(conn: Connection, device?: () => string): Connection {
+  const failure = () => new RpcFailure("unavailable", reconnecting(device?.() ?? "Feresa's core"));
   return {
     state: conn.state,
     on: (event, handler) => conn.on(event, handler),
@@ -320,27 +321,29 @@ export function holdSends(conn: Connection): Connection {
       if (!SENDS.has(method)) return conn.request(method, params);
       const deadline = Date.now() + HOLD_MS;
       for (;;) {
-        if (!(await until(conn, (state) => state === "open", deadline - Date.now())))
-          throw new RpcFailure("unavailable", RECONNECTING);
+        if (!(await until(conn, (state) => state === "open", deadline - Date.now()))) throw failure();
         try {
           return await conn.request(method, params);
         } catch (error) {
           if (!(error instanceof RpcFailure && error.code === "unavailable")) throw error;
           // The refusing core may not have closed the connection yet; the next one answers on a new one.
-          if (!(await until(conn, (state) => state !== "open", deadline - Date.now())))
-            throw new RpcFailure("unavailable", RECONNECTING);
+          if (!(await until(conn, (state) => state !== "open", deadline - Date.now()))) throw failure();
         }
       }
     },
   };
 }
 
-/** `moves` are those under way: `arrivals` bring sessions to this device, `departures` take them from it. */
+/**
+ * `moves` are those under way: `arrivals` bring sessions to this device, `departures` take them from it.
+ * `onReread` tells of sessions whose chats have to be read again.
+ */
 export function createAppState(
   conn: Connection,
   covered: Accessor<boolean> = () => false,
   activity: Activity = createActivity(),
   moves: { arrivals: Accessor<Move[]>; departures: Accessor<Move[]> } = { arrivals: () => [], departures: () => [] },
+  onReread: (handler: (sessionIds: string[]) => void) => () => void = () => () => {},
 ): AppState {
   const sends = holdSends(conn);
   const projects = createProjects();
@@ -897,6 +900,14 @@ export function createAppState(
     conn.on("thread.changed", (thread) => {
       journal.threads.touch(thread.id);
       threads.upsert(thread);
+    }),
+  );
+
+  onCleanup(
+    onReread((ids) => {
+      for (const id of ids) threads.stale(id);
+      const selected = selectedSessionId();
+      if (selected !== undefined && ids.includes(selected)) void openSession(selected);
     }),
   );
 

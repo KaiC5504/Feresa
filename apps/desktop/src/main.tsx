@@ -4,8 +4,10 @@ import { createFakeBrowser } from "./browser/fake";
 import { type Connection, ConnectionContext } from "./client/connection";
 import { createFakeConnection } from "./client/fake";
 import { createWsConnection } from "./client/ws";
+import { createFakeAfar } from "./dev/afar";
 import { createFakeDisk } from "./dev/fakeDisk";
 import { fixtures, startPicks } from "./dev/fixtures";
+import type { Dial } from "./devices/hub";
 import { pick } from "./picker/request";
 import { detectHost } from "./shell/host";
 import { hidePointerWhileTyping } from "./shell/typing";
@@ -22,13 +24,21 @@ const browser = host?.browser ?? createFakeBrowser();
 themeTooltips();
 applyStars(document.documentElement);
 let connection: Connection;
+let dial: Dial | undefined;
 if (host === undefined) {
   const fake = createFakeConnection({ ...fixtures, ...startPicks });
   // The measured checks change what the fakes hold from the page, without mouse or keyboard.
   Object.assign(window, { feresaFake: fake, feresaPick: pick, feresaBrowser: browser });
   connection = fake;
+  if (new URLSearchParams(location.search).has("afar")) {
+    const laptop = createFakeAfar();
+    Object.assign(window, { feresaLaptop: laptop });
+    dial = () => laptop;
+  }
 } else {
   connection = createWsConnection(() => host.coreEndpoint(), "desktop");
+  dial = (deviceId) =>
+    createWsConnection(async () => ({ ...(await host.coreEndpoint()), path: `/device/${deviceId}` }), "desktop");
   hidePointerWhileTyping(() => host.hidesPointerWhileTyping());
 }
 
@@ -38,6 +48,7 @@ const pickFolder = async () => (await pick("folder"))[0];
 const app = () => (
   <ConnectionContext.Provider value={connection}>
     <App
+      dial={dial}
       pickFolder={pickFolder}
       disk={disk}
       shell={host}

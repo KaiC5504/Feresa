@@ -128,6 +128,8 @@ export function Composer(props: {
   meters?: JSX.Element;
   /** While set, the box takes nothing and says this instead; what is typed in it stays. */
   locked?: string;
+  /** The other device the chat runs on, which cannot read files here. */
+  afar?: string;
   /** Once set, `to` takes the draft's place if that is still exactly one of `from`. */
   redraft?: { from: string[]; to: string };
   /** Set while the box holds a queued message open to change, which Send saves. */
@@ -438,6 +440,8 @@ export function Composer(props: {
 
   /** A file that cannot be read is left out with why; the others still go in. */
   async function attachFiles(paths: string[]) {
+    if (props.afar !== undefined)
+      return void setProblem(`${props.afar} cannot read the files on this device. Only pictures can be attached.`);
     const read: DraftFile[] = [];
     let failed: string | undefined;
     for (const path of paths) {
