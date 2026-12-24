@@ -97,8 +97,10 @@ if ($AfterCI) {
     if ($LASTEXITCODE -ne 0) { throw 'Nothing was staged: the code here changed while CI ran. The newer change stages itself.' }
 }
 
-node (Join-Path $PSScriptRoot 'electron\place.mjs') $window $name $DataDir | Out-Null
+$placed = node (Join-Path $PSScriptRoot 'electron\place.mjs') $window $name $DataDir
 if ($LASTEXITCODE -ne 0) { throw 'Nothing was staged: the window could not be copied.' }
+# A paired laptop puts the window together itself, and learns this from the manifest.
+$manifest.window_program = "$(Get-Content -Raw (Join-Path $placed 'whole'))".Trim()
 $update = Join-Path $DataDir 'update'
 New-Item -ItemType Directory -Force $update | Out-Null
 # The manifest goes last, so the app never sees one whose programs are still being copied.

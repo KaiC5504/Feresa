@@ -123,6 +123,7 @@ impl Updates {
             running_helper_protocol: update::running_helper(&self.data_dir, &self.install_dir),
             protocol: version.map(|v| v.protocol),
             schema: version.and_then(|v| v.schema),
+            window_program: self.window.as_deref().and_then(window_files::program),
             built_ms: update::installed_built_ms(&self.install_dir),
         }
     }
@@ -175,17 +176,17 @@ impl Updates {
     }
 
     /// Checks the staged build again and puts it in place, only if it does no more than the page
-    /// offered: `with_core` and `seamless` are what the owner saw, and confirmed. Before a core
-    /// update the data is backed up, and the update stops if it cannot be. Returns whether the
-    /// build put in is seamless, which it may be where a restart was offered.
-    pub fn swap(&self, with_core: bool, seamless: bool) -> Result<bool, String> {
+    /// offered: `with_core`, `seamless` and `in_place` are what the owner saw, and confirmed.
+    /// Before a core update the data is backed up, and the update stops if it cannot be. Returns
+    /// whether the build put in is seamless, which it may be where a restart was offered.
+    pub fn swap(&self, with_core: bool, seamless: bool, in_place: bool) -> Result<bool, String> {
         let mut swapped = self.swapped.lock().unwrap();
         if swapped.is_some() {
             return Ok(seamless);
         }
         let verdict = self.check()?;
         match &verdict {
-            Verdict::Ready(ready) if ready.fits_offer(with_core, seamless) => {
+            Verdict::Ready(ready) if ready.fits_offer(with_core, seamless, in_place) => {
                 if ready.with_core {
                     update::back_up(&self.update_dir().join(update::CORE_EXE), &self.data_dir)?;
                 }
@@ -211,6 +212,41 @@ impl Updates {
             Some(swap) => update::rollback(swap),
             None => Ok(()),
         }
+    }
+
+    /// The folder of the build that was swapped in, whose interface this window is to take in. The
+    /// core it replaces is gone by then.
+    pub fn stay(&self) -> Result<PathBuf, String> {
+        let swapped = self.swapped.lock().unwrap();
+        let built = swapped
+            .as_ref()
+            .and_then(|swap| Some((swap.with_core, swap.manifest.as_ref()?.window.as_ref()?)));
+        let Some((with_core, name)) = built else {
+            return Err("The new programs are not in place.".into());
+        };
+        if with_core {
+            update::wait_for_core_to_stop(&self.data_dir, CORE_STOP_WAIT);
+        }
+        Ok(window_files::folder(&self.data_dir, name))
+    }
+
+    /// How `stay` ended: the new interface shows, or the one from before is to come back. Either
+    /// way the build is not offered again.
+    pub fn stayed(&self, shows: bool) -> Result<(), String> {
+        let Some(mut swap) = self.swapped.lock().unwrap().take() else {
+            return Ok(());
+        };
+        let put_back = if shows {
+            if let Some(manifest) = swap.manifest.take() {
+                update::record_installed(&self.install_dir, &manifest);
+            }
+            Ok(())
+        } else {
+            update::put_back_desktop(&self.install_dir)
+        };
+        update::clear(&self.update_dir());
+        self.publish(&Verdict::Nothing);
+        put_back
     }
 
     /// Starts the new window, after which this one is to exit. With the handle of `replaced` the

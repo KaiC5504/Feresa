@@ -31,6 +31,7 @@
 
 /* No height of its own, so the pill lies over what follows; above a web page and under its menus. */
 .app-float {
+  anchor-name: --app-float;
   position: relative;
   z-index: 11;
   display: flex;
@@ -44,13 +45,6 @@
 /* Past the page's own row: the pill would cover its address. */
 .app-float:has(+ .page-tab) {
   top: 40px;
-}
-
-/* Pulled in on the right, like a failure notice's close button, so the button sits in the pill. */
-.app-update {
-  flex: none;
-  margin-top: 8px;
-  padding-right: 4px;
 }
 
 /* The chat brings its own scroll area; this column only stacks the notices over it. */

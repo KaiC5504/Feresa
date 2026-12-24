@@ -20,7 +20,6 @@ import { Window } from "./window";
 
 const ORIGIN = "feresa://app";
 const EMPTY = "/empty";
-const PAGE = join(__dirname, "page");
 /** What is still to be saved gets this long when the program ends. */
 const ENDS_WITHIN = 5_000;
 /** Chromium now and then takes seconds to end, and in an update the screen stands still meanwhile. */
@@ -70,7 +69,12 @@ const simulators = new Simulators(shell);
 const core = () => native.coreEndpoint(coreExe, afterUpdate);
 
 const commands: Commands = {
-  core_endpoint: core,
+  core_endpoint: async () => {
+    // One asked for by an interface on its way out would start the core before the update is done with it.
+    await shell.listens();
+    const endpoint = await core();
+    return updates.wentBack ? { ...endpoint, rolled_back: true } : endpoint;
+  },
   ...files,
   ...window.commands,
   ...toasts(shell, window),
@@ -107,16 +111,21 @@ ipcMain.handle("dropped", (event, paths: string[]) => {
 async function serve(request: Request): Promise<Response> {
   const { host, pathname } = new URL(request.url);
   if (host === "app" && pathname === EMPTY) return new Response("<!doctype html>", { headers: { "content-type": TYPES[".html"]! } });
-  const path = normalize(join(PAGE, pathname === "/" ? "index.html" : decodeURIComponent(pathname)));
-  if (host !== "app" || !path.startsWith(PAGE + sep)) return new Response(null, { status: 404 });
-  try {
-    const type = TYPES[extname(path)] ?? "application/octet-stream";
-    return new Response(new Uint8Array(await readFile(path)), {
-      headers: { "content-type": type, "content-security-policy": POLICY, "x-content-type-options": "nosniff" },
+  const name = pathname === "/" ? "index.html" : decodeURIComponent(pathname);
+  for (const folder of updates.interfaces) {
+    const path = normalize(join(folder, name));
+    if (host !== "app" || !path.startsWith(folder + sep)) return new Response(null, { status: 404 });
+    const file = await readFile(path).catch(() => undefined);
+    if (file === undefined) continue;
+    return new Response(new Uint8Array(file), {
+      headers: {
+        "content-type": TYPES[extname(path)] ?? "application/octet-stream",
+        "content-security-policy": POLICY,
+        "x-content-type-options": "nosniff",
+      },
     });
-  } catch {
-    return new Response(`${basename(path)} is not there.`, { status: 404 });
   }
+  return new Response(`${basename(name)} is not there.`, { status: 404 });
 }
 
 // Chromium writes these a few seconds late, and may not get those.

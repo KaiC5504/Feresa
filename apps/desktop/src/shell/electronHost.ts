@@ -2,6 +2,7 @@ import type { WebviewTag } from "electron";
 import { createSignal } from "solid-js";
 import type { Area, BrowserShell, Hole, OpenedPage } from "../browser/shell";
 import { freeOf } from "./freeOf";
+import { carry } from "./carry";
 import type { Host } from "./host";
 import { drawBox, type PageBox } from "./pageBox";
 import { type Bridge, createShellBrowser, createShellHost } from "./shellHost";
@@ -27,7 +28,12 @@ function createElectronBrowser(bridge: Bridge): BrowserShell {
   let holes: Hole[] = [];
   let placed: string | undefined;
   const isNative = (id: string | undefined) => id !== undefined && pages.has(id) && pages.get(id)!.view === undefined;
-  const onScreens = new Set<string>();
+  const onScreens = new Set<string>(carry("pages on screens", (): string[] => [...onScreens]));
+  // Those an update left as they were when it changed the interface around them.
+  for (const box of document.querySelectorAll<HTMLElement>(".web-page")) {
+    const { page } = box.dataset;
+    if (page !== undefined) pages.set(page, { box, view: box.querySelector("webview") ?? undefined, ready: Promise.resolve() });
+  }
   let focused: Element | null = null;
   bridge.listen<{ ask: number; page: string; how: "look" | "give" | "check" }>("feresa://browser/focus", async ({ ask, page, how }) => {
     const view = pages.get(page)?.view;
@@ -56,7 +62,7 @@ function createElectronBrowser(bridge: Bridge): BrowserShell {
     await bridge.invoke("browser_place", place);
   }
 
-  bridge.listen<OpenedPage & { native?: true }>("feresa://browser/opened", ({ id, native }) => void made(id, native));
+  bridge.listen<OpenedPage>("feresa://browser/opened", ({ id, native }) => void made(id, native));
   bridge.listen<string>("feresa://browser/closed", (id) => remove(id));
   bridge.listen<{ page: string; box: PageBox | null }>("feresa://browser/box", ({ page, box }) => {
     const kept = pages.get(page);
@@ -76,6 +82,7 @@ function createElectronBrowser(bridge: Bridge): BrowserShell {
     if (kept !== undefined) return kept.ready;
     const box = document.createElement("div");
     box.className = "web-page";
+    box.dataset.page = id;
     if (native) {
       pages.set(id, { box, ready: Promise.resolve() });
       lay(box, last);
@@ -177,7 +184,13 @@ function createElectronBrowser(bridge: Bridge): BrowserShell {
   };
 }
 
-export function createElectronHost({ invoke, listen, onFileDrag }: Shell): Host {
+export function createElectronHost({ invoke, listen: hear, onFileDrag }: Shell): Host {
+  const ends: (() => void)[] = [];
+  const listen: Shell["listen"] = (event, handler) => {
+    const end = hear(event, handler);
+    ends.push(end);
+    return end;
+  };
   const [isMaximized, setMaximized] = createSignal(false);
   void invoke<boolean>("window_is_maximized").then(setMaximized);
   listen<boolean>("window", setMaximized);
@@ -192,5 +205,9 @@ export function createElectronHost({ invoke, listen, onFileDrag }: Shell): Host 
     },
     onFileDrag,
   };
-  return { ...createShellHost(bridge), browser: createElectronBrowser(bridge) };
+  return {
+    ...createShellHost(bridge),
+    browser: createElectronBrowser(bridge),
+    close: () => ends.forEach((end) => end()),
+  };
 }

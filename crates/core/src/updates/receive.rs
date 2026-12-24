@@ -250,7 +250,8 @@ impl Coming {
                 fs::remove_dir_all(&window)?;
             }
             fs::create_dir_all(windows(data_dir))?;
-            fs::write(from.join(WINDOW).join(WHOLE), "")?;
+            let program = self.raw["window_program"].as_str().unwrap_or_default();
+            fs::write(from.join(WINDOW).join(WHOLE), program)?;
             rename(&from.join(WINDOW), &window)?;
         }
         fs::create_dir_all(&update)?;

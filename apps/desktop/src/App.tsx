@@ -43,7 +43,9 @@ import { createNotice, Notice } from "./flows/Notice";
 import { GithubPage } from "./github/GithubPage";
 import { githubItemOf } from "./github/links";
 import { createGithubStore } from "./github/store";
+import { createPillPlace } from "./flows/pillPlace";
 import { createRestoredNotice } from "./flows/restored";
+import { UpdatePill, waitsUntil } from "./flows/UpdatePill";
 import { pickedAgent, type Start, StartPage, startDraftKey } from "./flows/StartPage";
 import { StartSettingsDialog } from "./flows/StartSettings";
 import { LoadRings } from "./panel/LoadRings";
@@ -82,7 +84,7 @@ import { createDevices, underWay } from "./state/devices";
 import { createActivity } from "./state/idle";
 import { createNotifier } from "./state/notify";
 import { countWorking, isArriving, movesUnderWay } from "./state/sessions";
-import { createNothingStopped, createUpdater, takeHandover } from "./state/update";
+import { createNothingStopped, createUpdater, takeHandover, type Updater } from "./state/update";
 import { parseTabKey, tabKey } from "./state/tabs";
 import { Button } from "./ui/Button";
 import { Icon } from "./ui/Icon";
@@ -98,7 +100,7 @@ type Asking =
   /** `from` is where the session is: on its way here, gone, or being handed over to a device that cannot be reached. */
   | { kind: "take"; sessionId: string; device: string; from: "arriving" | "moved" | "handing_over" }
   | { kind: "update"; offered: UpdateReady; running: string }
-  | { kind: "updatePages"; offered: UpdateReady };
+  | { kind: "updateSimulators"; offered: UpdateReady };
 
 const tabStatus: Record<ThreadStatus, TabStatus | undefined> = {
   idle: undefined,
@@ -126,7 +128,6 @@ const UPDATED_FOR_MS = 5_000;
 const UPDATED_TICK_MS = 250;
 const RESTART_STOPS = "Agents and terminals stop and carry on after the restart.";
 const HANDS_OVER = "Agents and terminals keep running.";
-const PAGES_LOSE = "These pages will load again and lose what is in them:";
 const ROLLED_BACK = "The update did not work, so Feresa went back to the version before. Nothing was stopped.";
 /** How long a failed first send waits to learn which chips the worktree has before giving them back as they were. */
 const EXIST_WAIT_MS = 1_000;
@@ -173,7 +174,7 @@ export function App(props: {
   const stateHere = { ...state, sessions: sessionsHere };
   // Only a window an update started gets one: what the window before it showed, and a word that it updated.
   const handover = takeHandover();
-  const pages = createPages(props.browser, state, handover?.scroll);
+  const pages = createPages(props.browser, state, handover);
   const chatConnection = holdSends(conn);
   // What the GitHub page read stays for the window, so it shows at once each time the page opens again.
   const githubStore = createGithubStore(conn);
@@ -499,18 +500,22 @@ export function App(props: {
   // What leaves another device for this one needs this one only once it arrives.
   const mine = (move: Move) => move.arriving !== undefined || hub.deviceOf(move.session_id) === undefined;
   const going = createMemo(() => movesUnderWay(devices.underWay().filter(mine), sessionsHere()));
-  const simulatorsStop = () => (simulators?.holding() ?? []).filter(({ udid }) => !claudeSimulators?.isUsedByCommand(udid)).map(({ title }) => `The simulator “${title}” shuts down.`);
-  const updateLoses = () => [...pages.holding(), ...(simulators?.holding() ?? [])];
-  const updater =
+  const simulatorsStop = () => (updater?.staysInWindow() ? [] : (simulators?.holding() ?? [])).filter(({ udid }) => !claudeSimulators?.isUsedByCommand(udid)).map(({ title }) => `The simulator “${title}” shuts down.`);
+  const updater: Updater | undefined =
     props.updates === undefined
       ? undefined
       : createUpdater(holdSends(local), stateHere, props.updates, {
-          keep: () => ({ sidebarHidden: sidebarHidden(), startIn: startIn(), scroll: pages.scroll() }),
+          keep: () => ({ sidebarHidden: sidebarHidden(), startIn: startIn(), scroll: pages.scroll(), typed: pages.unsent() }),
           contentReady,
           activity,
           attempt: notice.attempt,
           moving: () => going(),
-          pages: { front: () => pages.front() !== undefined, holding: updateLoses, settle: pages.settle },
+          pages: {
+            front: () => pages.front() !== undefined,
+            holding: () => [...pages.holding(), ...(simulators?.holding() ?? [])],
+            busy: () => claudePages?.busy() === true || claudeSimulators?.busy() === true,
+            settle: pages.settle,
+          },
           unread: () => notice.message() !== undefined,
         });
   if (props.updates !== undefined) onCleanup(props.updates.onUpdateAsked(() => void askToUpdate()));
@@ -519,10 +524,24 @@ export function App(props: {
     const ready = updater?.ready();
     if (updater === undefined || ready === undefined) return;
     const asks = updater.interrupts();
-    if (!asks && updateLoses().length > 0) return void setAsking({ kind: "updatePages", offered: ready });
+    if (!asks && simulatorsStop().length > 0) return void setAsking({ kind: "updateSimulators", offered: ready });
     if (!asks) return void notice.attempt("Feresa could not update.", () => update(ready));
     const running = ready.seamless ? "" : await updater.running();
     setAsking({ kind: "update", offered: ready, running });
+  }
+
+  const pillPlace = createPillPlace();
+  /** Whether there is something about an update to say or press; one that will put itself in soon says nothing. */
+  const updatePill = () =>
+    updater?.ready() !== undefined &&
+    (updater.waitsFor() !== undefined || updater.heldByPages() || updater.waitingForQuiet() || !updater.waiting());
+  function showPage(id: string) {
+    const session = state.page(id)?.sessionId;
+    if (session === undefined) return;
+    batch(() => {
+      showSession(session);
+      state.selectTab({ kind: "page", id });
+    });
   }
 
   async function update(offered: UpdateReady) {
@@ -965,31 +984,40 @@ export function App(props: {
                   message={rolledBack?.() && !rollbackDismissed() ? ROLLED_BACK : undefined}
                   onDismiss={() => setRollbackDismissed(true)}
                 />
-                <Show when={updated() && nothingStopped?.() !== undefined}>
+                <Show when={updated() && !rolledBack?.() && nothingStopped?.() !== undefined}>
                   <div class="banner" role="status">
                     {nothingStopped?.() ? "Updated, nothing was stopped" : "Feresa updated."}
                   </div>
                 </Show>
               </div>
-              <div class="app-float">
-                <Show when={updater?.waitingForQuiet() && !updater.heldByPages() && updater.ready()}>
-                  <div class="banner app-update" role="status">
-                    <span>Update waits until nothing is running</span>
-                    <Button kind="primary" onClick={() => void askToUpdate()}>Update now</Button>
-                  </div>
-                </Show>
-                <Show when={(updater?.heldByPages() || !(updater?.waiting() || updater?.waitingForQuiet())) && updater?.ready()}>
-                  {(ready) => (
-                    <div class="banner app-update" role="status">
+              <Show when={updatePill()}>
+                <UpdatePill at={pillPlace}>
+                  <Switch>
+                    <Match when={updater!.waitsFor()}>
+                      {(holding) => (
+                        <>
+                          <span>{waitsUntil(holding())}</span>
+                          <Show when={holding().page}>
+                            {(page) => <Button onClick={() => showPage(page())}>Show page</Button>}
+                          </Show>
+                        </>
+                      )}
+                    </Match>
+                    <Match when={updater!.waitingForQuiet() && !updater!.heldByPages()}>
+                      <span>Update waits until nothing is running</span>
+                      <Button kind="primary" onClick={() => void askToUpdate()}>Update now</Button>
+                    </Match>
+                    <Match when={true}>
                       <span>Update ready</span>
-                      <Show when={ready().with_core && !ready().seamless}>
+                      <Show when={updater!.ready()?.with_core && !updater!.ready()?.seamless}>
                         <span class="banner-reason">Running chats restart and pick up again.</span>
                       </Show>
                       <Button kind="primary" onClick={() => void askToUpdate()}>Update</Button>
-                    </div>
-                  )}
-                </Show>
-              </div>
+                    </Match>
+                  </Switch>
+                </UpdatePill>
+              </Show>
+              <div class="app-float" />
               <Switch>
                 {/* Before the lists: it needs none of them. */}
                 <Match when={state.phone()}>
@@ -1296,7 +1324,6 @@ export function App(props: {
                         ...simulatorsStop(),
                       ]
                 }
-                losses={{ lead: PAGES_LOSE, names: pages.holding().map((page) => page.title) }}
                 action="Update and restart"
                 onConfirm={() => update(ask.offered)}
                 onClose={close}
@@ -1351,12 +1378,11 @@ export function App(props: {
                 onClose={close}
               />
             );
-          if (ask.kind === "updatePages")
+          if (ask.kind === "updateSimulators")
             return (
               <ConfirmDialog
                 title="Update Feresa?"
-                body={simulatorsStop().length > 0 ? simulatorsStop() : pages.holding().length === 0 ? "No page would lose anything now." : undefined}
-                losses={{ lead: PAGES_LOSE, names: pages.holding().map((page) => page.title) }}
+                body={simulatorsStop().length > 0 ? simulatorsStop() : "No simulator runs any more."}
                 action="Update"
                 cancel="Not now"
                 onConfirm={() => update(ask.offered)}

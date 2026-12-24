@@ -42,7 +42,7 @@ pub struct Link {
 }
 
 struct Linked {
-    /// Until the first check: this window was started by an update, which may have swapped the core.
+    /// Until the first check after an update, which may have swapped the core.
     after_update: bool,
     /// The core from before the update was put back; every endpoint says so from then on.
     rolled_back: bool,
@@ -59,6 +59,13 @@ impl Link {
             core_exe,
             state,
         }
+    }
+
+    /// An update swapped the core under a window that stays.
+    pub fn updated(&self) {
+        let mut linked = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        linked.after_update = true;
+        linked.rolled_back = false;
     }
 
     pub fn endpoint(&self) -> Result<Endpoint, String> {

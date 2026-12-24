@@ -44,8 +44,20 @@ pub fn updates_offered() -> Result<Value> {
 }
 
 #[napi]
-pub async fn updates_swap(with_core: bool, seamless: bool) -> Result<bool> {
-    with(move |updates| updates.swap(with_core, seamless)).await
+pub async fn updates_swap(with_core: bool, seamless: bool, in_place: bool) -> Result<bool> {
+    with(move |updates| updates.swap(with_core, seamless, in_place)).await
+}
+
+/// The folder whose interface this window takes in, as only that differs.
+#[napi]
+pub async fn updates_stay() -> Result<String> {
+    with(|updates| Ok(updates.stay()?.to_string_lossy().into_owned())).await
+}
+
+/// `shows`: the new interface is there; otherwise the one from before comes back.
+#[napi]
+pub async fn updates_stayed(shows: bool) -> Result<()> {
+    with(move |updates| updates.stayed(shows)).await
 }
 
 #[napi]

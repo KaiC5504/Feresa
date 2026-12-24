@@ -1,16 +1,17 @@
-import { render } from "solid-js/web";
+import { clearDelegatedEvents, delegateEvents, render } from "solid-js/web";
 import { App } from "./App";
 import { createFakeBrowser } from "./browser/fake";
 import { type Connection, ConnectionContext } from "./client/connection";
 import { createFakeConnection } from "./client/fake";
-import { createWsConnection } from "./client/ws";
+import { createWsConnection, type WsConnection } from "./client/ws";
 import { besideAfar, createFakeAfar } from "./dev/afar";
 import { createFakeDisk } from "./dev/fakeDisk";
 import { createFakeUpdates } from "./dev/fakeUpdates";
 import { fixtures, startPicks } from "./dev/fixtures";
 import type { Dial } from "./devices/hub";
 import { pick } from "./picker/request";
-import { detectHost } from "./shell/host";
+import { closeHost, detectHost } from "./shell/host";
+import { begin } from "./shell/inPlace";
 import { hidePointerWhileTyping } from "./shell/typing";
 import { WindowContext } from "./shell/window";
 import { loadFonts } from "./styles/loadFonts";
@@ -20,51 +21,80 @@ import "./styles/fonts.css";
 import "./styles/tokens.css";
 import "./styles/base.css";
 
-const host = detectHost();
-const browser = host?.browser ?? createFakeBrowser();
-themeTooltips();
-applyStars(document.documentElement);
-const updates = host ?? createFakeUpdates();
-let connection: Connection;
-let dial: Dial | undefined;
-if (host === undefined) {
-  const afar = new URLSearchParams(location.search).has("afar");
-  const fake = createFakeConnection({ ...fixtures, ...startPicks, ...(afar ? besideAfar : {}) });
-  // The measured checks change what the fakes hold from the page, without mouse or keyboard.
-  Object.assign(window, { feresaFake: fake, feresaPick: pick, feresaBrowser: browser, feresaUpdates: updates });
-  connection = fake;
-  if (afar) {
-    const laptop = createFakeAfar({ ownWork: { "laptop-feresa": { has_remote: true, commits: 1, files: 0 } } });
-    Object.assign(window, { feresaLaptop: laptop });
-    dial = () => laptop;
+/** What the interface has had clicks and keys heard for so far, for when it starts again. */
+let delegated: string[] = [];
+
+async function start(): Promise<() => void> {
+  delegateEvents(delegated);
+  const ends: (() => void)[] = [];
+  const end = () => {
+    delegated = [...((document as { _$DX_DELEGATE?: Set<string> })._$DX_DELEGATE ?? [])];
+    clearDelegatedEvents();
+    for (const one of ends.splice(0).reverse()) one();
+  };
+  try {
+    await show(ends);
+  } catch (error) {
+    end();
+    throw error;
   }
-} else {
-  connection = createWsConnection(() => host.coreEndpoint(), "desktop");
-  dial = (deviceId) =>
-    createWsConnection(async () => ({ ...(await host.coreEndpoint()), path: `/device/${deviceId}` }), "desktop");
-  hidePointerWhileTyping(() => host.hidesPointerWhileTyping());
+  return end;
 }
 
-const disk = host ?? createFakeDisk();
-const pickFolder = async () => (await pick("folder"))[0];
+/** Puts in `ends` what takes it away again. */
+async function show(ends: (() => void)[]) {
+  const host = detectHost();
+  if (host !== undefined) ends.push(closeHost);
+  const browser = host?.browser ?? createFakeBrowser();
+  ends.push(themeTooltips());
+  applyStars(document.documentElement);
+  const updates = host ?? createFakeUpdates();
+  let connection: Connection;
+  let dial: Dial | undefined;
+  if (host === undefined) {
+    const afar = new URLSearchParams(location.search).has("afar");
+    const fake = createFakeConnection({ ...fixtures, ...startPicks, ...(afar ? besideAfar : {}) });
+    // The measured checks change what the fakes hold from the page, without mouse or keyboard.
+    Object.assign(window, { feresaFake: fake, feresaPick: pick, feresaBrowser: browser, feresaUpdates: updates });
+    connection = fake;
+    if (afar) {
+      const laptop = createFakeAfar({ ownWork: { "laptop-feresa": { has_remote: true, commits: 1, files: 0 } } });
+      Object.assign(window, { feresaLaptop: laptop });
+      dial = () => laptop;
+    }
+  } else {
+    const core: WsConnection = createWsConnection(() => host.coreEndpoint(), "desktop");
+    ends.push(core.close);
+    connection = core;
+    dial = (deviceId) =>
+      createWsConnection(async () => ({ ...(await host.coreEndpoint()), path: `/device/${deviceId}` }), "desktop");
+    ends.push(hidePointerWhileTyping(() => host.hidesPointerWhileTyping()));
+  }
 
-const app = () => (
-  <ConnectionContext.Provider value={connection}>
-    <App
-      dial={dial}
-      pickFolder={pickFolder}
-      disk={disk}
-      shell={host}
-      updates={updates}
-      browser={browser}
-      simulators={host?.simulators}
-    />
-  </ConnectionContext.Provider>
-);
+  const disk = host ?? createFakeDisk();
+  const pickFolder = async () => (await pick("folder"))[0];
 
-void loadFonts().then(() =>
-  render(
-    () => (host === undefined ? app() : <WindowContext.Provider value={host.window}>{app()}</WindowContext.Provider>),
-    document.getElementById("root")!,
-  ),
-);
+  const app = () => (
+    <ConnectionContext.Provider value={connection}>
+      <App
+        dial={dial}
+        pickFolder={pickFolder}
+        disk={disk}
+        shell={host}
+        updates={updates}
+        browser={browser}
+        simulators={host?.simulators}
+      />
+    </ConnectionContext.Provider>
+  );
+
+  await loadFonts();
+  ends.push(
+    render(
+      () => (host === undefined ? app() : <WindowContext.Provider value={host.window}>{app()}</WindowContext.Provider>),
+      document.getElementById("root")!,
+    ),
+  );
+}
+
+begin(start);

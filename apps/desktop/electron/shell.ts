@@ -16,6 +16,8 @@ export class Shell {
   /** One that takes over stands where the older window did. A test asks for that by itself, and still gets no focus. */
   readonly takesPlace = !this.noFocus || (this.program.dev && env("FERESA_TAKE_PLACE") === "1");
   window: BrowserWindow | undefined;
+  /** What the interface is to hear once it listens, while an update puts the next one in its place. */
+  private held: { told: [string, unknown][]; over: Promise<void>; end(): void } | undefined;
   private readonly heard = new Map<string, ((payload: never) => void)[]>();
   private readonly last: (() => unknown)[] = [];
 
@@ -29,8 +31,28 @@ export class Shell {
 
   /** To the interface. */
   emit(event: string, payload: unknown) {
+    if (this.held !== undefined) return void this.held.told.push([event, payload]);
     if (this.window !== undefined && !this.window.isDestroyed()) this.window.webContents.send("event", event, payload);
   }
+
+  hold() {
+    if (this.held !== undefined) return;
+    let end = () => {};
+    const over = new Promise<void>((resolve) => {
+      end = resolve;
+    });
+    this.held = { told: [], over, end };
+  }
+
+  release() {
+    const { held } = this;
+    this.held = undefined;
+    for (const [event, payload] of held?.told ?? []) this.emit(event, payload);
+    held?.end();
+  }
+
+  /** Once there is an interface that listens. */
+  listens = () => this.held?.over;
 
   /** Takes an event of the native module, which otherwise goes to the interface as it is. */
   on<T>(event: string, handler: (payload: T) => void) {

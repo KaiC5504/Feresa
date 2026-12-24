@@ -2,6 +2,7 @@ import { createEffect, createSignal, on, onCleanup } from "solid-js";
 import type { Connection } from "../client/connection";
 import type { createNotice } from "../flows/Notice";
 import { pick } from "../picker/request";
+import { carry } from "../shell/carry";
 import type { AppState } from "../state/app";
 import { createDownloads } from "./downloads";
 import { createFind } from "./find";
@@ -37,7 +38,7 @@ export function createBrowsing(
 
   const [popup, setPopup] = createSignal<Popup>();
   const [question, setQuestion] = createSignal<BrowserQuestion>();
-  const [asks, setAsks] = createSignal<PageAsk[]>([]);
+  const [asks, setAsks] = createSignal<PageAsk[]>(carry("page questions", (): PageAsk[] => asks()) ?? []);
   /** Changes whenever something leaves the history, and whenever the shell has taken an answer. */
   const [forgotten, setForgotten] = createSignal({});
   const [answered, setAnswered] = createSignal({});
@@ -45,7 +46,7 @@ export function createBrowsing(
   onCleanup(shell.onAsk((ask) => setAsks((all) => [...all, ask])));
   onCleanup(shell.onAskGone(askGone));
   onCleanup(shell.onNotice(tell));
-  const [copied, setCopied] = createSignal<Copied>();
+  const [copied, setCopied] = createSignal<Copied | undefined>(carry("copied cookies", (): Copied | undefined => copied()));
   onCleanup(shell.onCopied(setCopied));
   createEffect(on(pages.front, () => setPopup(), { defer: true }));
 

@@ -3,6 +3,7 @@ import type { Connection } from "../client/connection";
 import type { Attempt } from "../flows/Notice";
 import type { PageAnswer } from "../protocol/PageAnswer";
 import type { Thread } from "../protocol/Thread";
+import { carry } from "../shell/carry";
 import { messageOf } from "../state/app";
 
 /** A page or simulator a chat's Claude uses, from its first use until its turn ends. */
@@ -44,12 +45,13 @@ export const isWorking = ({ status, background_agents }: Thread) =>
   (status !== "idle" && status !== "failed") || (background_agents ?? 0) > 0;
 
 /**
- * What the chats' Claudes do in one kind of place, with the owner's Take over and Stop. `rest` is called with a place
- * Claude lets go of. Call inside a reactive root.
+ * What the chats' Claudes do in one kind of place, `kind`, with the owner's Take over and Stop. `rest` is called with a
+ * place Claude lets go of. Call inside a reactive root.
  */
-export function createWorks(conn: Connection, attempt: Attempt, words: Words, rest: (place: string) => void) {
+export function createWorks(kind: string, conn: Connection, attempt: Attempt, words: Words, rest: (place: string) => void) {
+  const kept = carry(`works in ${kind}`, (): ClaudeWork[] => works()) ?? [];
   /** The one used last comes last. */
-  const [works, setWorks] = createSignal<ClaudeWork[]>([]);
+  const [works, setWorks] = createSignal(kept);
   /** One thing at a time in each. */
   const queues = new Map<string, Promise<unknown>>();
   const asks = new Set<Ask>();
@@ -100,10 +102,20 @@ export function createWorks(conn: Connection, attempt: Attempt, words: Words, re
     });
   }
 
+  /** Whose turns ended while an update changed the interface. */
+  async function endKept() {
+    for (const id of new Set(kept.map(({ thread }) => thread))) {
+      const works = await conn.request("thread.get", { thread_id: id }).then(isWorking, () => false);
+      if (!works) end((thread) => thread === id);
+    }
+  }
+  let hasOpened = false;
   createEffect(
     on(conn.state, (now) => {
       // Whose turns ended meanwhile is not known.
-      if (now !== "open") end(() => true);
+      if (now !== "open") return void (hasOpened && end(() => true));
+      if (!hasOpened) void endKept();
+      hasOpened = true;
     }),
   );
   onCleanup(
@@ -114,6 +126,8 @@ export function createWorks(conn: Connection, attempt: Attempt, words: Words, re
 
   return {
     works,
+    /** Something is asked for that has no answer yet. */
+    busy: () => asks.size > 0,
     workIn,
     change,
     goOn,

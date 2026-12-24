@@ -50,7 +50,8 @@ export type PageAsk =
   | { id: number; page: string; kind: "permission"; site: string; permission: SitePermission }
   | { id: number; page: string; kind: "program"; site: string; scheme: string };
 
-export type OpenedPage = { id: string; opener: string; url: string; behind: boolean };
+/** `native` for one that keeps its opener, in a view of its own. */
+export type OpenedPage = { id: string; opener: string; url: string; behind: boolean; native?: true };
 
 export type Download = {
   id: string;

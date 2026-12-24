@@ -11,6 +11,7 @@ import type {
   ToastAction,
   UpdateReady,
 } from "./host";
+import { interfaceShows, swapInterface } from "./inPlace";
 import type { WindowControls } from "./window";
 
 /** How the page reaches the program around it: commands by name, and events back. */
@@ -95,7 +96,7 @@ function createShellSimulators(bridge: Bridge): SimulatorShell {
   };
 }
 
-export function createShellHost(bridge: Bridge): Host {
+export function createShellHost(bridge: Bridge): Omit<Host, "close"> {
   const command = commandsOf(bridge);
   return {
     window: bridge.window,
@@ -111,11 +112,26 @@ export function createShellHost(bridge: Bridge): Host {
     updateStatus: () => command<UpdateReady | null>("update_status"),
     onUpdateReady: (handler) => bridge.listen<UpdateReady | null>("feresa://update", handler),
     onUpdateAsked: (handler) => bridge.listen<null>("feresa://update-asked", () => handler()),
-    swapUpdate: ({ with_core, seamless }) => command<boolean>("update_swap", { withCore: with_core, seamless }),
+    swapUpdate: ({ with_core, seamless, in_place = false }) =>
+      command<boolean>("update_swap", { withCore: with_core, seamless, inPlace: in_place }),
     undoUpdate: () => command<void>("update_undo"),
     relaunch: (takeOver) => command<void>("update_relaunch", { takeOver }),
+    swapInterface: (withCore, handOver) =>
+      swapInterface(
+        {
+          picture: async () => (await command<string | null>("interface_picture")) ?? undefined,
+          hold: () => command("interface_hold"),
+          listens: () => command("interface_listens"),
+          takeIn: () => command("update_take_in", { withCore }),
+          swapped: (shows) => command("update_taken_in", { shows }),
+        },
+        handOver,
+      ),
     updateSettled: () => command<void>("update_settled"),
-    pageReady: () => command<void>("page_ready"),
+    pageReady: () => {
+      interfaceShows();
+      return command<void>("page_ready");
+    },
     onFileDrag: (handler) => bridge.onFileDrag(handler),
     readDroppedImage: (path, maxBytes) => command<DroppedImage>("read_dropped_image", { path, maxBytes }),
     describeDropped: (path) => command<DroppedFile>("describe_dropped", { path }),

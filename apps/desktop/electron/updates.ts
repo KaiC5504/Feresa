@@ -10,7 +10,10 @@ const BEYOND_EVERY_SCREEN = [-20_000, 100] as const;
 interface Native {
   updatesWatch(installDir: string, window: string | null, takingOver: boolean): void;
   updatesOffered(): UpdateReady | null;
-  updatesSwap(withCore: boolean, seamless: boolean): Promise<boolean>;
+  updatesSwap(withCore: boolean, seamless: boolean, inPlace: boolean): Promise<boolean>;
+  updatesStay(): Promise<string>;
+  updatesStayed(shows: boolean): Promise<void>;
+  coreUpdated(): void;
   updatesUndo(): Promise<void>;
   updatesRelaunch(replaced: number | null): Promise<void>;
   updatesSettled(): Promise<void>;
@@ -36,6 +39,10 @@ export const afterUpdate = started.takesOver !== null || started.after !== null;
 
 /** Offers staged builds, and takes over from the window a build replaces. */
 export class Updates {
+  /** Where the interface's files are looked for: an update puts its own first, and what still runs of the one before goes on. */
+  readonly interfaces = [join(__dirname, "page")];
+  /** The interface of an update did not start, and the one from before it is back. */
+  wentBack = false;
   /** Hears whether an update can be put in, for the tray. */
   onOffered: ((ready: UpdateReady | null) => void) | undefined;
 
@@ -81,6 +88,28 @@ export class Updates {
     await native.updatesPredecessorGone();
   }
 
+  /** The window as it is, for the moment in which its interface changes. */
+  private async picture(): Promise<string | null> {
+    const { window } = this.shell;
+    if (window === undefined || !window.isVisible() || window.isMinimized()) return null;
+    const image = await window.webContents.capturePage();
+    return image.isEmpty() ? null : image.toDataURL();
+  }
+
+  private async takeIn(withCore: boolean) {
+    this.wentBack = false;
+    this.interfaces.unshift(join(await native.updatesStay(), "resources", "app", "page"));
+    if (withCore) native.coreUpdated();
+  }
+
+  private async takenIn(shows: boolean) {
+    if (!shows) {
+      this.wentBack = true;
+      if (this.interfaces.length > 1) this.interfaces.shift();
+    }
+    await native.updatesStayed(shows);
+  }
+
   private async relaunch(takeOver: boolean) {
     await native.updatesRelaunch(takeOver ? (this.handle() ?? null) : null);
     this.shell.window?.hide();
@@ -89,7 +118,13 @@ export class Updates {
 
   readonly commands: Commands = {
     update_status: () => native.updatesOffered(),
-    update_swap: ({ withCore, seamless }: { withCore: boolean; seamless: boolean }) => native.updatesSwap(withCore, seamless),
+    update_swap: ({ withCore, seamless, inPlace }: { withCore: boolean; seamless: boolean; inPlace: boolean }) =>
+      native.updatesSwap(withCore, seamless, inPlace),
+    interface_picture: () => this.picture(),
+    interface_hold: () => this.shell.hold(),
+    interface_listens: () => this.shell.release(),
+    update_take_in: ({ withCore }: { withCore: boolean }) => this.takeIn(withCore),
+    update_taken_in: ({ shows }: { shows: boolean }) => this.takenIn(shows),
     update_undo: () => native.updatesUndo(),
     update_relaunch: ({ takeOver }: { takeOver: boolean }) => this.relaunch(takeOver),
     update_settled: async () => {

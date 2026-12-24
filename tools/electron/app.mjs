@@ -65,6 +65,8 @@ export class App {
   isMute = true;
   /** Counts as covered by other windows, as the owner's own can be. */
   isCovered = false;
+  /** Where the window runs from. */
+  folder = packed;
 
   constructor(root) {
     this.layout = { dataDir: join(root, "data") };
@@ -79,7 +81,7 @@ export class App {
 
   spawn(env = {}, args = []) {
     this.began = Date.now();
-    this.window = spawn(join(packed, "feresa.exe"), args, {
+    this.window = spawn(join(this.folder, "feresa.exe"), args, {
       env: {
         ...process.env,
         FERESA_DATA_DIR: this.layout.dataDir,

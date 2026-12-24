@@ -1,6 +1,8 @@
 import { batch, createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js";
+import { carry } from "../shell/carry";
 import { type AppState, messageOf } from "../state/app";
 import { tabKey } from "../state/tabs";
+import type { Handover, Holding } from "../state/update";
 import { within } from "../state/within";
 import { borrowsKeyboard, createCover } from "./cover";
 import type { Area, BrowserShell, Download, PageAction, PageKey, PageState } from "./shell";
@@ -43,6 +45,15 @@ type Life = "opening" | "open" | { problem: string };
 /** Text in the address box in place of the page's address: being typed, or sent from the address `sentFrom`. */
 type Draft = { text: string; sentFrom?: string };
 
+/** What an update that changes the interface around the pages hands to the next one. */
+type Kept = {
+  states: Record<string, PageState>;
+  made: ReadonlyMap<string, Life>;
+  drafts: ReadonlyMap<string, Draft>;
+  asked: Map<string, { address: string; typed: boolean }>;
+  scrolls: Map<string, number>;
+};
+
 const opened = (id: string, url: string): PageState => ({
   id,
   url,
@@ -65,22 +76,32 @@ const quietly = (call: Promise<void>) => void call.catch(() => {});
 
 /**
  * Keeps the shell's pages in step with the tabs: one is opened when its tab is first shown, shown
- * while it is in front, and closed with its tab. `handedOver` is how far down each page was in the
- * window before this one. Call inside a reactive root.
+ * while it is in front, and closed with its tab. `handedOver` comes from the window before this one.
+ * Call inside a reactive root.
  */
-export function createPages(shell: BrowserShell | undefined, state: AppState, handedOver: Record<string, number> = {}) {
-  const [states, setStates] = createSignal<Record<string, PageState>>({});
-  const [made, setMade] = createSignal<ReadonlyMap<string, Life>>(new Map());
-  const [drafts, setDrafts] = createSignal<ReadonlyMap<string, Draft>>(new Map());
+export function createPages(
+  shell: BrowserShell | undefined,
+  state: AppState,
+  { scroll = {}, typed = {} }: Pick<Handover, "scroll" | "typed"> = {},
+) {
+  const kept = carry("pages", (): Kept => ({ states: states(), made: made(), drafts: drafts(), asked, scrolls }));
+  const [states, setStates] = createSignal<Record<string, PageState>>(kept?.states ?? {});
+  // One still on its way there is told of by its state from here on.
+  const [made, setMade] = createSignal<ReadonlyMap<string, Life>>(
+    new Map([...(kept?.made ?? [])].map(([id, life]) => [id, life === "opening" ? "open" : life])),
+  );
+  const [drafts, setDrafts] = createSignal<ReadonlyMap<string, Draft>>(
+    kept?.drafts ?? new Map(Object.entries(typed).map(([id, text]) => [id, { text }])),
+  );
   let downloads: () => Iterable<Download> = () => [];
   let worded: () => string[] = () => [];
   const [area, setArea] = createSignal<Area | undefined>(undefined, { equals: sameArea });
   const [screen, setScreen] = createSignal(wholeWindow(), { equals: sameArea });
   const opening = new Map<string, Promise<void>>();
   /** What each page was first asked for, to ask again when that failed. */
-  const asked = new Map<string, { address: string; typed: boolean }>();
+  const asked = new Map(kept?.asked);
   /** How far down each page was when last asked, while it stays at that address. */
-  const scrolls = new Map(Object.entries(handedOver));
+  const scrolls = new Map([...(kept?.scrolls ?? []), ...Object.entries(scroll)]);
   let placed: { id: string; at: Area } | undefined;
   /** The page that takes the keyboard once it shows, and what had the focus when it was picked. */
   let awaited: { id: string; from: Element | null } | undefined;
@@ -162,26 +183,24 @@ export function createPages(shell: BrowserShell | undefined, state: AppState, ha
     return page?.title || page?.url || states()[id]?.url || "New page";
   };
 
-  /** Something typed for the address stands nowhere but in this window. */
-  function unsent(id: string): boolean {
+  /** What was typed for the address and stands nowhere but in this window. */
+  function unsent(id: string): string | undefined {
     const text = drafts().get(id)?.text.trim();
-    if (text) return text !== states()[id]?.url;
-    return made().get(id) !== "open" && asked.get(id)?.typed === true;
+    if (text) return text === states()[id]?.url ? undefined : text;
+    const first = asked.get(id);
+    return made().get(id) !== "open" && first?.typed ? first.address : undefined;
   }
 
-  /** What an update would take something from, a download whose page is closed included. */
-  function holding(): { title: string; why: NonNullable<PageState["holds"]> }[] {
+  /** What a new window would take something from, a download whose page is closed included. */
+  function holding(): Holding[] {
     const why = new Map<string, NonNullable<PageState["holds"]>>();
-    for (const id of new Set([...Object.keys(states()), ...drafts().keys()])) {
-      const holds = states()[id]?.holds ?? (unsent(id) ? "typed" : undefined);
-      if (holds !== undefined) why.set(id, holds);
-    }
+    for (const [id, { holds }] of Object.entries(states())) if (holds !== undefined) why.set(id, holds);
     for (const id of worded()) if (state.hasPage(id)) why.set(id, "typed");
     return [
-      ...[...why].map(([id, why]) => ({ title: nameOf(id), why })),
+      ...[...why].map(([page, why]) => ({ page, title: nameOf(page), why })),
       ...[...downloads()]
         .filter((download) => unfinished(download) && !why.has(download.page))
-        .map((download) => ({ title: `Download: ${fileName(download.path)}`, why: "downloading" as const })),
+        .map((download) => ({ title: fileName(download.path), why: "downloading" as const })),
     ];
   }
 
@@ -282,6 +301,8 @@ export function createPages(shell: BrowserShell | undefined, state: AppState, ha
     );
 
     createEffect(() => {
+      // No session is known before, and those an update left open are not to close.
+      if (state.lists().state !== "ready") return;
       for (const id of new Set([...made().keys(), ...drafts().keys()])) {
         if (state.hasPage(id)) continue;
         const life = made().get(id);
@@ -320,7 +341,7 @@ export function createPages(shell: BrowserShell | undefined, state: AppState, ha
       }),
     );
     onCleanup(
-      shell.onOpened(({ id, opener, url, behind }) => {
+      shell.onOpened(({ id, opener, url, behind, native }) => {
         const from = state.page(opener);
         if (from === undefined) return quietly(shell.close(id));
         // The owner may be looking on, and stays with the page Claude opened it from.
@@ -328,8 +349,8 @@ export function createPages(shell: BrowserShell | undefined, state: AppState, ha
         const inView = front() === opener && !isClaudes;
         batch(() => {
           setLife(id, "open");
-          // Until the shell says otherwise: it may be a sign-in, and an update would end it.
-          setState({ ...opened(id, url), holds: "popup" });
+          // One that keeps its opener may be a sign-in, and a new window would end it.
+          setState({ ...opened(id, url), ...(native ? { holds: "popup" as const } : {}) });
           state.openPage(from.sessionId, url, { id, behind: behind || !inView, after: tabKey({ kind: "page", id: opener }) });
         });
         if (front() === id) passKeyboard();
@@ -380,6 +401,14 @@ export function createPages(shell: BrowserShell | undefined, state: AppState, ha
     /** How far down each page is, as last heard, also from the window before this one. */
     scroll(): Record<string, number> | undefined {
       const all = [...scrolls].filter(([id]) => state.hasPage(id));
+      return all.length === 0 ? undefined : Object.fromEntries(all);
+    },
+    /** What stands in the address boxes and was not sent, for the window after this one. */
+    unsent(): Record<string, string> | undefined {
+      const all = [...new Set([...drafts().keys(), ...asked.keys()])].flatMap((id) => {
+        const text = state.hasPage(id) ? unsent(id) : undefined;
+        return text === undefined ? [] : [[id, text] as const];
+      });
       return all.length === 0 ? undefined : Object.fromEntries(all);
     },
     /** The files Quit would end. */

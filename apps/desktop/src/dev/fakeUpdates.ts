@@ -18,6 +18,7 @@ export function createFakeUpdates(): UpdateShell & { stage(ready: UpdateReady | 
     swapUpdate: async (offered) => offered.seamless,
     undoUpdate: async () => {},
     relaunch: async () => {},
+    swapInterface: async (_withCore, handOver) => handOver(),
     updateSettled: async () => {},
     pageReady: async () => {},
   };
