@@ -1,16 +1,27 @@
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
-use feresa_protocol::{FileSearchParams, FilesExistParams, RpcError};
+use feresa_protocol::{
+    FileAskParams, FileAsked, FileRead, FileReadParams, FileSearchParams, FileWriteParams,
+    FileWritten, FilesExistParams, FilesFolderParams, FilesNamedParams, FolderListing, RpcError,
+    SessionId,
+};
 use ignore::WalkBuilder;
 
-use crate::router::{Ctx, blocking, not_found};
+use super::folders::session_of;
+use crate::router::{Ctx, blocking, not_found, unavailable};
+use crate::session_files;
 
 const MAX_RESULTS: u32 = 1000;
 /// Enough for very large repositories; past it a search answers with what it has seen.
 const MAX_WALKED: usize = 200_000;
 
 pub(super) async fn search(ctx: Ctx, params: FileSearchParams) -> Result<Vec<String>, RpcError> {
-    let workdir = ctx.core.session(&params.session_id).await?.workdir;
+    let session = ctx.core.session(&params.session_id).await?;
+    let workdir = if params.works_in {
+        session.folder().to_owned()
+    } else {
+        session.workdir
+    };
     let limit = params.limit.min(MAX_RESULTS) as usize;
     blocking(move || find(Path::new(&workdir), &params.query, limit)).await?
 }
@@ -32,6 +43,63 @@ pub(super) async fn exist(ctx: Ctx, params: FilesExistParams) -> Result<Vec<bool
             .collect()
     })
     .await
+}
+
+async fn folder_of(ctx: &Ctx, id: &SessionId) -> Result<PathBuf, RpcError> {
+    Ok(PathBuf::from(ctx.core.session(id).await?.folder()))
+}
+
+pub(super) async fn folder(ctx: Ctx, params: FilesFolderParams) -> Result<FolderListing, RpcError> {
+    let root = folder_of(&ctx, &params.session_id).await?;
+    blocking(move || session_files::folder(&root, &params.folder)).await?
+}
+
+pub(super) async fn named(
+    ctx: Ctx,
+    params: FilesNamedParams,
+) -> Result<Vec<Option<String>>, RpcError> {
+    let root = folder_of(&ctx, &params.session_id).await?;
+    let find = move |path: &String| session_files::named(&root, path).ok();
+    blocking(move || params.paths.iter().map(find).collect()).await
+}
+
+pub(super) async fn read(ctx: Ctx, params: FileReadParams) -> Result<FileRead, RpcError> {
+    let root = folder_of(&ctx, &params.session_id).await?;
+    blocking(move || session_files::read(&root, &params.path, params.known.as_deref())).await?
+}
+
+pub(super) async fn write(ctx: Ctx, params: FileWriteParams) -> Result<FileWritten, RpcError> {
+    let (session, _working) = ctx.core.work_in(&params.session_id).await?;
+    let root = PathBuf::from(session.folder());
+    let FileWriteParams {
+        path,
+        text,
+        version,
+        ..
+    } = params;
+    let version =
+        blocking(move || session_files::write(&root, &path, &text, version.as_deref())).await??;
+    Ok(FileWritten { version })
+}
+
+pub(super) async fn ask(ctx: Ctx, params: FileAskParams) -> Result<FileAsked, RpcError> {
+    let id = session_of(&ctx.core, params.thread_id.clone()).await?;
+    let (session, _working) = ctx.core.work_in(&id).await?;
+    let root = PathBuf::from(session.folder());
+    let path = blocking(move || session_files::named(&root, &params.path)).await??;
+    let asked = FileAsked {
+        session_id: id,
+        thread_id: params.thread_id,
+        path,
+        line: params.line,
+        message: params.message,
+    };
+    if !ctx.core.browser.open_file(&asked) {
+        return Err(unavailable(
+            "Feresa's window is closed, so nothing was opened. Tell the owner in your answer which file and line, and what to do there.",
+        ));
+    }
+    Ok(asked)
 }
 
 /// Files under `root` whose path, with `/` between folders, holds the query's characters in

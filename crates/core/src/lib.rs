@@ -36,6 +36,7 @@ mod programs;
 pub mod router;
 pub mod runs;
 mod server;
+mod session_files;
 mod session_work;
 pub mod skills;
 mod start_settings;

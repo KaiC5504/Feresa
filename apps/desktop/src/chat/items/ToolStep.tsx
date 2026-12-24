@@ -2,6 +2,7 @@ import { createEffect, createMemo, createSignal, Match, on, onCleanup, Show, Swi
 import type { ToolKind } from "../../protocol/ToolKind";
 import type { ToolResult } from "../../protocol/ToolResult";
 import { Counts, DiffView } from "../DiffView";
+import { namedFile } from "../../files/names";
 import { ChatIcon, type ChatIconName } from "../icons";
 import { namedPage } from "../links";
 import { useLocalPages, useOpenUrl } from "../linksContext";
@@ -46,7 +47,7 @@ export function ToolStep(props: ItemProps) {
   };
   const page = createMemo(() => {
     const { kind, detail } = body();
-    return detail !== undefined && FILE_KINDS.has(kind) ? namedPage(detail) : undefined;
+    return detail !== undefined && FILE_KINDS.has(kind) ? (namedPage(detail) ?? (namedFile(detail) && detail)) : undefined;
   });
   const finishedPage = createMemo(() => (body().status === "done" ? page() : undefined));
   const [address, setAddress] = createSignal<string>();

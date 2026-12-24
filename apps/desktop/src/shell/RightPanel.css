@@ -32,6 +32,7 @@
 .right-panel-head {
   display: flex;
   flex: none;
+  gap: 2px;
   justify-content: flex-end;
   margin-bottom: 8px;
   padding-right: 16px;

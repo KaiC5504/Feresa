@@ -38,14 +38,14 @@ afterEach(() => {
 describe("tabs", () => {
   it("old_tab_memory_reads_as_chat_tabs", () => {
     localStorage.setItem("feresa.tabs", JSON.stringify({ s: { front: "t2", closed: ["t1"] } }));
-    expect(readTabMemory()).toEqual({ s: { front: "chat:t2", closed: ["chat:t1"], diffs: [], pages: [] } });
+    expect(readTabMemory()).toEqual({ s: { front: "chat:t2", closed: ["chat:t1"], diffs: [], files: [], pages: [] } });
 
     localStorage.setItem(
       "feresa.tabs",
       JSON.stringify({ s: { front: "terminal:x", closed: ["chat:t1"], diffs: ["src/a.ts"] } }),
     );
     expect(readTabMemory()).toEqual({
-      s: { front: "terminal:x", closed: ["chat:t1"], diffs: ["src/a.ts"], pages: [] },
+      s: { front: "terminal:x", closed: ["chat:t1"], diffs: ["src/a.ts"], files: [], pages: [] },
     });
   });
 
@@ -53,9 +53,10 @@ describe("tabs", () => {
     const tabs = orderTabs("s", [chat("c1", 10), chat("c2", 30), chat("gone", 5)], [terminal("x", 20), terminal("y", 40)], {
       closed: ["chat:gone"],
       diffs: ["b.ts", "a.ts"],
+      files: [{ path: "a.ts" }],
       pages: [],
     });
-    expect(tabs.map(tabKey)).toEqual(["chat:c1", "terminal:x", "chat:c2", "terminal:y", "diff:b.ts", "diff:a.ts"]);
+    expect(tabs.map(tabKey)).toEqual(["chat:c1", "terminal:x", "chat:c2", "terminal:y", "diff:b.ts", "diff:a.ts", "file:a.ts"]);
   });
 
   it("closing_the_front_tab_selects_the_next", () => {
@@ -79,7 +80,7 @@ describe("tabs", () => {
     const strip = (chats = [chat("c1", 10), chat("c2", 30)]) => orderTabs("s", chats, [], readTabMemory().s).map(tabKey);
 
     const [p1, p2, p3, p4] = pages;
-    expect(readTabMemory().s).toEqual({ front: "page:p3", closed: [], diffs: ["a.ts"], pages: [p1, p4, p2, p3] });
+    expect(readTabMemory().s).toEqual({ front: "page:p3", closed: [], diffs: ["a.ts"], files: [], pages: [p1, p4, p2, p3] });
     expect(strip()).toEqual(["chat:c1", "page:p1", "page:p3", "page:p4", "chat:c2", "diff:a.ts", "page:p2"]);
 
     // What stood behind a tab that closes stays where it is.
@@ -93,7 +94,7 @@ describe("tabs", () => {
     expect(strip()).toEqual(["chat:c1", "page:p3", "page:p4", "chat:c2", "page:p2"]);
     // Behind a tab that is gone they come last, and pages behind each other are still all there.
     expect(strip([chat("c2", 30)])).toEqual(["chat:c2", "page:p2", "page:p3", "page:p4"]);
-    const ring = { closed: [], diffs: [], pages: [page("a", "page:b"), page("b", "page:a")] };
+    const ring = { closed: [], diffs: [], files: [], pages: [page("a", "page:b"), page("b", "page:a")] };
     expect(orderTabs("s", [chat("c1", 10)], [], ring).map(tabKey)).toEqual(["chat:c1", "page:a", "page:b"]);
   });
 
@@ -154,7 +155,7 @@ describe("tabs", () => {
 
   it("memory_from_before_pages_still_reads", () => {
     localStorage.setItem("feresa.tabs", JSON.stringify({ s: { front: "chat:t2", closed: [], diffs: ["a.ts"] } }));
-    expect(readTabMemory()).toEqual({ s: { front: "chat:t2", closed: [], diffs: ["a.ts"], pages: [] } });
+    expect(readTabMemory()).toEqual({ s: { front: "chat:t2", closed: [], diffs: ["a.ts"], files: [], pages: [] } });
     expect(orderTabs("s", [chat("t2", 1)], [], readTabMemory().s).map(tabKey)).toEqual(["chat:t2", "diff:a.ts"]);
   });
 
@@ -166,8 +167,8 @@ describe("tabs", () => {
       JSON.stringify({ s: { ...saved, pages: [...damaged, page("p1", "chat:t2")] }, t: { closed: [], pages: "p" } }),
     );
     expect(readTabMemory()).toEqual({
-      s: { ...saved, pages: [page("p1", "chat:t2")] },
-      t: { closed: [], diffs: [], pages: [] },
+      s: { ...saved, files: [], pages: [page("p1", "chat:t2")] },
+      t: { closed: [], diffs: [], files: [], pages: [] },
     });
   });
 });

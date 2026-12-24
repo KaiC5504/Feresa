@@ -36,7 +36,7 @@ import {
   isComingProject,
   type SessionGroups,
 } from "./sessions";
-import { createTabMemory, nextFront, orderTabs, parseTabKey as parseKey, sameTab, type TabRef, tabKey } from "./tabs";
+import { createTabMemory, type FileNote, nextFront, orderTabs, parseTabKey as parseKey, sameTab, type TabRef, tabKey } from "./tabs";
 import { createThreads, type Loading } from "./threads";
 
 export type { TabRef } from "./tabs";
@@ -173,6 +173,11 @@ export interface AppState {
   selectProject(projectId: string): void;
   openTerminal(sessionId: string): Promise<void>;
   openDiff(sessionId: string, path: string): void;
+  /** `path` is from the session's folder; `behind` leaves the front as it is. */
+  openFile(sessionId: string, path: string, opts?: { note?: FileNote; behind?: boolean }): void;
+  /** What a chat asked the owner to do in an open file. */
+  fileNote(sessionId: string, path: string): FileNote | undefined;
+  dropFileNote(sessionId: string, path: string): void;
   /** `behind` leaves the front as it is. */
   openSimulator(sessionId: string, opts?: { behind?: boolean }): void;
   /** Whether a session that is not archived has a Simulator tab. */
@@ -644,7 +649,7 @@ export function createAppState(
       .filter((t) => closed.has(`chat:${t.id}`))
       .sort((a, b) => b.updated_ms - a.updated_ms);
   };
-  /** The session a tab belongs to; a diff's is the selected one. */
+  /** The session a tab belongs to; a diff's or file's is the selected one. */
   let standIns = 0;
   const sessionOfTab = (tab: TabRef) => {
     if (tab.kind === "chat") return threads.find(tab.id)?.session_id;
@@ -1377,6 +1382,14 @@ export function createAppState(
     openDiff(sessionId, path) {
       tabMemory.show(sessionId, { kind: "diff", path });
     },
+
+    openFile(sessionId, path, { note, behind = false } = {}) {
+      if (standInSessions.has(sessionId)) return;
+      tabMemory.addFile(sessionId, path, note, !behind);
+    },
+
+    fileNote: (sessionId, path) => tabMemory.entry(sessionId)?.files.find((file) => file.path === path)?.note,
+    dropFileNote: tabMemory.dropNote,
 
     openSimulator(sessionId, { behind = false } = {}) {
       if (standInSessions.has(sessionId)) return;

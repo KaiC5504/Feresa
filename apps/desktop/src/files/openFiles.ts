@@ -1,0 +1,327 @@
+import { type Accessor, batch, createEffect, createSignal, onCleanup } from "solid-js";
+import { type Connection, NotConnected, RpcFailure } from "../client/connection";
+import type { FileRead } from "../protocol/FileRead";
+import { type AppState, messageOf } from "../state/app";
+import { dropDraft, keepDraft, keptDrafts } from "./drafts";
+
+export type Shown =
+  | { state: "loading" }
+  | { state: "failed"; message: string }
+  | { state: "gone" }
+  | { state: "text" }
+  | { state: "image"; src: string }
+  | { state: "other" }
+  | { state: "too_big"; bytes: number };
+
+/** The file as last read or saved; no version for one that is not on disk. */
+type Base = { text: string; version?: string };
+/** What the file became while there were unsaved edits; no text once it is gone, or text no more. */
+export type Theirs = { text?: string; version?: string };
+
+/** Puts each text in the editor in turn, each a step to undo when `undoable`. */
+type Replace = (texts: string[], undoable: boolean) => void;
+
+export interface OpenFile {
+  readonly sessionId: string;
+  readonly path: string;
+  shown: Accessor<Shown>;
+  base: Accessor<Base>;
+  dirty: Accessor<boolean>;
+  theirs: Accessor<Theirs | undefined>;
+  /** Why the last save did not go. */
+  problem: Accessor<string | undefined>;
+  /** The line to bring into view, new with each time it is asked for. */
+  wanted: Accessor<{ line: number } | undefined>;
+  text(): string;
+  /** From the editor, at each change; `text` is only read when it is needed. */
+  edited(text: () => string, dirty: boolean): void;
+  /** The editor in view, which outside changes go through; answers how to let go of it. */
+  shows(replace: Replace): () => void;
+  /** Reads the file again and follows it, or says in `theirs` that both changed. */
+  check(): Promise<void>;
+  /** Whether everything typed is on disk. */
+  save(): Promise<boolean>;
+  keepMine(): void;
+  /** For a file that is gone, or text no more, this only drops the edits. */
+  takeTheirs(): void;
+  goTo(line: number): void;
+  /** The line asked for is in view. */
+  went(): void;
+  /** What the editor keeps while its tab is behind: its undo steps, cursor and place. */
+  kept?: unknown;
+  /** The owner opened it, so the keyboard goes to it once. */
+  focusNext: boolean;
+}
+
+export type OpenFiles = ReturnType<typeof createOpenFiles>;
+
+const KEEP_AFTER_MS = 400;
+const keyOf = (sessionId: string, path: string) => `${sessionId}\n${path}`;
+
+/** The files open in tabs and what is unsaved in them, which lasts through a restart. Call inside a reactive root. */
+export function createOpenFiles(conn: Connection, state: Pick<AppState, "lists" | "sessions" | "openFile">) {
+  const files = new Map<string, OpenFile & { flush(): Promise<void>; restore(text: string, base: Base): void }>();
+  const [dirtyKeys, setDirtyKeys] = createSignal<ReadonlySet<string>>(new Set());
+  const [saves, setSaves] = createSignal(0);
+  const mark = (key: string, dirty: boolean) =>
+    setDirtyKeys((now) => {
+      if (now.has(key) === dirty) return now;
+      const next = new Set(now);
+      if (dirty) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+
+  function make(sessionId: string, path: string) {
+    const key = keyOf(sessionId, path);
+    const [shown, setShown] = createSignal<Shown>({ state: "loading" });
+    const [base, setBase] = createSignal<Base>({ text: "" });
+    const [theirs, setTheirs] = createSignal<Theirs>();
+    const [problem, setProblem] = createSignal<string>();
+    const [wanted, setWanted] = createSignal<{ line: number }>();
+    const dirty = () => dirtyKeys().has(key);
+    let current = () => "";
+    let replace: Replace | undefined;
+    /** Of a file that is not text. */
+    let version: string | undefined;
+    let keeping: ReturnType<typeof setTimeout> | undefined;
+    let storing: Promise<void> = Promise.resolve();
+
+    function store() {
+      clearTimeout(keeping);
+      keeping = undefined;
+      const now = dirty() ? { sessionId, path, text: current(), base: base() } : undefined;
+      storing = now === undefined ? dropDraft(key) : keepDraft(key, now);
+    }
+    function setDirty(now: boolean) {
+      const was = dirty();
+      mark(key, now);
+      if (now) keeping ??= setTimeout(store, KEEP_AFTER_MS);
+      else if (was) store();
+    }
+    function put(texts: string[], undoable: boolean) {
+      const text = texts.at(-1)!;
+      current = () => text;
+      if (replace === undefined) file.kept = undefined;
+      else replace(texts, undoable);
+    }
+    /** `to` is what is on disk now. */
+    function rebase(to: Base) {
+      setBase(to);
+      setDirty(current() !== to.text);
+    }
+
+    function follow({ version: at, content }: FileRead) {
+      if (content.type === "same") {
+        // It was gone, and came back as it was.
+        if (theirs()?.version === undefined) setTheirs();
+        return;
+      }
+      if (content.type !== "text") {
+        if (dirty()) return void setTheirs({ version: at });
+        version = at;
+        if (content.type === "image") setShown({ state: "image", src: `data:${content.media_type};base64,${content.data_base64}` });
+        else setShown(content.type === "too_big" ? { state: "too_big", bytes: content.bytes } : { state: "other" });
+        return;
+      }
+      const { text } = content;
+      const now = { text, version: at };
+      if (at === base().version || !dirty() || text === current()) {
+        const outside = !dirty() && current() !== text;
+        if (outside) put([text], false);
+        rebase(now);
+        setTheirs();
+        setShown({ state: "text" });
+      } else setTheirs(now);
+    }
+
+    async function look() {
+      await restored;
+      const known = theirs()?.version ?? (shown().state === "text" ? base().version : version);
+      try {
+        const read = await conn.request("files.read", { session_id: sessionId, path, ...(known === undefined ? {} : { known }) });
+        batch(() => follow(read));
+      } catch (error) {
+        if (error instanceof NotConnected) return;
+        const gone = error instanceof RpcFailure && error.code === "not_found";
+        batch(() => {
+          if (gone && dirty()) {
+            if (base().version !== undefined) setTheirs({});
+          } else if (gone) {
+            version = undefined;
+            setShown({ state: "gone" });
+          } else if (shown().state !== "text") setShown({ state: "failed", message: messageOf(error) });
+        });
+      }
+    }
+
+    async function write(): Promise<boolean> {
+      await restored;
+      if (theirs() !== undefined) return false;
+      if (!dirty()) return true;
+      const text = current();
+      const at = base().version;
+      try {
+        const saved = await conn.request("files.write", {
+          session_id: sessionId,
+          path,
+          text,
+          ...(at === undefined ? {} : { version: at }),
+        });
+        batch(() => {
+          rebase({ text, version: saved.version });
+          setProblem();
+          setSaves((times) => times + 1);
+        });
+        return !dirty();
+      } catch (error) {
+        if (error instanceof RpcFailure && error.code === "conflict") await look();
+        else setProblem(messageOf(error));
+        return false;
+      }
+    }
+
+    // One at a time: a read under way during a save could answer with the text from before it.
+    let last: Promise<unknown> = Promise.resolve();
+    let looking = false;
+    function inTurn<T>(work: () => Promise<T>): Promise<T> {
+      const mine = last.then(work, work);
+      last = mine;
+      return mine;
+    }
+
+    const file = {
+      sessionId,
+      path,
+      shown,
+      base,
+      dirty,
+      theirs,
+      problem,
+      wanted,
+      focusNext: false,
+      kept: undefined as unknown,
+      text: () => current(),
+      edited(text: () => string, now: boolean) {
+        current = text;
+        setDirty(now);
+      },
+      shows(to: Replace) {
+        replace = to;
+        return () => {
+          if (replace === to) replace = undefined;
+        };
+      },
+      async check() {
+        if (looking) return;
+        looking = true;
+        await inTurn(look).finally(() => (looking = false));
+      },
+      save: () => inTurn(write),
+      keepMine() {
+        const other = theirs();
+        if (other === undefined) return;
+        const mine = current();
+        batch(() => {
+          if (other.text !== undefined) put([other.text, mine], true);
+          setBase({ text: other.text ?? "", ...(other.version === undefined ? {} : { version: other.version }) });
+          setDirty(true);
+          setTheirs();
+        });
+      },
+      takeTheirs() {
+        const other = theirs();
+        if (other === undefined) return;
+        const { text, version: at } = other;
+        batch(() => {
+          setTheirs();
+          if (text !== undefined) {
+            put([text], true);
+            rebase({ text, version: at });
+            return;
+          }
+          put([""], false);
+          rebase({ text: "" });
+          setShown({ state: at === undefined ? "gone" : "loading" });
+        });
+        if (text === undefined) void file.check();
+      },
+      goTo: (line: number) => setWanted({ line }),
+      went: () => setWanted(),
+      async flush() {
+        if (keeping !== undefined) store();
+        await storing;
+      },
+      restore(text: string, from: Base) {
+        batch(() => {
+          current = () => text;
+          setBase(from);
+          mark(key, true);
+          setShown({ state: "text" });
+        });
+      },
+    };
+    return file;
+  }
+
+  function of(sessionId: string, path: string): OpenFile {
+    const key = keyOf(sessionId, path);
+    const known = files.get(key) ?? make(sessionId, path);
+    files.set(key, known);
+    return known;
+  }
+
+  const [waiting, setWaiting] = createSignal<Awaited<ReturnType<typeof keptDrafts>>>([]);
+  const restored = keptDrafts().then((drafts) => {
+    for (const { sessionId, path, text, base } of drafts) {
+      of(sessionId, path);
+      files.get(keyOf(sessionId, path))!.restore(text, base);
+    }
+    setWaiting(drafts);
+  });
+  // Its tab is remembered elsewhere and may be lost; unsaved text always gets one. Text of a session
+  // that is gone went with it.
+  createEffect(() => {
+    if (state.lists().state !== "ready" || waiting().length === 0) return;
+    const drafts = waiting();
+    setWaiting([]);
+    for (const { sessionId, path } of drafts) {
+      if (state.sessions().some((s) => s.id === sessionId)) state.openFile(sessionId, path, { behind: true });
+      else forget(sessionId, path);
+    }
+  });
+
+  function forget(sessionId: string, path: string) {
+    const key = keyOf(sessionId, path);
+    files.delete(key);
+    mark(key, false);
+    void dropDraft(key);
+  }
+
+  function forgetSession(sessionId: string) {
+    for (const file of [...files.values()]) if (file.sessionId === sessionId) forget(sessionId, file.path);
+  }
+
+  const flush = async () => void (await Promise.all([...files.values()].map((file) => file.flush())));
+  const onHide = () => void flush();
+  window.addEventListener("pagehide", onHide);
+  onCleanup(() => window.removeEventListener("pagehide", onHide));
+
+  return {
+    of,
+    /** Goes up with each save. */
+    saves,
+    /** Drops what is unsaved in it too. */
+    forget,
+    forgetSession,
+    dirty: (sessionId: string, path: string) => dirtyKeys().has(keyOf(sessionId, path)),
+    /** The paths with unsaved text in one session. */
+    unsaved: (sessionId: string) =>
+      [...dirtyKeys()].flatMap((key) => {
+        const [of, path] = key.split("\n") as [string, string];
+        return of === sessionId ? [path] : [];
+      }),
+    /** Resolves once everything unsaved is kept for the next start. */
+    flush,
+  };
+}

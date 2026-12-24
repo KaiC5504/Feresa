@@ -1,0 +1,202 @@
+//! The files of the folder a session works in, as the owner opens and edits them in a tab.
+
+mod text;
+
+use std::fs;
+use std::io;
+use std::path::{Component, Path, PathBuf};
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use feresa_protocol::{FileContent, FileRead, FolderEntry, FolderListing, RpcError};
+use ignore::WalkBuilder;
+use sha2::{Digest, Sha256};
+
+use self::text::Decoded;
+use crate::router::{bad_request, conflict, internal, not_found};
+
+/// The most rows of one folder; a folder this full is nobody's to read through.
+const MAX_ENTRIES: usize = 5_000;
+/// The most a file may hold to be opened as text, or as a picture.
+const MAX_BYTES: u64 = 10 * 1024 * 1024;
+
+const OUTSIDE: &str = "That file is not in this session's folder.";
+const GONE: &str = "That file is no longer there.";
+
+/// `path` as the session's folder names it, and where it is. It need not exist, but what of it
+/// does must lie in `root` once every link on the way is followed.
+fn place(root: &Path, path: &str) -> Result<(String, PathBuf), RpcError> {
+    let outside = || bad_request(OUTSIDE);
+    let root = dunce::canonicalize(root).map_err(|_| {
+        not_found("This session's folder is missing. It may have been moved or deleted.")
+    })?;
+    let given = Path::new(path);
+    // Only asking Windows about a path on a server sends the owner's sign-in there.
+    let on_server = path.starts_with(r"\\") || path.starts_with("//");
+    let full = if given.is_absolute() && !on_server {
+        given.to_owned()
+    } else {
+        let plain = given.components().all(|part| match part {
+            // A colon names a stream inside a file, or a drive.
+            Component::Normal(name) => !name.to_string_lossy().contains(':'),
+            Component::CurDir => true,
+            _ => false,
+        });
+        if on_server || !plain {
+            return Err(outside());
+        }
+        root.join(given)
+    };
+    let (mut there, mut missing) = (full.as_path(), Vec::new());
+    let there = loop {
+        match dunce::canonicalize(there) {
+            Ok(found) => break found,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                missing.push(there.file_name().ok_or_else(outside)?.to_owned());
+                there = there.parent().ok_or_else(outside)?;
+            }
+            Err(err) => return Err(unreadable(err)),
+        }
+    };
+    let full = missing
+        .iter()
+        .rev()
+        .fold(there, |path, name| path.join(name));
+    let inside = full.strip_prefix(&root).map_err(|_| outside())?;
+    let name = inside.to_str().ok_or_else(outside)?.replace('\\', "/");
+    Ok((name, full))
+}
+
+fn unreadable(err: io::Error) -> RpcError {
+    match err.kind() {
+        io::ErrorKind::NotFound => not_found(GONE),
+        io::ErrorKind::PermissionDenied => {
+            bad_request("The file is protected, or another program holds it.")
+        }
+        _ => bad_request(format!("The file could not be read: {err}.")),
+    }
+}
+
+pub(crate) fn folder(root: &Path, folder: &str) -> Result<FolderListing, RpcError> {
+    let (_, dir) = place(root, folder)?;
+    let kept: Vec<_> = WalkBuilder::new(&dir)
+        .max_depth(Some(1))
+        .hidden(false)
+        .ignore(false)
+        .build()
+        .flatten()
+        .map(|entry| entry.file_name().to_owned())
+        .collect();
+    let kept: std::collections::HashSet<_> = kept.into_iter().collect();
+    let mut entries: Vec<FolderEntry> = fs::read_dir(&dir)
+        .map_err(unreadable)?
+        .flatten()
+        .filter(|entry| entry.file_name() != ".git")
+        .map(|entry| FolderEntry {
+            name: entry.file_name().to_string_lossy().into_owned(),
+            folder: fs::metadata(entry.path()).is_ok_and(|found| found.is_dir()),
+            ignored: !kept.contains(&entry.file_name()),
+        })
+        .collect();
+    entries.sort_by_cached_key(|entry| (!entry.folder, entry.name.to_lowercase()));
+    let more = entries.len().saturating_sub(MAX_ENTRIES);
+    entries.truncate(MAX_ENTRIES);
+    Ok(FolderListing {
+        entries,
+        more: u32::try_from(more).unwrap_or(u32::MAX),
+    })
+}
+
+/// The path of a file that is there, from the session's folder.
+pub(crate) fn named(root: &Path, path: &str) -> Result<String, RpcError> {
+    let (name, full) = place(root, path)?;
+    if !full.is_file() {
+        return Err(not_found("There is no such file in this session's folder."));
+    }
+    Ok(name)
+}
+
+fn version_of(bytes: &[u8]) -> String {
+    let hash = Sha256::digest(bytes);
+    hash.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+pub(crate) fn read(root: &Path, path: &str, known: Option<&str>) -> Result<FileRead, RpcError> {
+    let (_, full) = place(root, path)?;
+    let size = fs::metadata(&full).map_err(unreadable)?;
+    if size.is_dir() {
+        return Err(bad_request("That is a folder."));
+    }
+    if size.len() > MAX_BYTES {
+        let bytes = size.len();
+        return Ok(FileRead {
+            version: format!("{bytes} bytes"),
+            content: FileContent::TooBig { bytes },
+        });
+    }
+    let bytes = fs::read(&full).map_err(unreadable)?;
+    let version = version_of(&bytes);
+    let content = if known == Some(version.as_str()) {
+        FileContent::Same
+    } else if let Some(Decoded { text, .. }) = Decoded::of(&bytes) {
+        FileContent::Text {
+            text: text::plain_ends(&text),
+        }
+    } else if let Some(media_type) = picture(&bytes) {
+        FileContent::Image {
+            media_type: media_type.into(),
+            data_base64: STANDARD.encode(&bytes),
+        }
+    } else {
+        FileContent::Other
+    };
+    Ok(FileRead { version, content })
+}
+
+/// Only the kinds the window can show.
+fn picture(bytes: &[u8]) -> Option<&'static str> {
+    use image::ImageFormat::{Avif, Bmp, Gif, Ico, Jpeg, Png, WebP};
+    let format = image::guess_format(bytes).ok()?;
+    matches!(format, Avif | Bmp | Gif | Ico | Jpeg | Png | WebP).then(|| format.to_mime_type())
+}
+
+/// Writes `text` over the file at `version`, or anew where there is none, and answers the new
+/// version. The file is written in place, so it keeps its permissions and links.
+pub(crate) fn write(
+    root: &Path,
+    path: &str,
+    text: &str,
+    version: Option<&str>,
+) -> Result<String, RpcError> {
+    let (_, full) = place(root, path)?;
+    let before = match fs::read(&full) {
+        Ok(bytes) => Some(bytes),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+        Err(err) => return Err(unreadable(err)),
+    };
+    if before.as_deref().map(version_of).as_deref() != version {
+        return Err(conflict("The file changed since it was opened."));
+    }
+    let bytes = match &before {
+        Some(before) => Decoded::of(before)
+            .ok_or_else(|| bad_request("That file is not text."))?
+            .with(text)
+            .map_err(bad_request)?,
+        None => text.as_bytes().to_vec(),
+    };
+    if let (None, Some(folder)) = (&before, full.parent()) {
+        fs::create_dir_all(folder).map_err(unwritable)?;
+    }
+    fs::write(&full, &bytes).map_err(unwritable)?;
+    Ok(version_of(&bytes))
+}
+
+fn unwritable(err: io::Error) -> RpcError {
+    match err.kind() {
+        io::ErrorKind::PermissionDenied => {
+            bad_request("The file is read-only, or another program holds it.")
+        }
+        io::ErrorKind::StorageFull => bad_request("The drive is full."),
+        _ => internal(err.into()),
+    }
+}

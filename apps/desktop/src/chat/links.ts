@@ -26,15 +26,24 @@ function pathOf(address: string): string | undefined {
   return hostname === "" && /^[a-z]:[\\/]/i.test(path) ? path + decoded(hash) : undefined;
 }
 
+/** Whether `text` is an address or a folder on a server, not a path on one of this computer's drives. */
+export const isElsewhere = (text: string) => ON_A_SERVER.test(text) || SCHEME.test(text);
+
+/** A `file:` address as the path it stands for, if it stands for one here; other text as it is. */
+export const asPath = (text: string) => (FILE.test(text) ? pathOf(text) : text);
+
 /** The HTML file `text` names, as written, for the shell to look for; undefined for anything it must not be asked about. */
 export function namedPage(text: string): string | undefined {
-  const path = FILE.test(text) ? pathOf(text) : text;
-  if (path === undefined || !PAGE.test(path) || ON_A_SERVER.test(path) || SCHEME.test(path)) return undefined;
+  const path = asPath(text);
+  if (path === undefined || !PAGE.test(path) || isElsewhere(path)) return undefined;
   return /[\0-\x1f]/.test(path) ? undefined : path;
 }
 
 /** As `namedPage`, for a link's target, where a space is written `%20`. */
-export const linkedPage = (href: string) => namedPage(FILE.test(href) ? href : decoded(href));
+export const linkedPage = (href: string) => namedPage(linkedFile(href));
+
+/** A link's target as text that may name a file, where a space is written `%20`. */
+export const linkedFile = (href: string) => (FILE.test(href) ? href : decoded(href));
 
 /** Whether a link leads to a file or a server's folder rather than a site, so it is no link until the shell has found it. */
 export const leadsToFile = (href: string) =>

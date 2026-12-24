@@ -18,7 +18,7 @@ type LocalPages = (workdir: string, paths: string[]) => Promise<(string | null)[
 
 const nowhere = (paths: string[]) => paths.map(() => null);
 
-/** Finds the local pages a chat names; without a browser there are none. */
+/** Finds the local pages and the files a chat names. */
 export const LocalPagesContext: Context<LocalPages> = createContext<LocalPages>(async (_, paths) => nowhere(paths));
 
 /** The folder of the chat's session, where its relative paths start. */

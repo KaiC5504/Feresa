@@ -1,0 +1,144 @@
+.tree {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  animation: tree-in 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes tree-in {
+  from {
+    opacity: 0;
+    translate: 0 6px;
+  }
+}
+
+.page-search.tree-find {
+  flex: none;
+  height: 34px;
+  margin-bottom: 8px;
+}
+
+.tree-rows {
+  flex: 1;
+  min-height: 0;
+  margin-right: calc(0px - var(--scroll-w));
+  padding-bottom: 10px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+
+.tree-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  height: 27px;
+  padding: 0 10px 0 calc(6px + var(--depth) * 14px);
+  border-radius: 8px;
+  color: var(--text-2);
+  font-size: 13px;
+  text-align: left;
+}
+
+.tree-row:hover {
+  background: var(--tone);
+}
+
+.tree-row:focus-visible {
+  outline-offset: -2px;
+}
+
+.tree-row-on {
+  background: rgb(255 255 255 / 0.11);
+  color: var(--text);
+}
+
+.tree-row .icon {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  color: var(--text-3);
+}
+
+.tree-fold {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 12px;
+}
+
+.tree-fold > .icon {
+  width: 12px;
+  height: 12px;
+  transition: transform 140ms ease-out;
+}
+
+.tree-row[aria-expanded="true"] .tree-fold > .icon {
+  transform: rotate(90deg);
+}
+
+.tree-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tree-name > small {
+  margin-left: 8px;
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.tree-row-ignored {
+  color: #6d6d6d;
+}
+
+.tree-row-ignored .icon {
+  color: #5a5a5a;
+}
+
+.tree-mark {
+  margin-left: auto;
+  font: 600 11.5px var(--font-code);
+}
+
+.tree-mark-M {
+  color: var(--warn);
+}
+
+.tree-mark-A {
+  color: var(--add);
+}
+
+.tree-dot {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  margin-left: auto;
+  border-radius: var(--r-pill);
+  background: var(--warn);
+}
+
+.tree-more,
+.tree-none {
+  padding: 5px 10px;
+  color: var(--text-3);
+  font-size: 13px;
+}
+
+.tree-more {
+  padding-left: calc(25px + var(--depth) * 14px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tree {
+    animation: none;
+  }
+
+  .tree-fold > .icon {
+    transition: none;
+  }
+}
