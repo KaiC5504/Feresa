@@ -112,6 +112,10 @@ pub struct Pairing {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct Devices {
+    /// This device, as the others know it; absent while the link is closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub id: Option<DeviceId>,
     /// This device's own name.
     pub name: String,
     /// What this device is.
@@ -200,6 +204,24 @@ pub struct MissingProject {
     pub bytes: u64,
     /// Where Feresa suggests putting it.
     pub folder: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct DeviceCheckProjectParams {
+    pub device_id: DeviceId,
+    pub project_id: ProjectId,
+}
+
+/// Whether a session of the project could start on another device.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ProjectCheck {
+    /// Why it cannot at all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub problem: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub missing_project: Option<MissingProject>,
 }
 
 /// What stands between a session and its move.

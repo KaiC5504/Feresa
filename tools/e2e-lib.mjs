@@ -260,6 +260,30 @@ export class Core {
   }
 }
 
+/** Pairs two cores of this PC, each as `{ name, core }` with the name it goes by, and gives each its `other`. */
+export async function pair(pc, laptop) {
+  const ask = (device, method, params = {}) => device.core.request(method, params);
+  const fail = (why) => {
+    throw new Error(why);
+  };
+  for (const device of [pc, laptop]) await ask(device, "device.pair_start");
+  const { addresses } = await ask(laptop, "device.list");
+  if (addresses.some((it) => !it.startsWith("127.0.0.1:"))) fail(`the laptop is on ${addresses.join(", ")}`);
+  await ask(pc, "device.pair_address", { address: addresses[0] });
+  const digits = [];
+  for (const device of [pc, laptop]) {
+    const shown = async () => (await ask(device, "device.list")).pairing?.confirm?.digits;
+    digits.push(await until(`${device.name}'s digits`, 10_000, shown, 100));
+  }
+  if (!/^\d{6}$/.test(digits[0]) || digits[0] !== digits[1]) fail(`the digits are ${digits.join(" and ")}`);
+  for (const device of [pc, laptop]) await ask(device, "device.pair_confirm", { same: true });
+  for (const device of [pc, laptop]) {
+    const online = async () => (await ask(device, "device.list")).devices.find((it) => it.online);
+    device.other = await until(`${device.name} to be connected`, 10_000, online, 100);
+  }
+  if (pc.other.name !== laptop.name || laptop.other.name !== pc.name) fail("a device has the wrong name");
+}
+
 /** The window's own process, once `launch` or an update started it: Chromium's others began after it. */
 export const windowOf = ({ dataDir }) =>
   processes(DESKTOP)
