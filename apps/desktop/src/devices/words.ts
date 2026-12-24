@@ -1,6 +1,11 @@
 import type { AtWork } from "../protocol/AtWork";
 import type { DeviceUpdate } from "../protocol/DeviceUpdate";
+import type { FilesSent } from "../protocol/FilesSent";
+import type { LocalFile } from "../protocol/LocalFile";
+import type { LocalFiles } from "../protocol/LocalFiles";
+import type { LocalFileState } from "../protocol/LocalFileState";
 import type { RunningThing } from "../protocol/RunningThing";
+import { shownSize } from "../picker/listing";
 import type { Going } from "../state/sessions";
 
 const MINUTE = 60_000;
@@ -21,15 +26,16 @@ export function megabytes(bytes: number): number {
   return bytes === 0 ? 0 : Math.max(1, Math.round(bytes / 1_000_000));
 }
 
-function doneFirst({ agents, moves, commands }: AtWork): string {
+function doneFirst({ agents, moves, commands, files }: AtWork): string {
   const counted = [
     [agents, "agent"],
     [moves, "move"],
     [commands, "command"],
+    [files, "transfer"],
   ] as const;
   const parts = counted.flatMap(([n, what]) => (n === 0 ? [] : [`${n} ${what}${n === 1 ? "" : "s"}`]));
   if (parts.length === 0) return "it is idle";
-  return `${parts.join(" and ")} ${agents + moves + commands === 1 ? "is" : "are"} done`;
+  return `${parts.join(" and ")} ${agents + moves + commands + files === 1 ? "is" : "are"} done`;
 }
 
 /** Where a newer version for another device stands. */
@@ -44,6 +50,65 @@ export function updateWords({ built_ms, state }: DeviceUpdate, now = Date.now())
       return `The ${version} is there and goes in once ${doneFirst(state.work)}.`;
     case "failed":
       return `The ${version} could not be sent. ${state.why}`;
+  }
+}
+
+const counted = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
+
+const FILE_STATES: Record<LocalFileState, string> = {
+  new: "Not there yet",
+  newer: "Newer here",
+  older: "Newer there",
+  both: "Changed on both",
+  different: "Different there",
+};
+
+/** How a file stands against the one on the other device, or what sending it does to that one. */
+export const fileWords = ({ state }: LocalFile, ticked: boolean) =>
+  ticked && state !== "new" && state !== "newer" ? "Replaces the one there" : FILE_STATES[state];
+
+/** What would go, and what waits for the owner to decide. */
+export function amountWords(ticked: LocalFile[], others: LocalFile[]): string {
+  const bytes = ticked.reduce((sum, file) => sum + file.bytes, 0);
+  const going = ticked.length === 0 ? [] : [`${counted(ticked.length, "file")}, ${shownSize(bytes)}`];
+  const undecided = others.filter((file) => file.state !== "new" && file.state !== "newer");
+  const kinds = new Set(undecided.map((file) => file.state));
+  if (kinds.size > 1) return [...going, `${undecided.length} differ`].join(" · ");
+  const [kind] = kinds;
+  const open = kind === undefined ? [] : [`${undecided.length} ${FILE_STATES[kind].toLowerCase()}`];
+  return [...going, ...open].join(" · ") || "Nothing ticked";
+}
+
+/** What of a project never goes along. */
+export function staysWords({ folders, left_out }: LocalFiles): string[] {
+  const some = (names: string[]) => {
+    const [shown, more] = [names.slice(0, 4), names.length - 4];
+    if (more > 0) return `${shown.join(", ")} and ${more} more`;
+    return shown.length < 2 ? shown.join("") : `${shown.slice(0, -1).join(", ")} and ${shown.at(-1)}`;
+  };
+  return [
+    ...(folders.length === 0 ? [] : [`${some(folders)} ${folders.length === 1 ? "stays" : "stay"} here.`]),
+    ...(left_out.length === 0 ? [] : [`Never sent: ${some(left_out)}.`]),
+  ];
+}
+
+/** How a batch of files goes or went. */
+export function filesWords({ count, to, state }: FilesSent, device: string, now = Date.now()): string {
+  const all = counted(count, "file");
+  switch (state.type) {
+    case "sending":
+      return `Sending ${all} to ${to}, ${shownSize(state.sent)} of ${shownSize(state.total)}`;
+    case "placing":
+      return `Putting ${all} in place`;
+    case "done": {
+      const when = dayAndTime(state.ended_ms, now);
+      if (state.placed === 0) return `Nothing was put into ${to}, ${when}.`;
+      return `Sent ${state.placed === count ? all : `${state.placed} of ${all}`} to ${to}, ${when}.`;
+    }
+    case "failed":
+      return `The files for ${to} did not go through. ${state.why}`;
+    case "stopped":
+      return `Cancelled. Nothing was changed on ${device}.`;
   }
 }
 

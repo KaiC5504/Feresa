@@ -67,7 +67,7 @@ function show(
   });
   if (rolledBack) Object.assign(conn, { rolledBack: () => true });
   const steps: string[] = [];
-  const work = { agents: sessions.filter((s) => s.status === "running").length, moves: 0, commands: 0, arriving: false };
+  const work = { agents: sessions.filter((s) => s.status === "running").length, moves: 0, commands: 0, files: 0, arriving: false };
   const request = conn.request.bind(conn);
   conn.request = async (method, params) => {
     if (method === "core.at_work") return { ...work } as Awaited<ReturnType<typeof conn.request<typeof method>>>;

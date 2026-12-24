@@ -2,7 +2,10 @@ import { type Accessor, batch, createEffect, createMemo, createSignal, on, onCle
 import type { Connection } from "../client/connection";
 import type { Device } from "../protocol/Device";
 import type { DeviceKind } from "../protocol/DeviceKind";
+import type { DeviceFolders } from "../protocol/DeviceFolders";
 import type { Devices } from "../protocol/Devices";
+import type { DeviceSendFilesParams } from "../protocol/DeviceSendFilesParams";
+import type { LocalFiles } from "../protocol/LocalFiles";
 import type { Move } from "../protocol/Move";
 import type { MoveCheck } from "../protocol/MoveCheck";
 import type { MovePhase } from "../protocol/MovePhase";
@@ -51,6 +54,13 @@ export type DevicesState = {
   /** This device when no id is given. */
   rename(deviceId: string | undefined, name: string): Promise<void>;
   unpair(deviceId: string): Promise<void>;
+  /** What git leaves out of a project here, against the same project there. */
+  localFiles(deviceId: string, projectId: string): Promise<LocalFiles>;
+  /** Resolves once they are on their way; the device's `files` say how it goes. */
+  sendFiles(params: DeviceSendFilesParams): Promise<void>;
+  stopFiles(deviceId: string): Promise<void>;
+  /** A folder of the device, its Downloads when no path is given. */
+  folders(deviceId: string, path?: string): Promise<DeviceFolders>;
   check(sessionId: string, deviceId: string): Promise<MoveCheck>;
   move(params: SessionMoveParams): Promise<void>;
   cancel(sessionId: string): Promise<void>;
@@ -224,6 +234,15 @@ export function createDevices(conn: Connection): DevicesState {
     async unpair(deviceId) {
       await conn.request("device.unpair", { device_id: deviceId });
     },
+    localFiles: (deviceId, projectId) => conn.request("device.local_files", { device_id: deviceId, project_id: projectId }),
+    async sendFiles(params) {
+      await conn.request("device.send_files", params);
+    },
+    async stopFiles(deviceId) {
+      await conn.request("device.stop_files", { device_id: deviceId });
+    },
+    folders: (deviceId, path) =>
+      conn.request("device.folders", path === undefined ? { device_id: deviceId } : { device_id: deviceId, path }),
     check: (sessionId, deviceId) => conn.request("session.move_check", { session_id: sessionId, device_id: deviceId }),
     async move(params) {
       const mark = journal.now();

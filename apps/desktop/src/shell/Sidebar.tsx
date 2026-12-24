@@ -58,9 +58,7 @@ export function Sidebar(props: {
   action?: JSX.Element;
   /** GitHub's icon button under the brand; `selected` while the GitHub page shows. */
   github?: { selected: boolean; onOpen(): void };
-  /** The phone's icon button, after `action`; `selected` while the Phone page shows. */
-  phone?: { selected: boolean; onOpen(): void };
-  /** The devices' icon button at the foot; `selected` while the Devices page shows. */
+  /** The devices' icon button at the foot; `selected` while the Devices page shows, or the Phone page behind it. */
   devices?: { selected: boolean; onOpen(): void };
   /** What a paired device looks like. */
   deviceKind?(deviceId: string): DeviceKind;
@@ -147,7 +145,7 @@ export function Sidebar(props: {
         Feresa
         {props.toggle}
       </div>
-      <Show when={props.github !== undefined || action() !== undefined || props.phone !== undefined}>
+      <Show when={props.github !== undefined || action() !== undefined}>
         <div class="sidebar-strip motion-piece">
           <Show when={props.github}>
             {(github) => (
@@ -163,19 +161,6 @@ export function Sidebar(props: {
             )}
           </Show>
           {action()}
-          <Show when={props.phone}>
-            {(phone) => (
-              <button
-                type="button"
-                aria-label="Phone"
-                title="Phone"
-                aria-current={phone().selected ? "page" : undefined}
-                onClick={() => phone().onOpen()}
-              >
-                <Icon name="phone" />
-              </button>
-            )}
-          </Show>
         </div>
       </Show>
       <div ref={list} class="sidebar-list motion-pieces" data-sort-list="projects">

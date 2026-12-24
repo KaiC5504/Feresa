@@ -257,6 +257,19 @@ const load: Load = {
 
 /** What the start settings of a project can pick from. */
 export const startPicks = {
+  localFiles: {
+    feresa: {
+      files: [
+        { path: ".env", bytes: 1_240, state: "newer" as const, there: "a1" },
+        { path: "apps/desktop/.env.local", bytes: 420, state: "both" as const, there: "b2" },
+        { path: "docs/ui/send-files.html", bytes: 48_200, state: "new" as const },
+        { path: "fixtures/recorded-run.jsonl", bytes: 6_150_000, state: "new" as const },
+      ],
+      folders: ["node_modules", "target"],
+      left_out: ["AuthKey.p8 (a key or certificate)"],
+    },
+    lockbox: { files: [], folders: [], left_out: [], problem: "Laptop does not have this project." },
+  },
   commands: {
     feresa: [
       { name: "efficient", description: "Half the time and usage at the same quality, with hard limits (user)" },

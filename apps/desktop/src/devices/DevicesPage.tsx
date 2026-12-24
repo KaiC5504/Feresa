@@ -20,7 +20,10 @@ import type { DeviceUpdate } from "../protocol/DeviceUpdate";
 import type { Devices } from "../protocol/Devices";
 import type { FoundDevice } from "../protocol/FoundDevice";
 import type { PairConfirm } from "../protocol/PairConfirm";
+import type { PairedPhone } from "../protocol/PairedPhone";
 import type { Pairing } from "../protocol/Pairing";
+import type { Project } from "../protocol/Project";
+import type { PhoneStore } from "../phone/store";
 import { messageOf } from "../state/app";
 import { useNow } from "../state/clock";
 import type { DevicesState } from "../state/devices";
@@ -30,6 +33,7 @@ import { Constellation } from "../ui/Constellation";
 import { Icon } from "../ui/Icon";
 import { StatusMark } from "../ui/StatusMark";
 import { DevicePoint } from "./DevicePoint";
+import { FilesLine, SendFiles } from "./SendFiles";
 import { dayAndTime, minutesLeft, updateWords } from "./words";
 import "./devices.css";
 
@@ -37,14 +41,25 @@ const PROMISE = "Move a session to another device and shut this PC down. The wor
 
 type Step = "none" | "list" | "found" | "code" | "help";
 
-/** The devices sessions can move between, and pairing a new one. */
-export function DevicesPage(props: { state: DevicesState; devices: Devices; onLeave(): void }) {
+/** The devices sessions and files can go to, the iPhones, and pairing a new one. */
+export function DevicesPage(props: {
+  state: DevicesState;
+  devices: Devices;
+  projects: Project[];
+  phone: PhoneStore;
+  /** Whether files of this PC can be picked. */
+  canPick: boolean;
+  onPhone(): void;
+  onLeave(): void;
+}) {
   const [problem, setProblem] = createSignal<string>();
   const [help, setHelp] = createSignal(false);
   const [unpairing, setUnpairing] = createSignal<Device>();
   let page!: HTMLElement;
   let title!: HTMLHeadingElement;
+  const [sendingTo, setSendingTo] = createSignal<string>();
   onMount(() => page.focus({ preventScroll: true }));
+  props.phone.list();
 
   const pairing = () => {
     const now = props.devices.pairing;
@@ -96,7 +111,7 @@ export function DevicesPage(props: { state: DevicesState; devices: Devices; onLe
       case "none":
         return PROMISE;
       case "list":
-        return "Sessions can move between these.";
+        return "Sessions and files can move between these.";
       case "found":
         return pairing()!.found.length > 0
           ? "Pick the device to pair with."
@@ -181,6 +196,7 @@ export function DevicesPage(props: { state: DevicesState; devices: Devices; onLe
                   return (
                     <Show when={device()}>
                       {(d) => (
+                        <>
                         <DeviceRow
                           name={d().name}
                           kind={d().kind}
@@ -189,12 +205,24 @@ export function DevicesPage(props: { state: DevicesState; devices: Devices; onLe
                           update={d().update}
                           onRename={(name) => props.state.rename(id, name)}
                           onUnpair={() => setUnpairing(d())}
+                          sending={{
+                            open: sendingTo() === id,
+                            onToggle: () => setSendingTo((now) => (now === id ? undefined : id)),
+                          }}
                         />
+                        <Show when={d().files}>
+                          {(files) => <FilesLine files={files()} device={d()} state={props.state} />}
+                        </Show>
+                        <Show when={sendingTo() === id && d().online}>
+                          <SendFiles device={d()} projects={props.projects} state={props.state} canPick={props.canPick} />
+                        </Show>
+                        </>
                       )}
                     </Show>
                   );
                 }}
               </For>
+              <PhoneRows store={props.phone} onOpen={() => props.onPhone()} />
             </DeviceCard>
             <div class="devices-end">
               <Trouble />
@@ -247,7 +275,7 @@ export function DevicesPage(props: { state: DevicesState; devices: Devices; onLe
         {(device) => (
           <ConfirmDialog
             title={`Unpair ${device.name}?`}
-            body="Sessions can no longer move between it and this PC. The ones already moved stay where they are."
+            body="Sessions and files can no longer move between it and this PC. The ones already moved stay where they are."
             action="Unpair"
             onConfirm={() => props.state.unpair(device.id)}
             onClose={() => setUnpairing()}
@@ -301,6 +329,60 @@ function UpdateLine(props: { update: DeviceUpdate }) {
   );
 }
 
+const NEARBY: Partial<Record<PairedPhone["link"], string>> = {
+  same_network: " · same network",
+  internet: " · over the internet",
+  relay: " · through a relay",
+};
+
+/** The iPhones that read and answer this PC's agents, or the way to pair the first. */
+function PhoneRows(props: { store: PhoneStore; onOpen(): void }) {
+  const now = useNow();
+  const phones = () => props.store.status()?.phones ?? [];
+  const on = (phone: PairedPhone) => phone.link !== "away" && !props.store.away();
+  const more = (phone: PairedPhone) => {
+    if (on(phone)) return NEARBY[phone.link] ?? "";
+    return phone.last_seen_ms === undefined ? "" : ` · last seen ${dayAndTime(phone.last_seen_ms, now())}`;
+  };
+  const Row = (row: { name: string; off?: boolean; sub: JSX.Element; action: string }) => (
+    <div class="device-row" data-off={row.off ? "" : undefined}>
+      <Icon name="phone" />
+      <div class="device-who">
+        <span class="device-name" data-truncate>
+          {row.name}
+        </span>
+        <span class="device-sub">{row.sub}</span>
+      </div>
+      <div class="device-acts">
+        <Button kind="ghost" size="sm" label={`${row.action} ${row.name}`} onClick={() => props.onOpen()}>
+          {row.action}
+        </Button>
+      </div>
+    </div>
+  );
+  return (
+    <Show
+      when={phones().length > 0}
+      fallback={<Row name="iPhone" off sub={<span>Reads and answers your agents</span>} action="Set up" />}
+    >
+      <For each={phones().map((phone) => phone.id)}>
+        {(id) => (
+          <Show when={phones().find((phone) => phone.id === id)}>
+            {(phone) => (
+              <Row
+                name={phone().name}
+                off={!on(phone())}
+                sub={<DevicePoint on={on(phone())} more={more(phone())} />}
+                action="Open"
+              />
+            )}
+          </Show>
+        )}
+      </For>
+    </Show>
+  );
+}
+
 function DeviceRow(props: {
   name: string;
   kind: DeviceKind;
@@ -310,6 +392,7 @@ function DeviceRow(props: {
   onRename(name: string): Promise<void>;
   /** This device has none: it is paired with nobody but itself. */
   onUnpair?(): void;
+  sending?: { open: boolean; onToggle(): void };
 }) {
   const [name, setName] = createSignal<string>();
   const [problem, setProblem] = createSignal<string>();
@@ -347,6 +430,20 @@ function DeviceRow(props: {
               <Show when={props.update}>{(update) => <UpdateLine update={update()} />}</Show>
             </div>
             <div class="device-acts">
+              <Show when={props.sending}>
+                {(sending) => (
+                  <button
+                    type="button"
+                    class="btn btn-ghost btn-sm"
+                    aria-label={sending().open && props.on ? `Close the files for ${props.name}` : `Send files to ${props.name}`}
+                    aria-expanded={sending().open && props.on}
+                    disabled={!props.on}
+                    onClick={() => sending().onToggle()}
+                  >
+                    {sending().open && props.on ? "Close" : "Send files"}
+                  </button>
+                )}
+              </Show>
               <button
                 ref={renameButton}
                 type="button"

@@ -352,11 +352,12 @@ export function App(props: {
       leavePage();
       state.showPhone();
     });
-  const toggleDevices = () =>
+  const showDevices = () =>
     batch(() => {
       state.showPhone(false);
-      setPage((open) => (open === "devices" ? undefined : "devices"));
+      setPage("devices");
     });
+  const toggleDevices = () => (page() === "devices" ? leavePage() : showDevices());
   const addProject = async (path: string) => {
     await state.addProject(path);
     leavePage();
@@ -834,8 +835,7 @@ export function App(props: {
             unread={state.unreadSessions()}
             toggle={<PanelToggle panel="sidebar" hidden={sidebarHidden()} onToggle={toggleSidebar} ref={sidebarButton} />}
             github={{ selected: state.github() !== undefined && page() === undefined, onOpen: showGithub }}
-            phone={{ selected: state.phone(), onOpen: showPhone }}
-            devices={{ selected: page() === "devices", onOpen: toggleDevices }}
+            devices={{ selected: page() === "devices" || state.phone(), onOpen: toggleDevices }}
             deviceKind={devices.kindOf}
             onSelect={showSession}
             onNewSession={openStart}
@@ -938,7 +938,7 @@ export function App(props: {
               <Switch>
                 {/* Before the lists: it needs none of them. */}
                 <Match when={state.phone()}>
-                  <PhonePage store={phoneStore} />
+                  <PhonePage store={phoneStore} onBack={showDevices} />
                 </Match>
                 <Match when={state.lists().state === "loading"}>
                   <LoadingState />
@@ -963,7 +963,17 @@ export function App(props: {
                       </Show>
                     }
                   >
-                    {(list) => <DevicesPage state={devices} devices={list()} onLeave={leavePage} />}
+                    {(list) => (
+                      <DevicesPage
+                        state={devices}
+                        devices={list()}
+                        projects={state.listedProjects()}
+                        phone={phoneStore}
+                        canPick={props.disk !== undefined}
+                        onPhone={showPhone}
+                        onLeave={leavePage}
+                      />
+                    )}
                   </Show>
                 </Match>
                 <Match when={startTarget()} keyed>

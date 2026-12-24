@@ -12,6 +12,24 @@
   padding: 8px 50px 40px;
 }
 
+.phone-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  margin: 0 0 8px -8px;
+  padding: 0 10px 0 6px;
+  border-radius: var(--r-pill);
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.phone-back:hover {
+  background: var(--tone);
+  color: var(--text);
+}
+
 .phone-title {
   font: 600 var(--fs-title) / 1.2 var(--font-title);
   letter-spacing: -0.02em;
