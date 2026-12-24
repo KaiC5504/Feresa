@@ -29,6 +29,7 @@ use super::link::read_frame;
 use super::log;
 use super::out::{Behind, Out};
 use super::pages::{self, Opened};
+use super::starts::{self, Starting};
 use super::{CLOSE_TRY_AGAIN, Client, GATHER, Heard, are_short, close, is_short, link, pc_name};
 use crate::Core;
 use crate::events::OUTBOUND_QUEUE;
@@ -331,6 +332,26 @@ impl Talk {
                 let sent = acts::send(&self.core, held, send_id, thread_id, text, &pictures);
                 self.work(id, sent);
             }
+            Request::Start {
+                send_id,
+                session,
+                text,
+                pictures,
+            } => match self.pictures.of_message(&send_id, &text, &pictures) {
+                Ok(images) => {
+                    let starting = Starting {
+                        send_id,
+                        session: *session,
+                        text,
+                        images,
+                    };
+                    let conn = &self.client.conn;
+                    let started = starts::start(&self.core, conn, &self.phone, starting);
+                    self.work
+                        .push(Box::pin(async move { Done::Reply(id, started.await) }));
+                }
+                Err(err) => self.reply(id, refused(err))?,
+            },
             // Kept from passing far-away lines on, whatever the phone thinks of the way it takes.
             Request::Log { .. } if link::link_of(&self.conn) != PhoneLink::SameNetwork => {
                 self.fail(id, Failure::Unavailable, "Only on this PC's own network.")?;
@@ -737,7 +758,18 @@ fn is_brief(request: &Request) -> bool {
             )
         }
         Request::Log { lines } => log::is_brief(lines),
-        Request::WatchHome {} | Request::Unpair {} => true,
+        Request::Issues { project_id, query } => are_short([project_id, query]),
+        Request::Start { session, .. } => {
+            let issue = session.issue.iter();
+            let picks = [&session.model, &session.effort, &session.mode];
+            are_short(
+                [&session.session_id, &session.thread_id, &session.project_id]
+                    .into_iter()
+                    .chain(picks.into_iter().flatten())
+                    .chain(issue.flat_map(|issue| [&issue.title, &issue.url])),
+            )
+        }
+        Request::WatchHome {} | Request::StartOptions {} | Request::Unpair {} => true,
     }
 }
 

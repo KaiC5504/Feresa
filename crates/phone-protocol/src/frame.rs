@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::{
     About, Answer, Answered, AppInfo, ChangedFile, ChatPage, Diff, HomeSession, LogLine, Mark,
-    PushSetup, Row,
+    NewSession, OpenIssue, PushSetup, Row, StartOptions,
 };
 
 /// The most one frame may hold.
@@ -61,6 +61,24 @@ pub enum Request {
     Send {
         send_id: String,
         thread_id: String,
+        text: String,
+        #[serde(default)]
+        pictures: Vec<SentPicture>,
+    },
+    /// Answers `StartOptions`.
+    StartOptions {},
+    /// The project's open issues that match, at most a page of them; answers `Issues`.
+    Issues {
+        project_id: String,
+        /// Free text; may be empty.
+        query: String,
+    },
+    /// Makes a session and sends its first message; answers `Sent` once the message is in the
+    /// chat. When it fails the session it made goes again. The same `send_id`, a UUID, again is
+    /// the same session.
+    Start {
+        send_id: String,
+        session: Box<NewSession>,
         text: String,
         #[serde(default)]
         pictures: Vec<SentPicture>,
@@ -140,6 +158,10 @@ pub enum Reply {
     Answered(Answered),
     /// The message is in the chat, as the item with its `send_id`.
     Sent {},
+    StartOptions(StartOptions),
+    Issues {
+        issues: Vec<OpenIssue>,
+    },
     Changes {
         files: Vec<ChangedFile>,
     },

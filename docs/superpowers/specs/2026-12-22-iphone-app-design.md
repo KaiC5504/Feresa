@@ -54,7 +54,7 @@ The permission is a card at the end of the chat with Deny, Allow once and, when 
 
 ### New session: own page [owner]
 
-+ on Home opens a full page like the PC's start page: the projects as chips on top, room for a long message, then model, mode, Worktree and Send above the keyboard. They start on the last picks (never Plan, as on the PC). Send opens the new chat at once; what was typed is kept when the page is left. The sample's Issue chip, starting from a GitHub issue, comes with stage 3.
++ on Home opens a full page like the PC's start page: the projects as chips on top, room for a long message, then model, mode, Worktree and Send above the keyboard. They start on the last picks (never Plan, as on the PC). Send opens the new chat at once; what was typed is kept when the page is left.
 
 ### In a chat: behind the title [owner]
 
@@ -228,7 +228,7 @@ Each stage but the trial is a pull request with fresh reviewers, then staged for
 
 **1. Link, pairing, Home, the live card and notifications.** Includes question and plan pages, a chat that can be read but not yet replied to, so every tap leads somewhere, the PC's Phone page and staying awake.
 **2. The full chat.** Reply, stop, Retry, Send now, photos, the title sheet, saved chats.
-**3. New session and messages that wait for the PC.**
+**3. New session and messages that wait for the PC.** Built; §16 of the decisions says what stands.
 **4. TestFlight**, so updates arrive without the Mac. It needs a release workflow, which waits for the owner's OK.
 
 ## 7. Checking it

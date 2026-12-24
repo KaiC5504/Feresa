@@ -6,11 +6,9 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{OnAnswer, Pc, TestPhone, soon, until};
+use common::{OnAnswer, Pc, TestPhone, soon, until, you};
 use feresa_phone::{NewPicture, Phone, PhoneError, TakenBack, new_key};
-use feresa_phone_protocol::{
-    About, Event, MOST_PICTURE_BYTES, PICTURE_PART, Request, Row, RowBody,
-};
+use feresa_phone_protocol::{About, Event, MOST_PICTURE_BYTES, PICTURE_PART, Request};
 use tempfile::tempdir;
 
 fn picture(size: usize) -> NewPicture {
@@ -46,21 +44,6 @@ fn sends(pc: &Pc) -> usize {
     pc.count(|request| matches!(request, Request::Send { .. }))
 }
 
-fn shown(send_id: &str, text: &str) -> Row {
-    Row {
-        id: send_id.into(),
-        at_ms: 1,
-        title: text.into(),
-        body: RowBody::You {
-            text: text.into(),
-            pictures: 0,
-            picture_ids: Vec::new(),
-            files: Vec::new(),
-            queued: false,
-        },
-    }
-}
-
 #[tokio::test]
 async fn a_message_waits_in_the_chat_until_the_page_shows_it() {
     let (dir, pc) = (tempdir().unwrap(), Pc::new().await);
@@ -73,7 +56,7 @@ async fn a_message_waits_in_the_chat_until_the_page_shows_it() {
     pc.tell(Event::Rows {
         thread_id: "chat".into(),
         after: Some("b".into()),
-        rows: vec![shown(&send_id, "hello")],
+        rows: vec![you(&send_id, "hello")],
     });
     until("the page shows it", || waiting(&phone).is_empty()).await;
     assert_eq!(phone.row_texts("chat").len(), 3);
@@ -94,7 +77,7 @@ async fn the_next_message_goes_once_the_page_shows_the_first() {
     pc.tell(Event::Rows {
         thread_id: "chat".into(),
         after: Some("b".into()),
-        rows: vec![shown(&send_id, "first")],
+        rows: vec![you(&send_id, "first")],
     });
     until("the second went too", || texts(&pc) == ["second"]).await;
     assert_eq!(pc.said().connections, 1);
@@ -176,6 +159,7 @@ async fn a_refused_message_is_told_and_can_be_taken_back() {
     let back = TakenBack {
         text: "no".into(),
         pictures: vec![picture(9)],
+        picks: None,
     };
     assert_eq!(phone.take_back(kept[0].send_id.clone()), Some(back));
     assert_eq!(phone.take_back(kept[0].send_id.clone()), None);
@@ -210,6 +194,71 @@ async fn a_message_a_day_old_is_not_sent_any_more() {
     .await;
     send(&phone, "new", 10_000).await.unwrap();
     assert_eq!(texts(&pc), ["new"]);
+}
+
+/// A phone whose PC went away after they had met.
+async fn left_alone(dir: &std::path::Path, key: &[u8]) -> (TestPhone, Pc) {
+    let pc = Pc::new().await;
+    let phone = TestPhone::connected(dir, key, &pc).await;
+    soon(pc.endpoint.close()).await;
+    until("the PC is gone", || !phone.is_connected()).await;
+    (phone, pc)
+}
+
+#[tokio::test]
+async fn messages_left_while_the_pc_is_away_can_be_changed_and_go_once_it_is_back() {
+    let (dir, key) = (tempdir().unwrap(), new_key());
+    let (phone, pc) = left_alone(dir.path(), &key).await;
+    for text in ["one", "two", "three"] {
+        assert_eq!(send(&phone, text, 1).await, Err(PhoneError::OutOfReach));
+    }
+    let left = phone.home().waiting;
+    let told: Vec<_> = left
+        .iter()
+        .map(|message| (&*message.title, &*message.project, message.can_change))
+        .collect();
+    assert_eq!(told, [("one", "Feresa", true); 3]);
+    let back = phone.take_back(left[1].send_id.clone()).unwrap();
+    assert_eq!((&*back.text, back.picks), ("two", None));
+    drop(phone);
+
+    // Left for days, and never tried, so it still says what the owner wants.
+    let phone = TestPhone::new(dir.path(), &key);
+    phone.sleep_for(Duration::from_secs(3 * 24 * 60 * 60));
+    assert_eq!(phone.home().waiting.len(), 2);
+    let pc = pc.again().await;
+    // The day counts from here on, not from when they were written.
+    pc.said().on_send = OnAnswer::DecideThenBreak;
+    assert!(soon(phone.deliver(15_000)).await, "they still wait");
+    assert_eq!(texts(&pc), ["one", "three"]);
+    assert_eq!(sends(&pc), 3);
+    assert!(phone.home().waiting.is_empty());
+    until("the connection is let go", || pc.said().open_now == 0).await;
+    let connections = pc.said().connections;
+    assert!(soon(phone.deliver(15_000)).await);
+    assert_eq!(
+        pc.said().connections,
+        connections,
+        "nothing was left to send"
+    );
+}
+
+#[tokio::test]
+async fn a_message_the_pc_may_have_cannot_be_taken_back() {
+    let (dir, pc, key) = (tempdir().unwrap(), Pc::new().await, new_key());
+    let phone = TestPhone::connected(dir.path(), &key, &pc).await;
+    pc.said().on_send = OnAnswer::Nothing;
+    assert_eq!(send(&phone, "one", 300).await, Err(PhoneError::OutOfReach));
+    until("it is on its way", || sends(&pc) == 1).await;
+    soon(pc.endpoint.close()).await;
+    until("the PC is gone", || !phone.is_connected()).await;
+    let left = phone.home().waiting;
+    assert!(!left[0].can_change);
+    assert_eq!(phone.take_back(left[0].send_id.clone()), None);
+    assert!(!soon(phone.deliver(300)).await, "it cannot have gone");
+    drop(phone);
+    let phone = TestPhone::new(dir.path(), &key);
+    assert!(!phone.home().waiting[0].can_change);
 }
 
 #[tokio::test]

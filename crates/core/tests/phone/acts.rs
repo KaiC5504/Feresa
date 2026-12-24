@@ -92,7 +92,7 @@ impl Desk {
     }
 }
 
-async fn library(lab: &mut Lab) -> (Arc<Phone>, tempfile::TempDir) {
+pub async fn library(lab: &mut Lab) -> (Arc<Phone>, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let surroundings = Surroundings {
         local: true,

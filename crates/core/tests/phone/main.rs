@@ -11,6 +11,7 @@ mod library;
 mod logs;
 mod pulls;
 mod pushes;
+mod starts;
 mod strangers;
 #[expect(
     clippy::disallowed_methods,

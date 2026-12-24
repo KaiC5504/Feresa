@@ -4,9 +4,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use feresa_phone_protocol::{
     About, Ask, AskKind, AskState, ChangedFile, ChatLink, ChatPage, Choice, ContextUse, Diff,
-    DiffLine, FileChange, Group, HomeSession, Hunk, Limit, LineKind, Mark, ModelChoice, PcCard,
-    PcCardKind, PlanState, PlanStep, Prompt, PromptOption, PullMark, PullState, Row, RowBody,
-    RunningTask, Step, StepState, TaskKind,
+    DiffLine, FileChange, Group, HomeSession, Hunk, Limit, LineKind, Mark, ModelChoice, OpenIssue,
+    PcCard, PcCardKind, PlanState, PlanStep, Prompt, PromptOption, PullMark, PullState, Row,
+    RowBody, RunningTask, StartOptions, StartProject, Step, StepState, TaskKind,
     card::{self, Card},
 };
 
@@ -24,6 +24,8 @@ pub struct Demo {
     pub files: Vec<ChangedFile>,
     pub diff: Diff,
     pub waiting: Vec<WaitingMessage>,
+    pub start: StartOptions,
+    pub issues: Vec<OpenIssue>,
 }
 
 /// `needs_you`, `working`, `quiet`, `away`, `chat`, `question`, `plan`, `unsent` or `cards`; anything else is
@@ -75,13 +77,23 @@ pub fn demo(scene: String) -> Demo {
             page(Mark::NeedsYou, rows)
         }
     };
+    let left = match scene.as_str() {
+        "away" => vec![waiting_message(
+            "left",
+            "When that is done, also write a line for the changelog.",
+            now - 12 * MINUTE,
+        )],
+        _ => Vec::new(),
+    };
     let mut chat = chat;
     chat.about = Some(about(now, chat.mark));
     Demo {
         files: files(),
         diff: diff(),
+        start: start(now),
+        issues: issues(),
         waiting: if scene == "unsent" {
-            unsent()
+            unsent(now)
         } else {
             Vec::new()
         },
@@ -92,6 +104,7 @@ pub fn demo(scene: String) -> Demo {
             pc_name: "Studio".into(),
             seen_ms: Some(seen_ms),
             current: matches!(link, LinkState::Connected { .. }),
+            waiting: left,
         },
         chat,
     }
@@ -553,20 +566,77 @@ fn diff() -> Diff {
     }
 }
 
-fn unsent() -> Vec<WaitingMessage> {
-    let message = |id: &str, text: &str, refused: Option<&str>| WaitingMessage {
+fn waiting_message(id: &str, text: &str, at_ms: i64) -> WaitingMessage {
+    WaitingMessage {
         send_id: id.into(),
+        thread_id: "demo-queue-chat".into(),
+        title: QUEUE.0.into(),
+        project: QUEUE.1.into(),
         text: text.into(),
         pictures: 0,
-        refused: refused.map(Into::into),
+        at_ms,
+        starts: false,
+        can_change: true,
+        refused: None,
+    }
+}
+
+fn unsent(now: i64) -> Vec<WaitingMessage> {
+    vec![
+        WaitingMessage {
+            refused: Some("The disk of your PC is full.".into()),
+            ..waiting_message("refused", "Add a line to the readme too", now - MINUTE)
+        },
+        WaitingMessage {
+            can_change: false,
+            ..waiting_message("sending", "And keep the red mark small", now)
+        },
+    ]
+}
+
+fn start(now: i64) -> StartOptions {
+    let project = |id: &str, name: &str, has_issues| StartProject {
+        id: id.into(),
+        name: name.into(),
+        is_git: true,
+        has_issues,
+    };
+    let about = about(now, Mark::Idle);
+    StartOptions {
+        projects: vec![
+            project("lighthouse", "Lighthouse", true),
+            project("harbor", "Harbor", true),
+            project("notes", "Notes", false),
+        ],
+        model: about.model,
+        effort: about.effort,
+        mode: about.mode,
+        models: about.models,
+        modes: about.modes,
+    }
+}
+
+fn issues() -> Vec<OpenIssue> {
+    let issue = |number: u32, title: &str, labels: &[&str], has_session| {
+        let url = format!("https://example.com/lighthouse/issues/{number}");
+        OpenIssue {
+            number,
+            title: title.into(),
+            labels: labels.iter().map(|label| (*label).into()).collect(),
+            has_session,
+            message: format!("Work on issue #{number}: {title}\n{url}"),
+            url,
+        }
     };
     vec![
-        message(
-            "refused",
-            "Add a line to the readme too",
-            Some("The disk of your PC is full."),
+        issue(
+            48,
+            "The upload list jumps when a file is added",
+            &["bug"],
+            false,
         ),
-        message("sending", "And keep the red mark small", None),
+        issue(45, "Retry uploads that failed", &["enhancement"], true),
+        issue(41, "Say how much of a large file has gone up", &[], false),
     ]
 }
 

@@ -1,9 +1,11 @@
-//! The iPhones paired with this PC and what became of the answers they sent. Their keys are in
+//! The iPhones paired with this PC and what became of the answers and sessions they sent. Their keys are in
 //! `phone.keys`, never here.
 
 use anyhow::Context;
-use feresa_phone_protocol::{Answered, AppInfo, PushSetup};
+use feresa_phone_protocol::{AppInfo, PushSetup};
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 const KEEP_SENDS_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 
@@ -92,18 +94,23 @@ pub fn keep_plan(db: &Connection, id: &str, json: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// What the answer kept under `id`, a phone's id and the answer's own with `/` between, came to.
-pub fn sent(db: &Connection, id: &str) -> anyhow::Result<Option<Answered>> {
+/// What was kept under `id`: a phone's id and the one of what it sent, with `/` between.
+pub fn sent<T: DeserializeOwned>(db: &Connection, id: &str) -> anyhow::Result<Option<T>> {
     let json: Option<String> = db
         .prepare_cached("SELECT result_json FROM phone_sends WHERE id = ?1")?
         .query_row([id], |row| row.get(0))
         .optional()?;
-    json.map(|json| serde_json::from_str(&json).context("reading a kept answer"))
+    json.map(|json| serde_json::from_str(&json).context("reading a kept result"))
         .transpose()
 }
 
 /// Keeps a result, and lets go of those older than 30 days.
-pub fn keep_sent(db: &Connection, id: &str, result: &Answered, now_ms: i64) -> anyhow::Result<()> {
+pub fn keep_sent(
+    db: &Connection,
+    id: &str,
+    result: &impl Serialize,
+    now_ms: i64,
+) -> anyhow::Result<()> {
     db.execute(
         "INSERT OR REPLACE INTO phone_sends (id, result_json, at_ms) VALUES (?1, ?2, ?3)",
         params![id, serde_json::to_string(result)?, now_ms],
@@ -117,7 +124,7 @@ pub fn keep_sent(db: &Connection, id: &str, result: &Answered, now_ms: i64) -> a
 
 #[cfg(test)]
 mod tests {
-    use feresa_phone_protocol::{AppleService, AskState};
+    use feresa_phone_protocol::{Answered, AppleService, AskState};
 
     use super::*;
     use crate::store::migrations::migrate;
@@ -157,12 +164,12 @@ mod tests {
         keep_sent(&db, "one/b", &result, KEEP_SENDS_MS).unwrap();
         assert_eq!(sent(&db, "one/a").unwrap(), Some(result.clone()));
         keep_sent(&db, "oneother/c", &result, KEEP_SENDS_MS + 1).unwrap();
-        assert_eq!(sent(&db, "one/a").unwrap(), None);
+        assert_eq!(sent::<Answered>(&db, "one/a").unwrap(), None);
         remove(&mut db, "one").unwrap();
         keep_plan(&db, "one", "late").unwrap();
         assert_eq!(plan(&db, "one").unwrap(), None);
         assert!(list(&db).unwrap().is_empty());
-        assert_eq!(sent(&db, "one/b").unwrap(), None);
+        assert_eq!(sent::<Answered>(&db, "one/b").unwrap(), None);
         assert_eq!(sent(&db, "oneother/c").unwrap(), Some(result));
     }
 }

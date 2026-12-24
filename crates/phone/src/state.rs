@@ -82,6 +82,8 @@ pub struct State {
     /// Counts pairings, so that work begun for one never touches the next.
     pub epoch: u64,
     pub link_state: LinkState,
+    /// When the last connection was made.
+    pub linked_ms: i64,
     pub link: Option<Arc<Link>>,
     pub news: News,
     pub unsaved: Unsaved,
@@ -197,6 +199,19 @@ impl Shared {
             .map(|chat| chat.page.clone());
         held.flatten()
             .or_else(|| saved::load_chat(&self.dir, thread_id))
+            .or_else(|| self.lock().page_to_start(thread_id))
+    }
+
+    /// The title and project of a chat, as far as they are known.
+    pub fn chat_names(&self, thread_id: &str) -> (String, String) {
+        if let Some(page) = self.saved_chat(thread_id) {
+            return (page.title, page.project);
+        }
+        let state = self.lock();
+        let session = state.home.iter().find(|one| one.thread_id == thread_id);
+        session
+            .map(|one| (one.title.clone(), one.project.clone()))
+            .unwrap_or_default()
     }
 }
 
@@ -217,6 +232,7 @@ impl State {
     fn new(saved: Saved, log: Log, now_ms: i64) -> Self {
         let paired = saved.pairing.is_some();
         let mut state = Self {
+            linked_ms: now_ms,
             link_state: match paired {
                 true => LinkState::Connecting,
                 false => LinkState::Unpaired,
@@ -320,6 +336,7 @@ impl State {
                 .unwrap_or_default(),
             seen_ms: self.seen(now_ms),
             current: self.is_current(),
+            waiting: self.all_waiting(),
         }
     }
 
@@ -483,7 +500,16 @@ impl State {
             };
             link.ask(request, What::Push(push.version));
         }
+        let to_start: Vec<String> = self
+            .chats
+            .keys()
+            .filter(|thread_id| self.is_to_start(thread_id))
+            .cloned()
+            .collect();
         for (thread_id, chat) in &mut self.chats {
+            if to_start.contains(thread_id) {
+                continue;
+            }
             // The PC counts a chat it sends as read, and with the app away nobody reads it.
             let looked_at = self.front || chat.waiters.iter().any(|waiter| !waiter.is_closed());
             if looked_at && ready(chat.due) {

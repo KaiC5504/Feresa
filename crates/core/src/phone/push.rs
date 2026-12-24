@@ -29,6 +29,8 @@ const SIGNED_FOR_S: i64 = 40 * 60;
 const TIMEOUT: Duration = Duration::from_secs(20);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const PING: Duration = Duration::from_secs(5);
+/// A phone that was off for this long is woken all the same.
+const WAKE_FOR_S: i64 = 24 * 60 * 60;
 const EXPIRED: &str = "ExpiredProviderToken";
 /// How much of an ask a notification carries, which leaves room for its ids in `MAX_BODY`.
 const NOTE_CHARS: usize = 500;
@@ -53,11 +55,19 @@ struct Signed {
 
 /// Ready for Apple: its headers, and a body in which all chat text is scrambled.
 pub struct Push {
-    for_card: bool,
+    kind: Kind,
     priority: u8,
     collapse_id: Option<String>,
     expires_s: Option<i64>,
     pub(super) body: Vec<u8>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Card,
+    Banner,
+    /// Shows nothing: iOS runs the app for a moment.
+    Wake,
 }
 
 /// How a push calls for the owner.
@@ -165,9 +175,10 @@ impl Apple {
             AppleService::Test => "https://api.sandbox.push.apple.com",
             AppleService::Live => "https://api.push.apple.com",
         });
-        let (kind, suffix) = match push.for_card {
-            true => ("liveactivity", ".push-type.liveactivity"),
-            false => ("alert", ""),
+        let (kind, suffix) = match push.kind {
+            Kind::Card => ("liveactivity", ".push-type.liveactivity"),
+            Kind::Banner => ("alert", ""),
+            Kind::Wake => ("background", ""),
         };
         let mut request = self
             .client
@@ -431,9 +442,22 @@ impl Push {
         Push::for_banner("test".to_owned(), &body)
     }
 
+    /// Lets the app send what the owner left on the phone while this PC was away.
+    pub fn wake(now_ms: i64) -> Push {
+        let body = json!({ "aps": { "content-available": 1 } });
+        Push {
+            kind: Kind::Wake,
+            // Apple refuses any other for a push that shows nothing.
+            priority: 5,
+            collapse_id: Some("wake".to_owned()),
+            expires_s: Some(now_ms / 1000 + WAKE_FOR_S),
+            body: body.to_string().into_bytes(),
+        }
+    }
+
     fn for_banner(collapse_id: String, body: &Value) -> Push {
         Push {
-            for_card: false,
+            kind: Kind::Banner,
             priority: 10,
             collapse_id: Some(collapse_id),
             expires_s: None,
@@ -443,7 +467,7 @@ impl Push {
 
     fn for_card(priority: u8, aps: Value) -> Push {
         Push {
-            for_card: true,
+            kind: Kind::Card,
             priority,
             collapse_id: None,
             expires_s: None,

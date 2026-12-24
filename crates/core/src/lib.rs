@@ -407,7 +407,7 @@ impl RunningCore {
             async move { Devices::close(&core).await }
         });
         // Before the chats are saved: a phone's request could load one again after that.
-        let (server, ()) = tokio::join!(server, core.phones.stop());
+        let (server, ()) = tokio::join!(server, core.phones.stop(core.config.phone_waits.making));
         if let Err(err) = server {
             tracing::error!("the server task failed: {err}");
         }

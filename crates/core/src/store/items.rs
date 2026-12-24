@@ -99,6 +99,12 @@ pub fn holding(db: &Connection, session_id: &SessionId) -> anyhow::Result<Vec<Th
     Ok(ids)
 }
 
+pub fn has(db: &Connection, thread_id: &ThreadId, item_id: &ItemId) -> anyhow::Result<bool> {
+    let mut statement =
+        db.prepare_cached("SELECT 1 FROM items WHERE thread_id = ?1 AND item_id = ?2")?;
+    Ok(statement.exists([&thread_id.0, &item_id.0])?)
+}
+
 /// The chat's last `count` stored items, in order.
 pub fn last(db: &Connection, thread_id: &ThreadId, count: u32) -> anyhow::Result<Vec<Item>> {
     let mut statement = db

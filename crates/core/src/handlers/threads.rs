@@ -1,6 +1,6 @@
 use feresa_protocol::{
-    AgentKind, Empty, RpcError, Thread, ThreadCreateParams, ThreadGetParams, ThreadListParams,
-    ThreadMarkReadParams, ThreadRenameParams,
+    AgentKind, Empty, RpcError, Thread, ThreadCreateParams, ThreadGetParams, ThreadId,
+    ThreadListParams, ThreadMarkReadParams, ThreadRenameParams,
 };
 
 use super::title;
@@ -9,7 +9,7 @@ use crate::prefs;
 use crate::router::{Ctx, internal, not_found};
 use crate::session_work::not_here;
 use crate::store::threads as store;
-use crate::store::{items, sessions};
+use crate::store::{items, new_id, sessions};
 
 pub(super) async fn list(ctx: Ctx, params: ThreadListParams) -> Result<Vec<Thread>, RpcError> {
     ctx.core
@@ -33,12 +33,21 @@ pub(super) async fn create(ctx: Ctx, params: ThreadCreateParams) -> Result<Threa
 }
 
 pub(crate) async fn make(core: &Core, params: ThreadCreateParams) -> Result<Thread, RpcError> {
+    make_as(core, ThreadId(new_id()), params).await
+}
+
+/// `make` under an id made elsewhere.
+pub(crate) async fn make_as(
+    core: &Core,
+    id: ThreadId,
+    params: ThreadCreateParams,
+) -> Result<Thread, RpcError> {
     core.commit(move |db, out| {
         let session = sessions::get(db, &params.session_id)?;
         if let Some(refused) = session.and_then(|session| not_here(&session.place)) {
             return Ok(Err(refused));
         }
-        let Some(change) = store::create(db, &params.session_id, params.agent)? else {
+        let Some(change) = store::create_as(db, id, &params.session_id, params.agent)? else {
             return Ok(Err(not_found("That session does not exist.")));
         };
         if params.agent == AgentKind::Claude {
