@@ -11,7 +11,7 @@ use feresa_protocol::{
     ProgramStopped, Programs,
 };
 
-use super::{port, words};
+use super::{behind, port, words};
 use crate::load::{Family, Key, Process, Tree, as_ms, clock, cpu_time};
 
 /// The ones that ended which are kept to be asked about.
@@ -280,6 +280,7 @@ impl Follower {
 
     fn new(id: u32, all: Option<Arc<Label>>, earlier: &[Earlier]) -> Option<Arc<Follower>> {
         let family = Arc::new(Family::of(id)?);
+        behind::keep(&family);
         let follower = Arc::new_cyclic(|follower| {
             let heard = match family.job() {
                 Some(job) => port::listen(job, follower.clone()),

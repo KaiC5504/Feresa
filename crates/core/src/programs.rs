@@ -4,6 +4,7 @@
 //! A program that leaves its chat's job, such as a service or an app Windows opens for it, is not
 //! seen, and whoever shows the list says so.
 
+mod behind;
 mod follow;
 mod port;
 mod words;
