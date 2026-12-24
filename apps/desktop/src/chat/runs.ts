@@ -62,7 +62,6 @@ const TALLIES = {
   tool: { icon: "tool", one: "used 1 tool", many: (n) => `used ${n} tools` },
   message: { icon: "send", one: "messaged 1 agent", many: (n) => `messaged ${n} agents` },
   agent: { icon: "agents", one: "started 1 agent", many: (n) => `started ${n} agents` },
-  thought: { icon: "bulb", one: "thought 1 time", many: (n) => `thought ${n} times` },
   plan: { icon: "check", one: "updated the plan", many: (n) => `updated the plan ${n} times` },
 } satisfies Record<string, Tally>;
 
@@ -77,8 +76,6 @@ const OWN_STEPS = new Map<string, { tally: TallyName; doing: string }>([
 
 function tallyOf(body: ItemBody): TallyName | undefined {
   switch (body.type) {
-    case "thinking":
-      return "thought";
     case "subagent":
       return "agent";
     case "todo":
@@ -127,7 +124,7 @@ export function running(body: ItemBody): string | undefined {
   }
 }
 
-export type Summary = { icons: ChatIconName[]; text: string; running?: string };
+export type Summary = { icon: ChatIconName; text: string; failed: number; running?: string };
 
 function failed(body: ItemBody): boolean {
   return (
@@ -138,8 +135,8 @@ function failed(body: ItemBody): boolean {
 const capitalised = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
 /**
- * The run's line: finished steps counted by kind, in a fixed order, then how many failed, and the latest
- * step still running.
+ * The run's line: finished steps counted by kind, in a fixed order, how many of them failed, and the
+ * latest step still running. Thoughts are not counted; a run of nothing else says so.
  */
 export function summarise(items: Item[]): Summary {
   const counts = new Map<TallyName, number>();
@@ -147,12 +144,12 @@ export function summarise(items: Item[]): Summary {
   let failures = 0;
   let now: string | undefined;
   for (const item of items) {
+    const going = running(item.body);
+    if (going !== undefined) now = going;
     const tally = tallyOf(item.body);
     if (tally === undefined) continue;
     present.add(tally);
-    const going = running(item.body);
-    if (going !== undefined) now = going;
-    else counts.set(tally, (counts.get(tally) ?? 0) + 1);
+    if (going === undefined) counts.set(tally, (counts.get(tally) ?? 0) + 1);
     if (failed(item.body)) failures++;
   }
   const order = Object.keys(TALLIES) as TallyName[];
@@ -162,9 +159,9 @@ export function summarise(items: Item[]): Summary {
       const n = counts.get(name)!;
       return n === 1 ? TALLIES[name].one : TALLIES[name].many(n);
     });
-  if (failures > 0) phrases.push(`${failures} failed`);
-  const text = capitalised(phrases.join(", "));
-  const icons = [...new Set(order.filter((name) => present.has(name)).map((name) => TALLIES[name].icon))].slice(0, 3);
-  if (now === undefined) return { icons, text };
-  return { icons, text, running: text === "" ? capitalised(now) : now };
+  const first = order.find((name) => present.has(name));
+  const icon = first === undefined ? "bulb" : TALLIES[first].icon;
+  const text = capitalised(phrases.join(", ")) || (now === undefined ? "Thought" : "");
+  if (now === undefined) return { icon, text, failed: failures };
+  return { icon, text, failed: failures, running: text === "" ? capitalised(now) : now };
 }

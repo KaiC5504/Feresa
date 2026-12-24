@@ -172,7 +172,11 @@ pub(crate) async fn make_as(
 
 /// Copies what the project's start settings name into its new worktree. When that fails the
 /// worktree goes again, as a session would start without what the project needs.
-async fn with_its_files(core: &Core, project: &Project, made: Made) -> Result<Place, RpcError> {
+pub(super) async fn with_its_files(
+    core: &Core,
+    project: &Project,
+    made: Made,
+) -> Result<Place, RpcError> {
     let id = project.id.clone();
     let copied = async {
         let settings = core.store.call(move |db| start_settings::get(db, &id));
@@ -515,6 +519,7 @@ pub(super) async fn delete(
         .forget(Scope::Session(params.session_id))
         .await;
     images::delete(&ctx.core.config.data_dir, threads).await;
+    crate::rewind::forget(&ctx.core.config.data_dir, &session.id).await;
     Ok(SessionDeleted {
         branch_stays,
         folders_stay,

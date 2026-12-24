@@ -4,9 +4,11 @@ import { createFakeConnection, type FakeConnection } from "../client/fake";
 import { CHAT_THREAD_ID, chatFixtures, chatSnapshot } from "../dev/chatFixtures";
 import type { AccountKind } from "../protocol/AccountKind";
 import type { FolderCheck } from "../protocol/FolderCheck";
+import type { ForkCheck } from "../protocol/ForkCheck";
 import type { Item } from "../protocol/Item";
 import type { ItemBody } from "../protocol/ItemBody";
 import type { MadeSize } from "../protocol/MadeSize";
+import type { RewindFiles } from "../protocol/RewindFiles";
 import type { SkillFileShown } from "../protocol/SkillFileShown";
 import type { SkillProposal } from "../protocol/SkillProposal";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
@@ -67,6 +69,9 @@ export function renderChat(
     folderSizes?: MadeSize[];
     skills?: SkillProposal[];
     skillFiles?: Record<string, SkillFileShown>;
+    rewinds?: Record<string, RewindFiles>;
+    fork?: ForkCheck;
+    onFork?(threadId: string, itemId: string, newSession: boolean): Promise<void>;
   } = {},
 ) {
   const seed = chatFixtures({ count: options.count ?? 40 });
@@ -84,6 +89,8 @@ export function renderChat(
     folderSizes: options.folderSizes,
     skills: options.skills,
     skillFiles: options.skillFiles,
+    rewinds: options.rewinds,
+    fork: options.fork,
   });
   let seq = 0;
   let store: ThreadStore | undefined;
@@ -94,7 +101,7 @@ export function renderChat(
   const view = render(() => (
     <ConnectionContext.Provider value={conn}>
       <DraftsContext.Provider value={options.drafts ?? useDraftsEnv()}>
-        <ChatView threadId={CHAT_THREAD_ID} workdir={options.workdir} onStore={hold} />
+        <ChatView threadId={CHAT_THREAD_ID} workdir={options.workdir} onStore={hold} onFork={options.onFork} />
       </DraftsContext.Provider>
     </ConnectionContext.Provider>
   ));

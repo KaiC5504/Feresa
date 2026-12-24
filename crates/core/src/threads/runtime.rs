@@ -1,11 +1,13 @@
+mod clock;
 mod queue;
+mod rewind;
 mod sleep;
 
 use std::collections::HashMap;
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use feresa_agents::claude::map::newest_of_family;
@@ -27,6 +29,7 @@ use feresa_protocol::{
 use rusqlite::Connection;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TrySendError;
+use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use super::agents::Listed;
@@ -214,6 +217,12 @@ struct ThreadTask {
     steps: Steps,
     /// The agent's process whose programs are followed.
     followed: Option<u32>,
+    /// Copies of the files at a message, made one after the other; and that they take too long here.
+    taking: JoinSet<()>,
+    one_point: Arc<tokio::sync::Mutex<()>>,
+    no_points: Arc<AtomicBool>,
+    /// The agent's tools that wait for them.
+    held_asks: Vec<HookAsk>,
 }
 
 impl Drop for ThreadTask {
@@ -279,6 +288,7 @@ pub(super) async fn run(
             () = until(context_due) => task.context_overdue(),
             () = until(clogged) => task.pass_waiting().await,
             () = until(overdue) => task.passed_over().await,
+            Some(_) = task.taking.join_next() => task.copied().await,
         }
         task.tell_monitor();
         // Whatever is still queued is answered, so a caller never has to guess whether its
@@ -394,6 +404,10 @@ impl ThreadTask {
             at_work: None,
             steps: Steps::default(),
             followed: None,
+            taking: JoinSet::new(),
+            one_point: Arc::default(),
+            no_points: Arc::default(),
+            held_asks: Vec::new(),
         }
     }
 
@@ -687,6 +701,7 @@ impl ThreadTask {
             && self.agent.is_none()
             && !self.busy()
             && !self.being_edited()
+            && self.taking.is_empty()
     }
 
     fn busy(&self) -> bool {
@@ -802,6 +817,23 @@ impl ThreadTask {
             Command::Retry { reply } => {
                 let _ = reply.send(self.retry().await);
             }
+            Command::RewindCheck { item_id, reply } => {
+                let _ = reply.send(self.rewind_check(&item_id).await);
+            }
+            Command::Rewind {
+                item_id,
+                files,
+                losing,
+                reply,
+            } => {
+                let _ = reply.send(self.rewind(&item_id, files, &losing).await);
+            }
+            Command::RewindUndo { reply } => {
+                let _ = reply.send(self.rewind_undo().await);
+            }
+            Command::ForkPoint { item_id, reply } => {
+                let _ = reply.send(self.fork_point(&item_id).await);
+            }
             Command::Stop { reply } => {
                 self.core.work_throughs.owner_stopped(&self.id);
                 let result = match &self.agent {
@@ -902,6 +934,7 @@ impl ThreadTask {
                 };
                 if mine {
                     self.forgotten = true;
+                    self.taking.shutdown().await;
                     self.kill_agent().await;
                 }
                 let _ = done.send(());
@@ -986,6 +1019,11 @@ impl ThreadTask {
     }
 
     async fn hook(&mut self, ask: HookAsk) {
+        if matches!(ask.point, HookPoint::BeforeShell | HookPoint::BeforeWork)
+            && !self.taking.is_empty()
+        {
+            return self.held_asks.push(ask);
+        }
         let told_before = self.told.clone();
         let (core, workdir) = (self.core.clone(), &self.workdir);
         let mut warning = None;
@@ -1102,6 +1140,7 @@ impl ThreadTask {
         if let ThreadEvent::Meta { meta } = &mut event {
             self.known_models(meta);
             self.known_last_compaction(meta).await;
+            meta.rewound = self.state.meta.rewound;
         }
         if let ThreadEvent::Upsert { item } = &event
             && let ItemBody::Notice {
@@ -1163,6 +1202,12 @@ impl ThreadTask {
             self.leave_out().await;
         }
         self.emit(event).await;
+        if started {
+            self.clock_on().await;
+        }
+        if ended.is_some() {
+            self.clock_off(now_ms(), ended).await;
+        }
         if self.remote_control_on() != remote_before {
             self.offer_to_reaper();
         }
@@ -1177,6 +1222,9 @@ impl ThreadTask {
     async fn turn_done(&mut self, outcome: TurnOutcome) {
         if !self.cut_off {
             self.turn_over().await;
+        }
+        if !self.busy() && self.unread.is_empty() {
+            self.keep_after();
         }
         self.save().await;
         // With the next message under way or in the agent's hands, the chat is not finished.
@@ -1301,6 +1349,7 @@ impl ThreadTask {
         self.link = agent.link.clone();
         self.position = Position::default();
         self.unmarked = false;
+        self.held_asks.clear();
         self.agent = Some(agent);
     }
 
@@ -1458,6 +1507,9 @@ impl ThreadTask {
                 usage: None,
             })
             .await;
+            self.clock_off(now_ms(), Some(TurnOutcome::Failed)).await;
+        } else {
+            self.clock_cut_off().await;
         }
     }
 
@@ -1490,6 +1542,7 @@ impl ThreadTask {
         self.cut_off = false;
         self.clogged = None;
         self.resumes = 0;
+        self.keep_after();
         self.notice(NoticeKind::Error, message.clone()).await;
         // Stored before the status, so a thread stored as failed always has its own answer.
         self.resumable = resumable;
@@ -1817,6 +1870,7 @@ impl ThreadTask {
         attachments: Vec<FileAttachment>,
     ) -> Result<ThreadSendResult, RpcError> {
         let driver = self.driver().await?;
+        self.keep_rewound().await;
         let refs = images::store(&self.core.config.data_dir, &self.id, &images).await?;
         let behind = self.busy()
             || self.clogged.is_some()
@@ -1838,6 +1892,7 @@ impl ThreadTask {
                 attachments,
                 queued: behind,
                 held_back: false,
+                worked: None,
             },
         };
         // Attachments follow the typed text after a blank line, as `@` references; a name made
@@ -1872,11 +1927,13 @@ impl ThreadTask {
                 return Ok(ThreadSendResult { item_id });
             }
         }
+        let uuid = uuid::Uuid::now_v7().to_string();
+        self.note_given(&item_id, &uuid).await;
         let input = Input::Send {
             item_id: item_id.clone(),
             text: self.with_note(&item_id, text).await,
             images,
-            uuid: uuid::Uuid::now_v7().to_string(),
+            uuid,
         };
         let passed = self.pass(input);
         // This message starts over from any that no agent took in.

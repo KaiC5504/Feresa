@@ -96,6 +96,7 @@ fn go_on(chat: &mut ThreadRecord, text: String) {
             attachments: Vec::new(),
             queued: true,
             held_back: true,
+            worked: None,
         },
     );
 }

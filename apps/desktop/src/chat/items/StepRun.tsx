@@ -4,23 +4,6 @@ import { summarise } from "../runs";
 import type { ThreadStore } from "../threadStore";
 import { ItemView } from "./ItemView";
 
-type Group = "first" | "middle" | "last" | undefined;
-
-/** Consecutive tool steps share one card; this says where in the run an item sits. */
-export function groupOf(kind: (id: string) => string | undefined, ids: string[], i: number): Group {
-  const step = (j: number) => {
-    const id = ids[j];
-    return id !== undefined && kind(id) === "tool_step";
-  };
-  if (!step(i)) return undefined;
-  const before = step(i - 1);
-  const after = step(i + 1);
-  if (before && after) return "middle";
-  if (before) return "last";
-  if (after) return "first";
-  return undefined;
-}
-
 /**
  * Whether a run is open, kept per item in the store: a run's first item changes when older steps join it,
  * and the run stays open as long as any of its items was opened with it.
@@ -41,18 +24,13 @@ export function StepRun(props: { ids: Accessor<string[]>; store: ThreadStore }) 
   return (
     <div class="run" classList={{ "run-open": open() }}>
       <button type="button" class="run-line" aria-expanded={open()} onClick={() => setOpen((now) => !now)}>
-        <span class="run-icons">
-          <For each={summary().icons}>
-            {(name) => (
-              <span class="run-icon">
-                <ChatIcon name={name} />
-              </span>
-            )}
-          </For>
-        </span>
+        <ChatIcon name={summary().icon} />
         <span class="run-text">
           <Show when={summary().text !== ""}>
             <span class="run-counts">{summary().text}</span>
+          </Show>
+          <Show when={summary().failed > 0}>
+            <span class="run-failed"> · {summary().failed} failed</span>
           </Show>
           <Show when={summary().running}>
             {(now) => (
@@ -63,13 +41,15 @@ export function StepRun(props: { ids: Accessor<string[]>; store: ThreadStore }) 
             )}
           </Show>
         </span>
-        <ChatIcon name="chevron" class="fold-chevron" />
+        <Show when={summary().running === undefined && summary().failed === 0}>
+          <ChatIcon name="check" class="run-check" />
+        </Show>
       </button>
       <Show when={open()}>
         <div class="run-list">
           <For each={props.ids()}>
-            {(id, i) => (
-              <div class="chat-row" data-item-id={id} data-group={groupOf(props.store.kindOf, props.ids(), i())}>
+            {(id) => (
+              <div class="chat-row" data-item-id={id}>
                 <ItemView id={id} store={props.store} />
               </div>
             )}

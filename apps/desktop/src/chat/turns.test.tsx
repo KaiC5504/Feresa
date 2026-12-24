@@ -1,0 +1,143 @@
+import { cleanup, fireEvent } from "@solidjs/testing-library";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import type { Item } from "../protocol/Item";
+import type { ItemBody } from "../protocol/ItemBody";
+import type { Worked } from "../protocol/Worked";
+import { makeItem, renderChat, settle, stubLayout } from "./testing";
+
+beforeAll(stubLayout);
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+});
+
+const sent = (id: string, worked?: Worked, extra: Partial<Item> = {}) =>
+  makeItem(id, { type: "user_message", text: `Ask ${id}`, images: [], mentions: [], queued: false, ...(worked && { worked }) }, extra);
+const say = (id: string, turn = "t", at = 0) =>
+  makeItem(id, { type: "assistant_text", text: `Text ${id}`, streaming: false }, { turn_id: turn, at_ms: at });
+const step = (id: string, turn = "t", at = 0) =>
+  makeItem(id, { type: "tool_step", kind: "command", title: `Run ${id}`, status: "done", input: {} }, { turn_id: turn, at_ms: at });
+const agent = (id: string, status: "running" | "done") =>
+  makeItem(id, { type: "subagent", label: `Agent ${id}`, prompt: "Look", status, background: true });
+const question = (id: string) =>
+  makeItem(id, { type: "question", state: "allowed", prompts: [{ header: "Pick", question: "Which?", multi_select: false, options: [] }], answers: [["One"]] } as ItemBody);
+const notice = (id: string, kind: "error" | "retry" | "info", text: string) => makeItem(id, { type: "notice", kind, text });
+
+async function chat(items: Item[], status: "idle" | "running" | "failed" = "idle") {
+  const view = renderChat({ items });
+  view.emit({ type: "status", status });
+  await settle();
+  await settle();
+  const rows = () => [...view.container.querySelectorAll<HTMLElement>(".chat-row[data-row-id]")].map((row) => row.dataset.rowId);
+  const line = (key: string) => view.container.querySelector<HTMLElement>(`[data-row-id="${key}"] .turn-line`);
+  return { ...view, rows, line };
+}
+
+const done = (ms: number, outcome: Worked["outcome"] = "completed"): Worked => ({ ms, outcome });
+
+describe("folded turns", () => {
+  it("a_finished_turn_shows_its_time_and_its_answer_until_it_is_opened", async () => {
+    const view = await chat([sent("u", done(224_000)), say("a"), step("c1"), step("c2"), say("b"), step("c3"), say("z")]);
+    expect(view.rows()).toEqual(["u", "turn:u", "z"]);
+    expect(view.line("turn:u")!.textContent).toBe("Worked for 3m 44s");
+    expect(view.line("turn:u")!.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(view.line("turn:u")!);
+    await settle();
+    expect(view.rows()).toEqual(["u", "turn:u", "a", "c1", "b", "c3", "z"]);
+    expect(view.line("turn:u")!.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(view.line("turn:u")!);
+    await settle();
+    expect(view.rows()).toEqual(["u", "turn:u", "z"]);
+  });
+
+  it("nothing_is_folded_while_the_agent_works_and_the_time_goes_up", async () => {
+    const view = await chat([sent("u", { ms: 60_000, since_ms: Date.now() - 5_000 }), say("a"), step("c1"), say("b")], "running");
+    expect(view.rows().slice(0, 5)).toEqual(["u", "turn:u", "a", "c1", "b"]);
+    expect(view.line("turn:u")!.textContent).toBe("Working for 1m 5s");
+    expect(view.line("turn:u")!.tagName).toBe("DIV");
+    view.emit({ type: "upsert", item: sent("u", done(66_000)) });
+    view.emit({ type: "status", status: "idle" });
+    await settle();
+    expect(view.rows()).toEqual(["u", "turn:u", "b"]);
+    expect(view.line("turn:u")!.textContent).toBe("Worked for 1m 6s");
+  });
+
+  it("an_answer_with_no_steps_before_it_has_nothing_to_open", async () => {
+    const view = await chat([sent("u", done(4_000)), say("a")]);
+    expect(view.rows()).toEqual(["u", "turn:u", "a"]);
+    expect(view.line("turn:u")!.tagName).toBe("DIV");
+  });
+
+  it("questions_with_their_lead_in_and_agents_still_at_work_stay_in_sight", async () => {
+    const view = await chat([
+      sent("u", done(9_000)),
+      say("a"),
+      step("c1"),
+      say("lead"),
+      question("q"),
+      agent("over", "done"),
+      step("c2"),
+      agent("busy", "running"),
+      say("z"),
+    ]);
+    expect(view.rows()).toEqual(["u", "turn:u", "lead", "q", "busy", "z"]);
+    view.emit({ type: "upsert", item: agent("busy", "done") });
+    await settle();
+    expect(view.rows()).toEqual(["u", "turn:u", "lead", "q", "z"]);
+  });
+
+  it("a_stopped_turn_says_so_and_keeps_no_half_answer", async () => {
+    const view = await chat([sent("u", done(41_000, "stopped")), say("a"), step("c1")]);
+    expect(view.rows()).toEqual(["u", "turn:u"]);
+    expect(view.line("turn:u")!.textContent).toBe("Stopped after 41s");
+  });
+
+  it("a_failed_turn_keeps_its_error_and_retry", async () => {
+    const view = await chat([sent("u", done(12_000, "failed")), notice("r", "retry", "Trying again"), step("c1"), notice("e", "error", "The network is down.")], "failed");
+    expect(view.rows()).toEqual(["u", "turn:u", "e"]);
+    expect(view.line("turn:u")!.textContent).toBe("Failed after 12s");
+    view.getByRole("button", { name: "Retry" });
+  });
+
+  it("a_turn_a_background_agent_woke_keeps_every_answer_and_folds_only_what_was_over", async () => {
+    const items = [sent("u", { ms: 5_000, since_ms: 100, outcome: "completed" }), step("c1", "t1", 10), say("a", "t1", 20), step("c2", "t2", 110), say("b", "t2", 120), step("c3", "t2", 130)];
+    const view = await chat(items, "running");
+    expect(view.rows().slice(0, 6)).toEqual(["u", "turn:u", "a", "c2", "b", "c3"]);
+    view.emit({ type: "upsert", item: say("z", "t2", 140) });
+    view.emit({ type: "upsert", item: sent("u", done(9_000)) });
+    view.emit({ type: "status", status: "idle" });
+    await settle();
+    expect(view.rows()).toEqual(["u", "turn:u", "a", "z"]);
+  });
+
+  it("a_turn_from_before_times_were_kept_goes_by_its_items", async () => {
+    const view = await chat([sent("u", undefined, { at_ms: 1_000 }), step("c1", "t", 5_000), say("z", "t", 91_000), sent("v"), say("y")]);
+    expect(view.line("turn:u")!.textContent).toBe("Worked for 1m 30s");
+    expect(view.rows()).toEqual(["u", "turn:u", "z", "v", "y"]);
+  });
+
+  it("going_to_a_folded_step_opens_its_turn", async () => {
+    const view = await chat([sent("u", done(9_000)), step("c1"), agent("s", "done"), say("z")]);
+    expect(view.container.querySelector('[data-item-id="s"]')).toBeNull();
+    view.store().reveal("s");
+    await settle();
+    expect(view.line("turn:u")!.getAttribute("aria-expanded")).toBe("true");
+    expect(view.container.querySelector('.run-list [data-item-id="s"]')).not.toBeNull();
+  });
+
+  it("a_turn_the_reader_is_scrolled_up_in_stays_open_as_it_ends", async () => {
+    const long = Array.from({ length: 30 }, (_, i) => say(`s${i}`));
+    const view = await chat([sent("u", { ms: 0, since_ms: Date.now() }), ...long, say("z")], "running");
+    const scroller = view.container.querySelector<HTMLElement>(".chat-scroll")!;
+    fireEvent.wheel(scroller, { deltaY: -100 });
+    scroller.scrollTop = 0;
+    fireEvent.scroll(scroller);
+    await settle();
+    expect(view.rows()).toContain("s1");
+    view.emit({ type: "upsert", item: sent("u", done(9_000)) });
+    view.emit({ type: "status", status: "idle" });
+    await settle();
+    expect(view.rows()).toContain("s1");
+    expect(view.line("turn:u")!.getAttribute("aria-expanded")).toBe("true");
+  });
+});

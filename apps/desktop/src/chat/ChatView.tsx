@@ -6,6 +6,7 @@ import { MovedBar } from "../devices/MovedBar";
 import { Button } from "../ui/Button";
 import "./ChatView.css";
 import { Composer, chatDraftKey } from "./Composer";
+import type { Fork } from "./Fork";
 import { ChatIcon } from "./icons";
 import { ChatFolderContext } from "./linksContext";
 import { MessageList } from "./MessageList";
@@ -14,6 +15,7 @@ import { firstToSend, sendQueuedNow } from "./Queue";
 import { cancelEdit, editDraftKey, editIn, holdEdit, overtaken, saveEdit } from "./queueEdit";
 import { QuestionCard } from "./QuestionCard";
 import { questionState } from "./questionState";
+import { RewoundStrip } from "./Rewind";
 import type { RateLimit } from "../protocol/RateLimit";
 import type { ThreadStatus } from "../protocol/ThreadStatus";
 import { createThreadStore, type ThreadStore } from "./threadStore";
@@ -44,6 +46,8 @@ export function ChatView(props: {
   onStore?(store: ThreadStore): () => void;
   /** The store of a chat the window holds itself, such as one the core is still making. */
   storeOf?(threadId: string): ThreadStore | undefined;
+  /** Forks the chat from one of its replies; without it no reply offers that. */
+  onFork?(threadId: string, itemId: string, newSession: boolean): Promise<void>;
 }): JSX.Element {
   let root!: HTMLDivElement;
   const [shown, setShown] = createSignal(untrack(() => props.threadId));
@@ -92,6 +96,7 @@ export function ChatView(props: {
             onStore={props.onStore}
             storeOf={props.storeOf}
             onLeftTyping={() => (typing = true)}
+            onFork={props.onFork && ((itemId, newSession) => props.onFork!(threadId, itemId, newSession))}
           />
         )}
       </For>
@@ -114,6 +119,7 @@ function OneChat(props: {
   storeOf?(threadId: string): ThreadStore | undefined;
   /** Called when this chat starts going while its message box has focus. */
   onLeftTyping(): void;
+  onFork?: Fork;
 }): JSX.Element {
   const conn = useConnection();
   const moves = useMoves();
@@ -261,6 +267,7 @@ function OneChat(props: {
             move={moves.moveIn(props.threadId)}
             onTryMoveAgain={() => moves.tryAgain(props.threadId)}
             onUseHere={() => moves.useHere(props.threadId)}
+            onFork={props.onFork}
           />
         </ChatFolderContext.Provider>
       </Show>
@@ -273,6 +280,9 @@ function OneChat(props: {
                 {(id) => <QuestionCard store={store} id={id} />}
               </Show>
               <DeviceStrip session={store.thread()?.session_id} />
+              <Show when={edit() === undefined && !boxHidden()}>
+                <RewoundStrip store={store} threadId={props.threadId} />
+              </Show>
               <div hidden={boxHidden()}>
                 <Show
                   when={edit()}

@@ -42,6 +42,15 @@ pub struct Made {
 
 /// Adds a worktree for `project` on a new dated branch, next to the project folder.
 pub async fn create(project: &Project, now_ms: i64) -> anyhow::Result<Made> {
+    create_at(project, now_ms, None).await
+}
+
+/// `create` with the branch starting at a commit instead of its base.
+pub async fn create_at(
+    project: &Project,
+    now_ms: i64,
+    commit: Option<&str>,
+) -> anyhow::Result<Made> {
     let repo = Path::new(&project.path);
     let base = base(repo).await?;
     let name = repo.file_name().context("the project folder has no name")?;
@@ -71,7 +80,7 @@ pub async fn create(project: &Project, now_ms: i64) -> anyhow::Result<Made> {
                 "-b",
                 &branch,
                 folder,
-                &base,
+                commit.unwrap_or(&base),
             ],
         )
         .await?;

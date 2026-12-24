@@ -328,6 +328,7 @@ mod tests {
                 attachments: vec![],
                 queued,
                 held_back: false,
+                worked: None,
             },
         )
     }

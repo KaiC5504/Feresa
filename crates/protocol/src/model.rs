@@ -294,6 +294,16 @@ pub struct ThreadMeta {
     /// the last few seconds.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub background_tasks: Vec<BackgroundTask>,
+    /// The chat was taken back to an earlier message, which can be undone until the next is sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub rewound: Option<Rewound>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Rewound {
+    pub messages: u32,
+    pub files: u32,
 }
 
 impl ThreadMeta {

@@ -33,11 +33,6 @@
   padding-top: 16px;
 }
 
-.chat-row[data-group="middle"],
-.chat-row[data-group="last"] {
-  padding-top: 0;
-}
-
 .chat-loading,
 .chat-empty {
   position: absolute;

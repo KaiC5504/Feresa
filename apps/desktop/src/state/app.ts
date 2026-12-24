@@ -165,6 +165,8 @@ export interface AppState {
   /** The sizes of the folders in the check's `made`; counting them can take seconds. */
   madeSizes(sessionId: string): Promise<MadeSize[]>;
   newChat(sessionId: string, agent: AgentKind): Promise<void>;
+  /** Makes a chat that goes on from a reply, in a session of its own or beside the first, and puts it in front. */
+  forkChat(threadId: string, itemId: string, newSession: boolean): Promise<void>;
   renameChat(threadId: string, title: string): Promise<void>;
   /** Selects the session and puts the chat in front; false when either is gone. */
   showChat(sessionId: string, threadId: string): boolean;
@@ -877,6 +879,18 @@ export function createAppState(
     tabMemory.show(sessionId, { kind: "chat", id: thread.id });
   }
 
+  async function forkChat(threadId: string, itemId: string, newSession: boolean) {
+    const thread = await change(
+      "threads",
+      () => conn.request("thread.fork", { thread_id: threadId, item_id: itemId, new_session: newSession }),
+      threads.upsert,
+    );
+    batch(() => {
+      tabMemory.show(thread.session_id, { kind: "chat", id: thread.id });
+      if (newSession) setWanted({ projectId: sessions.list().find((s) => s.id === thread.session_id)?.project_id, sessionId: thread.session_id });
+    });
+  }
+
   onCleanup(
     conn.on("project.changed", (project) => {
       journal.projects.touch(project.id);
@@ -1331,6 +1345,7 @@ export function createAppState(
     },
 
     newChat,
+    forkChat,
 
     async renameChat(threadId, title) {
       if (standInChats.has(threadId)) return;

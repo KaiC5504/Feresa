@@ -243,6 +243,24 @@ pub const MIGRATIONS: &[&str] = &[
     ALTER TABLE sessions ADD COLUMN works_in TEXT;
     ALTER TABLE sessions ADD COLUMN left_json TEXT;
     ",
+    // 17: what a chat can be taken back to at each message, and the way back from doing so
+    "
+    CREATE TABLE points (
+        thread_id TEXT NOT NULL REFERENCES threads (id) ON DELETE CASCADE,
+        item_id TEXT NOT NULL,
+        uuid TEXT,
+        before_tree TEXT,
+        before_head TEXT,
+        after_tree TEXT,
+        after_head TEXT,
+        at_ms INTEGER NOT NULL,
+        PRIMARY KEY (thread_id, item_id)
+    );
+    CREATE TABLE rewinds (
+        thread_id TEXT PRIMARY KEY REFERENCES threads (id) ON DELETE CASCADE,
+        json TEXT NOT NULL
+    );
+    ",
 ];
 
 /// Brings the database up to the latest schema; returns how many migrations ran.
@@ -274,7 +292,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_older_database_moves_up_with_every_session_here() {
-        for schema in [9, 11, 12, 13] {
+        for schema in [9, 11, 12, 13, 16] {
             moves_up_from(schema).await;
         }
     }

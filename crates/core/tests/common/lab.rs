@@ -70,6 +70,11 @@ impl Agent {
         self.output.send(Output::Taken(message)).await.unwrap();
     }
 
+    pub async fn has_conversation(&self, id: &str) {
+        let said = Output::AgentSession(id.into());
+        self.output.send(said).await.unwrap();
+    }
+
     async fn ask(
         &mut self,
         point: HookPoint,
