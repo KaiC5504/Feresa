@@ -38,6 +38,7 @@ const BEFORE_SHELL: &str = "before-shell";
 const BEFORE_WORK: &str = "before-work";
 const AFTER_TOOL: &str = "after-tool";
 const AFTER_FAILURE: &str = "after-failure";
+const AGENT_START: &str = "agent-start";
 /// The tools that can start something heavy.
 const HEAVY_TOOLS: &str = "Bash|PowerShell|Agent|Task";
 const WORK_TOOLS: &str = "Edit|MultiEdit|Write|NotebookEdit|Agent|Task";
@@ -48,6 +49,7 @@ pub fn hook_point(callback_id: &str) -> Option<HookPoint> {
         BEFORE_WORK => Some(HookPoint::BeforeWork),
         AFTER_TOOL => Some(HookPoint::AfterTool),
         AFTER_FAILURE => Some(HookPoint::AfterFailure),
+        AGENT_START => Some(HookPoint::AgentStart),
         _ => None,
     }
 }
@@ -58,6 +60,7 @@ pub fn hook_output(point: HookPoint, answer: &HookAnswer) -> Value {
         HookPoint::BeforeShell | HookPoint::BeforeWork => "PreToolUse",
         HookPoint::AfterTool => "PostToolUse",
         HookPoint::AfterFailure => "PostToolUseFailure",
+        HookPoint::AgentStart => "SubagentStart",
     };
     match (answer, point) {
         (HookAnswer::Tell(text), _) => json!({"hookSpecificOutput": {
@@ -144,6 +147,10 @@ pub fn initialize() -> Value {
                 "matcher": HEAVY_TOOLS,
                 "hookCallbackIds": [AFTER_FAILURE],
                 "timeout": 2,
+            }],
+            "SubagentStart": [{
+                "hookCallbackIds": [AGENT_START],
+                "timeout": 10,
             }],
         },
     })

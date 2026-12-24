@@ -132,6 +132,18 @@ impl Agent {
         (call, answer)
     }
 
+    /// A subagent of it starts.
+    pub async fn starts_agent(&mut self, agent: &str) -> HookAnswer {
+        self.ask_as(
+            Some(agent),
+            HookPoint::AgentStart,
+            agent,
+            Value::Null,
+            Value::Null,
+        )
+        .await
+    }
+
     /// Asks for an edit, as a subagent when it is one's.
     #[allow(dead_code, reason = "each test file takes what it needs")]
     pub async fn edits(&mut self, subagent: Option<&str>) -> HookAnswer {

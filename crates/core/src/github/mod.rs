@@ -1,6 +1,7 @@
 //! GitHub through the installed `gh`: GraphQL to read, REST to write, so Feresa never holds a
 //! token of its own.
 
+mod by_priority;
 mod gh;
 pub(crate) mod images;
 mod links;
@@ -14,7 +15,7 @@ use std::time::Duration;
 use feresa_protocol::{
     FileDiff, GhState, GithubCounts, GithubIssue, GithubItemParams, GithubKind, GithubLink,
     GithubListParams, GithubMeta, GithubPage, GithubPull, GithubPullChecks, GithubRepo,
-    GithubStatus, GithubSummary, Project, ProjectId, RpcError, Session,
+    GithubStatus, GithubSummary, PRIORITIES, Project, ProjectId, RpcError, Session,
 };
 use serde_json::{Value, json};
 
@@ -269,7 +270,8 @@ async fn kept<T: serde::de::DeserializeOwned + Send + 'static>(
 
 pub async fn list(core: &Core, params: &GithubListParams) -> Result<GithubPage, RpcError> {
     let (project, repo) = repo_of(core, &params.project_id).await?;
-    let first_page = params.cursor.is_none() && params.query.trim().is_empty();
+    let by_priority = params.priority_first == Some(true);
+    let first_page = params.cursor.is_none() && params.query.trim().is_empty() && !by_priority;
     let key = || {
         first_page.then_some(Key::List {
             project: &project.id,
@@ -279,6 +281,7 @@ pub async fn list(core: &Core, params: &GithubListParams) -> Result<GithubPage, 
     };
     let mut page = match kept(core, params.cached, key()).await? {
         Some(page) => page,
+        None if by_priority => by_priority::page(core, &repo, params).await?,
         None => {
             let vars = json!({
                 "q": search(&repo, params.kind, params.closed, &params.query),
@@ -300,8 +303,8 @@ pub async fn list(core: &Core, params: &GithubListParams) -> Result<GithubPage, 
 /// Pages of 100 open issues read for Claude to take from.
 const CANDIDATE_PAGES: usize = 10;
 
-/// The open issues Claude may take by itself, in the order it would: high priority first, then
-/// bugs, then the rest, the oldest first in each.
+/// The open issues Claude may take by itself, in the order it would: by priority, then bugs
+/// first, then the oldest.
 pub(crate) async fn candidates(
     core: &Core,
     project_id: &ProjectId,
@@ -325,18 +328,13 @@ pub(crate) async fn candidates(
     Ok(issues)
 }
 
-fn rank(issue: &GithubSummary) -> u8 {
-    let has = |wanted: fn(&str) -> bool| {
-        let mut names = issue.labels.iter().map(|label| label.name.to_lowercase());
-        names.any(|name| wanted(&name))
+fn rank(issue: &GithubSummary) -> (usize, bool) {
+    let has = |name: &str| {
+        let mut labels = issue.labels.iter();
+        labels.any(|label| label.name.eq_ignore_ascii_case(name))
     };
-    if has(|name| name.starts_with("priority") && name.ends_with("high")) {
-        0
-    } else if has(|name| name == "bug") {
-        1
-    } else {
-        2
-    }
+    let priority = PRIORITIES.iter().position(|priority| has(priority));
+    (priority.unwrap_or(PRIORITIES.len()), !has("bug"))
 }
 
 /// The titles of the project's newest open issues, as last read, without asking GitHub.

@@ -157,6 +157,7 @@ impl TestCore {
                 closed,
                 query: query.into(),
                 cursor: None,
+                priority_first: None,
                 cached: None,
             })
             .await
@@ -615,6 +616,7 @@ async fn list_issues_maps_rows() {
             closed: false,
             query: String::new(),
             cursor: Some("Y3Vyc29yOjMw".into()),
+            priority_first: None,
             cached: None,
         })
         .await
@@ -623,6 +625,100 @@ async fn list_issues_maps_rows() {
     let calls = gh.calls();
     assert!(!calls[0].line().contains("after="), "{}", calls[0].line());
     assert!(calls[1].line().contains("after=Y3Vyc29yOjMw"));
+    core.stop().await;
+}
+
+/// GitHub cannot sort by label, so the priorities are searched side by side and shown in order.
+#[tokio::test]
+async fn a_list_by_priority_goes_through_the_priorities_in_order() {
+    let nodes = fixture_json("list-issues-open.json")["data"]["search"]["nodes"].clone();
+    let group = |items: &[usize], next: Option<&str>| {
+        json!({
+            "issueCount": items.len(),
+            "pageInfo": {"hasNextPage": next.is_some(), "endCursor": next},
+            "nodes": items.iter().map(|&at| nodes[at].clone()).collect::<Vec<_>>(),
+        })
+    };
+    let number = |at: usize| u32::try_from(nodes[at]["number"].as_u64().unwrap()).unwrap();
+    let gh = FakeGh::new();
+    let first = json!({"data": {
+        "high": group(&[3], None),
+        "medium": group(&[1], Some("MED")),
+        "low": group(&[2], None),
+        "rest": group(&[0], None),
+    }});
+    gh.reply("query ListByPriority(", first.to_string());
+    let mut core = TestCore::start(gh.clone()).await;
+    let project = core.github_project().await;
+    let ask = |cursor: Option<&str>, cached: Option<bool>| GithubListParams {
+        project_id: project.id.clone(),
+        kind: GithubKind::Issue,
+        closed: false,
+        query: "crash".into(),
+        cursor: cursor.map(str::to_owned),
+        priority_first: Some(true),
+        cached,
+    };
+
+    // Medium has more, so low and the rest wait for a later page.
+    let page = core
+        .client
+        .call::<GithubList>(ask(None, None))
+        .await
+        .unwrap();
+    assert_eq!(numbers(&page), [number(3), number(1)]);
+    assert_eq!((page.total, page.cursor.as_deref()), (4, Some("1:MED")));
+    let line = gh.calls()[0].line();
+    let scope = "repo:cli/cli is:issue is:open";
+    for asked in [
+        format!(r#"high={scope} label:"priority: high" crash sort:created-desc"#),
+        format!(
+            r#"medium={scope} -label:"priority: high" label:"priority: medium" crash sort:created-desc"#
+        ),
+        "withHigh=true".into(),
+    ] {
+        assert!(line.contains(&asked), "{asked} is not in {line}");
+    }
+    for name in ["afterHigh=", "afterMedium=", "afterLow=", "afterRest="] {
+        assert!(!line.contains(name), "{line}");
+    }
+
+    let mut skipped = group(&[3], None);
+    skipped.as_object_mut().unwrap().remove("nodes");
+    let last = json!({"data": {
+        "high": skipped,
+        "medium": group(&[], None),
+        "low": group(&[2], None),
+        "rest": group(&[0], None),
+    }});
+    gh.reply("afterMedium=MED", last.to_string());
+    let page = core
+        .client
+        .call::<GithubList>(ask(page.cursor.as_deref(), None))
+        .await
+        .unwrap();
+    assert_eq!(numbers(&page), [number(2), number(0)]);
+    assert_eq!(page.cursor, None);
+    let line = gh.calls()[1].line();
+    assert!(line.contains("withHigh=false") && line.contains("withMedium=true"));
+
+    // The kept copy is the newest-first list's, so this one neither reads nor replaces it.
+    let plain = |cached| GithubListParams {
+        query: String::new(),
+        ..ask(None, cached)
+    };
+    core.client.call::<GithubList>(plain(None)).await.unwrap();
+    assert_code(
+        core.client.call::<GithubList>(plain(Some(true))).await,
+        ErrorCode::NotFound,
+    );
+    assert!(kept_files(&core).is_empty());
+    assert_code(
+        core.client
+            .call::<GithubList>(ask(Some("Y3Vyc29yOjMw"), None))
+            .await,
+        ErrorCode::BadRequest,
+    );
     core.stop().await;
 }
 
@@ -1519,6 +1615,7 @@ async fn a_list_is_kept_and_a_fresh_answer_replaces_it() {
         closed: false,
         query: query.into(),
         cursor: None,
+        priority_first: None,
         cached,
     };
 
@@ -2866,7 +2963,7 @@ async fn a_posted_draft_goes_to_github_as_edited() {
             thread_id: thread.id,
             title: "Crash".into(),
             body: "It crashes.".into(),
-            labels: vec!["bug".into()],
+            labels: vec!["bug".into(), "priority: high".into()],
             assignees: vec![],
         })
         .await
@@ -2895,7 +2992,7 @@ async fn a_posted_draft_goes_to_github_as_edited() {
     assert_eq!(calls.len(), 1);
     assert_eq!(
         calls[0].stdin_json(),
-        json!({ "title": "Crash on start", "body": "It crashes.", "labels": ["bug"], "assignees": [] })
+        json!({ "title": "Crash on start", "body": "It crashes.", "labels": ["bug", "priority: high"], "assignees": [] })
     );
     core.stop().await;
 }

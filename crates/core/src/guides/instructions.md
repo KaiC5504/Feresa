@@ -6,6 +6,6 @@ What to use when in Feresa, the app the owner runs this chat in:
 - Feresa stopped you from deleting a folder the owner wants gone: ask_to_delete.
 - Whether something you started still runs, and stopping it: list_programs, stop_program. Never search processes or stop them by name.
 - Moving this session to another device: move_session, only when the owner asks.
-- Heavy builds or tests on another device the owner named: read the guide devices first, it has the command.
+- Heavy builds or tests on another device the owner named: read the guide devices first, it has the command. Agents you start do not know of it: tell them.
 Before testing a page in steps, several issues or cleaning up a session, read its guide once.
 Guides: browser, issues, finish, devices.

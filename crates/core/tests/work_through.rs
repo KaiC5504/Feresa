@@ -299,7 +299,7 @@ async fn refused(agent: &mut Agent, command: &str, says: &str) {
 use WorkIssueState::{Done, Left, NeedsYou, Waiting, Working};
 
 #[tokio::test]
-async fn only_the_owners_issues_are_offered_high_priority_and_bugs_first() {
+async fn only_the_owners_issues_are_offered_by_priority_then_bugs_first() {
     let mut run = Run::new().await;
     let stranger = by(issue(1, &["bug"], "OPEN"), "User", "stranger", false);
     let other_bot = by(issue(2, &["bug"], "OPEN"), "Bot", "some-app", false);
@@ -310,13 +310,16 @@ async fn only_the_owners_issues_are_offered_high_priority_and_bugs_first() {
         mine(3, &["enhancement"]),
         mine(4, &[]),
         mine(5, &["bug"]),
+        mine(6, &["enhancement", "priority: low"]),
+        mine(7, &["enhancement", "priority: medium"]),
         mine(8, &["enhancement", "priority: high"]),
         ci,
+        mine(10, &["bug", "priority: medium"]),
     ]);
     let params = run.params();
     let offered = run.client.call::<WorkThroughIssues>(params).await.unwrap();
     let numbers: Vec<u32> = offered.iter().map(|issue| issue.number).collect();
-    assert_eq!(numbers, [8, 5, 9, 3, 4]);
+    assert_eq!(numbers, [8, 10, 7, 6, 5, 9, 3, 4]);
 
     let refused = run.start(&[1, 2], 1).await.unwrap_err();
     assert_eq!(refused.code, ErrorCode::Conflict);

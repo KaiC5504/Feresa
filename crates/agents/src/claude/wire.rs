@@ -492,6 +492,13 @@ pub struct HookInput {
     pub agent_id: Option<String>,
 }
 
+/// The input of a `SubagentStart` hook.
+#[derive(Debug, Deserialize)]
+pub struct SubagentStart {
+    pub cwd: PathBuf,
+    pub agent_id: String,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct CanUseTool {
     pub tool_name: String,

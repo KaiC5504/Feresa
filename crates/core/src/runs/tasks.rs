@@ -239,56 +239,59 @@ impl Tasks {
             })
             .collect()
         };
-        let read = entries.into_iter().map(async |(task, device, code, asks)| {
-            let id = program_id(&device, &task.id);
-            let mut unsure = Vec::new();
-            let mut program = Program {
-                id: ProgramId(id.clone()),
-                pid: None,
-                device: Some(device.clone()),
-                kind: ProgramKind::Command,
-                name: task.command.clone(),
-                command: None,
-                title: None,
-                from: None,
-                item_id: None,
-                started_ms: task.started_ms,
-                ended: task.ended_ms.map(|at_ms| ProgramEnd { at_ms, code }),
-                cpu: None,
-                ram: 0,
-                inside: Vec::new(),
-            };
-            match (&task.state, asks) {
-                (DeviceTaskState::Failed { why }, _) if code.is_none() => {
-                    unsure.push(format!("{} on {device}: {why}", task.command));
-                    return (None, unsure);
-                }
-                (_, Some(asks)) => match ask(Some(asks), What::List, LISTING).await {
-                    Some(Said::Listed { now, .. }) => {
-                        let there = now.programs.into_iter();
-                        for it in there.filter(|it| it.ended.is_none()) {
-                            program.cpu = match (program.cpu, it.cpu) {
-                                (Some(a), Some(b)) => Some(a + b),
-                                (a, b) => a.or(b),
-                            };
-                            program.ram += it.ram;
-                            program.inside.extend(it.inside.into_iter().map(|mut it| {
-                                it.id = ProgramId(format!("{id}/{}", it.id.0));
-                                it
-                            }));
-                        }
-                        let about = |why: String| format!("On {device}: {why}");
-                        unsure.extend(now.unsure.into_iter().map(about));
+        // Not an async closure: rustc 1.100's incremental builds crash on one mapped over here.
+        let read = entries
+            .into_iter()
+            .map(|(task, device, code, asks)| async move {
+                let id = program_id(&device, &task.id);
+                let mut unsure = Vec::new();
+                let mut program = Program {
+                    id: ProgramId(id.clone()),
+                    pid: None,
+                    device: Some(device.clone()),
+                    kind: ProgramKind::Command,
+                    name: task.command.clone(),
+                    command: None,
+                    title: None,
+                    from: None,
+                    item_id: None,
+                    started_ms: task.started_ms,
+                    ended: task.ended_ms.map(|at_ms| ProgramEnd { at_ms, code }),
+                    cpu: None,
+                    ram: 0,
+                    inside: Vec::new(),
+                };
+                match (&task.state, asks) {
+                    (DeviceTaskState::Failed { why }, _) if code.is_none() => {
+                        unsure.push(format!("{} on {device}: {why}", task.command));
+                        return (None, unsure);
                     }
-                    _ => unsure.push(format!(
-                        "{device} did not say which programs {} has running.",
-                        task.command
-                    )),
-                },
-                _ => {}
-            }
-            (Some(program), unsure)
-        });
+                    (_, Some(asks)) => match ask(Some(asks), What::List, LISTING).await {
+                        Some(Said::Listed { now, .. }) => {
+                            let there = now.programs.into_iter();
+                            for it in there.filter(|it| it.ended.is_none()) {
+                                program.cpu = match (program.cpu, it.cpu) {
+                                    (Some(a), Some(b)) => Some(a + b),
+                                    (a, b) => a.or(b),
+                                };
+                                program.ram += it.ram;
+                                program.inside.extend(it.inside.into_iter().map(|mut it| {
+                                    it.id = ProgramId(format!("{id}/{}", it.id.0));
+                                    it
+                                }));
+                            }
+                            let about = |why: String| format!("On {device}: {why}");
+                            unsure.extend(now.unsure.into_iter().map(about));
+                        }
+                        _ => unsure.push(format!(
+                            "{device} did not say which programs {} has running.",
+                            task.command
+                        )),
+                    },
+                    _ => {}
+                }
+                (Some(program), unsure)
+            });
         let mut all = Programs::default();
         for (program, unsure) in join_all(read).await {
             all.programs.extend(program);

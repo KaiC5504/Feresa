@@ -32,6 +32,7 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 
 use crate::tools::Server;
 
+const LABELS: [&str; 2] = ["bug", "priority: medium"];
 const TIMEOUT: Duration = Duration::from_secs(60);
 const INSTRUCTIONS: &str = include_str!("../src/guides/instructions.md");
 const MOVE_LINE: &str =
@@ -144,7 +145,7 @@ async fn initialize_lists_the_tools_with_instructions() {
     let required = |tool: &Value| -> Vec<String> {
         serde_json::from_value(tool["inputSchema"]["required"].clone()).unwrap()
     };
-    assert_eq!(required(&tools[0]), ["title", "body"]);
+    assert_eq!(required(&tools[0]), ["title", "body", "labels"]);
     assert_eq!(required(&tools[1]), ["draft"]);
     assert_eq!(required(&tools[2]), ["draft"]);
     assert_eq!(required(&tools[3]), ["issues", "reason"]);
@@ -444,7 +445,7 @@ async fn draft_issue_creates_and_answers_drafted_id() {
     let (text, is_error) = server
         .call_tool(
             "draft_issue",
-            json!({"title": "Crash on save", "body": "Steps to reproduce.", "labels": ["bug"]}),
+            json!({"title": "Crash on save", "body": "Steps to reproduce.", "labels": ["bug", "priority: high"]}),
         )
         .await;
     assert!(!is_error, "{text}");
@@ -457,7 +458,7 @@ async fn draft_issue_creates_and_answers_drafted_id() {
         (draft.title.as_str(), draft.body.as_str()),
         ("Crash on save", "Steps to reproduce.")
     );
-    assert_eq!(draft.labels, ["bug"]);
+    assert_eq!(draft.labels, ["bug", "priority: high"]);
     assert!(draft.assignees.is_empty());
     assert_eq!(draft.thread_id, Some(thread.clone()));
 
@@ -506,6 +507,68 @@ async fn draft_issue_creates_and_answers_drafted_id() {
 }
 
 #[tokio::test]
+async fn a_draft_needs_a_type_and_one_priority() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let running = start_in(dir.path(), |_| {}).await;
+    let (project, thread) = seed(&running.core, folder.path()).await;
+    let mut server = Server::start(dir.path(), &thread);
+    server.initialize().await;
+    let wrong = [
+        json!([]),
+        json!(["bug"]),
+        json!(["priority: high"]),
+        json!(["bug", "priority: urgent"]),
+        json!(["help wanted", "priority: high"]),
+        json!(["bug", "priority: high", "priority: low"]),
+    ];
+
+    let mut arguments = json!({"title": "Crash", "body": "On save."});
+    let (text, is_error) = server.call_tool("draft_issue", arguments.clone()).await;
+    assert!(is_error && text.contains("\"priority: medium\""), "{text}");
+    for labels in &wrong {
+        arguments["labels"] = labels.clone();
+        let (text, is_error) = server.call_tool("draft_issue", arguments.clone()).await;
+        assert!(is_error, "{labels}: {text}");
+    }
+    let listed = drafts::list(&running.core, project.clone()).await.unwrap();
+    assert!(listed.is_empty());
+
+    arguments["labels"] = json!(LABELS);
+    let (text, is_error) = server.call_tool("draft_issue", arguments).await;
+    assert!(!is_error, "{text}");
+    let id = draft_id_in(&text).unwrap().to_owned();
+    for labels in &wrong {
+        let change = json!({"draft": id, "labels": labels});
+        let (text, is_error) = server.call_tool("update_draft_issue", change).await;
+        assert!(is_error, "{labels}: {text}");
+    }
+    let kept = drafts::get(&running.core, id.clone()).await.unwrap();
+    assert_eq!(kept.labels, LABELS);
+    let change = json!({"draft": id, "labels": ["enhancement", "priority: low"]});
+    let (text, is_error) = server.call_tool("update_draft_issue", change).await;
+    assert!(!is_error, "{text}");
+    let changed = drafts::get(&running.core, id).await.unwrap();
+    assert_eq!(changed.labels, ["enhancement", "priority: low"]);
+
+    // As a draft from before both were asked for.
+    let unlabelled = DraftUpdateParams {
+        draft_id: changed.id.clone(),
+        title: None,
+        body: None,
+        labels: Some(vec!["enhancement".into()]),
+        assignees: None,
+    };
+    drafts::update(&running.core, unlabelled).await.unwrap();
+    let post = json!({"draft": changed.id});
+    let (text, is_error) = server.call_tool("post_issue", post).await;
+    assert!(is_error && text.starts_with("Not posted."), "{text}");
+    let kept = drafts::get(&running.core, changed.id).await.unwrap();
+    assert_eq!(kept.state, DraftState::Draft);
+    running.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
 async fn mcp_reconnects_after_core_restart() {
     let dir = tempfile::tempdir().unwrap();
     let folder = tempfile::tempdir().unwrap();
@@ -514,7 +577,7 @@ async fn mcp_reconnects_after_core_restart() {
     let first_port = running.port;
     let mut server = Server::start(dir.path(), &thread);
     server.initialize().await;
-    let draft = json!({"title": "Before", "body": "One."});
+    let draft = json!({"title": "Before", "body": "One.", "labels": LABELS});
     let (text, is_error) = server.call_tool("draft_issue", draft).await;
     assert!(!is_error, "{text}");
     running.stop(Stop::Quit).await;
@@ -522,7 +585,7 @@ async fn mcp_reconnects_after_core_restart() {
     let (text, is_error) = server
         .call_tool(
             "draft_issue",
-            json!({"title": "While away", "body": "Two."}),
+            json!({"title": "While away", "body": "Two.", "labels": LABELS}),
         )
         .await;
     assert!(is_error);
@@ -531,7 +594,10 @@ async fn mcp_reconnects_after_core_restart() {
     let running = start_in(dir.path(), |_| {}).await;
     assert_ne!(running.port, first_port);
     let (text, is_error) = server
-        .call_tool("draft_issue", json!({"title": "After", "body": "Three."}))
+        .call_tool(
+            "draft_issue",
+            json!({"title": "After", "body": "Three.", "labels": LABELS}),
+        )
         .await;
     assert!(!is_error, "{text}");
     let titles: Vec<String> = drafts::list(&running.core, project)

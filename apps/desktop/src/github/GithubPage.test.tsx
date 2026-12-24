@@ -148,6 +148,51 @@ describe("GitHub page", () => {
     expect(page.queryByRole("button", { name: "Clear ui" })).toBeNull();
   });
 
+  it("priority_first_puts_the_high_ones_on_top_and_keeps_the_filter", async () => {
+    const seed = structuredClone(githubFixtures);
+    const labels = ["low", "medium", "high"].map((word) => ({ name: `priority: ${word}`, color: "d93f0b" }));
+    seed.github.meta!.labels.push(...labels);
+    [57, 55, 54].forEach((number, i) => seed.github.pages!.issue!.find((s) => s.number === number)!.labels.push(labels[i]!));
+    const page = renderPage({ seed });
+    await page.findByRole("list", { name: "Issues" });
+    await settle();
+    const top = () => rows(page.container).slice(0, 4).map((li) => li.querySelector(".gh-mono")?.textContent);
+    expect(top()).toEqual(["#58", "#57", "#55", "#54"]);
+
+    const sort = page.getByRole("button", { name: "Priority first" });
+    expect(sort.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(sort);
+    await settle();
+    expect(sort.getAttribute("aria-pressed")).toBe("true");
+    // The kept copy is newest first, so it is not asked for.
+    expect(callsOf(page.conn, "github.list").at(-1)).toEqual({ project_id: "feresa", kind: "issue", closed: false, query: "", priority_first: true });
+    expect(callsOf(page.conn, "github.list").filter((call) => call.cached)).toHaveLength(1);
+    expect(top()).toEqual(["#54", "#55", "#57", "#58"]);
+
+    fireEvent.scroll(page.container.querySelector(".gh-items")!);
+    await settle();
+    expect(callsOf(page.conn, "github.list").at(-1)).toMatchObject({ priority_first: true, cursor: "30" });
+    fireEvent.click(page.getByRole("button", { name: "Closed" }));
+    await settle();
+    expect(callsOf(page.conn, "github.list").at(-1)).toMatchObject({ closed: true, priority_first: true });
+
+    fireEvent.click(page.getByRole("button", { name: "Open" }));
+    fireEvent.click(sort);
+    await settle();
+    expect(top()).toEqual(["#58", "#57", "#55", "#54"]);
+    fireEvent.click(page.getByRole("button", { name: /^Pull requests/ }));
+    await page.findByRole("list", { name: "Pull requests" });
+    expect(page.queryByRole("button", { name: "Priority first" })).toBeNull();
+  });
+
+  it("priority_first_waits_for_a_project_with_priority_labels", async () => {
+    const page = renderPage();
+    await page.findByRole("list", { name: "Issues" });
+    await settle();
+    const sort = page.getByRole<HTMLButtonElement>("button", { name: "Priority first" });
+    expect([sort.disabled, sort.title]).toEqual([true, "This project has no priority labels"]);
+  });
+
   it("labels_that_did_not_load_say_so_and_retry_opens_them", async () => {
     const page = renderPage();
     const ask = page.conn.request.bind(page.conn);

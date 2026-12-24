@@ -786,8 +786,8 @@ export function createFakeConnection(seed: {
         pulls: pages.pull.filter((s) => s.state === "open").length,
       },
     "github.meta": () => github.meta ?? { labels: [], assignees: [], default_branch: "main", viewer: viewer() },
-    "github.list": ({ kind, closed, query, cursor, cached }) => {
-      if (cached) return keptOr(cursor === undefined && query === "" && !closed ? github.kept?.pages?.[kind] : undefined);
+    "github.list": ({ kind, closed, query, cursor, cached, priority_first }) => {
+      if (cached) return keptOr(cursor === undefined && query === "" && !closed && !priority_first ? github.kept?.pages?.[kind] : undefined);
       const labels = [...query.matchAll(/label:(?:"([^"]*)"|(\S+))/g)].map((m) => m[1] ?? m[2]);
       const words = query
         .replaceAll(/\w+:"[^"]*"/g, "")
@@ -800,6 +800,11 @@ export function createFakeConnection(seed: {
           words.every((w) => s.title.toLowerCase().includes(w)) &&
           labels.every((name) => s.labels.some((label) => label.name === name)),
       );
+      const rank = (s: GithubSummary) => {
+        const at = ["priority: high", "priority: medium", "priority: low"].findIndex((p) => s.labels.some((l) => l.name === p));
+        return at === -1 ? 3 : at;
+      };
+      if (priority_first) matching.sort((a, b) => rank(a) - rank(b));
       const from = cursor === undefined ? 0 : Number(cursor);
       const next = from + PAGE;
       return {

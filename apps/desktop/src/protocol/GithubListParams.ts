@@ -8,8 +8,13 @@ export type GithubListParams = { project_id: ProjectId, kind: GithubKind, closed
  */
 query: string, cursor?: string, 
 /**
+ * The items labelled with the first of `PRIORITIES` come first, then the next, and those with
+ * none last.
+ */
+priority_first?: boolean, 
+/**
  * Answers at once from the copy the core kept of the last fresh answer, asking GitHub
  * nothing; `not_found` when it kept none. Kept only for the first page of a list with no
- * search.
+ * search, newest first.
  */
 cached?: boolean, };

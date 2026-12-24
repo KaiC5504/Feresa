@@ -978,7 +978,8 @@ impl Fake {
                 });
             }
             None if message.text.trim().eq_ignore_ascii_case(DRAFT_PROMPT) => {
-                let input = json!({"title": DRAFT_TITLE, "body": DRAFT_BODY});
+                let labels = ["bug", "priority: medium"];
+                let input = json!({"title": DRAFT_TITLE, "body": DRAFT_BODY, "labels": labels});
                 self.call_feresa(DRAFT_TOOL, input);
                 self.delta("Drafted.");
                 self.end_turn(&turn, "Drafted.", false);

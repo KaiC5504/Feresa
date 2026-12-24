@@ -350,6 +350,9 @@ pub struct GithubProjectParams {
     pub project_id: ProjectId,
 }
 
+/// The labels that say how soon an issue should be done, the soonest first.
+pub const PRIORITIES: [&str; 3] = ["priority: high", "priority: medium", "priority: low"];
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct GithubListParams {
     pub project_id: ProjectId,
@@ -360,9 +363,14 @@ pub struct GithubListParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub cursor: Option<String>,
+    /// The items labelled with the first of `PRIORITIES` come first, then the next, and those with
+    /// none last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub priority_first: Option<bool>,
     /// Answers at once from the copy the core kept of the last fresh answer, asking GitHub
     /// nothing; `not_found` when it kept none. Kept only for the first page of a list with no
-    /// search.
+    /// search, newest first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub cached: Option<bool>,

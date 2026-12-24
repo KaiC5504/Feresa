@@ -1019,6 +1019,7 @@ impl ThreadTask {
                     HookAnswer::Nothing
                 }
             }
+            HookPoint::AgentStart => HookAnswer::Tell(crate::mcp::AGENT_RULES.into()),
             HookPoint::BeforeWork => held(&mut self.steps, &self.state.meta.mcp_servers, &ask)
                 .map_or(HookAnswer::Nothing, HookAnswer::Refuse),
         };
