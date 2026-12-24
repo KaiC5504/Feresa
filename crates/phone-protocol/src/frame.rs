@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    About, Answer, Answered, AppInfo, ChangedFile, ChatPage, Diff, HomeSession, LogLine, Mark,
-    NewSession, OpenIssue, PushSetup, Row, StartOptions,
+    About, Answer, Answered, AppInfo, ChangedFile, ChatPage, Diff, FileInfo, HomeSession, LogLine,
+    Mark, NewSession, OfferedFiles, OpenIssue, PcFolders, PushSetup, Row, StartOptions,
 };
 
 /// The most one frame may hold.
@@ -129,6 +129,49 @@ pub enum Request {
     Log {
         lines: Vec<LogLine>,
     },
+    /// The folders in one of the PC's, or in its Downloads; answers `Folders`.
+    Folders {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+    },
+    /// Announces files for a folder, or for Downloads; answers `Held`. The same `batch_id`, a
+    /// UUID, again goes on with that batch, and another one lets go of it.
+    BringFiles {
+        batch_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder: Option<String>,
+        files: Vec<FileInfo>,
+    },
+    /// A part of an announced file, from byte `at` on, which is as much as the PC has of it.
+    /// Answers `Done`, or `Failure::NotFound` when the batch has to be announced again.
+    FilePart {
+        batch_id: String,
+        file: u32,
+        at: u64,
+        /// Base64.
+        data: String,
+    },
+    /// Puts the files in their folder once all are whole; answers `Placed`, also when they
+    /// are there already.
+    PlaceFiles {
+        batch_id: String,
+    },
+    /// The owner wants none of it any more, whichever side the files come from. Answers `Done`.
+    DropFiles {
+        batch_id: String,
+    },
+    /// Answers `Offered`, then `Event::Offered` follows for as long as the connection lasts.
+    WatchFiles {},
+    /// A part of an offered file, from byte `at` on; answers `FilePart`.
+    FetchPart {
+        batch_id: String,
+        file: u32,
+        at: u64,
+    },
+    /// The phone has all of what was offered. Answers `Done`.
+    FilesFetched {
+        batch_id: String,
+    },
     Unpair {},
 }
 
@@ -171,6 +214,27 @@ pub enum Reply {
     Picture {
         /// How long the whole picture is.
         size: u64,
+        /// Base64.
+        data: String,
+    },
+    Folders(PcFolders),
+    Held {
+        /// The whole path of the folder they go into.
+        folder: String,
+        /// How much of each file the PC has already.
+        bytes: Vec<u64>,
+    },
+    Placed {
+        /// How many of them are in the folder.
+        placed: u32,
+        /// What else the owner should know, in whole sentences.
+        notes: Vec<String>,
+    },
+    Offered {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        files: Option<OfferedFiles>,
+    },
+    FilePart {
         /// Base64.
         data: String,
     },
@@ -228,6 +292,11 @@ pub enum Event {
     ChatAbout {
         thread_id: String,
         about: About,
+    },
+    /// What the PC has for the phone now, in place of what it offered before.
+    Offered {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        files: Option<OfferedFiles>,
     },
 }
 

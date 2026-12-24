@@ -4,6 +4,7 @@
 mod chat;
 mod demo;
 mod drive;
+mod files;
 mod home;
 mod link;
 mod log;

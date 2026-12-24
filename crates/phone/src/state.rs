@@ -705,6 +705,7 @@ impl State {
                 }
                 true
             }),
+            Event::Offered { .. } => {}
         }
     }
 

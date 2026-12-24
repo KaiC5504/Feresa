@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::FilesSent;
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
 pub struct PhoneStatus {
     /// The code to scan, while one is open.
@@ -39,6 +41,10 @@ pub struct PairedPhone {
     #[ts(optional)]
     pub last_seen_ms: Option<i64>,
     pub link: PhoneLink,
+    /// The files that wait for it or are on their way, or how the last ones went.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub files: Option<FilesSent>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -65,6 +71,18 @@ pub struct PushKey {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct PhoneRemoveParams {
+    pub phone_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct PhoneSendFilesParams {
+    pub phone_id: String,
+    /// Full paths.
+    pub files: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct PhoneStopFilesParams {
     pub phone_id: String,
 }
 

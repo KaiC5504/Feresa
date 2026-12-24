@@ -15,6 +15,53 @@ pub trait Listener: Send + Sync {
     fn answer_refused(&self, thread_id: String, item_id: String, error: PhoneError);
     /// The PC would not take a message; it is among the chat's `waiting_messages` still.
     fn message_refused(&self, thread_id: String, error: PhoneError);
+    /// All of them, whenever anything about one changes.
+    fn transfers_changed(&self, transfers: Vec<Transfer>);
+}
+
+/// A file to send, which the phone moves to a place of its own.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct NewFile {
+    pub path: String,
+    pub name: String,
+    pub modified_ms: Option<u64>,
+}
+
+/// Files that go to the PC or came from it, together.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct Transfer {
+    pub id: String,
+    pub incoming: bool,
+    /// The first of them, as they were called where they came from.
+    pub first: String,
+    pub count: u32,
+    pub bytes: u64,
+    /// How much of it is on the other side.
+    pub moved: u64,
+    /// When it began, and once it is over when that was.
+    pub at_ms: i64,
+    /// The folder on the PC they go into, by its whole path; `None` is its Downloads, until the
+    /// PC has said where that is.
+    pub folder: Option<String>,
+    pub state: TransferState,
+    /// What came, by the names it has in the folder of `receive_into`.
+    pub files: Vec<String>,
+    /// What else the owner should know, in whole sentences.
+    pub notes: Vec<String>,
+    /// It has come and `took_in` was not called for it yet.
+    pub fresh: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+pub enum TransferState {
+    /// For the PC, or for those before it.
+    Waiting,
+    Moving,
+    Done,
+    /// Why it will not go through, in a sentence. Nothing of it is left on either side.
+    Failed {
+        why: String,
+    },
 }
 
 /// A picture to send, already as small as it should go.
