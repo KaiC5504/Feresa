@@ -1,10 +1,12 @@
 # Heavy work on another device
 
-Only on a device the owner named for this session's heavy builds or tests. Never pick one yourself.
+Heavy commands run on this PC while it has room. When it is full and one is about to start, Feresa holds it and names a device with room: run it there, no need to ask the owner. Never pick a device yourself. The owner can also name one for this session.
 
 Run each command in Bash as `{run} '<command>'`, with the device's name for `<device>`. It is like any other command: describe it, and put a long one in the background.
 
-- The project's files go along as they are now, uncommitted ones too.
+- It runs on the project's files as they are now, uncommitted ones too, in the folder you start it in: change folders before it, as in `cd <folder> && {run} '<command>'`, and have no full paths in the quotes.
 - Only the output and the exit code come back. What it builds stays there.
+- What git ignores, such as installed packages, is not there: install them in the same command.
 - Exit code 125: the device could not run it or went away, and the output says why. Run it here then.
+- A command that has to run on this PC, because it changes or makes something needed here: end it with `# stays here`, and Feresa does not hold it.
 - The owner stopped it: do not run it again unless they ask.
