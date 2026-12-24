@@ -51,7 +51,10 @@ describe("a session's issues", () => {
     const summary = { kind: "issue", number: 3 } as GithubSummary;
     const several = session({ issue: link("issue", 2), more_issues: [link("issue", 3)] });
     expect(linkedSession(summary, [several], "feresa")).toBe("s1");
-    expect(linkedSession(summary, [{ ...several, archived: true }], "feresa")).toBeUndefined();
+    const archived = { ...several, id: "s0", archived: true };
+    expect(linkedSession(summary, [archived], "feresa")).toBe("s0");
+    expect(linkedSession(summary, [archived, several], "feresa")).toBe("s1");
+    expect(linkedSession({ ...summary, session_id: "removed" }, [], "feresa")).toBeUndefined();
     expect(linkedSession({ kind: "pull", number: 3 } as GithubSummary, [several], "feresa")).toBeUndefined();
   });
 

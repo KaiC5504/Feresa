@@ -66,6 +66,7 @@ const NONE: Items = new Map();
 
 const pairKey = (projectId: string, kind: GithubKind) => `${projectId}\n${kind}`;
 const readingKey = (projectId: string, kind: GithubKind, closed: boolean) => `${projectId}\n${kind}\n${closed}`;
+const itemKey = (projectId: string, kind: GithubKind, number: number) => `${projectId}\n${kind}\n${number}`;
 const listKey = (projectId: string, kind: GithubKind, filter: ListFilter) =>
   [projectId, kind, filter.closed, filter.priorityFirst, filter.query, ...filter.labels].join("\n");
 
@@ -96,10 +97,12 @@ export function createLists(conn: Connection, fetchAhead: (projectId: string, ki
   const reads = new Map<string, number>();
   // Lists opened again while their items are still being read, so what changed since is asked after.
   const again = new Set<string>();
-  // When the last whole read began: everything changed before then is known.
+  // When the last finished read began: everything changed before then is known.
   const readFrom = new Map<string, number>();
   // How many more items were known than GitHub counted after the last whole read.
   const surplus = new Map<string, number>();
+  // When an item was closed or reopened here, which GitHub's search may not show yet.
+  const moved = new Map<string, number>();
   const fetched = new Map<string, number>();
   const asks = new Map<string, number>();
 
@@ -136,7 +139,10 @@ export function createLists(conn: Connection, fetchAhead: (projectId: string, ki
       projectId,
       kind,
       page.items,
-      (s) => isClosed(s) === closed && !named.has(s.number) && s.created_ms < upTo && s.created_ms > downTo,
+      (s) =>
+        isClosed(s) === closed &&
+        !(Date.now() - (moved.get(itemKey(projectId, kind, s.number)) ?? -Infinity) < OVERLAP_MS) &&
+        !named.has(s.number) && s.created_ms < upTo && s.created_ms > downTo,
     );
     return last;
   }
@@ -145,7 +151,7 @@ export function createLists(conn: Connection, fetchAhead: (projectId: string, ki
    * Reads a project's open or closed items: every page the first time or with `whole`, after that the
    * first page and what changed. What is known stays shown meanwhile.
    */
-  async function read(projectId: string, kind: GithubKind, closed: boolean, whole = false) {
+  async function read(projectId: string, kind: GithubKind, closed: boolean, whole = false, recount = false): Promise<void> {
     const key = readingKey(projectId, kind, closed);
     const mine = (reads.get(key) ?? 0) + 1;
     const live = () => reads.get(key) === mine;
@@ -197,7 +203,7 @@ export function createLists(conn: Connection, fetchAhead: (projectId: string, ki
       // An item deleted or moved to another project is in no answer; only the count tells.
       const matches = now?.complete !== true || extra(projectId, kind, closed, first.total) === surplus.get(key);
       if (changesOnly && matches) finish(projectId, kind, closed, began);
-      else await readOn(projectId, kind, closed, mine, began, first, upTo);
+      else await readOn(projectId, kind, closed, mine, began, first, upTo, recount);
     } catch (error) {
       if (!live()) return;
       again.delete(key);
@@ -212,7 +218,7 @@ export function createLists(conn: Connection, fetchAhead: (projectId: string, ki
   }
 
   /** Reads the pages after `page` to the last one. */
-  async function readOn(projectId: string, kind: GithubKind, closed: boolean, mine: number, began: number, page: GithubPage, upTo: number) {
+  async function readOn(projectId: string, kind: GithubKind, closed: boolean, mine: number, began: number, page: GithubPage, upTo: number, recount = false): Promise<void> {
     const key = readingKey(projectId, kind, closed);
     while (page.cursor !== undefined) {
       const cursor = page.cursor;
@@ -227,8 +233,13 @@ export function createLists(conn: Connection, fetchAhead: (projectId: string, ki
       if (reads.get(key) !== mine) return;
       upTo = takePage(projectId, kind, closed, page, upTo);
     }
-    surplus.set(key, extra(projectId, kind, closed, page.total));
-    setReading(key, { complete: page.total <= SEARCH_MOST });
+    const complete = page.total <= SEARCH_MOST;
+    const over = extra(projectId, kind, closed, page.total);
+    // The pages shift up when an item closes while they are read, which skips one. Only once, as
+    // GitHub's count can stay ahead of what it lists.
+    if (complete && over < 0 && !recount) return read(projectId, kind, closed, true, true);
+    surplus.set(key, over);
+    setReading(key, { complete });
     finish(projectId, kind, closed, began);
   }
 
@@ -338,10 +349,13 @@ export function createLists(conn: Connection, fetchAhead: (projectId: string, ki
     if (why === "refresh") void read(projectId, kind, f.closed, true);
     else if (readings()[key]?.going === true) {
       if (why === "open") again.add(key);
-    } else if (why === "open" || !freshNow(key)) void read(projectId, kind, f.closed);
+    } else if (why === "open" || readings()[key]?.state === "failed" || !freshNow(key)) void read(projectId, kind, f.closed);
     if (!needsAnswer(f, readings()[key]?.complete === true)) {
       for (const s of list(projectId, kind)?.items.slice(0, AHEAD_ROWS) ?? []) fetchAhead(projectId, s.kind, s.number);
-    } else if (why !== "filter" || answers()[answer]?.state === "failed" || !freshNow(answer)) askAnswer(projectId, kind, f);
+      return;
+    }
+    const state = answers()[answer]?.state;
+    if (why !== "filter" || state === "failed" || (state !== "loading" && !freshNow(answer))) askAnswer(projectId, kind, f);
   }
 
   return {
@@ -380,7 +394,9 @@ export function createLists(conn: Connection, fetchAhead: (projectId: string, ki
     change(projectId: string, kind: GithubKind, number: number, change: (summary: GithubSummary) => GithubSummary) {
       const old = known(projectId, kind).get(number);
       if (old === undefined) return;
-      setItems((now) => ({ ...now, [pairKey(projectId, kind)]: new Map(now[pairKey(projectId, kind)]).set(number, change(old)) }));
+      const next = change(old);
+      if (isClosed(next) !== isClosed(old)) moved.set(itemKey(projectId, kind, number), Date.now());
+      setItems((now) => ({ ...now, [pairKey(projectId, kind)]: new Map(now[pairKey(projectId, kind)]).set(number, next) }));
     },
   };
 }

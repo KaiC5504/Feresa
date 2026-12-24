@@ -24,7 +24,8 @@ export function linkedSession(summary: GithubSummary, sessions: Session[], proje
   if (sessions.some((s) => s.id === summary.session_id)) return summary.session_id;
   const linked = (s: Session) =>
     summary.kind === "issue" ? issuesOf(s).some((issue) => issue.number === summary.number) : s.pull?.number === summary.number;
-  return sessions.find((s) => s.project_id === projectId && !s.archived && linked(s))?.id;
+  const holding = sessions.filter((s) => s.project_id === projectId && linked(s));
+  return (holding.find((s) => !s.archived) ?? holding[0])?.id;
 }
 
 function Row(props: {
@@ -197,6 +198,9 @@ export function GithubList(props: {
     props.store.openList(props.projectId, props.kind);
     scroller.scrollTop = props.store.scrollOf(props.projectId, props.kind);
   });
+
+  // A filter's rows take the place of the old ones at once, so the scroll would stay deep in them.
+  createEffect(on(filter, () => (scroller.scrollTop = 0), { defer: true }));
 
   const nearEnd = () => scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - NEAR_END;
   // A page too short to scroll could never ask for the next one, so it asks once laid out.

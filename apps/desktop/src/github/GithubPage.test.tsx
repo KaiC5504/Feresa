@@ -111,6 +111,12 @@ describe("GitHub page", () => {
     expect(offered.map((item) => item.textContent)).toEqual(githubFixtures.github.meta!.labels.map((label) => label.name));
     fireEvent.click(offered[0]!);
     await settle();
+    const scroller = page.container.querySelector(".gh-items")!;
+    scroller.scrollTop = 400;
+    pick("terminal");
+    expect(scroller.scrollTop).toBe(0);
+    pick("terminal");
+
     // Every issue has been read, so labels show their rows on the click and GitHub is not asked.
     const before = callsOf(page.conn, "github.list").length;
     expect(shown()).toEqual(["#58"]);

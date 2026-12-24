@@ -200,6 +200,48 @@ describe("lists of a project with many issues", () => {
     expect(page.numbers()).toEqual([125, 100, 75, 50]);
   });
 
+  it("an_item_skipped_as_pages_shift_during_the_read_is_still_found", async () => {
+    const page = setup(manyIssues(130));
+    page.lists.open("p", "issue");
+    await Promise.resolve();
+    page.github.holding = true;
+    await settle();
+    // Closed in the app: every later item moves up one, so page two starts after #100.
+    page.change(125, { state: "completed" });
+    page.lists.change("p", "issue", 125, (s) => ({ ...s, state: "completed", updated_ms: Date.now() }));
+    page.release();
+    await quiet(page.github.calls);
+    page.filter({ labels: ["bug"] });
+    expect(page.numbers()).toEqual([100, 75, 50, 25]);
+  });
+
+  it("an_item_closed_in_the_app_stays_in_closed_while_githubs_search_runs_behind", async () => {
+    const page = setup(manyIssues(130));
+    await page.open();
+    page.lists.change("p", "issue", 125, (s) => ({ ...s, state: "completed", updated_ms: Date.now() }));
+    page.filter({ closed: true });
+    expect(page.numbers()).toEqual([125]);
+    await quiet(page.github.calls);
+    expect(page.numbers()).toEqual([125]);
+  });
+
+  it("a_change_of_filter_reads_again_after_a_failure_and_asks_nothing_twice", async () => {
+    const page = setup(manyIssues(130));
+    await page.open();
+    page.github.fail = true;
+    await page.open();
+    expect(page.list().state).toBe("failed");
+    page.github.fail = false;
+    page.filter({ priorityFirst: true });
+    await quiet(page.github.calls);
+    expect(page.list().state).toBe("ready");
+
+    page.github.holding = true;
+    page.github.calls.length = 0;
+    for (const query of ["issue", "", "issue", "", "issue"]) page.filter({ query });
+    expect(page.github.calls.map((c) => c.query)).toEqual(["issue"]);
+  });
+
   it("refresh_reads_every_item_behind_the_rows", async () => {
     const page = setup(manyIssues(130));
     await page.open();
