@@ -110,6 +110,7 @@ function createFake() {
       tell = handler;
       return () => {};
     },
+    onClosed: () => () => {},
     onPart: () => () => {},
   } satisfies SimulatorShell;
   return { shell, tell: (state: SimulatorState) => tell(state) };

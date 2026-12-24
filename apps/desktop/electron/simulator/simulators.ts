@@ -198,6 +198,8 @@ export class Simulators {
       const said = (rest + chunk).split("\n");
       rest = said.pop()!;
       for (const line of said) {
+        const [, what] = /^closed (simulator|emulator)$/.exec(line) ?? [];
+        if (what !== undefined) this.shell.emit("feresa://simulator/closed", { what });
         const [, port, udid] = /^used (\d+) ([0-9A-F-]{36})$/.exec(line) ?? [];
         if (udid === undefined) continue;
         const known = this.watched.get(Number(port)) ?? new Set();

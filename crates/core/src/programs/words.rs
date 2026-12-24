@@ -30,14 +30,19 @@ pub(super) fn has(line: &str, command: &str) -> bool {
 
 /// Whether `line` is ssh connecting to `host`.
 pub(super) fn is_ssh_to(line: &str, host: &str) -> bool {
-    const WITH_VALUE: &str = "BbcDEeFIiJLlmOoPpQRSWw";
     let (program, rest) = parts(line);
     if !program.eq_ignore_ascii_case("ssh") {
         return false;
     }
-    let mut args = rest.split_whitespace();
-    while let Some(arg) = args.next() {
-        let arg = arg.trim_matches('"');
+    let args = rest.split_whitespace().map(|arg| arg.trim_matches('"'));
+    past_ssh_to(args, host).is_some()
+}
+
+/// How many of ssh's arguments come before the command it runs on `host`; `None` for another host.
+pub(crate) fn past_ssh_to<'t>(args: impl Iterator<Item = &'t str>, host: &str) -> Option<usize> {
+    const WITH_VALUE: &str = "BbcDEeFIiJLlmOoPpQRSWw";
+    let mut args = args.enumerate();
+    while let Some((at, arg)) = args.next() {
         match arg.strip_prefix('-') {
             Some(option) => {
                 // The letter that takes a value has it behind it, or else in the next one.
@@ -47,11 +52,11 @@ pub(super) fn is_ssh_to(line: &str, host: &str) -> bool {
             }
             None => {
                 let name = arg.rsplit_once('@').map_or(arg, |(_, name)| name);
-                return name.eq_ignore_ascii_case(host);
+                return name.eq_ignore_ascii_case(host).then_some(at + 1);
             }
         }
     }
-    false
+    None
 }
 
 /// A command line without the folder of its program.

@@ -32,6 +32,8 @@ pub(super) struct Reader<'a> {
     before: String,
     vars: HashMap<String, Vec<String>>,
     nested: usize,
+    /// What the command gets to read.
+    input: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -111,6 +113,7 @@ impl<'a> Reader<'a> {
             before: slashes(cwd),
             vars: HashMap::new(),
             nested: 0,
+            input: String::new(),
         }
     }
 
@@ -124,7 +127,7 @@ impl<'a> Reader<'a> {
         refusals.into_iter().next()
     }
 
-    fn step(&mut self, commands: &[Command], at: usize) -> Option<String> {
+    pub(super) fn step(&mut self, commands: &[Command], at: usize) -> Option<String> {
         let command = &commands[at];
         let same = self.within.iter().zip(&command.within);
         let same = same.take_while(|(a, b)| a == b).count();
@@ -139,8 +142,28 @@ impl<'a> Reader<'a> {
             .filter(|before| before.pipeline == command.pipeline)
             .flat_map(|before| self.listed(&before.words))
             .collect();
+        self.input = self.read_by(commands, at);
         self.stops_by_name(commands, at)
             .or_else(|| self.command(&command.words, &fed))
+    }
+
+    /// The text the command reads, as far as the ones before it in the pipeline tell.
+    fn read_by(&self, commands: &[Command], at: usize) -> String {
+        let command = &commands[at];
+        let mut texts = Vec::new();
+        for before in commands[..=at]
+            .iter()
+            .filter(|it| it.pipeline == command.pipeline)
+        {
+            texts.push(before.input.clone());
+            let said = match before.words.split_first() {
+                Some((first, rest)) if matches!(&*program(first), "echo" | "printf") => rest,
+                Some((first, _)) if first.quoted || first.text.starts_with('$') => &before.words,
+                _ => continue,
+            };
+            texts.extend(said.iter().map(|word| self.first_value(word)));
+        }
+        texts.join("\n")
     }
 
     /// The worktrees the commands add, as far as their text and the variables they set tell.
@@ -290,6 +313,7 @@ impl<'a> Reader<'a> {
                 None
             }
             "git" => self.git(rest, fed),
+            "ssh" => self.on_mac(rest, &self.input),
             "gh" => self.gh(rest).or_else(|| self.merges(rest)),
             _ if OPENERS.contains(&program) => self.opens_page(program, rest, fed),
             "cmd" => {
@@ -533,6 +557,14 @@ impl<'a> Reader<'a> {
             }
         }
         values
+    }
+
+    /// What the word is, or one of what it can be.
+    pub(super) fn first_value(&self, word: &Word) -> String {
+        self.filled(word, &[])
+            .into_iter()
+            .next()
+            .unwrap_or_default()
     }
 
     fn filled(&self, word: &Word, fed: &[String]) -> Vec<String> {

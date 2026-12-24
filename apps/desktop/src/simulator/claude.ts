@@ -53,6 +53,9 @@ const KEYS: Record<string, string> = {
   enter: "Enter", backspace: "Backspace", tab: "Tab", escape: "Escape", up: "ArrowUp", down: "ArrowDown", left: "ArrowLeft", right: "ArrowRight",
 };
 
+/** What a command opened on the Mac is seen at most this long after its connection has ended. */
+const MAY_HAVE_OPENED_MS = 30_000;
+
 const PREVIEW_EVERY_MS = 300;
 const PREVIEW_W = 400;
 
@@ -348,6 +351,17 @@ export function createClaudeSimulators(conn: Connection, state: AppState, simula
           setUses((all) => [...all.filter((use) => use.port !== port || use.udid !== udid), { ...command, udid }]);
         });
       })().catch((error: unknown) => console.warn("a simulator in use was not shown", error));
+    }),
+  );
+  // Which command opened it is not seen there, and its connection may have ended by then.
+  const connected = new Map<string, number>();
+  createEffect(on(commands, (_, before) => before?.forEach((one) => connected.set(one.thread_id, performance.now()))));
+  onCleanup(
+    shell.onClosed(({ what }) => {
+      const lately = [...connected].filter(([, at]) => performance.now() - at < MAY_HAVE_OPENED_MS).map(([thread]) => thread);
+      for (const thread_id of new Set([...commands().map((one) => one.thread_id), ...lately])) {
+        void conn.request("mac.closed", { thread_id, what }).catch(() => {});
+      }
     }),
   );
   onCleanup(

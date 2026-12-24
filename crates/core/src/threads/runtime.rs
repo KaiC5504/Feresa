@@ -999,9 +999,12 @@ impl ThreadTask {
                 core.commands.end(&core, &self.id, workdir, &ask).await;
                 core.programs.answered(&self.id, &ask);
                 warning = self.load_warning(ask.agent_id.as_deref()).await;
-                warning
-                    .clone()
-                    .map_or(HookAnswer::Nothing, HookAnswer::Tell)
+                let closed = core.browser.take_closed(&self.id);
+                let told: Vec<String> = closed.into_iter().chain(warning.clone()).collect();
+                match told.is_empty() {
+                    true => HookAnswer::Nothing,
+                    false => HookAnswer::Tell(told.join("\n\n")),
+                }
             }
             HookPoint::BeforeShell => {
                 if let Some(reason) = guard::refuses(&core, &self.session_id, &ask).await {

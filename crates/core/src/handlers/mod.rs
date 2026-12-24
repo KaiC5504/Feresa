@@ -31,20 +31,20 @@ use feresa_protocol::{
     GithubCommentAdd, GithubCountsGet, GithubCreateIssue, GithubCreatePr, GithubImage,
     GithubIssueGet, GithubList, GithubMetaGet, GithubPrPreview, GithubPullChecksGet,
     GithubPullFiles, GithubPullGet, GithubSetState, GithubStatusGet, GithubSummaryGet,
-    GithubWriteIssue, GithubWriteIssueStop, Hello, ImageGet, LoadWatch, MoveList, PhoneLogRead,
-    PhonePairStart, PhonePairStop, PhoneRemove, PhoneSetPushKey, PhoneStatusGet, PhoneTestPush,
-    PlanAnswer, ProgramStop, ProgramsList, ProgramsWatch, ProjectAdd, ProjectCommands, ProjectList,
-    ProjectRemove, ProjectRemoveCheck, ProjectReorder, ProjectSetStartSettings,
-    ProjectStartSettings, ProjectUntracked, ProjectUpdate, QuestionAnswer, QueueEdit, QueueHold,
-    QueueMove, QueueRemove, RpcError, SessionCreate, SessionDelete, SessionDeleteCheck,
-    SessionFinish, SessionList, SessionMadeSizes, SessionMove, SessionMoveCancel, SessionMoveCheck,
-    SessionReorder, SessionTake, SessionUpdate, SimulatorUse, SkillApprove, SkillFileGet, SkillGet,
-    SkillPropose, SkillReject, SkillReviewAgain, TerminalClose, TerminalCreate, TerminalDetach,
-    TerminalInput, TerminalList, TerminalResize, ThreadClose, ThreadContext, ThreadCreate,
-    ThreadGet, ThreadItems, ThreadList, ThreadMarkRead, ThreadOpen, ThreadPrewarm,
-    ThreadRemoteControl, ThreadRename, ThreadRetry, ThreadSend, ThreadSendNow, ThreadSetMode,
-    ThreadSetModel, ThreadStop, ThreadStopTask, WorkThroughClear, WorkThroughIssues,
-    WorkThroughList, WorkThroughStart, WorkThroughStop,
+    GithubWriteIssue, GithubWriteIssueStop, Hello, ImageGet, LoadWatch, MacClosedTell, MoveList,
+    PhoneLogRead, PhonePairStart, PhonePairStop, PhoneRemove, PhoneSetPushKey, PhoneStatusGet,
+    PhoneTestPush, PlanAnswer, ProgramStop, ProgramsList, ProgramsWatch, ProjectAdd,
+    ProjectCommands, ProjectList, ProjectRemove, ProjectRemoveCheck, ProjectReorder,
+    ProjectSetStartSettings, ProjectStartSettings, ProjectUntracked, ProjectUpdate, QuestionAnswer,
+    QueueEdit, QueueHold, QueueMove, QueueRemove, RpcError, SessionCreate, SessionDelete,
+    SessionDeleteCheck, SessionFinish, SessionList, SessionMadeSizes, SessionMove,
+    SessionMoveCancel, SessionMoveCheck, SessionReorder, SessionTake, SessionUpdate, SimulatorUse,
+    SkillApprove, SkillFileGet, SkillGet, SkillPropose, SkillReject, SkillReviewAgain,
+    TerminalClose, TerminalCreate, TerminalDetach, TerminalInput, TerminalList, TerminalResize,
+    ThreadClose, ThreadContext, ThreadCreate, ThreadGet, ThreadItems, ThreadList, ThreadMarkRead,
+    ThreadOpen, ThreadPrewarm, ThreadRemoteControl, ThreadRename, ThreadRetry, ThreadSend,
+    ThreadSendNow, ThreadSetMode, ThreadSetModel, ThreadStop, ThreadStopTask, WorkThroughClear,
+    WorkThroughIssues, WorkThroughList, WorkThroughStart, WorkThroughStop,
 };
 
 use crate::router::{Router, bad_request};
@@ -181,6 +181,7 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<BrowserUse, _, _>(browser::run);
     router.on::<BrowserAnswer, _, _>(browser::answer);
     router.on::<SimulatorUse, _, _>(browser::run_simulator);
+    router.on::<MacClosedTell, _, _>(browser::mac_closed);
     router.on::<PhoneStatusGet, _, _>(phone::status);
     router.on::<PhonePairStart, _, _>(phone::pair_start);
     router.on::<PhonePairStop, _, _>(phone::pair_stop);

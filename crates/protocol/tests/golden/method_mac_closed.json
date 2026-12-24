@@ -1,0 +1,8 @@
+{
+  "method": "mac.closed",
+  "params": {
+    "thread_id": "t1",
+    "what": "emulator"
+  },
+  "result": {}
+}

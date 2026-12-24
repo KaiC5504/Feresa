@@ -6,8 +6,9 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use feresa_protocol::{
-    BrowserAsked, BrowserUseParams, MacCommands, OnBrowserAsked, OnMacCommands, OnSimulatorAsked,
-    PageAnswer, RpcError, SessionId, SimulatorAsked, SimulatorUseParams, ThreadId,
+    BrowserAsked, BrowserUseParams, MacClosed, MacCommands, MacProgram, OnBrowserAsked,
+    OnMacCommands, OnSimulatorAsked, PageAnswer, RpcError, SessionId, SimulatorAsked,
+    SimulatorUseParams, ThreadId,
 };
 use tokio::sync::oneshot;
 
@@ -22,6 +23,8 @@ const WINDOW_LEFT: &str =
     "Feresa's window closed before it answered. Read the page before going on.";
 const WINDOW_LEFT_SIMULATOR: &str =
     "Feresa's window closed before it answered. Look at the simulator before going on.";
+const CLOSED_SIMULATOR: &str = "Feresa closed Simulator.app on the Mac, where nothing may show on the screen. A command of this chat may have opened it: if one did, take that step out of its script. The simulator runs without it: use simulator_open, then simulator_look and simulator_act.";
+const CLOSED_EMULATOR: &str = "Feresa closed an Android emulator on the Mac, where they never run. A command of this chat may have started it: if one did, take that step out of its script, and use an emulator on this PC.";
 /// The window gives up earlier than this.
 const WINDOW_ANSWERS_WITHIN: Duration = Duration::from_secs(50);
 
@@ -36,6 +39,8 @@ struct State {
     next_id: u64,
     waiting: HashMap<u64, (ConnId, oneshot::Sender<PageAnswer>)>,
     mac: MacCommands,
+    /// What was closed on the Mac under a chat's command, until its Claude is told.
+    closed: HashMap<ThreadId, Vec<MacProgram>>,
 }
 
 impl BrowserUse {
@@ -64,6 +69,24 @@ impl BrowserUse {
             window.send::<OnMacCommands>(&now);
         }
         state.mac = now;
+    }
+
+    pub(crate) fn closed(&self, MacClosed { thread_id, what }: MacClosed) {
+        let mut state = self.state();
+        let closed = state.closed.entry(thread_id).or_default();
+        if !closed.contains(&what) {
+            closed.push(what);
+        }
+    }
+
+    /// What the chat's Claude is to be told, once.
+    pub(crate) fn take_closed(&self, thread: &ThreadId) -> Option<String> {
+        let closed = self.state().closed.remove(thread)?;
+        let texts = closed.iter().map(|what| match what {
+            MacProgram::Simulator => CLOSED_SIMULATOR,
+            MacProgram::Emulator => CLOSED_EMULATOR,
+        });
+        Some(texts.collect::<Vec<_>>().join("\n"))
     }
 
     /// Whoever waits for this connection hears that it is gone.

@@ -29,7 +29,7 @@ const PATIENCE: Duration = Duration::from_secs(10);
 const REFUSED: Duration = Duration::from_secs(1);
 const LOOK_EVERY: Duration = Duration::from_millis(20);
 /// The Mac's name to this PC's ssh.
-const MAC: &str = "mac";
+pub(crate) const MAC: &str = "mac";
 /// Changes when a connection to the Mac starts or ends, in any chat.
 static MAC_CHANGED: LazyLock<watch::Sender<()>> = LazyLock::new(|| watch::Sender::new(()));
 

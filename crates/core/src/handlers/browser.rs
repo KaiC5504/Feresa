@@ -1,7 +1,8 @@
 use feresa_protocol::{
     Bookmark, BrowserAnswerParams, BrowserForgetParams, BrowserHistoryParams,
     BrowserSetBookmarkParams, BrowserSuggestParams, BrowserUseParams, BrowserVisitParams,
-    DownloadRecord, Empty, PageAnswer, PageSuggestion, PageVisit, RpcError, SimulatorUseParams,
+    DownloadRecord, Empty, MacClosed, PageAnswer, PageSuggestion, PageVisit, RpcError,
+    SimulatorUseParams,
 };
 
 use crate::browser_use;
@@ -114,6 +115,12 @@ pub(super) async fn run_simulator(
     params: SimulatorUseParams,
 ) -> Result<PageAnswer, RpcError> {
     browser_use::run_simulator(&ctx.core, params).await
+}
+
+pub(super) async fn mac_closed(ctx: Ctx, closed: MacClosed) -> Result<Empty, RpcError> {
+    tracing::info!(thread = %closed.thread_id.0, what = ?closed.what, "closed on the Mac");
+    ctx.core.browser.closed(closed);
+    Ok(Empty {})
 }
 
 pub(super) async fn answer(ctx: Ctx, params: BrowserAnswerParams) -> Result<Empty, RpcError> {

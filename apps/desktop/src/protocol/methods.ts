@@ -72,6 +72,7 @@ import type { IssueDraft } from "./IssueDraft";
 import type { Item } from "./Item";
 import type { Load } from "./Load";
 import type { LoadWatchParams } from "./LoadWatchParams";
+import type { MacClosed } from "./MacClosed";
 import type { MacCommands } from "./MacCommands";
 import type { MadeSize } from "./MadeSize";
 import type { Move } from "./Move";
@@ -308,6 +309,7 @@ export interface Methods {
   "browser.use": { params: BrowserUseParams; result: PageAnswer };
   "browser.answer": { params: BrowserAnswerParams; result: Empty };
   "simulator.use": { params: SimulatorUseParams; result: PageAnswer };
+  "mac.closed": { params: MacClosed; result: Empty };
   "phone.status": { params: Empty; result: PhoneStatus };
   "phone.pair_start": { params: Empty; result: PhoneStatus };
   "phone.pair_stop": { params: Empty; result: PhoneStatus };
