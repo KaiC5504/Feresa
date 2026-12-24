@@ -403,6 +403,9 @@ Claude Code then sends `hook_callback` for each matching call. `input` holds `ho
 - `PreToolUse`, `{hookSpecificOutput: {hookEventName, permissionDecision: "deny",
   permissionDecisionReason}}`: the command does not run, and its result is the error
   `PreToolUse:Bash hook error: <reason>`.
+- `SubagentStart` [obs, 2.1.358], without a matcher for every kind of agent, `{hookSpecificOutput:
+  {hookEventName, additionalContext}}`: the subagent reads the text before its task, `Explore` too,
+  and the main agent does not. `input` has `cwd`, `agent_id` and `agent_type`, and no tool.
 - From the docs, not observed: a call that failed, a command with a non-zero exit code included,
   sends `PostToolUseFailure` in place of `PostToolUse`, with `error` for `tool_response` and the same
   answer under its own `hookEventName`.

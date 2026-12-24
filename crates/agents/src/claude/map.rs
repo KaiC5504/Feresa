@@ -246,6 +246,37 @@ struct Todo {
     shown: Option<(Option<TurnId>, i64)>,
 }
 
+fn hook_ask(id: &str, point: HookPoint, input: Value) -> serde_json::Result<HookAsk> {
+    if point == HookPoint::AgentStart {
+        let input: wire::SubagentStart = serde_json::from_value(input)?;
+        return Ok(HookAsk {
+            id: id.into(),
+            point,
+            tool: String::new(),
+            call: None,
+            input: Value::Null,
+            output: Value::Null,
+            cwd: input.cwd,
+            agent_id: Some(input.agent_id),
+        });
+    }
+    let input: wire::HookInput = serde_json::from_value(input)?;
+    Ok(HookAsk {
+        id: id.into(),
+        point,
+        tool: input.tool_name,
+        call: input.tool_use_id,
+        input: input.tool_input,
+        output: if input.error.is_null() {
+            input.tool_response
+        } else {
+            input.error
+        },
+        cwd: input.cwd,
+        agent_id: input.agent_id,
+    })
+}
+
 impl Mapper {
     /// `prefix` makes the ids this mapper invents unique in the thread; a new one per process.
     pub fn new(spec: &ThreadStart, prefix: &str) -> Mapper {
@@ -769,8 +800,11 @@ impl Mapper {
         let role = match name.as_str() {
             "AskUserQuestion" => Role::Question,
             "ExitPlanMode" => Role::Plan,
-            "TaskCreate" | "TaskUpdate" | "TaskGet" | "TaskList" | "TodoWrite" | "TodoRead"
-            | PROGRESS_TOOL => Role::Todo,
+            "TaskCreate" | "TaskUpdate" | "TaskGet" | "TaskList" | "TodoWrite" | "TodoRead" => {
+                Role::Todo
+            }
+            // The owner follows the main agent's; a subagent has the tool too.
+            PROGRESS_TOOL if parent.is_none() => Role::Todo,
             "Agent" | "Task" => Role::Subagent,
             DRAFT_TOOL => Role::Draft,
             BATCH_TOOL => Role::Batch,
@@ -1693,22 +1727,8 @@ impl Mapper {
             return;
         };
         let input = line.request.get_mut("input").map(Value::take);
-        match serde_json::from_value::<wire::HookInput>(input.unwrap_or_default()) {
-            Ok(input) => {
-                let ask = HookAsk {
-                    id,
-                    point,
-                    tool: input.tool_name,
-                    call: input.tool_use_id,
-                    input: input.tool_input,
-                    output: if input.error.is_null() {
-                        input.tool_response
-                    } else {
-                        input.error
-                    },
-                    cwd: input.cwd,
-                    agent_id: input.agent_id,
-                };
+        match hook_ask(&id, point, input.unwrap_or_default()) {
+            Ok(ask) => {
                 self.hooks.push(ask.clone());
                 out.push(Effect::Hook(ask));
             }
@@ -1716,9 +1736,10 @@ impl Mapper {
                 tracing::warn!(?point, %error, "a hook request without the expected fields");
                 let answer = match point {
                     HookPoint::BeforeShell => HookAnswer::Refuse(UNREADABLE_COMMAND.into()),
-                    HookPoint::BeforeWork | HookPoint::AfterTool | HookPoint::AfterFailure => {
-                        HookAnswer::Nothing
-                    }
+                    HookPoint::BeforeWork
+                    | HookPoint::AfterTool
+                    | HookPoint::AfterFailure
+                    | HookPoint::AgentStart => HookAnswer::Nothing,
                 };
                 let output = control::hook_output(point, &answer);
                 out.push(Effect::Write(control::reply(&id, output)));
@@ -2295,6 +2316,7 @@ fn describe(name: &str, input: &Value) -> (ToolKind, String, Option<String>) {
         POST_TOOL => (ToolKind::Mcp, "Posted issue".into(), None),
         MOVE_TOOL => (ToolKind::Mcp, "Move this session".into(), field("device")),
         GUIDE_TOOL => (ToolKind::Mcp, "Read Feresa's guide".into(), field("topic")),
+        PROGRESS_TOOL => (ToolKind::Mcp, "Set its steps".into(), None),
         PROGRAMS_TOOL => (ToolKind::Mcp, "Looked at what runs".into(), None),
         STOP_PROGRAM_TOOL => (ToolKind::Mcp, "Stop a program".into(), field("program")),
         PHONE_LOG_TOOL => (ToolKind::Mcp, "Read the iPhone's log".into(), field("text")),
@@ -3206,6 +3228,24 @@ mod tests {
                 _ => None,
             })
             .unwrap_or_else(|| panic!("no item {id} in {effects:?}"))
+    }
+
+    #[test]
+    fn a_subagents_steps_leave_the_owners_list_alone() {
+        let steps = serde_json::json!({"steps": ["Its", "own", "work"], "current": 1});
+        let of_agent = |line: String| {
+            let by_main = r#""parent_tool_use_id":null"#;
+            assert!(line.contains(by_main), "{line}");
+            line.replace(by_main, r#""parent_tool_use_id":"agent""#)
+        };
+        let mut mapper = in_a_turn(&[]);
+        let agent = serde_json::json!({"description": "Look", "prompt": "Look"});
+        mapper.line(&tool_use_line("agent", "Agent", agent), 1);
+        let mut effects = mapper.line(&of_agent(tool_use_line("a", PROGRESS_TOOL, steps)), 2);
+        effects.extend(mapper.line(&of_agent(tool_result_line("a", "Shown.", false)), 3));
+        let is_list = |it: &Effect| matches!(it, Effect::Event(ThreadEvent::Upsert { item }) if item.id.0 == "t-todo");
+        assert!(!effects.iter().any(is_list), "{effects:?}");
+        assert!(matches!(last_body(&effects, "a"), ItemBody::ToolStep(_)));
     }
 
     #[test]

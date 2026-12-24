@@ -10,7 +10,7 @@ mod lab;
 #[path = "common/tools.rs"]
 mod tools;
 
-use feresa_agents::driver::Output;
+use feresa_agents::driver::{HookAnswer, Output};
 use feresa_protocol::*;
 use serde_json::{Value, json};
 
@@ -20,6 +20,9 @@ use tools::Server;
 const RULES: &str = include_str!("../src/guides/rules.md");
 /// These go along in every chat, so they stay short.
 const RULES_LONGEST: usize = 1200;
+const AGENT_RULES: &str = include_str!("../src/guides/agents.md");
+/// And these with every subagent.
+const AGENT_RULES_LONGEST: usize = 800;
 
 /// The rules and the server's instructions a chat was started with.
 async fn told(lab: &Lab, thread: &ThreadId, agent: &Agent) -> (String, String) {
@@ -90,8 +93,28 @@ async fn every_chat_is_told_the_same_however_it_starts() {
     lab.stop().await;
 }
 
+#[tokio::test]
+async fn every_subagent_is_told_its_rules_as_it_starts() {
+    let mut lab = Lab::new().await;
+    let mut client = lab.client().await;
+    let repo = client.project(&lab.repo()).await;
+    let session = client.session(&repo, false).await;
+    let (_, mut agent) = lab.chat(&mut client, &session).await;
+    for name in ["agent-1", "agent-2"] {
+        let told = agent.starts_agent(name).await;
+        assert_eq!(told, HookAnswer::Tell(AGENT_RULES.into()));
+    }
+    lab.stop().await;
+}
+
 #[test]
 fn the_rules_stay_short() {
+    assert!(
+        AGENT_RULES.len() <= AGENT_RULES_LONGEST,
+        "agents.md has {} characters of {AGENT_RULES_LONGEST}. Only what most subagents need goes \
+         there (docs/decisions.md §3)",
+        AGENT_RULES.len()
+    );
     assert!(
         RULES.len() <= RULES_LONGEST,
         "rules.md has {} characters of {RULES_LONGEST}. Only what every chat needs goes there: \
@@ -126,9 +149,13 @@ async fn every_tool_and_guide_is_named_where_claude_sees_it() {
             "neither the rules nor the list say when to use {name}"
         );
     }
-    for word in words.iter().filter(|word| word.contains('_')) {
+    let of_agents = AGENT_RULES.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'));
+    for word in words.iter().copied().chain(of_agents) {
+        if !word.contains('_') {
+            continue;
+        }
         assert!(
-            *word == "browser_" || names.contains(word),
+            word == "browser_" || names.contains(&word),
             "no tool {word}"
         );
     }

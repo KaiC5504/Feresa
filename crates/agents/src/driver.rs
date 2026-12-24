@@ -48,7 +48,7 @@ pub struct McpLaunch {
     pub args: Vec<String>,
 }
 
-/// Where in a tool call the agent stops to ask its host.
+/// Where the agent stops to ask its host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HookPoint {
     /// Before a shell command runs; no answer in time blocks the command.
@@ -59,9 +59,12 @@ pub enum HookPoint {
     AfterTool,
     /// The same, for one that failed.
     AfterFailure,
+    /// As a subagent starts, which reads what it is told before its task; no answer in time
+    /// changes nothing.
+    AgentStart,
 }
 
-/// A tool call the agent asks its host about.
+/// A tool call the agent asks its host about, or a subagent's start, which has no tool.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HookAsk {
     pub id: String,
@@ -73,14 +76,14 @@ pub struct HookAsk {
     /// What the call gave, or its error; null before it ran.
     pub output: Value,
     pub cwd: PathBuf,
-    /// The subagent making the call; `None` for the main agent.
+    /// The subagent making the call or starting; `None` for the main agent.
     pub agent_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HookAnswer {
     Nothing,
-    /// Text the model reads beside the tool's result.
+    /// Text the model reads beside the tool's result, or a subagent as it starts.
     Tell(String),
     /// Keeps a call from running, with the reason the model is given. Only before one.
     Refuse(String),

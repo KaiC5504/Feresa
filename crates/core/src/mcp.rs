@@ -48,6 +48,9 @@ pub(crate) const HELLO_CLIENT: &str = "feresa-mcp";
 const INSTRUCTIONS: &str = include_str!("guides/instructions.md");
 /// What holds in every chat, whatever its agent; given to the agent as it starts.
 pub(crate) const RULES: &str = include_str!("guides/rules.md");
+/// What holds for the agents a chat's agent starts, which are given neither of the texts above;
+/// told to each as it starts.
+pub(crate) const AGENT_RULES: &str = include_str!("guides/agents.md");
 const GUIDES: [(&str, &str); 4] = [
     ("browser", include_str!("guides/browser.md")),
     ("issues", include_str!("guides/issues.md")),
